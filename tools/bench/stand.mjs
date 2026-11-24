@@ -61,8 +61,8 @@ const recorded = JSON.parse(readFileSync(EXPECTED, 'utf8'));
 const warm = Number(option('warm', String(recorded.warm)));
 /** The translator settings a browser asks: none, and an iPhone's. */
 const SETTINGS = [{}, withoutFaultingTailCalls({ cork: { config: {} } }, true).cork.config];
-/** What this host asks (none, in Node). */
-const cork = withoutFaultingTailCalls({ cork: { config: {} } }).cork?.config ?? {};
+/** What a run asks of the translator: nothing of the page's (`withoutFaultingTailCalls` only where asked). */
+const cork = {};
 const arms = (await Promise.all(roots.map(armOf))).map(arm=>({ ...arm, cork }));
 const workloads = workloadsOf(roots[0]);
 

@@ -261,13 +261,14 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
  * @property {boolean} [crossTailCalls]  False keeps every tail call inside its instance, a
- *     transfer to another module's region entered by the runtime's loop; `createApp` sets it,
- *     with `dispatch`, on an iPhone, whose WebKit faults on one into another instance (HACK until
- *     iOS ships https://github.com/WebKit/WebKit/pull/76671).
+ *     transfer to another module's region entered by the runtime's loop; `withoutFaultingTailCalls`
+ *     sets it, with `dispatch`, where asked, for an iPhone whose WebKit faults on one into another
+ *     instance (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
  * @property {number} [callDepth]  With `callReturn`, how many calls made as wasm calls may wait
  *     at once, each a region's frames on the worker's stack; a deeper call leaves for the
- *     runtime's loop and its callers return through the entry hash. Default 256; `createApp`
- *     gives an iPhone fewer (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
+ *     runtime's loop and its callers return through the entry hash. Default 256;
+ *     `withoutFaultingTailCalls` gives fewer where asked (HACK until iOS ships
+ *     https://github.com/WebKit/WebKit/pull/76671).
  * @property {boolean} [wasmInterpreter]  Under cork alone, the interpreter tier's integer, x87
  *     and SSE instructions run in wasm (`interp-wasm.js`), the JavaScript interpreter taking
  *     the rest; false runs the JavaScript interpreter alone. Default true.

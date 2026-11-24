@@ -95,7 +95,7 @@ export const SETTINGS = {
     cacheBytes: { kind: 'host', value: 256 << 20,
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
-            + ' only on the iOS path below.' },
+            + ' only where `crossTailCalls` is off, the iOS path below.' },
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module untouched this
     // long is let go to the store (`evictCold`).
@@ -144,7 +144,7 @@ export const SETTINGS = {
     // 27's JavaScriptCore faults on a tail call into another instance
     // (WebKit bug 325447) and runs those inside one; with `dispatch` a
     // module's own regions stay direct tail calls (the host decides,
-    // `withoutFaultingTailCalls` in core's app.js).
+    // `withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
     crossTailCalls: { kind: 'host', value: true,
         doc: 'HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671):'
             + ' `false` keeps every tail call inside its own instance, as iOS 27, which kills the'
@@ -158,17 +158,18 @@ export const SETTINGS = {
     // 57 % of the frame rate it had with neither when this one alone was on.
     dispatch: { kind: 'host', value: false,
         doc: 'Each module placed in a range of the table, a transfer inside it a direct tail'
-            + ' call: the core gives it an iPhone, with `crossTailCalls: false`.' },
+            + ' call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls:'
+            + ' false`, where it is asked for.' },
     // With `callReturn`, how many wasm calls may wait at once, each the
     // frames of a region function on the host's stack; a deeper call
     // leaves for this loop (`callAndReturn` in emit/integer.js). A host
     // whose worker stack holds fewer of them is given fewer (HACK until iOS
     // ships https://github.com/WebKit/WebKit/pull/76671, with
-    // `crossTailCalls`: `withoutFaultingTailCalls` in core's app.js).
+    // `crossTailCalls`: `withoutFaultingTailCalls` in core's tail-calls.js).
     callDepth: { kind: 'host', value: CallStack.LIMIT,
         doc: 'With `callReturn`, the calls made as wasm calls that may wait at once (HACK until'
-            + ' iOS ships the same PR): iOS overflows a 512 KB worker stack, so the core gives'
-            + ' an iPhone 64.' },
+            + ' iOS ships the same PR): iOS overflows a 512 KB worker stack, so'
+            + ' `withoutFaultingTailCalls` gives 64 where it is asked for.' },
 
     // --- Debugging ---
     // Test-only: a run with the translator off, so the whole program is

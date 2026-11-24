@@ -3858,7 +3858,7 @@ export async function createApp(options){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     // Settled once, here, so every process the run makes is built in it.
-    options = withConcurrency(withCpuSetup(withoutFaultingTailCalls(withKnownRoutines(options))));
+    options = withConcurrency(withCpuSetup(withKnownRoutines(options)));
     options = { ...options, processId: options.processId ?? runProcessId() };
     // The run's account (`createRunAccount`): the machine's memory, made once
     // by the run and carried to every process it starts, here or in a worker

@@ -14,7 +14,6 @@
  */
 
 import { recordFor, runStand } from './stand.js';
-import { withoutFaultingTailCalls } from '../../modules/core/src/tail-calls.js';
 import { gcNudgeOf, startGcNudge } from '../../modules/core/src/layers/cpu/internal/gc-nudge.js';
 
 const IMAGES = { 32: '../../modules/cork/bench/micro/images/',
@@ -60,8 +59,9 @@ self.onmessage = async(/** @type {MessageEvent} */ event)=>{
     try
     {
         // What a run of the product asks of cork in this browser, every arm alike:
-        // on an iPhone a wasm tail call into another instance kills the page.
-        const cork = withoutFaultingTailCalls({ cork: { config: {} } }).cork?.config ?? {};
+        // nothing of the page's, an iPhone's included (`withoutFaultingTailCalls`
+        // is applied only where asked).
+        const cork = {};
         // On JavaScriptCore the hosts each workload makes are collected late
         // unless nudged, as the engine's thread is.
         const nudging = gcNudgeOf(undefined, navigator.userAgent, 16 << 20);
