@@ -29,6 +29,7 @@ import {
 } from '../d3d10/constants.js';
 import { VIEW_UNION, readViewDesc, writeViewDesc } from '../d3d10/structs.js';
 import { readGuid } from '../../../system/guid.js';
+import { wholeAddress } from '../../../system/address.js';
 
 // --- the interfaces, after IUnknown's three, in their headers' order ---
 
@@ -477,7 +478,7 @@ export function createDirect3D11Seam(describe, kit, guests){
 
     /** @param {number} at @returns {Uint8Array | null} */
     const bytecodeAt = (at, length = 0)=>(isNull(at) ? null
-        : k().memory.readMemory(at >>> 0, length >>> 0));
+        : k().memory.readMemory(wholeAddress(at), length >>> 0));
 
     /**
      * A create's failure: the out pointer cleared, the answer given.
@@ -768,11 +769,11 @@ export function createDirect3D11Seam(describe, kit, guests){
                 return E_INVALIDARG;
             }
             const answer = device.CheckFeatureSupport(feature >>> 0,
-                k().memory.readMemory(data >>> 0, size >>> 0));
+                k().memory.readMemory(wholeAddress(data), size >>> 0));
             // A failure that names its answer (a format with no support) writes it too.
             if (answer.data)
             {
-                k().memory.writeMemory(data >>> 0, answer.data);
+                k().memory.writeMemory(wholeAddress(data), answer.data);
             }
             return answer.hr;
         },
@@ -1277,7 +1278,7 @@ export function createDirect3D11Seam(describe, kit, guests){
             const hr = object.GetData(!isNull(data), size >>> 0, flags >>> 0, held);
             if (hr === S_OK && held.data && !isNull(data))
             {
-                k().memory.writeMemory(data >>> 0, held.data);
+                k().memory.writeMemory(wholeAddress(data), held.data);
             }
             return hr;
         },
@@ -1802,7 +1803,7 @@ export function createDirect3D11Seam(describe, kit, guests){
                             target.DestBlendAlpha, target.BlendOpAlpha, 0,
                             target.RenderTargetWriteMask & 0xff], at);
                     }
-                    k().memory.writeMemory(out >>> 0, new Uint8Array(words.buffer));
+                    k().memory.writeMemory(wholeAddress(out), new Uint8Array(words.buffer));
                 },
             })],
             depthStencil: state(IID.ID3D11DepthStencilState, (object, out)=>{

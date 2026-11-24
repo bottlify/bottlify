@@ -22,6 +22,7 @@
 
 import { GUID, POINT as POINT_LAYOUT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
     from '../../../system/layout.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** @typedef {import('../../../system/layout.js').Declared} Declared */
 
@@ -578,9 +579,9 @@ export function createFields(memory){
         // call reads went through a four-byte copy otherwise.
         if (typeof memory.readU32 === 'function')
         {
-            return memory.readU32(address >>> 0) >>> 0;
+            return memory.readU32(wholeAddress(address)) >>> 0;
         }
-        const bytes = memory.readMemory(address >>> 0, 4);
+        const bytes = memory.readMemory(wholeAddress(address), 4);
         return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
     };
 
@@ -590,10 +591,10 @@ export function createFields(memory){
         // a call answers through went through a four-byte array otherwise.
         if (typeof memory.writeU32 === 'function')
         {
-            memory.writeU32(address >>> 0, value >>> 0);
+            memory.writeU32(wholeAddress(address), value >>> 0);
             return;
         }
-        memory.writeMemory(address >>> 0, new Uint8Array([
+        memory.writeMemory(wholeAddress(address), new Uint8Array([
             value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
         ]));
     };
@@ -626,7 +627,8 @@ export function createFields(memory){
      * @param {number} address @param {number} count @param {number} [from]  The first dword.
      */
     const writeStaged = (address, count, from = 0)=>{
-        memory.writeMemory(address >>> 0, outgoing.bytes.subarray(from * 4, (from + count) * 4));
+        memory.writeMemory(wholeAddress(address),
+            outgoing.bytes.subarray(from * 4, (from + count) * 4));
     };
 
     return {

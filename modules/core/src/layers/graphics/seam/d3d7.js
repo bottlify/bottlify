@@ -151,6 +151,7 @@ import { loadTexture } from '../d3d7/load.js';
 import { D3DVOP, processVertices } from '../d3d7/process.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { guidBytes } from '../../../system/guid.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** What an enumeration callback answers to stop. */
 const DDENUMRET_CANCEL = 0;
@@ -588,7 +589,7 @@ export function createDirect3D7Seam(
             material.Diffuse, material.Ambient, material.Specular, material.Emissive,
         ].flatMap(colour=>[colour.r, colour.g, colour.b, colour.a]);
         values.push(material.Power);
-        values.forEach((value, index)=>fields.writeF32((pointer >>> 0) + index * 4, value));
+        values.forEach((value, index)=>fields.writeF32(wholeAddress(pointer) + index * 4, value));
     };
 
     /** @param {number} pointer @returns {import('../d3d7/device.js').Light} */
@@ -653,7 +654,7 @@ export function createDirect3D7Seam(
      */
     const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
         ? null
-        : memory.readMemory(pointer >>> 0, length));
+        : memory.readMemory(wholeAddress(pointer), length));
 
     /**
      * One stream of a D3DDRAWPRIMITIVESTRIDEDDATA: a pointer and a stride for
@@ -958,10 +959,10 @@ export function createDirect3D7Seam(
             const hr = lockOnHost(buffer, flags >>> 0, locked);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, locked.data ?? 0);
+                fields.writeU32(wholeAddress(out), locked.data ?? 0);
                 if ((sizeOut >>> 0) !== 0)
                 {
-                    fields.writeU32(sizeOut >>> 0, locked.size ?? 0);
+                    fields.writeU32(wholeAddress(sizeOut), locked.size ?? 0);
                 }
             }
             return hr;
@@ -979,9 +980,9 @@ export function createDirect3D7Seam(
             buffer.GetVertexBufferDesc(held);
             // dwSize is the program's, read nor written (ddraw7 test_vb_desc
             // reads back the zero it left there).
-            fields.writeU32((out >>> 0) + D3DVERTEXBUFFERDESC.dwCaps, held.desc.caps);
-            fields.writeU32((out >>> 0) + D3DVERTEXBUFFERDESC.dwFVF, held.desc.fvf);
-            fields.writeU32((out >>> 0) + D3DVERTEXBUFFERDESC.dwNumVertices,
+            fields.writeU32(wholeAddress(out) + D3DVERTEXBUFFERDESC.dwCaps, held.desc.caps);
+            fields.writeU32(wholeAddress(out) + D3DVERTEXBUFFERDESC.dwFVF, held.desc.fvf);
+            fields.writeU32(wholeAddress(out) + D3DVERTEXBUFFERDESC.dwNumVertices,
                 held.desc.numVertices);
             return D3D_OK;
         },
@@ -1122,7 +1123,7 @@ export function createDirect3D7Seam(
             // published on is the one CreateDevice was called through.
             const root = madeThrough.get(device);
             root.addRef(IID_IDirect3D7);
-            fields.writeU32(out >>> 0, publisher.publish(root, [], IID_IDirect3D7));
+            fields.writeU32(wholeAddress(out), publisher.publish(root, [], IID_IDirect3D7));
             return D3D_OK;
         },
 
@@ -1140,7 +1141,7 @@ export function createDirect3D7Seam(
             device.GetRenderTarget(held);
             // The model's reference is the IDirectDrawSurface7's to release.
             held.surface.handedAs?.(IID_IDirectDrawSurface7);
-            fields.writeU32(out >>> 0,
+            fields.writeU32(wholeAddress(out),
                 publisher.publish(held.surface, [], IID_IDirectDrawSurface7));
             return D3D_OK;
         },
@@ -1173,7 +1174,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK && held.matrix)
             {
                 held.matrix.forEach((value, index)=>
-                    fields.writeF32((out >>> 0) + index * 4, value));
+                    fields.writeF32(wholeAddress(out) + index * 4, value));
             }
             return hr;
         },
@@ -1262,7 +1263,7 @@ export function createDirect3D7Seam(
             const hr = device.GetRenderState(state >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.value ?? 0);
+                fields.writeU32(wholeAddress(out), held.value ?? 0);
             }
             return hr;
         },
@@ -1277,7 +1278,7 @@ export function createDirect3D7Seam(
             const hr = device.EndStateBlock(held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -1371,7 +1372,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK)
             {
                 held.surface?.handedAs?.(IID_IDirectDrawSurface7);
-                fields.writeU32(out >>> 0, held.surface
+                fields.writeU32(wholeAddress(out), held.surface
                     ? publisher.publish(held.surface, [], IID_IDirectDrawSurface7)
                     : 0);
             }
@@ -1389,7 +1390,7 @@ export function createDirect3D7Seam(
             const hr = device.GetTextureStageState(stage >>> 0, type >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.value ?? 0);
+                fields.writeU32(wholeAddress(out), held.value ?? 0);
             }
             return hr;
         },
@@ -1405,7 +1406,7 @@ export function createDirect3D7Seam(
             const hr = device.ValidateDevice(held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.passes ?? 1);
+                fields.writeU32(wholeAddress(out), held.passes ?? 1);
             }
             return hr;
         },
@@ -1428,7 +1429,7 @@ export function createDirect3D7Seam(
             const hr = device.CreateStateBlock(type >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -1443,7 +1444,7 @@ export function createDirect3D7Seam(
             const hr = device.GetLightEnable(index >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.enabled ? 1 : 0);
+                fields.writeU32(wholeAddress(out), held.enabled ? 1 : 0);
             }
             return hr;
         },
@@ -1458,15 +1459,16 @@ export function createDirect3D7Seam(
             dest: publisher.objectAt(dest),
             destPoint: (point >>> 0) === 0
                 ? null
-                : { x: fields.readU32(point >>> 0) | 0, y: fields.readU32((point >>> 0) + 4) | 0 },
+                : { x: fields.readU32(wholeAddress(point)) | 0,
+                    y: fields.readU32(wholeAddress(point) + 4) | 0 },
             src: publisher.objectAt(src),
             srcRect: (rect >>> 0) === 0
                 ? null
                 : {
-                    left: fields.readU32((rect >>> 0) + RECT.left) | 0,
-                    top: fields.readU32((rect >>> 0) + RECT.top) | 0,
-                    right: fields.readU32((rect >>> 0) + RECT.right) | 0,
-                    bottom: fields.readU32((rect >>> 0) + RECT.bottom) | 0,
+                    left: fields.readU32(wholeAddress(rect) + RECT.left) | 0,
+                    top: fields.readU32(wholeAddress(rect) + RECT.top) | 0,
+                    right: fields.readU32(wholeAddress(rect) + RECT.right) | 0,
+                    bottom: fields.readU32(wholeAddress(rect) + RECT.bottom) | 0,
                 },
         }),
 
@@ -1485,7 +1487,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK)
             {
                 (held.results ?? []).forEach((status, k)=>
-                    fields.writeU32((results >>> 0) + k * 4, status));
+                    fields.writeU32(wholeAddress(results) + k * 4, status));
             }
             return hr;
         },
@@ -1512,7 +1514,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK && held.plane)
             {
                 held.plane.forEach((value, index2)=>
-                    fields.writeF32((out >>> 0) + index2 * 4, value));
+                    fields.writeF32(wholeAddress(out) + index2 * 4, value));
             }
             return hr;
         },
@@ -1580,7 +1582,7 @@ export function createDirect3D7Seam(
                 publisher.objectAt(surface));
             if (made.hr !== D3D_OK)
             {
-                fields.writeU32(out >>> 0, 0);
+                fields.writeU32(wholeAddress(out), 0);
                 return made.hr;
             }
             madeThrough.set(made.device, root);
@@ -1592,7 +1594,7 @@ export function createDirect3D7Seam(
                 // which is when that word is written.
                 shade(made.device);
             }
-            fields.writeU32(out >>> 0,
+            fields.writeU32(wholeAddress(out),
                 publisher.publish(made.device, deviceInterfaces, IID_IDirect3DDevice7));
             return D3D_OK;
         },
@@ -1631,7 +1633,7 @@ export function createDirect3D7Seam(
                 // A draw in a ring holds the buffer from when the ring is made.
                 made.buffer.settleGuestRefs = ()=>aroundDevices(()=>undefined);
             }
-            fields.writeU32(out >>> 0,
+            fields.writeU32(wholeAddress(out),
                 publisher.publish(made.buffer, bufferInterfaces, IID_IDirect3DVertexBuffer7));
             return D3D_OK;
         },

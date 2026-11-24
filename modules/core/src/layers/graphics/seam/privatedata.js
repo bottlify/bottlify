@@ -29,6 +29,7 @@
  */
 
 import { createFields } from './structs.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** @param {unknown} value @param {(answer: any) => any} then */
 const andThen = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
@@ -86,7 +87,7 @@ export const DDRAW_PRIVATE_DATA = Object.freeze({
  *
  * @param {any} memory @param {number} address
  */
-const keyOf = (memory, address)=>Array.from(memory.readMemory(address >>> 0, 16),
+const keyOf = (memory, address)=>Array.from(memory.readMemory(wholeAddress(address), 16),
     (/** @type {number} */ byte)=>byte.toString(16).padStart(2, '0')).join('');
 
 /**
@@ -112,7 +113,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
         {
             return 0;
         }
-        const table = fields.readU32(pointer >>> 0);
+        const table = fields.readU32(wholeAddress(pointer));
         const entry = table === 0 ? 0 : fields.readU32(table + slot * 4);
         return entry === 0 ? 0 : callGuest({ entry, args: [pointer >>> 0], thread });
     };
@@ -194,7 +195,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 }
                 else
                 {
-                    entry.bytes = memory.readMemory(data >>> 0, size >>> 0);
+                    entry.bytes = memory.readMemory(wholeAddress(data), size >>> 0);
                 }
                 if ((flags & VOLATILE) !== 0 && rules.expired !== undefined)
                 {
@@ -238,12 +239,12 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 const size = sizeOf(entry);
                 if ((data >>> 0) === 0 && rules.bufferlessReadAnswersSize)
                 {
-                    fields.writeU32(sizeAt >>> 0, size);
+                    fields.writeU32(wholeAddress(sizeAt), size);
                     return rules.ok;
                 }
-                if (fields.readU32(sizeAt >>> 0) < size)
+                if (fields.readU32(wholeAddress(sizeAt)) < size)
                 {
-                    fields.writeU32(sizeAt >>> 0, size);
+                    fields.writeU32(wholeAddress(sizeAt), size);
                     return rules.moreData;
                 }
                 if ((data >>> 0) === 0)
@@ -252,22 +253,22 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 }
                 if (entry.bytes)
                 {
-                    memory.writeMemory(data >>> 0, entry.bytes);
+                    memory.writeMemory(wholeAddress(data), entry.bytes);
                 }
                 else
                 {
-                    fields.writeU32(data >>> 0, entry.pointer);
+                    fields.writeU32(wholeAddress(data), entry.pointer);
                     if (rules.readTakesReference)
                     {
                         entry.adapter?.addRef();
                         if (entry.guest)
                         {
-                            fields.writeU32(sizeAt >>> 0, size);
+                            fields.writeU32(wholeAddress(sizeAt), size);
                             return andThen(callUnknown(entry.pointer, 1), ()=>rules.ok);
                         }
                     }
                 }
-                fields.writeU32(sizeAt >>> 0, size);
+                fields.writeU32(wholeAddress(sizeAt), size);
                 return rules.ok;
             },
 

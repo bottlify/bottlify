@@ -1,3 +1,4 @@
+import { wholeAddress } from '../../../system/address.js';
 /*
  * Copyright © 2026 Bottlify Project
  * Licensed under the Mozilla Public License, version 2.0
@@ -105,7 +106,7 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
     const words = (address, count)=>{
         // readMemory answers bytes of their own: words over them where they are
         // aligned for it, a copy only where they are not.
-        const bytes = memory.readMemory(address >>> 0, count * 4);
+        const bytes = memory.readMemory(wholeAddress(address), count * 4);
         return (bytes.byteOffset & 3) === 0
             ? new Uint32Array(bytes.buffer, bytes.byteOffset, count)
             : new Uint32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + count * 4));

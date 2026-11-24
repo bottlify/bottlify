@@ -64,6 +64,7 @@ import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from '..
 import { deviceTargetRefusal } from '../d3d7/device.js';
 import { loadTexture } from '../d3d7/load.js';
 import { createExecuteBuffer, executeBuffer } from '../d3d7/execute.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** D3DTRANSFORMDATA's size, which TransformVertices checks its dwSize against. */
 const D3DTRANSFORMDATA_SIZE = 0x34;
@@ -179,7 +180,7 @@ export function createLegacyDirect3DSeam(
 
     /** @param {number} pointer @param {any} object @param {any[]} interfaces @param {string} id */
     const handBack = (pointer, object, interfaces, id)=>{
-        fields.writeU32(pointer >>> 0, publisher.publish(object, interfaces, id));
+        fields.writeU32(wholeAddress(pointer), publisher.publish(object, interfaces, id));
     };
 
     /**
@@ -445,18 +446,18 @@ export function createLegacyDirect3DSeam(
         {
             return DDERR_INVALIDPARAMS;
         }
-        const resultSize = fields.readU32(result >>> 0);
+        const resultSize = fields.readU32(wholeAddress(result));
         const size = DESC_SIZES.find(desc=>findResultSize(desc) === resultSize);
-        if (fields.readU32(search >>> 0) !== D3DFINDDEVICESEARCH.SIZE || size === undefined)
+        if (fields.readU32(wholeAddress(search)) !== D3DFINDDEVICESEARCH.SIZE || size === undefined)
         {
             return DDERR_INVALIDPARAMS;
         }
-        const flags = fields.readU32((search >>> 0) + D3DFINDDEVICESEARCH.dwFlags);
+        const flags = fields.readU32(wholeAddress(search) + D3DFINDDEVICESEARCH.dwFlags);
         const guid = (flags & D3DFDS_GUID) !== 0
             ? readGuid(memory, (search >>> 0) + D3DFINDDEVICESEARCH.guid)
             : null;
         const hardware = (flags & D3DFDS_HARDWARE) !== 0
-            ? fields.readU32((search >>> 0) + D3DFINDDEVICESEARCH.bHardware) !== 0
+            ? fields.readU32(wholeAddress(search) + D3DFINDDEVICESEARCH.bHardware) !== 0
             : null;
         const device = devicesOf(root, declared).find((/** @type {any} */ candidate)=>
             (guid === null || candidate.id === guid)
@@ -465,7 +466,7 @@ export function createLegacyDirect3DSeam(
         {
             return DDERR_NOTFOUND;
         }
-        memory.writeMemory((result >>> 0) + D3DFINDDEVICERESULT.guid, guidBytes(device.id));
+        memory.writeMemory(wholeAddress(result) + D3DFINDDEVICERESULT.guid, guidBytes(device.id));
         const hal = (result >>> 0) + D3DFINDDEVICERESULT.ddHwDesc;
         writeDescriptions(device, hal, size, hal + size, size, declared);
         return D3D_OK;
@@ -590,7 +591,7 @@ export function createLegacyDirect3DSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(out >>> 0, material.getHandle(owner));
+            fields.writeU32(wholeAddress(out), material.getHandle(owner));
             return D3D_OK;
         },
 
@@ -614,7 +615,7 @@ export function createLegacyDirect3DSeam(
      * @param {number} pointer
      */
     const viewportAt = pointer=>((pointer >>> 0) !== 0
-        && fields.readU32(pointer >>> 0) === D3DVIEWPORT.SIZE);
+        && fields.readU32(wholeAddress(pointer)) === D3DVIEWPORT.SIZE);
 
     const VIEWPORT_FLOATS = ['dvScaleX', 'dvScaleY', 'dvMaxX', 'dvMaxY', 'dvMinZ', 'dvMaxZ'];
     const VIEWPORT2_FLOATS = ['dvClipX', 'dvClipY', 'dvClipWidth', 'dvClipHeight', 'dvMinZ',
@@ -627,8 +628,8 @@ export function createLegacyDirect3DSeam(
      * @param {number} valid
      */
     const writeDepth = (pointer, surface, id, valid)=>{
-        fields.writeU32(pointer >>> 0, surface ? pointerTo(surface, id) : 0);
-        fields.writeU32(valid >>> 0, surface ? 1 : 0);
+        fields.writeU32(wholeAddress(pointer), surface ? pointerTo(surface, id) : 0);
+        fields.writeU32(wholeAddress(valid), surface ? 1 : 0);
     };
 
     const viewportMethods = {
@@ -676,8 +677,8 @@ export function createLegacyDirect3DSeam(
                 return DDERR_INVALIDPARAMS;
             }
             const background = viewport.getBackground();
-            fields.writeU32(out >>> 0, background.handle);
-            fields.writeU32(valid >>> 0, background.valid ? 1 : 0);
+            fields.writeU32(wholeAddress(out), background.handle);
+            fields.writeU32(wholeAddress(valid), background.valid ? 1 : 0);
             return D3D_OK;
         },
 
@@ -715,7 +716,7 @@ export function createLegacyDirect3DSeam(
             const { hr, found } = viewport.nextLight(publisher.objectAt(from), flags >>> 0);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, pointerTo(found, IID_IDirect3DLight));
+                fields.writeU32(wholeAddress(out), pointerTo(found, IID_IDirect3DLight));
             }
             return hr;
         },
@@ -789,7 +790,7 @@ export function createLegacyDirect3DSeam(
             }
             if ((offscreen >>> 0) !== 0)
             {
-                fields.writeU32(offscreen >>> 0, all);
+                fields.writeU32(wholeAddress(offscreen), all);
             }
             return D3D_OK;
         },
@@ -862,7 +863,7 @@ export function createLegacyDirect3DSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(out >>> 0, textureHandles.handleOf(surface));
+            fields.writeU32(wholeAddress(out), textureHandles.handleOf(surface));
             return D3D_OK;
         },
 
@@ -979,8 +980,8 @@ export function createLegacyDirect3DSeam(
              * @param {any} device @param {number[]} args
              */
             GetCaps: (device, [hal, hel])=>{
-                const halSize = (hal >>> 0) === 0 ? 0 : fields.readU32(hal >>> 0);
-                const helSize = (hel >>> 0) === 0 ? 0 : fields.readU32(hel >>> 0);
+                const halSize = (hal >>> 0) === 0 ? 0 : fields.readU32(wholeAddress(hal));
+                const helSize = (hel >>> 0) === 0 ? 0 : fields.readU32(wholeAddress(hel));
                 if (!descriptionAt(hal, halSize) || !descriptionAt(hel, helSize))
                 {
                     return DDERR_INVALIDPARAMS;
@@ -995,7 +996,8 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             GetStats: (device, [pointer])=>{
-                if ((pointer >>> 0) === 0 || fields.readU32(pointer >>> 0) !== D3DSTATS.SIZE)
+                if ((pointer >>> 0) === 0
+                    || fields.readU32(wholeAddress(pointer)) !== D3DSTATS.SIZE)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1024,7 +1026,7 @@ export function createLegacyDirect3DSeam(
                 const { hr, found } = device.nextViewport(publisher.objectAt(from), flags >>> 0);
                 if (hr === D3D_OK)
                 {
-                    fields.writeU32(out >>> 0, pointerTo(found, ids.viewport));
+                    fields.writeU32(wholeAddress(out), pointerTo(found, ids.viewport));
                 }
                 return hr;
             },
@@ -1046,7 +1048,7 @@ export function createLegacyDirect3DSeam(
                     return DDERR_INVALIDPARAMS;
                 }
                 device.root.addRef(ids.d3d);
-                fields.writeU32(out >>> 0, pointerTo(device.root, ids.d3d));
+                fields.writeU32(wholeAddress(out), pointerTo(device.root, ids.d3d));
                 return D3D_OK;
             },
 
@@ -1072,7 +1074,7 @@ export function createLegacyDirect3DSeam(
                     viewport.release();
                     return DDERR_INVALIDPARAMS;
                 }
-                fields.writeU32(out >>> 0, pointerTo(viewport, ids.viewport));
+                fields.writeU32(wholeAddress(out), pointerTo(viewport, ids.viewport));
                 return D3D_OK;
             },
 
@@ -1089,7 +1091,7 @@ export function createLegacyDirect3DSeam(
                 /** @type {{ surface?: any }} */
                 const held = {};
                 device.inner.GetRenderTarget(held);
-                fields.writeU32(out >>> 0, handedSurface(held.surface, ids.surface));
+                fields.writeU32(wholeAddress(out), handedSurface(held.surface, ids.surface));
                 return D3D_OK;
             },
 
@@ -1122,7 +1124,7 @@ export function createLegacyDirect3DSeam(
                 const hr = device.getRenderState(state >>> 0, held);
                 if (hr === D3D_OK && (out >>> 0) !== 0)
                 {
-                    fields.writeU32(out >>> 0, held.value ?? 0);
+                    fields.writeU32(wholeAddress(out), held.value ?? 0);
                 }
                 return hr;
             },
@@ -1142,7 +1144,7 @@ export function createLegacyDirect3DSeam(
                 const hr = device.getLightState(state >>> 0, held);
                 if (hr === D3D_OK)
                 {
-                    fields.writeU32(out >>> 0, held.value ?? 0);
+                    fields.writeU32(wholeAddress(out), held.value ?? 0);
                 }
                 return hr;
             },
@@ -1168,7 +1170,7 @@ export function createLegacyDirect3DSeam(
                 if (hr === D3D_OK && held.matrix)
                 {
                     held.matrix.forEach((value, index)=>
-                        fields.writeF32((out >>> 0) + index * 4, value));
+                        fields.writeF32(wholeAddress(out) + index * 4, value));
                 }
                 return hr;
             },
@@ -1286,7 +1288,7 @@ export function createLegacyDirect3DSeam(
             const hr = device.inner.GetTexture(stage >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0,
+                fields.writeU32(wholeAddress(out),
                     held.surface ? handedSurface(held.surface, IDS[3].texture) : 0);
             }
             return hr;
@@ -1428,7 +1430,7 @@ export function createLegacyDirect3DSeam(
         /** @param {any} buffer @param {number[]} args */
         SetExecuteData: (buffer, [pointer])=>{
             if ((pointer >>> 0) === 0
-                || fields.readU32(pointer >>> 0) !== D3DEXECUTEDATA.SIZE)
+                || fields.readU32(wholeAddress(pointer)) !== D3DEXECUTEDATA.SIZE)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1528,7 +1530,7 @@ export function createLegacyDirect3DSeam(
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                fields.writeU32(out >>> 0, device.createMatrix());
+                fields.writeU32(wholeAddress(out), device.createMatrix());
                 return D3D_OK;
             },
 
@@ -1549,7 +1551,7 @@ export function createLegacyDirect3DSeam(
                     return D3DERR_MATRIX_GETDATA_FAILED;
                 }
                 matrix.forEach((/** @type {number} */ value, /** @type {number} */ index)=>
-                    fields.writeF32((pointer >>> 0) + index * 4, value));
+                    fields.writeF32(wholeAddress(pointer) + index * 4, value));
                 return D3D_OK;
             },
 
@@ -1630,7 +1632,7 @@ export function createLegacyDirect3DSeam(
             publisher.objectAt(surface), version);
         if (made.hr !== D3D_OK)
         {
-            fields.writeU32(out >>> 0, 0);
+            fields.writeU32(wholeAddress(out), 0);
             return made.hr;
         }
         made.device.root = root;

@@ -309,3 +309,22 @@ test('the Direct3D and DirectDraw structures have their headers\' sizes', ()=>{
     assert.deepEqual([DDCAPS.dwRops, DDCAPS.dwSVBCaps, DDCAPS.dwNLVBCaps, DDCAPS.ddsCaps],
         [0x64, 0xac, 0x13c, 0x16c]);
 });
+
+test('fields read and write a 64-bit program\'s memory past 4 GiB where it lies', ()=>{
+    // A Unity player's feature levels lay in its heap past 4 GiB and were read
+    // as zeros from 4 GiB below; every structure a seam reads goes through here.
+    /** @type {Map<number, number>} */
+    const dwords = new Map([[0x120000010, 0xb000]]);
+    /** @type {[number, number][]} */
+    const writes = [];
+    const fields = createFields({
+        readU32: (/** @type {number} */ at)=>dwords.get(at) ?? 0,
+        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>writes.push([at, value]),
+        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
+            new Uint8Array(length).fill(at >= 2 ** 32 ? 1 : 0),
+        writeMemory: (/** @type {number} */ at)=>writes.push([at, -1]),
+    });
+    assert.equal(fields.readU32(0x120000010), 0xb000);
+    fields.writeU32(0x120000020, 7);
+    assert.deepEqual(writes, [[0x120000020, 7]]);
+});

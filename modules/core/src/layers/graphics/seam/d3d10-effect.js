@@ -29,6 +29,7 @@ import {
 } from '../d3d10/effect-object.js';
 import { STATE_BLOCK_MASK_SIZE } from '../d3d10/stateblock.js';
 import { describe as describeSlots } from './vtables.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** D3DERR_INVALIDCALL, which effect creation answers for a missing device. */
 const D3DERR_INVALIDCALL = 0x8876086c | 0;
@@ -347,7 +348,7 @@ export function createEffectSeam(context){
             const room = storage
                 ? Math.max(0, storage.bytes.length - storage.at - (offset >>> 0))
                 : 0;
-            return variable.SetRawValue(memory.readMemory(data >>> 0,
+            return variable.SetRawValue(memory.readMemory(wholeAddress(data),
                 Math.min(count >>> 0, room)), offset >>> 0);
         },
         /** @param {any} variable @param {number[]} args */
@@ -361,7 +362,7 @@ export function createEffectSeam(context){
             {
                 return E_INVALIDARG;
             }
-            memory.writeMemory(data >>> 0, bytes);
+            memory.writeMemory(wholeAddress(data), bytes);
             return S_OK;
         },
     };
@@ -501,7 +502,7 @@ export function createEffectSeam(context){
             dwords.forEach((dword, index)=>{
                 if (dword !== undefined)
                 {
-                    fields.writeU32((at >>> 0) + index * 4, dword);
+                    fields.writeU32(wholeAddress(at) + index * 4, dword);
                 }
             });
             return S_OK;
@@ -673,7 +674,7 @@ export function createEffectSeam(context){
                 }
                 variable.GetStrings(offset >>> 0, bounded(variable, count)).forEach((
                     /** @type {any} */ text,
-                    /** @type {number} */ index)=>fields.writeU32((at >>> 0) + index * 4,
+                    /** @type {number} */ index)=>fields.writeU32(wholeAddress(at) + index * 4,
                     pointerOf(variable.owner, text)));
                 return S_OK;
             }),
@@ -744,9 +745,10 @@ export function createEffectSeam(context){
         {
             return object.ComputeStateBlockMask(null);
         }
-        const mask = Uint8Array.from(memory.readMemory(maskAt >>> 0, STATE_BLOCK_MASK_SIZE));
+        const mask = Uint8Array.from(
+            memory.readMemory(wholeAddress(maskAt), STATE_BLOCK_MASK_SIZE));
         const hr = object.ComputeStateBlockMask(mask);
-        memory.writeMemory(maskAt >>> 0, mask);
+        memory.writeMemory(wholeAddress(maskAt), mask);
         return hr;
     };
 
@@ -933,7 +935,7 @@ export function createEffectSeam(context){
             clear();
             return E_INVALIDARG;
         }
-        const parsed = parseEffect(memory.readMemory(data >>> 0, size >>> 0));
+        const parsed = parseEffect(memory.readMemory(wholeAddress(data), size >>> 0));
         const error = 'error' in parsed ? parsed.error : stateIndexNotTaken(parsed.effect);
         if (error || !('effect' in parsed))
         {

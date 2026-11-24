@@ -289,13 +289,14 @@ export function createGraphicsLibraries(
         {
             return 'No shader was given.';
         }
-        const version = fields.readU32(code >>> 0) >>> 0;
+        const version = fields.readU32(wholeAddress(code)) >>> 0;
         if (!kind.versions.includes(version))
         {
             return `Shader version ${version.toString(16)} is not valid.`;
         }
         if ((caps >>> 0) !== 0
-            && (version & 0xffff) > (fields.readU32((caps >>> 0) + kind.capsVersion) & 0xffff))
+            && (version & 0xffff)
+                > (fields.readU32(wholeAddress(caps) + kind.capsVersion) & 0xffff))
         {
             return 'The shader version is higher than the device supports.';
         }
@@ -331,7 +332,7 @@ export function createGraphicsLibraries(
             }
         }
         if ((caps >>> 0) !== 0 && kind.capsConstants !== undefined
-            && highestConstant >= fields.readU32((caps >>> 0) + kind.capsConstants))
+            && highestConstant >= fields.readU32(wholeAddress(caps) + kind.capsConstants))
         {
             return 'The shader uses more constants than the device has.';
         }
@@ -377,7 +378,7 @@ export function createGraphicsLibraries(
                 memory.writeMemory(block,
                     Uint8Array.from([...text].map(c=>c.charCodeAt(0)).concat(0)));
             }
-            fields.writeU32(errors >>> 0, block);
+            fields.writeU32(wholeAddress(errors), block);
         }
         return fault === null ? S_OK : E_FAIL;
     };

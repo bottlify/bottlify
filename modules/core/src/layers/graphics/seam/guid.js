@@ -10,6 +10,7 @@
  */
 
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
+import { wholeAddress } from '../../../system/address.js';
 
 const S_OK = 0;
 const E_NOINTERFACE = 0x80004002 | 0;
@@ -32,11 +33,11 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 export function queryAs(publisher, fields, object, interfaces, id, out){
     if (id !== IID_IUNKNOWN && !interfaces.some(entry=>entry.id === id))
     {
-        fields.writeU32(out >>> 0, 0);
+        fields.writeU32(wholeAddress(out), 0);
         return E_NOINTERFACE;
     }
     const pointer = publisher.publish(object, interfaces, id);
-    fields.writeU32(out >>> 0, pointer);
+    fields.writeU32(wholeAddress(out), pointer);
     if (pointer === 0)
     {
         return E_OUTOFMEMORY;

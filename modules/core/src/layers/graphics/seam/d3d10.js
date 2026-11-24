@@ -71,6 +71,7 @@ import {
 } from '../d3d10/reflection.js';
 import { STATE_BLOCK_MASK_SIZE, createStateBlock, stateBlockMask } from '../d3d10/stateblock.js';
 import { createCompilerSeam } from './d3dcompiler.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * A method here may answer nothing: the setters of this API are `void`, and
@@ -1101,7 +1102,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @param {any} object @param {number[]} args */
     const setPrivateData = (object, [guid, size, data])=>object.SetPrivateData(
         readGuid(memory, guid), size >>> 0,
-        (data >>> 0) === 0 ? null : memory.readMemory(data >>> 0, size >>> 0));
+        (data >>> 0) === 0 ? null : memory.readMemory(wholeAddress(data), size >>> 0));
 
     /** @param {any} object @param {number[]} args */
     const setPrivateDataInterface = (object, [guid, pointer])=>object.SetPrivateDataInterface(
@@ -1128,7 +1129,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         if (answer.data)
         {
-            memory.writeMemory(data >>> 0, answer.data);
+            memory.writeMemory(wholeAddress(data), answer.data);
         }
         else
         {
@@ -2865,7 +2866,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = query.GetData((data >>> 0) !== 0, size >>> 0, flags >>> 0, held);
             if (hr === S_OK && held.data)
             {
-                memory.writeMemory(data >>> 0, held.data);
+                memory.writeMemory(wholeAddress(data), held.data);
             }
             return hr;
         },
@@ -3357,7 +3358,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const held = {};
             const bytes = (bytecode >>> 0) === 0
                 ? null
-                : memory.readMemory(bytecode >>> 0, length >>> 0);
+                : memory.readMemory(wholeAddress(bytecode), length >>> 0);
             const hr = device[method](bytes, held);
             if (hr !== S_OK)
             {
@@ -3741,7 +3742,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 /** @type {{ layout?: any }} */
                 const held = {};
                 const hr = device.CreateInputLayout(readInputElements(elements, count >>> 0),
-                    (bytecode >>> 0) === 0 ? null : memory.readMemory(bytecode >>> 0, length >>> 0),
+                    (bytecode >>> 0) === 0 ? null : memory.readMemory(wholeAddress(bytecode),
+                        length >>> 0),
                     held);
                 if (hr !== S_OK)
                 {
@@ -3764,7 +3766,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 /** @type {{ shader?: any }} */
                 const held = {};
                 const hr = device.CreateGeometryShaderWithStreamOutput(
-                    (code >>> 0) === 0 ? null : memory.readMemory(code >>> 0, length >>> 0),
+                    (code >>> 0) === 0 ? null : memory.readMemory(wholeAddress(code), length >>> 0),
                     readStreamOutput(declarationAt, count, false),
                     stride >>> 0 ? [stride >>> 0] : null, 0, held);
                 if (hr !== S_OK)
@@ -4169,7 +4171,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const shaderBytes = (data, size)=>((data >>> 0) === 0 || (size >>> 0) === 0
         || (size >>> 0) > LARGEST_BLOB
         ? null
-        : memory.readMemory(data >>> 0, size >>> 0));
+        : memory.readMemory(wholeAddress(data), size >>> 0));
 
     /**
      * Where each reflection's copy of its container sits: every name it hands
@@ -4759,7 +4761,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      */
     const readMask = address=>((address >>> 0) === 0
         ? null
-        : Uint8Array.from(memory.readMemory(address >>> 0, STATE_BLOCK_MASK_SIZE)));
+        : Uint8Array.from(memory.readMemory(wholeAddress(address), STATE_BLOCK_MASK_SIZE)));
 
     /**
      * A mask function that changes one mask in place.
@@ -4775,7 +4777,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(mask, ...rest.map(value=>value >>> 0));
             if (mask && hr === S_OK)
             {
-                memory.writeMemory(address >>> 0, mask);
+                memory.writeMemory(wholeAddress(address), mask);
             }
             return hr;
         },
@@ -4795,7 +4797,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(readMask(a), readMask(b), result);
             if (result && hr === S_OK)
             {
-                memory.writeMemory(out >>> 0, result);
+                memory.writeMemory(wholeAddress(out), result);
             }
             return hr;
         },

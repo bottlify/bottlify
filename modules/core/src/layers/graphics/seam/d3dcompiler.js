@@ -208,7 +208,7 @@ export function createCompilerSeam(deps){
      * @param {number} data @param {number} size
      */
     const sourceOf = (data, size)=>{
-        let text = latin1(memory.readMemory(data >>> 0, size >>> 0));
+        let text = latin1(memory.readMemory(wholeAddress(data), size >>> 0));
         const nul = text.indexOf('\u0000');
         if (nul >= 0)
         {
@@ -292,7 +292,7 @@ export function createCompilerSeam(deps){
         {
             return { hr: D3DERR_INVALIDCALL };
         }
-        const bytes = memory.readMemory(data >>> 0, size >>> 0);
+        const bytes = memory.readMemory(wholeAddress(data), size >>> 0);
         const container = parseDxbc(bytes);
         return container ? { bytes, container } : { hr: E_FAIL };
     };

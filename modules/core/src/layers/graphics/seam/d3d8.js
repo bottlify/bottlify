@@ -84,6 +84,7 @@ import { COMPILED as IN_GUEST } from './inguest.x86.js';
 import { D3D8_COMMANDS, materialOf } from '../d3d8/commands.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * Every interface here is its object's IUnknown: one inheritance chain, one
@@ -763,7 +764,7 @@ export function createDirect3D8Seam(
     const clearAndRefuse = (out, hr = D3DERR_NOTAVAILABLE)=>{
         if ((out >>> 0) !== 0)
         {
-            fields.writeU32(out >>> 0, 0);
+            fields.writeU32(wholeAddress(out), 0);
         }
         return hr;
     };
@@ -897,7 +898,7 @@ export function createDirect3D8Seam(
             return D3DERR_INVALIDCALL;
         }
         device.addRef();
-        fields.writeU32(out >>> 0,
+        fields.writeU32(wholeAddress(out),
             publisher.publish(device, deviceInterfaces, IID_IDirect3DDevice8));
         return D3D_OK;
     };
@@ -1137,7 +1138,7 @@ export function createDirect3D8Seam(
         }
         else
         {
-            fields.writeU32((out >>> 0) + D3DLOCKED_BOX.pBits, 0);
+            fields.writeU32(wholeAddress(out) + D3DLOCKED_BOX.pBits, 0);
         }
         return hr;
     };
@@ -1269,7 +1270,7 @@ export function createDirect3D8Seam(
                 shadow?.noteLocked(buffer, true);
                 if ((out >>> 0) !== 0)
                 {
-                    fields.writeU32(out >>> 0, locked.pBits ?? 0);
+                    fields.writeU32(wholeAddress(out), locked.pBits ?? 0);
                 }
             }
             return hr;
@@ -1366,7 +1367,7 @@ export function createDirect3D8Seam(
      */
     const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
         ? null
-        : memory.readMemory(pointer >>> 0, length));
+        : memory.readMemory(wholeAddress(pointer), length));
 
     /**
      * An answer of floats -- a matrix, a plane, shader constants -- as one
@@ -1417,13 +1418,13 @@ export function createDirect3D8Seam(
         /** @type {{ bytes?: number, tokens?: Uint32Array }} */
         const held = {};
         const hr = device[name](handle >>> 0, held,
-            (data >>> 0) === 0 ? null : fields.readU32(size >>> 0));
+            (data >>> 0) === 0 ? null : fields.readU32(wholeAddress(size)));
         if (hr === D3D_OK)
         {
-            fields.writeU32(size >>> 0, held.bytes ?? 0);
+            fields.writeU32(wholeAddress(size), held.bytes ?? 0);
             if (held.tokens)
             {
-                memory.writeMemory(data >>> 0,
+                memory.writeMemory(wholeAddress(data),
                     new Uint8Array(Uint32Array.from(held.tokens).buffer));
             }
         }
@@ -1604,7 +1605,7 @@ export function createDirect3D8Seam(
             const hr = device.GetRenderState(state >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.value ?? 0);
+                fields.writeU32(wholeAddress(out), held.value ?? 0);
             }
             return hr;
         },
@@ -1617,8 +1618,8 @@ export function createDirect3D8Seam(
             }
             const hr = device.SetViewport({
                 ...fields.readStruct(pointer >>> 0, D3DVIEWPORT8, ['MinZ', 'MaxZ']),
-                MinZWord: fields.readU32((pointer >>> 0) + 16),
-                MaxZWord: fields.readU32((pointer >>> 0) + 20),
+                MinZWord: fields.readU32(wholeAddress(pointer) + 16),
+                MaxZWord: fields.readU32(wholeAddress(pointer) + 20),
             });
             shadowOf(device)?.remirror({ viewport: true });
             return hr;
@@ -1719,7 +1720,7 @@ export function createDirect3D8Seam(
             // A refused one clears the pointer (Wine's d3d8 test_swapchain).
             if ((out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, 0);
+                fields.writeU32(wholeAddress(out), 0);
             }
             return hr;
         },
@@ -1853,7 +1854,7 @@ export function createDirect3D8Seam(
                 // Cleared when there is nothing to hand back: this call is how
                 // a program asks whether the device has a depth buffer, and it
                 // tests the pointer rather than the HRESULT.
-                fields.writeU32(out >>> 0, 0);
+                fields.writeU32(wholeAddress(out), 0);
             }
             return hr;
         },
@@ -1903,7 +1904,7 @@ export function createDirect3D8Seam(
                 // The same object the device was made through, so the pointer
                 // is the one the program already holds; the reference the call
                 // owes was taken by the device.
-                fields.writeU32(out >>> 0,
+                fields.writeU32(wholeAddress(out),
                     publisher.publish(held.direct3D, rootInterfaces, IID_IDirect3D8));
             }
             return hr;
@@ -2238,7 +2239,7 @@ export function createDirect3D8Seam(
             const hr = device.GetLightEnable(index >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.enabled ?? 0);
+                fields.writeU32(wholeAddress(out), held.enabled ?? 0);
             }
             return hr;
         },
@@ -2307,7 +2308,7 @@ export function createDirect3D8Seam(
                 // Written whichever way it went: a stage with nothing bound
                 // answers a null pointer rather than leaving the caller's
                 // variable holding the texture it last read.
-                fields.writeU32(out >>> 0, held.texture
+                fields.writeU32(wholeAddress(out), held.texture
                     ? publisher.publish(held.texture, textureKind(held.texture).interfaces,
                         textureKind(held.texture).id)
                     : 0);
@@ -2322,7 +2323,7 @@ export function createDirect3D8Seam(
             const hr = device.GetTextureStageState(stage >>> 0, type >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.value ?? 0);
+                fields.writeU32(wholeAddress(out), held.value ?? 0);
             }
             return hr;
         },
@@ -2334,7 +2335,7 @@ export function createDirect3D8Seam(
             const hr = device.ValidateDevice(held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.passes ?? 1);
+                fields.writeU32(wholeAddress(out), held.passes ?? 1);
             }
             return hr;
         },
@@ -2368,7 +2369,7 @@ export function createDirect3D8Seam(
             shadowOf(device)?.slowPath(false);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -2408,7 +2409,7 @@ export function createDirect3D8Seam(
             const hr = device.CreateStateBlock(type >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -2426,13 +2427,13 @@ export function createDirect3D8Seam(
             const hr = device.GetStreamSource(index >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.buffer
+                fields.writeU32(wholeAddress(out), held.buffer
                     ? publisher.publish(held.buffer, vertexBufferInterfaces,
                         IID_IDirect3DVertexBuffer8)
                     : 0);
                 if ((stride >>> 0) !== 0)
                 {
-                    fields.writeU32(stride >>> 0, held.stride ?? 0);
+                    fields.writeU32(wholeAddress(stride), held.stride ?? 0);
                 }
             }
             return hr;
@@ -2449,13 +2450,13 @@ export function createDirect3D8Seam(
             const hr = device.GetIndices(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.buffer
+                fields.writeU32(wholeAddress(out), held.buffer
                     ? publisher.publish(held.buffer, indexBufferInterfaces,
                         IID_IDirect3DIndexBuffer8)
                     : 0);
                 if ((base >>> 0) !== 0)
                 {
-                    fields.writeU32(base >>> 0, held.baseVertexIndex ?? 0);
+                    fields.writeU32(wholeAddress(base), held.baseVertexIndex ?? 0);
                 }
             }
             return hr;
@@ -2467,7 +2468,7 @@ export function createDirect3D8Seam(
         SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                memory.readMemory(entries >>> 0, PALETTE_BYTES))),
+                memory.readMemory(wholeAddress(entries), PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
             if ((out >>> 0) === 0)
@@ -2479,7 +2480,7 @@ export function createDirect3D8Seam(
             const hr = device.GetPaletteEntries(number >>> 0, held);
             if (hr === D3D_OK && held.entries)
             {
-                memory.writeMemory(out >>> 0, held.entries);
+                memory.writeMemory(wholeAddress(out), held.entries);
             }
             return hr;
         },
@@ -2497,7 +2498,7 @@ export function createDirect3D8Seam(
             const hr = device.GetCurrentTexturePalette(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.number ?? 0);
+                fields.writeU32(wholeAddress(out), held.number ?? 0);
             }
             return hr;
         },
@@ -2526,7 +2527,7 @@ export function createDirect3D8Seam(
                 return D3DERR_INVALIDCALL;
             }
             const length = declarationLength(
-                index=>fields.readU32((declaration >>> 0) + index * 4));
+                index=>fields.readU32(wholeAddress(declaration) + index * 4));
             const tokens = (code >>> 0) === 0 ? null : readFunction(code >>> 0);
             if (length < 0 || ((code >>> 0) !== 0 && !tokens))
             {
@@ -2538,7 +2539,7 @@ export function createDirect3D8Seam(
                 held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -2586,7 +2587,7 @@ export function createDirect3D8Seam(
             const hr = device.GetVertexShader(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -2606,7 +2607,7 @@ export function createDirect3D8Seam(
             const hr = device.CreatePixelShader(tokens, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -2649,7 +2650,7 @@ export function createDirect3D8Seam(
             const hr = device.GetPixelShader(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.handle ?? 0);
+                fields.writeU32(wholeAddress(out), held.handle ?? 0);
             }
             return hr;
         },
@@ -3108,7 +3109,7 @@ export function createDirect3D8Seam(
             {
                 // Cleared, because a caller checks the pointer it passed as
                 // often as it checks the result.
-                fields.writeU32(out >>> 0, 0);
+                fields.writeU32(wholeAddress(out), 0);
                 return hr;
             }
             if (allocate)

@@ -24,6 +24,7 @@ import { GL } from '../opengl/constants.js';
 import { imageBytes, rowLayout, unpackImage } from '../opengl/texture.js';
 import { packImage } from '../opengl/context-pixels.js';
 import { GLU } from './quadric.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * RGBA texels resampled from one size to another, each output texel the
@@ -137,7 +138,8 @@ export function createImages(host){
         {
             return GLU.INVALID_ENUM;
         }
-        const texels = unpackImage(host.readMemory(address >>> 0, needed), width, height, format,
+        const texels = unpackImage(host.readMemory(wholeAddress(address), needed), width, height,
+            format,
             type, unpack);
         return texels ?? GLU.INVALID_ENUM;
     };
@@ -290,7 +292,7 @@ export function createImages(host){
             const row = widthOut * layout.pixelBytes;
             for (let y = 0; y < heightOut; y++)
             {
-                host.writeMemory((dataOut >>> 0) + (pack.skipRows + y) * layout.stride
+                host.writeMemory(wholeAddress(dataOut) + (pack.skipRows + y) * layout.stride
                     + pack.skipPixels * layout.pixelBytes,
                 packed.subarray(y * layout.stride, y * layout.stride + row));
             }

@@ -104,6 +104,7 @@ import { D3DTSS9 } from '../d3d9/samplerstates.js';
 import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * Every interface here is its object's IUnknown: one inheritance chain, one
@@ -630,7 +631,7 @@ export function createDirect3D9Seam(
      */
     const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
         ? null
-        : memory.readMemory(pointer >>> 0, length));
+        : memory.readMemory(wholeAddress(pointer), length));
 
     /** A colour in a material is four floats, and a material is four of those plus a power. */
     const readMaterial = (/** @type {number} */ pointer)=>{
@@ -736,7 +737,7 @@ export function createDirect3D9Seam(
             bytes[at + 6] = element.Usage & 0xff;
             bytes[at + 7] = element.UsageIndex & 0xff;
         });
-        memory.writeMemory(address >>> 0, bytes);
+        memory.writeMemory(wholeAddress(address), bytes);
     };
 
     /**
@@ -1350,7 +1351,7 @@ export function createDirect3D9Seam(
                 /** @type {{ elements?: any[], count?: number }} */
                 const held = {};
                 const hr = declaration.GetDeclaration(held, (elements >>> 0) !== 0);
-                fields.writeU32(count >>> 0, held.count ?? 0);
+                fields.writeU32(wholeAddress(count), held.count ?? 0);
                 if (hr === D3D_OK && held.elements)
                 {
                     writeElements(elements >>> 0, held.elements);
@@ -1376,8 +1377,8 @@ export function createDirect3D9Seam(
             /** @type {{ bytes?: number, tokens?: Uint32Array }} */
             const held = {};
             const hr = shader.GetFunction(held,
-                (data >>> 0) === 0 ? null : fields.readU32(size >>> 0));
-            fields.writeU32(size >>> 0, held.bytes ?? 0);
+                (data >>> 0) === 0 ? null : fields.readU32(wholeAddress(size)));
+            fields.writeU32(wholeAddress(size), held.bytes ?? 0);
             if (hr === D3D_OK && held.tokens)
             {
                 writeDwords(data >>> 0, held.tokens);
@@ -1544,7 +1545,8 @@ export function createDirect3D9Seam(
                     const wide = query.type === D3DQUERYTYPE_OCCLUSION ? 8 : 4;
                     const bytes = new Uint8Array(new Uint32Array([
                         Math.min(held.value, 0xffffffff) >>> 0, 0]).buffer);
-                    memory.writeMemory(data >>> 0, bytes.subarray(0, Math.min(wide, size >>> 0)));
+                    memory.writeMemory(wholeAddress(data), bytes.subarray(0, Math.min(wide,
+                        size >>> 0)));
                 }
                 return hr;
             };
@@ -1714,7 +1716,8 @@ export function createDirect3D9Seam(
      * @param {number} address @param {number} rotation  Where the rotation goes, or 0.
      */
     const writeDisplayModeEx = (address, rotation)=>{
-        if ((address >>> 0) === 0 || fields.readU32(address >>> 0) !== D3DDISPLAYMODEEX.SIZE)
+        if ((address >>> 0) === 0
+            || fields.readU32(wholeAddress(address)) !== D3DDISPLAYMODEEX.SIZE)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -1728,7 +1731,7 @@ export function createDirect3D9Seam(
         });
         if ((rotation >>> 0) !== 0)
         {
-            fields.writeU32(rotation >>> 0, D3DDISPLAYROTATION_IDENTITY);
+            fields.writeU32(wholeAddress(rotation), D3DDISPLAYROTATION_IDENTITY);
         }
         return D3D_OK;
     };
@@ -1749,7 +1752,7 @@ export function createDirect3D9Seam(
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    fields.writeU32(out >>> 0, chain.presentCount ?? 0);
+                    fields.writeU32(wholeAddress(out), chain.presentCount ?? 0);
                     return D3D_OK;
                 },
                 // The statistics are the display's refreshes, which nothing
@@ -1803,7 +1806,7 @@ export function createDirect3D9Seam(
             return 0;
         }
         return device?.extended && (pool >>> 0) === D3DPOOL.SYSTEMMEM
-            ? fields.readU32(shared >>> 0) >>> 0 : null;
+            ? fields.readU32(wholeAddress(shared)) >>> 0 : null;
     };
 
     /** How wide each index a draw reads is. */
@@ -2490,8 +2493,8 @@ export function createDirect3D9Seam(
             }
             const hr = device.SetViewport({
                 ...fields.readStruct(pointer >>> 0, D3DVIEWPORT9, ['MinZ', 'MaxZ']),
-                MinZWord: fields.readU32((pointer >>> 0) + 16),
-                MaxZWord: fields.readU32((pointer >>> 0) + 20),
+                MinZWord: fields.readU32(wholeAddress(pointer) + 16),
+                MaxZWord: fields.readU32(wholeAddress(pointer) + 20),
             });
             shadowOf(device)?.remirror({ viewport: true });
             return hr;
@@ -2569,7 +2572,7 @@ export function createDirect3D9Seam(
             const hr = device.GetLightEnable(index >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.enabled ?? 0);
+                fields.writeU32(wholeAddress(out), held.enabled ?? 0);
             }
             return hr;
         },
@@ -2609,7 +2612,7 @@ export function createDirect3D9Seam(
             const hr = device.GetRenderState(state >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.value ?? 0);
+                fields.writeU32(wholeAddress(out), held.value ?? 0);
             }
             return hr;
         },
@@ -2715,7 +2718,7 @@ export function createDirect3D9Seam(
             const hr = device.GetTextureStageState(stage >>> 0, type >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0 && held.value !== undefined)
             {
-                fields.writeU32(out >>> 0, held.value);
+                fields.writeU32(wholeAddress(out), held.value);
             }
             return hr;
         },
@@ -2733,7 +2736,7 @@ export function createDirect3D9Seam(
             const hr = device.GetSamplerState(sampler >>> 0, type >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.value ?? 0);
+                fields.writeU32(wholeAddress(out), held.value ?? 0);
             }
             return hr;
         },
@@ -2753,7 +2756,7 @@ export function createDirect3D9Seam(
             const hr = device.ValidateDevice(held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.passes ?? 1);
+                fields.writeU32(wholeAddress(out), held.passes ?? 1);
             }
             return hr;
         },
@@ -2764,7 +2767,7 @@ export function createDirect3D9Seam(
         SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                memory.readMemory(entries >>> 0, PALETTE_BYTES))),
+                memory.readMemory(wholeAddress(entries), PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
             if ((out >>> 0) === 0)
@@ -2776,7 +2779,7 @@ export function createDirect3D9Seam(
             const hr = device.GetPaletteEntries(number >>> 0, held);
             if (hr === D3D_OK && held.entries)
             {
-                memory.writeMemory(out >>> 0, held.entries);
+                memory.writeMemory(wholeAddress(out), held.entries);
             }
             return hr;
         },
@@ -2794,7 +2797,7 @@ export function createDirect3D9Seam(
             const hr = device.GetCurrentTexturePalette(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.number ?? 0);
+                fields.writeU32(wholeAddress(out), held.number ?? 0);
             }
             return hr;
         },
@@ -2946,7 +2949,7 @@ export function createDirect3D9Seam(
             const hr = device.GetFVF(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.fvf ?? 0);
+                fields.writeU32(wholeAddress(out), held.fvf ?? 0);
             }
             return hr;
         },
@@ -3064,11 +3067,11 @@ export function createDirect3D9Seam(
                     : 0);
                 if ((offset >>> 0) !== 0)
                 {
-                    fields.writeU32(offset >>> 0, held.offset ?? 0);
+                    fields.writeU32(wholeAddress(offset), held.offset ?? 0);
                 }
                 if ((stride >>> 0) !== 0)
                 {
-                    fields.writeU32(stride >>> 0, held.stride ?? 0);
+                    fields.writeU32(wholeAddress(stride), held.stride ?? 0);
                 }
             }
             return hr;
@@ -3088,7 +3091,7 @@ export function createDirect3D9Seam(
             const hr = device.GetStreamSourceFreq(index >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out >>> 0, held.frequency ?? 1);
+                fields.writeU32(wholeAddress(out), held.frequency ?? 1);
             }
             return hr;
         },
@@ -3278,7 +3281,7 @@ export function createDirect3D9Seam(
             /** @type {{ priority?: number }} */
             const held = {};
             const hr = device.GetGPUThreadPriority(held);
-            fields.writeU32(out >>> 0, (held.priority ?? 0) >>> 0);
+            fields.writeU32(wholeAddress(out), (held.priority ?? 0) >>> 0);
             return hr;
         },
         /** @param {any} device @param {number[]} args */
@@ -3298,7 +3301,7 @@ export function createDirect3D9Seam(
             /** @type {{ latency?: number }} */
             const held = {};
             const hr = device.GetMaximumFrameLatency(held);
-            fields.writeU32(out >>> 0, held.latency ?? 0);
+            fields.writeU32(wholeAddress(out), held.latency ?? 0);
             return hr;
         },
         /** @param {any} device @param {number[]} args */
@@ -3612,7 +3615,7 @@ export function createDirect3D9Seam(
             const hr = root.CheckDeviceMultiSampleType(type >>> 0, held);
             if (hr === D3D_OK && (out >>> 0) !== 0)
             {
-                fields.writeU32(out >>> 0, held.qualityLevels ?? 1);
+                fields.writeU32(wholeAddress(out), held.qualityLevels ?? 1);
             }
             return hr;
         },
@@ -3778,7 +3781,7 @@ export function createDirect3D9Seam(
         if (result === D3D_OK)
         {
             lastDevice = held.device;
-            devicePublished?.(fields.readU32(out >>> 0));
+            devicePublished?.(fields.readU32(wholeAddress(out)));
         }
         return andThen(taken, ()=>result);
     };
@@ -3824,7 +3827,7 @@ export function createDirect3D9Seam(
                 RefreshRate: listed.refresh,
                 Format: (filter >>> 0) === 0
                     ? D3DFMT.X8R8G8B8
-                    : fields.readU32((filter >>> 0) + D3DDISPLAYMODEFILTER.Format),
+                    : fields.readU32(wholeAddress(filter) + D3DDISPLAYMODEFILTER.Format),
                 ScanLineOrdering: D3DSCANLINEORDERING_PROGRESSIVE,
             });
             return D3D_OK;
@@ -3856,8 +3859,8 @@ export function createDirect3D9Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            fields.writeU32(out >>> 0, ADAPTER_LUID);
-            fields.writeU32((out >>> 0) + 4, 0);
+            fields.writeU32(wholeAddress(out), ADAPTER_LUID);
+            fields.writeU32(wholeAddress(out) + 4, 0);
             return D3D_OK;
         },
     };
