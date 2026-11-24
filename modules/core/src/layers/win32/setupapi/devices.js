@@ -28,6 +28,7 @@
 
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { msToFileTime } from '../kernel32/filetime.js';
+import { VIDEO_DEVICE_ID } from '../devices.js';
 
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const REG_SZ = 1;
@@ -73,7 +74,7 @@ const STANDARD_CLASSES = Object.freeze([
 /** The hardware every machine here has, present from the start. */
 const MACHINE_DEVICES = Object.freeze([
     {
-        id: 'PCI\\VEN_0000&DEV_0000&SUBSYS_00000000&REV_00\\0000',
+        id: VIDEO_DEVICE_ID,
         classGuid: '{4d36e968-e325-11ce-bfc1-08002be10318}',
         className: 'Display',
         description: 'WebGPU Display Adapter',

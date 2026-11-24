@@ -13,6 +13,7 @@ import {
     IID_IWBEM_LOCATOR, IID_IWBEM_SERVICES, WBEM_SCHEMAS, machineClasses, registerWbemClasses,
 } from './wbem.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
+import { VIDEO_DEVICE_ID } from '../devices.js';
 
 function setup(){
     const bytes = new Uint8Array(0x10000);
@@ -150,13 +151,22 @@ test('a program reads the video controller\'s AdapterRAM the way it asks for it'
     const bstr = host.view.getUint32(variant + 8, true);
     assert.ok(host.view.getUint32(bstr - 4, true) > 0);
 
+    // Its Plug and Play ID is SetupAPI's: a program parses it for the card and
+    // went on with NULL into a null pointer.
+    assert.equal(host.call(instance, 'Get', [host.wide('PNPDeviceID'), 0, variant, 0, 0]), 0);
+    assert.equal(host.view.getUint16(variant, true), 8, 'VT_BSTR');
+    const id = host.view.getUint32(variant + 8, true);
+    assert.equal(host.view.getUint32(id - 4, true), 2 * VIDEO_DEVICE_ID.length);
+    assert.equal(String.fromCharCode(...Array.from({ length: VIDEO_DEVICE_ID.length },
+        (_, i)=>host.view.getUint16(id + 2 * i, true))), VIDEO_DEVICE_ID);
+
     // One with no value kept is NULL, as WMI answers a property without one,
     // and said: an empty VARIANT reads to a client as a string.
-    assert.equal(host.call(instance, 'Get', [host.wide('PNPDeviceID'), 0, variant, OUT, 0]), 0);
+    assert.equal(host.call(instance, 'Get', [host.wide('InfFilename'), 0, variant, OUT, 0]), 0);
     assert.equal(host.view.getUint16(variant, true), 1, 'VT_NULL');
     assert.equal(host.view.getUint32(OUT, true), 8, 'CIM_STRING');
     assert.deepEqual(host.reported,
-        ['IWbemClassObject::Get: no value kept for PNPDeviceID; it reads as NULL']);
+        ['IWbemClassObject::Get: no value kept for InfFilename; it reads as NULL']);
 });
 
 test('a WQL query names its class; another namespace or class is refused or empty, and said', ()=>{

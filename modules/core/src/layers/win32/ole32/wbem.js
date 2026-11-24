@@ -26,7 +26,7 @@ import { DESCRIPTOR_PREFIX, FADF_HAVEVARTYPE } from '../oleaut32/vartypes.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
 import { CPUID, PROCESSOR, PROCESSOR_IDENTIFIER } from '../kernel32/processor.js';
-import { SOUND_ADAPTER_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
+import { SOUND_ADAPTER_NAME, VIDEO_ADAPTER_NAME, VIDEO_DEVICE_ID } from '../devices.js';
 import { wholeAddress } from '../common/pointers.js';
 
 export const CLSID_WBEM_LOCATOR = '{4590F811-1D3A-11D0-891F-00AA004B2E24}';
@@ -263,6 +263,8 @@ export function machineClasses(
         }],
         win32_videocontroller: [{
             adapterram: [CIM_UINT32, ADAPTER_RAM],
+            deviceid: [CIM_STRING, 'VideoController1'],
+            pnpdeviceid: [CIM_STRING, VIDEO_DEVICE_ID],
             name: [CIM_STRING, ADAPTER_NAME],
             caption: [CIM_STRING, ADAPTER_NAME],
             description: [CIM_STRING, ADAPTER_NAME],

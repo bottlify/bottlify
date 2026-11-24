@@ -15,6 +15,11 @@
 export const VIDEO_ADAPTER_NAME = 'Bottlify WebGPU Video Adapter';
 export const SOUND_ADAPTER_NAME = 'Bottlify Sound Adapter';
 /**
+ * The video adapter's Plug and Play instance ID: SetupAPI's device and WMI's
+ * PNPDeviceID, which a program parses for the card's vendor and device.
+ */
+export const VIDEO_DEVICE_ID = 'PCI\\VEN_0000&DEV_0000&SUBSYS_00000000&REV_00\\0000';
+/**
  * The sound adapter's DirectSound device GUID: DirectSoundEnumerate,
  * GetDeviceID, devenum's DSGuid, the endpoint's GUID. A random one, as a real
  * device's is, every byte of it in play: a program that compared the second
