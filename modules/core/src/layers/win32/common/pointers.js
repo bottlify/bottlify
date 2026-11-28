@@ -100,29 +100,6 @@ export function pointerWidth(size = 4){
 export const pointerArg = (args, index)=>(args.high?.[index] ?? 0) * 2 ** 32
     + (args[index] >>> 0);
 
-/**
- * A pointer of a host's width read and written in guest memory, whole, through
- * the host's own `readMemory` and `writeMemory`: what a library given those two
- * and a pointer size uses for every pointer-sized field it reads or answers
- * through, rather than a dword of its own and a zero beside it.
- *
- * @param {{ readMemory: (address: number, length: number) => Uint8Array,
- *     writeMemory: (address: number, bytes: Uint8Array) => void }} host
- * @param {number} [size]  4 or 8
- * @returns {{ read: (address: number) => number,
- *     write: (address: number, value: number) => void }}
- */
-export function pointerIo(host, size = 4){
-    const width = pointerWidth(size);
-    return {
-        read: address=>{
-            const bytes = host.readMemory(address, width.size);
-            return width.get(new DataView(bytes.buffer, bytes.byteOffset, width.size), 0);
-        },
-        write: (address, value)=>host.writeMemory(address, width.bytes(value)),
-    };
-}
-
 /** The highest address a program may hold on 32-bit Windows, or one not large-address aware. */
 const LOW_USER_TOP = 0x7ffeffff;
 

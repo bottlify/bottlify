@@ -6,15 +6,14 @@
 
 /**
  * What every family of GDI+'s flat API shares: its status codes, the one
- * table of objects its handles name, and guest memory read and written in
- * the shapes the API passes - REALs, points, rectangles, pointers.
+ * table of objects its handles name, and the arrays of REALs, INTs and
+ * points the API passes, read and written through the guest port.
  *
  * An object is held by kind ('matrix', 'path', 'brush'...): a handle of
  * another kind is no object to a call, which answers InvalidParameter as
  * GDI+ answers a pointer it does not recognise.
  */
 
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
 
 /** GpStatus (gdiplustypes.h). */
@@ -33,9 +32,7 @@ const HANDLE_STRIDE = 16;
 
 /**
  * @typedef {Object} KitHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {4 | 8} [pointerSize]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(api: string, detail: string, kind?: string) => void} [divergence]
  */
 
@@ -43,7 +40,7 @@ const HANDLE_STRIDE = 16;
  * @param {KitHost} host
  */
 export function createKit(host){
-    const pointer = pointerWidth(host.pointerSize ?? 4);
+    const { guest } = host;
     /** @type {Map<number, { kind: string, value: any }>} */
     const objects = new Map();
     /** The divergences said: each once. @type {Set<string>} */
@@ -56,16 +53,9 @@ export function createKit(host){
         return made;
     };
 
-    /** @param {number} address @param {Uint8Array} bytes */
-    const write = (address, bytes)=>host.writeMemory(wholeAddress(address), bytes);
-    /** @param {number} address @param {number} length */
-    const read = (address, length)=>host.readMemory(wholeAddress(address), length).slice();
-    /** @param {number} address @param {number} length */
-    const view = (address, length)=>new DataView(read(address, length).buffer);
-
     const kit = {
         Status,
-        pointer,
+        guest,
         handle,
 
         /**
@@ -77,9 +67,9 @@ export function createKit(host){
         add(kind, value, out = 0){
             const made = handle();
             objects.set(made, { kind, value });
-            if ((out >>> 0) !== 0)
+            if (out)
             {
-                kit.putPointer(out, made);
+                guest.setPtr(out, made);
             }
             return made;
         },
@@ -112,44 +102,14 @@ export function createKit(host){
         /** A REAL's bits, to hand back where a REAL is returned. @param {number} value */
         bits: floatBits,
 
-        read,
-        write,
-        view,
-        /** @param {number} address */
-        u32: address=>view(address, 4).getUint32(0, true),
-        /** @param {number} address */
-        i32: address=>view(address, 4).getInt32(0, true),
-        /** @param {number} address */
-        f32: address=>view(address, 4).getFloat32(0, true),
-        /** @param {number} address @param {number} count */
-        f32s(address, count){
-            const data = view(address, count * 4);
-            return Array.from({ length: count }, (_, at)=>data.getFloat32(at * 4, true));
-        },
-        /** @param {number} address @param {number} count */
-        i32s(address, count){
-            const data = view(address, count * 4);
-            return Array.from({ length: count }, (_, at)=>data.getInt32(at * 4, true));
-        },
-        /** @param {number} address @param {number} value */
-        putU32: (address, value)=>write(address,
-            new Uint8Array(Uint32Array.of(value >>> 0).buffer)),
-        /** @param {number} address @param {number} value */
-        putI32: (address, value)=>write(address, new Uint8Array(Int32Array.of(value | 0).buffer)),
-        /** @param {number} address @param {number} value */
-        putF32: (address, value)=>write(address, new Uint8Array(Float32Array.of(value).buffer)),
+        /** `count` REALs, as an array of them is passed. @param {number} address @param {number} count */
+        f32s: (address, count)=>Array.from({ length: count }, (_, at)=>guest.f32(address + at * 4)),
+        /** `count` INTs. @param {number} address @param {number} count */
+        i32s: (address, count)=>Array.from({ length: count }, (_, at)=>guest.i32(address + at * 4)),
         /** @param {number} address @param {number[]} values */
-        putF32s: (address, values)=>write(address,
-            new Uint8Array(Float32Array.from(values).buffer)),
-        /** @param {number} address @param {number[]} values */
-        putI32s: (address, values)=>write(address, new Uint8Array(Int32Array.from(values).buffer)),
-        /** @param {number} address @param {number} value */
-        putPointer: (address, value)=>write(address, pointer.bytes(value)),
-        /** @param {number} address */
-        pointerAt: address=>pointer.get(view(address, pointer.size), 0),
-        /** A BOOL out-parameter. @param {number} address @param {boolean} value */
-        putBool: (address, value)=>write(address,
-            new Uint8Array(Uint32Array.of(value ? 1 : 0).buffer)),
+        putF32s(address, values){
+            values.forEach((value, at)=>guest.setF32(address + at * 4, value));
+        },
 
         /**
          * Points the caller passed: `count` of them, REALs or INTs, as
@@ -170,7 +130,7 @@ export function createKit(host){
             const flat = points.flat();
             if (integers)
             {
-                kit.putI32s(address, flat.map(value=>Math.round(value)));
+                guest.set32s(address, flat.map(value=>Math.round(value)));
             }
             else
             {
@@ -199,11 +159,6 @@ export function createKit(host){
 
 /** @typedef {ReturnType<typeof createKit>} Kit */
 
-/**
- * An export: its argument bytes at 32 bits and what it does.
- *
- * @param {number} argBytes @param {(args: number[]) => any} handler
- */
 /**
  * An export: its 32-bit argument bytes, its handler, and the arguments that
  * are not a dword by value (`floats`: a REAL, which an x86-64 caller passes

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createMmioFunctions } from './mmio.js';
 import { fakeVolume } from '../msvcrt/stdio.test.js';
 import { fakeHandles, fakeMemory } from '../msvcrt/harness.test.js';
@@ -72,13 +73,7 @@ function build(options = {}){
     /** @type {string[]} */
     const diverged = [];
     const fns = /** @type {any} */ (createMmioFunctions({
-        readMemory: (address, length)=>{
-            assert.ok(address >= end || address + length <= end, `read of ${length} bytes at`
-                + ` 0x${address.toString(16)} runs past the end of an allocation`);
-            return memory.readMemory(address, length);
-        },
-        writeMemory: memory.writeMemory,
-        readCString: memory.readCString,
+        guest: guestOver(memory.bytes, 4, end ? [end] : []),
         files,
         handles,
         ...(options.call ? { call: options.call, callerThread: ()=>'the caller' } : {}),

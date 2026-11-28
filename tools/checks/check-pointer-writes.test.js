@@ -32,10 +32,9 @@ test('a reader of its own is found too, a block body read to its end', ()=>{
     ].join('\n')).length, 1);
 });
 
-test('a reader or writer handing its work to the memory layer or pointerIo passes', ()=>{
+test('a reader or writer handing its work to the memory layer or the guest passes', ()=>{
     for (const text of [
         '    const writePointer = (address, value)=>fields.writePointer(address, value, 8);',
-        '    const { read: readPointer, write: writePointer } = pointerIo(host, 8);',
         '    const readPointer = address=>{\n        const bytes = host.readMemory(address, 8);\n'
             + '        return width.get(new DataView(bytes.buffer), 0);\n    };',
         '    writePointer: (address, value, bytes)=>memory.writePointer(address, value, bytes),',

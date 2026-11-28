@@ -18,10 +18,8 @@
  * before it falls back to its own code.
  */
 
-import { charactersOf, readToTerminator } from '../common/scan-windows.js';
 import { createAes } from '../crypto/aes.js';
 import { createMd4, createMd5, createSha1, createSha256 } from '../crypto/digest.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 const STATUS_SUCCESS = 0;
@@ -86,8 +84,6 @@ const MAX_NAME = 64;
 
 /**
  * @typedef {Object} BcryptHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
  * @property {import('../common/guest.js').Guest} guest
  */
 
@@ -99,11 +95,12 @@ const MAX_NAME = 64;
  *
  * @param {BcryptHost} host @param {number} buffer @param {number} count
  */
-const fillRandom = (host, buffer, count)=>host.guest.setMade(wholeAddress(buffer), count,
+const fillRandom = (host, buffer, count)=>host.guest.setMade(buffer, count,
     chunk=>void crypto.getRandomValues(chunk));
 
 /** @param {BcryptHost} host */
 export function createBcryptFunctions(host){
+    const { guest } = host;
     /** @type {Map<number, { name: string, hmac: boolean, chaining?: string }>} */
     const algorithms = new Map();
     /**
@@ -127,9 +124,6 @@ export function createBcryptFunctions(host){
         next += HANDLE_STRIDE;
         return made;
     };
-    /** @param {number} address @param {number} value */
-    const putU32 = (address, value)=>host.writeMemory(address,
-        new Uint8Array(Uint32Array.of(value).buffer));
     /** A new digest of a hash algorithm. @param {string} name */
     const digestOf = name=>/** @type {() => import('../crypto/digest.js').Digest} */ (
         HASHES.get(name))();
@@ -152,14 +146,14 @@ export function createBcryptFunctions(host){
         {
             return STATUS_INVALID_HANDLE;
         }
-        if ((result >>> 0) === 0)
+        if (!result)
         {
             return STATUS_INVALID_PARAMETER;
         }
-        const length = wholeAddress(inputLength);
+        const length = inputLength;
         const padded = (flags & BCRYPT_BLOCK_PADDING) !== 0;
         const cbc = held.chaining === 'ChainingModeCBC';
-        const chained = cbc && (iv >>> 0) !== 0;
+        const chained = cbc && iv !== 0;
         if (chained && (ivLength >>> 0) !== AES_BLOCK)
         {
             return STATUS_INVALID_PARAMETER;
@@ -170,22 +164,22 @@ export function createBcryptFunctions(host){
         }
         const needed = encrypting && padded
             ? (Math.floor(length / AES_BLOCK) + 1) * AES_BLOCK : length;
-        if ((output >>> 0) === 0)
+        if (!output)
         {
-            putU32(wholeAddress(result), needed);
+            guest.set32(result, needed);
             return STATUS_SUCCESS;
         }
         const data = new Uint8Array(needed);
         if (length > 0)
         {
-            data.set(host.readMemory(wholeAddress(input), length));
+            data.set(guest.view(input, length));
         }
         if (encrypting && padded)
         {
             data.fill(needed - length, length);
         }
         /** @type {Uint8Array} */
-        let chain = chained ? host.readMemory(wholeAddress(iv), AES_BLOCK).slice()
+        let chain = chained ? guest.snapshot(iv, AES_BLOCK)
             : new Uint8Array(AES_BLOCK);
         const out = new Uint8Array(needed);
         for (let at = 0; at < needed; at += AES_BLOCK)
@@ -216,22 +210,19 @@ export function createBcryptFunctions(host){
             }
             size = needed - pad;
         }
-        putU32(wholeAddress(result), size);
+        guest.set32(result, size);
         if ((room >>> 0) < size)
         {
             return STATUS_BUFFER_TOO_SMALL;
         }
-        host.writeMemory(wholeAddress(output), out.subarray(0, size));
+        guest.setBytes(output, out.subarray(0, size));
         if (chained)
         {
-            host.writeMemory(wholeAddress(iv), chain);
+            guest.setBytes(iv, chain);
         }
         return STATUS_SUCCESS;
     };
 
-    /** A wide name, up to its terminator. @param {number} address */
-    const wideName = address=>charactersOf(
-        readToTerminator(host, address >>> 0, 2, MAX_NAME).bytes, 2);
 
     return {
         /**
@@ -245,11 +236,11 @@ export function createBcryptFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([enabled])=>{
-                if (wholeAddress(enabled) === 0)
+                if (!enabled)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                host.writeMemory(wholeAddress(enabled), new Uint8Array(1));
+                guest.set8(enabled, 0);
                 return STATUS_SUCCESS;
             },
         },
@@ -265,11 +256,11 @@ export function createBcryptFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([out, id, , flags])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(id) === 0)
+                if (!out || !id)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const name = wideName(id).toUpperCase();
+                const name = guest.wstr(id, MAX_NAME * 2).toUpperCase();
                 const hmac = (flags & BCRYPT_ALG_HANDLE_HMAC_FLAG) !== 0;
                 const cipher = name === 'AES' && !hmac;
                 if (!(RNG_ALGORITHMS.has(name) && !hmac) && !HASHES.has(name) && !cipher)
@@ -279,7 +270,7 @@ export function createBcryptFunctions(host){
                 const made = handle();
                 algorithms.set(made, { name, hmac,
                     ...cipher ? { chaining: 'ChainingModeCBC' } : {} });
-                putU32(wholeAddress(out), made);
+                guest.setPtr(out, made);
                 return STATUS_SUCCESS;
             },
         },
@@ -304,7 +295,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if ((property >>> 0) === 0 || (result >>> 0) === 0)
+                if (!property || !result)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -329,7 +320,7 @@ export function createBcryptFunctions(host){
                     // BCRYPT_KEY_LENGTHS_STRUCT: 128 to 256 bits by 64.
                     KeyLengths: ()=>new Uint8Array(Uint32Array.of(128, 256, 64).buffer),
                 };
-                const which = wideName(property);
+                const which = guest.wstr(property, MAX_NAME * 2);
                 /** @type {Record<string, () => Uint8Array>} */
                 const table = name === 'AES' ? cipherProperties
                     : HASHES.has(name) ? properties : {};
@@ -338,8 +329,8 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                putU32(wholeAddress(result), value.length);
-                if ((output >>> 0) === 0)
+                guest.set32(result, value.length);
+                if (!output)
                 {
                     return STATUS_SUCCESS;
                 }
@@ -347,7 +338,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                host.writeMemory(wholeAddress(output), value);
+                guest.setBytes(output, value);
                 return STATUS_SUCCESS;
             },
         },
@@ -370,7 +361,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -380,8 +371,8 @@ export function createBcryptFunctions(host){
                 if (opened.hmac)
                 {
                     /** @type {Uint8Array} */
-                    let key = (secretLength >>> 0) === 0 ? new Uint8Array(0)
-                        : host.readMemory(wholeAddress(secret), secretLength >>> 0).slice();
+                    let key = !secretLength ? new Uint8Array(0)
+                        : guest.snapshot(secret, secretLength >>> 0);
                     if (key.length > HASH_BLOCK)
                     {
                         const long = digestOf(opened.name);
@@ -395,7 +386,7 @@ export function createBcryptFunctions(host){
                 }
                 const made = handle();
                 hashes.set(made, { algorithm: opened.name, digest, outer, finished: false });
-                putU32(wholeAddress(out), made);
+                guest.setPtr(out, made);
                 return STATUS_SUCCESS;
             },
         },
@@ -415,7 +406,7 @@ export function createBcryptFunctions(host){
                 }
                 if ((length >>> 0) > 0)
                 {
-                    held.digest.update(host.readMemory(wholeAddress(input), length >>> 0).slice());
+                    held.digest.update(guest.snapshot(input, length >>> 0));
                 }
                 return STATUS_SUCCESS;
             },
@@ -437,7 +428,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if ((length >>> 0) !== digestLength(held.algorithm) || wholeAddress(output) === 0)
+                if ((length >>> 0) !== digestLength(held.algorithm) || !output)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -449,7 +440,7 @@ export function createBcryptFunctions(host){
                     outer.update(value);
                     value = outer.digest();
                 }
-                host.writeMemory(wholeAddress(output), value);
+                guest.setBytes(output, value);
                 held.finished = true;
                 return STATUS_SUCCESS;
             },
@@ -471,14 +462,14 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
                 const made = handle();
                 hashes.set(made, { ...held, digest: held.digest.clone(),
                     outer: held.outer?.slice() ?? null });
-                putU32(wholeAddress(out), made);
+                guest.setPtr(out, made);
                 return STATUS_SUCCESS;
             },
         },
@@ -499,15 +490,16 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(property) === 0 || wholeAddress(input) === 0)
+                if (!property || !input)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                if (wideName(property) !== 'ChainingMode' || target.chaining === undefined)
+                if (guest.wstr(property, MAX_NAME * 2) !== 'ChainingMode'
+                    || target.chaining === undefined)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                const mode = charactersOf(host.readMemory(wholeAddress(input), length >>> 0), 2)
+                const mode = guest.text(input, true, length >>> 0, true)
                     .split('\0')[0];
                 if (!CHAINING_MODES.has(mode))
                 {
@@ -535,17 +527,17 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                const length = wholeAddress(secretLength);
-                if (wholeAddress(out) === 0 || wholeAddress(secret) === 0
+                const length = secretLength;
+                if (!out || !secret
                     || (length !== 16 && length !== 24 && length !== 32))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const secretBytes = host.readMemory(wholeAddress(secret), length).slice();
+                const secretBytes = guest.snapshot(secret, length);
                 const made = handle();
                 keys.set(made, { secret: secretBytes, aes: createAes(secretBytes),
                     chaining: opened.chaining });
-                putU32(wholeAddress(out), made);
+                guest.setPtr(out, made);
                 return STATUS_SUCCESS;
             },
         },
@@ -563,13 +555,13 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
                 const made = handle();
                 keys.set(made, { ...held });
-                putU32(wholeAddress(out), made);
+                guest.setPtr(out, made);
                 return STATUS_SUCCESS;
             },
         },
@@ -610,21 +602,21 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(out) === 0 || wholeAddress(input) === 0
-                    || wholeAddress(type) === 0)
+                if (!out || !input
+                    || !type)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                if ((wrapping >>> 0) !== 0 || wideName(type) !== KEY_DATA_BLOB)
+                if (wrapping !== 0 || guest.wstr(type, MAX_NAME * 2) !== KEY_DATA_BLOB)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                const length = wholeAddress(inputLength);
+                const length = inputLength;
                 if (length < KEY_DATA_BLOB_HEADER)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const blob = host.readMemory(wholeAddress(input), length).slice();
+                const blob = guest.snapshot(input, length);
                 const view = new DataView(blob.buffer);
                 const size = view.getUint32(8, true);
                 if (view.getUint32(0, true) !== KEY_DATA_BLOB_MAGIC || view.getUint32(4, true) !== 1
@@ -636,7 +628,7 @@ export function createBcryptFunctions(host){
                 const made = handle();
                 keys.set(made, { secret: secretBytes, aes: createAes(secretBytes),
                     chaining: opened.chaining });
-                putU32(wholeAddress(out), made);
+                guest.setPtr(out, made);
                 return STATUS_SUCCESS;
             },
         },
@@ -657,11 +649,11 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(type) === 0 || wholeAddress(result) === 0)
+                if (!type || !result)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                if ((wrapping >>> 0) !== 0 || wideName(type) !== KEY_DATA_BLOB)
+                if (wrapping !== 0 || guest.wstr(type, MAX_NAME * 2) !== KEY_DATA_BLOB)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
@@ -671,8 +663,8 @@ export function createBcryptFunctions(host){
                 view.setUint32(4, 1, true);
                 view.setUint32(8, held.secret.length, true);
                 blob.set(held.secret, KEY_DATA_BLOB_HEADER);
-                putU32(wholeAddress(result), blob.length);
-                if (wholeAddress(output) === 0)
+                guest.set32(result, blob.length);
+                if (!output)
                 {
                     return STATUS_SUCCESS;
                 }
@@ -680,7 +672,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                host.writeMemory(wholeAddress(output), blob);
+                guest.setBytes(output, blob);
                 return STATUS_SUCCESS;
             },
         },
@@ -737,15 +729,15 @@ export function createBcryptFunctions(host){
                 const system = (flags & BCRYPT_USE_SYSTEM_PREFERRED_RNG) !== 0;
                 const named = (generator >>> 0) === BCRYPT_RNG_ALG_HANDLE
                     || RNG_ALGORITHMS.has(algorithms.get(generator >>> 0)?.name ?? '');
-                if (system ? (generator >>> 0) !== 0 : !named)
+                if (system ? generator !== 0 : !named)
                 {
                     return system ? STATUS_INVALID_PARAMETER : STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(buffer) === 0)
+                if (!buffer)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                if ((count >>> 0) === 0)
+                if (!count)
                 {
                     return STATUS_SUCCESS;
                 }

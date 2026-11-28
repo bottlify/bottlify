@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createGdiplusFunctions } from './functions.js';
 import { encodePng } from '../user32/png.fixture.js';
 
@@ -28,15 +29,13 @@ function machine(pointerSize = 4, more = {}){
     /** @type {number[]} */
     const freed = [];
     const fns = createGdiplusFunctions({
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
-        readMemory: (address, length)=>memory.subarray(address, address + length),
+        guest: guestOver(memory, pointerSize),
         allocate: bytes=>{
             const at = heap;
             heap += Math.ceil(bytes / 16) * 16;
             return at;
         },
         free: address=>freed.push(address),
-        pointerSize,
         divergence: api=>said.push(api),
         ...more,
     });
@@ -196,14 +195,6 @@ test('GdipCreateBitmapFromFile decodes the file\'s image; a file not there or'
     /** @type {Record<string, Uint8Array>} */
     const files = { 'C:\\logo.png': png, 'C:\\text.txt': new TextEncoder().encode('no image') };
     const { memory, view, fns } = machine(4, {
-        readWideString: (/** @type {number} */ at)=>{
-            let text = '';
-            for (let i = at; view.getUint16(i, true) !== 0; i += 2)
-            {
-                text += String.fromCharCode(view.getUint16(i, true));
-            }
-            return text;
-        },
         readFile: (/** @type {string} */ path)=>files[path] ?? null,
     });
     /** @param {string} text */

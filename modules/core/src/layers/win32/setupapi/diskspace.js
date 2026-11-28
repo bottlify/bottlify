@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * Disk space lists: what a set of copies and deletes would take on each
@@ -37,12 +36,7 @@ const CLUSTER = 4096;
 
 /**
  * @typedef {Object} DiskSpaceHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, wide: boolean) => string | null} text
- *           A string argument in the call's width; null for none.
- * @property {(value: string, wide: boolean) => Uint8Array} encode
- *           A string terminated, in the call's width.
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(path: string) => string | null} fullPath  null for a path that names no file.
  * @property {(path: string) => number | null} sizeOf  A file's size, null for none.
  * @property {(code: number) => void} setLastError
@@ -61,6 +55,7 @@ const clusters = size=>Math.ceil(size / CLUSTER) * CLUSTER;
  * @param {DiskSpaceHost} host
  */
 export function createDiskSpaceFunctions(host){
+    const { guest } = host;
     /** @param {number} code @param {number} [result] */
     const fail = (code, result = 0)=>{
         host.setLastError(code);
@@ -103,20 +98,13 @@ export function createDiskSpaceFunctions(host){
         return (list.flags & SPDSL_DISALLOW_NEGATIVE_ADJUST) !== 0 ? Math.max(0, total) : total;
     };
 
-    /** @param {number} address @param {number} value */
-    const writeI64 = (address, value)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigInt64(0, BigInt(value), true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
-
     /** @param {boolean} wide */
     const create = wide=>({
         argBytes: 12,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [reserved1, reserved2, flags])=>{
             void wide;
-            if ((reserved1 >>> 0) !== 0 || (reserved2 >>> 0) !== 0 || !validFlags(flags >>> 0))
+            if (reserved1 !== 0 || reserved2 !== 0 || !validFlags(flags >>> 0))
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -130,7 +118,7 @@ export function createDiskSpaceFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, reserved1, reserved2, flags])=>{
             void wide;
-            if ((reserved1 >>> 0) !== 0 || (reserved2 >>> 0) !== 0 || (flags >>> 0) !== 0)
+            if (reserved1 !== 0 || reserved2 !== 0 || flags !== 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -161,7 +149,7 @@ export function createDiskSpaceFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const name = host.text(filePointer, wide);
+            const name = guest.optionalText(filePointer, wide);
             if (name === null || name === '')
             {
                 return fail(ERROR_INVALID_NAME);
@@ -196,7 +184,7 @@ export function createDiskSpaceFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, drivePointer, space])=>{
             // The A form asks for a drive before the list, the W form the other way.
-            const drive = host.text(drivePointer, wide);
+            const drive = guest.optionalText(drivePointer, wide);
             if (!wide && drive === null)
             {
                 return fail(ERROR_INVALID_PARAMETER);
@@ -216,9 +204,9 @@ export function createDiskSpaceFunctions(host){
             {
                 return fail(ERROR_INVALID_DRIVE);
             }
-            if ((space >>> 0) !== 0)
+            if (space !== 0)
             {
-                writeI64(space, required(list, letter));
+                guest.set64(space, required(list, letter));
             }
             return fail(0, 1);
         },
@@ -243,27 +231,24 @@ export function createDiskSpaceFunctions(host){
             for (const letter of letters)
             {
                 const needed = used + letter.length + 1;
-                if ((buffer >>> 0) !== 0 && needed > (size >>> 0) && fits)
+                if (buffer !== 0 && needed > (size >>> 0) && fits)
                 {
                     fits = false;
                     used = needed;
                     break;
                 }
-                if ((buffer >>> 0) !== 0)
+                if (buffer !== 0)
                 {
-                    host.writeMemory(wholeAddress(buffer) + used * (wide ? 2 : 1),
-                        host.encode(letter, wide));
+                    guest.setText(buffer + used * (wide ? 2 : 1), letter, wide);
                 }
                 used = needed;
             }
             const total = used + 1;
-            if ((requiredOut >>> 0) !== 0)
+            if (requiredOut !== 0)
             {
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(0, total, true);
-                host.writeMemory(wholeAddress(requiredOut), bytes);
+                guest.set32(requiredOut, total);
             }
-            if ((buffer >>> 0) === 0)
+            if (!buffer)
             {
                 return fail(0, 1);
             }
@@ -271,7 +256,7 @@ export function createDiskSpaceFunctions(host){
             {
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
-            host.writeMemory(wholeAddress(buffer) + used * (wide ? 2 : 1), host.encode('', wide));
+            guest.setText(buffer + used * (wide ? 2 : 1), '', wide);
             return fail(0, 1);
         },
     });

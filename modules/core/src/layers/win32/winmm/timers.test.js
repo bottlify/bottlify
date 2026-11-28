@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createTimerService, longTimerLoopCode, timerLoopCode } from './timers.js';
 
 const PARKED = Object.freeze({ parked: true });
@@ -54,7 +55,7 @@ function machine({ clock = false } = {}){
             free += bytes;
             return at;
         },
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         register: (name, fn)=>{
             traps[name] = fn;
             return 0x900;

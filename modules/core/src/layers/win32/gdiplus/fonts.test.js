@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createGdiplusFunctions } from './functions.js';
 
 const Ok = 0;
@@ -23,22 +24,13 @@ function machine(){
     const view = new DataView(memory.buffer);
     let heap = 0x10000;
     const fns = createGdiplusFunctions({
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
-        readMemory: (address, length)=>memory.subarray(address, address + length),
+        guest: guestOver(memory),
         allocate: bytes=>{
             const at = heap;
             heap += Math.ceil(bytes / 16) * 16;
             return at;
         },
         free: ()=>{},
-        readWideString: address=>{
-            let text = '';
-            for (let at = address; view.getUint16(at, true) !== 0; at += 2)
-            {
-                text += String.fromCharCode(view.getUint16(at, true));
-            }
-            return text;
-        },
     });
     /** @param {number} at @param {string} text */
     const putWide = (at, text)=>{

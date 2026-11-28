@@ -2408,7 +2408,7 @@ export function createWin32Module(){
             const waveNotices = createNoticeThread({
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2436,7 +2436,7 @@ export function createWin32Module(){
                 trap: '<mfplat-queue>',
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2459,7 +2459,7 @@ export function createWin32Module(){
                 trap: '<quartz-stream>',
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2492,7 +2492,7 @@ export function createWin32Module(){
                     trap: `<${name}>`,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
-                    writeMemory,
+                    guest,
                     register: (trapName, fn)=>bridge.register(trapName, fn),
                     /** @param {{ entry: number, name: string }} options */
                     createThread: options=>{
@@ -2540,7 +2540,7 @@ export function createWin32Module(){
                 long: pointerSize === 8,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2594,8 +2594,7 @@ export function createWin32Module(){
             // machine, which has to move the play cursor from outside a guest call.
             const winmm = createWinmmFunctions({
                 timers: mmTimers,
-                readMemory,
-                writeMemory,
+                guest,
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>quartz.film(),
@@ -4885,7 +4884,7 @@ export function createWin32Module(){
                     ...winmm.table,
                     // The files a program reads its sounds from are the volume's.
                     ...createMmioFunctions({
-                        readMemory, writeMemory, readCString, files: volume,
+                        guest, files: volume,
                         // A file the program opened itself and hands mmio by its
                         // handle is kernel32's, and closes as CloseHandle closes it.
                         handles: {
@@ -5218,12 +5217,11 @@ export function createWin32Module(){
                         .handler([0x40, bytes])) }),
                 'pdh.dll': ()=>createPdhFunctions({ writeMemory }),
                 // CNG's generator, where a program built for Vista on takes its seeds.
-                'bcrypt.dll': ()=>createBcryptFunctions({ writeMemory, readMemory, guest }),
+                'bcrypt.dll': ()=>createBcryptFunctions({ guest }),
                 // GDI+'s bitmaps over guest memory; its codecs and drawing say they are not here.
-                'gdiplus.dll': ()=>createGdiplusFunctions({ writeMemory, readMemory, pointerSize,
+                'gdiplus.dll': ()=>createGdiplusFunctions({ guest,
                     allocate: bytes=>allocator.allocate(bytes),
-                    free: address=>allocator.free(address),
-                    readWideString: address=>readWideString(address, 0x8000),
+                    free: address=>allocator.free(wholeAddress(address)),
                     readFile: readVolumeFile,
                     writeFile: (path, bytes)=>{
                         const node = volume.open(path,
@@ -5270,8 +5268,7 @@ export function createWin32Module(){
                 'combase.dll': ()=>createCombaseFunctions({ readMemory, writeMemory,
                     allocate: bytes=>heap.allocate(bytes), free: address=>heap.free(address),
                     divergence: config?.divergence }),
-                'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ writeMemory,
-                    readMemory, guest }),
+                'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ guest }),
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
                 'Secur32.dll': ()=>createSecur32Functions({ writeMemory, readMemory,
@@ -5506,11 +5503,7 @@ export function createWin32Module(){
                 // volume every file call uses; a queue's notifications go to the
                 // program's own callback on the thread that asked.
                 'SETUPAPI.dll': ()=>createSetupapiFunctions({
-                    pointerSize,
-                    readMemory,
-                    writeMemory,
-                    readCString,
-                    readWideString,
+                    guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     files: volume,

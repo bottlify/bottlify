@@ -588,6 +588,7 @@ const warp = (corners, [sx, sy, sw, sh], bilinear)=>{
  * @param {{ elements: (at: number) => (import('./matrix.js').Elements | undefined) }} matrices
  */
 export function createPathFunctions(kit, matrices){
+    const { guest } = kit;
     const { InvalidParameter, Ok, OutOfMemory, InsufficientBuffer } = Status;
     /** @param {number} at @returns {Path | undefined} */
     const get = at=>kit.get(at, 'path');
@@ -700,14 +701,14 @@ export function createPathFunctions(kit, matrices){
      *
      * @param {number} address @param {number} count @param {boolean} integers @param {number} least
      */
-    const pointsOf = (address, count, integers, least)=>((address >>> 0) === 0
+    const pointsOf = (address, count, integers, least)=>(!address
         || (count | 0) < least ? null : kit.points(address, count | 0, integers));
     /**
      * @param {number} address @param {number} count @param {boolean} integers
      * @returns {number[][] | null}
      */
     const rectsOf = (address, count, integers)=>{
-        if ((address >>> 0) === 0 || (count | 0) <= 0)
+        if (!address || (count | 0) <= 0)
         {
             return null;
         }
@@ -723,16 +724,16 @@ export function createPathFunctions(kit, matrices){
      * @param {number} fill @param {number} out @param {boolean} integers
      */
     const createFrom = (address, typesAt, count, fill, out, integers)=>{
-        if ((address >>> 0) === 0 || (typesAt >>> 0) === 0 || (out >>> 0) === 0)
+        if (!address || !typesAt || !out)
         {
             return InvalidParameter;
         }
         if ((count | 0) <= 0)
         {
-            kit.putPointer(out, 0);
+            guest.setPtr(out, 0);
             return OutOfMemory;
         }
-        const types = [...kit.read(typesAt, count | 0)];
+        const types = [...guest.snapshot(typesAt, count | 0)];
         types[0] = types[0] & ~PathPointTypePathTypeMask | PathPointTypeStart;
         const path = emptyPath(fill);
         if (wellFormed(types))
@@ -749,7 +750,7 @@ export function createPathFunctions(kit, matrices){
      * @param {Path} path @param {number} address @param {number} count @param {boolean} integers
      */
     const getPoints = (path, address, count, integers)=>{
-        if ((address >>> 0) === 0 || (count | 0) <= 0)
+        if (!address || (count | 0) <= 0)
         {
             return InvalidParameter;
         }
@@ -768,12 +769,12 @@ export function createPathFunctions(kit, matrices){
      * @param {boolean} integers
      */
     const worldBounds = (path, out, matrix, pen, integers)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
-        const m = (matrix >>> 0) === 0 ? null : matrices.elements(matrix);
-        if ((matrix >>> 0) !== 0 && !m)
+        const m = !matrix ? null : matrices.elements(matrix);
+        if (matrix !== 0 && !m)
         {
             return InvalidParameter;
         }
@@ -784,7 +785,7 @@ export function createPathFunctions(kit, matrices){
         const corners = [[left, top], [left + w, top], [left, top + h], [left + w, top + h]];
         let [x, y, width, height] = m ? boundsOf(corners.map(point=>apply(m, point)))
             : [left, top, w, h];
-        const widened = (pen >>> 0) === 0 ? null : kit.get(pen, 'pen');
+        const widened = !pen ? null : kit.get(pen, 'pen');
         if (widened && path.points.length > 0)
         {
             const half = widened.width / 2;
@@ -795,7 +796,7 @@ export function createPathFunctions(kit, matrices){
         }
         if (integers)
         {
-            kit.putI32s(out, [x, y, width, height].map(value=>Math.floor(value)));
+            guest.set32s(out, [x, y, width, height].map(value=>Math.floor(value)));
         }
         else
         {
@@ -806,11 +807,11 @@ export function createPathFunctions(kit, matrices){
 
     /** @param {Path} path @param {number} x @param {number} y @param {number} out */
     const visible = (path, x, y, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
-        kit.putBool(out, insidePolygons(figures(path), x, y, path.fill));
+        guest.set32(out, Number(insidePolygons(figures(path), x, y, path.fill)));
         return Ok;
     };
 
@@ -822,7 +823,7 @@ export function createPathFunctions(kit, matrices){
      */
     const outlineVisible = (path, x, y, pen, out)=>{
         const held = kit.get(pen, 'pen');
-        if (!held || (out >>> 0) === 0)
+        if (!held || !out)
         {
             return InvalidParameter;
         }
@@ -842,14 +843,14 @@ export function createPathFunctions(kit, matrices){
                 near = Math.hypot(x - (ax + t * dx), y - (ay + t * dy)) <= reach;
             }
         }
-        kit.putBool(out, near);
+        guest.set32(out, Number(near));
         return Ok;
     };
 
     const functions = {
         /** Status GdipCreatePath(GpFillMode fill, GpPath **path) */
         GdipCreatePath: fn(8, ([fill, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -865,7 +866,7 @@ export function createPathFunctions(kit, matrices){
         /** Status GdipClonePath(GpPath *path, GpPath **clone) */
         GdipClonePath: fn(8, ([at, out])=>{
             const path = get(at);
-            if (!path || (out >>> 0) === 0)
+            if (!path || !out)
             {
                 return InvalidParameter;
             }
@@ -881,16 +882,16 @@ export function createPathFunctions(kit, matrices){
         })),
         /** Status GdipGetPointCount(GpPath *path, INT *count) */
         GdipGetPointCount: fn(8, onPath((path, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, path.points.length);
+            guest.set32(out, path.points.length);
             return Ok;
         })),
         /** Status GdipGetPathTypes(GpPath *path, BYTE *types, INT count) */
         GdipGetPathTypes: fn(12, onPath((path, [out, count])=>{
-            if ((out >>> 0) === 0 || (count | 0) <= 0)
+            if (!out || (count | 0) <= 0)
             {
                 return InvalidParameter;
             }
@@ -898,7 +899,7 @@ export function createPathFunctions(kit, matrices){
             {
                 return InsufficientBuffer;
             }
-            kit.write(out, Uint8Array.from(path.types));
+            guest.setBytes(out, Uint8Array.from(path.types));
             return Ok;
         })),
         /** Status GdipGetPathPoints(GpPath *path, GpPointF *points, INT count) */
@@ -912,15 +913,14 @@ export function createPathFunctions(kit, matrices){
          * room for fewer than the path has is OutOfMemory, as GDI+ answers it.
          */
         GdipGetPathData: fn(8, onPath((path, [data])=>{
-            if ((data >>> 0) === 0)
+            if (!data)
             {
                 return InvalidParameter;
             }
-            const size = kit.pointer.size;
-            const record = kit.view(data, size * 3);
-            const room = record.getInt32(0, true);
-            const points = kit.pointer.get(record, size);
-            const types = kit.pointer.get(record, size * 2);
+            const size = guest.pointerSize;
+            const room = guest.i32(data);
+            const points = guest.ptr(data + size);
+            const types = guest.ptr(data + size * 2);
             if (points === 0 || types === 0)
             {
                 return InvalidParameter;
@@ -930,17 +930,17 @@ export function createPathFunctions(kit, matrices){
                 return OutOfMemory;
             }
             kit.putPoints(points, path.points);
-            kit.write(types, Uint8Array.from(path.types));
-            kit.putI32(data, path.points.length);
+            guest.setBytes(types, Uint8Array.from(path.types));
+            guest.set32(data, path.points.length);
             return Ok;
         })),
         /** Status GdipGetPathFillMode(GpPath *path, GpFillMode *fill) */
         GdipGetPathFillMode: fn(8, onPath((path, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, path.fill);
+            guest.set32(out, path.fill);
             return Ok;
         })),
         /** Status GdipSetPathFillMode(GpPath *path, GpFillMode fill) */
@@ -954,7 +954,7 @@ export function createPathFunctions(kit, matrices){
         })),
         /** Status GdipGetPathLastPoint(GpPath *path, GpPointF *point) */
         GdipGetPathLastPoint: fn(8, onPath((path, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -1045,7 +1045,7 @@ export function createPathFunctions(kit, matrices){
         })),
         /** Status GdipTransformPath(GpPath *path, GpMatrix *matrix): none leaves it as it is. */
         GdipTransformPath: fn(8, onPath((path, [matrix])=>{
-            if ((matrix >>> 0) === 0)
+            if (!matrix)
             {
                 return Ok;
             }
@@ -1059,8 +1059,8 @@ export function createPathFunctions(kit, matrices){
         })),
         /** Status GdipFlattenPath(GpPath *path, GpMatrix *matrix, REAL flatness) */
         GdipFlattenPath: fn(12, onPath((path, [matrix, flatness])=>{
-            const m = (matrix >>> 0) === 0 ? null : matrices.elements(matrix);
-            if ((matrix >>> 0) !== 0 && !m)
+            const m = !matrix ? null : matrices.elements(matrix);
+            if (matrix !== 0 && !m)
             {
                 return InvalidParameter;
             }
@@ -1078,12 +1078,12 @@ export function createPathFunctions(kit, matrices){
          * as three, as GDI+ reads them; four warp in perspective or bilinearly.
          */
         GdipWarpPath: fn(40, onPath((path, [matrix, points, count, ...rest])=>{
-            if ((points >>> 0) === 0 || (count | 0) <= 0)
+            if (!points || (count | 0) <= 0)
             {
                 return InvalidParameter;
             }
-            const m = (matrix >>> 0) === 0 ? null : matrices.elements(matrix);
-            if ((matrix >>> 0) !== 0 && !m)
+            const m = !matrix ? null : matrices.elements(matrix);
+            if (matrix !== 0 && !m)
             {
                 return InvalidParameter;
             }
@@ -1117,7 +1117,7 @@ export function createPathFunctions(kit, matrices){
             {
                 return OutOfMemory;
             }
-            const m = (matrix >>> 0) === 0 ? null : matrices.elements(matrix);
+            const m = !matrix ? null : matrices.elements(matrix);
             const moved = clonePath(path);
             if (m)
             {

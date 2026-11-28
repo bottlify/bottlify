@@ -44,6 +44,7 @@ const fresh = (flags, typographic)=>({ flags, align: 0, lineAlign: 0,
 
 /** @param {import('./kit.js').Kit} kit */
 export function createStringFormatFunctions(kit){
+    const { guest } = kit;
     const { Ok, InvalidParameter, NotImplemented, ValueOverflow } = Status;
     /** @param {number} at @returns {StringFormat | undefined} */
     const get = at=>kit.get(at, 'format');
@@ -51,7 +52,7 @@ export function createStringFormatFunctions(kit){
     const generics = { default: 0, typographic: 0 };
     /** @param {'default' | 'typographic'} which @param {number} out */
     const generic = (which, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
@@ -62,7 +63,7 @@ export function createStringFormatFunctions(kit){
             format.generic = true;
             generics[which] = kit.add('format', format);
         }
-        kit.putPointer(out, generics[which]);
+        guest.setPtr(out, generics[which]);
         return Ok;
     };
     /**
@@ -84,11 +85,11 @@ export function createStringFormatFunctions(kit){
     }));
     /** @param {keyof StringFormat} key */
     const getter = key=>fn(8, onFormat((format, [out])=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
-        kit.putU32(out, /** @type {number} */ (format[key]));
+        guest.set32(out, /** @type {number} */ (format[key]));
         return Ok;
     }));
 
@@ -99,7 +100,7 @@ export function createStringFormatFunctions(kit){
          * The language is not kept: digits substitute as the user's do.
          */
         GdipCreateStringFormat: fn(12, ([flags, , out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -112,7 +113,7 @@ export function createStringFormatFunctions(kit){
         GdipStringFormatGetGenericTypographic: fn(4, ([out])=>generic('typographic', out)),
         /** Status GdipCloneStringFormat(const GpStringFormat *format, GpStringFormat **clone) */
         GdipCloneStringFormat: fn(8, onFormat((format, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -164,7 +165,7 @@ export function createStringFormatFunctions(kit){
          * answers; a negative count sets nothing.
          */
         GdipSetStringFormatTabStops: fn(16, onFormat((format, [first, count, tabs])=>{
-            if ((tabs >>> 0) === 0)
+            if (!tabs)
             {
                 return InvalidParameter;
             }
@@ -186,11 +187,11 @@ export function createStringFormatFunctions(kit){
          *   REAL *firstTabOffset, REAL *tabStops)
          */
         GdipGetStringFormatTabStops: fn(16, onFormat((format, [count, first, tabs])=>{
-            if ((first >>> 0) === 0 || (tabs >>> 0) === 0)
+            if (!first || !tabs)
             {
                 return InvalidParameter;
             }
-            kit.putF32(first, format.tabFirst);
+            guest.setF32(first, format.tabFirst);
             if ((count | 0) > 0)
             {
                 kit.putF32s(tabs, format.tabs.slice(0, count | 0));
@@ -199,11 +200,11 @@ export function createStringFormatFunctions(kit){
         })),
         /** Status GdipGetStringFormatTabStopCount(const GpStringFormat *format, INT *count) */
         GdipGetStringFormatTabStopCount: fn(8, onFormat((format, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, format.tabs.length);
+            guest.set32(out, format.tabs.length);
             return Ok;
         })),
         /**
@@ -220,13 +221,13 @@ export function createStringFormatFunctions(kit){
          *   LANGID *language, StringDigitSubstitute *substitute): either may be NULL.
          */
         GdipGetStringFormatDigitSubstitution: fn(12, onFormat((format, [language, substitute])=>{
-            if ((language >>> 0) !== 0)
+            if (language !== 0)
             {
-                kit.write(language, new Uint8Array(Uint16Array.of(format.digitLanguage).buffer));
+                guest.set16(language, format.digitLanguage);
             }
-            if ((substitute >>> 0) !== 0)
+            if (substitute !== 0)
             {
-                kit.putU32(substitute, format.digitSubstitute);
+                guest.set32(substitute, format.digitSubstitute);
             }
             return Ok;
         })),
@@ -235,7 +236,7 @@ export function createStringFormatFunctions(kit){
          *   INT count, const CharacterRange *ranges): 32 at most.
          */
         GdipSetStringFormatMeasurableCharacterRanges: fn(12, onFormat((format, [count, ranges])=>{
-            if ((count | 0) > 0 && (ranges >>> 0) === 0)
+            if ((count | 0) > 0 && !ranges)
             {
                 return InvalidParameter;
             }
@@ -253,11 +254,11 @@ export function createStringFormatFunctions(kit){
          *   INT *count)
          */
         GdipGetStringFormatMeasurableCharacterRangeCount: fn(8, onFormat((format, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, format.ranges.length);
+            guest.set32(out, format.ranges.length);
             return Ok;
         })),
     };

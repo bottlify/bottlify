@@ -220,10 +220,6 @@
   "win32/advpack/functions.js": {
    "copy readMemory().slice()": 3
   },
-  "win32/bcrypt/functions.js": {
-   "accessor putU32": 1,
-   "copy readMemory().slice()": 5
-  },
   "win32/cabinet/fci.js": {
    "accessor readU16": 1,
    "accessor readU32": 1,
@@ -329,30 +325,8 @@
    "accessor i32": 2,
    "accessor u32": 2
   },
-  "win32/gdiplus/codecs.js": {
-   "accessor putPointer": 1
-  },
-  "win32/gdiplus/fonts.js": {
-   "accessor putFloat": 1,
-   "accessor putU16": 1,
-   "accessor putU32": 1,
-   "copy readMemory().slice()": 3
-  },
-  "win32/gdiplus/functions.js": {
-   "copy readMemory().slice()": 1
-  },
-  "win32/gdiplus/image.js": {
-   "copy readMemory().slice()": 8
-  },
-  "win32/gdiplus/kit.js": {
-   "copy readMemory().slice()": 1
-  },
   "win32/gdiplus/region.js": {
    "accessor dword": 1
-  },
-  "win32/gdiplus/stream.js": {
-   "accessor u32": 1,
-   "copy readMemory().slice()": 2
   },
   "win32/gdiplus/text.js": {
    "string stringAt": 1
@@ -571,19 +545,6 @@
   "win32/setupapi/devices.js": {
    "accessor dword": 1
   },
-  "win32/setupapi/diskspace.js": {
-   "accessor writeI64": 1
-  },
-  "win32/setupapi/functions.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 10
-  },
-  "win32/setupapi/stringtable.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 6
-  },
   "win32/steamclient/functions.js": {
    "accessor dword": 1,
    "accessor writeDword": 1,
@@ -664,24 +625,8 @@
    "string writeWide": 1
   },
   "win32/winmm/functions.js": {
-   "accessor dword": 2,
-   "accessor u16": 1,
-   "accessor u32": 1,
-   "accessor word": 1,
-   "string ansiAt": 1,
-   "string wideAt": 1
-  },
-  "win32/winmm/mmio.js": {
    "accessor dword": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 7,
-   "string wideAt": 1
-  },
-  "win32/winmm/thread.js": {
-   "accessor dword": 1
-  },
-  "win32/winmm/timers.js": {
-   "accessor dword": 1
+   "accessor word": 1
   },
   "win32/winmm/wave.js": {
    "accessor i16": 1,

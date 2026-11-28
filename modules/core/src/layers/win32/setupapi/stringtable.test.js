@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createStringTableFunctions } from './stringtable.js';
 
 function build(){
@@ -13,18 +14,7 @@ function build(){
     const view = new DataView(bytes.buffer);
     let heap = 0x10000;
     const host = {
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-            bytes.set(data, at),
-        readWideString: (/** @type {number} */ at)=>{
-            let text = '';
-            for (let index = at; view.getUint16(index, true) !== 0; index += 2)
-            {
-                text += String.fromCharCode(view.getUint16(index, true));
-            }
-            return text;
-        },
+        guest: guestOver(bytes),
         allocate: (/** @type {number} */ size)=>{
             const at = heap;
             heap += (size + 15) & ~15;
@@ -56,7 +46,7 @@ test('a string table finds a string by its case, or its case aside, and keeps it
         assert.notEqual(sensitive, id, 'case compared: another string');
         assert.equal(fns.StringTableLookUpString.handler([table, wstr('String'), 1]), sensitive);
         assert.equal(fns.StringTableLookUpString.handler([table, wstr('foo'), 0]), 0xffffffff);
-        assert.equal(host.readWideString(fns.StringTableStringFromId.handler([table, id])),
+        assert.equal(host.guest.wstr(fns.StringTableStringFromId.handler([table, id])),
             'string', 'the string is in the table\'s own data');
         assert.equal(fns.pSetupStringTableAddString, fns.StringTableAddString,
             'under its later name too');

@@ -21,7 +21,6 @@
  */
 
 import { Status, fn } from './kit.js';
-import { wholeAddress } from '../common/pointers.js';
 import { IDENTITY, MatrixOrderAppend, apply, combine, invert, multiply, rotation } from
     './matrix.js';
 import {
@@ -143,6 +142,7 @@ const copyState = state=>({ ...state, world: [...state.world], clip: cloneNode(s
  *     ImageAttributes' colour adjustment, null for none
  */
 export function createGraphicsFunctions(kit, deps){
+    const { guest } = kit;
     const { host, matrices, paths, brushes, pens, regions, images, attributes } = deps;
     const { Ok, InvalidParameter, OutOfMemory, ObjectBusy, GenericError, NotImplemented }
         = Status;
@@ -233,40 +233,30 @@ export function createGraphicsFunctions(kit, deps){
             }
             const width = box.right - box.left;
             const height = box.bottom - box.top;
-            withBlock(48, info=>{
-                const header = new DataView(new ArrayBuffer(40));
-                header.setUint32(0, 40, true);
-                header.setInt32(4, width, true);
-                header.setInt32(8, -height, true);
-                header.setUint16(12, 1, true);
-                header.setUint16(14, 32, true);
-                kit.write(info, new Uint8Array(header.buffer));
-                const memory = gdi32('CreateCompatibleDC', [hdc]);
-                const section = gdi32('CreateDIBSection', [memory, info, 0, info + 40, 0, 0]);
-                if (memory === 0 || section === 0)
+            const memory = gdi32('CreateCompatibleDC', [hdc]);
+            const made = memory === 0 ? null : images.dibSection(memory, width, height);
+            if (!made)
+            {
+                diverge('GdipDraw', 'a DC whose pixels could not be read', 'loss');
+                if (memory)
                 {
-                    diverge('GdipDraw', 'a DC whose pixels could not be read', 'loss');
-                    if (memory)
-                    {
-                        gdi32('DeleteDC', [memory]);
-                    }
-                    return;
+                    gdi32('DeleteDC', [memory]);
                 }
-                const bits = kit.u32(info + 40);
-                const old = gdi32('SelectObject', [memory, section]);
-                gdi32('BitBlt', [memory, 0, 0, width, height, hdc, box.left, box.top, SRCCOPY]);
-                const pixels = kit.read(bits, width * height * 4);
-                for (let i = 3; i < pixels.length; i += 4)
-                {
-                    pixels[i] = 255;
-                }
-                edit(pixels);
-                kit.write(bits, pixels);
-                gdi32('BitBlt', [hdc, box.left, box.top, width, height, memory, 0, 0, SRCCOPY]);
-                gdi32('SelectObject', [memory, old]);
-                gdi32('DeleteObject', [section]);
-                gdi32('DeleteDC', [memory]);
-            }, undefined);
+                return;
+            }
+            const old = gdi32('SelectObject', [memory, made.section]);
+            gdi32('BitBlt', [memory, 0, 0, width, height, hdc, box.left, box.top, SRCCOPY]);
+            const pixels = guest.snapshot(made.bits, width * height * 4);
+            for (let i = 3; i < pixels.length; i += 4)
+            {
+                pixels[i] = 255;
+            }
+            edit(pixels);
+            guest.setBytes(made.bits, pixels);
+            gdi32('BitBlt', [hdc, box.left, box.top, width, height, memory, 0, 0, SRCCOPY]);
+            gdi32('SelectObject', [memory, old]);
+            gdi32('DeleteObject', [made.section]);
+            gdi32('DeleteDC', [memory]);
         },
         opaque: true,
         hdc,
@@ -653,7 +643,7 @@ export function createGraphicsFunctions(kit, deps){
             return Ok;
         }
         const pixels = images.readBgra(image, 0, 0, image.width, image.height);
-        const adjust = (attributesAt >>> 0) === 0 ? null : attributes(attributesAt);
+        const adjust = !attributesAt ? null : attributes(attributesAt);
         const nearest = g.state.interpolation === InterpolationModeNearestNeighbor;
         const { width, height } = image;
         const left = Math.min(sx, sx + sw);
@@ -728,7 +718,7 @@ export function createGraphicsFunctions(kit, deps){
      * @param {Graphics} g @param {number} x @param {number} y @param {number} out
      */
     const isVisiblePoint = (g, x, y, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
@@ -736,8 +726,8 @@ export function createGraphicsFunctions(kit, deps){
         const b = g.target.bounds();
         const px = Math.floor(dx);
         const py = Math.floor(dy);
-        kit.putBool(out, px >= b.left && px < b.right && py >= b.top && py < b.bottom
-            && contains(effectiveClip(g), px + 0.5, py + 0.5));
+        guest.set32(out, Number(px >= b.left && px < b.right && py >= b.top && py < b.bottom
+            && contains(effectiveClip(g), px + 0.5, py + 0.5)));
         return Ok;
     };
 
@@ -752,7 +742,7 @@ export function createGraphicsFunctions(kit, deps){
     const push = (g, out, container)=>{
         const token = nextToken++;
         g.stack.push({ token, container, state: copyState(g.state) });
-        kit.putU32(out, token);
+        guest.set32(out, token);
         return token;
     };
     /**
@@ -779,7 +769,7 @@ export function createGraphicsFunctions(kit, deps){
      * @param {Graphics} g @param {number} out @param {import('./matrix.js').Elements} inner
      */
     const beginContainer = (g, out, inner)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
@@ -829,11 +819,11 @@ export function createGraphicsFunctions(kit, deps){
     }));
     /** @param {keyof State} key */
     const getter = key=>fn(8, onGraphics((g, [out])=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
-        kit.putU32(out, /** @type {number} */ (g.state[key]));
+        guest.set32(out, /** @type {number} */ (g.state[key]));
         return Ok;
     }));
 
@@ -844,7 +834,7 @@ export function createGraphicsFunctions(kit, deps){
      */
     const fillRects = integers=>fn(16, onGraphics((g, [brushAt, rects, count])=>{
         const brush = brushes.get(brushAt);
-        if (!brush || (rects >>> 0) === 0 || (count | 0) <= 0)
+        if (!brush || !rects || (count | 0) <= 0)
         {
             return InvalidParameter;
         }
@@ -866,7 +856,7 @@ export function createGraphicsFunctions(kit, deps){
      * @param {boolean} integers
      */
     const transformPoints = integers=>fn(20, onGraphics((g, [destSpace, sourceSpace, at, count])=>{
-        if ((at >>> 0) === 0 || (count | 0) <= 0 || (destSpace >>> 0) > 2
+        if (!at || (count | 0) <= 0 || (destSpace >>> 0) > 2
             || (sourceSpace >>> 0) > 2)
         {
             return InvalidParameter;
@@ -906,11 +896,11 @@ export function createGraphicsFunctions(kit, deps){
     const functions = {
         /** Status GdipCreateFromHDC(HDC hdc, GpGraphics **graphics) */
         GdipCreateFromHDC: fn(8, ([hdc, out])=>{
-            if ((hdc >>> 0) === 0)
+            if (!hdc)
             {
                 return OutOfMemory;
             }
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -927,7 +917,7 @@ export function createGraphicsFunctions(kit, deps){
          * (Control.CreateGraphics), NULL being the screen's.
          */
         GdipCreateFromHWND: fn(8, ([hwnd, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -948,7 +938,7 @@ export function createGraphicsFunctions(kit, deps){
          */
         GdipGetImageGraphicsContext: fn(8, ([at, out])=>{
             const image = images.get(at);
-            if (!image || (out >>> 0) === 0)
+            if (!image || !out)
             {
                 return InvalidParameter;
             }
@@ -956,7 +946,7 @@ export function createGraphicsFunctions(kit, deps){
             {
                 return OutOfMemory;
             }
-            return create(imageTarget(wholeAddress(at)), out, image.dpiX, image.dpiY);
+            return create(imageTarget(at), out, image.dpiX, image.dpiY);
         }),
         /**
          * Status GdipCreateBitmapFromGraphics(INT width, INT height, GpGraphics *graphics,
@@ -964,7 +954,7 @@ export function createGraphicsFunctions(kit, deps){
          */
         GdipCreateBitmapFromGraphics: fn(16, ([width, height, at, out])=>{
             const g = get(at);
-            if (!g || (out >>> 0) === 0 || (width | 0) <= 0 || (height | 0) <= 0)
+            if (!g || !out || (width | 0) <= 0 || (height | 0) <= 0)
             {
                 return InvalidParameter;
             }
@@ -973,7 +963,7 @@ export function createGraphicsFunctions(kit, deps){
             {
                 return OutOfMemory;
             }
-            kit.putPointer(out, made);
+            guest.setPtr(out, made);
             return Ok;
         }),
         /** Status GdipDeleteGraphics(GpGraphics *graphics) */
@@ -1002,7 +992,7 @@ export function createGraphicsFunctions(kit, deps){
          * on ReleaseDC every pixel GDI drew, the key's aside, goes into it.
          */
         GdipGetDC: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -1010,7 +1000,7 @@ export function createGraphicsFunctions(kit, deps){
             {
                 g.heldDc = g.target.hdc;
                 g.release = null;
-                kit.putU32(out, g.heldDc);
+                guest.setPtr(out, g.heldDc);
                 return Ok;
             }
             const image = images.get(g.target.image);
@@ -1018,32 +1008,20 @@ export function createGraphicsFunctions(kit, deps){
             {
                 return GenericError;
             }
-            const info = host.allocate(48);
-            if (info === 0)
-            {
-                return OutOfMemory;
-            }
-            const header = new DataView(new ArrayBuffer(40));
-            header.setUint32(0, 40, true);
-            header.setInt32(4, image.width, true);
-            header.setInt32(8, -image.height, true);
-            header.setUint16(12, 1, true);
-            header.setUint16(14, 32, true);
-            kit.write(info, new Uint8Array(header.buffer));
             const memory = gdi32('CreateCompatibleDC', [0]);
-            const section = gdi32('CreateDIBSection', [memory, info, 0, info + 40, 0, 0]);
-            const bits = kit.u32(info + 40);
-            host.free(info);
-            if (memory === 0 || section === 0)
+            const made = memory === 0 ? null : images.dibSection(memory, image.width,
+                image.height);
+            if (!made)
             {
                 return GenericError;
             }
+            const { section, bits } = made;
             const old = gdi32('SelectObject', [memory, section]);
             const count = image.width * image.height;
-            kit.write(bits, new Uint8Array(new Uint32Array(count).fill(DC_KEY).buffer));
+            guest.setBytes(bits, new Uint8Array(new Uint32Array(count).fill(DC_KEY).buffer));
             g.heldDc = memory;
             g.release = ()=>{
-                const drawn = new Uint32Array(kit.read(bits, count * 4).buffer);
+                const drawn = new Uint32Array(guest.snapshot(bits, count * 4).buffer);
                 // Only what GDI drew goes back, opaque: the key marks the rest.
                 for (let i = 0; i < count; i++)
                 {
@@ -1058,7 +1036,7 @@ export function createGraphicsFunctions(kit, deps){
                 gdi32('DeleteObject', [section]);
                 gdi32('DeleteDC', [memory]);
             };
-            kit.putU32(out, memory);
+            guest.setPtr(out, memory);
             return Ok;
         })),
         /** Status GdipReleaseDC(GpGraphics *graphics, HDC hdc) */
@@ -1077,14 +1055,14 @@ export function createGraphicsFunctions(kit, deps){
          * Status GdipComment(GpGraphics *graphics, UINT size, const BYTE *data): a
          * comment is a metafile's, and nothing here records one.
          */
-        GdipComment: fn(12, onGraphics((_g, [, data])=>((data >>> 0) === 0 ? InvalidParameter
+        GdipComment: fn(12, onGraphics((_g, [, data])=>(!data ? InvalidParameter
             : Ok))),
         /**
          * Status GdipCreateCachedBitmap(GpBitmap *bitmap, GpGraphics *graphics,
          *   GpCachedBitmap **cached): a copy of the bitmap, drawn as it is.
          */
         GdipCreateCachedBitmap: fn(12, ([at, graphicsAt, out])=>{
-            if (!images.get(at) || !get(graphicsAt) || (out >>> 0) === 0)
+            if (!images.get(at) || !get(graphicsAt) || !out)
             {
                 return InvalidParameter;
             }
@@ -1152,11 +1130,11 @@ export function createGraphicsFunctions(kit, deps){
         }), { floats: { 1: 'f32' } }),
         /** Status GdipGetPageScale(GpGraphics *graphics, REAL *scale) */
         GdipGetPageScale: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putF32(out, g.state.pageScale);
+            guest.setF32(out, g.state.pageScale);
             return Ok;
         })),
         /** Status GdipResetPageTransform(GpGraphics *graphics) */
@@ -1256,41 +1234,41 @@ export function createGraphicsFunctions(kit, deps){
         })),
         /** Status GdipGetRenderingOrigin(GpGraphics *graphics, INT *x, INT *y) */
         GdipGetRenderingOrigin: fn(12, onGraphics((g, [x, y])=>{
-            if ((x >>> 0) === 0 || (y >>> 0) === 0)
+            if (!x || !y)
             {
                 return InvalidParameter;
             }
-            kit.putI32(x, g.state.origin[0]);
-            kit.putI32(y, g.state.origin[1]);
+            guest.set32(x, g.state.origin[0]);
+            guest.set32(y, g.state.origin[1]);
             return Ok;
         })),
         /** Status GdipGetDpiX(GpGraphics *graphics, REAL *dpi) */
         GdipGetDpiX: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putF32(out, g.dpiX);
+            guest.setF32(out, g.dpiX);
             return Ok;
         })),
         /** Status GdipGetDpiY(GpGraphics *graphics, REAL *dpi) */
         GdipGetDpiY: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putF32(out, g.dpiY);
+            guest.setF32(out, g.dpiY);
             return Ok;
         })),
         /**
          * Status GdipGetNearestColor(GpGraphics *graphics, ARGB *color): every
          * surface here is 32 bits, so each colour is its own nearest.
          */
-        GdipGetNearestColor: fn(8, onGraphics((_g, [colour])=>((colour >>> 0) === 0
+        GdipGetNearestColor: fn(8, onGraphics((_g, [colour])=>(!colour
             ? InvalidParameter : Ok))),
         /** Status GdipSaveGraphics(GpGraphics *graphics, GraphicsState *state) */
         GdipSaveGraphics: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -1307,7 +1285,7 @@ export function createGraphicsFunctions(kit, deps){
          *   const GpRectF *source, GpUnit unit, GraphicsContainer *state)
          */
         GdipBeginContainer: fn(20, onGraphics((g, [dest, source, unit, out])=>{
-            if ((dest >>> 0) === 0 || (source >>> 0) === 0 || (unit >>> 0) > Unit.Millimeter)
+            if (!dest || !source || (unit >>> 0) > Unit.Millimeter)
             {
                 return InvalidParameter;
             }
@@ -1316,7 +1294,7 @@ export function createGraphicsFunctions(kit, deps){
         })),
         /** Status GdipBeginContainerI(GpGraphics *, const GpRect *, const GpRect *, GpUnit, ...) */
         GdipBeginContainerI: fn(20, onGraphics((g, [dest, source, unit, out])=>{
-            if ((dest >>> 0) === 0 || (source >>> 0) === 0 || (unit >>> 0) > Unit.Millimeter)
+            if (!dest || !source || (unit >>> 0) > Unit.Millimeter)
             {
                 return InvalidParameter;
             }
@@ -1350,7 +1328,7 @@ export function createGraphicsFunctions(kit, deps){
          * The HRGN is in device pixels; NULL is infinite.
          */
         GdipSetClipHrgn: fn(12, onGraphics((g, [hrgn, mode])=>{
-            if ((hrgn >>> 0) === 0)
+            if (!hrgn)
             {
                 return clipWith(g, infinite(), mode, true);
             }
@@ -1397,7 +1375,7 @@ export function createGraphicsFunctions(kit, deps){
             : InvalidParameter))),
         /** Status GdipGetClipBounds(GpGraphics *graphics, GpRectF *rect) */
         GdipGetClipBounds: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -1406,16 +1384,16 @@ export function createGraphicsFunctions(kit, deps){
         })),
         /** Status GdipGetClipBoundsI(GpGraphics *graphics, GpRect *rect) */
         GdipGetClipBoundsI: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32s(out, (boundsOfNode(worldClip(g)) ?? [0, 0, 0, 0]).map(v=>Math.round(v)));
+            guest.set32s(out, (boundsOfNode(worldClip(g)) ?? [0, 0, 0, 0]).map(v=>Math.round(v)));
             return Ok;
         })),
         /** Status GdipGetVisibleClipBounds(GpGraphics *graphics, GpRectF *rect) */
         GdipGetVisibleClipBounds: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -1424,29 +1402,29 @@ export function createGraphicsFunctions(kit, deps){
         })),
         /** Status GdipGetVisibleClipBoundsI(GpGraphics *graphics, GpRect *rect) */
         GdipGetVisibleClipBoundsI: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32s(out, worldBounds(g, visibleArea(g)).map(v=>Math.round(v)));
+            guest.set32s(out, worldBounds(g, visibleArea(g)).map(v=>Math.round(v)));
             return Ok;
         })),
         /** Status GdipIsClipEmpty(GpGraphics *graphics, BOOL *result) */
         GdipIsClipEmpty: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, areaOf(g.state.clip).length === 0);
+            guest.set32(out, Number(areaOf(g.state.clip).length === 0));
             return Ok;
         })),
         /** Status GdipIsVisibleClipEmpty(GpGraphics *graphics, BOOL *result) */
         GdipIsVisibleClipEmpty: fn(8, onGraphics((g, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, visibleArea(g).length === 0);
+            guest.set32(out, Number(visibleArea(g).length === 0));
             return Ok;
         })),
         /** Status GdipIsVisiblePoint(GpGraphics *graphics, REAL x, REAL y, BOOL *result) */
@@ -1457,22 +1435,24 @@ export function createGraphicsFunctions(kit, deps){
             out))),
         /** Status GdipIsVisibleRect(GpGraphics *, REAL x, REAL y, REAL w, REAL h, BOOL *) */
         GdipIsVisibleRect: fn(24, onGraphics((g, [x, y, w, h, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
             const shape = transformNode(rectNode([x, y, w, h].map(kit.real)), deviceOf(g));
-            kit.putBool(out, (combineAreas(visibleArea(g), areaOf(shape), 1) ?? []).length > 0);
+            guest.set32(out, Number((combineAreas(visibleArea(g), areaOf(shape), 1) ?? [])
+                .length > 0));
             return Ok;
         }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } }),
         /** Status GdipIsVisibleRectI(GpGraphics *, INT x, INT y, INT w, INT h, BOOL *) */
         GdipIsVisibleRectI: fn(24, onGraphics((g, [x, y, w, h, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
             const shape = transformNode(rectNode([x, y, w, h].map(v=>v | 0)), deviceOf(g));
-            kit.putBool(out, (combineAreas(visibleArea(g), areaOf(shape), 1) ?? []).length > 0);
+            guest.set32(out, Number((combineAreas(visibleArea(g), areaOf(shape), 1) ?? [])
+                .length > 0));
             return Ok;
         })),
         /**
@@ -1695,7 +1675,7 @@ export function createGraphicsFunctions(kit, deps){
         /** Status GdipDrawImagePoints(GpGraphics *, GpImage *, const GpPointF *, INT count) */
         GdipDrawImagePoints: fn(16, onGraphics((g, [at, points, count])=>{
             const image = images.get(at);
-            if (!image || (points >>> 0) === 0 || (count | 0) !== 3)
+            if (!image || !points || (count | 0) !== 3)
             {
                 return (count | 0) === 4 ? NotImplemented : InvalidParameter;
             }
@@ -1705,7 +1685,7 @@ export function createGraphicsFunctions(kit, deps){
         /** Status GdipDrawImagePointsI(GpGraphics *, GpImage *, const GpPoint *, INT count) */
         GdipDrawImagePointsI: fn(16, onGraphics((g, [at, points, count])=>{
             const image = images.get(at);
-            if (!image || (points >>> 0) === 0 || (count | 0) !== 3)
+            if (!image || !points || (count | 0) !== 3)
             {
                 return (count | 0) === 4 ? NotImplemented : InvalidParameter;
             }
@@ -1752,7 +1732,7 @@ export function createGraphicsFunctions(kit, deps){
          *   const GpImageAttributes *, DrawImageAbort, VOID *)
          */
         GdipDrawImagePointsRect: fn(48, onGraphics((g, [at, points, count, ...rest])=>{
-            if ((points >>> 0) === 0 || (count | 0) !== 3)
+            if (!points || (count | 0) !== 3)
             {
                 return (count | 0) === 4 ? NotImplemented : InvalidParameter;
             }
@@ -1764,7 +1744,7 @@ export function createGraphicsFunctions(kit, deps){
          *     ...)
          */
         GdipDrawImagePointsRectI: fn(48, onGraphics((g, [at, points, count, ...rest])=>{
-            if ((points >>> 0) === 0 || (count | 0) !== 3)
+            if (!points || (count | 0) !== 3)
             {
                 return (count | 0) === 4 ? NotImplemented : InvalidParameter;
             }
@@ -1784,13 +1764,13 @@ export function createGraphicsFunctions(kit, deps){
             {
                 return InvalidParameter;
             }
-            if ((effect >>> 0) !== 0)
+            if (effect !== 0)
             {
                 diverge('GdipDrawImageFX', 'an effect is not applied');
             }
-            const rect = (source >>> 0) === 0 ? [0, 0, image.width, image.height]
+            const rect = !source ? [0, 0, image.width, image.height]
                 : kit.f32s(source, 4);
-            const m = (xform >>> 0) === 0 ? [...IDENTITY] : matrices.elements(xform);
+            const m = !xform ? [...IDENTITY] : matrices.elements(xform);
             if (!m)
             {
                 return InvalidParameter;

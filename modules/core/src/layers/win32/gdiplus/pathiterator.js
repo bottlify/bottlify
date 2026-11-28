@@ -35,6 +35,7 @@ const NO_TYPE = 255;
  * @param {{ get: (at: number) => (import('./path.js').Path | undefined) }} paths
  */
 export function createPathIteratorFunctions(kit, paths){
+    const { guest } = kit;
     const { InvalidParameter, Ok } = Status;
     /** @param {number} at @returns {Iterator | undefined} */
     const get = at=>kit.get(at, 'iterator');
@@ -118,11 +119,11 @@ export function createPathIteratorFunctions(kit, paths){
          * Status GdipCreatePathIter(GpPathIterator **iterator, GpPath *path): a copy of the path.
          */
         GdipCreatePathIter: fn(8, ([out, at])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            const path = (at >>> 0) === 0 ? emptyPath() : paths.get(at);
+            const path = !at ? emptyPath() : paths.get(at);
             if (!path)
             {
                 return InvalidParameter;
@@ -135,39 +136,39 @@ export function createPathIteratorFunctions(kit, paths){
         GdipDeletePathIter: fn(4, ([at])=>(kit.remove(at, 'iterator') ? Ok : InvalidParameter)),
         /** Status GdipPathIterGetCount(GpPathIterator *iterator, INT *count) */
         GdipPathIterGetCount: fn(8, onIterator((it, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, it.path.points.length);
+            guest.set32(out, it.path.points.length);
             return Ok;
         })),
         /** Status GdipPathIterGetSubpathCount(GpPathIterator *iterator, INT *count) */
         GdipPathIterGetSubpathCount: fn(8, onIterator((it, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, it.path.types.filter((_, at)=>isStart(it, at)).length);
+            guest.set32(out, it.path.types.filter((_, at)=>isStart(it, at)).length);
             return Ok;
         })),
         /** Status GdipPathIterHasCurve(GpPathIterator *iterator, BOOL *hasCurve) */
         GdipPathIterHasCurve: fn(8, onIterator((it, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, it.path.types.some(type=>
-                (type & PathPointTypePathTypeMask) === PathPointTypeBezier));
+            guest.set32(out, Number(it.path.types.some(type=>
+                (type & PathPointTypePathTypeMask) === PathPointTypeBezier)));
             return Ok;
         })),
         /** Status GdipPathIterIsValid(GpPathIterator *iterator, BOOL *valid) */
         GdipPathIterIsValid: fn(8, onIterator((_it, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, true);
+            guest.set32(out, Number(true));
             return Ok;
         })),
         /** Status GdipPathIterRewind(GpPathIterator *iterator) */
@@ -180,20 +181,20 @@ export function createPathIteratorFunctions(kit, paths){
          *   INT *end, BOOL *closed)
          */
         GdipPathIterNextSubpath: fn(20, onIterator((it, [count, start, end, closed])=>{
-            if ([count, start, end, closed].some(at=>(at >>> 0) === 0))
+            if ([count, start, end, closed].some(at=>!at))
             {
                 return InvalidParameter;
             }
             if (it.path.points.length === 0)
             {
-                kit.putI32(count, 0);
+                guest.set32(count, 0);
                 return Ok;
             }
             const figure = nextFigure(it);
-            kit.putI32(count, figure ? figure.end - figure.start + 1 : 0);
-            kit.putI32(start, figure?.start ?? 0);
-            kit.putI32(end, figure?.end ?? 0);
-            kit.putBool(closed, figure ? figure.closed : true);
+            guest.set32(count, figure ? figure.end - figure.start + 1 : 0);
+            guest.set32(start, figure?.start ?? 0);
+            guest.set32(end, figure?.end ?? 0);
+            guest.set32(closed, Number(figure ? figure.closed : true));
             return Ok;
         })),
         /**
@@ -201,18 +202,18 @@ export function createPathIteratorFunctions(kit, paths){
          *   GpPath *path, BOOL *closed)
          */
         GdipPathIterNextSubpathPath: fn(16, onIterator((it, [count, at, closed])=>{
-            if ((count >>> 0) === 0 || (closed >>> 0) === 0)
+            if (!count || !closed)
             {
                 return InvalidParameter;
             }
-            const target = (at >>> 0) === 0 ? null : paths.get(at);
-            if ((at >>> 0) !== 0 && !target)
+            const target = !at ? null : paths.get(at);
+            if (at !== 0 && !target)
             {
                 return InvalidParameter;
             }
             const figure = nextFigure(it);
-            kit.putI32(count, figure ? figure.end - figure.start + 1 : 0);
-            kit.putBool(closed, figure ? figure.closed : true);
+            guest.set32(count, figure ? figure.end - figure.start + 1 : 0);
+            guest.set32(closed, Number(figure ? figure.closed : true));
             if (figure && target)
             {
                 Object.assign(target, slice(it, figure.start, figure.end));
@@ -227,13 +228,13 @@ export function createPathIteratorFunctions(kit, paths){
          * point it starts at; 0 and 255 with no figure or nothing left in it.
          */
         GdipPathIterNextPathType: fn(20, onIterator((it, [count, type, start, end])=>{
-            if ([count, type, start, end].some(at=>(at >>> 0) === 0))
+            if ([count, type, start, end].some(at=>!at))
             {
                 return InvalidParameter;
             }
             const none = ()=>{
-                kit.putI32(count, 0);
-                kit.write(type, Uint8Array.of(NO_TYPE));
+                guest.set32(count, 0);
+                guest.set8(type, NO_TYPE);
                 return Ok;
             };
             if (it.figureStart < 0 || it.type > it.figureEnd
@@ -246,10 +247,10 @@ export function createPathIteratorFunctions(kit, paths){
             {
                 // A figure of one point: no segment, its point alone.
                 it.type = from + 1;
-                kit.putI32(count, 1);
-                kit.write(type, Uint8Array.of(NO_TYPE));
-                kit.putI32(start, from);
-                kit.putI32(end, from);
+                guest.set32(count, 1);
+                guest.set8(type, NO_TYPE);
+                guest.set32(start, from);
+                guest.set32(end, from);
                 return Ok;
             }
             const kind = it.path.types[from + 1] & PathPointTypePathTypeMask;
@@ -260,38 +261,38 @@ export function createPathIteratorFunctions(kit, paths){
                 to++;
             }
             it.type = to;
-            kit.putI32(count, to - from + 1);
-            kit.write(type, Uint8Array.of(kind));
-            kit.putI32(start, from);
-            kit.putI32(end, to);
+            guest.set32(count, to - from + 1);
+            guest.set8(type, kind);
+            guest.set32(start, from);
+            guest.set32(end, to);
             return Ok;
         })),
         /**
          * Status GdipPathIterNextMarker(GpPathIterator *iterator, INT *count, INT *start, INT *end)
          */
         GdipPathIterNextMarker: fn(16, onIterator((it, [count, start, end])=>{
-            if ([count, start, end].some(at=>(at >>> 0) === 0))
+            if ([count, start, end].some(at=>!at))
             {
                 return InvalidParameter;
             }
             const section = nextMarker(it);
-            kit.putI32(count, section ? section.end - section.start + 1 : 0);
+            guest.set32(count, section ? section.end - section.start + 1 : 0);
             if (section)
             {
-                kit.putI32(start, section.start);
-                kit.putI32(end, section.end);
+                guest.set32(start, section.start);
+                guest.set32(end, section.end);
             }
             return Ok;
         })),
         /** Status GdipPathIterNextMarkerPath(GpPathIterator *iterator, INT *count, GpPath *path) */
         GdipPathIterNextMarkerPath: fn(12, onIterator((it, [count, at])=>{
-            const target = (at >>> 0) === 0 ? null : paths.get(at);
-            if ((count >>> 0) === 0 || ((at >>> 0) !== 0 && !target))
+            const target = !at ? null : paths.get(at);
+            if (!count || (at !== 0 && !target))
             {
                 return InvalidParameter;
             }
             const section = nextMarker(it);
-            kit.putI32(count, section ? section.end - section.start + 1 : 0);
+            guest.set32(count, section ? section.end - section.start + 1 : 0);
             if (section && target)
             {
                 Object.assign(target, slice(it, section.start, section.end));
@@ -303,14 +304,14 @@ export function createPathIteratorFunctions(kit, paths){
          *   BYTE *types, INT room)
          */
         GdipPathIterEnumerate: fn(20, onIterator((it, [count, points, types, room])=>{
-            if ((count >>> 0) === 0 || (points >>> 0) === 0 || (types >>> 0) === 0)
+            if (!count || !points || !types)
             {
                 return InvalidParameter;
             }
             const n = Math.max(0, Math.min(room | 0, it.path.points.length));
             kit.putPoints(points, it.path.points.slice(0, n));
-            kit.write(types, Uint8Array.from(it.path.types.slice(0, n)));
-            kit.putI32(count, n);
+            guest.setBytes(types, Uint8Array.from(it.path.types.slice(0, n)));
+            guest.set32(count, n);
             return Ok;
         })),
         /**
@@ -318,7 +319,7 @@ export function createPathIteratorFunctions(kit, paths){
          *   BYTE *types, INT start, INT end)
          */
         GdipPathIterCopyData: fn(24, onIterator((it, [count, points, types, start, end])=>{
-            if ((count >>> 0) === 0 || (points >>> 0) === 0 || (types >>> 0) === 0)
+            if (!count || !points || !types)
             {
                 return InvalidParameter;
             }
@@ -326,12 +327,12 @@ export function createPathIteratorFunctions(kit, paths){
             const last = end | 0;
             if (first < 0 || last >= it.path.points.length || first > last)
             {
-                kit.putI32(count, 0);
+                guest.set32(count, 0);
                 return Ok;
             }
             kit.putPoints(points, it.path.points.slice(first, last + 1));
-            kit.write(types, Uint8Array.from(it.path.types.slice(first, last + 1)));
-            kit.putI32(count, last - first + 1);
+            guest.setBytes(types, Uint8Array.from(it.path.types.slice(first, last + 1)));
+            guest.set32(count, last - first + 1);
             return Ok;
         })),
     };

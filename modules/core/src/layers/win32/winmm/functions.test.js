@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { createWinmmFunctions } from './functions.js';
 import { createWaveNotifier } from './notify.js';
 
@@ -18,6 +19,7 @@ const CALLBACK_WINDOW = 0x00010000;
 const CALLBACK_THREAD = 0x00020000;
 const CALLBACK_FUNCTION = 0x00030000;
 const CALLBACK_EVENT = 0x00050000;
+const WHDR_PREPARED = 0x00000002;
 
 /** 44.1 kHz, 16 bit, stereo: 176400 bytes a second, which is the arithmetic below. */
 const BYTES_PER_SECOND = 176400;
@@ -30,10 +32,7 @@ function machine(){
     const notices = [];
 
     const host = /** @type {import('./functions.js').WinmmHost} */ ({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         now: ()=>clock,
         /** @param {any} notice */
         notify: notice=>{
@@ -235,7 +234,6 @@ test('preparing a header starts it afresh, and a prepared one is left alone', ()
     // winmm's wave tests set WHDR_DONE and WHDR_INQUEUE before preparing.
     const m = machine();
     const device = opened(m);
-    const WHDR_PREPARED = 2;
     m.put32(0x300 + 16, WHDR_DONE | WHDR_INQUEUE);
     assert.equal(m.winmm.waveOutPrepareHeader.handler([device, 0x300, 32]), 0);
     assert.equal(m.get32(0x300 + 16), WHDR_PREPARED);
@@ -514,10 +512,7 @@ test('a build with no notify behaves exactly as it did', ()=>{
     const memory = new Uint8Array(0x11000);
     let clock = 1000;
     const winmm = /** @type {any} */ (createWinmmFunctions({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         now: ()=>clock,
     })).table;
 
@@ -752,10 +747,7 @@ test('a device with a real mixer retires even a very small buffer', async()=>{
 
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const wave = /** @type {any} */ (createWinmmFunctions({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         now: ()=>clock,
         output: ()=>mixer,
     }));
@@ -868,10 +860,7 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
     const diverged = [];
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const wave = /** @type {any} */ (createWinmmFunctions({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         now: ()=>0,
         output: ()=>mixer,
         /** @param {string} api @param {string} detail */
@@ -942,10 +931,7 @@ test('the wave-out volume is one level for the device, heard through every track
     /** @type {{ gain: number }[]} */
     const tracks = [];
     const wave = /** @type {any} */ (createWinmmFunctions({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         now: ()=>0,
         output: ()=>({
             open(){
@@ -1101,14 +1087,10 @@ test('an MCI string ending just short of the end of its memory is read without r
     ()=>{
         // Past the end lies another allocation, or nothing: memory refuses a read
         // that runs into it, as the memory layer refuses one past a region's end.
+        // The machine's guest is one region to the buffer's end: a read past
+        // it faults.
         const m = machine();
         const end = m.memory.length;
-        const read = m.host.readMemory;
-        m.host.readMemory = (address, length)=>{
-            assert.ok(address + length <= end, `read of ${length} bytes at`
-                + ` 0x${address.toString(16)} runs past the end of memory`);
-            return read(address, length);
-        };
         const command = 'sysinfo all quantity';
         const wide = end - 8 - (command.length + 1) * 2;
         [...command, '\0'].forEach((c, index)=>
@@ -1311,3 +1293,23 @@ test('waveOutOpen judges a format by Windows\' rules, through the mapper or stra
         assert.deepEqual([0xff, 0x80, 0x00].map(byte=>expandG711(byte, false)), [0, 32124, -32124],
             'mu-law');
     });
+
+test('in a 64-bit process waveOutOpen hands its HWAVEOUT out whole and a wavehdr past 4 GiB'
+    + ' is prepared where it lies', ()=>{
+    const base = 2 ** 32;
+    const memory = new Uint8Array(0x1000);
+    const guest = guestOver(memory, 8, [], 0, base);
+    const winmm = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>0 })).table;
+    // WAVEFORMATEX: PCM, mono, 8 kHz, 8 bits.
+    guest.set32s(base + 0x100, [1 | 1 << 16, 8000, 8000, 1 | 8 << 16]);
+    const out = base + 0x200;
+    guest.set32(out + 4, 0xffffffff);
+    assert.equal(winmm.waveOutOpen.handler([out, 0, base + 0x100, 0, 0, 0]), 0);
+    const device = guest.ptr(out);
+    assert.ok(device > 0 && device < 2 ** 32, 'HWAVEOUT, eight bytes');
+    const wavehdr = base + 0x300;
+    assert.equal(winmm.waveOutPrepareHeader.handler([device, wavehdr, 32]), 0);
+    assert.equal(guest.u32(wavehdr + 16) & WHDR_PREPARED, WHDR_PREPARED);
+    assert.equal(winmm.waveOutUnprepareHeader.handler([device, wavehdr, 32]), 0);
+    assert.equal(guest.u32(wavehdr + 16) & WHDR_PREPARED, 0);
+});
