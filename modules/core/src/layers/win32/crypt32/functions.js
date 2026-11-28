@@ -49,8 +49,8 @@ export function createCrypt32Functions(host){
         ? { ...createCertificateFunctions(host), ...createEncodingFunctions(host) } : {};
     const { guest } = host;
     /**
-     * Fills a DATA_BLOB ({ DWORD cbData; BYTE *pbData; }, the pointer on its
-     * own alignment) with a fresh LocalAlloc copy of `bytes`.
+     * Fills a DATA_BLOB with a fresh LocalAlloc copy of `bytes`: its count,
+     * then its pointer on its own alignment, as blobBytes reads one.
      *
      * @param {number} blob @param {Uint8Array} bytes
      */
