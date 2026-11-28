@@ -4963,10 +4963,7 @@ export function createWin32Module(){
                 }),
 
                 'VERSION.dll': ()=>createVersionFunctions({
-                    readMemory,
-                    writeMemory,
-                    readCString,
-                    readWideString,
+                    guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     currentThread: ()=>kernel.currentThread(),

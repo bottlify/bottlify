@@ -524,7 +524,6 @@
    "copy readMemory().slice()": 1
   },
   "win32/version/functions.js": {
-   "accessor dword": 1,
    "accessor u16": 1,
    "string wide": 1
   },
