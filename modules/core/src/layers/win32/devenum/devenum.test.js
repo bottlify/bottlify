@@ -7,7 +7,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../ole32/objects.js';
-import { parseGuid } from '../../../system/guid.js';
 import {
     CLSID_ACTIVE_MOVIE_CATEGORIES, CLSID_LEGACY_AM_FILTER_CATEGORY, CLSID_SYSTEM_DEVICE_ENUM,
     IID_ICREATE_DEV_ENUM,
@@ -16,6 +15,7 @@ import {
     createDeviceEnumeration, createFilterStore, encodeFilterData,
 } from './devenum.js';
 import { deviceRegistrations, registerWindowsFilters } from '../quartz/registrations.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -34,25 +34,7 @@ function machine(pointerSize = 4){
     // SAFEARRAY: pvData at 12 and the bound at 16, or at 16 and 24 at 64 bits.
     const [DATA, BOUND] = pointerSize === 8 ? [16, 24] : [12, 16];
     const host = {
-        pointerSize,
-        /** @param {number} at */
-        readU32: at=>memory.getUint32(at, true),
-        /** @param {number} at @param {number} limit */
-        readWideString: (at, limit)=>{
-            let text = '';
-            for (let i = 0; i < limit; i += 2)
-            {
-                const unit = memory.getUint16(at + i, true);
-                if (unit === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(unit);
-            }
-            return text;
-        },
-        /** @param {number} at @param {Uint8Array} bytes */
-        writeMemory: (at, bytes)=>bytes.forEach((b, i)=>memory.setUint8(at + i, b)),
+        guest: guestOver(new Uint8Array(memory.buffer), pointerSize),
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -67,8 +49,6 @@ function machine(pointerSize = 4){
         },
         /** @param {number} pointer */
         objectAt: pointer=>objects.get(pointer) ?? null,
-        /** @param {number} at @param {number} length */
-        readMemory: (at, length)=>new Uint8Array(memory.buffer.slice(at, at + length)),
         /** @param {Uint8Array} bytes a SAFEARRAY of the bytes */
         allocateBytes: bytes=>{
             const array = host.allocate(32);
@@ -103,7 +83,7 @@ function machine(pointerSize = 4){
 test('a category with nothing in it hands out no enumerator; one with a filter its moniker', ()=>{
     const m = machine();
     const enumerator = createComObject(CLSID_SYSTEM_DEVICE_ENUM, m.devices.systemDeviceEnum());
-    m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(CLSID_LEGACY_AM_FILTER_CATEGORY)));
+    m.host.guest.setGuid(0x100, CLSID_LEGACY_AM_FILTER_CATEGORY);
     assert.equal(m.call(enumerator, IID_ICREATE_DEV_ENUM, 'CreateClassEnumerator',
         [0x100, 0x200, 0]),
     S_FALSE);
@@ -121,7 +101,7 @@ test('a category with nothing in it hands out no enumerator; one with a filter i
 
     const moniker = m.objects.get(m.memory.getUint32(0x210, true));
     m.call(moniker, IID_IMONIKER, 'GetDisplayName', [0, 0, 0x220]);
-    assert.equal(m.host.readWideString(m.memory.getUint32(0x220, true), 512),
+    assert.equal(m.host.guest.wstr(m.memory.getUint32(0x220, true), 512),
         `@device:sw:${CLSID_LEGACY_AM_FILTER_CATEGORY}\\${FILTER}`);
     m.call(moniker, IID_IMONIKER, 'BindToObject', [0, 0, 0x230, 0x240]);
     assert.deepEqual(m.created, [[FILTER, 0x230, 0x240]], 'binding makes the filter\'s class');
@@ -133,16 +113,16 @@ test('a moniker\'s storage is a property bag with the filter\'s name and class',
         name: 'A filter', merit: 0, pins: [], properties: new Map() };
     m.store.register(filter);
     const moniker = m.objects.get(m.devices.monikerFor(filter));
-    m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IMONIKER)));
+    m.host.guest.setGuid(0x100, IID_IMONIKER);
     assert.equal(m.call(moniker, IID_IMONIKER, 'BindToStorage', [0, 0, 0x100, 0x200]) >>> 0,
         MK_E_NOSTORAGE);
-    m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IPROPERTY_BAG)));
+    m.host.guest.setGuid(0x100, IID_IPROPERTY_BAG);
     assert.equal(m.call(moniker, IID_IMONIKER, 'BindToStorage', [0, 0, 0x100, 0x200]), S_OK);
     const bag = m.objects.get(m.memory.getUint32(0x200, true));
     m.putWide('FriendlyName', 0x300);
     assert.equal(await m.call(bag, IID_IPROPERTY_BAG, 'Read', [0x300, 0x400, 0]), S_OK);
     assert.equal(m.memory.getUint16(0x400, true), 8, 'VT_BSTR');
-    assert.equal(m.host.readWideString(m.memory.getUint32(0x408, true), 64), 'A filter');
+    assert.equal(m.host.guest.wstr(m.memory.getUint32(0x408, true), 64), 'A filter');
     m.putWide('Nothing', 0x300);
     m.memory.setUint16(0x400, 0, true);
     assert.equal(await m.call(bag, IID_IPROPERTY_BAG, 'Read', [0x300, 0x400, 0]) >>> 0, NOT_FOUND);
@@ -171,7 +151,7 @@ test('a display name parses to its device\'s moniker, and to one naming nothing 
         assert.equal(m.memory.getUint32(0x400, true), other.length, 'the whole name eaten');
         const fresh = m.objects.get(m.memory.getUint32(0x404, true));
         assert.equal(m.call(fresh, IID_IMONIKER, 'IsEqual', [listed]), S_FALSE);
-        m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IPROPERTY_BAG)));
+        m.host.guest.setGuid(0x100, IID_IPROPERTY_BAG);
         m.call(fresh, IID_IMONIKER, 'BindToStorage', [0, 0, 0x100, 0x200]);
         const bag = m.objects.get(m.memory.getUint32(0x200, true));
         m.putWide('FriendlyName', 0x300);
@@ -194,7 +174,7 @@ test('a property is read back in the type it was written in: a number, bytes, a 
         name: 'A filter', merit: 0, pins: [], properties: new Map() };
     m.store.register(filter);
     const moniker = m.objects.get(m.devices.monikerFor(filter));
-    m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IPROPERTY_BAG)));
+    m.host.guest.setGuid(0x100, IID_IPROPERTY_BAG);
     m.call(moniker, IID_IMONIKER, 'BindToStorage', [0, 0, 0x100, 0x200]);
     const bag = m.objects.get(m.memory.getUint32(0x200, true));
     m.putWide('Number', 0x300);
@@ -215,7 +195,7 @@ test('a property is read back in the type it was written in: a number, bytes, a 
     assert.equal(await m.call(bag, IID_IPROPERTY_BAG, 'Read', [0x300, 0x600, 0]), S_OK);
     assert.equal(m.memory.getUint16(0x600, true), 0x2011, 'VT_ARRAY | VT_UI1');
     const back = m.memory.getUint32(0x608, true);
-    assert.deepEqual([...m.host.readMemory(m.memory.getUint32(back + 12, true), 3)], [1, 2, 3]);
+    assert.deepEqual([...m.host.guest.snapshot(m.memory.getUint32(back + 12, true), 3)], [1, 2, 3]);
     m.memory.setUint16(0x600, 8, true);
     assert.equal(await m.call(bag, IID_IPROPERTY_BAG, 'Read', [0x300, 0x600, 0]) >>> 0, 0x80070057,
         'asked for another type: E_INVALIDARG');
@@ -228,7 +208,7 @@ test('a 64-bit process\'s bytes are read where its SAFEARRAY keeps them: pvData 
         name: 'A filter', merit: 0, pins: [], properties: new Map() };
     m.store.register(filter);
     const moniker = m.objects.get(m.devices.monikerFor(filter));
-    m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IPROPERTY_BAG)));
+    m.host.guest.setGuid(0x100, IID_IPROPERTY_BAG);
     m.call(moniker, IID_IMONIKER, 'BindToStorage', [0, 0, 0x100, 0x200]);
     const bag = m.objects.get(m.memory.getUint32(0x200, true));
     m.putWide('Bytes', 0x300);
@@ -278,6 +258,35 @@ test('FilterData writes each GUID once and the registration\'s cInstances', ()=>
         'and RGB24 named twice is written once');
 });
 
+test('in a 64-bit process the enumerator hands its monikers out at eight bytes each, whole',
+    ()=>{
+        const m = machine(8);
+        for (const instance of [FILTER, '{00000000-0000-0000-0000-0000000000F2}'])
+        {
+            m.store.register({ category: CLSID_LEGACY_AM_FILTER_CATEGORY, instance,
+                clsid: instance, name: 'A filter', merit: 0x200000, pins: [],
+                properties: new Map() });
+        }
+        const enumerator = createComObject(CLSID_SYSTEM_DEVICE_ENUM,
+            m.devices.systemDeviceEnum());
+        m.host.guest.setGuid(0x100, CLSID_LEGACY_AM_FILTER_CATEGORY);
+        m.memory.setBigUint64(0x200, 0xccccccccccccccccn, true);
+        assert.equal(m.call(enumerator, IID_ICREATE_DEV_ENUM, 'CreateClassEnumerator',
+            [0x100, 0x200, 0]), S_OK);
+        assert.equal(m.memory.getUint32(0x204, true), 0, 'the enumerator\'s pointer whole');
+        const monikers = m.objects.get(m.memory.getUint32(0x200, true));
+        for (let at = 0x300; at < 0x310; at += 4)
+        {
+            m.memory.setUint32(at, 0xcccccccc, true);
+        }
+        assert.equal(m.call(monikers, IID_IENUM_MONIKER, 'Next', [2, 0x300, 0x320]), S_OK);
+        assert.equal(m.memory.getUint32(0x320, true), 2);
+        const [first, second] = [0x300, 0x308].map(at=>m.memory.getBigUint64(at, true));
+        assert.ok(m.objects.has(Number(first)) && m.objects.has(Number(second)),
+            'each moniker is a pointer of eight bytes, the second at eight');
+        assert.notEqual(first, second);
+    });
+
 test('a filter\'s key answers FilterData, a category\'s Merit, as the registry holds them',
     async()=>{
         const m = machine();
@@ -288,7 +297,7 @@ test('a filter\'s key answers FilterData, a category\'s Merit, as the registry h
             name: 'DirectShow Filters', merit: 0x200000, pins: [], properties: new Map() };
         m.store.register(filter);
         m.store.register(category);
-        m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IPROPERTY_BAG)));
+        m.host.guest.setGuid(0x100, IID_IPROPERTY_BAG);
         /** @param {any} entry @param {string} name */
         const read = async(entry, name)=>{
             const moniker = m.objects.get(m.devices.monikerFor(entry));
@@ -301,7 +310,7 @@ test('a filter\'s key answers FilterData, a category\'s Merit, as the registry h
         assert.equal(await read(filter, 'FilterData'), S_OK);
         assert.equal(m.memory.getUint16(0x400, true), 0x2011, 'VT_ARRAY | VT_UI1');
         const array = m.memory.getUint32(0x408, true);
-        const bytes = m.host.readMemory(m.memory.getUint32(array + 12, true), 16);
+        const bytes = m.host.guest.snapshot(m.memory.getUint32(array + 12, true), 16);
         assert.equal(new DataView(bytes.buffer).getUint32(4, true), 0x600000, 'its merit inside');
         assert.equal(await read(filter, 'Merit'), NOT_FOUND,
             'a filter keeps its merit in FilterData');
@@ -335,12 +344,12 @@ test('the devices devenum lists itself are @device:cm: monikers with what their 
         assert.equal(await m.call(parser, IID_IPARSE_DISPLAY_NAME, 'ParseDisplayName',
             [0, 0x500, 0x600, 0x604]), S_OK);
         const moniker = m.objects.get(m.memory.getUint32(0x604, true));
-        m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(IID_IPROPERTY_BAG)));
+        m.host.guest.setGuid(0x100, IID_IPROPERTY_BAG);
         m.call(moniker, IID_IMONIKER, 'BindToStorage', [0, 0, 0x100, 0x200]);
         const bag = m.objects.get(m.memory.getUint32(0x200, true));
         m.putWide('FccHandler', 0x300);
         assert.equal(await m.call(bag, IID_IPROPERTY_BAG, 'Read', [0x300, 0x400, 0]), S_OK);
-        assert.equal(m.host.readWideString(m.memory.getUint32(0x408, true), 64), 'cvid');
+        assert.equal(m.host.guest.wstr(m.memory.getUint32(0x408, true), 64), 'cvid');
     });
 
 test('a DMO category lists the DMOs registered in it', ()=>{
@@ -351,7 +360,7 @@ test('a DMO category lists the DMOs registered in it', ()=>{
         instance: DMO, clsid: DMO, name: 'A DMO', merit: 0x600800, pins: [],
         properties: new Map(), display: `@device:dmo:${DMO}${AUDIO_DECODERS}` }] }, m.store);
     const enumerator = createComObject(CLSID_SYSTEM_DEVICE_ENUM, devices.systemDeviceEnum());
-    m.host.writeMemory(0x100, /** @type {Uint8Array} */ (parseGuid(AUDIO_DECODERS)));
+    m.host.guest.setGuid(0x100, AUDIO_DECODERS);
     assert.equal(m.call(enumerator, IID_ICREATE_DEV_ENUM, 'CreateClassEnumerator',
         [0x100, 0x200, 0]), S_OK, 'a category with a DMO in it is not empty');
 });

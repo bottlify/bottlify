@@ -32,7 +32,6 @@ import {
     IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER, IID_IMEM_ALLOCATOR,
     IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS, VTABLE,
 } from './interfaces.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 const S_OK = 0x00000000;
@@ -94,7 +93,6 @@ const PINDIR_OUTPUT = 1;
 /** FILTER_INFO and PIN_INFO hold their names inline, this many wide characters. */
 const MAX_NAME = 128;
 const NAME_BYTES = MAX_NAME * 2;
-const FILTER_INFO_BYTES = NAME_BYTES + 4;
 const PIN_INFO = { FILTER: 0, DIRECTION: 4, NAME: 8, BYTES: 8 + NAME_BYTES };
 
 /** AM_MEDIA_TYPE as a 32-bit process lays it out. */
@@ -146,10 +144,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
 
 /**
  * @typedef {Object} FilterHost
- * @property {(address: number) => number} readU32
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.
  * @property {(address: number) => void} free
  * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
@@ -264,13 +259,6 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {boolean} [aggregatable]
  */
 
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /** @param {string} text @param {number} units the buffer's, terminator included */
 const wideInline = (text, units)=>{
     const bytes = new Uint8Array(units * 2);
@@ -296,30 +284,26 @@ export function mediaType(fields){
  * @param {FilterHost} host
  */
 export function createFilterBase(host){
-    /** @param {number} address */
-    const guidAt = address=>formatGuid(host.readMemory(wholeAddress(address), 16));
-
-    /** @param {number} self @param {number} slot */
-    const entryOf = (self, slot)=>host.readU32((host.readU32(wholeAddress(self)) + slot * 4) >>> 0);
+    const { guest } = host;
 
     /**
      * A method of one of the program's objects, on the thread the program is in.
      *
      * @param {number} self @param {number} slot @param {number[]} [args]
      */
-    const call = async(self, slot, args = [])=>(await host.callGuest(entryOf(self, slot),
-        [self >>> 0, ...args], host.currentThread())) >>> 0;
+    const call = async(self, slot, args = [])=>(await host.callGuest(guest.method(self, slot),
+        [self, ...args], host.currentThread())) >>> 0;
 
     /** @param {number} result */
     const failed = result=>(result | 0) < 0;
 
     /** @param {number} self @param {string} iid @returns {Promise<number>} */
     const queryInterface = async(self, iid)=>{
-        const scratch = host.allocate(20);
-        host.writeMemory(scratch, /** @type {Uint8Array} */ (parseGuid(iid)));
-        host.writeMemory(scratch + 16, dword(0));
+        const scratch = host.allocate(16 + guest.pointerSize);
+        guest.setGuid(scratch, iid);
+        guest.setPtr(scratch + 16, 0);
         const result = await call(self, VTABLE.QueryInterface, [scratch, scratch + 16]);
-        const pointer = host.readU32(scratch + 16);
+        const pointer = guest.ptr(scratch + 16);
         host.free(scratch);
         return failed(result) ? 0 : pointer;
     };
@@ -343,7 +327,7 @@ export function createFilterBase(host){
             return call(self, slot, args);
         }
         const notices = host.notices;
-        return new Promise(resolve=>notices.deliver(entryOf(self, slot), [self >>> 0, ...args],
+        return new Promise(resolve=>notices.deliver(guest.method(self, slot), [self, ...args],
             answer=>resolve(answer >>> 0), tag));
     };
 
@@ -383,9 +367,9 @@ export function createFilterBase(host){
         }
         const invoke = caller(pin, direct);
         const scratch = host.allocate(24);
-        host.writeMemory(scratch, dword(0));
+        guest.setPtr(scratch, 0);
         const got = await invoke(pin.allocator, ALLOCATOR.GetBuffer, [scratch, 0, 0, 0]);
-        const media = host.readU32(scratch);
+        const media = guest.ptr(scratch);
         if (failed(got) || media === 0)
         {
             host.free(scratch);
@@ -395,35 +379,21 @@ export function createFilterBase(host){
         // GetSize answers the buffer's size itself, not an HRESULT; what does
         // not fit is not written, as a buffer's end is the allocator's.
         const capacity = await invoke(media, SAMPLE.GetSize, []) | 0;
-        const buffer = host.readU32(scratch + 4);
+        const buffer = guest.ptr(scratch + 4);
         const size = buffer === 0 ? 0 : Math.max(0, Math.min(sample.data.length, capacity));
-        host.writeMemory(buffer, sample.data.subarray(0, size));
+        guest.setBytes(buffer, sample.data.subarray(0, size));
         await invoke(media, SAMPLE.SetActualDataLength, [size]);
         if (sample.start !== undefined)
         {
-            const times = new Uint8Array(16);
-            const view = new DataView(times.buffer);
-            const [startLow, startHigh] = quad(sample.start);
-            const [stopLow, stopHigh] = quad(sample.stop ?? sample.start);
-            view.setUint32(0, startLow, true);
-            view.setUint32(4, startHigh, true);
-            view.setUint32(8, stopLow, true);
-            view.setUint32(12, stopHigh, true);
-            host.writeMemory(scratch + 8, times);
+            guest.set64(scratch + 8, Math.trunc(sample.start));
+            guest.set64(scratch + 16, Math.trunc(sample.stop ?? sample.start));
             await invoke(media, SAMPLE.SetTime,
                 [scratch + 8, sample.stop === undefined ? 0 : scratch + 16]);
         }
         if (sample.media)
         {
-            const times = new Uint8Array(16);
-            const view = new DataView(times.buffer);
-            const [startLow, startHigh] = quad(sample.media.start);
-            const [stopLow, stopHigh] = quad(sample.media.stop);
-            view.setUint32(0, startLow, true);
-            view.setUint32(4, startHigh, true);
-            view.setUint32(8, stopLow, true);
-            view.setUint32(12, stopHigh, true);
-            host.writeMemory(scratch + 8, times);
+            guest.set64(scratch + 8, Math.trunc(sample.media.start));
+            guest.set64(scratch + 16, Math.trunc(sample.media.stop));
             await invoke(media, SAMPLE.SetMediaTime, [scratch + 8, scratch + 16]);
         }
         await invoke(media, SAMPLE.SetSyncPoint, [sample.sync ? 1 : 0]);
@@ -475,7 +445,7 @@ export function createFilterBase(host){
 
     /** @param {number} address @returns {MediaType} */
     const readMediaType = address=>{
-        const bytes = host.readMemory(wholeAddress(address), MEDIA_TYPE.BYTES);
+        const bytes = guest.snapshot(address, MEDIA_TYPE.BYTES);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
         const formatBytes = view.getUint32(MEDIA_TYPE.FORMAT_BYTES, true);
         const format = view.getUint32(MEDIA_TYPE.FORMAT, true);
@@ -488,7 +458,7 @@ export function createFilterBase(host){
             formatType: formatGuid(bytes.subarray(MEDIA_TYPE.FORMAT_TYPE,
                 MEDIA_TYPE.FORMAT_TYPE + 16)),
             format: formatBytes > 0 && format !== 0
-                ? host.readMemory(format, formatBytes).slice() : new Uint8Array(0),
+                ? guest.snapshot(format, formatBytes) : new Uint8Array(0),
         };
     };
 
@@ -510,11 +480,11 @@ export function createFilterBase(host){
         if (type.format.length > 0)
         {
             const block = host.allocate(type.format.length);
-            host.writeMemory(block, type.format);
+            guest.setBytes(block, type.format);
             view.setUint32(MEDIA_TYPE.FORMAT_BYTES, type.format.length, true);
             view.setUint32(MEDIA_TYPE.FORMAT, block, true);
         }
-        host.writeMemory(wholeAddress(address), bytes);
+        guest.setBytes(address, bytes);
     };
 
     /** A media type in a block of task memory of its own, as CreateMediaType makes one. @param {MediaType} type */
@@ -526,7 +496,7 @@ export function createFilterBase(host){
 
     /** @param {number} address the AM_MEDIA_TYPE, freed with its block */
     const deleteMediaType = address=>{
-        const format = host.readU32(address + MEDIA_TYPE.FORMAT);
+        const format = guest.u32(address + MEDIA_TYPE.FORMAT);
         if (format !== 0)
         {
             host.free(format);
@@ -583,13 +553,12 @@ export function createFilterBase(host){
                 let given = 0;
                 while (given < (count >>> 0) && s.position < s.items.length)
                 {
-                    host.writeMemory(wholeAddress(out) + given * 4,
-                        dword(give(s.items[s.position++])));
+                    guest.setPtr(out + given * guest.pointerSize, give(s.items[s.position++]));
                     given++;
                 }
                 if ((fetched >>> 0) !== 0)
                 {
-                    host.writeMemory(wholeAddress(fetched), dword(given));
+                    guest.set32(fetched, given);
                 }
                 return given === (count >>> 0) ? S_OK : S_FALSE;
             },
@@ -608,8 +577,7 @@ export function createFilterBase(host){
                 {
                     return E_POINTER;
                 }
-                host.writeMemory(wholeAddress(out),
-                    dword(enumerator(iid, source, give, s.position, owner, [...s.items])));
+                guest.setPtr(out, enumerator(iid, source, give, s.position, owner, [...s.items]));
                 return S_OK;
             },
         };
@@ -658,13 +626,13 @@ export function createFilterBase(host){
         view.setInt32(4, want.size, true);
         view.setInt32(8, want.align, true);
         view.setInt32(12, want.prefix, true);
-        host.writeMemory(props, request);
-        const slot = host.allocate(4);
-        host.writeMemory(slot, dword(0));
+        guest.setBytes(props, request);
+        const slot = host.allocate(guest.pointerSize);
+        guest.setPtr(slot, 0);
         let allocator = 0;
         if (!failed(await call(pin.memInput, 3, [slot])))
         {
-            allocator = host.readU32(slot);
+            allocator = guest.ptr(slot);
         }
         if (allocator === 0)
         {
@@ -730,16 +698,17 @@ export function createFilterBase(host){
 
     /** @param {number} peer @returns {Promise<MediaType[]>} the peer's offered types */
     const peerTypes = async peer=>{
-        const slot = host.allocate(8);
-        host.writeMemory(slot, dword(0));
+        const { pointerSize } = guest;
+        const slot = host.allocate(pointerSize * 2);
+        guest.setPtr(slot, 0);
         /** @type {MediaType[]} */
         const types = [];
-        if (!failed(await call(peer, PIN.EnumMediaTypes, [slot])) && host.readU32(slot) !== 0)
+        if (!failed(await call(peer, PIN.EnumMediaTypes, [slot])) && guest.ptr(slot) !== 0)
         {
-            const enumTypes = host.readU32(slot);
-            while (await call(enumTypes, 3, [1, slot + 4, 0]) === S_OK)
+            const enumTypes = guest.ptr(slot);
+            while (await call(enumTypes, 3, [1, slot + pointerSize, 0]) === S_OK)
             {
-                const at = host.readU32(slot + 4);
+                const at = guest.ptr(slot + pointerSize);
                 types.push(readMediaType(at));
                 deleteMediaType(at);
             }
@@ -769,19 +738,19 @@ export function createFilterBase(host){
             {
                 return VFW_E_NOT_STOPPED;
             }
-            const wanted = (given >>> 0) === 0 ? null : readMediaType(wholeAddress(given));
+            const wanted = (given >>> 0) === 0 ? null : readMediaType(given);
             /** @type {MediaType[]} */
             const candidates = wanted && !partial(wanted) ? [wanted]
                 : [...pin.spec.types?.(pin) ?? [], ...await peerTypes(peer >>> 0)]
                     .filter(type=>!wanted || fits(wanted, type));
             for (const type of candidates)
             {
-                if (!await tryType(pin, peer >>> 0, type))
+                if (!await tryType(pin, peer, type))
                 {
                     continue;
                 }
                 await addRef(peer >>> 0);
-                pin.peer = peer >>> 0;
+                pin.peer = peer;
                 pin.type = type;
                 if (pin.spec.allocator)
                 {
@@ -795,7 +764,7 @@ export function createFilterBase(host){
                         return decided;
                     }
                 }
-                const told = await pin.spec.connected?.(pin, type, peer >>> 0) ?? S_OK;
+                const told = await pin.spec.connected?.(pin, type, peer) ?? S_OK;
                 if (failed(told))
                 {
                     await call(peer >>> 0, VTABLE.PinDisconnect);
@@ -824,23 +793,23 @@ export function createFilterBase(host){
             {
                 return VFW_E_NOT_STOPPED;
             }
-            const type = readMediaType(wholeAddress(given));
+            const type = readMediaType(given);
             if (!await pinAccepts(pin, type))
             {
                 return VFW_E_TYPE_NOT_ACCEPTED;
             }
             const slot = host.allocate(4);
-            await call(peer >>> 0, PIN.QueryDirection, [slot]);
-            const direction = host.readU32(slot);
+            await call(peer, PIN.QueryDirection, [slot]);
+            const direction = guest.u32(slot);
             host.free(slot);
             if (direction !== PINDIR_OUTPUT)
             {
                 return VFW_E_INVALID_DIRECTION;
             }
             await addRef(peer >>> 0);
-            pin.peer = peer >>> 0;
+            pin.peer = peer;
             pin.type = type;
-            const told = await pin.spec.connected?.(pin, type, peer >>> 0) ?? S_OK;
+            const told = await pin.spec.connected?.(pin, type, peer) ?? S_OK;
             if (failed(told))
             {
                 await dropConnection(pin);
@@ -866,7 +835,7 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(pin.peer));
+            guest.setPtr(out, pin.peer);
             if (pin.peer === 0)
             {
                 return VFW_E_NOT_CONNECTED;
@@ -882,7 +851,7 @@ export function createFilterBase(host){
             }
             if (!pin.type)
             {
-                host.writeMemory(wholeAddress(out), new Uint8Array(MEDIA_TYPE.BYTES));
+                guest.fill(out, 0, MEDIA_TYPE.BYTES);
                 return VFW_E_NOT_CONNECTED;
             }
             writeMediaType(out >>> 0, pin.type);
@@ -895,11 +864,12 @@ export function createFilterBase(host){
                 return E_POINTER;
             }
             const info = new Uint8Array(PIN_INFO.BYTES);
-            info.set(dword(handFilter(pin.filter)), PIN_INFO.FILTER);
-            info.set(dword(pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT),
-                PIN_INFO.DIRECTION);
+            const fields = new DataView(info.buffer);
+            fields.setUint32(PIN_INFO.FILTER, handFilter(pin.filter), true);
+            fields.setUint32(PIN_INFO.DIRECTION,
+                pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT, true);
             info.set(wideInline(pin.spec.name, MAX_NAME), PIN_INFO.NAME);
-            host.writeMemory(wholeAddress(out), info);
+            guest.setBytes(out, info);
             return S_OK;
         },
         /** HRESULT QueryDirection(PIN_DIRECTION *pPinDir) */
@@ -908,8 +878,7 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out),
-                dword(pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT));
+            guest.set32(out, pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT);
             return S_OK;
         },
         /** HRESULT QueryId(LPWSTR *Id) */
@@ -924,8 +893,8 @@ export function createFilterBase(host){
             {
                 return E_OUTOFMEMORY;
             }
-            host.writeMemory(at, text);
-            host.writeMemory(wholeAddress(out), dword(at));
+            guest.setBytes(at, text);
+            guest.setPtr(out, at);
             return S_OK;
         },
         /** HRESULT QueryAccept(const AM_MEDIA_TYPE *pmt) */
@@ -934,7 +903,7 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            return await pinAccepts(pin, readMediaType(wholeAddress(given))) ? S_OK : S_FALSE;
+            return await pinAccepts(pin, readMediaType(given)) ? S_OK : S_FALSE;
         },
         /** HRESULT EnumMediaTypes(IEnumMediaTypes **ppEnum) */
         EnumMediaTypes: (pin, [out])=>{
@@ -942,8 +911,8 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(enumerator(IID_IENUM_MEDIA_TYPES,
-                ()=>pin.spec.types?.(pin) ?? [], createMediaType)));
+            guest.setPtr(out, enumerator(IID_IENUM_MEDIA_TYPES,
+                ()=>pin.spec.types?.(pin) ?? [], createMediaType));
             return S_OK;
         },
         QueryInternalConnections: ()=>E_NOTIMPL,
@@ -1006,7 +975,7 @@ export function createFilterBase(host){
                 pin.allocator = await host.createInstance(
                     '{1E651CC0-B199-11D0-8212-00C04FC32C45}', IID_IMEM_ALLOCATOR);
             }
-            host.writeMemory(wholeAddress(out), dword(pin.allocator));
+            guest.setPtr(out, pin.allocator);
             if (pin.allocator === 0)
             {
                 return VFW_E_NO_ALLOCATOR;
@@ -1020,14 +989,14 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            if (pin.allocator !== (allocator >>> 0))
+            if (pin.allocator !== allocator)
             {
                 await addRef(allocator >>> 0);
                 if (pin.allocator !== 0)
                 {
                     await release(pin.allocator);
                 }
-                pin.allocator = allocator >>> 0;
+                pin.allocator = allocator;
             }
             return S_OK;
         },
@@ -1046,7 +1015,7 @@ export function createFilterBase(host){
             {
                 return S_FALSE;
             }
-            return await pin.spec.receive?.(pin, sample >>> 0) ?? S_OK;
+            return await pin.spec.receive?.(pin, sample) ?? S_OK;
         },
         /** HRESULT ReceiveMultiple(IMediaSample **pSamples, long nSamples, long *nSamplesProcessed) */
         ReceiveMultiple: async(pin, [samples, count, processed])=>{
@@ -1055,7 +1024,7 @@ export function createFilterBase(host){
             for (; done < (count | 0); done++)
             {
                 answer = await memInputMethods.Receive(pin,
-                    [host.readU32(wholeAddress(samples) + done * 4)]);
+                    [guest.ptr(samples + done * guest.pointerSize)]);
                 if (answer !== S_OK)
                 {
                     break;
@@ -1063,7 +1032,7 @@ export function createFilterBase(host){
             }
             if ((processed >>> 0) !== 0)
             {
-                host.writeMemory(wholeAddress(processed), dword(done));
+                guest.set32(processed, done);
             }
             return answer;
         },
@@ -1078,7 +1047,7 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(filter.clsid)));
+            guest.setGuid(out, filter.clsid);
             return S_OK;
         },
         Stop: filter=>changeState(filter, STATE_STOPPED),
@@ -1101,7 +1070,7 @@ export function createFilterBase(host){
             }
             const answer = await filterClass.get(filter.clsid)?.stateAnswer?.(filter, timeout >>> 0)
                 ?? S_OK;
-            host.writeMemory(wholeAddress(out), dword(filter.state));
+            guest.set32(out, filter.state);
             return answer;
         },
         /** HRESULT SetSyncSource(IReferenceClock *pClock) */
@@ -1124,7 +1093,7 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(filter.clock));
+            guest.setPtr(out, filter.clock);
             if (filter.clock !== 0)
             {
                 await addRef(filter.clock);
@@ -1137,9 +1106,9 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(enumerator(IID_IENUM_PINS,
+            guest.setPtr(out, enumerator(IID_IENUM_PINS,
                 ()=>[...filter.pins],
-                handPin, 0, filter)));
+                handPin, 0, filter));
             return S_OK;
         },
         /** HRESULT FindPin(LPCWSTR Id, IPin **ppPin) */
@@ -1148,9 +1117,9 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            const wanted = host.readWideString(wholeAddress(id), NAME_BYTES * 4);
+            const wanted = guest.wstr(id, NAME_BYTES * 4);
             const pin = filter.pins.find(each=>(each.spec.id ?? each.spec.name) === wanted);
-            host.writeMemory(wholeAddress(out), dword(pin ? handPin(pin) : 0));
+            guest.setPtr(out, pin ? handPin(pin) : 0);
             return pin ? S_OK : VFW_E_NOT_FOUND;
         },
         /** HRESULT QueryFilterInfo(FILTER_INFO *pInfo) */
@@ -1159,10 +1128,10 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            const info = new Uint8Array(FILTER_INFO_BYTES);
-            info.set(wideInline(filter.name, MAX_NAME), 0);
-            info.set(dword(filter.graph), NAME_BYTES);
-            host.writeMemory(wholeAddress(out), info);
+            // The name comes first, so the graph's pointer is at the same
+            // offset at either width.
+            guest.setBytes(out, wideInline(filter.name, MAX_NAME));
+            guest.setPtr(out + NAME_BYTES, filter.graph);
             if (filter.graph !== 0)
             {
                 await addRef(filter.graph);
@@ -1171,8 +1140,8 @@ export function createFilterBase(host){
         },
         /** HRESULT JoinFilterGraph(IFilterGraph *pGraph, LPCWSTR pName) */
         JoinFilterGraph: (filter, [graph, name])=>{
-            filter.graph = graph >>> 0;
-            filter.name = (name >>> 0) === 0 ? '' : host.readWideString(wholeAddress(name),
+            filter.graph = graph;
+            filter.name = (name >>> 0) === 0 ? '' : guest.wstr(name,
                 NAME_BYTES);
             return S_OK;
         },
@@ -1262,16 +1231,16 @@ export function createFilterBase(host){
                 }
                 // The pin's identity is its IPin: an IUnknown of its own would
                 // count apart from the filter, which a pin must not.
-                const asked = guidAt(riid);
+                const asked = guest.guid(riid);
                 const id = asked === IID_IUNKNOWN ? IID_IPIN : asked;
                 const record = /** @type {any} */ (pin.object).interfaceFor(id);
                 if (!record)
                 {
-                    host.writeMemory(wholeAddress(out), dword(0));
+                    guest.setPtr(out, 0);
                     return E_NOINTERFACE;
                 }
-                host.writeMemory(wholeAddress(out), dword(host.publish(/** @type {any} */ (pin.object),
-                    id)));
+                guest.setPtr(out, host.publish(/** @type {any} */ (pin.object),
+                    id));
                 if (owner)
                 {
                     await owner.addRef(IID_IBASE_FILTER);
@@ -1354,7 +1323,7 @@ export function createFilterBase(host){
 
     return {
         defineFilter, makePin, mediaType, readMediaType, writeMediaType, createMediaType,
-        deleteMediaType, call, queryInterface, addRef, release, guidAt, qualityControl,
+        deleteMediaType, call, queryInterface, addRef, release, qualityControl,
         changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, deliver,
         dropConnection,
         deliverEndOfStream, deliverNewSegment, deliverFlush,

@@ -14,6 +14,7 @@ import {
     CLSID_FILTER_GRAPH, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN,
 } from './interfaces.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -102,21 +103,7 @@ function machine(){
 
     const host = {
         bytes, view, queue, thread,
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
-        /** @param {number} at @param {number} max */
-        readWideString(at, max){
-            let text = '';
-            for (let i = 0; i < max; i++)
-            {
-                const unit = view.getUint16(at + i * 2, true);
-                if (unit === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(unit);
-            }
-            return text;
-        },
+        guest: guestOver(bytes),
         /** @param {number} at @param {string} text */
         putWide(at, text){
             [...text].forEach((ch, i)=>view.setUint16(at + i * 2, ch.charCodeAt(0), true));
@@ -137,10 +124,7 @@ function machine(){
             },
         },
         stream: {
-            readU32: (/** @type {number} */ at)=>view.getUint32(at, true),
-            writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
-            readWideString: (/** @type {number} */ at, /** @type {number} */ max)=>
-                host.readWideString(at, max),
+            guest: guestOver(bytes),
             allocate,
             free: ()=>{},
             /** @param {number} entry @param {number[]} args */

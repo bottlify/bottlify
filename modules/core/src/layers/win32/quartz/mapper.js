@@ -23,7 +23,6 @@ import { createComObject } from '../ole32/objects.js';
 import { describe } from './describe.js';
 import { formatGuid } from '../../../system/guid.js';
 import { CLSID_LEGACY_AM_FILTER_CATEGORY, encodeFilterData } from '../devenum/devenum.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 const S_OK = 0x00000000;
@@ -50,8 +49,6 @@ const PINS1 = {
 };
 const PINS2 = { FLAGS: 0, TYPES: 8, TYPE_ARRAY: 12, BYTES: 28 };
 const PIN_TYPE = { MAJOR: 0, MINOR: 4, BYTES: 8 };
-/** REGFILTER: the class, then a pointer to the name, which follows it in one block. */
-const REGFILTER_BYTES = 20;
 
 /** A name read whole, as long as a registry key name may be. */
 const NAME_BYTES = 255 * 2;
@@ -70,21 +67,12 @@ export const IAM_FILTER_DATA_SLOTS = [['ParseFilterData', 3], ['CreateFilterData
 
 /**
  * @typedef {Object} MapperHost
- * @property {(address: number) => number} readU32
- * @property {(address: number, maxLength: number) => string} readWideString
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory.
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  * @property {() => import('../devenum/devenum.js').RegisteredFilter[]} [dmos]
  *     The DMOs registered, enumerated beside the filters as Windows 7 and later do.
  */
-
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
 
 /**
  * The mappers' methods over the store.
@@ -94,21 +82,18 @@ const dword = value=>{
  * @param {ReturnType<typeof import('../devenum/devenum.js').createDeviceEnumeration>} devices
  */
 export function createFilterMapper(host, store, devices){
-    const { readGuid, guidBytes } = devices;
+    const { guest } = host;
+    const { guidBytes } = devices;
     /** A pointer to a GUID, GUID_NULL for none. @param {number} address */
-    const guidAt = address=>((address >>> 0) === 0 ? GUID_NULL : readGuid(wholeAddress(address)));
+    const guidAt = address=>((address >>> 0) === 0 ? GUID_NULL : guest.guid(address));
     /** A GUID passed by value as four dwords. @param {number[]} words */
-    const guidOf = words=>{
-        const bytes = new Uint8Array(16);
-        words.forEach((word, i)=>bytes.set(dword(word), i * 4));
-        return formatGuid(bytes);
-    };
+    const guidOf = words=>formatGuid(new Uint8Array(Uint32Array.from(words).buffer));
 
     /** @param {number} array @param {number} count @returns {[string, string][]} */
     const readTypes = (array, count)=>Array.from({ length: count >>> 0 }, (_, i)=>{
         const at = (array >>> 0) + i * PIN_TYPE.BYTES;
-        return [guidAt(host.readU32(at + PIN_TYPE.MAJOR)),
-            guidAt(host.readU32(at + PIN_TYPE.MINOR))];
+        return [guidAt(guest.u32(at + PIN_TYPE.MAJOR)),
+            guidAt(guest.u32(at + PIN_TYPE.MINOR))];
     });
 
     /**
@@ -118,23 +103,23 @@ export function createFilterMapper(host, store, devices){
      * @returns {{ merit: number, pins: RegisteredPin[] } | null}
      */
     const readRegistration = description=>{
-        const version = host.readU32(description + REGFILTER2.VERSION);
-        const merit = host.readU32(description + REGFILTER2.MERIT);
-        const count = host.readU32(description + REGFILTER2.PINS);
-        const array = host.readU32(description + REGFILTER2.PIN_ARRAY);
+        const version = guest.u32(description + REGFILTER2.VERSION);
+        const merit = guest.u32(description + REGFILTER2.MERIT);
+        const count = guest.u32(description + REGFILTER2.PINS);
+        const array = guest.u32(description + REGFILTER2.PIN_ARRAY);
         if (version === 1)
         {
             return { merit, pins: Array.from({ length: count }, (_, i)=>{
                 const at = array + i * PINS1.BYTES;
-                const name = host.readU32(at + PINS1.NAME);
+                const name = guest.u32(at + PINS1.NAME);
                 return {
-                    name: name === 0 ? '' : host.readWideString(name, NAME_BYTES),
-                    renderer: host.readU32(at + PINS1.RENDERED) !== 0,
-                    output: host.readU32(at + PINS1.OUTPUT) !== 0,
-                    zero: host.readU32(at + PINS1.ZERO) !== 0,
-                    many: host.readU32(at + PINS1.MANY) !== 0,
-                    types: readTypes(host.readU32(at + PINS1.TYPE_ARRAY),
-                        host.readU32(at + PINS1.TYPES)),
+                    name: name === 0 ? '' : guest.wstr(name, NAME_BYTES),
+                    renderer: guest.u32(at + PINS1.RENDERED) !== 0,
+                    output: guest.u32(at + PINS1.OUTPUT) !== 0,
+                    zero: guest.u32(at + PINS1.ZERO) !== 0,
+                    many: guest.u32(at + PINS1.MANY) !== 0,
+                    types: readTypes(guest.u32(at + PINS1.TYPE_ARRAY),
+                        guest.u32(at + PINS1.TYPES)),
                 };
             }) };
         }
@@ -142,16 +127,16 @@ export function createFilterMapper(host, store, devices){
         {
             return { merit, pins: Array.from({ length: count }, (_, i)=>{
                 const at = array + i * PINS2.BYTES;
-                const flags = host.readU32(at + PINS2.FLAGS);
+                const flags = guest.u32(at + PINS2.FLAGS);
                 return {
                     name: `${i}`,
                     renderer: (flags & REG_PINFLAG_B_RENDERER) !== 0,
                     output: (flags & REG_PINFLAG_B_OUTPUT) !== 0,
                     zero: (flags & REG_PINFLAG_B_ZERO) !== 0,
                     many: (flags & REG_PINFLAG_B_MANY) !== 0,
-                    instances: host.readU32(at + 4),
-                    types: readTypes(host.readU32(at + PINS2.TYPE_ARRAY),
-                        host.readU32(at + PINS2.TYPES)),
+                    instances: guest.u32(at + 4),
+                    types: readTypes(guest.u32(at + PINS2.TYPE_ARRAY),
+                        guest.u32(at + PINS2.TYPES)),
                 };
             }) };
         }
@@ -222,9 +207,9 @@ export function createFilterMapper(host, store, devices){
             {
                 return E_POINTER;
             }
-            const filter = readGuid(wholeAddress(clsid));
+            const filter = guest.guid(clsid);
             const name = (instance >>> 0) === 0 ? filter
-                : host.readWideString(wholeAddress(instance), NAME_BYTES);
+                : guest.wstr(instance, NAME_BYTES);
             return store.unregister(categoryOf(category), name) ? S_OK : NOT_REGISTERED;
         },
         /**
@@ -241,14 +226,14 @@ export function createFilterMapper(host, store, devices){
             {
                 return E_INVALIDARG;
             }
-            const filterClass = readGuid(wholeAddress(clsid));
+            const filterClass = guest.guid(clsid);
             /** @type {RegisteredFilter} */
             const filter = {
                 category: categoryOf(category),
                 instance: (instance >>> 0) === 0 ? filterClass
-                    : host.readWideString(wholeAddress(instance), NAME_BYTES),
+                    : guest.wstr(instance, NAME_BYTES),
                 clsid: filterClass,
-                name: host.readWideString(wholeAddress(name), NAME_BYTES),
+                name: guest.wstr(name, NAME_BYTES),
                 merit: registration.merit,
                 pins: registration.pins,
                 properties: new Map(),
@@ -256,7 +241,7 @@ export function createFilterMapper(host, store, devices){
             store.register(filter);
             if ((moniker >>> 0) !== 0)
             {
-                host.writeMemory(wholeAddress(moniker), dword(devices.monikerFor(filter)));
+                guest.setPtr(moniker, devices.monikerFor(filter));
             }
             return S_OK;
         },
@@ -279,7 +264,7 @@ export function createFilterMapper(host, store, devices){
                 inputNeeded: inputNeeded !== 0, inputs: readTypePairs(inputs, inputCount),
                 outputNeeded: outputNeeded !== 0, outputs: readTypePairs(outputs, outputCount),
             });
-            host.writeMemory(wholeAddress(out), dword(devices.enumerate(filters)));
+            guest.setPtr(out, devices.enumerate(filters));
             return S_OK;
         },
         /** HRESULT GetICreateDevEnum(ICreateDevEnum **ppEnum) */
@@ -290,8 +275,8 @@ export function createFilterMapper(host, store, devices){
             }
             const object = createComObject('{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}',
                 devices.systemDeviceEnum());
-            host.writeMemory(wholeAddress(out), dword(host.publish(object,
-                '{29840822-5B84-11D0-BD3B-00A0C911CE86}')));
+            guest.setPtr(out, host.publish(object,
+                '{29840822-5B84-11D0-BD3B-00A0C911CE86}'));
             return S_OK;
         },
     };
@@ -312,16 +297,18 @@ export function createFilterMapper(host, store, devices){
             {
                 const filter = state.reg[state.at++];
                 const name = utf16z(filter.name);
-                const block = host.allocate(REGFILTER_BYTES + name.length);
-                host.writeMemory(block, guidBytes(filter.clsid));
-                host.writeMemory(block + 16, dword(block + REGFILTER_BYTES));
-                host.writeMemory(block + REGFILTER_BYTES, name);
-                host.writeMemory(wholeAddress(out) + given * 4, dword(block));
+                // REGFILTER: its CLSID, then the name's pointer, the name past it.
+                const nameAt = 16 + guest.pointerSize;
+                const block = host.allocate(nameAt + name.length);
+                guest.setGuid(block, filter.clsid);
+                guest.setPtr(block + 16, block + nameAt);
+                guest.setBytes(block + nameAt, name);
+                guest.setPtr(out + given * guest.pointerSize, block);
                 given++;
             }
             if ((fetched >>> 0) !== 0)
             {
-                host.writeMemory(wholeAddress(fetched), dword(given));
+                guest.set32(fetched, given);
             }
             return given === (count >>> 0) ? S_OK : S_FALSE;
         },
@@ -339,7 +326,7 @@ export function createFilterMapper(host, store, devices){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(regEnumerator(state.reg, state.at)));
+            guest.setPtr(out, regEnumerator(state.reg, state.at));
             return S_OK;
         },
     };
@@ -361,7 +348,7 @@ export function createFilterMapper(host, store, devices){
             const clsid = guidOf([a, b, c, d]);
             store.register({
                 category: CLSID_LEGACY_AM_FILTER_CATEGORY, instance: clsid, clsid,
-                name: host.readWideString(wholeAddress(name), NAME_BYTES), merit: merit >>> 0,
+                name: guest.wstr(name, NAME_BYTES), merit: merit >>> 0,
                 pins: legacy(clsid)?.pins ?? [], properties: new Map(),
             });
             return S_OK;
@@ -376,7 +363,7 @@ export function createFilterMapper(host, store, devices){
             {
                 return VFW_E_NOT_FOUND;
             }
-            const pinName = (name >>> 0) === 0 ? '' : host.readWideString(wholeAddress(name),
+            const pinName = (name >>> 0) === 0 ? '' : guest.wstr(name,
                 NAME_BYTES);
             filter.pins = filter.pins.filter(pin=>pin.name !== pinName);
             filter.pins.push({ name: pinName, renderer: rendered !== 0, output: output !== 0,
@@ -386,7 +373,7 @@ export function createFilterMapper(host, store, devices){
         /** HRESULT RegisterPinType(CLSID clsFilter, LPCWSTR strName, CLSID clsMajorType, CLSID clsSubType) */
         RegisterPinType: (state, [a, b, c, d, name, ...types])=>{
             const filter = legacy(guidOf([a, b, c, d]));
-            const pinName = (name >>> 0) === 0 ? '' : host.readWideString(wholeAddress(name),
+            const pinName = (name >>> 0) === 0 ? '' : guest.wstr(name,
                 NAME_BYTES);
             const pin = filter?.pins.find(one=>one.name === pinName);
             if (!pin)
@@ -408,7 +395,7 @@ export function createFilterMapper(host, store, devices){
             {
                 return VFW_E_NOT_FOUND;
             }
-            const pinName = (name >>> 0) === 0 ? '' : host.readWideString(wholeAddress(name),
+            const pinName = (name >>> 0) === 0 ? '' : guest.wstr(name,
                 NAME_BYTES);
             filter.pins = filter.pins.filter(pin=>pin.name !== pinName);
             return S_OK;
@@ -431,7 +418,7 @@ export function createFilterMapper(host, store, devices){
                 merit, render: rest[8] !== 0, inputNeeded: inputNeeded !== 0, inputs,
                 outputNeeded: rest[9] !== 0, outputs,
             });
-            host.writeMemory(wholeAddress(out), dword(regEnumerator(filters, 0)));
+            guest.setPtr(out, regEnumerator(filters, 0));
             return S_OK;
         },
     };
@@ -458,13 +445,13 @@ export function createFilterMapper(host, store, devices){
                 return E_POINTER;
             }
             const word = (/** @type {number} */ offset)=>(offset + 4 <= (bytes >>> 0)
-                ? host.readU32(wholeAddress(data) + offset) : 0);
+                ? guest.u32(data + offset) : 0);
             if (word(0) !== 2 || (bytes >>> 0) < 16)
             {
                 return E_INVALIDARG;
             }
             const guid = (/** @type {number} */ offset)=>(offset === 0 || offset + 16 > (bytes >>> 0)
-                ? GUID_NULL : readGuid(wholeAddress(data) + offset));
+                ? GUID_NULL : guest.guid(data + offset));
             /** @type {{ flags: number, instances: number, types: [string, string][] }[]} */
             const pins = [];
             let at = 16;
@@ -517,10 +504,10 @@ export function createFilterMapper(host, store, devices){
                     type++;
                 }
             });
-            host.writeMemory(base, block);
-            parsedCell ||= host.allocate(4);
-            host.writeMemory(parsedCell, dword(base));
-            host.writeMemory(wholeAddress(out), dword(parsedCell));
+            guest.setBytes(base, block);
+            parsedCell ||= host.allocate(guest.pointerSize);
+            guest.setPtr(parsedCell, base);
+            guest.setPtr(out, parsedCell);
             return S_OK;
         },
         /** HRESULT CreateFilterData(REGFILTER2 *prf2, BYTE **prgbFilterData, ULONG *pcb) */
@@ -536,9 +523,9 @@ export function createFilterMapper(host, store, devices){
             }
             const block = encodeFilterData(registration);
             const copy = host.allocate(block.length);
-            host.writeMemory(copy, block);
-            host.writeMemory(wholeAddress(out), dword(copy));
-            host.writeMemory(wholeAddress(size), dword(block.length));
+            guest.setBytes(copy, block);
+            guest.setPtr(out, copy);
+            guest.set32(size, block.length);
             return S_OK;
         },
     };

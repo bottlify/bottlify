@@ -27,15 +27,16 @@ import { IID_IDirectDraw } from './seam/iids.js';
 import { testCache, testScratch } from '../cache/testing.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
+import { withPointers } from '../memory/pointers.fixture.js';
 
 /** A host that hands over only what the module declares it requires. */
 async function hostWith(/** @type {any} */ memory){
     /** @type {Record<string, any>} */
     const apis = {
         // A dword written as its four bytes, where the memory given writes bytes alone.
-        memory: { writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
+        memory: withPointers({ writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
             memory.writeBytes(at, Uint8Array.of(value, value >>> 8, value >>> 16, value >>> 24)),
-        ...memory },
+        ...memory }),
         // Only the part this layer reaches for: a device context over a surface
         // it owns rather than gdi32 does.
         win32: graphicsWin32(),

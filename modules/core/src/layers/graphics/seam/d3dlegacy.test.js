@@ -133,6 +133,7 @@ function machine(){
         view,
         memory,
         services: {
+            guest: memory.guest,
             /** @param {number} at @param {number} length */
             readMemory: (at, length)=>bytes.slice(at, at + length),
             /** @param {number} at @param {Uint8Array} value */

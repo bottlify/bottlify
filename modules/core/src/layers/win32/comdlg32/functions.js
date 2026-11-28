@@ -31,11 +31,7 @@
  * a program's own mistake is still reported as its own.
  */
 
-import { encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
-import { charactersOf, readToTerminator } from '../common/scan-windows.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -45,24 +41,15 @@ const WHOLE_NAME = 32767;
 
 /**
  * @typedef {Object} CommonDialogHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, maxLength: number) => string} [readCString]
- * @property {(address: number, bytes: Uint8Array) => void} [writeMemory]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(hwnd: number) => boolean} [isWindow]
  *           Whether a handle names a window, which a dialog's owner has to.
  *           Absent, any non-zero owner is taken.
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
-/** As long as a path a program hands GetFileTitle may be. */
-const MAX_PATH = 0x1000;
-
 /** OPENFILENAME's first field, and the only one that has to be right here. */
 const OFN_STRUCT_SIZE = 0;
-
-/** @param {Uint8Array} bytes @param {number} at */
-const u32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8
-    | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
 
 /**
  * The sizes OPENFILENAME has had, in either spelling: OPENFILENAMEW is
@@ -138,12 +125,11 @@ const fileTitle = path=>{
  * @param {CommonDialogHost} host
  */
 export function createCommonDialogFunctions(host){
+    const { guest } = host;
     /** What the last dialog went wrong with, or zero for "nothing was chosen". */
     let extendedError = 0;
     const refuse = createRefusals(host);
 
-    /** @param {number} address @param {number} at */
-    const field = (address, at)=>u32(host.readMemory((address + at) >>> 0, 4), 0);
 
     /**
      * The checks every dialog makes of its structure before anything else:
@@ -157,7 +143,7 @@ export function createCommonDialogFunctions(host){
         {
             return CDERR_INITIALIZATION;
         }
-        return field(address, 0) === size ? 0 : CDERR_STRUCTSIZE;
+        return guest.u32(address) === size ? 0 : CDERR_STRUCTSIZE;
     };
 
     /**
@@ -205,8 +191,8 @@ export function createCommonDialogFunctions(host){
      *
      * @param {number} address @param {{ hDevMode: number, hDevNames: number, Flags: number }} at
      */
-    const defaultFailure = (address, at)=>((field(address, at.Flags) & RETURNDEFAULT) !== 0
-        && (field(address, at.hDevMode) !== 0 || field(address, at.hDevNames) !== 0)
+    const defaultFailure = (address, at)=>((guest.u32(address + at.Flags) & RETURNDEFAULT) !== 0
+        && (guest.u32(address + at.hDevMode) !== 0 || guest.u32(address + at.hDevNames) !== 0)
         ? PDERR_RETDEFFAILURE : PDERR_NODEFAULTPRN);
 
     /** @param {number} hwnd */
@@ -236,19 +222,19 @@ export function createCommonDialogFunctions(host){
                 {
                     return 0;
                 }
-                const flags = field(address, FINDREPLACE.Flags);
-                const findLength = field(address, FINDREPLACE.wFindWhatLen) & 0xffff;
-                if (!isOwner(field(address, FINDREPLACE.hwndOwner)))
+                const flags = guest.u32(address + FINDREPLACE.Flags);
+                const findLength = guest.u32(address + FINDREPLACE.wFindWhatLen) & 0xffff;
+                if (!isOwner(guest.u32(address + FINDREPLACE.hwndOwner)))
                 {
                     extendedError = CDERR_DIALOGFAILURE;
                 }
-                else if (findLength < 1 || field(address, FINDREPLACE.lpstrFindWhat) === 0
-                    || (replace && field(address, FINDREPLACE.lpstrReplaceWith) === 0))
+                else if (findLength < 1 || guest.u32(address + FINDREPLACE.lpstrFindWhat) === 0
+                    || (replace && guest.u32(address + FINDREPLACE.lpstrReplaceWith) === 0))
                 {
                     extendedError = FRERR_BUFFERLENGTHZERO;
                 }
                 else if ((flags & (FR_ENABLETEMPLATE | FR_ENABLETEMPLATEHANDLE)) !== 0
-                    && field(address, FINDREPLACE.hInstance) === 0)
+                    && guest.u32(address + FINDREPLACE.hInstance) === 0)
                 {
                     extendedError = CDERR_NOHINSTANCE;
                 }
@@ -271,28 +257,28 @@ export function createCommonDialogFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
-                if ((address >>> 0) === 0 || field(address, 0) !== PRINTDLGEX_SIZE)
+                if ((address >>> 0) === 0 || guest.u32(address) !== PRINTDLGEX_SIZE)
                 {
                     return E_INVALIDARG;
                 }
-                if (!isOwner(field(address, PRINTDLGEX.hwndOwner)))
+                if (!isOwner(guest.u32(address + PRINTDLGEX.hwndOwner)))
                 {
                     return E_HANDLE;
                 }
                 // The page to open first is the general one or one of the
                 // program's; ranges are handed in with room for them unless
                 // PD_NOPAGENUMS says there are none, and never more than room.
-                const start = field(address, PRINTDLGEX.nStartPage);
+                const start = guest.u32(address + PRINTDLGEX.nStartPage);
                 if (start !== START_PAGE_GENERAL
-                    && start >= field(address, PRINTDLGEX.nPropertyPages))
+                    && start >= guest.u32(address + PRINTDLGEX.nPropertyPages))
                 {
                     return E_INVALIDARG;
                 }
-                if (!(field(address, PRINTDLGEX.Flags) & PD_NOPAGENUMS)
-                    && (field(address, PRINTDLGEX.nMaxPageRanges) === 0
-                        || field(address, PRINTDLGEX.lpPageRanges) === 0
-                        || field(address, PRINTDLGEX.nPageRanges)
-                            > field(address, PRINTDLGEX.nMaxPageRanges)))
+                if (!(guest.u32(address + PRINTDLGEX.Flags) & PD_NOPAGENUMS)
+                    && (guest.u32(address + PRINTDLGEX.nMaxPageRanges) === 0
+                        || guest.u32(address + PRINTDLGEX.lpPageRanges) === 0
+                        || guest.u32(address + PRINTDLGEX.nPageRanges)
+                            > guest.u32(address + PRINTDLGEX.nMaxPageRanges)))
                 {
                     return E_INVALIDARG;
                 }
@@ -321,24 +307,13 @@ export function createCommonDialogFunctions(host){
         {
             return name.length + 1;
         }
-        host.writeMemory?.(title >>> 0, wide
-            ? utf16z(name)
-            : encodeAnsi(`${name}\0`));
+        guest.setText(title, name, wide);
         return 0;
     };
 
-    /**
-     * A UTF-16 path up to its terminator, read a window at a time so one at
-     * the end of what the program allocated is not read past.
-     *
-     * @param {number} address
-     */
-    const readWidePath = address=>charactersOf(
-        readToTerminator(host, address, 2, MAX_PATH).bytes, 2);
-
     /** @param {number} address */
     const cancelled = address=>{
-        const size = u32(host.readMemory(wholeAddress(address), 4), OFN_STRUCT_SIZE);
+        const size = guest.u32(address + OFN_STRUCT_SIZE);
         extendedError = OPENFILENAME_SIZES.includes(size) ? 0 : CDERR_STRUCTSIZE;
         return 0;
     };
@@ -365,8 +340,7 @@ export function createCommonDialogFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([file, title, size])=>getFileTitle(
-                !host.readCString || wholeAddress(file) === 0 ? null
-                    : host.readCString(wholeAddress(file), WHOLE_NAME), title, size, false),
+                guest.optionalText(file, false, WHOLE_NAME), title, size, false),
         },
 
         /** short GetFileTitleW(LPCWSTR lpszFile, LPWSTR lpszTitle, WORD cchSize): the same, wide. */
@@ -374,7 +348,7 @@ export function createCommonDialogFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([file, title, size])=>getFileTitle(
-                wholeAddress(file) === 0 ? null : readWidePath(file), title, size, true),
+                guest.optionalText(file, true, WHOLE_NAME * 2), title, size, true),
         },
 
         /**

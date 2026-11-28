@@ -52,7 +52,6 @@ import {
     IID_IOBJECT_WITH_SITE, IOBJECT_WITH_SITE_SLOTS, IID_IVIDEO_FRAME_STEP, IVIDEO_FRAME_STEP_SLOTS,
 } from './interfaces.js';
 import { describe } from './describe.js';
-import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createStreaming } from './stream.js';
 import { createSystemClock } from './clock.js';
 import { createMemoryAllocator } from './allocator.js';
@@ -73,7 +72,6 @@ import { createParsers } from './splitters.js';
 import { createTransforms } from './transforms.js';
 import { createColorSpaceConverter } from './colorspace.js';
 import { createAcmWrapper } from './acmwrapper.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -305,7 +303,7 @@ const AUDIO_PROPERTIES = ['Volume', 'Balance'];
  */
 function openMedia(host, path){
     const name = host.video && (path >>> 0) !== 0
-        ? host.readWideString?.(path >>> 0, WHOLE_NAME * 2) ?? ''
+        ? host.guest.wstr(path, WHOLE_NAME * 2)
         : '';
     return name === '' ? null : host.video?.open(name) ?? null;
 }
@@ -353,13 +351,11 @@ function newGraphState(){
 
 /**
  * @typedef {Object} QuartzHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(message: { hwnd: number, message: number,
  *                        wParam: number, lParam: number }) => void} post
  *           Puts a message in the thread's queue, which is how a graph reaches
  *           the window a program gave it.
- * @property {((address: number, maxLength: number) => string) | undefined}
- *           [readWideString]  The file name RenderFile was given.
  * @property {{ open: (path: string) => VideoClip | Promise<VideoClip | null> | null }
  *           | undefined} [video]
  *           Where a file becomes a clip. Absent in a build assembled without a
@@ -398,46 +394,34 @@ function newGraphState(){
  * @param {QuartzHost} host
  */
 function createQuartz(host){
+    const { guest } = host;
     // The mappers' registrations and the device enumerator over them (`mapper.js`).
     const devices = host.devices
         ? createDeviceEnumeration(host.devices, host.devices.store) : null;
     const mapping = host.devices && devices
         ? createFilterMapper(host.devices, host.devices.store, devices) : null;
-    /** @param {number} address @param {number} value @returns {number} an HRESULT */
-    const writeLong = (address, value)=>{
+    /**
+     * An out the caller may pass as NULL, written by `set`: E_POINTER for none.
+     *
+     * @param {(address: number, value: number) => void} set
+     * @returns {(address: number, value: number) => number} an HRESULT
+     */
+    const answerOut = set=>(address, value)=>{
         if ((address >>> 0) === 0)
         {
             return E_POINTER;
         }
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setInt32(0, value | 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
+        set(address, value);
         return S_OK;
     };
-
-    /** REFTIME, which is a double in seconds. @param {number} address @param {number} value */
-    const writeDouble = (address, value)=>{
-        if ((address >>> 0) === 0)
-        {
-            return E_POINTER;
-        }
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setFloat64(0, value, true);
-        host.writeMemory(wholeAddress(address), bytes);
-        return S_OK;
-    };
-
-    /** REFERENCE_TIME, which is a LONGLONG. @param {number} address @param {number} value */
-    const writeLongLong = (address, value)=>{
-        if ((address >>> 0) === 0)
-        {
-            return E_POINTER;
-        }
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigInt64(0, BigInt(value), true);
-        host.writeMemory(wholeAddress(address), bytes);
-        return S_OK;
-    };
+    const answerLong = answerOut(guest.set32);
+    const answerPointer = answerOut(guest.setPtr);
+    /** LONG_PTR: a handle or a parameter at the process's width, its sign carried. */
+    const answerLongPtr = answerOut(guest.setIptr);
+    /** REFTIME, which is a double in seconds. */
+    const answerDouble = answerOut(guest.setF64);
+    /** REFERENCE_TIME, which is a LONGLONG. */
+    const answerTime = answerOut(guest.set64);
 
     /** @param {number} seconds @returns {number} the same in REFERENCE_TIME units */
     const reference = seconds=>Math.round(seconds * TICKS_PER_SECOND);
@@ -466,7 +450,7 @@ function createQuartz(host){
     const refuse = (out, result)=>{
         if ((out >>> 0) !== 0)
         {
-            writeLong(out, 0);
+            answerPointer(out, 0);
         }
         return result;
     };
@@ -942,7 +926,7 @@ function createQuartz(host){
                 bag(graph)[name] = value | 0;
                 return S_OK;
             };
-            table[`get_${name}`] = (graph, [out])=>writeLong(out, bag(graph)[name]);
+            table[`get_${name}`] = (graph, [out])=>answerLong(out, bag(graph)[name]);
         }
         return table;
     };
@@ -1006,10 +990,8 @@ function createQuartz(host){
             return E_POINTER;
         }
         const sources = streaming;
-        const file = (path >>> 0) === 0 ? '' : stream.readWideString(wholeAddress(path),
-            WHOLE_NAME * 2);
-        const label = (name >>> 0) === 0 ? file : stream.readWideString(wholeAddress(name),
-            WHOLE_NAME * 2);
+        const file = (path >>> 0) === 0 ? '' : guest.wstr(path, WHOLE_NAME * 2);
+        const label = (name >>> 0) === 0 ? file : guest.wstr(name, WHOLE_NAME * 2);
         /** @param {VideoClip | null} clip */
         const took = clip=>{
             if (!clip || !clip.hasVideo)
@@ -1031,7 +1013,7 @@ function createQuartz(host){
             graph.video.height = clip.height;
             // The caller's reference; the graph keeps the one it was made with.
             source.filter.addRef();
-            return writeLong(out, stream.publish(source.filter, IID_IBASE_FILTER));
+            return answerPointer(out, stream.publish(source.filter, IID_IBASE_FILTER));
         };
         const opened = openMedia(host, path);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
@@ -1059,8 +1041,7 @@ function createQuartz(host){
             return (out >>> 0) === 0 || (into >>> 0) === 0 ? E_POINTER : VFW_E_CANNOT_CONNECT;
         }
         // IPin::Connect, the vtable's fourth slot.
-        const entry = stream.readU32((stream.readU32(wholeAddress(out)) + 3 * 4) >>> 0);
-        return (await stream.callGuest(entry, [out >>> 0, into >>> 0, type >>> 0],
+        return (await stream.callGuest(guest.method(out, 3), [out, into, type],
             stream.currentThread())) | 0;
     };
 
@@ -1145,8 +1126,8 @@ function createQuartz(host){
                 return E_NOTIMPL;
             }
             // IPin::Disconnect, the vtable's sixth slot.
-            const entry = stream.readU32((stream.readU32(wholeAddress(pin)) + 5 * 4) >>> 0);
-            return (await stream.callGuest(entry, [pin >>> 0], stream.currentThread())) | 0;
+            return (await stream.callGuest(guest.method(pin, 5), [pin],
+                stream.currentThread())) | 0;
         },
 
         /** HRESULT Render(IPin *ppinOut) */
@@ -1219,7 +1200,7 @@ function createQuartz(host){
          * VFW_S_STATE_INTERMEDIATE, as the graph's own filters would.
          */
         GetState: (graph, [timeout, out])=>{
-            const answer = writeLong(out, graph.state);
+            const answer = answerLong(out, graph.state);
             if ((answer | 0) < 0 || !streaming || graph.filters.length === 0)
             {
                 return answer;
@@ -1269,7 +1250,7 @@ function createQuartz(host){
                     host.events.set(graph.eventHandle);
                 }
             }
-            return writeLong(out, graph.eventHandle);
+            return answerLongPtr(out, graph.eventHandle);
         },
 
         /**
@@ -1292,9 +1273,9 @@ function createQuartz(host){
             {
                 return E_ABORT;
             }
-            writeLong(codeOut, event.code);
-            writeLong(firstOut, event.param1);
-            writeLong(secondOut, event.param2);
+            answerLong(codeOut, event.code);
+            answerLongPtr(firstOut, event.param1);
+            answerLongPtr(secondOut, event.param2);
             return S_OK;
         },
 
@@ -1315,7 +1296,7 @@ function createQuartz(host){
             {
                 return E_ABORT;
             }
-            return writeLong(out, event.code);
+            return answerLong(out, event.code);
         },
 
         /** HRESULT FreeEventParams(long lEvCode, LONG_PTR lParam1, LONG_PTR lParam2) */
@@ -1356,17 +1337,17 @@ function createQuartz(host){
         },
 
         /** HRESULT GetNotifyFlags(long *lplNoNotifyFlags) */
-        GetNotifyFlags: (graph, [out])=>writeLong(out, graph.notify.flags),
+        GetNotifyFlags: (graph, [out])=>answerLong(out, graph.notify.flags),
     };
 
     /** @param {FilterGraphState} graph @param {number[]} outputs */
-    const windowPosition = (graph, [left, top, width, height])=>writeEach(writeLong, [
+    const windowPosition = (graph, [left, top, width, height])=>writeEach(answerLong, [
         [left, graph.window.Left], [top, graph.window.Top],
         [width, graph.window.Width], [height, graph.window.Height],
     ]);
 
     /** @param {FilterGraphState} graph @param {number[]} outputs */
-    const videoSize = (graph, [width, height])=>writeEach(writeLong, [
+    const videoSize = (graph, [width, height])=>writeEach(answerLong, [
         [width, graph.video.width], [height, graph.video.height],
     ]);
 
@@ -1418,7 +1399,7 @@ function createQuartz(host){
         HideCursor: ()=>S_OK,
 
         /** HRESULT IsCursorHidden(long *CursorHidden) */
-        IsCursorHidden: (graph, [out])=>writeLong(out, 0),
+        IsCursorHidden: (graph, [out])=>answerLong(out, 0),
     };
 
     /**
@@ -1470,7 +1451,7 @@ function createQuartz(host){
         };
         return Object.fromEntries(['Left', 'Top', 'Width', 'Height'].flatMap((side, index)=>[
             [`get_${prefix}${side}`, (/** @type {FilterGraphState} */ graph,
-                /** @type {number[]} */ [out])=>writeLong(out, placed(graph, which)[index])],
+                /** @type {number[]} */ [out])=>answerLong(out, placed(graph, which)[index])],
             [`put_${prefix}${side}`, (/** @type {FilterGraphState} */ graph,
                 /** @type {number[]} */ [value])=>put(index, graph, value)],
         ]));
@@ -1492,7 +1473,7 @@ function createQuartz(host){
                 return E_POINTER;
             }
             const rect = placed(graph, which);
-            args.forEach((out, index)=>writeLong(out, rect[index]));
+            args.forEach((out, index)=>answerLong(out, rect[index]));
             return S_OK;
         },
     });
@@ -1507,14 +1488,14 @@ function createQuartz(host){
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const basicVideo = {
         /** HRESULT get_AvgTimePerFrame(REFTIME *pAvgTimePerFrame) */
-        get_AvgTimePerFrame: (graph, [out])=>writeDouble(out,
+        get_AvgTimePerFrame: (graph, [out])=>answerDouble(out,
             graph.clip ? 1 / graph.clip.fps : 0),
 
         /** HRESULT get_VideoWidth(long *pVideoWidth) */
-        get_VideoWidth: (graph, [out])=>writeLong(out, graph.video.width),
+        get_VideoWidth: (graph, [out])=>answerLong(out, graph.video.width),
 
         /** HRESULT get_VideoHeight(long *pVideoHeight) */
-        get_VideoHeight: (graph, [out])=>writeLong(out, graph.video.height),
+        get_VideoHeight: (graph, [out])=>answerLong(out, graph.video.height),
 
         ...sides('source', 'Source'),
         ...sides('destination', 'Destination'),
@@ -1551,7 +1532,7 @@ function createQuartz(host){
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaPosition = {
         /** HRESULT get_Duration(REFTIME *plength) */
-        get_Duration: (graph, [out])=>writeDouble(out, duration(graph)),
+        get_Duration: (graph, [out])=>answerDouble(out, duration(graph)),
 
         /**
          * HRESULT get_CurrentPosition(REFTIME *pllTime)
@@ -1560,13 +1541,13 @@ function createQuartz(host){
          * that waits for the position to reach the duration is waiting for the
          * film to have been shown, not for the time to have passed.
          */
-        get_CurrentPosition: (graph, [out])=>writeDouble(out, position(graph)),
+        get_CurrentPosition: (graph, [out])=>answerDouble(out, position(graph)),
 
         /** HRESULT get_StopTime(REFTIME *pllTime) */
-        get_StopTime: (graph, [out])=>writeDouble(out, duration(graph)),
+        get_StopTime: (graph, [out])=>answerDouble(out, duration(graph)),
 
         /** HRESULT get_PrerollTime(REFTIME *pllTime) */
-        get_PrerollTime: (graph, [out])=>writeDouble(out, 0),
+        get_PrerollTime: (graph, [out])=>answerDouble(out, 0),
 
         /**
          * HRESULT put_CurrentPosition(REFTIME llTime)
@@ -1608,13 +1589,13 @@ function createQuartz(host){
         },
 
         /** HRESULT get_Rate(double *pdRate) */
-        get_Rate: (graph, [out])=>writeDouble(out, 1),
+        get_Rate: (graph, [out])=>answerDouble(out, 1),
 
         /** HRESULT CanSeekForward(LONG *pCanSeekForward) — OAFALSE is zero. */
-        CanSeekForward: (graph, [out])=>writeLong(out, 0),
+        CanSeekForward: (graph, [out])=>answerLong(out, 0),
 
         /** HRESULT CanSeekBackward(LONG *pCanSeekBackward) */
-        CanSeekBackward: (graph, [out])=>writeLong(out, 0),
+        CanSeekBackward: (graph, [out])=>answerLong(out, 0),
     };
 
     /** The one time format a graph answers in: REFERENCE_TIME, a hundred nanoseconds. */
@@ -1625,18 +1606,11 @@ function createQuartz(host){
      * @param {number} address @returns {string}
      */
     const formatAt = address=>{
-        const read = host.stream?.readU32;
-        if ((address >>> 0) === 0 || !read)
+        if ((address >>> 0) === 0 || !host.stream)
         {
             return TIME_FORMAT_MEDIA_TIME;
         }
-        const bytes = new Uint8Array(16);
-        const view = new DataView(bytes.buffer);
-        for (let i = 0; i < 16; i += 4)
-        {
-            view.setUint32(i, read(wholeAddress(address) + i), true);
-        }
-        const format = formatGuid(bytes);
+        const format = guest.guid(address);
         return format === '{00000000-0000-0000-0000-000000000000}'
             ? TIME_FORMAT_MEDIA_TIME : format;
     };
@@ -1646,7 +1620,7 @@ function createQuartz(host){
         {
             return E_POINTER;
         }
-        host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(TIME_FORMAT_MEDIA_TIME)));
+        guest.setGuid(out, TIME_FORMAT_MEDIA_TIME);
         return S_OK;
     };
 
@@ -1681,7 +1655,7 @@ function createQuartz(host){
             {
                 return E_INVALIDARG;
             }
-            return writeLongLong(target, (high | 0) * 0x1_0000_0000 + (low >>> 0));
+            return answerTime(target, (high | 0) * 0x1_0000_0000 + (low >>> 0));
         },
         /**
          * HRESULT GetCapabilities(DWORD *pCapabilities)
@@ -1689,22 +1663,22 @@ function createQuartz(host){
          * None. A program that reads this before seeking learns not to, which
          * is why the time-format methods below it can stay unimplemented.
          */
-        GetCapabilities: (graph, [out])=>writeLong(out, 0),
+        GetCapabilities: (graph, [out])=>answerLong(out, 0),
 
         /** HRESULT GetDuration(LONGLONG *pDuration) */
-        GetDuration: (graph, [out])=>writeLongLong(out, reference(duration(graph))),
+        GetDuration: (graph, [out])=>answerTime(out, reference(duration(graph))),
 
         /** HRESULT GetStopPosition(LONGLONG *pStop) */
-        GetStopPosition: (graph, [out])=>writeLongLong(out, reference(duration(graph))),
+        GetStopPosition: (graph, [out])=>answerTime(out, reference(duration(graph))),
 
         /** HRESULT GetCurrentPosition(LONGLONG *pCurrent) */
-        GetCurrentPosition: (graph, [out])=>writeLongLong(out, reference(position(graph))),
+        GetCurrentPosition: (graph, [out])=>answerTime(out, reference(position(graph))),
 
         /** HRESULT GetPreroll(LONGLONG *pllPreroll) */
-        GetPreroll: (graph, [out])=>writeLongLong(out, 0),
+        GetPreroll: (graph, [out])=>answerTime(out, 0),
 
         /** HRESULT GetPositions(LONGLONG *pCurrent, LONGLONG *pStop) */
-        GetPositions: (graph, [current, stop])=>writeEach(writeLongLong,
+        GetPositions: (graph, [current, stop])=>writeEach(answerTime,
             [[current, reference(position(graph))], [stop, reference(duration(graph))]]),
 
         /**
@@ -1721,16 +1695,14 @@ function createQuartz(host){
             {
                 return S_OK;
             }
-            const low = stream.readU32(wholeAddress(current));
-            const high = stream.readU32((current + 4) >>> 0) | 0;
-            return seekSource(graph, (high * 2 ** 32 + low) / TICKS_PER_SECOND) ?? S_OK;
+            return seekSource(graph, Number(guest.i64(current)) / TICKS_PER_SECOND) ?? S_OK;
         },
 
         /** HRESULT SetRate(double dRate) */
         SetRate: ()=>S_OK,
 
         /** HRESULT GetRate(double *pdRate) */
-        GetRate: (graph, [out])=>writeDouble(out, 1),
+        GetRate: (graph, [out])=>answerDouble(out, 1),
     };
 
     /**
@@ -1794,8 +1766,8 @@ function createQuartz(host){
         {
             return E_NOTIMPL;
         }
-        const entry = stream.readU32(stream.readU32(wholeAddress(self)) + slot * 4);
-        return (await stream.callGuest(entry, [self >>> 0, ...args], stream.currentThread())) >>> 0;
+        return (await stream.callGuest(guest.method(self, slot), [self, ...args],
+            stream.currentThread())) >>> 0;
     };
     /** IUnknown's slots, as callObject numbers them. */
     const QUERY_INTERFACE = 0;
@@ -1818,7 +1790,7 @@ function createQuartz(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(CLSID_FILTER_GRAPH)));
+            guest.setGuid(out, CLSID_FILTER_GRAPH);
             return S_OK;
         },
         Stop: (graph, args)=>mediaControl.Stop(graph, args),
@@ -1844,7 +1816,7 @@ function createQuartz(host){
             {
                 return E_POINTER;
             }
-            writeLong(out, graph.syncSource);
+            answerPointer(out, graph.syncSource);
             if (graph.syncSource)
             {
                 await callObject(graph.syncSource, ADD_REF);
@@ -1857,7 +1829,7 @@ function createQuartz(host){
     const graphVersion = {
         /** @param {FilterGraphState} graph @param {number[]} args */
         QueryVersion: (graph, [out])=>((out >>> 0) === 0 ? E_POINTER
-            : writeLong(out, graph.version)),
+            : answerLong(out, graph.version)),
     };
 
     /** IObjectWithSite: the site is the program's object, asked through its own QueryInterface. */
@@ -1884,10 +1856,10 @@ function createQuartz(host){
             }
             if (!graph.site)
             {
-                writeLong(out, 0);
+                answerPointer(out, 0);
                 return E_FAIL;
             }
-            return callObject(graph.site, QUERY_INTERFACE, [iid >>> 0, out >>> 0]);
+            return callObject(graph.site, QUERY_INTERFACE, [iid, out]);
         },
     };
 
@@ -1907,8 +1879,8 @@ function createQuartz(host){
             {
                 return E_POINTER;
             }
-            writeLong(x, graph.video.width);
-            writeLong(y, graph.video.height);
+            answerLong(x, graph.video.width);
+            answerLong(y, graph.video.height);
             return S_OK;
         },
     };
@@ -2024,8 +1996,8 @@ function createQuartz(host){
         RegisterFilter: ()=>S_OK,
         /** HRESULT RegisterFilterInstance(CLSID clsid, LPCWSTR Name, CLSID *MRId) */
         RegisterFilterInstance: (state, args)=>{
-            const out = args[5] >>> 0;
-            if (out === 0)
+            const out = args[5];
+            if ((out >>> 0) === 0)
             {
                 return E_POINTER;
             }
@@ -2034,7 +2006,7 @@ function createQuartz(host){
             // the RFC 4122 variant in Data4's first.
             id[7] = (id[7] & 0x0f) | 0x40;
             id[8] = (id[8] & 0x3f) | 0x80;
-            host.writeMemory(out, id);
+            guest.setBytes(out, id);
             return S_OK;
         },
         RegisterPin: ()=>S_OK,

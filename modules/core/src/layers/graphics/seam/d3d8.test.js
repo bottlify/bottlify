@@ -159,7 +159,7 @@ function machine(){
         exhaustArena(){
             arenaEmpty = true;
         },
-        services: { readMemory: readBytes, writeMemory: writeBytes },
+        services: { guest: memory.guest, readMemory: readBytes, writeMemory: writeBytes },
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),
 

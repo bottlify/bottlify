@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../ole32/objects.js';
 import { createMemoryAllocator } from './allocator.js';
+import { guestOver } from '../common/guest.fixture.js';
 import {
     CLSID_MEMORY_ALLOCATOR, IID_IMEDIA_SAMPLE, IID_IMEDIA_SAMPLE2, IID_IMEM_ALLOCATOR,
 } from './interfaces.js';
@@ -32,10 +33,7 @@ function machine(){
     /** @type {Map<number, import('../ole32/objects.js').ComObject>} */
     const objects = new Map();
     const host = {
-        /** @param {number} address */
-        readU32: address=>memory.getUint32(address, true),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>bytes.forEach((b, i)=>memory.setUint8(address + i, b)),
+        guest: guestOver(new Uint8Array(memory.buffer)),
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;

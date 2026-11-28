@@ -1906,11 +1906,9 @@ export function createWin32Module(){
             // both arrive as thunks and `tick` goes back out to whoever drives the
             // machine.
             const quartz = registerQuartzClasses(com, {
-                writeMemory,
+                guest,
                 /** @param {import('./user32/messages.js').PostedMessage} message */
                 post: message=>queue.post(message),
-                /** @param {number} address @param {number} maxLength */
-                readWideString: (address, maxLength)=>readWideString(address, maxLength),
                 video: config?.video,
                 divergence: config?.divergence,
                 // The event IMediaEvent::GetEventHandle hands out; a stale
@@ -1940,16 +1938,12 @@ export function createWin32Module(){
                 devices: {
                     store: createFilterStore(),
                     objectAt: pointer=>bridge.interfaceObject(pointer),
-                    readU32: address=>memory.readU32(address),
-                    readWideString: (address, maxLength)=>readWideString(address, maxLength),
-                    writeMemory,
+                    guest,
                     allocate: bytes=>heap.allocate(bytes),
                     publish: (object, iid)=>bridge.publishInterface(object, iid),
                     allocateString: text=>lent(utf16z(text),
                         at=>libraries['OLEAUT32.dll'].SysAllocString.handler([at])),
-                    readMemory: (address, length)=>memory.readBytes(address, length),
                     allocateBytes: byteVector,
-                    pointerSize,
                     createInstance: (clsid, iid, out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)), at=>
                         libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
                     // A DMO enumerates as the DMO wrapper filter registers it: at
@@ -1993,16 +1987,14 @@ export function createWin32Module(){
                             void e;
                         }
                     },
-                    writeMemory,
+                    guest,
                 },
                 // A renderer the program wrote is fed from a thread of its own,
                 // as quartz feeds one from its streaming thread; made on the
                 // first sample, so a program with no such filter has none.
                 // quartz's own filters: File Source reads the volume's files.
                 filters: {
-                    readU32: address=>memory.readU32(address),
-                    readMemory,
-                    writeMemory,
+                    guest,
                     // A filter's streaming - samples pushed downstream, the end of
                     // a stream - is made from the graph's streaming thread.
                     notices: {
@@ -2022,20 +2014,19 @@ export function createWin32Module(){
                                 .handler([hic, flags, format, data, output, bits]),
                     },
                     acm: { call: (name, args)=>libraries['MSACM32.dll'][name].handler(args) },
-                    readWideString: (address, maxLength)=>readWideString(address, maxLength),
                     allocate: bytes=>heap.allocate(bytes),
                     free: address=>heap.free(address),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),
                     publish: (object, iid)=>bridge.publishInterface(object, iid),
                     createInstance: async(clsid, iid)=>{
-                        const at = heap.allocate(36);
-                        writeMemory(at, /** @type {Uint8Array} */ (parseGuid(clsid)));
-                        writeMemory(at + 16, /** @type {Uint8Array} */ (parseGuid(iid)));
-                        writeMemory(at + 32, new Uint8Array(4));
+                        const at = heap.allocate(32 + guest.pointerSize);
+                        guest.setGuid(at, clsid);
+                        guest.setGuid(at + 16, iid);
+                        guest.setPtr(at + 32, 0);
                         const made = await libraries['ole32.dll'].CoCreateInstance
                             .handler([at, 0, 1, at + 16, at + 32]);
-                        const pointer = (made | 0) < 0 ? 0 : memory.readU32(at + 32);
+                        const pointer = (made | 0) < 0 ? 0 : guest.ptr(at + 32);
                         heap.free(at);
                         return pointer;
                     },
@@ -2057,9 +2048,7 @@ export function createWin32Module(){
                     },
                 },
                 stream: {
-                    readU32: address=>memory.readU32(address),
-                    writeMemory,
-                    readWideString: (address, maxLength)=>readWideString(address, maxLength),
+                    guest,
                     allocate: bytes=>heap.allocate(bytes),
                     free: address=>heap.free(address),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -5037,7 +5026,7 @@ export function createWin32Module(){
                 }),
 
                 'COMDLG32.dll': ()=>createCommonDialogFunctions({
-                    readMemory, readCString, writeMemory,
+                    guest,
                     // Whether a dialog's owner is a window, asked when it is
                     // called: user32's table is built after this one.
                     /** @param {number} hwnd */

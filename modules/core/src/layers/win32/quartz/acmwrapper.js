@@ -21,8 +21,6 @@
 import { FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO } from './filter.js';
 import { audioType } from './splitters.js';
 import { describe } from './describe.js';
-import { parseGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0x00000000;
 const E_POINTER = 0x80004003 | 0;
@@ -52,13 +50,6 @@ const SUGGESTED_BYTES = 64;
 const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, GetActualDataLength: 11,
     IsDiscontinuity: 15 };
 
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /**
  * The wrapper's class over the filter base, by CLSID.
  *
@@ -69,6 +60,7 @@ const dword = value=>{
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
  */
 export function createAcmWrapper(base, host, acm, passThru){
+    const { guest } = host;
     /**
      * @typedef {Object} WrapperState
      * @property {import('./filter.js').MediaType | null} source
@@ -87,7 +79,7 @@ export function createAcmWrapper(base, host, acm, passThru){
     /** A copy in guest memory, the caller's to free. @param {Uint8Array} bytes */
     const lend = bytes=>{
         const at = host.allocate(Math.max(4, bytes.length));
-        host.writeMemory(at, bytes);
+        guest.setBytes(at, bytes);
         return at;
     };
 
@@ -108,11 +100,11 @@ export function createAcmWrapper(base, host, acm, passThru){
     const suggest = async type=>{
         const source = lend(type.format);
         const into = host.allocate(SUGGESTED_BYTES);
-        host.writeMemory(into, new Uint8Array(SUGGESTED_BYTES));
-        host.writeMemory(into, new Uint8Array([WAVE_FORMAT_PCM, 0]));
+        guest.fill(into, 0, SUGGESTED_BYTES);
+        guest.set16(into, WAVE_FORMAT_PCM);
         const answer = await acm.call('acmFormatSuggest',
             [0, source, into, SUGGESTED_BYTES, ACM_FORMATSUGGESTF_WFORMATTAG]) >>> 0;
-        const format = answer === MMSYSERR_NOERROR ? host.readMemory(into, 18).slice() : null;
+        const format = answer === MMSYSERR_NOERROR ? guest.snapshot(into, 18) : null;
         host.free(source);
         host.free(into);
         return format ? audioType(format) : null;
@@ -128,11 +120,11 @@ export function createAcmWrapper(base, host, acm, passThru){
     const streamOf = async(from, to, open)=>{
         const source = lend(from.format);
         const destination = lend(to.format);
-        const out = host.allocate(4);
-        host.writeMemory(out, dword(0));
+        const out = host.allocate(guest.pointerSize);
+        guest.setPtr(out, 0);
         const answer = await acm.call('acmStreamOpen',
             [out, 0, source, destination, 0, 0, 0, open ? 0 : ACM_STREAMOPENF_QUERY]) >>> 0;
-        const stream = answer === MMSYSERR_NOERROR ? (open ? host.readU32(out) : 1) : 0;
+        const stream = answer === MMSYSERR_NOERROR ? (open ? guest.ptr(out) : 1) : 0;
         host.free(source);
         host.free(destination);
         host.free(out);
@@ -172,17 +164,15 @@ export function createAcmWrapper(base, host, acm, passThru){
         }
         const scratch = host.allocate(20);
         await base.call(sample, SAMPLE.GetPointer, [scratch]);
-        const data = host.readU32(scratch);
+        const data = guest.ptr(scratch);
         const length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
         const timed = await base.call(sample, SAMPLE.GetTime, [scratch + 4, scratch + 12]);
         const discontinuity = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
-        /** @param {number} at */
-        const quad = at=>host.readU32(at) + (host.readU32(at + 4) | 0) * 0x1_0000_0000;
-        const start = quad(scratch + 4);
-        const stop = quad(scratch + 12);
+        const start = Number(guest.i64(scratch + 4));
+        const stop = Number(guest.i64(scratch + 12));
         // How much PCM this much input makes, asked of the stream.
         await acm.call('acmStreamSize', [state.stream, Math.max(0, length), scratch, 0]);
-        const room = Math.max(1, host.readU32(scratch));
+        const room = Math.max(1, guest.u32(scratch));
         host.free(scratch);
         const into = host.allocate(room);
         const header = host.allocate(HEADER.SIZE);
@@ -193,13 +183,13 @@ export function createAcmWrapper(base, host, acm, passThru){
         view.setUint32(HEADER.cbSrcLength, Math.max(0, length), true);
         view.setUint32(HEADER.pbDst, into, true);
         view.setUint32(HEADER.cbDstLength, room, true);
-        host.writeMemory(header, fields);
+        guest.setBytes(header, fields);
         await acm.call('acmStreamPrepareHeader', [state.stream, header, 0]);
         const converted = await acm.call('acmStreamConvert', [state.stream, header, 0]) >>> 0;
         const made = converted === MMSYSERR_NOERROR
-            ? Math.min(room, host.readU32(header + HEADER.cbDstLengthUsed)) : 0;
+            ? Math.min(room, guest.u32(header + HEADER.cbDstLengthUsed)) : 0;
         await acm.call('acmStreamUnprepareHeader', [state.stream, header, 0]);
-        const pcm = host.readMemory(into, made).slice();
+        const pcm = guest.snapshot(into, made);
         host.free(header);
         host.free(into);
         if (made === 0)
@@ -223,7 +213,7 @@ export function createAcmWrapper(base, host, acm, passThru){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(CLSID_ACM_WRAPPER)));
+            guest.setGuid(out, CLSID_ACM_WRAPPER);
             return S_OK;
         },
         InitNew: ()=>S_OK,

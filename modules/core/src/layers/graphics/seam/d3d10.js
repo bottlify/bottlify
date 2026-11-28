@@ -1030,19 +1030,27 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const readObjects = (address, count)=>readPointers(address, count)
         .map(pointer=>publisher.objectAt(pointer));
 
-    /** @param {number} address @param {number} count @returns {number[]} */
-    const readDwords = (address, count)=>{
+    /**
+     * `count` values of a reader's at consecutive dwords, an array of plain
+     * numbers a description is made of (`Array.from` of a typed array costs
+     * several times the reads).
+     *
+     * @param {(address: number) => number} read @param {number} address @param {number} count
+     */
+    const valuesAt = (read, address, count)=>{
         /** @type {number[]} */
         const values = [];
         for (let index = 0; index < count; index++)
         {
-            values.push(fields.readU32(address + index * 4));
+            values.push(read(address + index * 4));
         }
         return values;
     };
-
+    const { guest } = memory;
     /** @param {number} address @param {number} count */
-    const readFloats = (address, count)=>readDwords(address, count).map(fields.asFloat);
+    const readDwords = (address, count)=>valuesAt(guest.u32, address, count);
+    /** @param {number} address @param {number} count */
+    const readFloats = (address, count)=>valuesAt(guest.f32, address, count);
 
 
     /**
@@ -4703,7 +4711,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const effects = createEffectSeam({
         sync: syncRings,
         publisher, fields, memory, allocate, free, report, constantString, readCString, handBack,
-        writeObjects, deviceInterfaces: ()=>deviceInterfaces,
+        writeObjects, readDwords, deviceInterfaces: ()=>deviceInterfaces,
         children: {
             buffer: [bufferInterfaces, IID.ID3D10Buffer],
             shaderResourceView: [shaderResourceViewInterfaces, IID.ID3D10ShaderResourceView],

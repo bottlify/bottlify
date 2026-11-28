@@ -29,7 +29,6 @@ import {
     IMEDIA_SAMPLE2_SLOTS, IMEM_ALLOCATOR_SLOTS,
 } from './interfaces.js';
 import { createComObject } from '../ole32/objects.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -71,8 +70,7 @@ const MEDIA_TYPE = { FORMAT_BYTES: 0x40, FORMAT: 0x44, BYTES: 0x48 };
 
 /**
  * @typedef {Object} AllocatorHost
- * @property {(address: number) => number} readU32
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  The task heap's, which CoTaskMemFree frees.
  * @property {(address: number) => void} free
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
@@ -109,20 +107,6 @@ const MEDIA_TYPE = { FORMAT_BYTES: 0x40, FORMAT: 0x44, BYTES: 0x48 };
  * @property {boolean} gone      The allocator's last reference went.
  */
 
-/** @param {number} value @returns {Uint8Array} */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
-/** @param {number} value @returns {Uint8Array} */
-const quad = value=>{
-    const bytes = new Uint8Array(8);
-    new DataView(bytes.buffer).setBigInt64(0, BigInt(Math.trunc(value)), true);
-    return bytes;
-};
-
 /**
  * The memory allocator's class.
  *
@@ -130,18 +114,7 @@ const quad = value=>{
  * @returns {() => import('../ole32/objects.js').ComClassDefinition}
  */
 export function createMemoryAllocator(host){
-    /** @param {number} address */
-    const readQuad = address=>(host.readU32(address + 4) | 0) * 0x1_0000_0000
-        + host.readU32(address);
-    /** @param {number} address @param {number} bytes */
-    const copyOut = (address, bytes)=>{
-        const copy = new Uint8Array(bytes);
-        for (let at = 0; at < bytes; at += 4)
-        {
-            copy.set(dword(host.readU32(address + at)).subarray(0, Math.min(4, bytes - at)), at);
-        }
-        return copy;
-    };
+    const { guest } = host;
 
     /**
      * A copy of an AM_MEDIA_TYPE in task memory, its format block copied too,
@@ -150,14 +123,14 @@ export function createMemoryAllocator(host){
      * @param {number} source
      */
     const copyMediaType = source=>{
-        const type = copyOut(source, MEDIA_TYPE.BYTES);
+        const type = guest.snapshot(source, MEDIA_TYPE.BYTES);
         const view = new DataView(type.buffer);
         const formatBytes = view.getUint32(MEDIA_TYPE.FORMAT_BYTES, true);
         const format = view.getUint32(MEDIA_TYPE.FORMAT, true);
         if (formatBytes > 0 && format !== 0)
         {
             const block = host.allocate(formatBytes);
-            host.writeMemory(block, copyOut(format, formatBytes));
+            guest.setBytes(block, guest.snapshot(format, formatBytes));
             view.setUint32(MEDIA_TYPE.FORMAT, block, true);
         }
         else
@@ -166,7 +139,7 @@ export function createMemoryAllocator(host){
             view.setUint32(MEDIA_TYPE.FORMAT, 0, true);
         }
         const copy = host.allocate(MEDIA_TYPE.BYTES);
-        host.writeMemory(copy, type);
+        guest.setBytes(copy, type);
         return copy;
     };
 
@@ -176,7 +149,7 @@ export function createMemoryAllocator(host){
         {
             return;
         }
-        const format = host.readU32(type + MEDIA_TYPE.FORMAT);
+        const format = guest.u32(type + MEDIA_TYPE.FORMAT);
         if (format !== 0)
         {
             host.free(format);
@@ -208,7 +181,7 @@ export function createMemoryAllocator(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(state.buffer.data));
+            guest.setPtr(out, state.buffer.data);
             return S_OK;
         },
         /** LONG GetSize(void) */
@@ -223,10 +196,10 @@ export function createMemoryAllocator(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(start), quad(state.start));
+            guest.set64(start, Math.trunc(state.start));
             // With no stop time the end answered is the start's next tick.
             const stopped = (state.flags & AM_SAMPLE_STOPVALID) !== 0;
-            host.writeMemory(wholeAddress(end), quad(stopped ? state.stop : state.start + 1));
+            guest.set64(end, Math.trunc(stopped ? state.stop : state.start + 1));
             return stopped ? S_OK : VFW_S_NO_STOP_TIME;
         },
         /** HRESULT SetTime(REFERENCE_TIME *pTimeStart, REFERENCE_TIME *pTimeEnd) */
@@ -234,11 +207,11 @@ export function createMemoryAllocator(host){
             state.flags &= ~(AM_SAMPLE_TIMEVALID | AM_SAMPLE_STOPVALID);
             if ((start >>> 0) !== 0)
             {
-                state.start = readQuad(wholeAddress(start));
+                state.start = Number(guest.i64(start));
                 state.flags |= AM_SAMPLE_TIMEVALID;
                 if ((end >>> 0) !== 0)
                 {
-                    state.stop = readQuad(wholeAddress(end));
+                    state.stop = Number(guest.i64(end));
                     state.flags |= AM_SAMPLE_STOPVALID;
                 }
             }
@@ -267,10 +240,10 @@ export function createMemoryAllocator(host){
             }
             if (!(state.flags & AM_SAMPLE_TYPECHANGED))
             {
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
                 return S_FALSE;
             }
-            host.writeMemory(wholeAddress(out), dword(copyMediaType(state.mediaType)));
+            guest.setPtr(out, copyMediaType(state.mediaType));
             return S_OK;
         },
         /** HRESULT SetMediaType(AM_MEDIA_TYPE *pMediaType) */
@@ -297,16 +270,16 @@ export function createMemoryAllocator(host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(start), quad(state.mediaStart));
-            host.writeMemory(wholeAddress(end), quad(state.mediaStop));
+            guest.set64(start, Math.trunc(state.mediaStart));
+            guest.set64(end, Math.trunc(state.mediaStop));
             return S_OK;
         },
         /** HRESULT SetMediaTime(LONGLONG *pTimeStart, LONGLONG *pTimeEnd) */
         SetMediaTime: (state, [start, end])=>{
             // Both or neither: one alone leaves the media time unset.
             const both = (start >>> 0) !== 0 && (end >>> 0) !== 0;
-            state.mediaStart = both ? readQuad(wholeAddress(start)) : null;
-            state.mediaStop = both ? readQuad(wholeAddress(end)) : null;
+            state.mediaStart = both ? Number(guest.i64(start)) : null;
+            state.mediaStop = both ? Number(guest.i64(end)) : null;
             return S_OK;
         },
     };
@@ -337,7 +310,7 @@ export function createMemoryAllocator(host){
             view.setUint32(SAMPLE2.MEDIA_TYPE, state.mediaType, true);
             view.setUint32(SAMPLE2.BUFFER, state.buffer.data, true);
             view.setInt32(SAMPLE2.BUFFER_BYTES, state.pool.properties.size, true);
-            host.writeMemory(wholeAddress(out), props.subarray(0, Math.min(bytes >>> 0,
+            guest.setBytes(out, props.subarray(0, Math.min(bytes >>> 0,
                 SAMPLE2.BYTES)));
             return S_OK;
         },
@@ -352,14 +325,14 @@ export function createMemoryAllocator(host){
                 return E_INVALIDARG;
             }
             const at = from >>> 0;
-            state.typeFlags = host.readU32(at + SAMPLE2.TYPE_FLAGS);
+            state.typeFlags = guest.u32(at + SAMPLE2.TYPE_FLAGS);
             // The type-changed flag is SetMediaType's to give or take.
-            state.flags = host.readU32(at + SAMPLE2.FLAGS) & ~AM_SAMPLE_TYPECHANGED
+            state.flags = guest.u32(at + SAMPLE2.FLAGS) & ~AM_SAMPLE_TYPECHANGED
                 | state.flags & AM_SAMPLE_TYPECHANGED;
-            state.buffer.actual = host.readU32(at + SAMPLE2.ACTUAL) | 0;
-            state.start = readQuad(at + SAMPLE2.START);
-            state.stop = readQuad(at + SAMPLE2.STOP);
-            state.stream = host.readU32(at + SAMPLE2.STREAM);
+            state.buffer.actual = guest.u32(at + SAMPLE2.ACTUAL) | 0;
+            state.start = Number(guest.i64(at + SAMPLE2.START));
+            state.stop = Number(guest.i64(at + SAMPLE2.STOP));
+            state.stream = guest.u32(at + SAMPLE2.STREAM);
             return S_OK;
         },
     };
@@ -407,10 +380,10 @@ export function createMemoryAllocator(host){
             {
                 return E_POINTER;
             }
-            const buffers = host.readU32(request + PROPERTIES.BUFFERS) | 0;
-            const size = host.readU32(request + PROPERTIES.SIZE) | 0;
-            const align = host.readU32(request + PROPERTIES.ALIGN) | 0;
-            const prefix = host.readU32(request + PROPERTIES.PREFIX) | 0;
+            const buffers = guest.u32(request + PROPERTIES.BUFFERS) | 0;
+            const size = guest.u32(request + PROPERTIES.SIZE) | 0;
+            const align = guest.u32(request + PROPERTIES.ALIGN) | 0;
+            const prefix = guest.u32(request + PROPERTIES.PREFIX) | 0;
             if (align <= 0 || (align & align - 1) !== 0)
             {
                 return VFW_E_BADALIGN;
@@ -430,7 +403,7 @@ export function createMemoryAllocator(host){
             view.setInt32(PROPERTIES.SIZE, size, true);
             view.setInt32(PROPERTIES.ALIGN, align, true);
             view.setInt32(PROPERTIES.PREFIX, prefix, true);
-            host.writeMemory(wholeAddress(actual), answer);
+            guest.setBytes(actual, answer);
             return S_OK;
         },
         /** HRESULT GetProperties(ALLOCATOR_PROPERTIES *pProps) */
@@ -446,7 +419,7 @@ export function createMemoryAllocator(host){
             view.setInt32(PROPERTIES.SIZE, size, true);
             view.setInt32(PROPERTIES.ALIGN, align, true);
             view.setInt32(PROPERTIES.PREFIX, prefix, true);
-            host.writeMemory(wholeAddress(out), answer);
+            guest.setBytes(out, answer);
             return S_OK;
         },
         /** HRESULT Commit(void) */
@@ -494,7 +467,7 @@ export function createMemoryAllocator(host){
             const take = ()=>{
                 if (!pool.committed)
                 {
-                    host.writeMemory(wholeAddress(out), dword(0));
+                    guest.setPtr(out, 0);
                     return VFW_E_NOT_COMMITTED;
                 }
                 const buffer = pool.free.shift();
@@ -502,7 +475,7 @@ export function createMemoryAllocator(host){
                 {
                     return null;
                 }
-                host.writeMemory(wholeAddress(out), dword(handOut(pool, buffer)));
+                guest.setPtr(out, handOut(pool, buffer));
                 return S_OK;
             };
             const now = take();
@@ -512,7 +485,7 @@ export function createMemoryAllocator(host){
             }
             if (flags & AM_GBF_NOWAIT)
             {
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
                 return VFW_E_TIMEOUT;
             }
             // Every buffer is out: the caller waits for one to come back.

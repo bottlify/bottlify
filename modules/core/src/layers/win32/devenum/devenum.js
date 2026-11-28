@@ -23,9 +23,8 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { formatGuid, guidBytes, parseGuid } from '../../../system/guid.js';
+import { guidBytes, parseGuid } from '../../../system/guid.js';
 import { describe } from '../quartz/describe.js';
-import { pointerIo, wholeAddress } from '../common/pointers.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -164,16 +163,12 @@ export function createFilterStore(){
 
 /**
  * @typedef {Object} DevEnumHost
- * @property {(address: number) => number} readU32
- * @property {(address: number, maxLength: number) => string} readWideString
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, which CoTaskMemFree frees.
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  * @property {(text: string) => number | Promise<number>} allocateString  A BSTR.
  * @property {(bytes: Uint8Array) => number | Promise<number>} [allocateBytes]  A SAFEARRAY
  *           of VT_UI1 holding the bytes, as SafeArrayCreateVector makes one.
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose SAFEARRAYs are laid out wider.
  * @property {(clsid: string, iid: number, out: number) => number | Promise<number>} createInstance
  *           CoCreateInstance of a class in this process, for the interface at `iid`.
  * @property {(pointer: number) => any} [objectAt]  The engine's object behind an
@@ -242,13 +237,6 @@ export function encodeFilterData({ merit, pins }){
     return block;
 }
 
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /** A name read whole, up to the longest a registry value name may be. */
 const NAME_BYTES = 16384 * 2;
 
@@ -260,15 +248,7 @@ const NAME_BYTES = 16384 * 2;
  * @param {FilterStore} store
  */
 export function createDeviceEnumeration(host, store){
-    /** @param {number} address */
-    const readGuid = address=>{
-        const bytes = new Uint8Array(16);
-        for (let i = 0; i < 16; i += 4)
-        {
-            bytes.set(dword(host.readU32(address + i)), i);
-        }
-        return formatGuid(bytes);
-    };
+    const { guest } = host;
 
     /**
      * The values a registration's key holds beside its name and class: a
@@ -298,7 +278,7 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_POINTER;
             }
-            const wanted = host.readWideString(wholeAddress(name), NAME_BYTES);
+            const wanted = guest.wstr(name, NAME_BYTES);
             const value = wanted === 'FriendlyName' ? filter.name || undefined
                 : wanted === 'CLSID' ? filter.clsid || undefined
                     : filter.properties.get(wanted) ?? registryValue(filter, wanted);
@@ -311,7 +291,7 @@ export function createDeviceEnumeration(host, store){
             // REG_DWORD and REG_BINARY read back - when that or nothing was asked.
             const natural = typeof value === 'string' ? VT_BSTR
                 : typeof value === 'number' ? VT_I4 : VT_ARRAY | VT_UI1;
-            const asked = host.readU32(wholeAddress(variant)) & 0xffff;
+            const asked = guest.u32(variant) & 0xffff;
             if (asked !== VT_EMPTY && asked !== natural)
             {
                 return E_INVALIDARG;
@@ -323,8 +303,9 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_OUTOFMEMORY;
             }
-            host.writeMemory(wholeAddress(variant), dword(natural));
-            host.writeMemory(wholeAddress(variant) + 8, dword(payload));
+            guest.set32(variant, natural);
+            // The union's value: a BSTR or a SAFEARRAY is a pointer at the width.
+            (natural === VT_I4 ? guest.set32 : guest.setPtr)(variant + 8, payload);
             return S_OK;
         },
         /** HRESULT Write(LPCOLESTR pszPropName, VARIANT *pVar) */
@@ -333,13 +314,13 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_POINTER;
             }
-            const type = host.readU32(wholeAddress(variant)) & 0xffff;
-            const data = host.readU32(wholeAddress(variant) + 8);
+            const type = guest.u32(variant) & 0xffff;
+            const data = type === VT_I4 ? guest.u32(variant + 8) : guest.ptr(variant + 8);
             /** @type {string | number | Uint8Array} */
             let written;
             if (type === VT_BSTR)
             {
-                written = host.readWideString(data, NAME_BYTES);
+                written = guest.wstr(data, NAME_BYTES);
             }
             else if (type === VT_I4)
             {
@@ -348,19 +329,16 @@ export function createDeviceEnumeration(host, store){
             else if (type === (VT_ARRAY | VT_UI1) && data !== 0)
             {
                 // A vector: its bytes where pvData points, as many as its one bound counts.
-                const array = safeArrayLayout(host.pointerSize);
-                const readMemory = host.readMemory;
-                const pvData = readMemory ? pointerIo({ readMemory, writeMemory: host.writeMemory },
-                    array.POINTER).read(data + array.DATA) : 0;
-                written = readMemory?.(pvData, host.readU32(data + array.BOUNDS))
-                    ?? new Uint8Array(0);
+                const array = safeArrayLayout(guest.pointerSize);
+                written = guest.snapshot(guest.ptr(data + array.DATA),
+                    guest.u32(data + array.BOUNDS));
             }
             else
             {
                 return E_INVALIDARG;
             }
             const text = typeof written === 'string' ? written : '';
-            const property = host.readWideString(wholeAddress(name), NAME_BYTES);
+            const property = guest.wstr(name, NAME_BYTES);
             // FriendlyName and CLSID are the registration's own: a moniker
             // parsed from a name nothing was under becomes a device in its
             // category once written to, as the key Windows creates does.
@@ -397,7 +375,7 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_INVALIDARG;
             }
-            host.writeMemory(wholeAddress(out), guidBytes(CLSID_DEVICE_MONIKER));
+            guest.setGuid(out, CLSID_DEVICE_MONIKER);
             return S_OK;
         },
         IsDirty: ()=>S_FALSE,
@@ -410,10 +388,10 @@ export function createDeviceEnumeration(host, store){
             if (!filter.clsid)
             {
                 // A device whose key holds no CLSID binds to no class.
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
                 return REGDB_E_CLASSNOTREG;
             }
-            return host.createInstance(filter.clsid, iid >>> 0, out >>> 0);
+            return host.createInstance(filter.clsid, iid, out);
         },
         /** HRESULT BindToStorage(IBindCtx*, IMoniker *pmkToLeft, REFIID, void **ppv) */
         BindToStorage: (filter, [, , iid, out])=>{
@@ -421,16 +399,16 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_POINTER;
             }
-            if (readGuid(wholeAddress(iid)) !== IID_IPROPERTY_BAG)
+            if (guest.guid(iid) !== IID_IPROPERTY_BAG)
             {
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
                 return MK_E_NOSTORAGE;
             }
             const bag = createComObject(CLSID_DEVICE_MONIKER, {
                 state: filter,
                 interfaces: [describe(IID_IPROPERTY_BAG, IPROPERTY_BAG_SLOTS, propertyBag)],
             });
-            host.writeMemory(wholeAddress(out), dword(host.publish(bag, IID_IPROPERTY_BAG)));
+            guest.setPtr(out, host.publish(bag, IID_IPROPERTY_BAG));
             return S_OK;
         },
         Reduce: (filter, [, , , out])=>((out >>> 0) === 0 ? E_POINTER : MK_S_REDUCED_TO_SELF),
@@ -443,7 +421,7 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_INVALIDARG;
             }
-            const peer = host.objectAt?.(other >>> 0);
+            const peer = host.objectAt?.(other);
             const named = peer?.clsid === CLSID_DEVICE_MONIKER ? peer.state : null;
             return named && displayName(named).toLowerCase() === displayName(filter).toLowerCase()
                 ? S_OK : S_FALSE;
@@ -459,7 +437,7 @@ export function createDeviceEnumeration(host, store){
             {
                 hash = Math.imul(hash, 31) + char.charCodeAt(0) | 0;
             }
-            host.writeMemory(wholeAddress(out), dword(hash));
+            guest.set32(out, hash);
             return S_OK;
         },
         /** HRESULT GetDisplayName(IBindCtx*, IMoniker *pmkToLeft, LPOLESTR *ppszDisplayName) */
@@ -470,15 +448,15 @@ export function createDeviceEnumeration(host, store){
             }
             const text = utf16z(displayName(filter));
             const at = host.allocate(text.length);
-            host.writeMemory(at, text);
-            host.writeMemory(wholeAddress(out), dword(at));
+            guest.setBytes(at, text);
+            guest.setPtr(out, at);
             return S_OK;
         },
         /** HRESULT IsSystemMoniker(DWORD *pdwMksys) */
         IsSystemMoniker: (filter, [out])=>{
             if ((out >>> 0) !== 0)
             {
-                host.writeMemory(wholeAddress(out), dword(MKSYS_NONE));
+                guest.set32(out, MKSYS_NONE);
             }
             return S_FALSE;
         },
@@ -512,13 +490,13 @@ export function createDeviceEnumeration(host, store){
             while (given < (count >>> 0) && state.at < state.filters.length)
             {
                 const pointer = monikerFor(state.filters[state.at]);
-                host.writeMemory(wholeAddress(out) + given * 4, dword(pointer));
+                guest.setPtr(out + given * guest.pointerSize, pointer);
                 state.at++;
                 given++;
             }
             if ((fetched >>> 0) !== 0)
             {
-                host.writeMemory(wholeAddress(fetched), dword(given));
+                guest.set32(fetched, given);
             }
             return given === (count >>> 0) ? S_OK : S_FALSE;
         },
@@ -536,7 +514,7 @@ export function createDeviceEnumeration(host, store){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), dword(enumerate(state.filters, state.at)));
+            guest.setPtr(out, enumerate(state.filters, state.at));
             return S_OK;
         },
     };
@@ -563,16 +541,16 @@ export function createDeviceEnumeration(host, store){
             }
             // A DMO category lists the DMOs registered in it (msdmo), as
             // Windows' devenum lists them beside the filters.
-            const asked = readGuid(wholeAddress(category)).toUpperCase();
+            const asked = guest.guid(category).toUpperCase();
             const filters = [...store.list(asked),
                 ...(host.dmos?.() ?? []).filter(dmo=>dmo.category.toUpperCase() === asked)];
             if (filters.length === 0)
             {
                 // An empty category hands out no enumerator, as the documentation says.
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.set32(out, 0);
                 return S_FALSE;
             }
-            host.writeMemory(wholeAddress(out), dword(enumerate(filters)));
+            guest.setPtr(out, enumerate(filters));
             return S_OK;
         },
     };
@@ -629,16 +607,16 @@ export function createDeviceEnumeration(host, store){
         {
             return E_POINTER;
         }
-        const text = host.readWideString(wholeAddress(nameAt), NAME_BYTES);
-        host.writeMemory(wholeAddress(out), dword(0));
+        const text = guest.wstr(nameAt, NAME_BYTES);
+        guest.setPtr(out, 0);
         const filter = named(text) ?? unregistered(text);
         if (!filter)
         {
-            host.writeMemory(wholeAddress(eaten), dword(0));
+            guest.set32(eaten, 0);
             return MK_E_SYNTAX;
         }
-        host.writeMemory(wholeAddress(eaten), dword(text.length));
-        host.writeMemory(wholeAddress(out), dword(monikerFor(filter)));
+        guest.set32(eaten, text.length);
+        guest.setPtr(out, monikerFor(filter));
         return S_OK;
     };
 
@@ -656,6 +634,6 @@ export function createDeviceEnumeration(host, store){
         })],
     });
 
-    return { systemDeviceEnum, deviceMoniker, monikerFor, enumerate, readGuid, guidBytes };
+    return { systemDeviceEnum, deviceMoniker, monikerFor, enumerate, guidBytes };
 }
 

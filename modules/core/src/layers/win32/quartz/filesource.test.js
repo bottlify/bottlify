@@ -11,6 +11,7 @@ import { IID_IASYNC_READER, IID_IFILE_SOURCE_FILTER, MEDIASUBTYPE, createFileSou
     streamSubtype } from './filesource.js';
 import { createComObject } from '../ole32/objects.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
 const IID_IPIN = '{56A86891-0AD4-11CE-B03A-0020AF0BA770}';
@@ -41,17 +42,7 @@ function machine(){
     const view = new DataView(memory.buffer);
     /** @type {import('./filter.js').FilterHost} */
     const host = {
-        readU32: at=>view.getUint32(at, true),
-        readMemory: (at, n)=>memory.slice(at, at + n),
-        writeMemory: (at, data)=>memory.set(data, at),
-        readWideString: at=>{
-            let text = '';
-            for (let i = at; view.getUint16(i, true); i += 2)
-            {
-                text += String.fromCharCode(view.getUint16(i, true));
-            }
-            return text;
-        },
+        guest: guestOver(memory),
         allocate: n=>{
             const at = next;
             next += n + 15 & ~15;

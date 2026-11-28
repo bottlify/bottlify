@@ -74,6 +74,8 @@ const SCREEN = { width: 800, height: 600, bitsPerPixel: 32, displayWidth: 1280,
     displayHeight: 1024 };
 const HWND = 0x00010044;
 const DEVICE_STORAGE = 0x40000000;
+/** A page past 4 GiB, where a 64-bit process's arguments may lie. */
+const PAST_4G = 2 ** 32 + 0x10000;
 
 /** @param {[string, number][]} slots @param {string} name */
 const slot = (slots, name)=>{
@@ -86,15 +88,16 @@ const slot = (slots, name)=>{
 function machine(){
     const low = new Uint8Array(4 << 20);
     const high = new Uint8Array(8 << 20);
+    const past4g = new Uint8Array(0x1000);
     // Above every address a test writes its own arguments and answers at, so
     // that what the seam allocates -- its routines, blocks and rings -- never
     // lies under one, however many routines it places.
     let next = 0x10000;
 
     /** @param {number} address */
-    const block = address=>(address >= DEVICE_STORAGE
-        ? { bytes: high, at: address - DEVICE_STORAGE }
-        : { bytes: low, at: address });
+    const block = address=>(address >= PAST_4G ? { bytes: past4g, at: address - PAST_4G }
+        : address >= DEVICE_STORAGE ? { bytes: high, at: address - DEVICE_STORAGE }
+            : { bytes: low, at: address });
 
     /** @param {number} address @param {number} length */
     const readBytes = (address, length)=>{
@@ -334,6 +337,32 @@ function seamed(options = {}){
         object: pointer=>publisher.objectAt(pointer),
     };
 }
+
+test('the floats a setter reads are read at their address whole, past 4 GiB too', ()=>{
+    const h = seamed();
+    const { device } = h.createDevice(h.create());
+    /** @param {number} at @param {number} count */
+    const floats = (at, count)=>{
+        const values = Array.from({ length: count }, (unused, i)=>i * 0.25 - 1);
+        h.box.services.writeMemory(at, new Uint8Array(new Float32Array(values).buffer));
+        return values;
+    };
+    /** @param {number} at @param {number} count */
+    const back = (at, count)=>[
+        ...new Float32Array(h.box.services.readMemory(at, count * 4).buffer)];
+    const plane = floats(PAST_4G, 4);
+    const matrix = floats(PAST_4G + 0x40, 16);
+    const constants = floats(PAST_4G + 0x100, 8);
+    assert.equal(h.device(device, 'SetClipPlane', [0, PAST_4G]), D3D_OK);
+    assert.equal(h.device(device, 'SetTransform', [256, PAST_4G + 0x40]), D3D_OK);
+    assert.equal(h.device(device, 'SetVertexShaderConstantF', [3, PAST_4G + 0x100, 2]), D3D_OK);
+    assert.equal(h.device(device, 'GetClipPlane', [0, 0x8000]), D3D_OK);
+    assert.equal(h.device(device, 'GetTransform', [256, 0x8100]), D3D_OK);
+    assert.equal(h.device(device, 'GetVertexShaderConstantF', [3, 0x8200, 2]), D3D_OK);
+    assert.deepEqual(back(0x8000, 4), plane);
+    assert.deepEqual(back(0x8100, 16), matrix);
+    assert.deepEqual(back(0x8200, 8), constants);
+});
 
 test('a getter answers a structure as one write of every byte of it', ()=>{
     const h = seamed();

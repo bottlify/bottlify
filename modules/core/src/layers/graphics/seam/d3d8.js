@@ -44,7 +44,7 @@ import { queryAs } from './guid.js';
 import { readGuid } from '../../../system/guid.js';
 import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DSURFACE_DESC8, D3DLOCKED_RECT, lockRectInto, D3DLIGHT7, RECT, POINT, createFields,
-    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsOf, floatsOf, putLight,
+    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, putLight,
     putMaterial } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf, registryMode }
@@ -1351,14 +1351,9 @@ export function createDirect3D8Seam(
         ? null
         : fields.readStruct(pointer >>> 0, { left: 0, top: 4, right: 8, bottom: 12 }));
 
-    /** @param {number} pointer @param {number} count @returns {Float32Array} */
-    const readFloats = (pointer, count)=>{
-        // Out of the window where there is one, rather than a copy of the
-        // bytes: the floats are the caller's to keep, and `floatsOf` answers
-        // an array of their own.
-        const read = memory.windowMemory ?? memory.readMemory;
-        return floatsOf(read(pointer >>> 0, count * 4), count);
-    };
+    const { guest } = memory;
+    /** @param {number} pointer @param {number} count */
+    const readFloats = (pointer, count)=>floatsAt(guest, pointer, count);
 
     /**
      * Bytes a drawing call reads straight out of the program's own arrays.
@@ -1381,9 +1376,8 @@ export function createDirect3D8Seam(
      */
     const writeFloats = (address, values)=>fields.writeFloats(address, values);
 
-    /** @param {number} pointer @param {number} count @returns {Uint32Array} */
-    const readDwords = (pointer, count)=>dwordsOf(memory.readMemory(pointer >>> 0, count * 4),
-        count);
+    /** @param {number} pointer @param {number} count */
+    const readDwords = (pointer, count)=>dwordsAt(guest, pointer, count);
 
     /**
      * A shader function's tokens, read to its end token: the stream carries no
@@ -2252,7 +2246,7 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
             ? D3DERR_INVALIDCALL
-            : device.SetClipPlane(index >>> 0, readFloats(pointer >>> 0, 4))),
+            : device.SetClipPlane(index >>> 0, readFloats(pointer, 4))),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{
@@ -2540,7 +2534,7 @@ export function createDirect3D8Seam(
             }
             /** @type {{ handle?: number }} */
             const held = {};
-            const hr = device.CreateVertexShader(readDwords(declaration >>> 0, length), tokens,
+            const hr = device.CreateVertexShader(readDwords(declaration, length), tokens,
                 held);
             if (hr === D3D_OK)
             {
@@ -2562,7 +2556,7 @@ export function createDirect3D8Seam(
         SetVertexShaderConstant: (device, [register, data, count])=>((data >>> 0) === 0
             ? D3DERR_INVALIDCALL
             // No more is read than the file holds; a count past it is refused.
-            : device.SetVertexShaderConstant(register >>> 0, readFloats(data >>> 0,
+            : device.SetVertexShaderConstant(register >>> 0, readFloats(data,
                 Math.min(count >>> 0, device.caps.maxVertexShaderConst ?? 0) * 4), count >>> 0)),
 
         /** @param {any} device @param {number[]} args */
@@ -2625,7 +2619,7 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         SetPixelShaderConstant: (device, [register, data, count])=>((data >>> 0) === 0
             ? D3DERR_INVALIDCALL
-            : device.SetPixelShaderConstant(register >>> 0, readFloats(data >>> 0,
+            : device.SetPixelShaderConstant(register >>> 0, readFloats(data,
                 Math.min(count >>> 0, PIXEL_SHADER_CONSTANTS) * 4), count >>> 0)),
 
         /** @param {any} device @param {number[]} args */

@@ -102,6 +102,7 @@ export function videoInfo(header, like){
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
  */
 export function createTransforms(base, host, icm, passThru){
+    const { guest } = host;
     /**
      * @typedef {Object} DecompressorState
      * @property {number} hic        The codec, open while the input is connected.
@@ -117,7 +118,7 @@ export function createTransforms(base, host, icm, passThru){
     /** A header in guest memory, the caller's to free. @param {Uint8Array} header */
     const lend = header=>{
         const at = host.allocate(header.length);
-        host.writeMemory(at, header);
+        guest.setBytes(at, header);
         return at;
     };
 
@@ -177,7 +178,7 @@ export function createTransforms(base, host, icm, passThru){
             const out = host.allocate(needed);
             if (await icm.send(state.hic, ICM.GET_FORMAT, state.input, out) === ICERR_OK)
             {
-                headers.push(host.readMemory(out, needed).slice());
+                headers.push(guest.snapshot(out, needed));
             }
             host.free(out);
         }
@@ -248,22 +249,22 @@ export function createTransforms(base, host, icm, passThru){
         }
         const scratch = host.allocate(20);
         await base.call(sample, SAMPLE.GetPointer, [scratch]);
-        const data = host.readU32(scratch);
+        const data = guest.ptr(scratch);
         const length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
         const timed = await base.call(sample, SAMPLE.GetTime, [scratch + 4, scratch + 12]);
         const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
-        const start = host.readU32(scratch + 4) + (host.readU32(scratch + 8) | 0) * 0x1_0000_0000;
-        const stop = host.readU32(scratch + 12) + (host.readU32(scratch + 16) | 0) * 0x1_0000_0000;
+        const start = Number(guest.i64(scratch + 4));
+        const stop = Number(guest.i64(scratch + 12));
         host.free(scratch);
         // The input's header says how much this frame is.
-        const input = new Uint8Array(host.readMemory(state.input, BITMAP_BYTES));
+        const input = guest.snapshot(state.input, BITMAP_BYTES);
         viewOf(input).setUint32(20, length >>> 0, true);
-        host.writeMemory(state.input, input);
+        guest.setBytes(state.input, input);
         const size = out.type.sampleSize;
         const bits = host.allocate(Math.max(1, size));
         const answer = await icm.decompress(state.hic, sync ? 0 : ICDECOMPRESS_NOTKEYFRAME,
             state.input, data, state.output, bits) | 0;
-        const frame = host.readMemory(bits, size).slice();
+        const frame = guest.snapshot(bits, size);
         host.free(bits);
         if (answer !== ICERR_OK)
         {

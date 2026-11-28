@@ -720,6 +720,8 @@ export function createGraphicsModule(){
 
             /** Everything an API needs from outside itself, in one place. */
             const services = {
+                /** The guest memory port at the process's width (`system/port.js`). */
+                guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                 /** @param {number} address @param {number} length */
                 readMemory: (address, length)=>memory.readBytes(address, length),
                 /**

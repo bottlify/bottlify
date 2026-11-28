@@ -32,7 +32,8 @@ import { fpuSetupCode } from './fpu.js';
 import {
     D3DBOX, D3DDISPLAYMODE, D3DLIGHT7, D3DLOCKED_BOX, D3DLOCKED_BOX64, D3DLOCKED_RECT,
     D3DLOCKED_RECT64, lockRectInto, D3DPRESENT_PARAMETERS9, D3DPRESENT_PARAMETERS9_64,
-    POINT, RECT, createFields, createLightReader, dwordsOf, floatsOf, intsOf, putLight, putMaterial,
+    POINT, RECT, createFields, createLightReader, dwordsAt, dwordsOf, floatsAt, intsAt, putLight,
+    putMaterial,
 } from './structs.js';
 import {
     IDIRECT3DBASETEXTURE9_SLOTS, IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9_SLOTS,
@@ -604,23 +605,13 @@ export function createDirect3D9Seam(
         ? null
         : fields.readStruct(pointer >>> 0, RECT));
 
-    /** @param {number} pointer @param {number} count @returns {Float32Array} */
-    const readFloats = (pointer, count)=>{
-        const read = memory.windowMemory ?? memory.readMemory;
-        return floatsOf(read(pointer >>> 0, count * 4), count);
-    };
-
-    /** @param {number} pointer @param {number} count @returns {Int32Array} */
-    const readInts = (pointer, count)=>{
-        const read = memory.windowMemory ?? memory.readMemory;
-        return intsOf(read(pointer >>> 0, count * 4), count);
-    };
-
-    /** @param {number} pointer @param {number} count @returns {Uint32Array} */
-    const readDwords = (pointer, count)=>{
-        const read = memory.windowMemory ?? memory.readMemory;
-        return dwordsOf(read(pointer >>> 0, count * 4), count);
-    };
+    const { guest } = memory;
+    /** @param {number} pointer @param {number} count */
+    const readFloats = (pointer, count)=>floatsAt(guest, pointer, count);
+    /** @param {number} pointer @param {number} count */
+    const readInts = (pointer, count)=>intsAt(guest, pointer, count);
+    /** @param {number} pointer @param {number} count */
+    const readDwords = (pointer, count)=>dwordsAt(guest, pointer, count);
 
     // An answer of several dwords is put together in the fields' own buffer
     // and written as one block, not made into an array of its own first:
@@ -2586,7 +2577,7 @@ export function createDirect3D9Seam(
         /** @param {any} device @param {number[]} args */
         SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
             ? D3DERR_INVALIDCALL
-            : device.SetClipPlane(index >>> 0, readFloats(pointer >>> 0, 4))),
+            : device.SetClipPlane(index >>> 0, readFloats(pointer, 4))),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{

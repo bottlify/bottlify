@@ -41,7 +41,6 @@ import {
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
     IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS, VTABLE,
 } from './interfaces.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -94,9 +93,7 @@ const FRAMES_PER_TICK = 4;
 
 /**
  * @typedef {Object} StreamHost
- * @property {(address: number) => number} readU32
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
@@ -136,13 +133,6 @@ const FRAMES_PER_TICK = 4;
  * @property {number | null} startedAt
  */
 
-/** @param {number} value @param {number} [count] */
-const words = (value, count = 1)=>{
-    const bytes = new Uint8Array(4 * count);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /** @param {string} text @param {number} units */
 const wide = (text, units)=>{
     const bytes = new Uint8Array(units * 2);
@@ -175,18 +165,24 @@ export function packBottomUpRgb24(bgra, out, width, height, stride){
  * @param {StreamHost} host
  */
 export function createStreaming(host){
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
+    const { guest } = host;
+    /**
+     * An out the caller may pass as NULL, a dword or, `set` the port's
+     * `setPtr`, a pointer: E_POINTER for none.
+     *
+     * @param {number} address @param {number} value
+     * @param {(at: number, value: number) => void} [set]
+     */
+    const answerOut = (address, value, set = guest.set32)=>{
         if ((address >>> 0) === 0)
         {
             return E_POINTER;
         }
-        host.writeMemory(wholeAddress(address), words(value));
+        set(address, value);
         return S_OK;
     };
-
-    /** @param {number} self @param {number} slot */
-    const entryOf = (self, slot)=>host.readU32((host.readU32(wholeAddress(self)) + slot * 4) >>> 0);
+    /** @param {number} address @param {number} value */
+    const answerPointer = (address, value)=>answerOut(address, value, guest.setPtr);
 
     /**
      * A method of one of the program's objects, called on the thread the
@@ -195,7 +191,7 @@ export function createStreaming(host){
      * @param {any} thread @param {number} self @param {number} slot @param {number[]} [args]
      */
     const call = async(thread, self, slot, args = [])=>
-        (await host.callGuest(entryOf(self, slot), [self >>> 0, ...args], thread)) >>> 0;
+        (await host.callGuest(guest.method(self, slot), [self, ...args], thread)) >>> 0;
 
     /**
      * The same, owed from no call in particular: queued on the streaming thread,
@@ -205,18 +201,18 @@ export function createStreaming(host){
      * @param {any} [tag]
      */
     const later = (self, slot, args = [], done, tag)=>
-        host.notices.deliver(entryOf(self, slot), [self >>> 0, ...args], done, tag);
+        host.notices.deliver(guest.method(self, slot), [self, ...args], done, tag);
 
     /** @param {number} result */
     const failed = result=>(result | 0) < 0;
 
     /** @param {any} thread @param {number} self @param {string} iid @returns {Promise<number>} */
     const queryInterface = async(thread, self, iid)=>{
-        const scratch = host.allocate(20);
-        host.writeMemory(scratch, /** @type {Uint8Array} */ (parseGuid(iid)));
-        writeU32(scratch + 16, 0);
+        const scratch = host.allocate(16 + guest.pointerSize);
+        guest.setGuid(scratch, iid);
+        guest.setPtr(scratch + 16, 0);
         const result = await call(thread, self, VTABLE.QueryInterface, [scratch, scratch + 16]);
-        const pointer = host.readU32(scratch + 16);
+        const pointer = guest.ptr(scratch + 16);
         host.free(scratch);
         return failed(result) ? 0 : pointer;
     };
@@ -247,7 +243,7 @@ export function createStreaming(host){
         view.setUint16(bitmap + 12, 1, true);
         view.setUint16(bitmap + 14, 24, true);
         view.setUint32(bitmap + 20, source.size, true);
-        host.writeMemory(at, bytes);
+        guest.setBytes(at, bytes);
         return at;
     };
 
@@ -360,7 +356,7 @@ export function createStreaming(host){
         }
         if (packed)
         {
-            host.writeMemory(source.buffer, source.pixels);
+            guest.setBytes(source.buffer, source.pixels);
             source.actual = source.size;
             source.busy = true;
             /** @type {() => void} */
@@ -435,7 +431,7 @@ export function createStreaming(host){
 
         /** @type {Record<string, (state: Source, args: number[]) => number>} */
         const sample = {
-            GetPointer: (s, [out])=>writeU32(out, s.buffer),
+            GetPointer: (s, [out])=>answerPointer(out, s.buffer),
             GetSize: s=>s.size,
             // No time stamps: the renderer, which has no clock either, shows a
             // sample as it arrives, and the pace is kept on this side.
@@ -451,7 +447,7 @@ export function createStreaming(host){
                 return S_OK;
             },
             GetMediaType: (s, [out])=>{
-                writeU32(out, 0);
+                answerPointer(out, 0);
                 return S_FALSE;
             },
             SetMediaType: ()=>S_OK,
@@ -473,7 +469,7 @@ export function createStreaming(host){
             {
                 return E_POINTER;
             }
-            [1, s.size, 1, 0].forEach((value, at)=>writeU32(out + at * 4, value));
+            guest.set32s(out, [1, s.size, 1, 0]);
             return S_OK;
         };
         /** @type {Record<string, (state: Source, args: number[]) => number>} */
@@ -487,7 +483,7 @@ export function createStreaming(host){
             Decommit: ()=>S_OK,
             GetBuffer: (s, [out])=>{
                 s.sample.addRef();
-                return writeU32(out, host.publish(s.sample, IID_IMEDIA_SAMPLE));
+                return answerPointer(out, host.publish(s.sample, IID_IMEDIA_SAMPLE));
             },
             ReleaseBuffer: ()=>S_OK,
         };
@@ -504,11 +500,11 @@ export function createStreaming(host){
             ConnectedTo: (s, [out])=>{
                 if (s.peer === 0)
                 {
-                    writeU32(out, 0);
+                    answerPointer(out, 0);
                     return VFW_E_NOT_CONNECTED;
                 }
                 const thread = host.currentThread();
-                return call(thread, s.peer, VTABLE.AddRef).then(()=>writeU32(out, s.peer));
+                return call(thread, s.peer, VTABLE.AddRef).then(()=>answerPointer(out, s.peer));
             },
             QueryPinInfo: (s, [out])=>{
                 if ((out >>> 0) === 0)
@@ -516,12 +512,12 @@ export function createStreaming(host){
                     return E_POINTER;
                 }
                 s.filter.addRef();
-                writeU32(out, host.publish(s.filter, IID_IBASE_FILTER));
-                writeU32(out + 4, PINDIR_OUTPUT);
-                host.writeMemory(out + 8, wide(PIN_NAME, MAX_NAME));
+                // PIN_INFO as a 32-bit process lays it out.
+                guest.set32s(out, [host.publish(s.filter, IID_IBASE_FILTER), PINDIR_OUTPUT]);
+                guest.setBytes(out + 8, wide(PIN_NAME, MAX_NAME));
                 return S_OK;
             },
-            QueryDirection: (s, [out])=>writeU32(out, PINDIR_OUTPUT),
+            QueryDirection: (s, [out])=>answerOut(out, PINDIR_OUTPUT),
             QueryAccept: ()=>S_OK,
             EndOfStream: ()=>E_UNEXPECTED,
             BeginFlush: ()=>E_UNEXPECTED,
@@ -539,7 +535,7 @@ export function createStreaming(host){
                 {
                     return E_POINTER;
                 }
-                host.writeMemory(out, /** @type {Uint8Array} */ (parseGuid(CLSID_ASYNC_READER)));
+                guest.setGuid(out, CLSID_ASYNC_READER);
                 return S_OK;
             },
             Stop: s=>{
@@ -554,29 +550,29 @@ export function createStreaming(host){
                 s.filterState = 2;
                 return S_OK;
             },
-            GetState: (s, [, out])=>writeU32(out, s.filterState),
+            GetState: (s, [, out])=>answerOut(out, s.filterState),
             SetSyncSource: ()=>S_OK,
-            GetSyncSource: (s, [out])=>writeU32(out, 0),
+            GetSyncSource: (s, [out])=>answerPointer(out, 0),
             FindPin: (s, [id, out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_POINTER;
                 }
-                if ((id >>> 0) === 0 || host.readWideString(id, MAX_NAME * 2) !== PIN_NAME)
+                if ((id >>> 0) === 0 || guest.wstr(id, MAX_NAME * 2) !== PIN_NAME)
                 {
-                    writeU32(out, 0);
+                    answerPointer(out, 0);
                     return VFW_E_NOT_FOUND;
                 }
                 s.pin.addRef();
-                return writeU32(out, host.publish(s.pin, IID_IPIN));
+                return answerPointer(out, host.publish(s.pin, IID_IPIN));
             },
             QueryFilterInfo: (s, [out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_POINTER;
                 }
-                host.writeMemory(out, wide(name, MAX_NAME));
-                return writeU32(out + MAX_NAME * 2, graph());
+                guest.setBytes(out, wide(name, MAX_NAME));
+                return answerPointer(out + MAX_NAME * 2, graph());
             },
             JoinFilterGraph: ()=>S_OK,
         };
@@ -663,28 +659,30 @@ export function createStreaming(host){
      * @param {any} thread @param {number} filter
      */
     const disconnectPins = async(thread, filter)=>{
-        const slot = host.allocate(12);
-        host.writeMemory(slot, new Uint8Array(12));
+        const { pointerSize } = guest;
+        const slot = host.allocate(pointerSize * 3);
+        guest.fill(slot, 0, pointerSize * 3);
         if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [slot])))
         {
             host.free(slot);
             return;
         }
         // A filter that answered and handed out nothing has nothing to list.
-        const pins = host.readU32(slot);
+        const pins = guest.ptr(slot);
         if (pins === 0)
         {
             host.free(slot);
             return;
         }
-        while (await call(thread, pins, VTABLE.EnumNext, [1, slot + 4, 0]) === S_OK)
+        const [pinAt, peerAt] = [slot + pointerSize, slot + pointerSize * 2];
+        while (await call(thread, pins, VTABLE.EnumNext, [1, pinAt, 0]) === S_OK)
         {
-            const pin = host.readU32(slot + 4);
-            host.writeMemory(slot + 8, new Uint8Array(4));
-            if (await call(thread, pin, VTABLE.PinConnectedTo, [slot + 8]) === S_OK
-                && host.readU32(slot + 8) !== 0)
+            const pin = guest.ptr(pinAt);
+            guest.setPtr(peerAt, 0);
+            if (await call(thread, pin, VTABLE.PinConnectedTo, [peerAt]) === S_OK
+                && guest.ptr(peerAt) !== 0)
             {
-                const peer = host.readU32(slot + 8);
+                const peer = guest.ptr(peerAt);
                 await call(thread, peer, VTABLE.PinDisconnect);
                 await call(thread, pin, VTABLE.PinDisconnect);
                 await call(thread, peer, VTABLE.Release);
