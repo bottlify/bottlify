@@ -5283,9 +5283,9 @@ export function createWin32Module(){
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
 
-                'SFC.dll': ()=>createSfcFunctions({ writeMemory, readCString, files: volume }),
+                'SFC.dll': ()=>createSfcFunctions({ guest, files: volume }),
                 // The OLE dialogs MFC's library imports by number, embedding or not.
-                'OLEDLG.dll': ()=>createOledlgFunctions({ readMemory, writeMemory, pointerSize,
+                'OLEDLG.dll': ()=>createOledlgFunctions({ guest,
                     user32: ()=>libraries['USER32.dll'], lent, divergence: config?.divergence }),
                 'faultrep.dll': ()=>createFaultrepFunctions({ reported: ()=>{
                     faultReported = true;
@@ -5900,7 +5900,7 @@ export function createWin32Module(){
                 'HTTPAPI.dll': ()=>createHttpapiFunctions({ readMemory, writeMemory, readWideString,
                     hive, divergence: config?.divergence }),
                 // Performance counter names a setup installs for its service.
-                'loadperf.dll': ()=>createLoadperfFunctions({ readWideString, readCString,
+                'loadperf.dll': ()=>createLoadperfFunctions({ guest,
                     divergence: config?.divergence }),
                 'WTSAPI32.dll': ()=>({ ...createSessionNotificationFunctions(),
                     ...createSessionInformationFunctions({ ...displayHost,
@@ -7005,10 +7005,9 @@ export function createWin32Module(){
                     }
                 };
                 libraries['mscoree.dll'] = { ...createMscoreeFunctions({
-                    pointerSize,
+                    guest,
                     allocate: bytes=>heap.allocate(bytes),
                     allocateCode: bytes=>heap.allocateCode(bytes),
-                    writeMemory,
                     installRoot,
                     windowsDirectory: ()=>'C:\\WINDOWS',
                     exists: path=>volume.stat(path)?.exists === true,

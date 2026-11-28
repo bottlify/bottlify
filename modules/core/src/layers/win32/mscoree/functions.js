@@ -293,7 +293,7 @@ function forwardingStub64(at, slot, resolve, failed){
  * @typedef {Object} MscoreeHost
  * @property {(bytes: number) => number} allocate      Writable guest memory, 0 when none.
  * @property {(bytes: number) => number} allocateCode  Executable guest memory, 0 when none.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  its pointer size is the stubs' and slots' width
  * @property {() => string | null} installRoot  The registry's InstallRoot, null when absent.
  * @property {() => string} windowsDirectory
  * @property {(path: string) => boolean} exists
@@ -302,8 +302,6 @@ function forwardingStub64(at, slot, resolve, failed){
  *           GetProcAddress's answer, for a name or a number.
  * @property {(code: number) => any} exitProcess  ExitProcess, called by the program.
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process: its stubs are x86-64
- *           (`forwardingStub64`), its slots quadwords.
  */
 
 /**
@@ -328,8 +326,9 @@ export function createMscoreeFunctions(host){
 
     /** The slots, one pointer an export, made with the first stub. */
     let slots = 0;
-    const long = host.pointerSize === 8;
-    const width = long ? 8 : 4;
+    const { guest } = host;
+    const long = guest.pointerSize === 8;
+    const width = guest.pointerSize;
 
     /** @param {string} name @param {string} detail */
     const lost = (name, detail)=>host.divergence?.(name, detail, 'loss');
@@ -376,16 +375,7 @@ export function createMscoreeFunctions(host){
             lost(name, `${shimPath()} exports no ${name}: answered as with no runtime`);
             return 0;
         }
-        const word = new Uint8Array(width);
-        if (long)
-        {
-            new DataView(word.buffer).setBigUint64(0, BigInt(target), true);
-        }
-        else
-        {
-            new DataView(word.buffer).setUint32(0, target, true);
-        }
-        host.writeMemory(slot, word);
+        guest.setPtr(slot, target);
         return target;
     };
 
@@ -405,7 +395,7 @@ export function createMscoreeFunctions(host){
                     slots = host.allocate(MSCOREE_FORWARDS.length * width);
                     if (slots !== 0)
                     {
-                        host.writeMemory(slots, new Uint8Array(MSCOREE_FORWARDS.length * width));
+                        guest.fill(slots, 0, MSCOREE_FORWARDS.length * width);
                     }
                 }
                 const at = slots === 0 ? 0
@@ -420,7 +410,7 @@ export function createMscoreeFunctions(host){
                 const slot = slots + index * width;
                 const resolveTrap = register(`mscoree.dll!${name}`,
                     { argBytes: 0, handler: ()=>resolve(name, slot) });
-                host.writeMemory(at, (long ? forwardingStub64 : forwardingStub)(at, slot,
+                guest.setBytes(at, (long ? forwardingStub64 : forwardingStub)(at, slot,
                     resolveTrap, failTrap));
                 return at;
             },

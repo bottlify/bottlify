@@ -449,10 +449,6 @@
   "win32/offline/functions.js": {
    "accessor u32": 1
   },
-  "win32/oledlg/functions.js": {
-   "accessor readU32": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/power/functions.js": {
    "accessor dword": 1,
    "copy readMemory().slice()": 1

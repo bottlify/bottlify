@@ -21,8 +21,7 @@ const MAX_LINE = 0x8000;
 
 /**
  * @typedef {Object} LoadperfHost
- * @property {(address: number, maxLength: number) => string} readWideString
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -42,8 +41,8 @@ export function createLoadperfFunctions(host){
     const entry = (api, wide)=>({
         argBytes: 8,
         /** @param {number[]} args */
-        handler: ([line])=>taken(api, (line >>> 0) === 0 ? '' : (wide ? host.readWideString
-            : host.readCString)(line >>> 0, MAX_LINE)),
+        handler: ([line])=>taken(api, line === 0 ? ''
+            : host.guest.text(line, wide, wide ? MAX_LINE * 2 : MAX_LINE)),
     });
     return {
         // DWORD LoadPerfCounterTextStrings(LPTSTR lpCommandLine, BOOL bQuietModeArg)

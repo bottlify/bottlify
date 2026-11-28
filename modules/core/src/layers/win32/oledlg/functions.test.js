@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { OLEDLG_ORDINALS, createOledlgFunctions } from './functions.js';
 
 const OLEUI_CANCEL = 2;
@@ -23,9 +24,7 @@ function setup(pointerSize = 4){
     const menu = [];
     let next = 0x8000;
     const fns = createOledlgFunctions({
-        pointerSize,
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory, pointerSize),
         lent: (bytes, use)=>{
             const at = next;
             next += bytes.length;

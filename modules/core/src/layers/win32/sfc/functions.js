@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -43,8 +42,7 @@ export const SFC_ORDINALS = Object.freeze({ 8: 'SfpInstallCatalog', 9: 'SfpDelet
 
 /**
  * @typedef {Object} SfcHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} [readCString]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {import('../kernel32/files.js').FileSystem} [files]
  *           The volume a catalog is copied into the store on. Absent, no
  *           catalog can be installed.
@@ -69,19 +67,16 @@ export function createSfcFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([, status])=>{
-            if ((status >>> 0) !== 0)
+            if (status !== 0)
             {
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(0, ERROR_SERVICE_DISABLED, true);
-                host.writeMemory(wholeAddress(status), bytes);
+                host.guest.set32(status, ERROR_SERVICE_DISABLED);
             }
             return 0;
         },
     };
 
     /** @param {number} address */
-    const text = address=>((address >>> 0) === 0 || !host.readCString
-        ? '' : host.readCString(wholeAddress(address), WHOLE_NAME));
+    const text = address=>(address === 0 ? '' : host.guest.cstr(address, WHOLE_NAME));
 
     /**
      * Writes a whole catalog into the store under its own name.
