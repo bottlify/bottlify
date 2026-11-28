@@ -64,6 +64,5 @@
   "layers/win32/wininet/url.js": 1,
   "layers/win32/winmm/timers.js": 1,
   "layers/win32/wintrust/functions.js": 1,
-  "layers/win32/wsock32/constants.js": 4,
-  "layers/win32/wsock32/functions.js": 4
+  "layers/win32/wsock32/constants.js": 2
 }

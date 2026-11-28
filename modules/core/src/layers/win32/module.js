@@ -5889,12 +5889,12 @@ export function createWin32Module(){
 
                 // Network adapters, modems and connectivity a game asks about
                 // for its online modes: none of them on this machine.
-                'NETAPI32.dll': ()=>({ ...createNetbiosFunctions({ readMemory, writeMemory }),
+                'NETAPI32.dll': ()=>({ ...createNetbiosFunctions({ guest }),
                     // The workstation's name, workgroup and the system's own version.
-                    ...createWorkstationFunctions({ readMemory, writeMemory,
+                    ...createWorkstationFunctions({ guest,
                         allocate: bytes=>heap.allocate(bytes), release: address=>heap.free(address),
                         computerName: COMPUTER_NAME, version: windows }) }),
-                'TAPI32.dll': ()=>createTelephonyFunctions({ readMemory, writeMemory }),
+                'TAPI32.dll': ()=>createTelephonyFunctions({ guest }),
                 // The HTTP Server API's configuration: a setup's URL reservations.
                 'HTTPAPI.dll': ()=>createHttpapiFunctions({ readMemory, writeMemory, readWideString,
                     hive, divergence: config?.divergence }),
@@ -6005,7 +6005,7 @@ export function createWin32Module(){
                         .ExpandEnvironmentStringsW.handler([source, target, size]),
                     setLastError: setError,
                 }),
-                'SensApi.dll': ()=>createSensFunctions({ readMemory, writeMemory,
+                'SensApi.dll': ()=>createSensFunctions({ guest,
                     setLastError: setError }),
 
                 'UXTHEME.dll': ()=>createThemeFunctions({

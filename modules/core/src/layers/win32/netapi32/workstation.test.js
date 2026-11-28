@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createWorkstationFunctions } from './workstation.js';
 
 const NERR_SUCCESS = 0;
@@ -21,16 +22,17 @@ const ERROR_INVALID_LEVEL = 124;
 const OUT = 0x100;
 const NAME = 0x200;
 
-function setup(){
+/** @param {4 | 8} [pointerSize] @param {number} [base]  where memory begins */
+function setup(pointerSize = 4, base = 0){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, pointerSize, [], 0, base);
     /** @type {Set<number>} */
     const held = new Set();
-    let next = 0x1000;
+    let next = base + 0x1000;
     const fns = /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */ (
         createWorkstationFunctions({
-            readMemory: (address, length)=>bytes.slice(address, address + length),
-            writeMemory: (address, data)=>bytes.set(data, address),
+            guest,
             allocate: size=>{
                 const at = next;
                 next += (size + 15) & ~15;
@@ -57,7 +59,7 @@ function setup(){
         [...text, '\0'].forEach((character, index)=>
             view.setUint16(at + index * 2, character.charCodeAt(0), true));
     };
-    return { fns, view, held, wide, putWide };
+    return { fns, view, guest, held, wide, putWide };
 }
 
 test('level 100 is the platform, the name, the workgroup and the system\'s version', ()=>{
@@ -127,3 +129,23 @@ test('NetGetJoinInformation says the machine is in its workgroup, in a buffer it
         assert.equal(fns.NetGetJoinInformation.handler([0, 0, STATUS]), ERROR_INVALID_PARAMETER);
         assert.equal(fns.NetGetJoinInformation.handler([0, OUT, 0]), ERROR_INVALID_PARAMETER);
     });
+
+test('past 4 GiB a 64-bit process reads WKSTA_INFO_102 at its width, its buffers whole', ()=>{
+    const base = 2 ** 32 + 0x100000;
+    const { fns, guest, held } = setup(8, base);
+    assert.equal(fns.NetWkstaGetInfo.handler([0, 102, base + OUT]), NERR_SUCCESS);
+    const info = guest.ptr(base + OUT);
+    assert.ok(held.has(info), 'bufptr, eight bytes');
+    // platform_id 0, computername 8, langroup 16, ver_major 24, ver_minor 28,
+    // lanroot 32, logged_on_users 40.
+    assert.equal(guest.u32(info), 500);
+    assert.equal(guest.wstr(guest.ptr(info + 8)), 'BOTTLIFY');
+    assert.equal(guest.wstr(guest.ptr(info + 16)), 'WORKGROUP');
+    assert.deepEqual([guest.u32(info + 24), guest.u32(info + 28)], [6, 1]);
+    assert.equal(guest.wstr(guest.ptr(info + 32)), '');
+    assert.equal(guest.u32(info + 40), 1);
+    assert.equal(fns.NetApiBufferAllocate.handler([16, base + OUT]), NERR_SUCCESS);
+    assert.ok(held.has(guest.ptr(base + OUT)), 'NetApiBufferAllocate\'s, eight bytes');
+    assert.equal(fns.NetGetJoinInformation.handler([0, base + OUT, base + OUT + 8]), NERR_SUCCESS);
+    assert.equal(guest.wstr(guest.ptr(base + OUT)), 'WORKGROUP');
+});
