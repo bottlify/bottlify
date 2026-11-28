@@ -28,23 +28,25 @@ const N = 20_000;
 const WORKER_OFFSET = 0x100;
 
 /**
- * @param {boolean} [crossing]  every thread, the main one between starting the workers and
- *     waiting for them, also calls into the host each time round: the others' calls are
- *     then answered inside the calls of the thread on the process's own executor
+ * Two threads racing on a counter, a lock and a compare-exchange, each pinned
+ * by its own first call to an executor of its own (`SetThreadAffinityMask`,
+ * the mask its parameter): the scheduler runs a pinned thread only on its
+ * executor, so the other executors run the program on any machine, however
+ * busy, and not only where theirs open before the main one is done.
  */
-function buildRaceExe(crossing = false){
+function buildRaceExe(){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'ExitProcess',
-            'GetACP'] },
+            'SetThreadAffinityMask', 'GetCurrentThread'] },
         codeSize: 0x200,
         data: {
             counter: [0, 0, 0, 0], guarded: [0, 0, 0, 0], lock: [0, 0, 0, 0],
             swapped: [0, 0, 0, 0], first: [0, 0, 0, 0], second: [0, 0, 0, 0],
         },
         code: ({ iat, at, code })=>{
-            /** CreateThread(NULL, 0, worker, NULL, 0, NULL), the handle to `slot`. @param {string} slot */
-            const start = slot=>[
-                0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
+            /** CreateThread(NULL, 0, worker, mask, 0, NULL), the handle to `slot`. @param {string} slot @param {number} mask */
+            const start = (slot, mask)=>[
+                0x6a, 0x00, 0x6a, 0x00, 0x6a, mask,
                 0x68, ...u32(code(WORKER_OFFSET)),
                 0x6a, 0x00, 0x6a, 0x00,
                 0xff, 0x15, ...u32(iat('CreateThread')),
@@ -59,20 +61,13 @@ function buildRaceExe(crossing = false){
             const check = (name, bit)=>[
                 0x81, 0x3d, ...u32(at(name)), ...u32(2 * N), 0x75, 0x03, 0x83, 0xcb, bit,
             ];
-            // push ecx; call [GetACP]; pop ecx -- what a crossing may clobber, kept
-            const cross = crossing ? [0x51, 0xff, 0x15, ...u32(iat('GetACP')), 0x59] : [];
-            // mov ecx, N; L: the crossing; dec ecx; jnz L
-            const busy = crossing
-                ? [0xb9, ...u32(N), ...cross, 0x49, 0x75, -(cross.length + 3) & 0xff]
-                : [];
             const main = [
-                ...start('first'), ...start('second'), ...busy, ...wait('first'), ...wait('second'),
+                ...start('first', 2), ...start('second', 4), ...wait('first'), ...wait('second'),
                 0x31, 0xdb, //                                  xor ebx, ebx
                 ...check('counter', 1), ...check('guarded', 2), ...check('swapped', 4),
                 0x53, 0xff, 0x15, ...u32(iat('ExitProcess')), // ExitProcess(ebx)
             ];
             const body = [
-                ...cross,
                 0xf0, 0xff, 0x05, ...u32(at('counter')), //        L: lock inc [counter]
                 0xb8, ...u32(1), //                                S: mov eax, 1
                 0x87, 0x05, ...u32(at('lock')), //                    xchg [lock], eax
@@ -85,6 +80,11 @@ function buildRaceExe(crossing = false){
                 0x75, 0xf3, //                                        jnz C
             ];
             const worker = [
+                // SetThreadAffinityMask(GetCurrentThread(), the parameter)
+                0xff, 0x74, 0x24, 0x04, //                            push dword [esp+4]
+                0xff, 0x15, ...u32(iat('GetCurrentThread')),
+                0x50, //                                              push eax
+                0xff, 0x15, ...u32(iat('SetThreadAffinityMask')),
                 0xb9, ...u32(N), //                                   mov ecx, N
                 ...body,
                 0x49, 0x0f, 0x85, ...u32(-(body.length + 1 + 6)), //  dec ecx; jnz L
