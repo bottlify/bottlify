@@ -11,24 +11,19 @@ import {
     readSockaddr, swap16, swap32, writeSockaddr,
 } from './sockaddr.js';
 import { AF_INET, INADDR_NONE } from './constants.js';
+import { guestOver } from '../common/guest.fixture.js';
 
-/** Guest memory as a flat array, as the other win32 tests model it. */
+/** Guest memory over a test's bytes, as the other win32 tests model it. */
 function fakeMemory(size = 0x100){
     const bytes = new Uint8Array(size);
-    return {
-        bytes,
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>bytes.subarray(address, address + length),
-        /** @param {number} address @param {Uint8Array} data */
-        writeMemory: (address, data)=>bytes.set(data, address),
-    };
+    return { bytes, guest: guestOver(bytes) };
 }
 
 test('a sockaddr written and read back is the same address', ()=>{
     const memory = fakeMemory();
-    writeSockaddr(memory.writeMemory, 0x20, { host: 0x7f000001, port: 6112 });
+    writeSockaddr(memory.guest, 0x20, { host: 0x7f000001, port: 6112 });
 
-    const read = readSockaddr(memory.readMemory, 0x20);
+    const read = readSockaddr(memory.guest, 0x20);
     assert.deepEqual(read, { family: AF_INET, host: 0x7f000001, port: 6112 });
 });
 
@@ -37,7 +32,7 @@ test('the port and address are big-endian in the structure, the family is not', 
     // family in host order and everything after it in network order, and a
     // structure that got this uniform would work only against itself.
     const memory = fakeMemory();
-    writeSockaddr(memory.writeMemory, 0, { host: 0x01020304, port: 0x1234 });
+    writeSockaddr(memory.guest, 0, { host: 0x01020304, port: 0x1234 });
 
     assert.deepEqual([...memory.bytes.subarray(0, 8)],
         [AF_INET, 0, 0x12, 0x34, 0x01, 0x02, 0x03, 0x04]);
@@ -47,7 +42,7 @@ test('the port and address are big-endian in the structure, the family is not', 
 
 test('a null pointer is not an address', ()=>{
     const memory = fakeMemory();
-    assert.equal(readSockaddr(memory.readMemory, 0), null);
+    assert.equal(readSockaddr(memory.guest, 0), null);
 });
 
 test('inet_addr accepts the short forms, because programs use them', ()=>{

@@ -17,6 +17,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 
 import { createWinsockFunctions } from './functions.js';
 import { createSocketRegistry } from './sockets.js';
@@ -132,6 +133,7 @@ function fixture(network){
     const thread = { name: 'main' };
 
     const host = {
+        guest: guestOver(bytes),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -176,7 +178,7 @@ function fixture(network){
         },
         /** @param {number} at @param {number} port @param {number} host32 */
         address(at, host32, port){
-            writeSockaddr(host.writeMemory, at, { host: host32, port });
+            writeSockaddr(host.guest, at, { host: host32, port });
         },
         /** @param {number} address @param {number} length */
         read: (address, length)=>[...bytes.subarray(address, address + length)],
@@ -251,7 +253,7 @@ test('connecting outside goes to the transport, and its answer is the call\'s', 
 
     assert.equal(await pending, 0);
     assert.equal(fx.call('getsockname', [client, NAME2, 0]), 0);
-    assert.deepEqual(readSockaddr(fx.host.readMemory, NAME2),
+    assert.deepEqual(readSockaddr(fx.host.guest, NAME2),
         { family: AF_INET, host: OURS, port: 40001 },
         'the local end reported is the one the network actually gave us');
 });
@@ -415,7 +417,7 @@ test('listening is announced, and a connection the transport brings is accepted'
     net.inbound.accepted(PORT, 77, { host: PEER, port: 40000 });
     const accepted = fx.call('accept', [server, NAME2, 0]);
     assert.notEqual(accepted, INVALID_SOCKET);
-    assert.deepEqual(readSockaddr(fx.host.readMemory, NAME2),
+    assert.deepEqual(readSockaddr(fx.host.guest, NAME2),
         { family: AF_INET, host: PEER, port: 40000 });
 
     net.inbound.received(77, new Uint8Array([5]));
@@ -470,7 +472,7 @@ test('a datagram outside this runtime goes to the transport, and replies come ba
     net.inbound.datagram(PORT, { host: PEER, port: 6113 }, new Uint8Array([6]));
     assert.equal(fx.call('recvfrom', [socket, OUT, 16, 0, NAME2, 0]), 1);
     assert.deepEqual(fx.read(OUT, 1), [6]);
-    assert.deepEqual(readSockaddr(fx.host.readMemory, NAME2),
+    assert.deepEqual(readSockaddr(fx.host.guest, NAME2),
         { family: AF_INET, host: PEER, port: 6113 });
 });
 

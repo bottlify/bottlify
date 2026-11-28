@@ -2342,8 +2342,7 @@ export function createWin32Module(){
                 }
             };
             const winsock = createWinsockFunctions({
-                readMemory,
-                pointerSize,
+                guest,
                 // The WSA events are kernel32's events, and TransmitFile reads
                 // its file through ReadFile: kernel32's own exports, looked up
                 // when called, as the table is built below.
@@ -2362,8 +2361,6 @@ export function createWin32Module(){
                     const loaded = modules.load?.('mswsock.dll') ?? 0;
                     return loaded instanceof Promise ? loaded.then(address) : address();
                 },
-                writeMemory,
-                readCString,
                 heap,
                 currentThread: ()=>kernel.currentThread(),
                 registry: sockets,

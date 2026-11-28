@@ -23,7 +23,6 @@
  */
 
 import { AF_INET, INADDR_NONE } from './constants.js';
-import { wholeAddress } from '../common/pointers.js';
 
 export const SOCKADDR_IN_SIZE = 16;
 
@@ -48,43 +47,34 @@ export const swap32 = value=>(
  * passed AF_INET6 or a zeroed structure has made a mistake this surface has to
  * answer for, and quietly reading it as IPv4 would hide that.
  *
- * @param {(address: number, length: number) => Uint8Array} readMemory
+ * @param {import('../../../system/port.js').Port} memory  the guest's, or a buffer's
  * @param {number} pointer
  * @returns {{ family: number, host: number, port: number } | null}
  */
-export function readSockaddr(readMemory, pointer){
+export function readSockaddr(memory, pointer){
     if (pointer === 0)
     {
         return null;
     }
-    const bytes = readMemory(wholeAddress(pointer), SOCKADDR_IN_SIZE);
-    if (bytes.length < 8)
-    {
-        return null;
-    }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    return {
-        family: view.getUint16(0, true),
-        // Read big-endian, which *is* the swap: the field holds network order.
-        port: view.getUint16(2, false),
-        host: view.getUint32(4, false),
-    };
+    // The port and the address are held in network order.
+    return { family: memory.u16(pointer), port: swap16(memory.u16(pointer + 2)),
+        host: swap32(memory.u32(pointer + 4)) };
 }
 
 /**
  * Writes a sockaddr_in, including the eight zero bytes.
  *
- * @param {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @param {import('../../../system/port.js').Port} memory  the guest's, or a buffer's
  * @param {number} pointer
  * @param {Address} address
  */
-export function writeSockaddr(writeMemory, pointer, address){
+export function writeSockaddr(memory, pointer, address){
     const bytes = new Uint8Array(SOCKADDR_IN_SIZE);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, AF_INET, true);
     view.setUint16(2, address.port & 0xffff, false);
     view.setUint32(4, address.host >>> 0, false);
-    writeMemory(wholeAddress(pointer), bytes);
+    memory.setBytes(pointer, bytes);
 }
 
 /**

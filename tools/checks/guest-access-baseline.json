@@ -615,12 +615,6 @@
   "win32/winspool/functions.js": {
    "accessor writeDword": 1,
    "string readString": 1
-  },
-  "win32/wsock32/functions.js": {
-   "accessor putPointer": 1,
-   "accessor readDword": 1,
-   "accessor writeDword": 1,
-   "copy readMemory().slice()": 4
   }
  }
 }
