@@ -229,9 +229,6 @@
   "win32/cabinet/functions.js": {
    "accessor writeU32": 1
   },
-  "win32/cfgmgr32/functions.js": {
-   "accessor writeDword": 1
-  },
   "win32/combase/functions.js": {
    "accessor dword": 1,
    "accessor setDword": 1
@@ -505,11 +502,6 @@
    "accessor writeI64": 1,
    "copy readMemory().slice()": 1
   },
-  "win32/secur32/functions.js": {
-   "accessor dword": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/setupapi/devices.js": {
    "accessor dword": 1
   },
@@ -602,7 +594,6 @@
    "accessor u32": 1
   },
   "win32/winspool/functions.js": {
-   "accessor writeDword": 1,
    "string readString": 1
   }
  }

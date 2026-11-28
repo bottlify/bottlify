@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * winspool — the print spooler, of which this machine has none.
@@ -65,10 +64,7 @@ const PROCESSOR_ROOT = 'C:\\WINDOWS\\system32\\spool\\PRTPROCS\\';
 /**
  * @typedef {Object} SpoolerHost
  * @property {(code: number) => void} [setLastError]
- * @property {(address: number, bytes: Uint8Array) => void} [writeMemory]
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
- *           Without it the names a caller passes are not read: every one is
- *           taken to be present, and every environment to be this machine's.
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /**
@@ -81,44 +77,16 @@ export function createSpoolerFunctions(host){
         return FALSE;
     };
 
-    /** @param {number} address @param {number} value */
-    const writeDword = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory?.(address >>> 0, bytes);
-    };
+    const { guest } = host;
 
     /**
-     * A string argument, or null when there is no memory to read it from.
-     * A null pointer is the empty string, which is what every call here
-     * takes it to mean.
+     * A string argument, at most 1024 units of it; a null pointer is the
+     * empty string, which is what every call here takes it to mean.
      *
      * @param {number} pointer @param {boolean} wide
-     * @returns {string | null}
      */
-    const readString = (pointer, wide)=>{
-        if ((pointer >>> 0) === 0)
-        {
-            return '';
-        }
-        if (!host.readMemory)
-        {
-            return null;
-        }
-        const units = [];
-        const width = wide ? 2 : 1;
-        for (let at = wholeAddress(pointer); units.length < 1024; at += width)
-        {
-            const bytes = host.readMemory(at, width);
-            const unit = wide ? bytes[0] | bytes[1] << 8 : bytes[0];
-            if (unit === 0)
-            {
-                break;
-            }
-            units.push(unit);
-        }
-        return String.fromCharCode(...units);
-    };
+    const readString = (pointer, wide)=>(pointer === 0 ? ''
+        : guest.text(pointer, wide, wide ? 2048 : 1024));
 
     /**
      * The directory name of a printing environment, or null for one there is
@@ -128,7 +96,7 @@ export function createSpoolerFunctions(host){
      */
     const environmentOf = (pointer, wide)=>{
         const name = readString(pointer, wide);
-        if (name === null || name === '')
+        if (name === '')
         {
             return OWN_ENVIRONMENT;
         }
@@ -159,14 +127,14 @@ export function createSpoolerFunctions(host){
             {
                 return fail(ERROR_INVALID_LEVEL);
             }
-            const needed = args[neededAt] >>> 0;
-            const returned = args[neededAt + 1] >>> 0;
-            if (needed === 0 || returned === 0)
+            const needed = args[neededAt];
+            const returned = args[neededAt + 1];
+            if (!needed || !returned)
             {
                 return fail(RPC_X_NULL_REF_POINTER);
             }
-            writeDword(needed, 0);
-            writeDword(returned, 0);
+            guest.set32(needed, 0);
+            guest.set32(returned, 0);
             host.setLastError?.(ERROR_SUCCESS);
             return TRUE;
         },
@@ -200,11 +168,11 @@ export function createSpoolerFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, count])=>{
-            if (count >>> 0 === 0)
+            if (!count)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            writeDword(count, 0);
+            guest.set32(count, 0);
             return fail(ERROR_FILE_NOT_FOUND);
         },
     };
@@ -223,7 +191,7 @@ export function createSpoolerFunctions(host){
             {
                 return fail(ERROR_INVALID_LEVEL);
             }
-            return fail((info >>> 0) === 0 ? ERROR_INVALID_PARAMETER : ERROR_ACCESS_DENIED);
+            return fail(!info ? ERROR_INVALID_PARAMETER : ERROR_ACCESS_DENIED);
         },
     });
 
@@ -235,7 +203,7 @@ export function createSpoolerFunctions(host){
     const portCall = {
         argBytes: 12,
         /** @param {number[]} args */
-        handler: ([, , name])=>fail((name >>> 0) === 0 ? RPC_X_NULL_REF_POINTER
+        handler: ([, , name])=>fail(!name ? RPC_X_NULL_REF_POINTER
             : ERROR_NOT_SUPPORTED),
     };
 
@@ -264,7 +232,7 @@ export function createSpoolerFunctions(host){
         /** @param {number[]} args */
         handler: ([server, environment, level, buffer, size, needed])=>{
             const name = readString(server, wide);
-            if (name !== null && name !== '')
+            if (name !== '')
             {
                 // Another machine's spooler is behind a network this one has not.
                 return fail(RPC_S_SERVER_UNAVAILABLE);
@@ -278,26 +246,22 @@ export function createSpoolerFunctions(host){
             {
                 return fail(ERROR_INVALID_LEVEL);
             }
-            if ((needed >>> 0) === 0)
+            if (!needed)
             {
                 return fail(RPC_X_NULL_REF_POINTER);
             }
             const path = root + folder;
-            const bytes = new Uint8Array((path.length + 1) * (wide ? 2 : 1));
-            for (let at = 0; at < path.length; at++)
-            {
-                bytes[at * (wide ? 2 : 1)] = path.charCodeAt(at);
-            }
-            writeDword(needed, bytes.length);
-            if ((size >>> 0) < bytes.length)
+            const length = (path.length + 1) * (wide ? 2 : 1);
+            guest.set32(needed, length);
+            if ((size >>> 0) < length)
             {
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
-            if ((buffer >>> 0) === 0)
+            if (!buffer)
             {
                 return fail(ERROR_INVALID_USER_BUFFER);
             }
-            host.writeMemory?.(wholeAddress(buffer), bytes);
+            guest.setText(buffer, path, wide);
             return TRUE;
         },
     });

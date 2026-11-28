@@ -5265,9 +5265,9 @@ export function createWin32Module(){
                 'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ guest }),
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
-                'Secur32.dll': ()=>createSecur32Functions({ writeMemory, readMemory,
+                'Secur32.dll': ()=>createSecur32Functions({ guest,
                     setLastError: setError }),
-                'ncrypt.dll': ()=>createNcryptFunctions({ writeMemory, readMemory,
+                'ncrypt.dll': ()=>createNcryptFunctions({ guest,
                     setLastError: setError }),
 
                 // Libraries every Windows has and nothing here calls into: a
@@ -5352,7 +5352,7 @@ export function createWin32Module(){
                     divergence: config?.divergence }),
 
                 // The device tree: its root alone, with no bus resources.
-                'CFGMGR32.dll': ()=>createCfgmgrFunctions({ writeMemory, readCString }),
+                'CFGMGR32.dll': ()=>createCfgmgrFunctions({ guest }),
 
                 // Video for Windows: the compressor manager with the codecs
                 // Windows installs, DrawDib, and no MCI video device.
@@ -5883,8 +5883,7 @@ export function createWin32Module(){
                     },
                 }),
 
-                'WINSPOOL.DRV': ()=>createSpoolerFunctions({ setLastError: setError, readMemory,
-                    writeMemory }),
+                'WINSPOOL.DRV': ()=>createSpoolerFunctions({ setLastError: setError, guest }),
 
                 'MPR.dll': ()=>createNetworkFunctions({ setLastError: setError, guest }),
 

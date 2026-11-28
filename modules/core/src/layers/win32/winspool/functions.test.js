@@ -6,12 +6,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createSpoolerFunctions } from './functions.js';
 
 test('with no printer installed, opening one fails by name and properties are refused', ()=>{
     /** @type {number[]} */
     const errors = [];
-    const fns = createSpoolerFunctions({ setLastError: code=>errors.push(code) });
+    const fns = createSpoolerFunctions({ setLastError: code=>errors.push(code),
+        guest: guestOver(new Uint8Array(16)) });
 
     assert.equal(fns.OpenPrinterA.handler(), 0);
     assert.deepEqual(errors, [1801], 'ERROR_INVALID_PRINTER_NAME');
@@ -28,7 +30,7 @@ test('there is no default printer to name or to set', ()=>{
     const errors = [];
     const memory = new Uint8Array(16).fill(0xff);
     const fns = createSpoolerFunctions({ setLastError: code=>errors.push(code),
-        writeMemory: (at, bytes)=>memory.set(bytes, at) });
+        guest: guestOver(memory) });
 
     assert.equal(fns.GetDefaultPrinterW.handler([0, 4]), 0);
     assert.deepEqual([...memory.slice(4, 8)], [0, 0, 0, 0], 'no characters needed');
@@ -41,7 +43,7 @@ test('there is no default printer to name or to set', ()=>{
 
 test('there is no port to list', ()=>{
     const bytes = new Uint8Array(16).fill(0xcc);
-    const fns = createSpoolerFunctions({ writeMemory: (at, data)=>bytes.set(data, at) });
+    const fns = createSpoolerFunctions({ guest: guestOver(bytes) });
     assert.equal(fns.EnumPortsA.handler([0, 1, 0, 0, 4, 8]), 1);
     assert.deepEqual([...bytes.subarray(4, 8)], [0, 0, 0, 0], 'none needed');
     assert.deepEqual([...bytes.subarray(8, 12)], [0, 0, 0, 0], 'none returned');
@@ -80,8 +82,7 @@ function spooler(){
     const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
         createSpoolerFunctions({
             setLastError: code=>errors.push(code),
-            writeMemory: (at, data)=>bytes.set(data, at),
-            readMemory: (at, length)=>bytes.slice(at, at + length),
+            guest: guestOver(bytes),
         }));
     return {
         fns, errors, bytes, view,
@@ -269,4 +270,16 @@ test('the spooler\'s directories are there with no printer, sized in bytes', ()=
     {
         assert.equal(fx.fns[name].argBytes, 24, name);
     }
+});
+
+test('in a 64-bit process the counts and names past 4 GiB are reached whole', ()=>{
+    const base = 2 ** 32 + 0x10000;
+    const guest = guestOver(new Uint8Array(0x1000).fill(0xcc), 8, [], 0, base);
+    const fns = /** @type {Record<string, { handler: Function }>} */ (
+        createSpoolerFunctions({ setLastError: ()=>{}, guest }));
+    assert.equal(fns.EnumPortsW.handler([0, 2, 0, 0, base + NEEDED, base + RETURNED]), 1);
+    assert.deepEqual([guest.u32(base + NEEDED), guest.u32(base + RETURNED)], [0, 0]);
+    assert.equal(fns.GetPrinterDriverDirectoryW.handler([0, 0, 1, base + BUFFER, 0x200,
+        base + NEEDED]), 1);
+    assert.match(guest.wstr(base + BUFFER), /spool\\DRIVERS\\/);
 });
