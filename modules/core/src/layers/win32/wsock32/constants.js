@@ -22,6 +22,8 @@
  */
 
 /** Address families. AF_INET is the only one a socket may be created with here. */
+import { struct } from '../../../system/layout.js';
+
 export const AF_INET = 2;
 
 /** Socket types. */
@@ -42,8 +44,8 @@ export const INADDR_LOOPBACK = 0x7f000001;
 export const INADDR_BROADCAST = 0xffffffff;
 export const INADDR_NONE = 0xffffffff;
 
-/** protoent, for getprotobyname: the name, the aliases, then the number as a short. */
-export const PROTOENT = Object.freeze({ p_name: 0, p_aliases: 4, p_proto: 8, SIZE: 12 });
+/** protoent, for getprotobyname. */
+export const PROTOENT = struct([['p_name', 'ptr'], ['p_aliases', 'ptr'], ['p_proto', 'i16']]);
 
 /** shutdown(how). */
 export const SD_RECEIVE = 0;
@@ -222,14 +224,8 @@ export const WSASYSSTATUS = 'Running';
  * and keep, because the structure is documented as belonging to the library and
  * a caller is entitled to read it until its next call on the same thread.
  */
-export const HOSTENT = Object.freeze({
-    h_name: 0,
-    h_aliases: 4,
-    h_addrtype: 8,
-    h_length: 10,
-    h_addr_list: 12,
-    SIZE: 16,
-});
+export const HOSTENT = struct([['h_name', 'ptr'], ['h_aliases', 'ptr'], ['h_addrtype', 'i16'],
+    ['h_length', 'i16'], ['h_addr_list', 'ptr']]);
 
 /**
  * wsock32.dll's ordinals.

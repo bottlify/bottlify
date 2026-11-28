@@ -41,6 +41,7 @@ import { isSelfIssued, isSignedBy, parseCertificate, readGeneralNames, readName,
 import { msiSubject, readSubject } from '../wintrust/subject.js';
 import { nameToString, NAME_STR } from './names.js';
 import { bufferPort } from '../../../system/port.js';
+import { struct } from '../../../system/layout.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -213,26 +214,32 @@ export function certificateLayout(pointer = 4){
     };
 }
 
+/** CRYPT_*_BLOB and DATA_BLOB alike. */
+const BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);
+/** CERT_ENHKEY_USAGE: a count and its array of string pointers. */
+const ENHKEY_USAGE = struct([['cUsageIdentifier', 'u32'], ['rgpszUsageIdentifier', 'ptr']]);
+
 /**
- * A CRYPT_*_BLOB's bytes ({ DWORD cbData; BYTE *pbData; }, the pointer on its
- * own alignment), a copy the caller keeps; none for a count of 0.
+ * A blob's bytes, a copy the caller keeps; none for a count of 0.
  *
  * @param {import('../common/guest.js').Guest} guest @param {number} at
  */
 export function blobBytes(guest, at){
-    const size = guest.u32(at);
-    return size === 0 ? new Uint8Array(0) : guest.snapshot(guest.ptr(at + guest.pointerSize), size);
+    const blob = BLOB.at(guest.pointerSize);
+    const size = guest.u32(at + blob.cbData);
+    return size === 0 ? new Uint8Array(0) : guest.snapshot(guest.ptr(at + blob.pbData), size);
 }
 
 /**
- * A CERT_ENHKEY_USAGE's identifiers: a count and an array of string
- * pointers, laid as a blob is; at most `most` of them read.
+ * A CERT_ENHKEY_USAGE's identifiers, at most `most` of them read.
  *
  * @param {import('../common/guest.js').Guest} guest @param {number} at @param {number} [most]
  */
 export function usagesAt(guest, at, most = 64){
-    const list = guest.ptr(at + guest.pointerSize);
-    return list === 0 ? [] : Array.from({ length: Math.min(guest.u32(at), most) },
+    const usage = ENHKEY_USAGE.at(guest.pointerSize);
+    const list = guest.ptr(at + usage.rgpszUsageIdentifier);
+    const count = Math.min(guest.u32(at + usage.cUsageIdentifier), most);
+    return list === 0 ? [] : Array.from({ length: count },
         (_, i)=>guest.cstr(guest.ptr(list + i * guest.pointerSize), 128));
 }
 const CHAIN_CONTEXT_SIZE = 56;

@@ -51,6 +51,7 @@ import { formatIpv6Text, parseIpv4Text, parseIpv6Text } from './inet.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
 import { bufferPort } from '../../../system/port.js';
+import { struct } from '../../../system/layout.js';
 import { formatGuid } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -73,8 +74,15 @@ const SERVICES = [
     ['https', 443, ['tcp', 'udp']],
 ];
 
-/** struct servent on 32-bit Windows: the name, the aliases, the port, then the protocol. */
-const SERVENT = { s_name: 0, s_aliases: 4, s_port: 8, s_proto: 12, SIZE: 16 };
+/** struct servent: winsock.h puts the protocol before the port under _WIN64. */
+const SERVENT = {
+    4: struct([['s_name', 'ptr'], ['s_aliases', 'ptr'], ['s_port', 'i16'], ['s_proto', 'ptr']]),
+    8: struct([['s_name', 'ptr'], ['s_aliases', 'ptr'], ['s_proto', 'ptr'], ['s_port', 'i16']]),
+};
+/** WSABUF. */
+const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
+/** fd_set: a count, then that many handles (FD_SETSIZE room). */
+const FD_SET = struct([['fd_count', 'u32'], ['fd_array', 'ptr', 64]]);
 
 /** The one extension lookup a program makes before it settles for the plain calls. */
 const SIO_GET_EXTENSION_FUNCTION_POINTER = 0xc8000006;
@@ -337,10 +345,7 @@ export function createWinsockFunctions(host){
      * @param {[string, number, string[]]} service @param {string | null} proto
      */
     const writeServent = ([name, port, protocols], proto)=>{
-        // At 64 bits the pointers are quadwords and the protocol comes before
-        // the port (winsock.h's _WIN64 order).
-        const layout = POINTER === 8
-            ? { s_name: 0, s_aliases: 8, s_proto: 16, s_port: 24, SIZE: 32 } : SERVENT;
+        const layout = SERVENT[POINTER].at(POINTER);
         const block = staticBuffer('servent', layout.SIZE + 48);
         const nameAt = block + layout.SIZE;
         const aliasesAt = nameAt + 32;
@@ -370,11 +375,12 @@ export function createWinsockFunctions(host){
      */
     const readBuffers = (pointer, count)=>{
         const buffers = [];
-        // WSABUF: a ULONG and a pointer on its own alignment.
+        const buffer = WSABUF.at(POINTER);
         for (let at = 0; at < count; at++)
         {
-            const entry = pointer + at * 2 * POINTER;
-            buffers.push({ length: guest.u32(entry), pointer: guest.ptr(entry + POINTER) });
+            const entry = pointer + at * buffer.SIZE;
+            buffers.push({ length: guest.u32(entry + buffer.len),
+                pointer: guest.ptr(entry + buffer.buf) });
         }
         return buffers;
     };
@@ -575,10 +581,8 @@ export function createWinsockFunctions(host){
 
     /** A pointer's bytes in the caller's layout. */
     const POINTER = guest.pointerSize;
-    /** struct hostent in the caller's layout: the 32-bit one, or with quadword pointers. */
-    const HOSTENT_HERE = POINTER === 8
-        ? { h_name: 0, h_aliases: 8, h_addrtype: 16, h_length: 18, h_addr_list: 24, SIZE: 32 }
-        : HOSTENT;
+    const HOSTENT_HERE = HOSTENT.at(POINTER);
+    const FDS = FD_SET.at(POINTER);
     /** How many bytes writeHostentAt needs, past what the caller already has room for. */
     const HOSTENT_BLOCK_SIZE = HOSTENT_HERE.SIZE + 64;
 
@@ -625,11 +629,11 @@ export function createWinsockFunctions(host){
         {
             return [];
         }
-        const total = guest.u32(pointer);
+        const total = guest.u32(pointer + FDS.fd_count);
         const handles = [];
         for (let at = 0; at < total; at++)
         {
-            handles.push(guest.ptr(pointer + POINTER + at * POINTER));
+            handles.push(guest.ptr(pointer + FDS.fd_array + at * POINTER));
         }
         return handles;
     };
@@ -654,7 +658,7 @@ export function createWinsockFunctions(host){
         }
         guest.set32(pointer, sockets.length);
         sockets.forEach((socket, at)=>
-            guest.setPtr(pointer + POINTER + at * POINTER, socket.handle));
+            guest.setPtr(pointer + FDS.fd_array + at * POINTER, socket.handle));
         return true;
     };
 
@@ -899,8 +903,7 @@ export function createWinsockFunctions(host){
      * @param {[string, number, string]} protocol
      */
     const writeProtoent = ([name, number, alias])=>{
-        const layout = POINTER === 8 ? { p_name: 0, p_aliases: 8, p_proto: 16, SIZE: 24 }
-            : PROTOENT;
+        const layout = PROTOENT.at(POINTER);
         const block = staticBuffer('protoent', layout.SIZE + 48);
         const nameAt = block + layout.SIZE;
         const aliasAt = nameAt + 16;
