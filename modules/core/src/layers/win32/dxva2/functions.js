@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * dxva2 - here, the monitor configuration API it carries: the physical
@@ -22,13 +22,13 @@ const ERROR_INVALID_PARAMETER = 87;
 const ERROR_GRAPHICS_I2C_ERROR_TRANSMITTING_DATA = 0xc0262582;
 
 /** PHYSICAL_MONITOR: a HANDLE and a description of 128 WCHARs. */
-const PHYSICAL_MONITOR_SIZE = 4 + 128 * 2;
+const PHYSICAL_MONITOR = struct([['hPhysicalMonitor', 'ptr'],
+    ['szPhysicalMonitorDescription', 'u16', 128]], { pack: 1 });
 const DESCRIPTION = 'Generic PnP Monitor';
 
 /**
  * @typedef {Object} Dxva2Host
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(monitor: number) => boolean} isMonitor  An HMONITOR this session handed out.
  */
@@ -77,12 +77,8 @@ export function createDxva2Functions(host){
         host.setLastError(code);
         return 0;
     };
-    /** @param {number} at @param {number} value */
-    const putU32 = (at, value)=>host.writeMemory(wholeAddress(at),
-        new Uint8Array(new Uint32Array([value >>> 0]).buffer));
-    /** @param {number} at */
-    const readU32 = at=>new DataView(host.readMemory(wholeAddress(at), 4).slice().buffer)
-        .getUint32(0, true);
+    const { guest } = host;
+    const MONITOR = PHYSICAL_MONITOR.at(guest.pointerSize);
 
     /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */
     const table = {
@@ -94,11 +90,11 @@ export function createDxva2Functions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                putU32(out, 1);
+                guest.set32(out, 1);
                 return 1;
             },
         },
@@ -117,18 +113,15 @@ export function createDxva2Functions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if ((count >>> 0) !== 1 || wholeAddress(array) === 0)
+                if ((count >>> 0) !== 1 || !array)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const entry = new Uint8Array(PHYSICAL_MONITOR_SIZE);
-                const view = new DataView(entry.buffer);
                 next += 1;
                 open.add(next);
-                view.setUint32(0, next, true);
-                [...DESCRIPTION].forEach((char, at)=>view.setUint16(4 + at * 2,
-                    char.charCodeAt(0), true));
-                host.writeMemory(wholeAddress(array), entry);
+                guest.fill(array, 0, MONITOR.SIZE);
+                guest.setPtr(array + MONITOR.hPhysicalMonitor, next);
+                guest.writeWide(array + MONITOR.szPhysicalMonitorDescription, DESCRIPTION);
                 return 1;
             },
         },
@@ -136,22 +129,22 @@ export function createDxva2Functions(host){
         /** BOOL DestroyPhysicalMonitor(HANDLE hMonitor) */
         DestroyPhysicalMonitor: {
             argBytes: 4,
-            handler: ([handle])=>(open.delete(handle >>> 0) ? 1 : fail(ERROR_INVALID_HANDLE)),
+            handler: ([handle])=>(open.delete(handle) ? 1 : fail(ERROR_INVALID_HANDLE)),
         },
 
         /** BOOL DestroyPhysicalMonitors(DWORD dwPhysicalMonitorArraySize, LPPHYSICAL_MONITOR) */
         DestroyPhysicalMonitors: {
             argBytes: 8,
             handler: ([count, array])=>{
-                if ((count >>> 0) !== 0 && wholeAddress(array) === 0)
+                if ((count >>> 0) !== 0 && !array)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 let all = true;
                 for (let index = 0; index < (count >>> 0); index++)
                 {
-                    all = open.delete(readU32(wholeAddress(array) + index * PHYSICAL_MONITOR_SIZE))
-                        && all;
+                    all = open.delete(guest.ptr(array + index * MONITOR.SIZE
+                        + MONITOR.hPhysicalMonitor)) && all;
                 }
                 return all ? 1 : fail(ERROR_INVALID_HANDLE);
             },
@@ -162,7 +155,7 @@ export function createDxva2Functions(host){
     {
         table[name] = {
             argBytes,
-            handler: ([handle])=>fail(open.has(handle >>> 0)
+            handler: ([handle])=>fail(open.has(handle)
                 ? ERROR_GRAPHICS_I2C_ERROR_TRANSMITTING_DATA : ERROR_INVALID_HANDLE),
         };
     }

@@ -5344,7 +5344,7 @@ export function createWin32Module(){
 
                 // XP's registry of OS components, which DirectX's setup
                 // registers its exception package with.
-                'SYSSETUP.dll': ()=>createSyssetupFunctions({ readMemory, writeMemory,
+                'SYSSETUP.dll': ()=>createSyssetupFunctions({ guest,
                     setLastError: setError }),
 
                 // What MFC links of Active Accessibility, which nothing here asks for.
@@ -5954,11 +5954,11 @@ export function createWin32Module(){
                     },
                     gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0 }),
                 // The monitor configuration API: one physical monitor, no DDC/CI.
-                'dxva2.dll': ()=>createDxva2Functions({ readMemory, writeMemory,
+                'dxva2.dll': ()=>createDxva2Functions({ guest,
                     setLastError: setError, isMonitor: monitor=>monitor === PRIMARY_MONITOR }),
                 // UI Automation's core, which WPF's automation peers register
                 // their identifiers with and raise events to (uiautomationcore/).
-                'UIAutomationCore.dll': ()=>createUiaFunctions({ readMemory, writeMemory,
+                'UIAutomationCore.dll': ()=>createUiaFunctions({ guest,
                     vtables: comVtables,
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1,
                     divergence: config?.divergence }),

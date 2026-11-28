@@ -19,9 +19,7 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { readGuid } from '../../../system/guid.js';
 import { UIA_IDS } from './ids.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057;
@@ -41,8 +39,7 @@ const VARIANT_SIZE = 16;
 
 /**
  * @typedef {Object} UiaHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {{ publish: (object: any, iid: string) => number }} vtables
  * @property {(hwnd: number) => boolean} isWindow
  * @property {(api: string, detail: string) => void} [divergence]
@@ -57,15 +54,10 @@ const NUMBERS = new Map(UIA_IDS.map(([type, guid, id])=>[`${type}:${guid}`, id])
 
 /** @param {UiaHost} host */
 export function createUiaFunctions(host){
-    /** @param {number} at @param {number} value */
-    const putU32 = (at, value)=>host.writeMemory(wholeAddress(at),
-        new Uint8Array(new Uint32Array([value >>> 0]).buffer));
+    const { guest } = host;
 
     /** The kinds UiaLookupId was asked a GUID of that the table does not hold. */
     const unknownTypes = new Set();
-
-    /** A GUID in guest memory as its canonical text. @param {number} at */
-    const guidAt = at=>readGuid(host, wholeAddress(at));
 
     /**
      * The two reserved values, each one object for the process: a provider
@@ -88,7 +80,7 @@ export function createUiaFunctions(host){
         argBytes: 4,
         /** @param {number[]} args */
         handler: ([out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_POINTER;
             }
@@ -96,11 +88,11 @@ export function createUiaFunctions(host){
             const pointer = host.vtables.publish(object, '{00000000-0000-0000-C000-000000000046}');
             if (pointer === 0)
             {
-                putU32(out, 0);
+                guest.setPtr(out, 0);
                 return E_OUTOFMEMORY;
             }
             object.addRef();
-            putU32(out, pointer);
+            guest.setPtr(out, pointer);
             return S_OK;
         },
     });
@@ -111,48 +103,46 @@ export function createUiaFunctions(host){
         /** HRESULT get_ProviderOptions(enum ProviderOptions *pRetVal) */
         { name: 'get_ProviderOptions', argBytes: 8, invoke: (object, [out])=>{
             void object;
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_POINTER;
             }
-            putU32(out, PROVIDER_OPTIONS_CLIENT_SIDE);
+            guest.set32(out, PROVIDER_OPTIONS_CLIENT_SIDE);
             return S_OK;
         } },
         /** HRESULT GetPatternProvider(PATTERNID patternId, IUnknown **pRetVal): none. */
         { name: 'GetPatternProvider', argBytes: 12, invoke: (object, [, out])=>{
             void object;
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_POINTER;
             }
-            putU32(out, 0);
+            guest.setPtr(out, 0);
             return S_OK;
         } },
         /** HRESULT GetPropertyValue(PROPERTYID propertyId, VARIANT *pRetVal) */
         { name: 'GetPropertyValue', argBytes: 12, invoke: (object, [property, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_POINTER;
             }
-            const variant = new Uint8Array(VARIANT_SIZE);
-            const view = new DataView(variant.buffer);
-            view.setUint16(0, VT_EMPTY, true);
-            if ((property >>> 0) === NATIVE_WINDOW_HANDLE)
+            const handle = (property >>> 0) === NATIVE_WINDOW_HANDLE;
+            guest.fill(out, 0, VARIANT_SIZE);
+            guest.set16(out, handle ? VT_I4 : VT_EMPTY);
+            if (handle)
             {
-                view.setUint16(0, VT_I4, true);
-                view.setUint32(8, /** @type {any} */ (object).state.hwnd, true);
+                guest.set32(out + 8, /** @type {any} */ (object).state.hwnd);
             }
-            host.writeMemory(wholeAddress(out), variant);
             return S_OK;
         } },
         /** HRESULT get_HostRawElementProvider(IRawElementProviderSimple **pRetVal): none above. */
         { name: 'get_HostRawElementProvider', argBytes: 8, invoke: (object, [out])=>{
             void object;
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_POINTER;
             }
-            putU32(out, 0);
+            guest.setPtr(out, 0);
             return S_OK;
         } },
     ] };
@@ -168,7 +158,7 @@ export function createUiaFunctions(host){
         argBytes,
         ...marshal,
         /** @param {number[]} args */
-        handler: ([provider])=>((provider >>> 0) === 0 ? E_INVALIDARG : S_OK),
+        handler: ([provider])=>(!provider ? E_INVALIDARG : S_OK),
     });
 
     return {
@@ -177,11 +167,11 @@ export function createUiaFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([type, guid])=>{
-                if (wholeAddress(guid) === 0)
+                if (!guid)
                 {
                     return 0;
                 }
-                const found = NUMBERS.get(`${type >>> 0}:${guidAt(guid)}`);
+                const found = NUMBERS.get(`${type >>> 0}:${guest.guid(guid)}`);
                 if (found === undefined && !unknownTypes.has(type >>> 0))
                 {
                     unknownTypes.add(type >>> 0);
@@ -210,11 +200,11 @@ export function createUiaFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, 0);
+                guest.setPtr(out, 0);
                 if (!host.isWindow(hwnd >>> 0))
                 {
                     return E_INVALIDARG;
@@ -226,7 +216,7 @@ export function createUiaFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                putU32(out, pointer);
+                guest.setPtr(out, pointer);
                 return S_OK;
             },
         },
@@ -274,9 +264,9 @@ export function createUiaFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    putU32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 return 0;
             },

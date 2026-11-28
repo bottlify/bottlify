@@ -281,11 +281,6 @@
    "accessor u16": 1,
    "accessor u32": 1
   },
-  "win32/dxva2/functions.js": {
-   "accessor putU32": 1,
-   "accessor readU32": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/gdi32/emf.js": {
    "accessor word": 1
   },
@@ -509,13 +504,6 @@
   },
   "win32/steamclient/steam-start.js": {
    "accessor u32": 1
-  },
-  "win32/syssetup/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 2
-  },
-  "win32/uiautomationcore/functions.js": {
-   "accessor putU32": 1
   },
   "win32/urlmon/monikers.js": {
    "accessor readU32": 1,
