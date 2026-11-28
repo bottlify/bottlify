@@ -10,6 +10,7 @@ import { createFilterBase, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO } from './filt
 import { CLSID_ACM_WRAPPER, createAcmWrapper } from './acmwrapper.js';
 import { createPassThru } from './passthru.js';
 import { createComObject } from '../ole32/objects.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
@@ -34,10 +35,7 @@ function machine(){
     };
     /** @type {import('./filter.js').FilterHost} */
     const host = {
-        readU32: at=>view.getUint32(at, true),
-        readMemory: (at, n)=>memory.slice(at, at + n),
-        writeMemory: (at, data)=>memory.set(data, at),
-        readWideString: ()=>'',
+        guest: guestOver(memory),
         allocate,
         free: ()=>{},
         callGuest: async()=>0,

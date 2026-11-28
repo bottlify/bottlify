@@ -17,6 +17,7 @@ import {
     IID_IGRAPH_VERSION, IID_IMEDIA_FILTER, IID_IOBJECT_WITH_SITE, IID_IVIDEO_FRAME_STEP,
     IID_IBASE_FILTER,
 } from './interfaces.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -107,22 +108,7 @@ function createHost({ clip } = {}){
         posted,
         reported,
         opened,
-        /** @param {number} address @param {Uint8Array} data */
-        writeMemory: (address, data)=>bytes.set(data, address),
-        /** @param {number} address @param {number} maxLength */
-        readWideString(address, maxLength){
-            let text = '';
-            for (let at = 0; at < maxLength; at++)
-            {
-                const unit = view.getUint16(address + at * 2, true);
-                if (unit === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(unit);
-            }
-            return text;
-        },
+        guest: guestOver(bytes),
         /** @param {number} address @param {string} text */
         putWide(address, text){
             for (let at = 0; at < text.length; at++)
@@ -564,7 +550,7 @@ test('IMediaSeeking reports no capabilities and a position of zero', ()=>{
 
 test('AddSourceFilter zeroes the pointer it refused to fill', ()=>{
     const { object, host } = createObject();
-    host.writeMemory(OUT, new Uint8Array([0xef, 0xbe, 0xad, 0xde]));
+    host.guest.setBytes(OUT, new Uint8Array([0xef, 0xbe, 0xad, 0xde]));
     assert.notEqual(call(object, IID_IGRAPH_BUILDER, 'AddSourceFilter', [0x2000, 0, OUT]), S_OK);
     assert.equal(host.i32(OUT), 0);
 });

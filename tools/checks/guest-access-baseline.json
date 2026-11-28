@@ -286,9 +286,6 @@
    "accessor setDword": 1,
    "copy readMemory().slice()": 1
   },
-  "win32/devenum/devenum.js": {
-   "accessor dword": 1
-  },
   "win32/display/functions.js": {
    "accessor dword": 1,
    "copy readMemory().slice()": 2
@@ -533,45 +530,17 @@
    "accessor u32": 1,
    "copy readMemory().slice()": 4
   },
-  "win32/quartz/acmwrapper.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 2
-  },
-  "win32/quartz/allocator.js": {
-   "accessor dword": 1
-  },
-  "win32/quartz/clock.js": {
-   "accessor dword": 1
-  },
-  "win32/quartz/filesource.js": {
-   "accessor dword": 1
-  },
-  "win32/quartz/filter.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 1
-  },
-  "win32/quartz/graph.js": {
-   "accessor writeDouble": 1,
-   "accessor writeLong": 1
-  },
   "win32/quartz/mapper.js": {
-   "accessor dword": 1,
    "accessor word": 1
   },
   "win32/quartz/renderers.js": {
    "accessor writeLong": 1
   },
   "win32/quartz/splitters.js": {
-   "accessor writeDouble": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 1
+   "accessor writeDouble": 1
   },
   "win32/quartz/stream.js": {
-   "accessor writeU32": 1,
    "string wide": 1
-  },
-  "win32/quartz/transforms.js": {
-   "copy readMemory().slice()": 2
   },
   "win32/rpcrt4/functions.js": {
    "accessor writeU32": 1,

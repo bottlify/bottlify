@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createComObject } from '../ole32/objects.js';
 import { CLSID_SEEKING_PASS_THRU, IID_ISEEKING_PASS_THRU, createPassThru } from './passthru.js';
 import { IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING } from './interfaces.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const E_NOTIMPL = 0x80004001 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
@@ -49,9 +50,7 @@ function machine(){
             return at;
         },
         free: ()=>{},
-        readU32: (/** @type {number} */ at)=>memory.getUint32(at, true),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            bytes.forEach((b, i)=>memory.setUint8(at + i, b)),
+        guest: guestOver(new Uint8Array(memory.buffer)),
     });
     return { base, host, calls, memory };
 }

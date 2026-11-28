@@ -235,6 +235,7 @@ export function rgbType(size, kind, like){
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
  */
 export function createColorSpaceConverter(base, host, passThru){
+    const { guest } = host;
     /**
      * @typedef {Object} ConverterState
      * @property {import('./filter.js').MediaType | null} source
@@ -282,10 +283,8 @@ export function createColorSpaceConverter(base, host, passThru){
             return VFW_E_NOT_CONNECTED;
         }
         const scratch = host.allocate(36);
-        /** @param {number} at */
-        const quad = at=>host.readU32(at) + (host.readU32(at + 4) | 0) * 0x1_0000_0000;
         await base.call(sample, SAMPLE.GetPointer, [scratch]);
-        const data = host.readU32(scratch);
+        const data = guest.ptr(scratch);
         const length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
         const timed = await base.call(sample, SAMPLE.GetTime, [scratch + 4, scratch + 12]);
         const mediaTimed = await base.call(sample, SAMPLE.GetMediaTime,
@@ -294,12 +293,13 @@ export function createColorSpaceConverter(base, host, passThru){
         // copies it; a preroll sample's flag does not.
         const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
         const discontinuity = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
-        const start = quad(scratch + 4);
-        const stop = quad(scratch + 12);
-        const media = mediaTimed === S_OK ? { start: quad(scratch + 20), stop: quad(scratch + 28) }
+        const start = Number(guest.i64(scratch + 4));
+        const stop = Number(guest.i64(scratch + 12));
+        const media = mediaTimed === S_OK
+            ? { start: Number(guest.i64(scratch + 20)), stop: Number(guest.i64(scratch + 28)) }
             : undefined;
         host.free(scratch);
-        const frame = convertFrame(host.readMemory(data, Math.max(0, length)), from, to);
+        const frame = convertFrame(guest.snapshot(data, Math.max(0, length)), from, to);
         // A sample with a start alone reads its stop as one past it (GetTime's
         // answer), and the output carries both.
         const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};

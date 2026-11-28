@@ -24,7 +24,6 @@
 
 import { describe } from './describe.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -42,7 +41,7 @@ const TICKS_PER_MS = 10_000;
  *           `period` after it when the period is not zero.
  * @property {(handle: number) => void} setEvent
  * @property {(handle: number) => void} releaseSemaphore
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /**
@@ -55,20 +54,6 @@ const TICKS_PER_MS = 10_000;
 /** @param {number} low @param {number} high a REFERENCE_TIME passed by value */
 const referenceTime = (low, high)=>(high | 0) * 0x1_0000_0000 + (low >>> 0);
 
-/** @param {number} value @returns {Uint8Array} a REFERENCE_TIME's eight bytes */
-const quad = value=>{
-    const bytes = new Uint8Array(8);
-    new DataView(bytes.buffer).setBigInt64(0, BigInt(Math.trunc(value)), true);
-    return bytes;
-};
-
-/** @param {number} value @returns {Uint8Array} */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /**
  * The system clock's class.
  *
@@ -76,6 +61,7 @@ const dword = value=>{
  * @returns {() => import('../ole32/objects.js').ComClassDefinition}
  */
 export function createSystemClock(host){
+    const { guest } = host;
     /** @type {Record<string, (state: ClockState, args: number[]) => number>} */
     const clock = {
         /** HRESULT GetTime(REFERENCE_TIME *pTime) */
@@ -85,7 +71,7 @@ export function createSystemClock(host){
                 return E_POINTER;
             }
             const now = Math.floor(host.now());
-            host.writeMemory(wholeAddress(out), quad(now * TICKS_PER_MS));
+            guest.set64(out, Math.trunc(now * TICKS_PER_MS));
             const moved = now !== state.last;
             state.last = now;
             return moved ? S_OK : S_FALSE;
@@ -112,7 +98,7 @@ export function createSystemClock(host){
                 host.setEvent(event >>> 0);
             });
             state.advises.set(cookie, advise);
-            host.writeMemory(wholeAddress(out), dword(cookie));
+            guest.setPtr(out, cookie);
             return S_OK;
         },
 
@@ -136,7 +122,7 @@ export function createSystemClock(host){
             const advise = host.at(start / TICKS_PER_MS, Math.max(1, period / TICKS_PER_MS),
                 ()=>host.releaseSemaphore(semaphore >>> 0));
             state.advises.set(cookie, advise);
-            host.writeMemory(wholeAddress(out), dword(cookie));
+            guest.setPtr(out, cookie);
             return S_OK;
         },
 

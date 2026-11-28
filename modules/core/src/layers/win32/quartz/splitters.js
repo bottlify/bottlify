@@ -21,7 +21,7 @@
  * only while it has a file, and a sample's times are the stream's own clock.
  */
 
-import { formatGuid, guidBytes } from '../../../system/guid.js';
+import { formatGuid } from '../../../system/guid.js';
 import { describe } from './describe.js';
 import {
     IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IMEDIA_POSITION_SLOTS, IMEDIA_SEEKING_SLOTS,
@@ -30,7 +30,6 @@ import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_STREAM,
     MEDIATYPE_VIDEO, STATE_STOPPED,
 } from './filter.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -482,6 +481,7 @@ const PARSERS = [
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
  */
 export function createParsers(base, host){
+    const { guest } = host;
     /**
      * @typedef {Object} ParserState
      * @property {number} reader     The source pin's IAsyncReader, one reference held.
@@ -516,7 +516,7 @@ export function createParsers(base, host){
             const answer = streaming ? await base.callStreaming(reader, READER.SyncRead, args)
                 : await base.call(reader, READER.SyncRead, args);
             const bytes = (answer | 0) < 0 ? new Uint8Array(0)
-                : host.readMemory(buffer, length).slice();
+                : guest.snapshot(buffer, length);
             host.free(buffer);
             return bytes;
         };
@@ -524,9 +524,9 @@ export function createParsers(base, host){
     /** The source's length, in bytes. @param {number} reader */
     const lengthOf = async reader=>{
         const slot = host.allocate(16);
-        host.writeMemory(slot, new Uint8Array(16));
+        guest.fill(slot, 0, 16);
         await base.call(reader, READER.Length, [slot, slot + 8]);
-        const total = host.readU32(slot) + host.readU32(slot + 4) * 0x1_0000_0000;
+        const total = Number(guest.i64(slot));
         host.free(slot);
         return total;
     };
@@ -595,26 +595,6 @@ export function createParsers(base, host){
         }
     };
 
-    /** @param {number} address */
-    const readQuad = address=>host.readU32(address)
-        + (host.readU32(address + 4) | 0) * 0x1_0000_0000;
-    /** @param {number} address @param {number} value */
-    const writeQuad = (address, value)=>{
-        const whole = Math.trunc(value);
-        const bytes = new Uint8Array(8);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, whole % 0x1_0000_0000 >>> 0, true);
-        view.setUint32(4, Math.floor(whole / 0x1_0000_0000) >>> 0, true);
-        host.writeMemory(address, bytes);
-    };
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, bytes);
-    };
-    /** @param {number} address */
-    const formatAt = address=>formatGuid(host.readMemory(wholeAddress(address), 16));
     /**
      * REFERENCE_TIME a unit of a time format is, for a filter's file; undefined
      * for a format it does not speak. TIME_FORMAT_NONE is media time.
@@ -672,7 +652,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeU32(wholeAddress(out), CAPABILITIES);
+            guest.set32(out, CAPABILITIES);
             return S_OK;
         },
         CheckCapabilities: (pin, [caps])=>{
@@ -680,9 +660,9 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            const asked = host.readU32(wholeAddress(caps));
+            const asked = guest.u32(caps);
             const have = asked & CAPABILITIES;
-            writeU32(wholeAddress(caps), have);
+            guest.set32(caps, have);
             if (have === asked)
             {
                 return S_OK;
@@ -694,7 +674,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            const asked = formatAt(format);
+            const asked = guest.guid(format);
             return asked !== TIME_FORMAT_NONE && unitOf(filter, asked) !== undefined
                 ? S_OK : S_FALSE;
         },
@@ -703,7 +683,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), guidBytes(TIME_FORMAT_MEDIA_TIME));
+            guest.setGuid(out, TIME_FORMAT_MEDIA_TIME);
             return S_OK;
         },
         GetTimeFormat: (pin, [out])=>{
@@ -711,7 +691,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            host.writeMemory(wholeAddress(out), guidBytes(stateOf(filter).format));
+            guest.setGuid(out, stateOf(filter).format);
             return S_OK;
         },
         IsUsingTimeFormat: (pin, [format])=>{
@@ -719,14 +699,14 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            return formatAt(format) === stateOf(filter).format ? S_OK : S_FALSE;
+            return guest.guid(format) === stateOf(filter).format ? S_OK : S_FALSE;
         },
         SetTimeFormat: (pin, [format])=>{
             if ((format >>> 0) === 0)
             {
                 return E_POINTER;
             }
-            const asked = formatAt(format);
+            const asked = guest.guid(format);
             if (unitOf(filter, asked) === undefined)
             {
                 return E_INVALIDARG;
@@ -739,7 +719,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeQuad(out >>> 0, outward(filter, stateOf(filter).file?.duration ?? 0));
+            guest.set64(out, Math.trunc(outward(filter, stateOf(filter).file?.duration ?? 0)));
             return S_OK;
         },
         GetStopPosition: (pin, [out])=>{
@@ -747,7 +727,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeQuad(out >>> 0, outward(filter, stateOf(filter).stop));
+            guest.set64(out, Math.trunc(outward(filter, stateOf(filter).stop)));
             return S_OK;
         },
         GetCurrentPosition: (pin, [out])=>{
@@ -755,7 +735,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeQuad(out >>> 0, outward(filter, stateOf(filter).current));
+            guest.set64(out, Math.trunc(outward(filter, stateOf(filter).current)));
             return S_OK;
         },
         ConvertTimeFormat: (pin, [target, targetFormat, low, high, sourceFormat])=>{
@@ -764,8 +744,8 @@ export function createParsers(base, host){
                 return E_POINTER;
             }
             const using = stateOf(filter).format;
-            const into = (targetFormat >>> 0) === 0 ? using : formatAt(targetFormat);
-            const from = (sourceFormat >>> 0) === 0 ? using : formatAt(sourceFormat);
+            const into = (targetFormat >>> 0) === 0 ? using : guest.guid(targetFormat);
+            const from = (sourceFormat >>> 0) === 0 ? using : guest.guid(sourceFormat);
             const intoUnit = unitOf(filter, into);
             const fromUnit = unitOf(filter, from);
             if (intoUnit === undefined || fromUnit === undefined)
@@ -773,8 +753,8 @@ export function createParsers(base, host){
                 return E_INVALIDARG;
             }
             const value = (low >>> 0) + (high | 0) * 0x1_0000_0000;
-            writeQuad(target >>> 0, into === from ? value
-                : Math.round(value * fromUnit / intoUnit));
+            guest.set64(target, Math.trunc(into === from ? value
+                : Math.round(value * fromUnit / intoUnit)));
             return S_OK;
         },
         SetPositions: async(pin, [current, currentFlags, stop, stopFlags])=>{
@@ -785,10 +765,10 @@ export function createParsers(base, host){
                 switch (flags & AM_SEEKING_POSITIONING_BITS)
                 {
                     case AM_SEEKING_ABSOLUTE:
-                        return inward(filter, readQuad(wholeAddress(at)));
+                        return inward(filter, Number(guest.i64(at)));
                     case AM_SEEKING_RELATIVE:
                     case AM_SEEKING_INCREMENTAL:
-                        return now + inward(filter, readQuad(wholeAddress(at)));
+                        return now + inward(filter, Number(guest.i64(at)));
                     default:
                         return now;
                 }
@@ -806,11 +786,11 @@ export function createParsers(base, host){
             state.stop = Math.max(0, Math.min(duration, position(stop, stopFlags, state.stop)));
             if ((currentFlags & AM_SEEKING_RETURN_TIME) !== 0 && (current >>> 0) !== 0)
             {
-                writeQuad(current >>> 0, outward(filter, state.current));
+                guest.set64(current, Math.trunc(outward(filter, state.current)));
             }
             if ((stopFlags & AM_SEEKING_RETURN_TIME) !== 0 && (stop >>> 0) !== 0)
             {
-                writeQuad(stop >>> 0, outward(filter, state.stop));
+                guest.set64(stop, Math.trunc(outward(filter, state.stop)));
             }
             if (moving)
             {
@@ -822,22 +802,23 @@ export function createParsers(base, host){
             const state = stateOf(filter);
             if ((current >>> 0) !== 0)
             {
-                writeQuad(current >>> 0, outward(filter, state.current));
+                guest.set64(current, Math.trunc(outward(filter, state.current)));
             }
             if ((stop >>> 0) !== 0)
             {
-                writeQuad(stop >>> 0, outward(filter, state.stop));
+                guest.set64(stop, Math.trunc(outward(filter, state.stop)));
             }
             return S_OK;
         },
         GetAvailable: (pin, [earliest, latest])=>{
             if ((earliest >>> 0) !== 0)
             {
-                writeQuad(earliest >>> 0, 0);
+                guest.set64(earliest, 0);
             }
             if ((latest >>> 0) !== 0)
             {
-                writeQuad(latest >>> 0, outward(filter, stateOf(filter).file?.duration ?? 0));
+                guest.set64(latest,
+                    Math.trunc(outward(filter, stateOf(filter).file?.duration ?? 0)));
             }
             return S_OK;
         },
@@ -860,7 +841,7 @@ export function createParsers(base, host){
             }
             const view = new DataView(new ArrayBuffer(8));
             view.setFloat64(0, stateOf(filter).rate, true);
-            host.writeMemory(wholeAddress(out), new Uint8Array(view.buffer));
+            guest.setBytes(out, new Uint8Array(view.buffer));
             return S_OK;
         },
         GetPreroll: (pin, [out])=>{
@@ -868,7 +849,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeQuad(out >>> 0, 0);
+            guest.set64(out, 0);
             return S_OK;
         },
     });
@@ -884,7 +865,7 @@ export function createParsers(base, host){
     const writeDouble = (address, value)=>{
         const view = new DataView(new ArrayBuffer(8));
         view.setFloat64(0, value, true);
-        host.writeMemory(address, new Uint8Array(view.buffer));
+        guest.setBytes(address, new Uint8Array(view.buffer));
     };
 
     /**
@@ -910,7 +891,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeU32(wholeAddress(out), value);
+            guest.set32(out, value);
             return S_OK;
         };
         return {

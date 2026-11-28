@@ -21,6 +21,7 @@ const renderersOver = host=>{
     return createRenderers(base, host, createPassThru(base, host));
 };
 import { CLSID_FILTER_GRAPH, IID_IFILTER_GRAPH } from './interfaces.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
 const IID_IPIN = '{56A86891-0AD4-11CE-B03A-0020AF0BA770}';
@@ -48,10 +49,7 @@ function machine(){
     };
     /** @type {import('./filter.js').FilterHost} */
     const host = {
-        readU32: at=>view.getUint32(at, true),
-        readMemory: (at, n)=>memory.slice(at, at + n),
-        writeMemory: (at, data)=>memory.set(data, at),
-        readWideString: ()=>'',
+        guest: guestOver(memory),
         allocate,
         free: ()=>{},
         callGuest: async(at, args)=>/** @type {(args: number[]) => number} */ (entries.get(at))(args),
@@ -162,7 +160,6 @@ test('the Null Renderer takes any type', async()=>{
     const name = m.allocate(8);
     m.view.setUint16(name, 'I'.charCodeAt(0), true);
     m.view.setUint16(name + 2, 'n'.charCodeAt(0), true);
-    m.host.readWideString = ()=>'In';
     assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'FindPin', [name, out]), 0);
     const pin = m.objectAt(m.view.getUint32(out, true));
     const type = m.mediaType('{11111111-0000-0000-0000-000000000000}',
@@ -187,7 +184,7 @@ test('the graph\'s ConnectDirect is the output pin\'s Connect, and Disconnect th
         });
         const registry = createComRegistry();
         registerQuartzClasses(registry, /** @type {any} */ ({
-            writeMemory: m.host.writeMemory, post: ()=>{},
+            guest: m.host.guest, post: ()=>{},
             stream: { ...m.host, notices: { deliver: ()=>{}, drop: ()=>[] },
                 objectAt: ()=>null },
         }));

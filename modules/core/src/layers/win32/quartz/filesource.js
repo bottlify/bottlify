@@ -22,7 +22,6 @@ import {
     GUID_NULL, MEDIATYPE_STREAM, mediaType,
 } from './filter.js';
 import { CLSID_ASYNC_READER } from './interfaces.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 const S_OK = 0x00000000;
@@ -133,13 +132,6 @@ export function streamSubtype(head){
     return GUID_NULL;
 }
 
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /**
  * File Source's class over the filter base.
  *
@@ -148,9 +140,7 @@ const dword = value=>{
  * @param {FileSourceHost} files
  */
 export function createFileSource(base, host, files){
-    /** @param {number} address */
-    const readQuad = address=>(host.readU32(address + 4) | 0) * 0x1_0000_0000
-        + host.readU32(address);
+    const { guest } = host;
 
     /**
      * @typedef {Object} SourceState
@@ -175,21 +165,21 @@ export function createFileSource(base, host, files){
     const fill = async(file, sample, align = 1)=>{
         const times = host.allocate(16);
         await base.call(sample, SAMPLE.GetTime, [times, times + 8]);
-        const start = Math.floor(readQuad(times) / UNITS);
-        const stop = Math.floor(readQuad(times + 8) / UNITS);
+        const start = Math.floor(Number(guest.i64(times)) / UNITS);
+        const stop = Math.floor(Number(guest.i64(times + 8)) / UNITS);
         host.free(times);
         if (start % align !== 0 || (stop - start) % align !== 0)
         {
             return VFW_E_BADALIGN;
         }
-        const slot = host.allocate(4);
+        const slot = host.allocate(guest.pointerSize);
         await base.call(sample, SAMPLE.GetPointer, [slot]);
-        const buffer = host.readU32(slot);
+        const buffer = guest.ptr(slot);
         host.free(slot);
         const length = Math.max(0, Math.min(stop, file.size) - start);
         if (length > 0)
         {
-            host.writeMemory(buffer, await file.read(start, length));
+            guest.setBytes(buffer, await file.read(start, length));
         }
         await base.call(sample, SAMPLE.SetActualDataLength, [length]);
         return length === stop - start ? S_OK : S_FALSE;
@@ -210,11 +200,11 @@ export function createFileSource(base, host, files){
                 return E_POINTER;
             }
             // Any alignment is taken: a read lands where the sample's buffer is.
-            if ((host.readU32(wholeAddress(props) + 8) | 0) <= 0)
+            if ((guest.u32(props + 8) | 0) <= 0)
             {
-                host.writeMemory(wholeAddress(props) + 8, dword(1));
+                guest.set32(props + 8, 1);
             }
-            let allocator = wholeAddress(preferred);
+            let allocator = preferred;
             if (allocator !== 0)
             {
                 await base.addRef(allocator);
@@ -229,16 +219,16 @@ export function createFileSource(base, host, files){
                 return E_FAIL;
             }
             const actual = host.allocate(16);
-            const set = await base.call(allocator, ALLOCATOR.SetProperties, [props >>> 0, actual]);
+            const set = await base.call(allocator, ALLOCATOR.SetProperties, [props, actual]);
             host.free(actual);
             if ((set | 0) < 0)
             {
                 await base.release(allocator);
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
                 return set === VFW_E_BADALIGN ? VFW_E_BADALIGN : set;
             }
-            sourceOf(pin).align = Math.max(1, host.readU32(wholeAddress(props) + 8) | 0);
-            host.writeMemory(wholeAddress(out), dword(allocator));
+            sourceOf(pin).align = Math.max(1, guest.u32(props + 8) | 0);
+            guest.setPtr(out, allocator);
             return S_OK;
         },
         /** HRESULT Request(IMediaSample *pSample, DWORD_PTR dwUser) */
@@ -256,13 +246,13 @@ export function createFileSource(base, host, files){
             {
                 return E_UNEXPECTED;
             }
-            const answer = await fill(source.file, sample >>> 0, source.align);
+            const answer = await fill(source.file, sample, source.align);
             if (answer === VFW_E_BADALIGN)
             {
                 return answer;
             }
-            await base.addRef(sample >>> 0);
-            source.done.push({ sample: sample >>> 0, user: user >>> 0, answer });
+            await base.addRef(sample);
+            source.done.push({ sample, user, answer });
             source.waiting.shift()?.();
             return S_OK;
         },
@@ -288,13 +278,13 @@ export function createFileSource(base, host, files){
             const next = source.done.shift();
             if (!next)
             {
-                host.writeMemory(wholeAddress(out), dword(0));
-                host.writeMemory(wholeAddress(user), dword(0));
+                guest.setPtr(out, 0);
+                guest.setPtr(user, 0);
                 return source.flushing ? VFW_E_WRONG_STATE : VFW_E_TIMEOUT;
             }
             // The reference the request took goes with the sample handed back.
-            host.writeMemory(wholeAddress(out), dword(next.sample));
-            host.writeMemory(wholeAddress(user), dword(next.user));
+            guest.setPtr(out, next.sample);
+            guest.setPtr(user, next.user);
             await base.release(next.sample);
             return source.flushing ? VFW_E_WRONG_STATE : next.answer;
         },
@@ -323,7 +313,7 @@ export function createFileSource(base, host, files){
                 Math.min(position + (length | 0), source.file.size) - position);
             if (count > 0)
             {
-                host.writeMemory(wholeAddress(buffer), await source.file.read(position, count));
+                guest.setBytes(buffer, await source.file.read(position, count));
             }
             return count === (length | 0) ? S_OK : S_FALSE;
         },
@@ -335,10 +325,8 @@ export function createFileSource(base, host, files){
                 return E_POINTER;
             }
             const size = source.file?.size ?? 0;
-            const quad = new Uint8Array(8);
-            new DataView(quad.buffer).setBigInt64(0, BigInt(size), true);
-            host.writeMemory(wholeAddress(total), quad);
-            host.writeMemory(wholeAddress(available), quad);
+            guest.set64(total, size);
+            guest.set64(available, size);
             return S_OK;
         },
         BeginFlush: pin=>{
@@ -392,7 +380,7 @@ export function createFileSource(base, host, files){
             {
                 return E_UNEXPECTED;
             }
-            const path = host.readWideString(wholeAddress(name), 32767 * 2);
+            const path = guest.wstr(name, 32767 * 2);
             const file = await files.open(path);
             if (!file)
             {
@@ -400,7 +388,7 @@ export function createFileSource(base, host, files){
             }
             source.path = path;
             source.file = file;
-            source.given = (given >>> 0) === 0 ? null : base.readMediaType(given >>> 0);
+            source.given = (given >>> 0) === 0 ? null : base.readMediaType(given);
             source.subtype = streamSubtype(await file.read(0, Math.min(file.size, 16)));
             filter.pins.push(base.makePin(filter, outputPin));
             return S_OK;
@@ -416,17 +404,17 @@ export function createFileSource(base, host, files){
             // Before Load there is no file and no type, and that is the answer.
             if (source.path === null)
             {
-                host.writeMemory(wholeAddress(nameOut), dword(0));
+                guest.setPtr(nameOut, 0);
                 if ((typeOut >>> 0) !== 0)
                 {
-                    host.writeMemory(wholeAddress(typeOut), new Uint8Array(0x48));
+                    guest.fill(typeOut, 0, 0x48);
                 }
                 return S_OK;
             }
             const text = utf16z(source.path);
             const at = host.allocate(text.length);
-            host.writeMemory(at, text);
-            host.writeMemory(wholeAddress(nameOut), dword(at));
+            guest.setBytes(at, text);
+            guest.setPtr(nameOut, at);
             if ((typeOut >>> 0) !== 0)
             {
                 base.writeMediaType(typeOut >>> 0, offered(source)[0]);

@@ -11,6 +11,7 @@ import {
     CLSID_LEGACY_AM_FILTER_CATEGORY, createDeviceEnumeration, createFilterStore,
 } from '../devenum/devenum.js';
 import { parseGuid } from '../../../system/guid.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -24,24 +25,7 @@ function machine(){
     /** @type {Map<number, any>} */
     const objects = new Map();
     const host = {
-        /** @param {number} at */
-        readU32: at=>memory.getUint32(at, true),
-        /** @param {number} at @param {number} limit */
-        readWideString: (at, limit)=>{
-            let text = '';
-            for (let i = 0; i < limit; i += 2)
-            {
-                const unit = memory.getUint16(at + i, true);
-                if (unit === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(unit);
-            }
-            return text;
-        },
-        /** @param {number} at @param {Uint8Array} bytes */
-        writeMemory: (at, bytes)=>bytes.forEach((b, i)=>memory.setUint8(at + i, b)),
+        guest: guestOver(new Uint8Array(memory.buffer)),
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -68,7 +52,7 @@ function machine(){
     const putWide = (text, at)=>[...text, '\0'].forEach((c, i)=>
         memory.setUint16(at + i * 2, c.charCodeAt(0), true));
     /** @param {string} guid @param {number} at */
-    const putGuid = (guid, at)=>host.writeMemory(at, /** @type {Uint8Array} */ (parseGuid(guid)));
+    const putGuid = (guid, at)=>host.guest.setGuid(at, guid);
     /** The display names an IEnumMoniker hands out. @param {number} enumerator */
     const names = enumerator=>{
         const object = objects.get(enumerator);
@@ -81,7 +65,7 @@ function machine(){
             const display = moniker.interfaceFor('{0000000F-0000-0000-C000-000000000046}')
                 .methods.find((/** @type {any} */ m)=>m.name === 'GetDisplayName');
             display.invoke(moniker, [0, 0, 0x104]);
-            found.push(host.readWideString(memory.getUint32(0x104, true), 512));
+            found.push(host.guest.wstr(memory.getUint32(0x104, true), 512));
         }
         return found;
     };
@@ -158,7 +142,7 @@ test('the first mapper registers a filter, its pin and type, and both mappers fi
     const next = enumerator.interfaceFor('{56A868A4-0AD4-11CE-B03A-0020AF0BA770}').methods[3];
     assert.equal(next.invoke(enumerator, [1, 0x310, 0]), S_OK);
     const regfilter = m.memory.getUint32(0x310, true);
-    assert.equal(m.host.readWideString(m.memory.getUint32(regfilter + 16, true), 64), 'Legacy');
+    assert.equal(m.host.guest.wstr(m.memory.getUint32(regfilter + 16, true), 64), 'Legacy');
     assert.equal(next.invoke(enumerator, [1, 0x310, 0]), S_FALSE, 'and nothing after it');
     const all = [0x300, 0, 1, 0x200000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     m.mapper.mapper2.EnumMatchingFilters(null, all);

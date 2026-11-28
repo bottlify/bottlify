@@ -11,6 +11,7 @@ import { registerQuartzClasses } from '../quartz/graph.js';
 import {
     createMciVideo, MCIERR_DUPLICATE_ALIAS, MCIERR_FILE_NOT_FOUND, MCIERR_UNSUPPORTED_FUNCTION,
 } from './mci-video.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /**
  * A silent clip of `frameCount` frames, as an intro film of this era is: one
@@ -51,7 +52,7 @@ function driver({ files = { 'media\\intro.avi': silentClip() } } = {}){
     /** @type {string[]} */
     const opened = [];
     const quartz = registerQuartzClasses(createComRegistry(), {
-        writeMemory: ()=>{},
+        guest: guestOver(new Uint8Array(0x1000)),
         post: ()=>{},
         video: {
             open: async name=>{

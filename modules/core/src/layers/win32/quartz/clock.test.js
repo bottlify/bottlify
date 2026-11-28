@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createComObject } from '../ole32/objects.js';
 import { createSystemClock } from './clock.js';
 import { CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK } from './interfaces.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -17,8 +18,8 @@ const E_INVALIDARG = 0x80070057;
 
 function machine(){
     let now = 1000;
-    /** @type {Map<number, number>} */
-    const memory = new Map();
+    const memory = new Uint8Array(0x1000);
+    const guest = guestOver(memory);
     /** @type {{ due: number, period: number, fired: () => void, cancelled: boolean }[]} */
     const timers = [];
     /** @type {string[]} */
@@ -37,8 +38,7 @@ function machine(){
         setEvent: handle=>signalled.push(`event ${handle}`),
         /** @param {number} handle */
         releaseSemaphore: handle=>signalled.push(`semaphore ${handle}`),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>bytes.forEach((byte, i)=>memory.set(address + i, byte)),
+        guest,
     };
     const object = createComObject(CLSID_SYSTEM_CLOCK, createSystemClock(host)());
     const methods = /** @type {any} */ (object.interfaceFor(IID_IREFERENCE_CLOCK)).methods;
@@ -46,14 +46,7 @@ function machine(){
     const call = (name, args)=>methods.find((/** @type {any} */ m)=>m.name === name)
         .invoke(object, args) >>> 0;
     /** @param {number} address */
-    const quad = address=>{
-        let value = 0n;
-        for (let i = 7; i >= 0; i--)
-        {
-            value = value << 8n | BigInt(memory.get(address + i) ?? 0);
-        }
-        return Number(value);
-    };
+    const quad = address=>Number(guest.u64(address));
     return {
         call, quad, timers, signalled, object,
         /** @param {number} address */

@@ -47,6 +47,7 @@ const DISPATCH = new Set(['GetTypeInfoCount', 'GetTypeInfo', 'GetIDsOfNames', 'I
  * @param {import('./filter.js').FilterHost} host
  */
 export function createPassThru(base, host){
+    const { guest } = host;
     /**
      * Methods of one interface that ask the upstream pin's.
      *
@@ -68,7 +69,7 @@ export function createPassThru(base, host){
                         {
                             return E_POINTER;
                         }
-                        host.writeMemory(args[0] >>> 0, new Uint8Array(4));
+                        guest.set32(args[0], 0);
                         return S_OK;
                     }
                     return E_NOTIMPL;
@@ -118,10 +119,10 @@ export function createPassThru(base, host){
         {
             return 0;
         }
-        const slot = host.allocate(4);
-        host.writeMemory(slot, new Uint8Array(4));
+        const slot = host.allocate(guest.pointerSize);
+        guest.setPtr(slot, 0);
         const answer = await base.call(input, PIN_CONNECTED_TO, [slot]);
-        const peer = host.readU32(slot);
+        const peer = guest.ptr(slot);
         host.free(slot);
         if ((answer | 0) < 0 || peer === 0)
         {
