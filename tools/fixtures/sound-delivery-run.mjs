@@ -15,7 +15,8 @@
  * Its `workerData`: `{ program, windows, stall?, across? }`, `stall` holding the
  * engine's thread `{ ms }` every `{ everyMs }`, `across` the program in a worker
  * of its own as where processes run at once (`concurrency` 2); it posts back
- * `{ exit, heard: { first, frames, hz, gaps }, win32 }`.
+ * `{ exit, heard: { first, frames, hz, gaps, lateMs }, win32 }`: lateMs, the most the
+ * machine woke the audio thread late (SOUND_DEBUG prints it beside the gaps).
  */
 
 import { MessageChannel, Worker, parentPort, workerData } from 'node:worker_threads';
@@ -47,6 +48,9 @@ const PROGRAMS = { wasapi: ()=>wasapiTone(), 'wasapi-busy': ()=>wasapiTone({ bus
 function listen(app, seconds){
     const heard = new SharedArrayBuffer(Math.ceil(seconds * RATE) * 4);
     const stop = new SharedArrayBuffer(4);
+    // The most the machine woke the audio thread late, in ms: past a block's
+    // worth of slack the gaps are the machine's, not the engine's.
+    const late = new SharedArrayBuffer(8);
     const { port1: tables, port2: tablesThere } = new MessageChannel();
     const unsubscribe = [
         app.on('sound-table', (/** @type {any} */ event)=>
@@ -71,6 +75,7 @@ function listen(app, seconds){
             processorOptions: { table: workerData.table, channels: 2 } });
         const heard = new Float32Array(workerData.heard);
         const stop = new Int32Array(workerData.stop);
+        const late = new Float64Array(workerData.late);
         const nap = new Int32Array(new SharedArrayBuffer(4));
         const block = 128;
         const started = performance.now();
@@ -79,6 +84,7 @@ function listen(app, seconds){
             const due = started + at / ${RATE} * 1000;
             const wait = due - performance.now();
             if (wait > 0) Atomics.wait(nap, 0, 0, wait);
+            late[0] = Math.max(late[0], performance.now() - due);
             for (let message; (message = receiveMessageOnPort(workerData.tables));)
             {
                 processor.port.onmessage({ data: message.message });
@@ -87,12 +93,13 @@ function listen(app, seconds){
             processor.process([], out);
             heard.set(out[0][0], at);
         }
-    `, { eval: true, workerData: { table: app.audio.memory().table, heard, stop,
+    `, { eval: true, workerData: { table: app.audio.memory().table, heard, stop, late,
         worklet: WORKLET, tables: tablesThere }, transferList: [tablesThere] });
     // Taken now: a run longer than the listening has the worker gone before it is asked to stop.
     const exited = new Promise(resolve=>worker.once('exit', resolve));
     return {
         heard: new Float32Array(heard),
+        lateMs: ()=>new Float64Array(late)[0],
         done: ()=>{
             Atomics.store(new Int32Array(stop), 0, 1);
             unsubscribe.forEach(off=>off?.());
@@ -103,9 +110,11 @@ function listen(app, seconds){
 }
 
 /**
- * What came out: where the tone starts and ends, how long it lasted, its
- * pitch by zero crossings, and every run of silence inside it longer than a
- * sine at this pitch ever sits at zero.
+ * What came out: where the tone starts and ends, how much of it sounded - its
+ * span less the runs of silence inside it, which are the gaps and are judged
+ * as gaps, not as length - its pitch by zero crossings over that sound, and
+ * every run of silence inside it longer than a sine at this pitch ever sits
+ * at zero.
  *
  * @param {Float32Array} heard
  */
@@ -163,7 +172,7 @@ function measure(heard){
             crossed = at;
         }
     }
-    const frames = last - first + 1;
+    const frames = last - first + 1 - gaps.reduce((sum, gap)=>sum + gap.frames, 0);
     return { first, frames, hz: crossings / 2 / (frames / RATE), gaps, skips };
 }
 
@@ -197,7 +206,7 @@ await ear.done();
 const layers = await app.diagnostics();
 const win32 = layers.find((/** @type {any} */ table)=>table.name === 'win32')?.metrics;
 const audio = layers.find((/** @type {any} */ table)=>table.name === 'audio')?.metrics;
-parentPort?.postMessage({ exit, heard: measure(ear.heard),
+parentPort?.postMessage({ exit, heard: { ...measure(ear.heard), lateMs: ear.lateMs() },
     win32: { streams: win32?.wasapiStreams ?? null, timers: win32?.multimediaTimers ?? null,
         audio: audio ?? null } });
 await app.dispose();
