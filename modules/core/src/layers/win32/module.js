@@ -4984,8 +4984,7 @@ export function createWin32Module(){
                     directx: directx?.version,
                 }),
 
-                'LZ32.dll': ()=>createLzFunctions({
-                    readCString, readWideString, writeMemory, files: volume }),
+                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume }),
 
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
@@ -5201,12 +5200,12 @@ export function createWin32Module(){
                     divergence: config?.divergence,
                 }),
 
-                'POWRPROF.dll': ()=>createPowrprofFunctions({ writeMemory, readMemory,
+                'POWRPROF.dll': ()=>createPowrprofFunctions({ guest,
                     setLastError: setError,
                     processors: processors.count(), mhz: config?.processorMhz ?? PROCESSOR.mhz,
                     localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
                         .handler([0x40, bytes])) }),
-                'pdh.dll': ()=>createPdhFunctions({ writeMemory }),
+                'pdh.dll': ()=>createPdhFunctions({ guest }),
                 // CNG's generator, where a program built for Vista on takes its seeds.
                 'bcrypt.dll': ()=>createBcryptFunctions({ guest }),
                 // GDI+'s bitmaps over guest memory; its codecs and drawing say they are not here.

@@ -18,7 +18,6 @@
 
 import { expand, expandedName, readHeader } from './expand.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -46,9 +45,7 @@ const OFSTRUCT_PATH_LENGTH = 128;
 
 /**
  * @typedef {Object} LzHost
- * @property {(address: number, maxLength: number) => string} readCString
- * @property {(address: number, maxLength: number) => string} [readWideString]
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {any} files  The volume, as `vfs.js` speaks it.
  */
 
@@ -107,7 +104,7 @@ export function createLzFunctions(host){
         const bytes = new Uint8Array(OFSTRUCT_SIZE);
         bytes[0] = OFSTRUCT_SIZE;
         bytes.set(encodeAnsi(path.slice(0, OFSTRUCT_PATH_LENGTH - 1)), OFSTRUCT_PATH);
-        host.writeMemory(address, bytes);
+        host.guest.setBytes(address, bytes);
     };
 
     /**
@@ -169,7 +166,7 @@ export function createLzFunctions(host){
         LZOpenFileA: {
             argBytes: 12,
             /** @param {number[]} args */
-            handler: ([name, reopen, style])=>openFile(host.readCString(wholeAddress(name),
+            handler: ([name, reopen, style])=>openFile(host.guest.cstr(name,
                 WHOLE_NAME),
             reopen, style),
         },
@@ -184,7 +181,7 @@ export function createLzFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([name, reopen, style])=>openFile(
-                host.readWideString?.(wholeAddress(name), WHOLE_NAME * 2) ?? '', reopen, style),
+                host.guest.wstr(name, WHOLE_NAME * 2), reopen, style),
         },
 
         /**
@@ -235,14 +232,14 @@ export function createLzFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([name, buffer])=>{
-                const asked = host.readCString(wholeAddress(name), WHOLE_NAME);
+                const asked = host.guest.cstr(name, WHOLE_NAME);
                 const bytes = load(asked);
                 if (bytes === null)
                 {
                     return LZERROR_BADINHANDLE >>> 0;
                 }
                 const answer = expandedName(asked, readHeader(bytes));
-                host.writeMemory(wholeAddress(buffer), encodeAnsi(`${answer}\0`));
+                host.guest.writeAnsi(buffer, answer);
                 return 1;
             },
         },

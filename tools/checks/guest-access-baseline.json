@@ -435,10 +435,6 @@
    "accessor writeU32": 1,
    "copy readMemory().slice()": 4
   },
-  "win32/power/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/programs/dxsetup.js": {
    "accessor u32": 1
   },

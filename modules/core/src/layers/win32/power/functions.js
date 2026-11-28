@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { utf16z } from '../common/utf16.js';
 
 /**
  * powrprof and pdh — the power-scheme library and the performance-counter
@@ -39,12 +39,11 @@ const PDH_NO_DATA = 0x800007d5;
 
 /**
  * @typedef {Object} PowerHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {number} processors  How many processors the process is told of.
  * @property {number} mhz  Their speed, as the registry's `~MHz` says it.
  * @property {(bytes: number) => number} [localAlloc]  LPTR memory the caller LocalFrees
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
  */
 
 /** The Balanced scheme's GUID, {381b4222-f694-41f0-9685-ff5bb260df2e}, as its bytes. */
@@ -62,15 +61,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** POWER_PLATFORM_ROLE's PlatformRoleDesktop. */
 const PLATFORM_ROLE_DESKTOP = 1;
 
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
-
 /** @param {PowerHost} host */
 export function createPowrprofFunctions(host){
+    const { guest } = host;
     /** A policy call this machine has no policy for: FALSE, as Vista on answers it. */
     const noPolicy = (/** @type {number} */ argBytes)=>({
         argBytes,
@@ -88,11 +81,9 @@ export function createPowrprofFunctions(host){
      * @param {Uint8Array} bytes @param {number} buffer @param {number} size
      */
     const answerBytes = (bytes, buffer, size)=>{
-        const room = host.readMemory
-            ? new DataView(host.readMemory(wholeAddress(size), 4).slice().buffer).getUint32(0,
-                true) : 0;
-        host.writeMemory(wholeAddress(size), dword(bytes.length));
-        if ((buffer >>> 0) === 0)
+        const room = guest.u32(size);
+        guest.set32(size, bytes.length);
+        if (!buffer)
         {
             return ERROR_SUCCESS;
         }
@@ -100,7 +91,7 @@ export function createPowrprofFunctions(host){
         {
             return ERROR_MORE_DATA;
         }
-        host.writeMemory(wholeAddress(buffer), bytes);
+        guest.setBytes(buffer, bytes);
         return ERROR_SUCCESS;
     };
 
@@ -118,7 +109,7 @@ export function createPowrprofFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -127,8 +118,8 @@ export function createPowrprofFunctions(host){
                 {
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
-                host.writeMemory(block, BALANCED);
-                host.writeMemory(wholeAddress(out), dword(block));
+                guest.setBytes(block, BALANCED);
+                guest.setPtr(out, block);
                 return ERROR_SUCCESS;
             },
         },
@@ -157,12 +148,12 @@ export function createPowrprofFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([, , , access, index, buffer, size])=>{
-                if (wholeAddress(size) === 0 || ![ACCESS_SCHEME, ACCESS_SUBGROUP,
-                    ACCESS_INDIVIDUAL_SETTING].includes(wholeAddress(access)))
+                if (!size || ![ACCESS_SCHEME, ACCESS_SUBGROUP,
+                    ACCESS_INDIVIDUAL_SETTING].includes(access))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (wholeAddress(access) !== ACCESS_SCHEME || (index >>> 0) !== 0)
+                if (access !== ACCESS_SCHEME || (index >>> 0) !== 0)
                 {
                     return ERROR_NO_MORE_ITEMS;
                 }
@@ -182,22 +173,17 @@ export function createPowrprofFunctions(host){
             argBytes: 24,
             /** @param {number[]} args */
             handler: ([, scheme, subgroup, setting, buffer, size])=>{
-                if (wholeAddress(size) === 0 || wholeAddress(scheme) === 0)
+                if (!size || !scheme)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const named = host.readMemory?.(wholeAddress(scheme), 16);
-                if (wholeAddress(subgroup) !== 0 || wholeAddress(setting) !== 0 || !named
+                const named = guest.view(scheme, 16);
+                if (subgroup !== 0 || setting !== 0
                     || !named.every((byte, at)=>byte === BALANCED[at]))
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                const text = 'Balanced\0';
-                const bytes = new Uint8Array(text.length * 2);
-                [...text].forEach((char, at)=>{
-                    bytes[at * 2] = char.charCodeAt(0);
-                });
-                return answerBytes(bytes, buffer, size);
+                return answerBytes(utf16z('Balanced'), buffer, size);
             },
         },
 
@@ -206,9 +192,9 @@ export function createPowrprofFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([id])=>{
-                if (wholeAddress(id) !== 0)
+                if (id !== 0)
                 {
-                    host.writeMemory(wholeAddress(id), dword(0));
+                    guest.set32(id, 0);
                 }
                 return 1;
             },
@@ -256,11 +242,11 @@ export function createPowrprofFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, scheme])=>{
-                if (wholeAddress(scheme) === 0 || !host.readMemory)
+                if (!scheme)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const asked = host.readMemory(wholeAddress(scheme), 16);
+                const asked = guest.view(scheme, 16);
                 return asked.every((byte, at)=>byte === BALANCED[at]) ? ERROR_SUCCESS
                     : ERROR_FILE_NOT_FOUND;
             },
@@ -278,12 +264,12 @@ export function createPowrprofFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([level, , , output, outputLength])=>{
-                if (wholeAddress(level) !== PROCESSOR_INFORMATION)
+                if (level !== PROCESSOR_INFORMATION)
                 {
                     return STATUS_NOT_IMPLEMENTED;
                 }
                 const size = host.processors * PROCESSOR_POWER_INFORMATION_SIZE;
-                if (wholeAddress(output) === 0 || (outputLength >>> 0) < size)
+                if (!output || (outputLength >>> 0) < size)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
@@ -297,14 +283,14 @@ export function createPowrprofFunctions(host){
                     view.setUint32(at + 8, host.mhz, true);
                     view.setUint32(at + 12, host.mhz, true);
                 }
-                host.writeMemory(wholeAddress(output), bytes);
+                guest.setBytes(output, bytes);
                 return STATUS_SUCCESS;
             },
         },
     };
 }
 
-/** @param {{ writeMemory: (address: number, bytes: Uint8Array) => void }} host */
+/** @param {{ guest: import('../common/guest.js').Guest }} host */
 export function createPdhFunctions(host){
     /** Queries open, each a handle. */
     const queries = new Set();
@@ -317,14 +303,14 @@ export function createPdhFunctions(host){
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([, , out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return PDH_INVALID_ARGUMENT;
             }
             const query = nextQuery;
             nextQuery += 4;
             queries.add(query);
-            host.writeMemory(wholeAddress(out), dword(query));
+            host.guest.setPtr(out, query);
             return ERROR_SUCCESS;
         },
     };
@@ -354,7 +340,7 @@ export function createPdhFunctions(host){
         PdhCollectQueryData: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([query])=>(queries.has(wholeAddress(query)) ? PDH_NO_DATA
+            handler: ([query])=>(queries.has(query) ? PDH_NO_DATA
                 : PDH_INVALID_HANDLE),
         },
 
@@ -370,7 +356,7 @@ export function createPdhFunctions(host){
         PdhCloseQuery: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([query])=>(queries.delete(wholeAddress(query)) ? ERROR_SUCCESS
+            handler: ([query])=>(queries.delete(query) ? ERROR_SUCCESS
                 : PDH_INVALID_HANDLE),
         },
     };
