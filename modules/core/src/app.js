@@ -4256,8 +4256,8 @@ export async function createApp(options){
 
     });
     const {
-        dropSpare, holderOf, keepMemory, keepSpare, machineMemory, releaseCredit, releaseHolder,
-        roomForProcess, spareMemories, spareToProcess, spareToRun,
+        claimHolder, dropSpare, holderOf, keepMemory, keepSpare, machineMemory, releaseCredit,
+        releaseHolder, roomForProcess, spareMemories, spareToProcess, spareToRun,
     } = processMemoriesParts;
 
     /**
@@ -4273,7 +4273,7 @@ export async function createApp(options){
         // Its own holder of the machine's memory; the first process of a
         // worker holds the one its parent claimed for it.
         const given = extra === undefined ? options.memoryHolder : undefined;
-        const holder = given ?? machineMemory.claim();
+        const holder = given ?? claimHolder();
         spareToProcess(reusedMemory, holder);
         const start = { reused: reusedMemory };
         const memoryCredit = await roomForProcess(start, holder).catch(e=>{
@@ -4712,7 +4712,7 @@ export async function createApp(options){
     };
 
     const processesBesideParts = processesBeside({
-        across, besides, bindLogLevels, build, classTable, endServices, events,
+        across, besides, bindLogLevels, build, claimHolder, classTable, endServices, events,
         facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, machineMemory, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,

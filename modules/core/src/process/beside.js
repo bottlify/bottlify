@@ -38,7 +38,7 @@ import { diagnosticsSummary } from '../events.js';
  */
 export function processesBeside(deps){
     const {
-        across, besides, bindLogLevels, build, classTable, endServices, events,
+        across, besides, bindLogLevels, build, claimHolder, classTable, endServices, events,
         facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, machineMemory, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
@@ -454,7 +454,7 @@ export function processesBeside(deps){
                 // Its holder of the machine's memory, claimed here and given back
                 // here once the worker is gone, whatever ended it: the memory it
                 // was handed is its own from now on.
-                held.holder = machineMemory.claim();
+                held.holder = claimHolder();
                 worker.post({
                     type: 'start',
                     end: memory.b,

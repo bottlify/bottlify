@@ -148,6 +148,20 @@ export function processMemories(deps){
         }
     };
     /**
+     * A holder of the machine's memory for a new process. With every one held
+     * the process is refused: sharing the run's holder would count it on the
+     * run, and its end would give nothing back.
+     */
+    const claimHolder = ()=>{
+        const holder = machineMemory.claim();
+        if (holder < 0)
+        {
+            throw new Error('process: every holder of the machine\'s memory is held,'
+                + ' one per process running');
+        }
+        return holder;
+    };
+    /**
      * Everything a gone process held of the machine's memory given back, its
      * memories handed to the run first where they are kept for the next.
      *
@@ -264,8 +278,8 @@ export function processMemories(deps){
     };
 
     return {
-        dropSpare, holderOf, keepMemory, keepSpare, machineMemory, releaseCredit, releaseHolder,
-        roomForProcess, spareMemories, spareToProcess, spareToRun,
+        claimHolder, dropSpare, holderOf, keepMemory, keepSpare, machineMemory, releaseCredit,
+        releaseHolder, roomForProcess, spareMemories, spareToProcess, spareToRun,
 
     };
 }

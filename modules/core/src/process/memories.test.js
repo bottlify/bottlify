@@ -26,3 +26,17 @@ test('a run keeps gone processes\' memories up to 2 GiB of length in all, oldest
     keepSpare(spare(4096));
     assert.deepEqual(spareMemories, [], 'a memory of 4 GiB is never kept, and it pushed the rest');
 });
+
+test('a process with every memory holder held is refused, not counted on the run', ()=>{
+    const { claimHolder, machineMemory } = processMemories({
+        options: { memoryBudget: createRunAccount() } });
+    const held = [];
+    for (let i = 0; i < 127; i++)
+    {
+        held.push(claimHolder());
+    }
+    assert.ok(held.every(holder=>holder > 0), 'each its own holder');
+    assert.throws(()=>claimHolder(), /every holder of the machine's memory is held/);
+    machineMemory.release(held[0]);
+    assert.equal(claimHolder(), held[0], 'one that ended makes room for the next');
+});
