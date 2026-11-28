@@ -50,7 +50,7 @@ import {
 import { formatIpv6Text, parseIpv4Text, parseIpv6Text } from './inet.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
-import { wholeAddress } from '../common/pointers.js';
+import { bufferPort } from '../../../system/port.js';
 import { formatGuid } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -138,11 +138,8 @@ const TRANSMIT_CHUNK = 0x10000;
 
 /**
  * @typedef {Object} WinsockHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {number} [pointerSize]  8 in a 64-bit process, whose hostent and fd_set hold
- *           quadword pointers and handles; absent, 4.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest  its pointer size is the
+ *           width of the hostent, servent, protoent, fd_set and WSABUF it lays and reads
  * @property {() => any} currentThread
  * @property {any} heap                 Allocates the buffers we hand back pointers to.
  * @property {any} registry             The socket registry.
@@ -218,7 +215,7 @@ const BASE_PROTOCOLS = Object.freeze([
  * @param {WinsockHost} host
  */
 export function createWinsockFunctions(host){
-    const { registry, post, signalEvent } = host;
+    const { guest, registry, post, signalEvent } = host;
 
     /**
      * The last error, per thread.
@@ -250,18 +247,6 @@ export function createWinsockFunctions(host){
     /** Succeeds. The slot is not cleared -- Winsock leaves it alone on success. */
     const ok = (/** @type {number} */ result = 0)=>result >>> 0;
 
-    /** @param {number} address @param {number} value */
-    const writeDword = (address, value)=>{
-        host.writeMemory(wholeAddress(address), new Uint8Array([
-            value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
-        ]));
-    };
-
-    /** @param {number} address */
-    const readDword = address=>{
-        const bytes = host.readMemory(wholeAddress(address), 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
 
     /**
      * WSAHtonl and its kin: the value swapped into network order, written
@@ -274,18 +259,17 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAENOTSOCK);
         }
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return fail(WSAEFAULT);
         }
         if (size === 4)
         {
-            writeDword(out, swap32(value >>> 0));
+            guest.set32(out, swap32(value >>> 0));
         }
         else
         {
-            const swapped = swap16(value & 0xffff);
-            host.writeMemory(wholeAddress(out), new Uint8Array([swapped & 0xff, swapped >>> 8]));
+            guest.set16(out, swap16(value & 0xffff));
         }
         return ok(0);
     };
@@ -344,8 +328,7 @@ export function createWinsockFunctions(host){
      *
      * @param {number} pointer
      */
-    const protoOf = pointer=>((pointer >>> 0) === 0
-        ? null : host.readCString(wholeAddress(pointer), 16).toLowerCase());
+    const protoOf = pointer=>(pointer === 0 ? null : guest.cstr(pointer, 16).toLowerCase());
 
     /**
      * A service as struct servent, in the buffer both lookups share: named by
@@ -362,17 +345,17 @@ export function createWinsockFunctions(host){
         const nameAt = block + layout.SIZE;
         const aliasesAt = nameAt + 32;
         const protoAt = aliasesAt + POINTER;
-        host.writeMemory(nameAt, sz(name));
-        putPointer(aliasesAt, 0);
-        host.writeMemory(protoAt, sz(proto ?? protocols[0]));
-        // The record's upper halves and padding zero: the pointers lie below 4 GiB.
-        const record = new DataView(new ArrayBuffer(layout.SIZE));
-        record.setUint32(layout.s_name, nameAt, true);
-        record.setUint32(layout.s_aliases, aliasesAt, true);
-        record.setUint16(layout.s_port, port, false);
-        record.setUint32(layout.s_proto, protoAt, true);
-        host.writeMemory(block, new Uint8Array(record.buffer));
-        return wholeAddress(block);
+        guest.writeAnsi(nameAt, name);
+        guest.setPtr(aliasesAt, 0);
+        guest.writeAnsi(protoAt, proto ?? protocols[0]);
+        const record = new Uint8Array(layout.SIZE);
+        const fields = bufferPort(record, POINTER);
+        fields.setPtr(layout.s_name, nameAt);
+        fields.setPtr(layout.s_aliases, aliasesAt);
+        fields.set16(layout.s_port, swap16(port));
+        fields.setPtr(layout.s_proto, protoAt);
+        guest.setBytes(block, record);
+        return block;
     };
 
     /**
@@ -387,10 +370,11 @@ export function createWinsockFunctions(host){
      */
     const readBuffers = (pointer, count)=>{
         const buffers = [];
+        // WSABUF: a ULONG and a pointer on its own alignment.
         for (let at = 0; at < count; at++)
         {
-            const entry = (pointer >>> 0) + at * 8;
-            buffers.push({ length: readDword(entry), pointer: readDword(entry + 4) });
+            const entry = pointer + at * 2 * POINTER;
+            buffers.push({ length: guest.u32(entry), pointer: guest.ptr(entry + POINTER) });
         }
         return buffers;
     };
@@ -414,7 +398,7 @@ export function createWinsockFunctions(host){
                 break;
             }
             const part = bytes.subarray(at, at + buffer.length);
-            host.writeMemory(buffer.pointer, part);
+            guest.setBytes(buffer.pointer, part);
             at += part.length;
         }
     };
@@ -425,7 +409,7 @@ export function createWinsockFunctions(host){
         let at = 0;
         for (const buffer of buffers)
         {
-            out.set(host.readMemory(buffer.pointer, buffer.length), at);
+            guest.snapshot(buffer.pointer, buffer.length, out.subarray(at));
             at += buffer.length;
         }
         return out;
@@ -498,14 +482,14 @@ export function createWinsockFunctions(host){
             }
             if (outcome.value > 0)
             {
-                host.writeMemory(wholeAddress(buffer), outcome.bytes);
+                guest.setBytes(buffer, outcome.bytes);
             }
             if (name !== 0 && outcome.from)
             {
-                writeSockaddr(host.writeMemory, name, outcome.from);
+                writeSockaddr(guest, name, outcome.from);
                 if (lengthPointer !== 0)
                 {
-                    writeDword(lengthPointer, SOCKADDR_IN_SIZE);
+                    guest.set32(lengthPointer, SOCKADDR_IN_SIZE);
                 }
             }
             // A datagram that did not fit reports the loss, and does so
@@ -589,24 +573,12 @@ export function createWinsockFunctions(host){
         return settle(outcome);
     };
 
-    /**
-     * A pointer's bytes in the caller's layout: 8 in a 64-bit process, whose
-     * hostent and fd_set hold quadword pointers and handles.
-     */
-    const POINTER = host.pointerSize === 8 ? 8 : 4;
+    /** A pointer's bytes in the caller's layout. */
+    const POINTER = guest.pointerSize;
     /** struct hostent in the caller's layout: the 32-bit one, or with quadword pointers. */
     const HOSTENT_HERE = POINTER === 8
         ? { h_name: 0, h_aliases: 8, h_addrtype: 16, h_length: 18, h_addr_list: 24, SIZE: 32 }
         : HOSTENT;
-    /** @param {number} at @param {number} value  a pointer or a handle, below 4 GiB */
-    const putPointer = (at, value)=>{
-        writeDword(at, value);
-        if (POINTER === 8)
-        {
-            writeDword(at + 4, 0);
-        }
-    };
-
     /** How many bytes writeHostentAt needs, past what the caller already has room for. */
     const HOSTENT_BLOCK_SIZE = HOSTENT_HERE.SIZE + 64;
 
@@ -621,21 +593,21 @@ export function createWinsockFunctions(host){
         const listAt = aliasesAt + POINTER;
         const addressAt = listAt + 2 * POINTER;
 
-        host.writeMemory(nameAt, sz(name));
-        putPointer(aliasesAt, 0);
-        writeDword(addressAt, swap32(address));
-        putPointer(listAt, addressAt);
-        putPointer(listAt + POINTER, 0);
+        guest.writeAnsi(nameAt, name);
+        guest.setPtr(aliasesAt, 0);
+        guest.set32(addressAt, swap32(address));
+        guest.setPtr(listAt, addressAt);
+        guest.setPtr(listAt + POINTER, 0);
 
         const record = new Uint8Array(HOSTENT_HERE.SIZE);
-        const view = new DataView(record.buffer);
-        view.setUint32(HOSTENT_HERE.h_name, nameAt, true);
-        view.setUint32(HOSTENT_HERE.h_aliases, aliasesAt, true);
-        view.setUint16(HOSTENT_HERE.h_addrtype, AF_INET, true);
-        view.setUint16(HOSTENT_HERE.h_length, 4, true);
-        view.setUint32(HOSTENT_HERE.h_addr_list, listAt, true);
-        host.writeMemory(block, record);
-        return wholeAddress(block);
+        const fields = bufferPort(record, POINTER);
+        fields.setPtr(HOSTENT_HERE.h_name, nameAt);
+        fields.setPtr(HOSTENT_HERE.h_aliases, aliasesAt);
+        fields.set16(HOSTENT_HERE.h_addrtype, AF_INET);
+        fields.set16(HOSTENT_HERE.h_length, 4);
+        fields.setPtr(HOSTENT_HERE.h_addr_list, listAt);
+        guest.setBytes(block, record);
+        return block;
     };
 
     /**
@@ -653,11 +625,11 @@ export function createWinsockFunctions(host){
         {
             return [];
         }
-        const total = readDword(pointer);
+        const total = guest.u32(pointer);
         const handles = [];
         for (let at = 0; at < total; at++)
         {
-            handles.push(readDword(wholeAddress(pointer) + POINTER + at * POINTER));
+            handles.push(guest.ptr(pointer + POINTER + at * POINTER));
         }
         return handles;
     };
@@ -676,13 +648,13 @@ export function createWinsockFunctions(host){
         {
             return true;
         }
-        if (sockets.length > readDword(pointer))
+        if (sockets.length > guest.u32(pointer))
         {
             return false;
         }
-        writeDword(pointer, sockets.length);
+        guest.set32(pointer, sockets.length);
         sockets.forEach((socket, at)=>
-            putPointer((pointer >>> 0) + POINTER + at * POINTER, socket.handle));
+            guest.setPtr(pointer + POINTER + at * POINTER, socket.handle));
         return true;
     };
 
@@ -904,7 +876,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEFAULT);
         }
-        const address = readSockaddr(host.readMemory, name);
+        const address = readSockaddr(guest, name);
         if (!address)
         {
             return fail(WSAEFAULT);
@@ -933,17 +905,18 @@ export function createWinsockFunctions(host){
         const nameAt = block + layout.SIZE;
         const aliasAt = nameAt + 16;
         const aliasesAt = aliasAt + 16;
-        host.writeMemory(nameAt, sz(name));
-        host.writeMemory(aliasAt, sz(alias));
+        guest.writeAnsi(nameAt, name);
+        guest.writeAnsi(aliasAt, alias);
         // The list: the alias, then the null that ends it, each a pointer wide.
-        putPointer(aliasesAt, aliasAt);
-        putPointer(aliasesAt + POINTER, 0);
-        const record = new DataView(new ArrayBuffer(layout.SIZE));
-        record.setUint32(layout.p_name, nameAt, true);
-        record.setUint32(layout.p_aliases, aliasesAt, true);
-        record.setInt16(layout.p_proto, number, true);
-        host.writeMemory(block, new Uint8Array(record.buffer));
-        return wholeAddress(block);
+        guest.setPtr(aliasesAt, aliasAt);
+        guest.setPtr(aliasesAt + POINTER, 0);
+        const record = new Uint8Array(layout.SIZE);
+        const fields = bufferPort(record, POINTER);
+        fields.setPtr(layout.p_name, nameAt);
+        fields.setPtr(layout.p_aliases, aliasesAt);
+        fields.set16(layout.p_proto, number);
+        guest.setBytes(block, record);
+        return block;
     };
 
     /** A kernel32 export's handler, read when it is called. @param {string} name */
@@ -1010,13 +983,13 @@ export function createWinsockFunctions(host){
      *
      * @param {number} overlapped
      */
-    const eventOf = overlapped=>(readDword(overlapped + WSAOVERLAPPED.hEvent) & ~1) >>> 0;
+    const eventOf = overlapped=>(guest.u32(overlapped + WSAOVERLAPPED.hEvent) & ~1) >>> 0;
 
     /** An operation begun and not yet done, as Internal says while it lasts. */
     const begin = (/** @type {number} */ overlapped)=>{
         failures.delete(overlapped);
-        writeDword(overlapped + WSAOVERLAPPED.Internal, STATUS_PENDING);
-        writeDword(overlapped + WSAOVERLAPPED.InternalHigh, 0);
+        guest.set32(overlapped + WSAOVERLAPPED.Internal, STATUS_PENDING);
+        guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, 0);
     };
 
     /**
@@ -1033,7 +1006,7 @@ export function createWinsockFunctions(host){
      * @param {any} [socket] @param {boolean} [atOnce]  Finished in its own call.
      */
     const complete = (overlapped, event, { error, bytes }, socket = null, atOnce = true)=>{
-        const quiet = (readDword(overlapped + WSAOVERLAPPED.hEvent) & 1) !== 0;
+        const quiet = (guest.u32(overlapped + WSAOVERLAPPED.hEvent) & 1) !== 0;
         inFlight.delete(overlapped);
         if (error === 0)
         {
@@ -1043,8 +1016,8 @@ export function createWinsockFunctions(host){
         {
             failures.set(overlapped, error);
         }
-        writeDword(overlapped + WSAOVERLAPPED.Internal, statusOf(error));
-        writeDword(overlapped + WSAOVERLAPPED.InternalHigh, bytes);
+        guest.set32(overlapped + WSAOVERLAPPED.Internal, statusOf(error));
+        guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, bytes);
         if (event !== 0)
         {
             signalEvent(event);
@@ -1092,13 +1065,13 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAENOTSOCK);
         }
-        if ((call.routine >>> 0) !== 0)
+        if (call.routine !== 0)
         {
             return noRoutine(api);
         }
         const from = call.from >>> 0;
         const fromLength = call.fromLength >>> 0;
-        if (from !== 0 && (fromLength === 0 || (readDword(fromLength) | 0) < SOCKADDR_IN_SIZE))
+        if (from !== 0 && (fromLength === 0 || (guest.u32(fromLength) | 0) < SOCKADDR_IN_SIZE))
         {
             return fail(WSAEFAULT);
         }
@@ -1117,8 +1090,8 @@ export function createWinsockFunctions(host){
             scatter(taken, outcome.bytes);
             if (from !== 0 && outcome.from)
             {
-                writeSockaddr(host.writeMemory, from, outcome.from);
-                writeDword(fromLength, SOCKADDR_IN_SIZE);
+                writeSockaddr(guest, from, outcome.from);
+                guest.set32(fromLength, SOCKADDR_IN_SIZE);
             }
             // A datagram that did not fit is a failure that still delivered
             // what fitted, and says so after handing it over.
@@ -1136,13 +1109,13 @@ export function createWinsockFunctions(host){
             {
                 complete(overlapped, event, result, socket);
             }
-            if ((call.received >>> 0) !== 0)
+            if (call.received !== 0)
             {
-                writeDword(call.received, result.bytes);
+                guest.set32(call.received, result.bytes);
             }
-            if ((call.flags >>> 0) !== 0)
+            if (call.flags !== 0)
             {
-                writeDword(call.flags, NO_FLAGS);
+                guest.set32(call.flags, NO_FLAGS);
             }
             return result.error === 0 ? ok(0) : fail(result.error);
         };
@@ -1195,7 +1168,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAENOTSOCK);
         }
-        if ((call.routine >>> 0) !== 0)
+        if (call.routine !== 0)
         {
             return noRoutine(api);
         }
@@ -1204,7 +1177,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEFAULT);
         }
-        const target = to === 0 ? null : readSockaddr(host.readMemory, to);
+        const target = to === 0 ? null : readSockaddr(guest, to);
         if (to !== 0 && !target)
         {
             return fail(WSAEFAULT);
@@ -1222,9 +1195,9 @@ export function createWinsockFunctions(host){
             {
                 complete(overlapped, event, { error: 0, bytes: outcome.value }, socket);
             }
-            if ((call.sent >>> 0) !== 0)
+            if (call.sent !== 0)
             {
-                writeDword(call.sent, outcome.value);
+                guest.set32(call.sent, outcome.value);
             }
             return ok(0);
         };
@@ -1296,8 +1269,8 @@ export function createWinsockFunctions(host){
         for (let at = addresses.length - 1; at >= 0; at--)
         {
             const name = at === 0 && canonical !== null ? sz(canonical) : null;
-            const block = wholeAddress(host.heap.allocate(ADDRINFO.SIZE + SOCKADDR_IN_SIZE
-                + (name ? name.length : 0)));
+            const block = host.heap.allocate(ADDRINFO.SIZE + SOCKADDR_IN_SIZE
+                + (name ? name.length : 0));
             if (block === 0)
             {
                 return 0;
@@ -1314,11 +1287,11 @@ export function createWinsockFunctions(host){
             node.setUint32(ADDRINFO.ai_canonname, name ? nameAt : 0, true);
             node.setUint32(ADDRINFO.ai_addr, addressAt, true);
             node.setUint32(ADDRINFO.ai_next, next, true);
-            host.writeMemory(block, new Uint8Array(node.buffer));
-            writeSockaddr(host.writeMemory, addressAt, { host: addresses[at], port });
+            guest.setBytes(block, new Uint8Array(node.buffer));
+            writeSockaddr(guest, addressAt, { host: addresses[at], port });
             if (name)
             {
-                host.writeMemory(nameAt, name);
+                guest.setBytes(nameAt, name);
             }
             next = block;
         }
@@ -1362,7 +1335,7 @@ export function createWinsockFunctions(host){
             {
                 return fail(WSAEFAULT);
             }
-            socket.nonBlocking = readDword(argument) !== 0;
+            socket.nonBlocking = guest.u32(argument) !== 0;
             return ok(0);
         }
         if ((command >>> 0) === FIONREAD)
@@ -1371,7 +1344,7 @@ export function createWinsockFunctions(host){
             {
                 return fail(WSAEFAULT);
             }
-            writeDword(argument, registry.available(socket));
+            guest.set32(argument, registry.available(socket));
             return ok(0);
         }
         return fail(WSAEINVAL);
@@ -1397,12 +1370,12 @@ export function createWinsockFunctions(host){
         }
         /** @type {number[] | null} */
         let wanted = null;
-        if ((protocols >>> 0) !== 0)
+        if (protocols !== 0)
         {
             wanted = [];
-            for (let at = wholeAddress(protocols); wanted.length < 64; at += 4)
+            for (let at = protocols; wanted.length < 64; at += 4)
             {
-                const protocol = readDword(at);
+                const protocol = guest.u32(at);
                 if (protocol === 0)
                 {
                     break;
@@ -1413,9 +1386,9 @@ export function createWinsockFunctions(host){
         const chosen = BASE_PROTOCOLS.filter(entry=>wanted === null
             || wanted.includes(entry.protocol));
         const size = wideNames ? PROTOCOL_INFO.SIZE_W : PROTOCOL_INFO.SIZE_A;
-        if ((buffer >>> 0) === 0 || readDword(length) < chosen.length * size)
+        if (!buffer || guest.u32(length) < chosen.length * size)
         {
-            writeDword(length, chosen.length * size);
+            guest.set32(length, chosen.length * size);
             return refuseWith(WSAENOBUFS);
         }
         chosen.forEach((entry, index)=>{
@@ -1436,7 +1409,7 @@ export function createWinsockFunctions(host){
             view.setUint32(PROTOCOL_INFO.PROTOCOL, entry.protocol, true);
             view.setUint32(PROTOCOL_INFO.MESSAGE_SIZE, entry.messageSize, true);
             record.set(wideNames ? wide(entry.name) : sz(entry.name), PROTOCOL_INFO.NAME);
-            host.writeMemory(wholeAddress(buffer) + index * size, record);
+            guest.setBytes(buffer + index * size, record);
         });
         return chosen.length;
     };
@@ -1465,7 +1438,7 @@ export function createWinsockFunctions(host){
                     const legacy = (asked & 0xff) < 2;
                     view.setUint16(WSADATA.iMaxSockets, legacy ? 32767 : 0, true);
                     view.setUint16(WSADATA.iMaxUdpDg, legacy ? 65467 : 0, true);
-                    host.writeMemory(wholeAddress(data), block);
+                    guest.setBytes(data, block);
                 }
                 return ok(0);
             },
@@ -1540,7 +1513,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                const address = readSockaddr(host.readMemory, name);
+                const address = readSockaddr(guest, name);
                 if (!address)
                 {
                     return fail(WSAEFAULT);
@@ -1592,10 +1565,10 @@ export function createWinsockFunctions(host){
                     const accepted = registry.get(outcome.value);
                     if (name !== 0 && accepted?.remote)
                     {
-                        writeSockaddr(host.writeMemory, name, accepted.remote);
+                        writeSockaddr(guest, name, accepted.remote);
                         if (lengthPointer !== 0)
                         {
-                            writeDword(lengthPointer, SOCKADDR_IN_SIZE);
+                            guest.set32(lengthPointer, SOCKADDR_IN_SIZE);
                         }
                     }
                     return ok(outcome.value);
@@ -1612,7 +1585,8 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK);
                 }
-                const bytes = host.readMemory(wholeAddress(buffer), length >>> 0);
+                // Kept until every byte is sent, which may wait.
+                const bytes = guest.snapshot(buffer, length >>> 0);
                 return sendNow(socket, bytes, null, settleSend);
             },
         },
@@ -1648,12 +1622,13 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK);
                 }
-                const target = name === 0 ? null : readSockaddr(host.readMemory, name);
+                const target = name === 0 ? null : readSockaddr(guest, name);
                 if (name !== 0 && !target)
                 {
                     return fail(WSAEFAULT);
                 }
-                const bytes = host.readMemory(wholeAddress(buffer), length >>> 0);
+                // Kept until every byte is sent, which may wait.
+                const bytes = guest.snapshot(buffer, length >>> 0);
                 return sendNow(socket, bytes, target, settleSend);
             },
         },
@@ -1722,10 +1697,10 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK);
                 }
-                writeSockaddr(host.writeMemory, name, socket.local);
+                writeSockaddr(guest, name, socket.local);
                 if (lengthPointer !== 0)
                 {
-                    writeDword(lengthPointer, SOCKADDR_IN_SIZE);
+                    guest.set32(lengthPointer, SOCKADDR_IN_SIZE);
                 }
                 return ok(0);
             },
@@ -1744,10 +1719,10 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEINVAL);
                 }
-                writeSockaddr(host.writeMemory, name, socket.remote);
+                writeSockaddr(guest, name, socket.remote);
                 if (lengthPointer !== 0)
                 {
-                    writeDword(lengthPointer, SOCKADDR_IN_SIZE);
+                    guest.set32(lengthPointer, SOCKADDR_IN_SIZE);
                 }
                 return ok(0);
             },
@@ -1763,7 +1738,7 @@ export function createWinsockFunctions(host){
                     return fail(WSAENOTSOCK);
                 }
                 registry.writeOption(socket, option,
-                    value !== 0 && length >= 4 ? readDword(value) : 0);
+                    value !== 0 && length >= 4 ? guest.u32(value) : 0);
                 return ok(0);
             },
         },
@@ -1784,10 +1759,10 @@ export function createWinsockFunctions(host){
                 const answer = level === SOL_SOCKET && option === SO_TYPE
                     ? socket.type
                     : registry.readOption(socket, option);
-                writeDword(value, answer);
+                guest.set32(value, answer);
                 if (lengthPointer !== 0)
                 {
-                    writeDword(lengthPointer, 4);
+                    guest.set32(lengthPointer, 4);
                 }
                 return ok(0);
             },
@@ -1827,14 +1802,14 @@ export function createWinsockFunctions(host){
                     {
                         return fail(WSAEOPNOTSUPP);
                     }
-                    if ((inputSize >>> 0) < 16 || wholeAddress(input) === 0
-                        || (outputSize >>> 0) < 4 || wholeAddress(output) === 0)
+                    if ((inputSize >>> 0) < 16 || !input
+                        || (outputSize >>> 0) < POINTER || !output)
                     {
                         return fail(WSAEFAULT);
                     }
                     const name = EXTENSION_GUIDS[
                         /** @type {keyof typeof EXTENSION_GUIDS} */ (
-                            guidText(host.readMemory(wholeAddress(input), 16)))];
+                            guidText(guest.view(input, 16)))];
                     if (!name)
                     {
                         return fail(WSAEINVAL);
@@ -1844,10 +1819,10 @@ export function createWinsockFunctions(host){
                         {
                             return fail(WSAEINVAL);
                         }
-                        writeDword(output, address);
-                        if (wholeAddress(returned) !== 0)
+                        guest.setPtr(output, address);
+                        if (returned !== 0)
                         {
-                            writeDword(returned, 4);
+                            guest.set32(returned, POINTER);
                         }
                         return ok(0);
                     };
@@ -1861,18 +1836,18 @@ export function createWinsockFunctions(host){
                 const socket = /** @type {any} */ (socketOf(handle));
                 /** An out-buffer answer of `bytes`, its size in `returned`. @param {Uint8Array} bytes */
                 const answerWith = bytes=>{
-                    if (wholeAddress(output) === 0 || (outputSize >>> 0) < bytes.length)
+                    if (!output || (outputSize >>> 0) < bytes.length)
                     {
-                        if (wholeAddress(returned) !== 0)
+                        if (returned !== 0)
                         {
-                            writeDword(returned, bytes.length);
+                            guest.set32(returned, bytes.length);
                         }
                         return fail(WSAEFAULT);
                     }
-                    host.writeMemory(wholeAddress(output), bytes);
-                    if (wholeAddress(returned) !== 0)
+                    guest.setBytes(output, bytes);
+                    if (returned !== 0)
                     {
-                        writeDword(returned, bytes.length);
+                        guest.set32(returned, bytes.length);
                     }
                     return ok(0);
                 };
@@ -1887,7 +1862,7 @@ export function createWinsockFunctions(host){
                         {
                             return fail(WSAEINVAL);
                         }
-                        if ((inputSize >>> 0) < 4 || wholeAddress(input) === 0)
+                        if ((inputSize >>> 0) < 4 || !input)
                         {
                             return fail(WSAEFAULT);
                         }
@@ -1901,7 +1876,7 @@ export function createWinsockFunctions(host){
                         {
                             return fail(WSAEOPNOTSUPP);
                         }
-                        if (wholeAddress(input) === 0 || (inputSize >>> 0)
+                        if (!input || (inputSize >>> 0)
                             < ((command >>> 0) === SIO_KEEPALIVE_VALS ? 12 : 4))
                         {
                             return fail(WSAEFAULT);
@@ -1910,8 +1885,8 @@ export function createWinsockFunctions(host){
                     // No layered provider sits over the base one: the socket is
                     // its own base.
                     case SIO_BASE_HANDLE: {
-                        const bytes = new Uint8Array(4);
-                        new DataView(bytes.buffer).setUint32(0, handle >>> 0, true);
+                        const bytes = new Uint8Array(POINTER);
+                        bufferPort(bytes, POINTER).setPtr(0, handle);
                         return answerWith(bytes);
                     }
                     // SOCKET_ADDRESS_LIST of the machine's one address: a count,
@@ -1921,26 +1896,22 @@ export function createWinsockFunctions(host){
                         const bytes = new Uint8Array(12 + SOCKADDR_IN_SIZE);
                         const view = new DataView(bytes.buffer);
                         view.setUint32(0, 1, true);
-                        view.setUint32(4, (wholeAddress(output) + 12) >>> 0, true);
+                        view.setUint32(4, (output + 12) >>> 0, true);
                         view.setInt32(8, SOCKADDR_IN_SIZE, true);
-                        const address = new Uint8Array(SOCKADDR_IN_SIZE);
-                        writeSockaddr((/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-                            address.set(data, at), 0,
-                        { host: registry.localAddress(), port: 0 });
-                        bytes.set(address, 12);
+                        writeSockaddr(bufferPort(bytes), 12,
+                            { host: registry.localAddress(), port: 0 });
                         return answerWith(bytes);
                     }
                     // The local address a datagram to the destination would
                     // leave from: the machine's one address.
                     case SIO_ROUTING_INTERFACE_QUERY: {
-                        if (wholeAddress(input) === 0 || (inputSize >>> 0) < SOCKADDR_IN_SIZE)
+                        if (!input || (inputSize >>> 0) < SOCKADDR_IN_SIZE)
                         {
                             return fail(WSAEFAULT);
                         }
                         const address = new Uint8Array(SOCKADDR_IN_SIZE);
-                        writeSockaddr((/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-                            address.set(data, at), 0,
-                        { host: registry.localAddress(), port: 0 });
+                        writeSockaddr(bufferPort(address), 0,
+                            { host: registry.localAddress(), port: 0 });
                         return answerWith(address);
                     }
                     default:
@@ -1955,7 +1926,7 @@ export function createWinsockFunctions(host){
                     const result = ioctl(handle, command, output);
                     if (result === 0 && returned !== 0)
                     {
-                        writeDword(returned, 4);
+                        guest.set32(returned, 4);
                     }
                     return result;
                 }
@@ -2009,8 +1980,8 @@ export function createWinsockFunctions(host){
                 // a zero timeout, is a poll that has already been answered.
                 if (timeout !== 0)
                 {
-                    const seconds = readDword(timeout);
-                    const micro = readDword(wholeAddress(timeout) + 4);
+                    const seconds = guest.u32(timeout);
+                    const micro = guest.u32(timeout + 4);
                     const milliseconds = seconds * 1000 + Math.floor(micro / 1000);
                     if (milliseconds === 0)
                     {
@@ -2127,17 +2098,17 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                if ((hEvent >>> 0) !== 0)
+                if (hEvent !== 0)
                 {
                     host.kernel32?.('ResetEvent')?.([hEvent >>> 0]);
                 }
                 const armed = socket.eventSelect;
                 const pending = armed ? armed.pending : 0;
-                writeDword(eventsPointer, pending);
+                guest.set32(eventsPointer, pending);
                 for (let bit = 0; bit < FD_MAX_EVENTS; bit++)
                 {
                     const error = armed && (pending & (1 << bit)) ? armed.errors[bit] : 0;
-                    writeDword(wholeAddress(eventsPointer) + 4 + bit * 4, error);
+                    guest.set32(eventsPointer + 4 + bit * 4, error);
                 }
                 if (armed)
                 {
@@ -2161,7 +2132,7 @@ export function createWinsockFunctions(host){
                 {
                     return INADDR_NONE;
                 }
-                const host32 = parseAddress(host.readCString(wholeAddress(pointer), 64));
+                const host32 = parseAddress(guest.cstr(pointer, 64));
                 // The answer is in network order, because it goes straight into
                 // a sockaddr without passing through htonl.
                 return host32 === INADDR_NONE ? INADDR_NONE : swap32(host32);
@@ -2173,8 +2144,8 @@ export function createWinsockFunctions(host){
             /** @param {number[]} args */
             handler: ([value])=>{
                 const buffer = staticBuffer('inet_ntoa', 16);
-                host.writeMemory(buffer, sz(formatAddress(swap32(value))));
-                return wholeAddress(buffer);
+                guest.setBytes(buffer, sz(formatAddress(swap32(value))));
+                return buffer;
             },
         },
 
@@ -2186,7 +2157,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                host.writeMemory(wholeAddress(buffer), sz(HOSTNAME));
+                guest.writeAnsi(buffer, HOSTNAME);
                 return ok(0);
             },
         },
@@ -2206,7 +2177,7 @@ export function createWinsockFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const name = pointer === 0 ? HOSTNAME : host.readCString(wholeAddress(pointer),
+                const name = pointer === 0 ? HOSTNAME : guest.cstr(pointer,
                     256);
                 const literal = parseAddress(name);
                 const known = name === HOSTNAME || name === 'localhost';
@@ -2246,8 +2217,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEAFNOSUPPORT, 0);
                 }
-                const bytes = host.readMemory(wholeAddress(pointer), 4);
-                const address = (bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]) >>> 0;
+                const address = swap32(guest.u32(pointer));
                 return address === INADDR_LOOPBACK
                     ? writeHostent(HOSTNAME, address) : fail(WSAHOST_NOT_FOUND, 0);
             },
@@ -2269,7 +2239,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT, 0);
                 }
-                const name = host.readCString(wholeAddress(namePointer), 64).toLowerCase();
+                const name = guest.cstr(namePointer, 64).toLowerCase();
                 const proto = protoOf(protoPointer);
                 const found = SERVICES.find(([service, , protocols])=>service === name
                     && (proto === null || protocols.includes(proto)));
@@ -2321,7 +2291,7 @@ export function createWinsockFunctions(host){
                 const task = nextAsyncTask++;
                 asyncTasks.set(task, { cancelled: false });
                 const name = namePointer === 0
-                    ? HOSTNAME : host.readCString(wholeAddress(namePointer), 256);
+                    ? HOSTNAME : guest.cstr(namePointer, 256);
 
                 const deliver = (/** @type {number} */ error)=>{
                     const record = asyncTasks.get(task);
@@ -2346,7 +2316,7 @@ export function createWinsockFunctions(host){
                         deliver(WSAEFAULT);
                         return;
                     }
-                    writeHostentAt(wholeAddress(buf), name, address);
+                    writeHostentAt(buf, name, address);
                     deliver(0);
                 };
 
@@ -2368,7 +2338,7 @@ export function createWinsockFunctions(host){
                         found.length === 0 ? WSAHOST_NOT_FOUND : 0, found[0]));
                 });
 
-                return wholeAddress(task);
+                return task;
             },
         },
 
@@ -2485,22 +2455,22 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK, 0);
                 }
-                if (wholeAddress(overlapped) === 0 || wholeAddress(transferred) === 0)
+                if (!overlapped || !transferred)
                 {
                     return fail(WSAEFAULT, 0);
                 }
-                const at = wholeAddress(overlapped);
+                const at = overlapped;
                 const report = ()=>{
-                    const status = readDword(at + WSAOVERLAPPED.Internal);
-                    writeDword(transferred, readDword(at + WSAOVERLAPPED.InternalHigh));
-                    if (wholeAddress(flags) !== 0)
+                    const status = guest.u32(at + WSAOVERLAPPED.Internal);
+                    guest.set32(transferred, guest.u32(at + WSAOVERLAPPED.InternalHigh));
+                    if (flags !== 0)
                     {
-                        writeDword(flags, NO_FLAGS);
+                        guest.set32(flags, NO_FLAGS);
                     }
                     const error = failures.get(at) ?? (status === STATUS_SUCCESS ? 0 : WSAEINVAL);
                     return error === 0 ? 1 : fail(error, 0);
                 };
-                if (readDword(at + WSAOVERLAPPED.Internal) !== STATUS_PENDING)
+                if (guest.u32(at + WSAOVERLAPPED.Internal) !== STATUS_PENDING)
                 {
                     return report();
                 }
@@ -2560,7 +2530,7 @@ export function createWinsockFunctions(host){
             { answer: WSA_WAIT_FAILED, lastError: WSA_INVALID_PARAMETER },
             ([count, events, waitAll, timeout, alertable])=>{
                 const total = count >>> 0;
-                if (total === 0 || total > WSA_MAXIMUM_WAIT_EVENTS || (events >>> 0) === 0)
+                if (total === 0 || total > WSA_MAXIMUM_WAIT_EVENTS || !events)
                 {
                     return fail(WSA_INVALID_PARAMETER, WSA_WAIT_FAILED);
                 }
@@ -2583,9 +2553,9 @@ export function createWinsockFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([handle, name, length, , calleeData])=>{
-                if (wholeAddress(calleeData) !== 0 && socketOf(handle))
+                if (calleeData !== 0 && socketOf(handle))
                 {
-                    writeDword(calleeData, 0);
+                    guest.set32(calleeData, 0);
                 }
                 return connectCall(handle, name, length);
             },
@@ -2602,7 +2572,7 @@ export function createWinsockFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([handle, name, lengthPointer, condition])=>{
-                if (wholeAddress(condition) !== 0)
+                if (condition !== 0)
                 {
                     host.divergence?.('WSAAccept',
                         'the condition function is not called; the connection is accepted');
@@ -2641,8 +2611,8 @@ export function createWinsockFunctions(host){
                     return fail(WSAEINVAL, INVALID_SOCKET);
                 }
                 const described = (/** @type {number} */ value, /** @type {number} */ offset)=>
-                    ((value | 0) === FROM_PROTOCOL_INFO && wholeAddress(info) !== 0
-                        ? readDword(wholeAddress(info) + offset) : value);
+                    ((value | 0) === FROM_PROTOCOL_INFO && info !== 0
+                        ? guest.u32(info + offset) : value);
                 return createSocket(described(family, WSAPROTOCOL_INFO.iAddressFamily),
                     described(type, WSAPROTOCOL_INFO.iSocketType));
             },
@@ -2669,13 +2639,13 @@ export function createWinsockFunctions(host){
             argBytes: 24,
             /** @param {number[]} args */
             handler: ([handle, message, , sent, overlapped, routine])=>{
-                if (wholeAddress(message) === 0)
+                if (!message)
                 {
                     return fail(WSAEFAULT);
                 }
-                const at = wholeAddress(message);
-                return sendCall({ handle, buffers: readDword(at + 8), count: readDword(at + 12),
-                    sent, to: readDword(at), toLength: readDword(at + 4), overlapped, routine },
+                const at = message;
+                return sendCall({ handle, buffers: guest.u32(at + 8), count: guest.u32(at + 12),
+                    sent, to: guest.u32(at), toLength: guest.u32(at + 4), overlapped, routine },
                 'WSASendMsg');
             },
         },
@@ -2690,7 +2660,7 @@ export function createWinsockFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([family, text, out])=>{
-                if (wholeAddress(text) === 0 || wholeAddress(out) === 0)
+                if (!text || !out)
                 {
                     return fail(WSAEFAULT);
                 }
@@ -2698,13 +2668,13 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEAFNOSUPPORT);
                 }
-                const string = host.readCString(wholeAddress(text), 64);
+                const string = guest.cstr(text, 64);
                 const bytes = family === AF_INET ? parseIpv4Text(string) : parseIpv6Text(string);
                 if (!bytes)
                 {
                     return 0;
                 }
-                host.writeMemory(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return 1;
             },
         },
@@ -2727,18 +2697,18 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEAFNOSUPPORT, 0);
                 }
-                if (wholeAddress(address) === 0 || wholeAddress(buffer) === 0)
+                if (!address || !buffer)
                 {
                     return fail(ERROR_INVALID_PARAMETER, 0);
                 }
-                const bytes = host.readMemory(wholeAddress(address), family === AF_INET ? 4 : 16);
+                const bytes = guest.view(address, family === AF_INET ? 4 : 16);
                 const text = family === AF_INET ? [...bytes].join('.') : formatIpv6Text(bytes);
                 if ((size >>> 0) < text.length + 1)
                 {
                     return fail(ERROR_INVALID_PARAMETER, 0);
                 }
-                host.writeMemory(wholeAddress(buffer), sz(text));
-                return wholeAddress(buffer);
+                guest.writeAnsi(buffer, text);
+                return buffer;
             },
         },
 
@@ -2758,7 +2728,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK);
                 }
-                if (wholeAddress(info) === 0)
+                if (!info)
                 {
                     return fail(WSAEFAULT);
                 }
@@ -2780,9 +2750,9 @@ export function createWinsockFunctions(host){
             /** @param {number[]} args */
             handler: ([protocols, buffer, length, errno])=>enumProtocols(protocols, buffer,
                 length, true, code=>{
-                    if (wholeAddress(errno) !== 0)
+                    if (errno !== 0)
                     {
-                        writeDword(errno, code);
+                        guest.set32(errno, code);
                     }
                     return SOCKET_ERROR;
                 }),
@@ -2819,28 +2789,28 @@ export function createWinsockFunctions(host){
             /** @param {number[]} args */
             handler: ([guid, path, length, errno])=>{
                 const refuseWith = (/** @type {number} */ code)=>{
-                    if (wholeAddress(errno) !== 0)
+                    if (errno !== 0)
                     {
-                        writeDword(errno, code);
+                        guest.set32(errno, code);
                     }
                     return SOCKET_ERROR;
                 };
-                if (wholeAddress(guid) === 0 || wholeAddress(length) === 0)
+                if (!guid || !length)
                 {
                     return refuseWith(WSAEFAULT);
                 }
-                const id = host.readMemory(wholeAddress(guid), 16);
+                const id = guest.view(guid, 16);
                 if (!id.every((byte, index)=>byte === MSAFD_TCPIP[index]))
                 {
                     return refuseWith(WSAEINVAL);
                 }
-                if (wholeAddress(path) === 0 || readDword(length) < MSAFD_PATH.length + 1)
+                if (!path || guest.u32(length) < MSAFD_PATH.length + 1)
                 {
-                    writeDword(length, MSAFD_PATH.length + 1);
+                    guest.set32(length, MSAFD_PATH.length + 1);
                     return refuseWith(WSAEFAULT);
                 }
-                host.writeMemory(wholeAddress(path), wide(MSAFD_PATH));
-                writeDword(length, MSAFD_PATH.length + 1);
+                guest.setBytes(path, wide(MSAFD_PATH));
+                guest.set32(length, MSAFD_PATH.length + 1);
                 return 0;
             },
         },
@@ -2861,7 +2831,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSANOTINITIALISED);
                 }
-                if (wholeAddress(length) === 0)
+                if (!length)
                 {
                     return fail(WSAEFAULT);
                 }
@@ -2878,7 +2848,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSANOTINITIALISED);
                 }
-                if (wholeAddress(query) === 0 || wholeAddress(out) === 0)
+                if (!query || !out)
                 {
                     return fail(WSAEFAULT);
                 }
@@ -2901,7 +2871,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSANOTINITIALISED);
                 }
-                return fail(wholeAddress(query) === 0 ? WSAEFAULT : WSASERVICE_NOT_FOUND);
+                return fail(!query ? WSAEFAULT : WSASERVICE_NOT_FOUND);
             },
         },
 
@@ -2920,19 +2890,19 @@ export function createWinsockFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([nodePointer, servicePointer, hintsPointer, result])=>{
-                if (wholeAddress(result) !== 0)
+                if (result !== 0)
                 {
-                    writeDword(result, 0);
+                    guest.setPtr(result, 0);
                 }
                 if (!started)
                 {
                     return eai(WSANOTINITIALISED);
                 }
-                if (wholeAddress(result) === 0)
+                if (!result)
                 {
                     return eai(WSAEINVAL);
                 }
-                if (wholeAddress(nodePointer) === 0 && wholeAddress(servicePointer) === 0)
+                if (!nodePointer && !servicePointer)
                 {
                     return eai(WSAHOST_NOT_FOUND);
                 }
@@ -2940,23 +2910,21 @@ export function createWinsockFunctions(host){
                 let family = AF_UNSPEC;
                 let socktype = 0;
                 let protocol = 0;
-                if (wholeAddress(hintsPointer) !== 0)
+                if (hintsPointer !== 0)
                 {
-                    const hints = new DataView(
-                        host.readMemory(wholeAddress(hintsPointer), ADDRINFO.SIZE).slice().buffer);
-                    flags = hints.getInt32(ADDRINFO.ai_flags, true);
-                    family = hints.getInt32(ADDRINFO.ai_family, true);
-                    socktype = hints.getInt32(ADDRINFO.ai_socktype, true);
-                    protocol = hints.getInt32(ADDRINFO.ai_protocol, true);
+                    flags = guest.i32(hintsPointer + ADDRINFO.ai_flags);
+                    family = guest.i32(hintsPointer + ADDRINFO.ai_family);
+                    socktype = guest.i32(hintsPointer + ADDRINFO.ai_socktype);
+                    protocol = guest.i32(hintsPointer + ADDRINFO.ai_protocol);
                     // A hint's other members are documented to be zero.
                     if ([ADDRINFO.ai_addrlen, ADDRINFO.ai_canonname, ADDRINFO.ai_addr,
-                        ADDRINFO.ai_next].some(at=>hints.getUint32(at, true) !== 0))
+                        ADDRINFO.ai_next].some(at=>guest.u32(hintsPointer + at) !== 0))
                     {
                         return eai(WSANO_RECOVERY);
                     }
                 }
                 if ((flags & ~(AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST)) !== 0
-                    || ((flags & AI_CANONNAME) !== 0 && wholeAddress(nodePointer) === 0))
+                    || ((flags & AI_CANONNAME) !== 0 && !nodePointer))
                 {
                     return eai(WSAEINVAL);
                 }
@@ -2971,9 +2939,9 @@ export function createWinsockFunctions(host){
                 }
 
                 let port = 0;
-                if (wholeAddress(servicePointer) !== 0)
+                if (servicePointer !== 0)
                 {
-                    const service = host.readCString(wholeAddress(servicePointer), 64);
+                    const service = guest.cstr(servicePointer, 64);
                     if (/^\d+$/.test(service))
                     {
                         port = Number(service);
@@ -3005,14 +2973,14 @@ export function createWinsockFunctions(host){
                     {
                         return eai(WSA_NOT_ENOUGH_MEMORY);
                     }
-                    writeDword(result, list);
+                    guest.setPtr(result, list);
                     return 0;
                 };
-                if (wholeAddress(nodePointer) === 0)
+                if (!nodePointer)
                 {
                     return reply([(flags & AI_PASSIVE) !== 0 ? INADDR_ANY : INADDR_LOOPBACK], null);
                 }
-                const name = host.readCString(wholeAddress(nodePointer), 256);
+                const name = guest.cstr(nodePointer, 256);
                 const numeric = parseAddress(name) !== INADDR_NONE
                     || name.trim() === '255.255.255.255';
                 if ((flags & AI_NUMERICHOST) !== 0 && !numeric)
@@ -3044,10 +3012,10 @@ export function createWinsockFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([list])=>{
-                let node = wholeAddress(list);
+                let node = list;
                 while (node !== 0 && addrinfoNodes.has(node))
                 {
-                    const next = readDword(node + ADDRINFO.ai_next);
+                    const next = guest.u32(node + ADDRINFO.ai_next);
                     addrinfoNodes.delete(node);
                     host.heap.free?.(node);
                     node = next;
@@ -3073,12 +3041,12 @@ export function createWinsockFunctions(host){
                 {
                     return eai(WSANOTINITIALISED);
                 }
-                if (wholeAddress(pointer) === 0)
+                if (!pointer)
                 {
                     return eai(WSAEFAULT);
                 }
                 const address = /** @type {{ family: number, host: number, port: number }} */ (
-                    readSockaddr(host.readMemory, wholeAddress(pointer)));
+                    readSockaddr(guest, pointer));
                 if (address.family !== AF_INET)
                 {
                     return eai(WSAEAFNOSUPPORT);
@@ -3087,8 +3055,8 @@ export function createWinsockFunctions(host){
                 {
                     return eai(WSAEFAULT);
                 }
-                const wantHost = wholeAddress(hostOut) !== 0 && (hostLength >>> 0) !== 0;
-                const wantService = wholeAddress(servOut) !== 0 && (servLength >>> 0) !== 0;
+                const wantHost = hostOut !== 0 && (hostLength >>> 0) !== 0;
+                const wantService = servOut !== 0 && (servLength >>> 0) !== 0;
                 if (!wantHost && !wantService)
                 {
                     return eai(WSAHOST_NOT_FOUND);
@@ -3123,11 +3091,11 @@ export function createWinsockFunctions(host){
                 }
                 if (hostText)
                 {
-                    host.writeMemory(wholeAddress(hostOut), hostText);
+                    guest.setBytes(hostOut, hostText);
                 }
                 if (serviceText)
                 {
-                    host.writeMemory(wholeAddress(servOut), serviceText);
+                    guest.setBytes(servOut, serviceText);
                 }
                 return 0;
             },
@@ -3146,11 +3114,11 @@ export function createWinsockFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                if (wholeAddress(pointer) === 0)
+                if (!pointer)
                 {
                     return fail(WSAEFAULT, 0);
                 }
-                const name = host.readCString(wholeAddress(pointer), 64).toLowerCase();
+                const name = guest.cstr(pointer, 64).toLowerCase();
                 const found = PROTOCOLS.find(([own, , alias])=>own === name
                     || alias.toLowerCase() === name);
                 return found ? writeProtoent(found) : fail(WSANO_DATA, 0);
@@ -3192,17 +3160,17 @@ export function createWinsockFunctions(host){
                 }
                 /** @param {number} at @param {number} bytes */
                 const taken = (at, bytes)=>(at === 0 || bytes === 0
-                    ? new Uint8Array(0) : host.readMemory(at, bytes).slice());
-                const extra = (buffers >>> 0) === 0 ? null : {
-                    head: taken(readDword(buffers), readDword(wholeAddress(buffers) + 4)),
-                    tail: taken(readDword(wholeAddress(buffers) + 8),
-                        readDword(wholeAddress(buffers) + 12)),
+                    ? new Uint8Array(0) : guest.snapshot(at, bytes));
+                const extra = !buffers ? null : {
+                    head: taken(guest.u32(buffers), guest.u32(buffers + 4)),
+                    tail: taken(guest.u32(buffers + 8),
+                        guest.u32(buffers + 12)),
                 };
-                const event = (overlapped >>> 0) === 0 ? 0 : eventOf(wholeAddress(overlapped));
+                const event = !overlapped ? 0 : eventOf(overlapped);
                 const wanted = total >>> 0;
-                const scratch = (file >>> 0) === 0 ? 0
-                    : wholeAddress(host.heap.allocate(TRANSMIT_CHUNK + 4));
-                if ((file >>> 0) !== 0 && scratch === 0)
+                const scratch = !file ? 0
+                    : host.heap.allocate(TRANSMIT_CHUNK + 4);
+                if (file !== 0 && scratch === 0)
                 {
                     return fail(WSA_NOT_ENOUGH_MEMORY, 0);
                 }
@@ -3244,10 +3212,10 @@ export function createWinsockFunctions(host){
                     {
                         registry.shutdown(socket, SD_BOTH);
                     }
-                    if ((overlapped >>> 0) !== 0)
+                    if (overlapped !== 0)
                     {
-                        complete(wholeAddress(overlapped), event,
-                            { error: 0, bytes: outcome.value }, socket, (file >>> 0) === 0);
+                        complete(overlapped, event,
+                            { error: 0, bytes: outcome.value }, socket, !file);
                     }
                     return 1;
                 };
@@ -3263,12 +3231,12 @@ export function createWinsockFunctions(host){
                     {
                         return finish(true);
                     }
-                    const got = readDword(scratch + TRANSMIT_CHUNK);
+                    const got = guest.u32(scratch + TRANSMIT_CHUNK);
                     if (got === 0)
                     {
                         return finish(false);
                     }
-                    parts.push(host.readMemory(scratch, got).slice());
+                    parts.push(guest.snapshot(scratch, got));
                     read += got;
                     return wanted !== 0 && read >= wanted ? finish(false) : null;
                 };
@@ -3292,7 +3260,7 @@ export function createWinsockFunctions(host){
                         }
                     }
                 };
-                return (file >>> 0) === 0 ? finish(false) : pump();
+                return !file ? finish(false) : pump();
             }),
     };
 
@@ -3321,7 +3289,7 @@ export function createWinsockFunctions(host){
                     return fail(WSAENOTSOCK, 0);
                 }
                 const event =
-                    wholeAddress(overlapped) === 0 ? 0 : eventOf(wholeAddress(overlapped));
+                    !overlapped ? 0 : eventOf(overlapped);
                 /** @param {number} handle  What accept produced. */
                 const fold = handle=>{
                     // The caller supplied the socket the connection is to arrive
@@ -3343,13 +3311,13 @@ export function createWinsockFunctions(host){
                     // client with its own connection hanging up at once.
                     ready.peer = null;
                     registry.close(ready);
-                    if (wholeAddress(buffer) !== 0)
+                    if (buffer !== 0)
                     {
-                        const at = wholeAddress(buffer) + (receiveLength >>> 0);
-                        writeSockaddr(host.writeMemory, at, accepting.local);
+                        const at = buffer + (receiveLength >>> 0);
+                        writeSockaddr(guest, at, accepting.local);
                         if (accepting.remote)
                         {
-                            writeSockaddr(host.writeMemory, at + (localLength >>> 0),
+                            writeSockaddr(guest, at + (localLength >>> 0),
                                 accepting.remote);
                         }
                     }
@@ -3360,33 +3328,33 @@ export function createWinsockFunctions(host){
                 if (!outcome.error)
                 {
                     fold(outcome.value);
-                    if (wholeAddress(received) !== 0)
+                    if (received !== 0)
                     {
-                        writeDword(wholeAddress(received), 0);
+                        guest.set32(received, 0);
                     }
-                    if (wholeAddress(overlapped) !== 0)
+                    if (overlapped !== 0)
                     {
-                        complete(wholeAddress(overlapped), event, { error: 0, bytes: 0 }, listener);
+                        complete(overlapped, event, { error: 0, bytes: 0 }, listener);
                     }
                     return 1;
                 }
-                if (outcome.error !== WSAEWOULDBLOCK || wholeAddress(overlapped) === 0)
+                if (outcome.error !== WSAEWOULDBLOCK || !overlapped)
                 {
                     return fail(outcome.error === WSAEWOULDBLOCK
                         ? WSA_IO_PENDING : outcome.error, 0);
                 }
-                begin(wholeAddress(overlapped));
-                inFlight.set(wholeAddress(overlapped), until(listener,
+                begin(overlapped);
+                inFlight.set(overlapped, until(listener,
                     ()=>registry.accept(listener))
                     .then(arrived=>{
                         if (arrived.error)
                         {
-                            complete(wholeAddress(overlapped), event,
+                            complete(overlapped, event,
                                 { error: WSA_OPERATION_ABORTED, bytes: 0 }, listener, false);
                             return;
                         }
                         fold(arrived.value);
-                        complete(wholeAddress(overlapped), event, { error: 0, bytes: 0 }, listener,
+                        complete(overlapped, event, { error: 0, bytes: 0 }, listener,
                             false);
                     }));
                 return fail(WSA_IO_PENDING, 0);
@@ -3406,17 +3374,17 @@ export function createWinsockFunctions(host){
             /** @param {number[]} args */
             handler: ([buffer, receiveLength, localLength, , localOut, localLengthOut, remoteOut,
                 remoteLengthOut])=>{
-                const at = wholeAddress(buffer) + (receiveLength >>> 0);
+                const at = buffer + (receiveLength >>> 0);
                 for (const [out, lengthOut, address] of [[localOut, localLengthOut, at],
                     [remoteOut, remoteLengthOut, at + (localLength >>> 0)]])
                 {
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
-                        writeDword(wholeAddress(out), address);
+                        guest.setPtr(out, address);
                     }
-                    if ((lengthOut >>> 0) !== 0)
+                    if (lengthOut !== 0)
                     {
-                        writeDword(wholeAddress(lengthOut), SOCKADDR_IN_SIZE);
+                        guest.set32(lengthOut, SOCKADDR_IN_SIZE);
                     }
                 }
                 return 0;
@@ -3446,15 +3414,15 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT, 0);
                 }
-                const address = readSockaddr(host.readMemory, name);
+                const address = readSockaddr(guest, name);
                 if (!address)
                 {
                     return fail(WSAEFAULT, 0);
                 }
                 const event =
-                    wholeAddress(overlapped) === 0 ? 0 : eventOf(wholeAddress(overlapped));
-                const payload = wholeAddress(data) === 0 || (dataLength >>> 0) === 0 ? null
-                    : host.readMemory(wholeAddress(data), dataLength >>> 0).slice();
+                    !overlapped ? 0 : eventOf(overlapped);
+                const payload = !data || (dataLength >>> 0) === 0 ? null
+                    : guest.snapshot(data, dataLength >>> 0);
                 /** @param {any} delivery @returns {{ error: number, bytes: number }} */
                 const delivered = delivery=>({
                     error: delivery.error ?? 0, bytes: delivery.value ?? 0,
@@ -3481,13 +3449,13 @@ export function createWinsockFunctions(host){
                     {
                         return fail(result.error, 0);
                     }
-                    if (wholeAddress(sent) !== 0)
+                    if (sent !== 0)
                     {
-                        writeDword(wholeAddress(sent), result.bytes);
+                        guest.set32(sent, result.bytes);
                     }
-                    if (wholeAddress(overlapped) !== 0)
+                    if (overlapped !== 0)
                     {
-                        complete(wholeAddress(overlapped), event, result, socket);
+                        complete(overlapped, event, result, socket);
                     }
                     return 1;
                 };
@@ -3499,24 +3467,24 @@ export function createWinsockFunctions(host){
                     {
                         return answer(result);
                     }
-                    if (wholeAddress(overlapped) === 0)
+                    if (!overlapped)
                     {
                         return result.then(answer);
                     }
-                    begin(wholeAddress(overlapped));
-                    inFlight.set(wholeAddress(overlapped), result.then(made=>{
-                        complete(wholeAddress(overlapped), event, made, socket, false);
+                    begin(overlapped);
+                    inFlight.set(overlapped, result.then(made=>{
+                        complete(overlapped, event, made, socket, false);
                     }));
                     return fail(WSA_IO_PENDING, 0);
                 }
-                if (wholeAddress(overlapped) === 0)
+                if (!overlapped)
                 {
                     return outcome.then(made=>connected(made)).then(answer);
                 }
-                begin(wholeAddress(overlapped));
-                inFlight.set(wholeAddress(overlapped),
+                begin(overlapped);
+                inFlight.set(overlapped,
                     outcome.then(made=>connected(made)).then(result=>{
-                        complete(wholeAddress(overlapped), event, result, socket, false);
+                        complete(overlapped, event, result, socket, false);
                     }));
                 return fail(WSA_IO_PENDING, 0);
             },

@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * imagehlp's certificate calls: the WIN_CERTIFICATE entries of a PE file's
@@ -39,8 +38,7 @@ const SECURITY_DIRECTORY = 4;
 
 /**
  * @typedef {Object} ImageCertificatesHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(handle: number) => ImageFile | null} fileOf  A kernel32 file handle's file.
  * @property {{ stat: (path: string) => { size: number } | null,
@@ -97,17 +95,7 @@ export function certificateTable(bytes){
 
 /** @param {ImageCertificatesHost} host */
 export function createImageCertificateFunctions(host){
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(address, 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-    /** @param {number} address @param {number} value */
-    const setDword = (address, value)=>{
-        const out = new Uint8Array(4);
-        new DataView(out.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, out);
-    };
+    const { guest } = host;
     /** @param {number} code */
     const fail = code=>{
         host.setLastError(code);
@@ -124,7 +112,7 @@ export function createImageCertificateFunctions(host){
      * @returns {number | Promise<number>}
      */
     const withImage = (handle, then)=>{
-        const file = host.fileOf(handle >>> 0);
+        const file = host.fileOf(handle);
         const stat = file ? host.files.stat(file.path) : null;
         if (!file || !stat)
         {
@@ -188,18 +176,18 @@ export function createImageCertificateFunctions(host){
             argBytes: 20,
             handler: (/** @type {number[]} */ [handle, filter, countAt, indices, room])=>
                 withImage(handle, (_file, _bytes, table)=>{
-                    if (wholeAddress(countAt) === 0)
+                    if (!countAt)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
                     const wanted = filter & 0xffff;
                     const matching = table.certificates.flatMap((one, index)=>
                         (wanted === CERT_SECTION_TYPE_ANY || one.type === wanted ? [index] : []));
-                    setDword(wholeAddress(countAt), matching.length);
-                    if (wholeAddress(indices) !== 0)
+                    guest.set32(countAt, matching.length);
+                    if (indices !== 0)
                     {
                         matching.slice(0, room >>> 0).forEach((index, at)=>
-                            setDword(wholeAddress(indices) + at * 4, index));
+                            guest.set32(indices + at * 4, index));
                     }
                     return 1;
                 }),
@@ -214,17 +202,17 @@ export function createImageCertificateFunctions(host){
             handler: (/** @type {number[]} */ [handle, index, out, lengthAt])=>
                 withImage(handle, (_file, _bytes, table)=>{
                     const certificate = table.certificates[index >>> 0];
-                    if (!certificate || wholeAddress(lengthAt) === 0)
+                    if (!certificate || !lengthAt)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const room = dword(wholeAddress(lengthAt));
-                    setDword(wholeAddress(lengthAt), certificate.bytes.length);
-                    if (wholeAddress(out) === 0 || room < certificate.bytes.length)
+                    const room = guest.u32(lengthAt);
+                    guest.set32(lengthAt, certificate.bytes.length);
+                    if (!out || room < certificate.bytes.length)
                     {
                         return fail(ERROR_INSUFFICIENT_BUFFER);
                     }
-                    host.writeMemory(wholeAddress(out), certificate.bytes);
+                    guest.setBytes(out, certificate.bytes);
                     return 1;
                 }),
         },
@@ -241,18 +229,17 @@ export function createImageCertificateFunctions(host){
                     {
                         return fail(ERROR_ACCESS_DENIED);
                     }
-                    const length =
-                        wholeAddress(certificate) === 0 ? 0 : dword(wholeAddress(certificate));
+                    const length = certificate ? guest.u32(certificate) : 0;
                     if (length < WIN_CERTIFICATE_HEADER)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const added = host.readMemory(wholeAddress(certificate), length).slice();
+                    const added = guest.snapshot(certificate, length);
                     rewrite(file, bytes, table,
                         [...table.certificates.map(one=>one.bytes), added]);
-                    if (wholeAddress(indexAt) !== 0)
+                    if (indexAt !== 0)
                     {
-                        setDword(wholeAddress(indexAt), table.certificates.length);
+                        guest.set32(indexAt, table.certificates.length);
                     }
                     return 1;
                 }),

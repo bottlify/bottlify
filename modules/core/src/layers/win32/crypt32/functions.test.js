@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCrypt32Functions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const ERROR_INVALID_PARAMETER = 87;
 const NTE_BAD_DATA = 0x80090005;
@@ -20,23 +21,20 @@ const DESCRIPTION = 0x200;
 const DATA = 0x300;
 const SALT = 0x380;
 
-function setup(){
+/**
+ * The data protection calls over a guest whose memory begins at `base`.
+ *
+ * @param {4 | 8} [pointerSize] @param {number} [base]
+ */
+function setup(pointerSize = 4, base = 0){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, pointerSize, [], 0, base);
     /** @type {number[]} */
     const errors = [];
-    let next = 0x4000;
+    let next = base + 0x4000;
     const fns = createCrypt32Functions({
-        readMemory: (address, length)=>bytes.subarray(address, address + length),
-        writeMemory: (address, data)=>bytes.set(data, address),
-        readWideString: address=>{
-            let text = '';
-            for (let at = address; view.getUint16(at, true) !== 0; at += 2)
-            {
-                text += String.fromCharCode(view.getUint16(at, true));
-            }
-            return text;
-        },
+        guest,
         setLastError: code=>errors.push(code),
         localAlloc: size=>{
             const at = next;
@@ -44,24 +42,21 @@ function setup(){
             return at;
         },
     });
-    /** @param {number} at @param {number} address @param {Uint8Array} data */
+    /**
+     * A DATA_BLOB at `at`, its pointer at the width.
+     *
+     * @param {number} at @param {number} address @param {Uint8Array} data
+     */
     const blob = (at, address, data)=>{
-        bytes.set(data, address);
-        view.setUint32(at, data.length, true);
-        view.setUint32(at + 4, address, true);
+        guest.setBytes(base + address, data);
+        guest.set32(base + at, data.length);
+        guest.setPtr(base + at + pointerSize, base + address);
     };
     /** @param {number} at */
-    const readBlob = at=>bytes.slice(view.getUint32(at + 4, true),
-        view.getUint32(at + 4, true) + view.getUint32(at, true));
+    const readBlob = at=>guest.snapshot(guest.ptr(base + at + pointerSize), guest.u32(base + at));
     /** @param {number} at @param {string} text */
-    const wide = (at, text)=>{
-        for (let i = 0; i < text.length; i++)
-        {
-            view.setUint16(at + i * 2, text.charCodeAt(i), true);
-        }
-        view.setUint16(at + text.length * 2, 0, true);
-    };
-    return { bytes, view, errors, fns, blob, readBlob, wide };
+    const wide = (at, text)=>guest.writeWide(base + at, text);
+    return { bytes, view, guest, errors, fns, blob, readBlob, wide };
 }
 
 test('CryptUnprotectData gives back what CryptProtectData sealed, with its description', ()=>{
@@ -103,4 +98,20 @@ test('a NULL input or output blob is ERROR_INVALID_PARAMETER', ()=>{
     assert.equal(fns.CryptUnprotectData.handler([IN, 0, 0, 0, 0, 0, 0]), 0);
     assert.deepEqual(errors, [ERROR_INVALID_PARAMETER, ERROR_INVALID_PARAMETER,
         ERROR_INVALID_PARAMETER]);
+});
+
+test('in a 64-bit process a DATA_BLOB\'s pointer and the description are written whole', ()=>{
+    // Past 4 GiB, where an address cut to its low dword reaches nothing.
+    const base = 2 ** 32 + 0x10000;
+    const { guest, fns, blob, readBlob, wide, errors } = setup(8, base);
+    const secret = new TextEncoder().encode('password');
+    blob(IN, DATA, secret);
+    wide(DESCRIPTION, 'login');
+    assert.equal(fns.CryptProtectData.handler([base + IN, base + DESCRIPTION, 0, 0, 0, 0,
+        base + OUT]), 1);
+    assert.equal(fns.CryptUnprotectData.handler([base + OUT, base + DESCRIPTION_OUT, 0, 0, 0, 0,
+        base + BACK]), 1);
+    assert.deepEqual(readBlob(BACK), secret);
+    assert.equal(guest.wstr(guest.ptr(base + DESCRIPTION_OUT)), 'login');
+    assert.deepEqual(errors, []);
 });

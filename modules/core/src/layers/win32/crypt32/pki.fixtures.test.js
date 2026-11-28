@@ -9,12 +9,15 @@
  * root, an intermediate it signed, a server certificate for *.example.test and
  * example.test and a client one the intermediate signed, and a stranger that
  * signed itself, valid from 2026 to 2036; guest memory with a LocalAlloc that
- * checks every block is freed once.  Named *.test.js so it stays out of the
+ * checks every block is freed once. A 64-bit machine's memory may lie past
+ * 4 GiB (`at`), where an address cut to its low dword reaches nothing;
+ * `bytes` and `view` are its bytes from its first.  Named *.test.js so it stays out of the
  * package; it holds no tests of its own.
  */
 
 import assert from 'node:assert/strict';
 import { createCrypt32Functions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 /** @param {string[]} lines */
 const der = lines=>Uint8Array.from(atob(lines.join('')), ch=>ch.charCodeAt(0));
 
@@ -86,9 +89,10 @@ export const STRANGER = der([
 export const NOW = Date.UTC(2030, 0, 1);
 
 /**
- * @param {{ roots?: Uint8Array[], files?: Record<string, Uint8Array> }} [options]
+ * @param {{ roots?: Uint8Array[], files?: Record<string, Uint8Array>,
+ *     pointerSize?: 4 | 8, at?: number }} [options]
  */
-export function setup({ roots = [ROOT], files = {} } = {}){
+export function setup({ roots = [ROOT], files = {}, pointerSize = 4, at: base = 0 } = {}){
     /** @type {string[]} */
     const divergences = [];
     const bytes = new Uint8Array(0x100000);
@@ -97,34 +101,18 @@ export function setup({ roots = [ROOT], files = {} } = {}){
     const errors = [];
     /** @type {Set<number>} */
     const live = new Set();
-    let next = 0x10000;
+    const guest = guestOver(bytes, pointerSize, [], 0, base);
+    let next = base + 0x10000;
     // Above 0x10000, where an LPCSTR is a pointer rather than a number.
-    let scratch = 0xa0000;
+    let scratch = base + 0xa0000;
     const fns = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         /** @type {unknown} */ (createCrypt32Functions({
-            readMemory: (address, length)=>bytes.subarray(address, address + length),
-            writeMemory: (address, data)=>bytes.set(data, address),
-            readWideString: address=>{
-                let text = '';
-                for (let at = address; view.getUint16(at, true) !== 0; at += 2)
-                {
-                    text += String.fromCharCode(view.getUint16(at, true));
-                }
-                return text;
-            },
-            readCString: address=>{
-                let text = '';
-                for (let at = address; bytes[at] !== 0; at++)
-                {
-                    text += String.fromCharCode(bytes[at]);
-                }
-                return text;
-            },
+            guest,
             setLastError: code=>errors.push(code >>> 0),
             localAlloc: size=>{
                 const at = next;
                 next += (size + 15) & ~15;
-                bytes.fill(0, at, at + size);
+                guest.fill(at, 0, size);
                 live.add(at);
                 return at;
             },
@@ -142,7 +130,7 @@ export function setup({ roots = [ROOT], files = {} } = {}){
         const at = scratch;
         const raw = typeof data === 'string'
             ? Uint8Array.from([...data, '\0'], ch=>ch.charCodeAt(0)) : data;
-        bytes.set(raw, at);
+        guest.setBytes(at, raw);
         scratch += (raw.length + 15) & ~15;
         return at;
     };
@@ -156,9 +144,13 @@ export function setup({ roots = [ROOT], files = {} } = {}){
         return put(raw);
     };
     /** @param {number} at */
-    const u32 = at=>view.getUint32(at, true);
+    const u32 = at=>guest.u32(at);
     /** @param {string} name @param {number[]} args */
-    const call = (name, ...args)=>fns[name].handler(args) >>> 0;
+    const call = (name, ...args)=>{
+        const result = fns[name].handler(args);
+        // A LONG or BOOL as the DWORD it is; an address whole.
+        return result < 0 ? result >>> 0 : result;
+    };
     /** @param {Uint8Array} certificate */
     const create = certificate=>call('CertCreateCertificateContext', 1, put(certificate),
         certificate.length);
@@ -177,17 +169,17 @@ export function setup({ roots = [ROOT], files = {} } = {}){
                 4, 0), 1);
         }
         const list = put(new Uint8Array(4 * Math.max(usages.length, 1)));
-        usages.forEach((usage, i)=>view.setUint32(list + i * 4, put(usage), true));
+        usages.forEach((usage, i)=>guest.set32(list + i * 4, put(usage)));
         const parameters = put(new Uint8Array(16));
-        view.setUint32(parameters, 16, true);
-        view.setUint32(parameters + 8, usages.length, true);
-        view.setUint32(parameters + 12, list, true);
+        guest.set32(parameters, 16);
+        guest.set32(parameters + 8, usages.length);
+        guest.set32(parameters + 12, list);
         let timePointer = 0;
         if (time)
         {
             const ticks = (BigInt(time) + 11644473600000n) * 10000n;
             timePointer = put(new Uint8Array(8));
-            view.setBigUint64(timePointer, ticks, true);
+            guest.set64(timePointer, ticks);
         }
         const result = out();
         assert.equal(call('CertGetCertificateChain', 0, leaf, timePointer, store, parameters,
@@ -214,21 +206,21 @@ export function setup({ roots = [ROOT], files = {} } = {}){
     const policy = (context, server, options = {})=>{
         const { checks = 0, client = false, policy: which = 4, flags = 0 } = options;
         const extra = put(new Uint8Array(16));
-        view.setUint32(extra, 16, true);
-        view.setUint32(extra + 4, client ? 1 : 2, true);
-        view.setUint32(extra + 8, checks, true);
-        view.setUint32(extra + 12, server === null ? 0 : wide(server), true);
+        guest.set32(extra, 16);
+        guest.set32(extra + 4, client ? 1 : 2);
+        guest.set32(extra + 8, checks);
+        guest.set32(extra + 12, server === null ? 0 : wide(server));
         const parameters = put(new Uint8Array(12));
-        view.setUint32(parameters, 12, true);
-        view.setUint32(parameters + 4, flags, true);
-        view.setUint32(parameters + 8, extra, true);
+        guest.set32(parameters, 12);
+        guest.set32(parameters + 4, flags);
+        guest.set32(parameters + 8, extra);
         const status = put(new Uint8Array(20));
-        view.setUint32(status, 20, true);
+        guest.set32(status, 20);
         assert.equal(call('CertVerifyCertificateChainPolicy', which, context, parameters,
             status), 1);
-        return { error: u32(status + 4), chain: view.getInt32(status + 8, true),
-            element: view.getInt32(status + 12, true) };
+        return { error: u32(status + 4), chain: guest.i32(status + 8),
+            element: guest.i32(status + 12) };
     };
-    return { bytes, view, u32, call, create, chain, policy, put, wide, out, errors, live,
+    return { bytes, view, guest, u32, call, create, chain, policy, put, wide, out, errors, live,
         divergences };
 }

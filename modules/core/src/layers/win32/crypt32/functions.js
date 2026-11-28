@@ -18,7 +18,7 @@
 
 import { createCertificateFunctions } from './certificates.js';
 import { createEncodingFunctions } from './encoding.js';
-import { wholeAddress } from '../common/pointers.js';
+import { blobBytes } from './certificates.js';
 
 const ERROR_INVALID_PARAMETER = 87;
 /** What Windows sets when the blob is damaged or the entropy is not the one it was sealed with. */
@@ -30,9 +30,7 @@ const HEADER = 16;
 
 /**
  * @typedef {Object} Crypt32Host
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(bytes: number) => number} localAlloc An LPTR block, which the caller
  *           LocalFrees; 0 when it cannot be had.
@@ -49,23 +47,10 @@ const HEADER = 16;
 export function createCrypt32Functions(host){
     const certificates = 'localFree' in host
         ? { ...createCertificateFunctions(host), ...createEncodingFunctions(host) } : {};
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(address, 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
+    const { guest } = host;
     /**
-     * A DATA_BLOB's bytes: { DWORD cbData; BYTE *pbData; }.
-     *
-     * @param {number} blob
-     */
-    const readBlob = blob=>{
-        const size = dword(blob);
-        const data = dword(blob + 4);
-        return size === 0 ? new Uint8Array(0) : host.readMemory(data, size).slice();
-    };
-    /**
-     * Fills a DATA_BLOB with a fresh LocalAlloc copy of `bytes`.
+     * Fills a DATA_BLOB with a fresh LocalAlloc copy of `bytes`: its count,
+     * then its pointer on its own alignment, as blobBytes reads one.
      *
      * @param {number} blob @param {Uint8Array} bytes
      */
@@ -75,12 +60,9 @@ export function createCrypt32Functions(host){
         {
             return false;
         }
-        host.writeMemory(at, bytes);
-        const out = new Uint8Array(8);
-        const view = new DataView(out.buffer);
-        view.setUint32(0, bytes.length, true);
-        view.setUint32(4, at, true);
-        host.writeMemory(blob, out);
+        guest.setBytes(at, bytes);
+        guest.set32(blob, bytes.length);
+        guest.setPtr(blob + guest.pointerSize, at);
         return true;
     };
     /** @param {number} code */
@@ -104,15 +86,13 @@ export function createCrypt32Functions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([dataIn, description, entropy, , , , dataOut])=>{
-                if (wholeAddress(dataIn) === 0 || wholeAddress(dataOut) === 0)
+                if (!dataIn || !dataOut)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const data = readBlob(wholeAddress(dataIn));
-                const text = wholeAddress(description) === 0
-                    ? '' : host.readWideString(wholeAddress(description), 0x10000);
-                const mixed = wholeAddress(entropy) === 0 ? new Uint8Array(0)
-                    : readBlob(wholeAddress(entropy));
+                const data = blobBytes(guest, dataIn);
+                const text = description ? guest.wstr(description, 0x10000) : '';
+                const mixed = entropy ? blobBytes(guest, entropy) : new Uint8Array(0);
                 const blob = new Uint8Array(HEADER + text.length * 2 + mixed.length + data.length);
                 const view = new DataView(blob.buffer);
                 view.setUint32(0, MAGIC, true);
@@ -125,7 +105,7 @@ export function createCrypt32Functions(host){
                 }
                 blob.set(mixed, HEADER + text.length * 2);
                 blob.set(data, HEADER + text.length * 2 + mixed.length);
-                return writeBlob(wholeAddress(dataOut), blob) ? 1 : 0;
+                return writeBlob(dataOut, blob) ? 1 : 0;
             },
         },
 
@@ -141,11 +121,11 @@ export function createCrypt32Functions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([dataIn, descriptionOut, entropy, , , , dataOut])=>{
-                if (wholeAddress(dataIn) === 0 || wholeAddress(dataOut) === 0)
+                if (!dataIn || !dataOut)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const blob = readBlob(wholeAddress(dataIn));
+                const blob = blobBytes(guest, dataIn);
                 const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
                 if (blob.length < HEADER || view.getUint32(0, true) !== MAGIC)
                 {
@@ -160,17 +140,16 @@ export function createCrypt32Functions(host){
                     return fail(NTE_BAD_DATA);
                 }
                 const mixed = blob.subarray(HEADER + textBytes, HEADER + textBytes + mixedBytes);
-                const given = wholeAddress(entropy) === 0 ? new Uint8Array(0)
-                    : readBlob(wholeAddress(entropy));
+                const given = entropy ? blobBytes(guest, entropy) : new Uint8Array(0);
                 if (given.length !== mixed.length || given.some((byte, i)=>byte !== mixed[i]))
                 {
                     return fail(NTE_BAD_DATA);
                 }
-                if (!writeBlob(wholeAddress(dataOut), blob.slice(HEADER + textBytes + mixedBytes)))
+                if (!writeBlob(dataOut, blob.slice(HEADER + textBytes + mixedBytes)))
                 {
                     return 0;
                 }
-                if (wholeAddress(descriptionOut) !== 0)
+                if (descriptionOut !== 0)
                 {
                     const text = new Uint8Array(textBytes + 2);
                     text.set(blob.subarray(HEADER, HEADER + textBytes));
@@ -179,10 +158,8 @@ export function createCrypt32Functions(host){
                     {
                         return 0;
                     }
-                    host.writeMemory(at, text);
-                    const pointer = new Uint8Array(4);
-                    new DataView(pointer.buffer).setUint32(0, at, true);
-                    host.writeMemory(wholeAddress(descriptionOut), pointer);
+                    guest.setBytes(at, text);
+                    guest.setPtr(descriptionOut, at);
                 }
                 return 1;
             },

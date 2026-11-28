@@ -245,22 +245,6 @@
    "string readAnsiZ": 1,
    "string stringAt": 1
   },
-  "win32/crypt32/certificates.js": {
-   "accessor dword": 1,
-   "accessor setDword": 1,
-   "accessor setPointer": 1,
-   "accessor word": 1,
-   "copy readMemory().slice()": 8
-  },
-  "win32/crypt32/encoding.js": {
-   "accessor dword": 1,
-   "accessor setDword": 1,
-   "copy readMemory().slice()": 5
-  },
-  "win32/crypt32/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/crypto/der.js": {
    "string readString": 1
   },
@@ -273,11 +257,6 @@
   "win32/dbghelp/functions.js": {
    "accessor readU32": 1,
    "accessor writeU32": 1
-  },
-  "win32/dbghelp/image-certificates.js": {
-   "accessor dword": 1,
-   "accessor setDword": 1,
-   "copy readMemory().slice()": 1
   },
   "win32/display/functions.js": {
    "accessor dword": 1,
@@ -636,20 +615,6 @@
   "win32/winspool/functions.js": {
    "accessor writeDword": 1,
    "string readString": 1
-  },
-  "win32/wintrust/catalog.js": {
-   "accessor dword": 1,
-   "accessor setDword": 1
-  },
-  "win32/wintrust/functions.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1
-  },
-  "win32/wsock32/functions.js": {
-   "accessor putPointer": 1,
-   "accessor readDword": 1,
-   "accessor writeDword": 1,
-   "copy readMemory().slice()": 4
   }
  }
 }

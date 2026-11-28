@@ -40,8 +40,7 @@ import { isSelfIssued, isSignedBy, parseCertificate, readGeneralNames, readName,
     rsaKeyFromBits, sameBytes, USAGE, TLS_USAGE } from '../crypto/x509.js';
 import { msiSubject, readSubject } from '../wintrust/subject.js';
 import { nameToString, NAME_STR } from './names.js';
-import { wholeAddress } from '../common/pointers.js';
-import { writeMade, writeZeros } from '../../../system/port.js';
+import { bufferPort } from '../../../system/port.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -186,7 +185,7 @@ const AUTHTYPE_CLIENT = 1;
  * @param {number} pointer  4 or 8.
  */
 export function certificateLayout(pointer = 4){
-    const p = pointer === 8 ? 8 : 4;
+    const p = /** @type {4 | 8} */ (pointer === 8 ? 8 : 4);
     // CRYPT_*_BLOB: a count and a pointer; CRYPT_ALGORITHM_IDENTIFIER: a
     // pointer and a blob; CRYPT_BIT_BLOB: a blob and a count of unused bits.
     const blob = 2 * p;
@@ -207,9 +206,34 @@ export function certificateLayout(pointer = 4){
             notAfter: notBefore + 8, subject, publicKey, keyBits, unused: keyBits + blob,
             extensionCount, extensions: extensionCount + p },
         extension: { size: 2 * p + blob, critical: p, value: 2 * p },
+        /** CERT_PUBLIC_KEY_INFO, which CERT_INFO holds at `info.publicKey`. */
+        publicKey: { parameters: p, bits: algorithm, unused: algorithm + blob },
         /** Where a blob's pointer is, past its count. */
         blobData: p,
     };
+}
+
+/**
+ * A CRYPT_*_BLOB's bytes ({ DWORD cbData; BYTE *pbData; }, the pointer on its
+ * own alignment), a copy the caller keeps; none for a count of 0.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at
+ */
+export function blobBytes(guest, at){
+    const size = guest.u32(at);
+    return size === 0 ? new Uint8Array(0) : guest.snapshot(guest.ptr(at + guest.pointerSize), size);
+}
+
+/**
+ * A CERT_ENHKEY_USAGE's identifiers: a count and an array of string
+ * pointers, laid as a blob is; at most `most` of them read.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at @param {number} [most]
+ */
+export function usagesAt(guest, at, most = 64){
+    const list = guest.ptr(at + guest.pointerSize);
+    return list === 0 ? [] : Array.from({ length: Math.min(guest.u32(at), most) },
+        (_, i)=>guest.cstr(guest.ptr(list + i * guest.pointerSize), 128));
 }
 const CHAIN_CONTEXT_SIZE = 56;
 const SIMPLE_CHAIN_SIZE = 32;
@@ -220,15 +244,11 @@ const STORE_BASE = 0x5c000000;
 
 /**
  * @typedef {Object} CertificatesHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxBytes: number) => string} readWideString
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest  its pointer size is the
+ *           width contexts are laid out at (`certificateLayout`)
  * @property {(code: number) => void} setLastError
  * @property {(bytes: number) => number} localAlloc  LPTR; 0 when it cannot be had.
  * @property {(address: number) => void} localFree
- * @property {number} [pointerSize]  8 in a 64-bit process, whose contexts are
- *           laid out wider (`certificateLayout`); absent, 4.
  * @property {() => number} now  The guest's wall clock, ms since 1970 UTC.
  * @property {() => Uint8Array[]} trustedRoots  The machine's root store, as DER.
  * @property {(api: string, detail: string) => void} [divergence]
@@ -241,7 +261,9 @@ const STORE_BASE = 0x5c000000;
  * pointer fields that name an offset, made absolute once the base is known.
  */
 class Layout {
-    constructor(){
+    /** @param {4 | 8} pointer  the width its pointer fields are written at */
+    constructor(pointer){
+        this.pointer = pointer;
         /** @type {Uint8Array[]} */
         this.pieces = [];
         this.size = 0;
@@ -279,8 +301,12 @@ class Layout {
         this.pointers.push([field, target]);
     }
 
-    /** The whole block for `base`, with `values` (offset -> dword) written in. */
-    /** @param {number} base @param {Map<number, number>} values */
+    /**
+     * The whole block for `base`, with `values` (offset -> dword) written in
+     * and each pointer whole at its width.
+     *
+     * @param {number} base @param {Map<number, number>} values
+     */
     build(base, values){
         const out = new Uint8Array(this.size);
         let at = 0;
@@ -289,14 +315,14 @@ class Layout {
             out.set(piece, at);
             at += piece.length;
         }
-        const view = new DataView(out.buffer);
+        const port = bufferPort(out, this.pointer);
         for (const [field, value] of values)
         {
-            view.setUint32(field, value >>> 0, true);
+            port.set32(field, value);
         }
         for (const [field, target] of this.pointers)
         {
-            view.setUint32(field, (base + target) >>> 0, true);
+            port.setPtr(field, base + target);
         }
         return out;
     }
@@ -339,29 +365,8 @@ export function nameMatches(pattern, host){
 
 /** @param {CertificatesHost} host */
 export function createCertificateFunctions(host){
-    const shape = certificateLayout(host.pointerSize);
-    /**
-     * A pointer the program is handed back through an out-parameter, as wide
-     * as its process's: a 64-bit caller reads the whole quadword.
-     *
-     * @param {number} address @param {number} value
-     */
-    const setPointer = (address, value)=>{
-        const out = new Uint8Array(shape.pointer);
-        new DataView(out.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, out);
-    };
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(address, 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-    /** @param {number} address @param {number} value */
-    const setDword = (address, value)=>{
-        const out = new Uint8Array(4);
-        new DataView(out.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, out);
-    };
+    const { guest } = host;
+    const shape = certificateLayout(guest.pointerSize);
     /** @param {number} code @param {number} [value] */
     const fail = (code, value = 0)=>{
         host.setLastError(code);
@@ -401,7 +406,7 @@ export function createCertificateFunctions(host){
      * @param {Certificate} certificate @param {number} store
      */
     const makeContext = (certificate, store)=>{
-        const layout = new Layout();
+        const layout = new Layout(shape.pointer);
         const { context: C, info: I, extension: E, blobData } = shape;
         const context = layout.reserve(C.size);
         const info = layout.reserve(I.size);
@@ -456,7 +461,7 @@ export function createCertificateFunctions(host){
         {
             return 0;
         }
-        host.writeMemory(base, layout.build(base, values));
+        guest.setBytes(base, layout.build(base, values));
         contexts.set(base, { certificate, refs: 1, store });
         return base;
     };
@@ -724,7 +729,8 @@ export function createCertificateFunctions(host){
      * @param {number} chainError @param {number} flags
      */
     const makeChainContext = (elements, chainError, flags)=>{
-        const layout = new Layout();
+        // Laid out as a 32-bit process has it, at either width.
+        const layout = new Layout(4);
         /** @type {Map<number, number>} */
         const values = new Map();
         const context = layout.reserve(CHAIN_CONTEXT_SIZE);
@@ -759,23 +765,24 @@ export function createCertificateFunctions(host){
         {
             return 0;
         }
-        host.writeMemory(base, layout.build(base, values));
+        guest.setBytes(base, layout.build(base, values));
         chains.set(base, { refs: 1, elements: elements.map(element=>element.address),
             errors: elements.map(element=>element.error), error });
         return base;
     };
 
     /** A store's handle as given, or null. @param {number} handle */
-    const storeOf = handle=>stores.get(handle >>> 0) ?? null;
+    const storeOf = handle=>stores.get(handle) ?? null;
 
     /**
      * The store name `pvPara` points to, in the width the provider says.
      *
      * @param {number} provider @param {number} pointer
      */
-    const storeName = (provider, pointer)=>(pointer === 0 ? ''
-        : provider === PROVIDER.SYSTEM_A || provider === PROVIDER.SYSTEM_REGISTRY_A
-            ? host.readCString(pointer, 260) : host.readWideString(pointer, 260 * 2));
+    const storeName = (provider, pointer)=>{
+        const wide = provider !== PROVIDER.SYSTEM_A && provider !== PROVIDER.SYSTEM_REGISTRY_A;
+        return pointer === 0 ? '' : guest.text(pointer, wide, wide ? 260 * 2 : 260);
+    };
 
     /** CertOpenStore's work, the provider already a number. */
     /** @param {number} provider @param {number} flags @param {number} parameter */
@@ -859,7 +866,7 @@ export function createCertificateFunctions(host){
         }
         if (result === 0)
         {
-            result = makeContext(certificate, handle >>> 0);
+            result = makeContext(certificate, handle);
             if (result === 0)
             {
                 return fail(ERROR_NOT_ENOUGH_MEMORY);
@@ -868,7 +875,7 @@ export function createCertificateFunctions(host){
         }
         if (out !== 0)
         {
-            setPointer(out, duplicate(result));
+            guest.setPtr(out, duplicate(result));
         }
         return 1;
     };
@@ -881,7 +888,7 @@ export function createCertificateFunctions(host){
         }
         try
         {
-            return parseCertificate(host.readMemory(pointer, length).slice());
+            return parseCertificate(guest.snapshot(pointer, length));
         }
         catch (e){
             if (!(e instanceof DerError))
@@ -903,7 +910,7 @@ export function createCertificateFunctions(host){
     let nextMessage = MESSAGE_BASE;
 
     /** A context's certificate, or null. @param {number} address */
-    const certificateAt = address=>contexts.get(address >>> 0)?.certificate ?? null;
+    const certificateAt = address=>contexts.get(address)?.certificate ?? null;
 
     /** @param {number} address @returns {Map<number, any>} */
     const propertiesOf = address=>{
@@ -1035,9 +1042,9 @@ export function createCertificateFunctions(host){
             case NAME_TYPE.EMAIL:
                 return altText(1) ?? attribute(EMAIL) ?? '';
             case NAME_TYPE.RDN:
-                return nameToString(encoded, para === 0 ? NAME_STR.X500 : dword(para));
+                return nameToString(encoded, para === 0 ? NAME_STR.X500 : guest.u32(para));
             case NAME_TYPE.ATTR:
-                return attribute(para === 0 ? '2.5.4.3' : host.readCString(para, 128)) ?? '';
+                return attribute(para === 0 ? '2.5.4.3' : guest.cstr(para, 128)) ?? '';
             case NAME_TYPE.FRIENDLY_DISPLAY: {
                 const friendly = propertiesOf(address).get(PROP.FRIENDLY_NAME);
                 if (friendly instanceof Uint8Array && friendly.length >= 2)
@@ -1082,11 +1089,7 @@ export function createCertificateFunctions(host){
         const nameOfInfo = certificate=>(which === CERT_INFO_ISSUER_FLAG
             ? certificate.issuer : certificate.subject);
         /** @param {number} at */
-        const blob = at=>{
-            const size = dword(at);
-            return size === 0 ? new Uint8Array(0)
-                : host.readMemory(dword(at + shape.blobData), size).slice();
-        };
+        const blob = at=>blobBytes(guest, at);
         switch (compare)
         {
             case COMPARE.ANY:
@@ -1110,7 +1113,7 @@ export function createCertificateFunctions(host){
             case COMPARE.NAME_STR_A:
             case COMPARE.NAME_STR_W: {
                 const wanted = (compare === COMPARE.NAME_STR_W
-                    ? host.readWideString(para, 1024 * 2) : host.readCString(para, 1024))
+                    ? guest.wstr(para, 1024 * 2) : guest.cstr(para, 1024))
                     .toLowerCase();
                 return address=>{
                     try
@@ -1143,8 +1146,8 @@ export function createCertificateFunctions(host){
             }
             case COMPARE.SUBJECT_CERT: {
                 // A CERT_INFO naming the certificate by issuer and serial number.
-                const issuer = blob(para + 24);
-                const serial = blob(para + 4).reverse();
+                const issuer = blob(para + shape.info.issuer);
+                const serial = blob(para + shape.info.serial).reverse();
                 return address=>{
                     const candidate = /** @type {Certificate} */ (certificateAt(address));
                     return sameBytes(candidate.issuer, issuer)
@@ -1152,15 +1155,12 @@ export function createCertificateFunctions(host){
                 };
             }
             case COMPARE.PUBLIC_KEY: {
-                const bits = blob(para + 12);
+                const bits = blob(para + shape.publicKey.bits);
                 return address=>sameBytes(
                     /** @type {Certificate} */ (certificateAt(address)).publicKeyBits.bits, bits);
             }
             case COMPARE.ENHKEY_USAGE: {
-                const count = para === 0 ? 0 : dword(para);
-                const list = para === 0 ? 0 : dword(para + 4);
-                const usages = Array.from({ length: Math.min(count, 64) },
-                    (_, i)=>host.readCString(dword(list + i * 4), 128));
+                const usages = para === 0 ? [] : usagesAt(guest, para);
                 return address=>{
                     const allowed = /** @type {Certificate} */ (certificateAt(address))
                         .extendedKeyUsage;
@@ -1216,16 +1216,16 @@ export function createCertificateFunctions(host){
         const length = (typeof bytes === 'function' ? bytes(0) : bytes).length;
         if (out === 0)
         {
-            setDword(size, length);
+            guest.set32(size, length);
             return 1;
         }
-        if (dword(size) < length)
+        if (guest.u32(size) < length)
         {
-            setDword(size, length);
+            guest.set32(size, length);
             return fail(ERROR_MORE_DATA);
         }
-        host.writeMemory(out, typeof bytes === 'function' ? bytes(out) : bytes);
-        setDword(size, length);
+        guest.setBytes(out, typeof bytes === 'function' ? bytes(out) : bytes);
+        guest.set32(size, length);
         return 1;
     };
 
@@ -1347,19 +1347,16 @@ export function createCertificateFunctions(host){
     const getNameString = wide=>({
         argBytes: 24,
         handler: (/** @type {number[]} */ [address, type, flags, para, out, count])=>{
-            if (!contexts.has(wholeAddress(address)))
+            if (!contexts.has(address))
             {
                 return fail(E_INVALIDARG);
             }
-            const text = nameOf(wholeAddress(address), type >>> 0, flags >>> 0, wholeAddress(para));
-            if ((out >>> 0) === 0 || (count >>> 0) === 0)
+            const text = nameOf(address, type >>> 0, flags >>> 0, para);
+            if (!out || (count >>> 0) === 0)
             {
                 return text.length + 1;
             }
-            const kept = text.slice(0, (count >>> 0) - 1);
-            host.writeMemory(wholeAddress(out), wide ? wideBytes(kept)
-                : Uint8Array.from([...kept, '\0'], ch=>ch.charCodeAt(0) & 0xff));
-            return kept.length + 1;
+            return guest.setText(out, text, wide, count >>> 0) + 1;
         },
     });
 
@@ -1384,10 +1381,10 @@ export function createCertificateFunctions(host){
         CertOpenStore: {
             argBytes: 20,
             handler: (/** @type {number[]} */ [provider, , , flags, parameter])=>{
-                const which = wholeAddress(provider) < 0x10000 ? wholeAddress(provider)
-                    : PROVIDER_NAMES.get(host.readCString(wholeAddress(provider),
+                const which = provider < 0x10000 ? provider
+                    : PROVIDER_NAMES.get(guest.cstr(provider,
                         64).toLowerCase()) ?? -1;
-                return openStore(which, flags >>> 0, wholeAddress(parameter));
+                return openStore(which, flags >>> 0, parameter);
             },
         },
 
@@ -1395,14 +1392,14 @@ export function createCertificateFunctions(host){
         CertOpenSystemStoreA: {
             argBytes: 8,
             handler: (/** @type {number[]} */ [, name])=>
-                openStore(PROVIDER.SYSTEM_A, 0, wholeAddress(name)),
+                openStore(PROVIDER.SYSTEM_A, 0, name),
         },
 
         /** HCERTSTORE CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv, LPCWSTR szSubsystemProtocol) */
         CertOpenSystemStoreW: {
             argBytes: 8,
             handler: (/** @type {number[]} */ [, name])=>
-                openStore(PROVIDER.SYSTEM_W, 0, wholeAddress(name)),
+                openStore(PROVIDER.SYSTEM_W, 0, name),
         },
 
         /** HCERTSTORE CertDuplicateStore(HCERTSTORE hCertStore) */
@@ -1427,7 +1424,7 @@ export function createCertificateFunctions(host){
         CertCloseStore: {
             argBytes: 8,
             handler: (/** @type {number[]} */ [handle])=>
-                ((handle >>> 0) === 0 || closeStore(handle >>> 0) ? 1 : fail(ERROR_INVALID_HANDLE)),
+                (!handle || closeStore(handle) ? 1 : fail(ERROR_INVALID_HANDLE)),
         },
 
         /** BOOL CertAddStoreToCollection(HCERTSTORE hCollectionStore, HCERTSTORE hSiblingStore, DWORD, DWORD) */
@@ -1454,11 +1451,11 @@ export function createCertificateFunctions(host){
             returns: 'pointer',
             argBytes: 12,
             handler: (/** @type {number[]} */ [encodingType, pointer, length])=>{
-                if (wholeAddress(pointer) === 0)
+                if (!pointer)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const certificate = readCertificate(encodingType >>> 0, wholeAddress(pointer),
+                const certificate = readCertificate(encodingType >>> 0, pointer,
                     length >>> 0);
                 if (!certificate)
                 {
@@ -1472,16 +1469,16 @@ export function createCertificateFunctions(host){
         CertDuplicateCertificateContext: {
             returns: 'pointer',
             argBytes: 4,
-            handler: (/** @type {number[]} */ [address])=>duplicate(wholeAddress(address)),
+            handler: (/** @type {number[]} */ [address])=>duplicate(address),
         },
 
         /** BOOL CertFreeCertificateContext(PCCERT_CONTEXT pCertContext); TRUE for NULL. */
         CertFreeCertificateContext: {
             argBytes: 4,
             handler: (/** @type {number[]} */ [address])=>{
-                if (wholeAddress(address) !== 0)
+                if (address !== 0)
                 {
-                    release(wholeAddress(address));
+                    release(address);
                 }
                 return 1;
             },
@@ -1497,13 +1494,13 @@ export function createCertificateFunctions(host){
         CertAddCertificateContextToStore: {
             argBytes: 16,
             handler: (/** @type {number[]} */ [handle, address, disposition, out])=>{
-                const context = contexts.get(wholeAddress(address));
+                const context = contexts.get(address);
                 if (!context)
                 {
                     return fail(E_INVALIDARG);
                 }
                 return addToStore(handle, context.certificate, disposition >>> 0,
-                    wholeAddress(out));
+                    out);
             },
         },
 
@@ -1516,13 +1513,13 @@ export function createCertificateFunctions(host){
             argBytes: 24,
             handler: (/** @type {number[]} */ [handle, encodingType, pointer, length,
                 disposition, out])=>{
-                const certificate = wholeAddress(pointer) === 0 ? null
-                    : readCertificate(encodingType >>> 0, wholeAddress(pointer), length >>> 0);
+                const certificate = !pointer ? null
+                    : readCertificate(encodingType >>> 0, pointer, length >>> 0);
                 if (!certificate)
                 {
                     return fail(CRYPT_E_ASN1_BADTAG);
                 }
-                return addToStore(handle, certificate, disposition >>> 0, wholeAddress(out));
+                return addToStore(handle, certificate, disposition >>> 0, out);
             },
         },
 
@@ -1541,12 +1538,12 @@ export function createCertificateFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const members = membersOf(handle >>> 0);
+                const members = membersOf(handle);
                 let at = 0;
-                if (wholeAddress(previous) !== 0)
+                if (previous !== 0)
                 {
-                    const was = members.indexOf(wholeAddress(previous));
-                    release(wholeAddress(previous));
+                    const was = members.indexOf(previous);
+                    release(previous);
                     at = was < 0 ? members.length : was + 1;
                 }
                 return at < members.length ? duplicate(members[at]) : fail(CRYPT_E_NOT_FOUND);
@@ -1566,47 +1563,39 @@ export function createCertificateFunctions(host){
             argBytes: 32,
             handler: (/** @type {number[]} */ [engineHandle, address, timePointer, additional,
                 parameters, flags, , out])=>{
-                const context = contexts.get(wholeAddress(address));
-                if (!context || wholeAddress(out) === 0 || wholeAddress(parameters) === 0)
+                const context = contexts.get(address);
+                if (!context || !out || !parameters)
                 {
                     return fail(E_INVALIDARG);
                 }
                 let time = host.now();
-                if (wholeAddress(timePointer) !== 0)
+                if (timePointer !== 0)
                 {
-                    const ticks = BigInt(dword(wholeAddress(timePointer)))
-                        | (BigInt(dword(wholeAddress(timePointer) + 4)) << 32n);
-                    time = Number(ticks / 10000n - 11644473600000n);
+                    time = Number(guest.u64(timePointer) / 10000n - 11644473600000n);
                 }
-                // CERT_CHAIN_PARA.RequestedUsage: dwType, then CERT_ENHKEY_USAGE.
-                const kind = dword(wholeAddress(parameters) + 4);
-                const count = dword(wholeAddress(parameters) + 8);
-                const list = dword(wholeAddress(parameters) + 12);
-                /** @type {string[]} */
-                const usages = [];
-                for (let i = 0; i < (list === 0 ? 0 : Math.min(count, 64)); i++)
-                {
-                    usages.push(host.readCString(dword(list + i * 4), 128));
-                }
+                // CERT_CHAIN_PARA.RequestedUsage: dwType, then CERT_ENHKEY_USAGE,
+                // on an eight-byte boundary at either width.
+                const kind = guest.u32(parameters + 4);
+                const usages = usagesAt(guest, parameters + 8);
                 // HCCE_CURRENT_USER and HCCE_LOCAL_MACHINE (0 and 1) are the
                 // default engine; one CertCreateCertificateChainEngine made
                 // adds its stores and may trust a root store of its own.
-                const engine = engines.get(engineHandle >>> 0);
+                const engine = engines.get(engineHandle);
                 const pool = [...membersOf(context.store),
-                    ...(additional >>> 0) === 0 ? [] : membersOf(additional >>> 0),
+                    ...additional ? membersOf(additional) : [],
                     ...(engine?.additional ?? []).flatMap(one=>membersOf(one))];
-                const { elements, chainError } = buildChain(wholeAddress(address),
-                    pool.filter(one=>one !== wholeAddress(address)), time,
+                const { elements, chainError } = buildChain(address,
+                    pool.filter(one=>one !== address), time,
                     { and: kind === 0, usages }, flags >>> 0, engine?.exclusiveRoot);
                 // The leaf's element holds a reference of its own, as the others do.
-                duplicate(wholeAddress(address));
+                duplicate(address);
                 const chain = makeChainContext(elements, chainError, flags >>> 0);
                 if (chain === 0)
                 {
                     elements.forEach(element=>release(element.address));
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
-                setPointer(wholeAddress(out), chain);
+                guest.setPtr(out, chain);
                 return 1;
             },
         },
@@ -1616,13 +1605,13 @@ export function createCertificateFunctions(host){
             returns: 'pointer',
             argBytes: 4,
             handler: (/** @type {number[]} */ [address])=>{
-                const chain = chains.get(wholeAddress(address));
+                const chain = chains.get(address);
                 if (!chain)
                 {
                     return 0;
                 }
                 chain.refs++;
-                return wholeAddress(address);
+                return address;
             },
         },
 
@@ -1630,7 +1619,7 @@ export function createCertificateFunctions(host){
         CertFreeCertificateChain: {
             argBytes: 4,
             handler: (/** @type {number[]} */ [address])=>{
-                freeChain(wholeAddress(address));
+                freeChain(address);
                 return 0;
             },
         },
@@ -1647,32 +1636,31 @@ export function createCertificateFunctions(host){
         CertVerifyCertificateChainPolicy: {
             argBytes: 16,
             handler: (/** @type {number[]} */ [policy, address, parameters, status])=>{
-                const chain = chains.get(wholeAddress(address));
-                if (!chain || wholeAddress(status) === 0)
+                const chain = chains.get(address);
+                if (!chain || !status)
                 {
                     return fail(E_INVALIDARG);
                 }
-                const which = wholeAddress(policy);
+                const which = policy;
                 if (!/** @type {number[]} */ (Object.values(POLICY)).includes(which))
                 {
                     host.divergence?.('CertVerifyCertificateChainPolicy',
                         `policy ${which} is not provided`);
                     return fail(CRYPT_E_NOT_FOUND);
                 }
-                const flags = wholeAddress(parameters) === 0 ? 0 : dword(wholeAddress(parameters)
-                    + 4);
-                const extra = wholeAddress(parameters) === 0 ? 0 : dword(wholeAddress(parameters)
-                    + 8);
+                // CERT_CHAIN_POLICY_PARA: cbSize, dwFlags, pvExtraPolicyPara.
+                const flags = parameters ? guest.u32(parameters + 4) : 0;
+                const extra = parameters ? guest.ptr(parameters + 8) : 0;
                 let ignore = 0;
                 /** @type {string | null} */
                 let serverName = null;
                 let client = false;
                 if (which === POLICY.SSL && extra !== 0)
                 {
-                    client = dword(extra + 4) === AUTHTYPE_CLIENT;
-                    ignore = dword(extra + 8);
-                    const name = dword(extra + 12);
-                    serverName = name === 0 ? null : host.readWideString(name, 1024 * 2);
+                    client = guest.u32(extra + 4) === AUTHTYPE_CLIENT;
+                    ignore = guest.u32(extra + 8);
+                    const name = guest.u32(extra + 12);
+                    serverName = name === 0 ? null : guest.wstr(name, 1024 * 2);
                 }
                 const { errors, error: chainError } = chain;
                 /** The first element with `bit`, or -1. @param {number} bit */
@@ -1730,9 +1718,9 @@ export function createCertificateFunctions(host){
                         verdict = [CERT_E_WRONG_USAGE, 0];
                     }
                 }
-                setDword(wholeAddress(status) + 4, verdict[0]);
-                setDword(wholeAddress(status) + 8, verdict[0] === 0 || verdict[1] < 0 ? -1 : 0);
-                setDword(wholeAddress(status) + 12, verdict[0] === 0 ? -1 : verdict[1]);
+                guest.set32(status + 4, verdict[0]);
+                guest.set32(status + 8, verdict[0] === 0 || verdict[1] < 0 ? -1 : 0);
+                guest.set32(status + 12, verdict[0] === 0 ? -1 : verdict[1]);
                 return 1;
             },
         },
@@ -1751,23 +1739,23 @@ export function createCertificateFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const matches = matcherFor(type >>> 0, wholeAddress(para), flags >>> 0);
+                const matches = matcherFor(type >>> 0, para, flags >>> 0);
                 if (!matches)
                 {
                     host.divergence?.('CertFindCertificateInStore',
                         `find type 0x${(type >>> 0).toString(16)} is not provided`);
-                    if (wholeAddress(previous) !== 0)
+                    if (previous !== 0)
                     {
-                        release(wholeAddress(previous));
+                        release(previous);
                     }
                     return fail(CRYPT_E_NOT_FOUND);
                 }
-                const members = membersOf(handle >>> 0);
+                const members = membersOf(handle);
                 let at = 0;
-                if (wholeAddress(previous) !== 0)
+                if (previous !== 0)
                 {
-                    const was = members.indexOf(wholeAddress(previous));
-                    release(wholeAddress(previous));
+                    const was = members.indexOf(previous);
+                    release(previous);
                     at = was < 0 ? members.length : was + 1;
                 }
                 for (; at < members.length; at++)
@@ -1798,18 +1786,18 @@ export function createCertificateFunctions(host){
         CertGetCertificateContextProperty: {
             argBytes: 16,
             handler: (/** @type {number[]} */ [address, id, out, size])=>{
-                if (!contexts.has(wholeAddress(address)) || wholeAddress(size) === 0)
+                if (!contexts.has(address) || !size)
                 {
                     return fail(E_INVALIDARG);
                 }
-                const bytes = propertyBytes(wholeAddress(address), id >>> 0, wholeAddress(out));
+                const bytes = propertyBytes(address, id >>> 0, out);
                 if (!bytes)
                 {
                     return fail(CRYPT_E_NOT_FOUND);
                 }
                 return answer(at=>/** @type {Uint8Array} */ (
-                    propertyBytes(wholeAddress(address), id >>> 0,
-                        at)), wholeAddress(out), wholeAddress(size));
+                    propertyBytes(address, id >>> 0,
+                        at)), out, size);
             },
         },
 
@@ -1824,29 +1812,27 @@ export function createCertificateFunctions(host){
         CertSetCertificateContextProperty: {
             argBytes: 16,
             handler: (/** @type {number[]} */ [address, id, , data])=>{
-                if (!contexts.has(wholeAddress(address)))
+                if (!contexts.has(address))
                 {
                     return fail(E_INVALIDARG);
                 }
-                const properties = propertiesOf(wholeAddress(address));
-                if (wholeAddress(data) === 0)
+                const properties = propertiesOf(address);
+                if (!data)
                 {
                     properties.delete(id >>> 0);
                     return 1;
                 }
                 if ((id >>> 0) === PROP.KEY_PROV_INFO)
                 {
-                    const at = wholeAddress(data);
+                    const at = data;
                     const text = (/** @type {number} */ pointer)=>(pointer === 0 ? null
-                        : host.readWideString(pointer, 1024 * 2));
-                    properties.set(PROP.KEY_PROV_INFO, { container: text(dword(at)),
-                        provider: text(dword(at + 4)), type: dword(at + 8),
-                        flags: dword(at + 12), keySpec: dword(at + 24) });
+                        : guest.wstr(pointer, 1024 * 2));
+                    properties.set(PROP.KEY_PROV_INFO, { container: text(guest.u32(at)),
+                        provider: text(guest.u32(at + 4)), type: guest.u32(at + 8),
+                        flags: guest.u32(at + 12), keySpec: guest.u32(at + 24) });
                     return 1;
                 }
-                const length = dword(wholeAddress(data));
-                properties.set(id >>> 0, length === 0 ? new Uint8Array(0)
-                    : host.readMemory(dword(wholeAddress(data) + 4), length).slice());
+                properties.set(id >>> 0, blobBytes(guest, data));
                 return 1;
             },
         },
@@ -1858,9 +1844,7 @@ export function createCertificateFunctions(host){
         CertCompareCertificateName: {
             argBytes: 12,
             handler: (/** @type {number[]} */ [, first, second])=>{
-                /** @param {number} at */
-                const blob = at=>host.readMemory(dword(at + 4), dword(at)).slice();
-                return sameBytes(blob(wholeAddress(first)), blob(wholeAddress(second))) ? 1 : 0;
+                return sameBytes(blobBytes(guest, first), blobBytes(guest, second)) ? 1 : 0;
             },
         },
 
@@ -1872,15 +1856,13 @@ export function createCertificateFunctions(host){
         CertVerifyTimeValidity: {
             argBytes: 8,
             handler: (/** @type {number[]} */ [timePointer, info])=>{
-                const ticksAt = (/** @type {number} */ at)=>BigInt(dword(at))
-                    | (BigInt(dword(at + 4)) << 32n);
-                const now = wholeAddress(timePointer) !== 0 ? ticksAt(wholeAddress(timePointer))
+                const now = timePointer !== 0 ? guest.u64(timePointer)
                     : (BigInt(Math.round(host.now())) + 11644473600000n) * 10000n;
-                if (now < ticksAt(wholeAddress(info) + 32))
+                if (now < guest.u64(info + shape.info.notBefore))
                 {
                     return -1;
                 }
-                return now > ticksAt(wholeAddress(info) + 40) ? 1 : 0;
+                return now > guest.u64(info + shape.info.notAfter) ? 1 : 0;
             },
         },
 
@@ -1895,15 +1877,15 @@ export function createCertificateFunctions(host){
             argBytes: 16,
             handler: (/** @type {number[]} */ [address, flags, out, size])=>{
                 const certificate = certificateAt(address);
-                if (!certificate || wholeAddress(size) === 0)
+                if (!certificate || !size)
                 {
                     return fail(E_INVALIDARG);
                 }
                 const fromExtension = ((flags >>> 0) & CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG) !== 0
                     ? null : certificate.extendedKeyUsage;
                 const usages = fromExtension ?? [];
-                const result = answer(at=>enhancedKeyUsage(usages, at), wholeAddress(out),
-                    wholeAddress(size));
+                const result = answer(at=>enhancedKeyUsage(usages, at), out,
+                    size);
                 if (result === 1 && fromExtension === null)
                 {
                     host.setLastError(CRYPT_E_NOT_FOUND);
@@ -1922,18 +1904,16 @@ export function createCertificateFunctions(host){
         CertGetIntendedKeyUsage: {
             argBytes: 16,
             handler: (/** @type {number[]} */ [, info, out, length])=>{
-                const count = dword(wholeAddress(info) + shape.info.extensionCount);
-                const list = dword(wholeAddress(info) + shape.info.extensions);
+                const count = guest.u32(info + shape.info.extensionCount);
+                const list = guest.ptr(info + shape.info.extensions);
                 for (let i = 0; i < Math.min(count, 256); i++)
                 {
                     const at = list + i * shape.extension.size;
-                    if (host.readCString(dword(at), 64) !== '2.5.29.15')
+                    if (guest.cstr(guest.ptr(at), 64) !== '2.5.29.15')
                     {
                         continue;
                     }
-                    const value = host.readMemory(
-                        dword(at + shape.extension.value + shape.blobData),
-                        dword(at + shape.extension.value)).slice();
+                    const value = blobBytes(guest, at + shape.extension.value);
                     let bits;
                     try
                     {
@@ -1949,13 +1929,13 @@ export function createCertificateFunctions(host){
                     // The bits, and zeros to the buffer's length: made as they
                     // are written, so a length the buffer does not have faults
                     // where it ends.
-                    writeMade(host.writeMemory, wholeAddress(out), length >>> 0, (chunk, offset)=>{
+                    guest.setMade(out, length >>> 0, (chunk, offset)=>{
                         chunk.fill(0);
                         chunk.set(bits.subarray(offset, offset + chunk.length));
                     });
                     return 1;
                 }
-                writeZeros(host.writeMemory, wholeAddress(out), length >>> 0);
+                guest.fill(out, 0, length >>> 0);
                 host.setLastError(0);
                 return 0;
             },
@@ -1969,15 +1949,15 @@ export function createCertificateFunctions(host){
             returns: 'pointer',
             argBytes: 12,
             handler: (/** @type {number[]} */ [oid, count, list])=>{
-                if (wholeAddress(oid) === 0)
+                if (!oid)
                 {
                     return fail(E_INVALIDARG);
                 }
-                const wanted = host.readCString(wholeAddress(oid), 128);
+                const wanted = guest.cstr(oid, 128);
                 for (let i = 0; i < Math.min(count >>> 0, 256); i++)
                 {
-                    const at = wholeAddress(list) + i * shape.extension.size;
-                    if (host.readCString(dword(at), 128) === wanted)
+                    const at = list + i * shape.extension.size;
+                    if (guest.cstr(guest.ptr(at), 128) === wanted)
                     {
                         return at;
                     }
@@ -2015,14 +1995,14 @@ export function createCertificateFunctions(host){
         CertCreateCertificateChainEngine: {
             argBytes: 8,
             handler: (/** @type {number[]} */ [config, out])=>{
-                if (wholeAddress(config) === 0 || wholeAddress(out) === 0)
+                if (!config || !out)
                 {
                     return fail(E_INVALIDARG);
                 }
-                const at = wholeAddress(config);
-                const size = dword(at);
-                const count = dword(at + 16);
-                const list = dword(at + 20);
+                const at = config;
+                const size = guest.u32(at);
+                const count = guest.u32(at + 16);
+                const list = guest.u32(at + 20);
                 const hold = (/** @type {number} */ handle)=>{
                     const store = storeOf(handle);
                     if (!store)
@@ -2033,12 +2013,13 @@ export function createCertificateFunctions(host){
                     return handleOf(store);
                 };
                 const additional = Array.from({ length: Math.min(count, 64) },
-                    (_, i)=>hold(dword(list + i * 4))).filter(handle=>handle !== 0);
-                const exclusiveRoot = size >= 44 && dword(at + 40) !== 0 ? hold(dword(at + 40)) : 0;
+                    (_, i)=>hold(guest.u32(list + i * 4))).filter(handle=>handle !== 0);
+                const exclusiveRoot = size >= 44 && guest.u32(at + 40) !== 0
+                    ? hold(guest.u32(at + 40)) : 0;
                 const engine = nextEngine;
                 nextEngine += 4;
                 engines.set(engine, { additional, exclusiveRoot });
-                setPointer(wholeAddress(out), engine);
+                guest.setPtr(out, engine);
                 return 1;
             },
         },
@@ -2047,10 +2028,10 @@ export function createCertificateFunctions(host){
         CertFreeCertificateChainEngine: {
             argBytes: 4,
             handler: (/** @type {number[]} */ [handle])=>{
-                const engine = engines.get(handle >>> 0);
+                const engine = engines.get(handle);
                 if (engine)
                 {
-                    engines.delete(handle >>> 0);
+                    engines.delete(handle);
                     [...engine.additional, engine.exclusiveRoot].filter(one=>one !== 0)
                         .forEach(closeStore);
                 }
@@ -2070,9 +2051,9 @@ export function createCertificateFunctions(host){
             returns: 'pointer',
             argBytes: 24,
             handler: (/** @type {number[]} */ [, , , , , previous])=>{
-                if (wholeAddress(previous) !== 0)
+                if (previous !== 0)
                 {
-                    freeChain(wholeAddress(previous));
+                    freeChain(previous);
                 }
                 return fail(CRYPT_E_NOT_FOUND);
             },
@@ -2140,13 +2121,11 @@ export function createCertificateFunctions(host){
                 let bytes;
                 if ((objectType >>> 0) === QUERY_OBJECT.BLOB)
                 {
-                    const size = dword(wholeAddress(object));
-                    bytes = size === 0 ? new Uint8Array(0)
-                        : host.readMemory(dword(wholeAddress(object) + 4), size).slice();
+                    bytes = blobBytes(guest, object);
                 }
                 else if ((objectType >>> 0) === QUERY_OBJECT.FILE)
                 {
-                    bytes = host.readFile?.(host.readWideString(wholeAddress(object),
+                    bytes = host.readFile?.(guest.wstr(object,
                         1024 * 2)) ?? null;
                     if (!bytes)
                     {
@@ -2165,9 +2144,9 @@ export function createCertificateFunctions(host){
                     }
                     /** @param {number} at @param {number} value */
                     const put = (at, value)=>{
-                        if ((at >>> 0) !== 0)
+                        if (at !== 0)
                         {
-                            setDword(at >>> 0, value);
+                            guest.set32(at, value);
                         }
                     };
                     put(encodingOut, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING);
@@ -2175,7 +2154,7 @@ export function createCertificateFunctions(host){
                     put(formatOut, found.format);
                     const certificates = 'certificate' in found && found.certificate
                         ? [found.certificate] : found.signed?.certificates ?? [];
-                    if (wholeAddress(storeOut) !== 0)
+                    if (storeOut !== 0)
                     {
                         const store = handleOf({ refs: 1, held: [] });
                         for (const certificate of certificates)
@@ -2186,25 +2165,25 @@ export function createCertificateFunctions(host){
                             /** @type {Store} */ (storeOf(store)).held.push(address);
                             }
                         }
-                        setPointer(wholeAddress(storeOut), store);
+                        guest.setPtr(storeOut, store);
                     }
-                    if (wholeAddress(messageOut) !== 0)
+                    if (messageOut !== 0)
                     {
                         if (found.signed && found.message)
                         {
                             const handle = nextMessage;
                             nextMessage += 4;
                             messages.set(handle, { ...found.signed, der: found.message });
-                            setPointer(wholeAddress(messageOut), handle);
+                            guest.setPtr(messageOut, handle);
                         }
                         else
                         {
-                            setPointer(wholeAddress(messageOut), 0);
+                            guest.setPtr(messageOut, 0);
                         }
                     }
-                    if (wholeAddress(contextOut) !== 0)
+                    if (contextOut !== 0)
                     {
-                        setPointer(wholeAddress(contextOut), found.type === CONTENT.CERT
+                        guest.setPtr(contextOut, found.type === CONTENT.CERT
                             ? makeContext(certificates[0], 0) : 0);
                     }
                     return 1;
@@ -2232,39 +2211,36 @@ export function createCertificateFunctions(host){
         CryptMsgGetParam: {
             argBytes: 20,
             handler: (/** @type {number[]} */ [handle, type, index, out, size])=>{
-                const message = messages.get(handle >>> 0);
-                if (!message || wholeAddress(size) === 0)
+                const message = messages.get(handle);
+                if (!message || !size)
                 {
                     return fail(E_INVALIDARG);
                 }
-                const word = (/** @type {number} */ value)=>{
-                    const bytes = new Uint8Array(4);
-                    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-                    return bytes;
-                };
+                /** A DWORD's bytes. @param {number} value */
+                const counted = value=>new Uint8Array(Uint32Array.of(value).buffer);
                 switch (type >>> 0)
                 {
                     case MSG_PARAM.TYPE:
-                        return answer(word(CMSG_SIGNED), wholeAddress(out), wholeAddress(size));
+                        return answer(counted(CMSG_SIGNED), out, size);
                     case MSG_PARAM.CONTENT:
                         return answer(message.content ? contentsOf(message.content)
-                            : new Uint8Array(0), wholeAddress(out), wholeAddress(size));
+                            : new Uint8Array(0), out, size);
                     case MSG_PARAM.SIGNER_COUNT:
-                        return answer(word(message.signers.length), wholeAddress(out),
-                            wholeAddress(size));
+                        return answer(counted(message.signers.length), out,
+                            size);
                     case MSG_PARAM.CERT_COUNT:
-                        return answer(word(message.certificates.length), wholeAddress(out),
-                            wholeAddress(size));
+                        return answer(counted(message.certificates.length), out,
+                            size);
                     case MSG_PARAM.CERT: {
                         const certificate = message.certificates[index >>> 0];
-                        return certificate ? answer(certificate.encoded, wholeAddress(out),
-                            wholeAddress(size))
+                        return certificate ? answer(certificate.encoded, out,
+                            size)
                             : fail(CRYPT_E_INVALID_INDEX);
                     }
                     case MSG_PARAM.SIGNER_INFO: {
                         const signer = message.signers[index >>> 0];
-                        return signer ? answer(at=>signerInfoBlock(signer, at), wholeAddress(out),
-                            wholeAddress(size)) : fail(CRYPT_E_INVALID_INDEX);
+                        return signer ? answer(at=>signerInfoBlock(signer, at), out,
+                            size) : fail(CRYPT_E_INVALID_INDEX);
                     }
                     case MSG_PARAM.SIGNER_CERT_INFO: {
                         const signer = message.signers[index >>> 0];
@@ -2275,18 +2251,17 @@ export function createCertificateFunctions(host){
                         return answer(at=>{
                             const serial = Uint8Array.from(signer.serial).reverse();
                             const { info: I, blobData } = shape;
-                            const out2 = new Uint8Array(I.size + serial.length
+                            const made = new Uint8Array(I.size + serial.length
                                 + signer.issuer.length);
-                            const view = new DataView(out2.buffer);
-                            view.setUint32(I.serial, serial.length, true);
-                            view.setUint32(I.serial + blobData, at + I.size, true);
-                            view.setUint32(I.issuer, signer.issuer.length, true);
-                            view.setUint32(I.issuer + blobData, at + I.size + serial.length,
-                                true);
-                            out2.set(serial, I.size);
-                            out2.set(signer.issuer, I.size + serial.length);
-                            return out2;
-                        }, wholeAddress(out), wholeAddress(size));
+                            const port = bufferPort(made, shape.pointer);
+                            port.set32(I.serial, serial.length);
+                            port.setPtr(I.serial + blobData, at + I.size);
+                            port.set32(I.issuer, signer.issuer.length);
+                            port.setPtr(I.issuer + blobData, at + I.size + serial.length);
+                            made.set(serial, I.size);
+                            made.set(signer.issuer, I.size + serial.length);
+                            return made;
+                        }, out, size);
                     }
                     default:
                         host.divergence?.('CryptMsgGetParam',
@@ -2312,7 +2287,7 @@ export function createCertificateFunctions(host){
         CryptMsgGetAndVerifySigner: {
             argBytes: 24,
             handler: (/** @type {number[]} */ [handle, , , flags, signerOut, indexAt])=>{
-                const message = messages.get(handle >>> 0);
+                const message = messages.get(handle);
                 if (!message)
                 {
                     return fail(E_INVALIDARG);
@@ -2322,7 +2297,7 @@ export function createCertificateFunctions(host){
                     return fail(CRYPT_E_NO_TRUSTED_SIGNER);
                 }
                 const only = ((flags >>> 0) & CMSG_USE_SIGNER_INDEX_FLAG) !== 0
-                    ? dword(wholeAddress(indexAt)) : -1;
+                    ? guest.u32(indexAt) : -1;
                 const covered = message.content ? signedContent(message.content)
                     : new Uint8Array(0);
                 for (let index = 0; index < message.signers.length; index++)
@@ -2338,13 +2313,13 @@ export function createCertificateFunctions(host){
                     {
                         continue;
                     }
-                    if (wholeAddress(signerOut) !== 0)
+                    if (signerOut !== 0)
                     {
-                        setPointer(wholeAddress(signerOut), makeContext(certificate, 0));
+                        guest.setPtr(signerOut, makeContext(certificate, 0));
                     }
-                    if (wholeAddress(indexAt) !== 0)
+                    if (indexAt !== 0)
                     {
-                        setDword(wholeAddress(indexAt), index);
+                        guest.set32(indexAt, index);
                     }
                     return 1;
                 }
@@ -2357,7 +2332,7 @@ export function createCertificateFunctions(host){
         CryptMsgClose: {
             argBytes: 4,
             handler: (/** @type {number[]} */ [handle])=>{
-                messages.delete(handle >>> 0);
+                messages.delete(handle);
                 return 1;
             },
         },
@@ -2378,8 +2353,7 @@ export function createCertificateFunctions(host){
                 let signed = null;
                 if ((subjectType >>> 0) === VERIFY_SUBJECT.BLOB)
                 {
-                    signed = host.readMemory(dword(wholeAddress(subject) + 4),
-                        dword(wholeAddress(subject))).slice();
+                    signed = blobBytes(guest, subject);
                 }
                 else if ((subjectType >>> 0) === VERIFY_SUBJECT.CERT)
                 {
@@ -2395,10 +2369,7 @@ export function createCertificateFunctions(host){
                 switch (issuerType >>> 0)
                 {
                     case VERIFY_ISSUER.PUBKEY: {
-                        // CERT_PUBLIC_KEY_INFO: the algorithm (12 bytes), then the key's bits.
-                        const bits = host.readMemory(dword(wholeAddress(issuer) + 16),
-                            dword(wholeAddress(issuer) + 12)).slice();
-                        key = rsaKeyFromBits(bits);
+                        key = rsaKeyFromBits(blobBytes(guest, issuer + shape.publicKey.bits));
                         break;
                     }
                     case VERIFY_ISSUER.CERT:
@@ -2406,7 +2377,7 @@ export function createCertificateFunctions(host){
                         break;
                     case VERIFY_ISSUER.CHAIN:
                         // CERT_CHAIN_ELEMENT: its context at +4.
-                        key = certificateAt(dword(wholeAddress(issuer) + 4))?.publicKey ?? null;
+                        key = certificateAt(guest.u32(issuer + 4))?.publicKey ?? null;
                         break;
                     default:
                         return fail(E_INVALIDARG);

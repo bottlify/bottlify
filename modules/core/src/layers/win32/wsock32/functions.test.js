@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createWinsockFunctions } from './functions.js';
 import { createSocketRegistry } from './sockets.js';
 import { createLoopbackAdapter } from './loopback.js';
@@ -46,7 +47,11 @@ const TIMEVAL = 0x600;
  */
 function fixture(/** @type {Record<string, any>} */ extra = {}){
     const bytes = new Uint8Array(0x40000);
-    let nextHeap = 0x800;
+    // A 64-bit process's memory may begin past 4 GiB (`at`), where an address
+    // cut to its low dword reaches nothing.
+    const { pointerSize = 4, at: base = 0, ...rest } = extra;
+    const guest = guestOver(bytes, pointerSize, [], 0, base);
+    let nextHeap = base + 0x800;
     let thread = { name: 'main' };
     /** @type {{ hwnd: number, message: number, wParam: number, lParam: number }[]} */
     const posted = [];
@@ -54,6 +59,7 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
     const signalled = [];
 
     const host = {
+        guest,
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -86,7 +92,7 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
         post: message=>posted.push(message),
         /** @param {number} handle */
         signalEvent: handle=>signalled.push(handle),
-        ...extra,
+        ...rest,
     };
 
     const winsock = createWinsockFunctions(host);
@@ -129,16 +135,17 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
  * A listening socket and a connected pair, through the guest surface.
  *
  * @param {ReturnType<typeof fixture>} fx
+ * @param {number} [base]  where the fixture's memory begins
  */
-function connected(fx){
+function connected(fx, base = 0){
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
-    assert.equal(fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]), 0);
+    writeSockaddr(fx.host.guest, base + NAME, { host: 0, port: PORT });
+    assert.equal(fx.call('bind', [server, base + NAME, SOCKADDR_IN_SIZE]), 0);
     assert.equal(fx.call('listen', [server, 5]), 0);
 
     const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    assert.equal(fx.call('connect', [client, NAME, SOCKADDR_IN_SIZE]), 0);
-    const accepted = fx.call('accept', [server, NAME2, 0]);
+    assert.equal(fx.call('connect', [client, base + NAME, SOCKADDR_IN_SIZE]), 0);
+    const accepted = fx.call('accept', [server, base + NAME2, 0]);
     return { server, client, accepted };
 }
 
@@ -195,7 +202,7 @@ test('the last error belongs to the thread that caused it', ()=>{
 test('an address goes out through bind and comes back through getsockname', ()=>{
     const fx = fixture();
     const socket = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0x7f000001, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
 
     assert.equal(fx.call('bind', [socket, NAME, SOCKADDR_IN_SIZE]), 0);
     assert.equal(fx.call('getsockname', [socket, NAME2, OUT]), 0);
@@ -208,7 +215,7 @@ test('an address goes out through bind and comes back through getsockname', ()=>
 test('a sockaddr shorter than one is refused rather than read', ()=>{
     const fx = fixture();
     const socket = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0x7f000001, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
     assert.equal(fx.call('bind', [socket, NAME, 4]), SOCKET_ERROR);
 });
 
@@ -257,7 +264,7 @@ test('a recv with nothing there waits, and a non-blocking one does not', async()
 test('a datagram round trip reports who sent it', async()=>{
     const fx = fixture();
     const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
 
     const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
@@ -273,7 +280,7 @@ test('a datagram round trip reports who sent it', async()=>{
 test('a datagram that does not fit hands over what did and then says so', async()=>{
     const fx = fixture();
     const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]);
     const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
 
@@ -505,7 +512,7 @@ test('inet_addr and inet_ntoa are inverses through guest memory', ()=>{
 test('AcceptEx hands the connection to the socket the caller supplied', ()=>{
     const fx = fixture();
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
 
@@ -527,7 +534,7 @@ test('a connection accepted by AcceptEx is not one that immediately hung up', as
     // on a connection that was just established.
     const fx = fixture();
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
 
@@ -759,7 +766,7 @@ test('SIO_GET_EXTENSION_FUNCTION_POINTER answers mswsock\'s export for each GUID
 test('WSAAsyncSelect posts FD_ACCEPT the moment a connection lands in the backlog', ()=>{
     const fx = fixture();
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
     const HWND = 0x9001, MSG = 0x8001;
@@ -808,7 +815,7 @@ test('FD_READ is level-triggered and only recv re-arms it', ()=>{
 test('WSAAsyncSelect delivers FD_CONNECT and then FD_WRITE when a connect succeeds', ()=>{
     const fx = fixture();
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
 
@@ -826,7 +833,7 @@ test('WSAAsyncSelect delivers FD_CONNECT and then FD_WRITE when a connect succee
 test('WSAAsyncSelect reports a refused connect through FD_CONNECT\'s error half', ()=>{
     const fx = fixture();
     const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT }); // nobody listens here
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT }); // nobody listens here
     const HWND = 0x9005, MSG = 0x8005;
     fx.call('WSAAsyncSelect', [client, HWND, MSG, FD_CONNECT]);
 
@@ -1222,7 +1229,7 @@ test('an operation on a socket tells its completion port, also one finished at o
 test('ConnectEx connects, sends its first bytes and completes on the socket\'s port', async()=>{
     const { fx, packets } = withPort();
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
     const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
@@ -1236,7 +1243,7 @@ test('ConnectEx connects, sends its first bytes and completes on the socket\'s p
     const accepted = fx.call('accept', [server, 0, 0]);
     assert.equal(await fx.call('recv', [accepted, BUFFER, 16, 0]), 3);
     assert.equal(fx.read(BUFFER, 3), 'hey');
-    writeSockaddr(fx.host.writeMemory, NAME2, { host: 0, port: PORT + 1 });
+    writeSockaddr(fx.host.guest, NAME2, { host: 0, port: PORT + 1 });
     assert.equal(fx.extension('ConnectEx', [fx.call('socket', [AF_INET, SOCK_STREAM, 0]), NAME2,
         SOCKADDR_IN_SIZE, 0, 0, 0, overlapped(fx)]), 0, 'nobody listening');
     assert.equal(packets.length, 1, 'a call that fails in itself posts nothing');
@@ -1247,7 +1254,7 @@ test('AcceptEx with no connection waiting completes on the listener\'s port when
         const ACCEPT_BUFFER = 0xa00;
         const { fx, packets } = withPort();
         const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-        writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+        writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
         fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
         fx.call('listen', [server, 5]);
         const target = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
@@ -1294,7 +1301,7 @@ test('a socket closed under a pending receive aborts it', async()=>{
 test('WSASendTo and WSARecvFrom carry a datagram and who sent it', async()=>{
     const fx = fixture();
     const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0x7f000001, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
     assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
     const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
 
@@ -1347,7 +1354,7 @@ test('a completion routine is refused, never accepted and left unrun', ()=>{
 test('WSAConnect connects and hands back no callee data', ()=>{
     const fx = fixture();
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
     const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
@@ -1489,7 +1496,7 @@ test('getaddrinfo asks the transport\'s resolver and lists every address it gave
 
 test('getnameinfo names the loopback and the services file\'s ports, numbers otherwise', ()=>{
     const fx = fixture();
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0x7f000001, port: 80 });
+    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: 80 });
     assert.equal(fx.call('getnameinfo', [NAME, SOCKADDR_IN_SIZE, TEXT, 64, TEXT2, 32, 0]), 0);
     assert.equal(fx.host.readCString(TEXT, 64), 'bottlify');
     assert.equal(fx.host.readCString(TEXT2, 32), 'http');
@@ -1497,7 +1504,7 @@ test('getnameinfo names the loopback and the services file\'s ports, numbers oth
     assert.equal(fx.host.readCString(TEXT, 64), '127.0.0.1', 'NI_NUMERICHOST');
     assert.equal(fx.host.readCString(TEXT2, 32), '80', 'NI_NUMERICSERV');
 
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0x0a000001, port: 6112 });
+    writeSockaddr(fx.host.guest, NAME, { host: 0x0a000001, port: 6112 });
     assert.equal(fx.call('getnameinfo', [NAME, SOCKADDR_IN_SIZE, TEXT, 64, TEXT2, 32, 0]), 0);
     assert.equal(fx.host.readCString(TEXT, 64), '10.0.0.1');
     assert.equal(fx.host.readCString(TEXT2, 32), '6112');
@@ -1566,7 +1573,7 @@ test('TransmitFile sends the head, the file through ReadFile, and the tail as on
 test('WSASendMsg sends its WSABUFs to the address its WSAMSG names', async()=>{
     const fx = fixture();
     const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]);
     const sender = fx.call('WSASocketW', [AF_INET, SOCK_DGRAM, 0, 0, 0, 0]);
     assert.notEqual(sender, INVALID_SOCKET);
@@ -1665,7 +1672,7 @@ test('WSAAccept accepts as accept does, and says a condition function goes uncal
     const said = [];
     const fx = fixture({ divergence: (/** @type {string} */ api)=>said.push(api) });
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
-    writeSockaddr(fx.host.writeMemory, NAME, { host: 0, port: PORT });
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
     fx.call('listen', [server, 5]);
     for (const condition of [0, 0x401000])
@@ -1833,3 +1840,80 @@ test('a 64-bit process reads its hostent with quadword pointers: the name, the a
     assert.deepEqual([...fx.bytes.subarray(pointer(list), pointer(list) + 4)], [10, 0, 0, 7]);
     assert.equal(pointer(list + 8), 0, 'the list ends');
 });
+
+test('past 4 GiB a 64-bit process\'s hostent, protoent and servent hold their pointers whole', ()=>{
+    const base = 2 ** 32 + 0x100000;
+    const fx = fixture({ pointerSize: 8, at: base });
+    const { guest } = fx.host;
+    guest.writeAnsi(base + NAME, '10.0.0.7');
+    const hostent = fx.call('gethostbyname', [base + NAME]);
+    assert.ok(hostent > 2 ** 32);
+    assert.equal(guest.cstr(guest.ptr(hostent)), '10.0.0.7', 'h_name');
+    assert.equal(guest.ptr(guest.ptr(hostent + 8)), 0, 'h_aliases, no alias');
+    const list = guest.ptr(hostent + 24);
+    assert.deepEqual([...guest.view(guest.ptr(list), 4)], [10, 0, 0, 7], 'h_addr_list');
+    assert.equal(guest.ptr(list + 8), 0);
+
+    guest.writeAnsi(base + NAME2, 'tcp');
+    const tcp = fx.call('getprotobyname', [base + NAME2]);
+    assert.equal(guest.cstr(guest.ptr(tcp)), 'tcp', 'p_name');
+    assert.equal(guest.cstr(guest.ptr(guest.ptr(tcp + 8))), 'TCP', 'p_aliases');
+    guest.writeAnsi(base + NAME2, 'http');
+    const http = fx.call('getservbyname', [base + NAME2, 0]);
+    assert.equal(guest.cstr(guest.ptr(http)), 'http', 's_name');
+    assert.equal(guest.cstr(guest.ptr(http + 16)), 'tcp', 's_proto');
+});
+
+test('in a 64-bit process a WSABUF is a ULONG and a pointer at 8, sixteen bytes each', async()=>{
+    const base = 2 ** 32 + 0x100000;
+    const fx = fixture({ pointerSize: 8, at: base });
+    const { guest } = fx.host;
+    const { client, accepted } = connected(fx, base);
+    guest.writeAnsi(base + BUFFER, 'ab');
+    guest.writeAnsi(base + BUFFER + 8, 'cde');
+    guest.set32(base + WSABUF, 2);
+    guest.setPtr(base + WSABUF + 8, base + BUFFER);
+    guest.set32(base + WSABUF + 16, 3);
+    guest.setPtr(base + WSABUF + 24, base + BUFFER + 8);
+    assert.equal(fx.call('WSASend', [client, base + WSABUF, 2, base + OUT, 0, 0, 0]), 0);
+    assert.equal(guest.u32(base + OUT), 5);
+    guest.set32(base + WSABUF, 16);
+    guest.setPtr(base + WSABUF + 8, base + OUT2);
+    assert.equal(await fx.call('WSARecv', [accepted, base + WSABUF, 1, base + OUT, base + 0x700,
+        0, 0]), 0);
+    assert.equal(guest.cstr(base + OUT2, 5), 'abcde');
+});
+
+test('in a 64-bit process an extension function and a base handle are answered at eight bytes',
+    ()=>{
+        const fx = fixture({ pointerSize: 8, extension: ()=>2 ** 32 + 0x7100 });
+        const { guest } = fx.host;
+        const handle = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        // AcceptEx's GUID, as the structure holds it.
+        guest.setGuid(0x930, '{b5367df1-cbac-11cf-95ca-00805f48a192}');
+        assert.equal(fx.call('WSAIoctl', [handle, 0xc8000006, 0x930, 16, 0x940, 8, 0x950, 0,
+            0]), 0);
+        assert.equal(guest.ptr(0x940), 2 ** 32 + 0x7100, 'LPFN_ACCEPTEX, whole');
+        assert.equal(guest.u32(0x950), 8, 'the bytes answered');
+        guest.set32(0x964, 0xffffffff);
+        assert.equal(fx.call('WSAIoctl', [handle, 0x48000022, 0, 0, 0x960, 8, 0x950, 0, 0]), 0);
+        assert.equal(guest.ptr(0x960), handle, 'SIO_BASE_HANDLE, a SOCKET at eight bytes');
+    });
+
+
+test('past 4 GiB getaddrinfo\'s list and GetAcceptExSockaddrs\' addresses are answered whole',
+    ()=>{
+        const base = 2 ** 32 + 0x100000;
+        const fx = fixture({ pointerSize: 8, at: base });
+        const { guest } = fx.host;
+        guest.writeAnsi(base + TEXT, 'localhost');
+        guest.set32(base + RESULT + 4, 0xffffffff);
+        assert.equal(fx.call('getaddrinfo', [base + TEXT, 0, 0, base + RESULT]), 0);
+        const node = guest.ptr(base + RESULT);
+        assert.ok(node > 2 ** 32, 'PADDRINFOA, eight bytes');
+        assert.equal(guest.i32(node + 4), AF_INET, 'the node it names');
+        guest.set32(base + OUT + 4, 0xffffffff);
+        assert.equal(fx.extension('GetAcceptExSockaddrs', [base + BUFFER, 0, 32, 32, base + OUT,
+            0, 0, 0]), 0);
+        assert.equal(guest.ptr(base + OUT), base + BUFFER, 'LPSOCKADDR, eight bytes');
+    });

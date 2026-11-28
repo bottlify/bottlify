@@ -2342,8 +2342,7 @@ export function createWin32Module(){
                 }
             };
             const winsock = createWinsockFunctions({
-                readMemory,
-                pointerSize,
+                guest,
                 // The WSA events are kernel32's events, and TransmitFile reads
                 // its file through ReadFile: kernel32's own exports, looked up
                 // when called, as the table is built below.
@@ -2362,8 +2361,6 @@ export function createWin32Module(){
                     const loaded = modules.load?.('mswsock.dll') ?? 0;
                     return loaded instanceof Promise ? loaded.then(address) : address();
                 },
-                writeMemory,
-                readCString,
                 heap,
                 currentThread: ()=>kernel.currentThread(),
                 registry: sockets,
@@ -5171,10 +5168,7 @@ export function createWin32Module(){
                     setLastError: setError,
                 }),
 
-                'CRYPT32.dll': ()=>createCrypt32Functions({
-                    readMemory, writeMemory, readWideString, setLastError: setError,
-                    readCString,
-                    pointerSize,
+                'CRYPT32.dll': ()=>createCrypt32Functions({ guest, setLastError: setError,
                     // LPTR: fixed and zeroed, as the caller's LocalFree expects.
                     localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
                         .handler([0x40, bytes])),
@@ -5727,9 +5721,7 @@ export function createWin32Module(){
                 // chains to a root this machine trusts -- `trustedRoots`, read when
                 // a program asks, or Microsoft's root when it is not configured.
                 'WINTRUST.dll': ()=>createWintrustFunctions({
-                    readMemory,
-                    writeMemory,
-                    readWideString,
+                    guest,
                     setLastErrorFor: setErrorOn,
                     callerThread: ()=>bridge.callerThread(),
                     files: volume,
@@ -5739,7 +5731,7 @@ export function createWin32Module(){
                     trustedRoots: ()=>config?.trustedRoots,
                     now: ()=>kernel.clock.wallClock(),
                     divergence: config?.divergence,
-                    crypt32: (name, args)=>libraries['CRYPT32.dll'][name].handler(args) >>> 0,
+                    crypt32: (name, args)=>libraries['CRYPT32.dll'][name].handler(args),
                     allocate: bytes=>{
                         const at = heap.allocate(bytes);
                         if (at !== 0)
@@ -7104,8 +7096,7 @@ export function createWin32Module(){
                 ...Object.fromEntries(Object.entries(libraries['DBGHELP.dll'])
                     .filter(([name])=>IMAGEHLP_EXPORTS.has(name))),
                 // A PE file's certificate table, through the file a handle names.
-                ...createImageCertificateFunctions({ readMemory, writeMemory,
-                    setLastError: setError,
+                ...createImageCertificateFunctions({ guest, setLastError: setError,
                     fileOf: handle=>{
                         try
                         {
