@@ -14,12 +14,11 @@ const STATUS_INVALID_PARAMETER = 0xc000000d | 0;
 const STATUS_NOT_FOUND = 0xc0000225 | 0;
 const BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2;
 
-function machine(){
+/** @param {4 | 8} [pointerSize] */
+function machine(pointerSize = 4){
     const memory = new Uint8Array(0x1000);
     const fns = createBcryptFunctions({
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        guest: guestOver(memory),
+        guest: guestOver(memory, pointerSize),
     });
     /** @param {number} at @param {string} text */
     const putWide = (at, text)=>memory.set(
@@ -66,8 +65,6 @@ test('an RNG algorithm handle names the same generator; other algorithms are not
 test('ProcessPrng fills the buffer and cannot fail', ()=>{
     const memory = new Uint8Array(0x400);
     const fns = createBcryptPrimitivesFunctions({
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
-        readMemory: (address, length)=>memory.subarray(address, address + length),
         guest: guestOver(memory),
     });
     assert.equal(fns.ProcessPrng.handler([0x100, 32]), 1);
@@ -82,7 +79,7 @@ test('a count past the buffer faults where the memory ends, nothing drawn for it
     // wrong length.
     const memory = new Uint8Array(0x1000);
     const guest = guestOver(memory);
-    const io = { writeMemory: guest.setBytes, readMemory: guest.snapshot, guest };
+    const io = { guest };
     const prng = createBcryptPrimitivesFunctions(io).ProcessPrng;
     const generate = createBcryptFunctions(io).BCryptGenRandom;
     for (const [name, call] of /** @type {[string, () => unknown][]} */ ([
@@ -280,4 +277,18 @@ test('BCryptGetFipsAlgorithmMode answers FIPS mode off', ()=>{
     assert.equal(fns.BCryptGetFipsAlgorithmMode.handler([0x40]), 0);
     assert.equal(memory[0x40], 0);
     assert.equal(fns.BCryptGetFipsAlgorithmMode.handler([0]), STATUS_INVALID_PARAMETER);
+});
+
+test('in a 64-bit process the handles BCrypt answers are written at eight bytes', ()=>{
+    const { fns, putWide, view } = machine(8);
+    putWide(0x100, 'SHA256');
+    view.setUint32(0x204, 0xffffffff, true);
+    assert.equal(fns.BCryptOpenAlgorithmProvider.handler([0x200, 0x100, 0, 0]), 0);
+    const algorithm = view.getUint32(0x200, true);
+    assert.ok(algorithm !== 0);
+    assert.equal(view.getUint32(0x204, true), 0, 'BCRYPT_ALG_HANDLE, eight bytes');
+    view.setUint32(0x214, 0xffffffff, true);
+    assert.equal(fns.BCryptCreateHash.handler([algorithm, 0x210, 0, 0, 0, 0, 0]), 0);
+    assert.ok(view.getUint32(0x210, true) !== 0);
+    assert.equal(view.getUint32(0x214, true), 0, 'BCRYPT_HASH_HANDLE, eight bytes');
 });

@@ -5217,7 +5217,7 @@ export function createWin32Module(){
                         .handler([0x40, bytes])) }),
                 'pdh.dll': ()=>createPdhFunctions({ writeMemory }),
                 // CNG's generator, where a program built for Vista on takes its seeds.
-                'bcrypt.dll': ()=>createBcryptFunctions({ writeMemory, readMemory, guest }),
+                'bcrypt.dll': ()=>createBcryptFunctions({ guest }),
                 // GDI+'s bitmaps over guest memory; its codecs and drawing say they are not here.
                 'gdiplus.dll': ()=>createGdiplusFunctions({ guest,
                     allocate: bytes=>allocator.allocate(bytes),
@@ -5268,8 +5268,7 @@ export function createWin32Module(){
                 'combase.dll': ()=>createCombaseFunctions({ readMemory, writeMemory,
                     allocate: bytes=>heap.allocate(bytes), free: address=>heap.free(address),
                     divergence: config?.divergence }),
-                'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ writeMemory,
-                    readMemory, guest }),
+                'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ guest }),
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
                 'Secur32.dll': ()=>createSecur32Functions({ writeMemory, readMemory,
