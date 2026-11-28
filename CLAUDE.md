@@ -140,6 +140,12 @@ it runs as on Windows. The protection itself is never patched, bypassed or answe
   site, so a layer's opening comment (`<name> — what it is`) is its documentation.
 - **Comments say why**, not what; no changelog comments, no tombstones, no claims about titles we
   did not measure, no earlier projects or local paths in anything committed.
+- **Short and plain.** A comment is one to three sentences in plain words: the reason, not the
+  story of how the code came to be. A name says what the thing does, in the domain's terms. A
+  commit message is a subject line (what changed) and a body of a few lines: the cause, the
+  fix, the evidence (the test that fails before, a number with its conditions). The full
+  investigation belongs in the card or the report, not in the commit. Code touched for any
+  reason leaves its comments as short as this rule asks.
 - **A dash is a single hyphen** (` - `) in comments, commit messages and docs; never a double
   hyphen (` -- `) or an em dash (`—`). Text written before keeps its own.
 - Lint has zero tolerance: `--max-warnings 0`.
