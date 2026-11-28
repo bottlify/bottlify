@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * avifil32 — the AVIFile library: reading and writing AVI files through the
@@ -26,17 +25,22 @@ export const AVIERR_FILEOPEN = avierr(111);
 
 /**
  * @typedef {Object} AvifilHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /**
  * @param {AvifilHost} host
  */
 export function createAvifilFunctions(host){
-    /** @param {number} at */
+    /** An interface out made NULL. @param {number} at */
     const clear = at=>{
-        if ((at >>> 0) !== 0)
-            host.writeMemory(wholeAddress(at), new Uint8Array(4));
+        if (at !== 0)
+            host.guest.setPtr(at, 0);
+    };
+    /** A LONG count out made 0. @param {number} at */
+    const none = at=>{
+        if (at !== 0)
+            host.guest.set32(at, 0);
     };
     /** HRESULT AVIFileOpen(PAVIFILE *ppfile, LPCSTR szFile, UINT uMode, LPCLSID lpHandler) */
     const open = { argBytes: 16, handler: (/** @type {number[]} */ [out])=>{
@@ -74,8 +78,8 @@ export function createAvifilFunctions(host){
          * No stream exists to write to; the counts written are zero.
          */
         AVIStreamWrite: { argBytes: 32, handler: (/** @type {number[]} */ args)=>{
-            clear(args[6]);
-            clear(args[7]);
+            none(args[6]);
+            none(args[7]);
             return AVIERR_BADHANDLE;
         } },
 
@@ -96,8 +100,8 @@ export function createAvifilFunctions(host){
          *     LPVOID lpBuffer, LONG cbBuffer, LONG *plBytes, LONG *plSamples)
          */
         AVIStreamRead: { argBytes: 28, handler: (/** @type {number[]} */ args)=>{
-            clear(args[5]);
-            clear(args[6]);
+            none(args[5]);
+            none(args[6]);
             return AVIERR_BADHANDLE;
         } },
         /** HRESULT AVIStreamReadFormat(PAVISTREAM pavi, LONG lPos, LPVOID lpFormat, LONG *lpcbFormat) */

@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * imm32 — the input method, which this build does not have and does not need.
@@ -24,7 +23,7 @@ import { wholeAddress } from '../common/pointers.js';
 
 /**
  * @typedef {Object} ImmHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} [setLastError]  Where a refusal says why.
  *           Without it the answers are the same and the thread's last error is
  *           left as it was.
@@ -86,7 +85,7 @@ export function createImmFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([himc])=>{
-            if ((himc >>> 0) !== 0)
+            if (himc !== 0)
             {
                 host.setLastError?.(ERROR_INVALID_HANDLE);
             }
@@ -176,9 +175,9 @@ export function createImmFunctions(host){
             handler: ([, conversion, sentence])=>{
                 for (const out of [conversion, sentence])
                 {
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
-                        host.writeMemory(wholeAddress(out), new Uint8Array(4));
+                        host.guest.set32(out, 0);
                     }
                 }
                 return 1;
@@ -227,9 +226,9 @@ export function createImmFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, count])=>{
-                if (wholeAddress(count) !== 0)
+                if (count !== 0)
                 {
-                    host.writeMemory(wholeAddress(count), new Uint8Array(4));
+                    host.guest.set32(count, 0);
                 }
                 return 0;
             },
@@ -326,9 +325,9 @@ export function createImmFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, count])=>{
-                if (wholeAddress(count) !== 0)
+                if (count !== 0)
                 {
-                    host.writeMemory(wholeAddress(count), new Uint8Array(4));
+                    host.guest.set32(count, 0);
                 }
                 return 0;
             },

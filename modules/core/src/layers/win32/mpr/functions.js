@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * mpr -- the network provider router, behind which this machine has no network.
@@ -63,10 +62,7 @@ const ENUMERATION_STRIDE = 4;
 /**
  * @typedef {Object} NetworkHost
  * @property {(code: number) => void} [setLastError]
- * @property {(address: number, bytes: Uint8Array) => void} [writeMemory]
- *           Where WNetOpenEnum puts the handle. Without it no enumeration can
- *           be handed out, and every one answers as a machine with no network
- *           provider installed does: there is no network.
+ * @property {import('../common/guest.js').Guest} guest  where WNetOpenEnum puts the handle
  */
 
 /**
@@ -108,7 +104,7 @@ export function createNetworkFunctions(host){
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([scope, type, , , out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return answer(ERROR_INVALID_ADDRESS);
             }
@@ -127,16 +123,10 @@ export function createNetworkFunctions(host){
                 default:
                     return answer(ERROR_INVALID_PARAMETER);
             }
-            if (!host.writeMemory)
-            {
-                return answer(ERROR_NO_NETWORK);
-            }
             const handle = nextEnumeration;
             nextEnumeration += ENUMERATION_STRIDE;
             enumerations.add(handle);
-            const bytes = new Uint8Array(4);
-            new DataView(bytes.buffer).setUint32(0, handle, true);
-            host.writeMemory(wholeAddress(out), bytes);
+            host.guest.setPtr(out, handle);
             return NO_ERROR;
         },
     };
@@ -152,11 +142,11 @@ export function createNetworkFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([handle, count, , size])=>{
-            if (!enumerations.has(handle >>> 0))
+            if (!enumerations.has(handle))
             {
                 return answer(ERROR_INVALID_HANDLE);
             }
-            if ((count >>> 0) === 0 || (size >>> 0) === 0)
+            if (!count || !size)
             {
                 return answer(ERROR_INVALID_ADDRESS);
             }
@@ -181,7 +171,7 @@ export function createNetworkFunctions(host){
             {
                 return answer(ERROR_INVALID_LEVEL);
             }
-            if ((path >>> 0) === 0 || (size >>> 0) === 0)
+            if (!path || !size)
             {
                 return answer(ERROR_INVALID_ADDRESS);
             }
@@ -216,7 +206,7 @@ export function createNetworkFunctions(host){
         WNetCloseEnum: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([handle])=>(enumerations.delete(handle >>> 0) ? NO_ERROR
+            handler: ([handle])=>(enumerations.delete(handle) ? NO_ERROR
                 : answer(ERROR_INVALID_HANDLE)),
         },
 
@@ -232,7 +222,7 @@ export function createNetworkFunctions(host){
         WNetCancelConnectionA: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([name])=>answer(wholeAddress(name) === 0 ? ERROR_INVALID_ADDRESS
+            handler: ([name])=>answer(!name ? ERROR_INVALID_ADDRESS
                 : ERROR_NOT_CONNECTED),
         },
 
@@ -246,7 +236,7 @@ export function createNetworkFunctions(host){
         WNetUseConnectionA: {
             argBytes: 32,
             /** @param {number[]} args */
-            handler: ([, resource])=>answer(wholeAddress(resource) === 0 ? ERROR_INVALID_ADDRESS
+            handler: ([, resource])=>answer(!resource ? ERROR_INVALID_ADDRESS
                 : ERROR_NO_NETWORK),
         },
 

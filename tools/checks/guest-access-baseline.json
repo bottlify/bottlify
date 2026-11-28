@@ -271,9 +271,6 @@
    "copy readMemory().slice()": 4,
    "string readString": 1
   },
-  "win32/dsetup/functions.js": {
-   "accessor dword": 1
-  },
   "win32/dwrite/functions.js": {
    "accessor f32": 1,
    "accessor readU16s": 1,
@@ -447,10 +444,6 @@
    "copy readMemory().slice()": 4
   },
   "win32/netapi32/workstation.js": {
-   "accessor writeU32": 1
-  },
-  "win32/odbc32/functions.js": {
-   "accessor writeI16": 1,
    "accessor writeU32": 1
   },
   "win32/offline/functions.js": {

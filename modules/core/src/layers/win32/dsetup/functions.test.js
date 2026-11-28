@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { DIRECTX_VERSION_WORDS, DSETUPERR_SUCCESS, createDsetupFunctions } from './functions.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
@@ -16,7 +17,7 @@ function machine(){
     const bytes = new Uint8Array(0x100).fill(0xcc);
     const view = new DataView(bytes.buffer);
     const fns = /** @type {any} */
-        (createDsetupFunctions({ writeMemory: (address, data)=>bytes.set(data, address) }));
+        (createDsetupFunctions({ guest: guestOver(bytes) }));
     return { fns, u32: (/** @type {number} */ at)=>view.getUint32(at, true) };
 }
 
@@ -54,7 +55,8 @@ test('what a program finds in its own copy is here too, answered as done', ()=>{
     /** @type {string[]} */
     const said = [];
     const fns = /** @type {any} */
-        (createDsetupFunctions({ writeMemory: ()=>{}, divergence: api=>said.push(api) }));
+        (createDsetupFunctions({ guest: guestOver(new Uint8Array(16)),
+            divergence: api=>said.push(api) }));
     const sizes = Object.fromEntries(Object.entries(fns).map(([name, fn])=>[name, fn.argBytes]));
     assert.deepEqual(sizes, {
         DirectXSetupGetVersion: 8, DirectXSetupA: 12, DirectXSetupW: 12,
@@ -89,7 +91,7 @@ test('the licence is the one the brought copy carries, in dsetup32\'s answers', 
     /** @type {number[]} */
     const errors = [];
     const fns = /** @type {any} */ (createDsetupFunctions({
-        writeMemory: (address, data)=>memory.set(data, address),
+        guest: guestOver(memory),
         setLastError: code=>errors.push(code),
         brought: ()=>'D:\\DirectX\\dsetup.dll',
         readFile: async path=>{
@@ -116,7 +118,7 @@ test('the licence is the one the brought copy carries, in dsetup32\'s answers', 
     assert.equal(await fns.DirectXSetupGetEULAA.handler([0, 0, 0x419]), 0, 'none in Russian');
     assert.equal(errors.at(-1), 1814);
 
-    const none = /** @type {any} */ (createDsetupFunctions({ writeMemory: ()=>{},
+    const none = /** @type {any} */ (createDsetupFunctions({ guest: guestOver(new Uint8Array(16)),
         setLastError: code=>errors.push(code), brought: ()=>null, readFile: async()=>null }));
     assert.equal(await none.DirectXSetupGetEULAA.handler([0, 0, 0]), 0,
         'a program that brought no copy has no licence to read');
@@ -126,7 +128,7 @@ test('a bottle that names its DirectX hears that release from DirectXSetupGetVer
     const bytes = new Uint8Array(0x40);
     const view = new DataView(bytes.buffer);
     const fns = /** @type {any} */
-        (createDsetupFunctions({ writeMemory: (address, data)=>bytes.set(data, address),
+        (createDsetupFunctions({ guest: guestOver(bytes),
             directx: '4.07.00.0700' }));
     assert.equal(fns.DirectXSetupGetVersion.handler([0x10, 0x20]), 1);
     assert.equal(view.getUint32(0x10, true), 0x00040007);

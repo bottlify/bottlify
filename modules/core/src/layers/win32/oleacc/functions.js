@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * oleacc — Active Accessibility, as far as a framework links it: MFC imports
@@ -22,7 +21,7 @@ const E_INVALIDARG = 0x80070057 | 0;
 
 /**
  * @typedef {Object} OleaccHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -39,11 +38,11 @@ export function createOleaccFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([, , , out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), new Uint8Array(4));
+                host.guest.setPtr(out, 0);
                 said('CreateStdAccessibleObject');
                 return E_NOTIMPL;
             },
@@ -56,11 +55,11 @@ export function createOleaccFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([, , , out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), new Uint8Array(4));
+                host.guest.setPtr(out, 0);
                 said('AccessibleObjectFromWindow');
                 return E_NOTIMPL;
             },
@@ -70,7 +69,7 @@ export function createOleaccFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([riid])=>{
-                if ((riid >>> 0) === 0)
+                if (!riid)
                 {
                     return E_INVALIDARG;
                 }

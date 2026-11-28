@@ -8,13 +8,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createHidFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 function setup(){
     const bytes = new Uint8Array(0x100);
     /** @type {number[]} */
     const errors = [];
     const fns = createHidFunctions({
-        writeMemory: (address, data)=>bytes.set(data, address),
+        guest: guestOver(bytes),
         setLastError: code=>errors.push(code),
     });
     return { bytes, errors, fns };

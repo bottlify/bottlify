@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNetworkFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -32,16 +33,14 @@ const COUNT = 0x204;
 const SIZE = 0x208;
 const BUFFER = 0x300;
 
-function setup({ memory = true } = {}){
+/** @param {4 | 8} [pointerSize] */
+function setup(pointerSize = 4){
     const bytes = new Uint8Array(0x400);
     /** @type {number[]} */
     const errors = [];
     const fns = createNetworkFunctions({
         setLastError: code=>errors.push(code),
-        ...memory ? {
-            /** @param {number} address @param {Uint8Array} data */
-            writeMemory: (address, data)=>bytes.set(data, address),
-        } : {},
+        guest: guestOver(bytes, pointerSize),
     });
     /** @param {number} at */
     const dword = at=>new DataView(bytes.buffer).getUint32(at, true);
@@ -134,11 +133,12 @@ test('the network and the workgroup are not there, and a bad request says which 
             ERROR_INVALID_ADDRESS, 'no size');
     });
 
-test('with nowhere to write a handle, an enumeration answers as a machine with no provider', ()=>{
-    const { errors, fns } = setup({ memory: false });
-    assert.equal(fns.WNetOpenEnumW.handler([RESOURCE_CONNECTED, RESOURCETYPE_ANY, 0, 0, OUT]),
-        ERROR_NO_NETWORK);
-    assert.deepEqual(errors, [ERROR_NO_NETWORK]);
+test('in a 64-bit process the enumeration\'s HANDLE is written at eight bytes', ()=>{
+    const { bytes, fns, dword } = setup(8);
+    bytes.fill(0xff, OUT, OUT + 8);
+    assert.equal(fns.WNetOpenEnumW.handler([RESOURCE_CONNECTED, RESOURCETYPE_ANY, 0, 0, OUT]), 0);
+    assert.notEqual(dword(OUT), 0);
+    assert.equal(dword(OUT + 4), 0, 'its upper dword');
 });
 
 test('a local path has no network name at either level, and nothing is written for it', ()=>{

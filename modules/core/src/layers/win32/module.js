@@ -5031,7 +5031,7 @@ export function createWin32Module(){
                 }),
 
                 'IMM32.dll': ()=>createImmFunctions({
-                    writeMemory, setLastError: setError,
+                    guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
                     /**
@@ -5337,10 +5337,10 @@ export function createWin32Module(){
                         vtables: comVtables, makeObject: createComObject,
                         divergence: config?.divergence }),
                 }),
-                'HID.DLL': ()=>createHidFunctions({ writeMemory, setLastError: setError }),
+                'HID.DLL': ()=>createHidFunctions({ guest, setLastError: setError }),
 
                 // The ODBC Driver Manager, with no driver and no data source set up.
-                'ODBC32.dll': ()=>createOdbcFunctions({ writeMemory }),
+                'ODBC32.dll': ()=>createOdbcFunctions({ guest }),
 
                 // XP's registry of OS components, which DirectX's setup
                 // registers its exception package with.
@@ -5348,7 +5348,7 @@ export function createWin32Module(){
                     setLastError: setError }),
 
                 // What MFC links of Active Accessibility, which nothing here asks for.
-                'OLEACC.dll': ()=>createOleaccFunctions({ writeMemory,
+                'OLEACC.dll': ()=>createOleaccFunctions({ guest,
                     divergence: config?.divergence }),
 
                 // The device tree: its root alone, with no bus resources.
@@ -5423,7 +5423,7 @@ export function createWin32Module(){
                 }),
 
                 // The AVIFile library with no file handlers registered.
-                'AVIFIL32.dll': ()=>createAvifilFunctions({ writeMemory }),
+                'AVIFIL32.dll': ()=>createAvifilFunctions({ guest }),
 
                 // The DMOs' registry, kept under the classes root where Windows
                 // keeps it, and the media type helpers in task memory.
@@ -5483,14 +5483,14 @@ export function createWin32Module(){
 
                 // The DirectX setup library a game's autorun asks for the
                 // installed runtime's version before it decides to install one.
-                'DSETUP.dll': ()=>createDsetupFunctions({ writeMemory, directx: directx?.version,
+                'DSETUP.dll': ()=>createDsetupFunctions({ guest, directx: directx?.version,
                     divergence: config?.divergence, setLastError: setError,
                     brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
                     readFile: path=>modules.readFile?.(path) ?? Promise.resolve(null) }),
 
                 // DirectX 8.1's DirectPlay NAT helper: a version check finds
                 // DirectX 8.1 by this library being there beside d3d8.dll.
-                'DPNHPAST.dll': ()=>createDpnhpastFunctions({ writeMemory,
+                'DPNHPAST.dll': ()=>createDpnhpastFunctions({ guest,
                     divergence: config?.divergence }),
 
                 // An installer's INF files, cabinets and file queues, over the
@@ -5886,7 +5886,7 @@ export function createWin32Module(){
                 'WINSPOOL.DRV': ()=>createSpoolerFunctions({ setLastError: setError, readMemory,
                     writeMemory }),
 
-                'MPR.dll': ()=>createNetworkFunctions({ setLastError: setError, writeMemory }),
+                'MPR.dll': ()=>createNetworkFunctions({ setLastError: setError, guest }),
 
                 // Network adapters, modems and connectivity a game asks about
                 // for its online modes: none of them on this machine.
