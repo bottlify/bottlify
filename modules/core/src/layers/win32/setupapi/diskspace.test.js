@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createDiskSpaceFunctions } from './diskspace.js';
 
 const FILEOP_COPY = 0;
@@ -25,21 +26,7 @@ function build(existing = /** @type {Record<string, number>} */ ({})){
     const handles = new Map();
     let next = 0x40;
     const fns = /** @type {Record<string, any>} */ (createDiskSpaceFunctions({
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
-        text: at=>{
-            if (at === 0)
-            {
-                return null;
-            }
-            let end = at;
-            while (bytes[end] !== 0)
-            {
-                end++;
-            }
-            return String.fromCharCode(...bytes.subarray(at, end));
-        },
-        encode: value=>Uint8Array.from([...value, '\0'], c=>c.charCodeAt(0)),
+        guest: guestOver(bytes),
         fullPath: name=>(/^[A-Za-z]:/.test(name) ? name : `C:\\cwd\\${name}`),
         sizeOf: path=>existing[path] ?? null,
         setLastError: code=>errors.push(code),

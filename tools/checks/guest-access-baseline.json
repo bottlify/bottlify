@@ -549,19 +549,6 @@
   "win32/setupapi/devices.js": {
    "accessor dword": 1
   },
-  "win32/setupapi/diskspace.js": {
-   "accessor writeI64": 1
-  },
-  "win32/setupapi/functions.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 10
-  },
-  "win32/setupapi/stringtable.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 6
-  },
   "win32/steamclient/functions.js": {
    "accessor dword": 1,
    "accessor writeDword": 1,

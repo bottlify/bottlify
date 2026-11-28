@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
@@ -43,8 +44,11 @@ const SPINST_FILES = 0x10;
 const ARG = 0x1000;
 const HEAP = 0x20000;
 
-/** @param {Record<string, any>} [extra]  More of the host. */
-async function machine(extra = {}){
+/**
+ * @param {Record<string, any>} [extra]  More of the host.
+ * @param {4 | 8} [pointerSize]  the process's width
+ */
+async function machine(extra = {}, pointerSize = 4){
     const bytes = new Uint8Array(0x100000);
     const view = new DataView(bytes.buffer);
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
@@ -93,10 +97,7 @@ async function machine(extra = {}){
         return text;
     };
     const fns = createSetupapiFunctions({
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
-        readCString,
-        readWideString,
+        guest: guestOver(bytes, pointerSize),
         setLastError: code=>errors.push(code >>> 0),
         setLastErrorFor: (_thread, code)=>errors.push(code >>> 0),
         files: volume,
@@ -2596,4 +2597,33 @@ test('a class name names the installed classes of that name, counted before they
             m.str('elsewhere'), 0]), 0);
         assert.equal(m.lastError(), 0xe0000220, 'ERROR_INVALID_MACHINENAME');
         assert.equal(m.fns.SetupDiClassGuidsFromNameA.handler([0, list, 2, needed]), 0);
+    });
+
+test('in a 64-bit process the string pointers the Setup API answers through are eight bytes',
+    async()=>{
+        const m = await machine({}, 8);
+        /** A pointer-sized out, its upper dword planted with what a dword write leaves. */
+        const out = ()=>{
+            const at = m.buffer(8);
+            m.view.setUint32(at + 4, 0xffffffff, true);
+            return at;
+        };
+        /** @param {number} at */
+        const pointer = at=>m.u32(at) + m.u32(at + 4) * 2 ** 32;
+        m.file('C:\\src\\wide.inf', '[Version]\r\nSignature="$Windows NT$"\r\n'
+            + '[section.NT]\r\n');
+        const inf = await m.fns.SetupOpenInfFileA.handler([m.str('C:\\src\\wide.inf'), 0,
+            INF_STYLE_WIN4, 0]);
+        const name = m.buffer(64);
+        const extension = out();
+        assert.equal(m.fns.SetupDiGetActualSectionToInstallA.handler([inf, m.str('section'), name,
+            64, 0, extension]), 1);
+        assert.equal(pointer(extension), name + 7, 'PSTR *Extension, whole');
+
+        m.file('C:\\src\\plain.txt', 'plain');
+        const actual = out();
+        assert.equal(await m.fns.SetupGetFileCompressionInfoA.handler([m.str('C:\\src\\plain.txt'),
+            actual, m.buffer(4), m.buffer(4), m.buffer(4)]), 0);
+        assert.equal(m.readCString(pointer(actual), 64), 'C:\\src\\plain.txt',
+            'PSTR *ActualSourceFileName, whole');
     });
