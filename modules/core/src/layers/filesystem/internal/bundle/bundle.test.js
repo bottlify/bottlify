@@ -22,7 +22,8 @@ import { createBundleSource, BLOCK_MISS } from './source.js';
 import { createBlockCache } from './cache.js';
 import { cachedBundle } from './saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
-import { INDEX_FILES, grainsOf, readSaved } from '@bottlify/cellar';
+import { grainsOf } from '@bottlify/cellar';
+import { INDEX_FILES, readSaved } from '@bottlify/cellar/advanced';
 import { testBlocks } from '../../../cpu/testing.fixture.js';
 
 const BLOCK_SIZE = 1024;

@@ -24,6 +24,30 @@ const ENGINE_PACKAGES = Object.freeze(['@bottlify/cork']);
  * @param {string} spec  the specifier as written in the import
  * @returns {string | null}
  */
+/**
+ * The specifiers a package is imported by: its name for its root, and its
+ * name with each subpath its manifest's `exports` declares; a file inside it
+ * past those is no entry.
+ *
+ * @param {string} name @param {{ exports?: unknown }} manifest
+ * @returns {string[]}
+ */
+export function entriesOf(name, manifest){
+    const { exports } = manifest;
+    if (exports === null || typeof exports !== 'object' || Array.isArray(exports))
+    {
+        return [name];
+    }
+    const keys = Object.keys(exports);
+    // Conditions alone (`import`, `default`): the root's.
+    if (!keys.some(key=>key.startsWith('.')))
+    {
+        return [name];
+    }
+    return keys.filter(key=>key === '.' || (key.startsWith('./') && !key.includes('*')))
+        .map(key=>(key === '.' ? name : `${name}${key.slice(1)}`));
+}
+
 export function enginePackageIssue(spec){
     const hit = ENGINE_PACKAGES.find(name=>spec === name || spec.startsWith(`${name}/`));
     return hit === undefined
@@ -203,8 +227,8 @@ function walk(dir){
  * @param {string} tree.vendor  Its `vendor/`: binaries the root of src reaches by URL, and
  *     that nothing imports.
  * @param {Map<string, Set<string>>} tree.requires  Each layer's declared `requires`.
- * @param {Set<string>} tree.dependencies  The package's `dependencies`: a library
- *     among them is imported by its name; an engine among them never is.
+ * @param {Set<string>} tree.dependencies  The entries of the package's `dependencies`
+ *     (`entriesOf`): a library among them is imported by one of them; an engine never is.
  * @returns {{ files: string[], issues: string[] }}
  */
 export function findBoundaryIssues({ src, vendor, requires, dependencies }){

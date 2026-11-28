@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
-import { findBoundaryIssues } from './lib/boundaries.mjs';
+import { entriesOf, findBoundaryIssues } from './lib/boundaries.mjs';
 
 /**
  * Boundary checker for the core package.
@@ -18,8 +18,9 @@ import { findBoundaryIssues } from './lib/boundaries.mjs';
  *  - a layer may import another layer only if it declared it in `requires`;
  *  - nothing imports vendor/: it holds binaries, which the root of src
  *    reaches by URL;
- *  - a package is imported only by the name of a library in the package's
- *    `dependencies` (`@bottlify/cellar`);
+ *  - a package is imported only by an entry of a library in the package's
+ *    `dependencies`: its name or a subpath its `exports` declares
+ *    (`@bottlify/cellar`, `@bottlify/cellar/advanced`), never a file past them;
  *  - no file may import an engine package (`lib/boundaries.mjs`): the cpu layer
  *    loads one by URL when a launch selects it;
  *  - layers must not import core.js (the facade is a consumer, not a dependency);
@@ -57,9 +58,19 @@ async function layerRequires(){
     return map;
 }
 
-/** The package's own `dependencies`. */
+/**
+ * The entries of the package's own `dependencies`, read from each one's
+ * manifest where it is installed: beside the package, or at the workspace's root.
+ */
 const dependencies = new Set(Object.keys(JSON.parse(
-    readFileSync(resolve(SRC, '..', 'package.json'), 'utf8')).dependencies ?? {}));
+    readFileSync(resolve(SRC, '..', 'package.json'), 'utf8')).dependencies ?? {})
+    .flatMap(name=>{
+        const at = [resolve(SRC, '..', 'node_modules', name),
+            resolve(SRC, '..', '..', '..', 'node_modules', name)]
+            .find(dir=>statSync(join(dir, 'package.json'), { throwIfNoEntry: false }));
+        return at === undefined ? [name]
+            : entriesOf(name, JSON.parse(readFileSync(join(at, 'package.json'), 'utf8')));
+    }));
 
 const { files, issues } = findBoundaryIssues({ src: SRC, vendor: VENDOR,
     requires: await layerRequires(), dependencies });

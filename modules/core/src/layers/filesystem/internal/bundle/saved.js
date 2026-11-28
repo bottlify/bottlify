@@ -12,7 +12,7 @@
  * has no use for.
  */
 
-import { INDEX_FILES, packFile, readSaved } from '@bottlify/cellar';
+import { INDEX_FILES, packFile, readSaved } from '@bottlify/cellar/advanced';
 import { Codec, HEADER_SIZE, openBundle, withManifest } from './format.js';
 
 /** The directory of the origin's file system every bundle's blocks are kept under. */

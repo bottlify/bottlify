@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { enginePackageIssue, findBoundaryIssues } from './boundaries.mjs';
+import { enginePackageIssue, entriesOf, findBoundaryIssues } from './boundaries.mjs';
 
 test('an import of an engine package from the core is a boundary issue', ()=>{
     assert.equal(enginePackageIssue('@bottlify/cork'),
@@ -129,8 +129,22 @@ test('a library the package depends on is imported by its name; no other package
     assert.equal(issuesWith(cellar).length, 1, 'the same name, not a dependency');
     assert.equal(issuesWith({ 'layers/a/x.js': 'import x from \'@bottlify/cellar/src/ring.js\'; export default x;' },
         ['@bottlify/cellar']).length, 1, 'a file inside it, past what it exports');
+    assert.deepEqual(issuesWith({ 'layers/a/x.js': 'import { textOf } from \'@bottlify/cellar/advanced\';' },
+        ['@bottlify/cellar', '@bottlify/cellar/advanced']), [], 'an entry it declares');
     assert.equal(issuesWith({ 'layers/a/x.js': 'import * as c from \'@bottlify/cork\'; export { c };' },
         ['@bottlify/cork']).length, 1, 'an engine, though the package depends on it');
     assert.equal(issuesWith({ 'layers/a/x.js': 'import v from \'../../../vendor/cellar/cellar.js\';' },
         ['@bottlify/cellar']).length, 1, 'vendor/cellar is vendor like the rest');
+});
+
+test('a package\'s entries are its name and the subpaths its exports declare', ()=>{
+    assert.deepEqual(entriesOf('@bottlify/cellar', { exports: { '.': { default: './src/index.js' },
+        './advanced': { default: './src/advanced.js' } } }),
+    ['@bottlify/cellar', '@bottlify/cellar/advanced']);
+    assert.deepEqual(entriesOf('a', {}), ['a'], 'no exports: its name');
+    assert.deepEqual(entriesOf('a', { exports: './index.js' }), ['a']);
+    assert.deepEqual(entriesOf('a', { exports: { import: './x.js', default: './y.js' } }), ['a'],
+        'conditions alone are the root\'s');
+    assert.deepEqual(entriesOf('a', { exports: { '.': './x.js', './*': './src/*.js' } }), ['a'],
+        'a pattern names no entry this check can hold');
 });

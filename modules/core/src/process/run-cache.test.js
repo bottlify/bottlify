@@ -7,9 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    PLACE_WORDS, createLinkMemory, createReader, grainsOf, linkCarrier, openKeeperClient, openLink,
-    reserveFlags,
+    createLinkMemory, createReader, grainsOf, linkCarrier, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
+import { PLACE_WORDS } from '@bottlify/cellar/advanced';
 import { openAccount } from '@bottlify/cellar';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
 import { createRunAccount } from '../layers/cache/account.js';

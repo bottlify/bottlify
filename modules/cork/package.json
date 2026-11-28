@@ -42,7 +42,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "@bottlify/cellar": "github:bottlify/cellar#a4dc63be64b7b5da4b27a4442334ea0eac63aaba"
+    "@bottlify/cellar": "github:bottlify/cellar#e5dcc25e31bc3c72dc513748c0876ebb26330782"
   },
   "scripts": {
     "test": "node --test --test-timeout=1200000 \"src/**/*.test.js\"",
