@@ -21,16 +21,17 @@ import { D3DCLEAR } from './d3d8/constants.js';
 import { GL } from './opengl/constants.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
+import { withPointers } from '../memory/pointers.fixture.js';
 
 /** A host that hands over only what the module declares it requires. */
 async function hostWith(){
     /** @type {Record<string, any>} */
     const apis = {
-        memory: {
+        memory: withPointers({
             readBytes: (/** @type {number} */ _at, /** @type {number} */ length)=>
                 new Uint8Array(length),
             writeBytes: ()=>{},
-        },
+        }),
         win32: graphicsWin32({
             gdi: ()=>({
                 createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,

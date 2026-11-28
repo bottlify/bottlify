@@ -12,8 +12,9 @@
  * reads and writes every pointer through those two, so a test's memory needs
  * them as the product's facades have them. A stand-in that keeps no writer
  * account is given the layer's answer for a name it does not attribute (-1).
- * It is given the guest memory port over the same access too (`guest`), at
- * `pointerSize`, as the product's facades carry the memory layer's.
+ * It is given the guest memory port over the same access too: `port(size)`
+ * as the memory layer's api answers it, and `guest`, the port at
+ * `pointerSize`, as the product's facades carry it.
  */
 
 import { createPort } from '../../system/port.js';
@@ -27,7 +28,8 @@ const unsigned = value=>(value < 0 ? value >>> 0 : value);
  * @param {4 | 8} [pointerSize]
  * @returns {M & { readPointer: (address: number, bytes: 4 | 8) => number,
  *     writePointer: (address: number, value: number, bytes: 4 | 8) => void,
- *     writer: (name: string) => number, guest: import('../../system/port.js').Port }}
+ *     writer: (name: string) => number, guest: import('../../system/port.js').Port,
+ *     port: (size?: 4 | 8) => import('../../system/port.js').Port }}
  */
 export function withPointers(memory, pointerSize = 4){
     /** @param {number} address @param {number} length */
@@ -54,7 +56,8 @@ export function withPointers(memory, pointerSize = 4){
     /** @param {number} address @param {number} length */
     const window = (address, length)=>(memory.windowMemory ?? memory.window ?? read)
         .call(memory, address, length);
-    const guest = createPort({
+    /** @type {import('../../system/port.js').PortMemory} */
+    const access = {
         readU8: address=>window(address, 1)[0],
         readU16: address=>{
             const bytes = window(address, 2);
@@ -68,9 +71,14 @@ export function withPointers(memory, pointerSize = 4){
         window,
         writeBytes: write,
         fillBytes: (address, value, length)=>write(address, new Uint8Array(length).fill(value)),
-    }, pointerSize);
+    };
+    /** @type {Record<number, import('../../system/port.js').Port>} */
+    const ports = {};
+    /** @param {4 | 8} [size] */
+    const port = (size = 4)=>(ports[size] ??= createPort(access, size));
     return Object.assign(memory, {
-        guest,
+        guest: port(pointerSize),
+        port,
         writer: memory.writer ?? (()=>-1),
         /** @param {number} address @param {4 | 8} bytes */
         readPointer: (address, bytes)=>(bytes === 8

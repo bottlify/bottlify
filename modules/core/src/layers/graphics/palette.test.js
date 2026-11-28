@@ -35,6 +35,7 @@ import { BITMAPINFOHEADER, LOGPALETTE } from '../win32/gdi32/structs.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { guestOver } from '../win32/common/guest.fixture.js';
+import { withPointers } from '../memory/pointers.fixture.js';
 
 const SRCCOPY = 0x00cc0020;
 const DIB_PAL_COLORS = 1;
@@ -83,7 +84,7 @@ async function assemble(){
         requireApi: name=>{
             if (name === 'memory')
             {
-                return {
+                return withPointers({
                     readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
                         ram.subarray(address, address + length),
                     writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
@@ -91,7 +92,7 @@ async function assemble(){
                     window: (/** @type {number} */ address, /** @type {number} */ length)=>
                         ram.subarray(address, address + length),
                     readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
-                };
+                });
             }
             if (name === 'log')
             {
