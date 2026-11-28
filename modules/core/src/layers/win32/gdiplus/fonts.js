@@ -19,7 +19,7 @@
 
 import { FACES, FF_MODERN, FF_ROMAN, designCell, faceNamed, fontFamilies }
     from '../gdi32/faces.js';
-import { wholeAddress } from '../common/pointers.js';
+import { bitsFloat } from '../../../system/floats.js';
 
 /** GpStatus (gdiplustypes.h). */
 const Ok = 0;
@@ -48,6 +48,8 @@ const DPI = 96;
 /** LOGFONTW: the fields to lfPitchAndFamily, then lfFaceName of LF_FACESIZE characters. */
 const LF_FACE = 28;
 const LF_FACESIZE = 32;
+/** The most of a name read: a path, as GDI+'s host reads one. */
+const NAME_BYTES = 0x8000;
 /** FW_BOLD's half-way down, where GDI starts drawing a face bold. */
 const BOLD_WEIGHT = 600;
 const DEFAULT_CHARSET = 1;
@@ -94,11 +96,9 @@ const outlineFace = name=>{
  * What the fonts need of GDI+'s host: guest memory, and GDI's own exports.
  *
  * @typedef {Object} FontHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
- * @property {(address: number) => string} [readWideString]
  * @property {(name: string, args: number[]) => number} [gdi32]
  * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
  */
@@ -107,10 +107,10 @@ const outlineFace = name=>{
  * @param {Object} options
  * @param {FontHost} options.host
  * @param {() => number} options.handle  A new GDI+ object's handle.
- * @param {(address: number, value: number) => void} options.putPointer
  * @param {(handle: number) => boolean} options.isGraphics
  */
-export function createFontFunctions({ host, handle, putPointer, isGraphics }){
+export function createFontFunctions({ host, handle, isGraphics }){
+    const { guest } = host;
     /** @type {Map<number, string>} each family: its face */
     const families = new Map();
     /**
@@ -127,23 +127,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
     /** @type {Map<number, { face: string, size: number, style: number, unit: number }>} */
     const fonts = new Map();
 
-    /** @param {number} address @param {number} value */
-    const putFloat = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Float32Array.of(value).buffer));
-    /** @param {number} address @param {number} value */
-    const putU32 = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Uint32Array.of(value >>> 0).buffer));
-    /** @param {number} address @param {number} value */
-    const putU16 = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Uint16Array.of(value).buffer));
-    /** A REAL argument, as its bits arrive. @param {number} bits */
-    const real = bits=>new Float32Array(Uint32Array.of(bits >>> 0).buffer)[0];
 
     /** @param {string} face @param {number} out */
     const newFamily = (face, out)=>{
         const made = handle();
         families.set(made, face);
-        putPointer(out, made);
+        guest.setPtr(out, made);
         return Ok;
     };
     /**
@@ -152,7 +141,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
     const newFont = (font, out)=>{
         const made = handle();
         fonts.set(made, { ...font });
-        putPointer(out, made);
+        guest.setPtr(out, made);
         return Ok;
     };
 
@@ -162,11 +151,11 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
      * World units of the character height asked, a cell height becoming the
      * em it holds.
      *
-     * @param {DataView} lf @param {string} name @param {number} out
+     * @param {number} lf @param {boolean} wide @param {number} out
      */
-    const fromLogfont = (lf, name, out)=>{
-        const family = lf.getUint8(27) & 0xf0;
-        const found = outlineFace(name);
+    const fromLogfont = (lf, wide, out)=>{
+        const family = guest.u8(lf + 27) & 0xf0;
+        const found = outlineFace(guest.text(lf + LF_FACE, wide, LF_FACESIZE * (wide ? 2 : 1)));
         if (found === 'bitmap')
         {
             return NotTrueTypeFont;
@@ -174,59 +163,48 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
         const face = found ?? (family === FF_ROMAN ? SERIF
             : family === FF_MODERN ? MONOSPACE : SANS_SERIF);
         const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (designCell(face));
-        const height = lf.getInt32(0, true);
+        const height = guest.i32(lf);
         const size = height < 0 ? -height
             : height > 0 ? height * cell.unitsPerEm / (cell.ascent + cell.descent) : 13;
-        const style = (lf.getInt32(16, true) >= BOLD_WEIGHT ? FontStyleBold : 0)
-            | (lf.getUint8(20) ? FontStyleItalic : 0)
-            | (lf.getUint8(21) ? FontStyleUnderline : 0)
-            | (lf.getUint8(22) ? FontStyleStrikeout : 0);
+        const style = (guest.i32(lf + 16) >= BOLD_WEIGHT ? FontStyleBold : 0)
+            | (guest.u8(lf + 20) ? FontStyleItalic : 0)
+            | (guest.u8(lf + 21) ? FontStyleUnderline : 0)
+            | (guest.u8(lf + 22) ? FontStyleStrikeout : 0);
         return newFont({ face, size, style, unit: UnitWorld }, out);
     };
 
-    /** @param {number} address @param {boolean} wide */
-    const readLogfont = (address, wide)=>{
-        const bytes = host.readMemory(wholeAddress(address), LF_FACE + LF_FACESIZE * (wide ? 2 : 1))
-            .slice();
-        const names = bytes.subarray(LF_FACE);
-        const text = wide ? String.fromCharCode(...new Uint16Array(names.buffer, names.byteOffset,
-            LF_FACESIZE)) : String.fromCharCode(...names);
-        return { view: new DataView(bytes.buffer), name: text.split('\0')[0] };
+    /**
+     * A LOGFONT of a font in the caller's memory, `height` pixels high (a
+     * negative height, for the em), its weight and flags from the style, its
+     * face's name, `quality` its lfQuality.
+     *
+     * @param {number} out @param {{ face: string, style: number }} font
+     * @param {number} height @param {boolean} wide @param {number} [quality]
+     */
+    const putLogfont = (out, font, height, wide, quality = 0)=>{
+        guest.fill(out, 0, LF_FACE + LF_FACESIZE * (wide ? 2 : 1));
+        guest.set32(out, -height);
+        guest.set32(out + 16, font.style & FontStyleBold ? 700 : 400);
+        guest.set8(out + 20, font.style & FontStyleItalic ? 1 : 0);
+        guest.set8(out + 21, font.style & FontStyleUnderline ? 1 : 0);
+        guest.set8(out + 22, font.style & FontStyleStrikeout ? 1 : 0);
+        guest.set8(out + 23, DEFAULT_CHARSET);
+        guest.set8(out + 26, quality);
+        guest.setText(out + LF_FACE, font.face, wide, LF_FACESIZE);
     };
 
     /**
-     * A LOGFONT of a font, at the display's resolution: a negative height for
-     * the em in pixels, its weight and flags from the style, its face's name.
+     * A LOGFONT of a font, at the display's resolution.
      *
      * @param {number} font @param {number} out @param {boolean} wide
      */
     const toLogfont = (font, out, wide)=>{
         const held = fonts.get(font >>> 0);
-        if (!held || (out >>> 0) === 0)
+        if (!held || !out)
         {
             return InvalidParameter;
         }
-        const bytes = new Uint8Array(LF_FACE + LF_FACESIZE * (wide ? 2 : 1));
-        const view = new DataView(bytes.buffer);
-        view.setInt32(0, -Math.round(pixelsOf(held.size, held.unit, DPI)), true);
-        view.setInt32(16, held.style & FontStyleBold ? 700 : 400, true);
-        bytes[20] = held.style & FontStyleItalic ? 1 : 0;
-        bytes[21] = held.style & FontStyleUnderline ? 1 : 0;
-        bytes[22] = held.style & FontStyleStrikeout ? 1 : 0;
-        bytes[23] = DEFAULT_CHARSET;
-        const name = held.face.slice(0, LF_FACESIZE - 1);
-        for (let i = 0; i < name.length; i++)
-        {
-            if (wide)
-            {
-                view.setUint16(LF_FACE + i * 2, name.charCodeAt(i), true);
-            }
-            else
-            {
-                bytes[LF_FACE + i] = name.charCodeAt(i) & 0xff;
-            }
-        }
-        host.writeMemory(wholeAddress(out), bytes);
+        putLogfont(out, held, Math.round(pixelsOf(held.size, held.unit, DPI)), wide);
         return Ok;
     };
 
@@ -239,14 +217,14 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
         argBytes: 12,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [family, , out])=>{
-            const face = families.get(wholeAddress(family));
-            if (face === undefined || (out >>> 0) === 0)
+            const face = families.get(family);
+            if (face === undefined || !out)
             {
                 return InvalidParameter;
             }
             const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
                 designCell(face));
-            putU16(out, which === 'spacing' ? cell.ascent + cell.descent : cell[which]);
+            guest.set16(out, which === 'spacing' ? cell.ascent + cell.descent : cell[which]);
             return Ok;
         },
     });
@@ -268,7 +246,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
     const generic = face=>({
         argBytes: 4,
         /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [out])=>((out >>> 0) === 0 ? InvalidParameter
+        handler: (/** @type {number[]} */ [out])=>(!out ? InvalidParameter
             : newFamily(face, out)),
     });
 
@@ -284,12 +262,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([name, collection, out])=>{
-                if (wholeAddress(name) === 0 || wholeAddress(out) === 0 || !host.readWideString)
+                if (!name || !out)
                 {
                     return InvalidParameter;
                 }
-                const wanted = host.readWideString(wholeAddress(name));
-                const own = collections.get(wholeAddress(collection));
+                const wanted = guest.wstr(name, NAME_BYTES);
+                const own = collections.get(collection);
                 const added = own && !own.installed ? own.names.find(n=>n.toLowerCase()
                     === wanted.toLowerCase()) : undefined;
                 if (added)
@@ -314,8 +292,8 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([family, out])=>{
-                const face = families.get(wholeAddress(family));
-                return face === undefined || wholeAddress(out) === 0 ? InvalidParameter
+                const face = families.get(family);
+                return face === undefined || !out ? InvalidParameter
                     : newFamily(face, out);
             },
         },
@@ -324,7 +302,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
         GdipDeleteFontFamily: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([family])=>(families.delete(wholeAddress(family)) ? Ok : InvalidParameter),
+            handler: ([family])=>(families.delete(family) ? Ok : InvalidParameter),
         },
 
         /**
@@ -334,17 +312,13 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([family, out])=>{
-                const face = families.get(wholeAddress(family));
-                if (face === undefined || wholeAddress(out) === 0)
+                const face = families.get(family);
+                if (face === undefined || !out)
                 {
                     return InvalidParameter;
                 }
-                const name = new Uint16Array(LF_FACESIZE);
-                for (let i = 0; i < Math.min(face.length, LF_FACESIZE - 1); i++)
-                {
-                    name[i] = face.charCodeAt(i);
-                }
-                host.writeMemory(wholeAddress(out), new Uint8Array(name.buffer));
+                guest.fill(out, 0, LF_FACESIZE * 2);
+                guest.writeWide(out, face, LF_FACESIZE);
                 return Ok;
             },
         },
@@ -358,11 +332,11 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([family, , out])=>{
-                if (!families.has(wholeAddress(family)) || wholeAddress(out) === 0)
+                if (!families.has(family) || !out)
                 {
                     return InvalidParameter;
                 }
-                putU32(out, 1);
+                guest.set32(out, 1);
                 return Ok;
             },
         },
@@ -387,9 +361,9 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             floats: { 1: 'f32' },
             /** @param {number[]} args */
             handler: ([family, size, style, unit, out])=>{
-                const face = families.get(wholeAddress(family));
-                const em = real(size);
-                if (face === undefined || wholeAddress(out) === 0 || !(em > 0)
+                const face = families.get(family);
+                const em = bitsFloat(size);
+                if (face === undefined || !out || !(em > 0)
                     || (unit >>> 0) === UnitDisplay || (unit >>> 0) > UnitMillimeter)
                 {
                     return InvalidParameter;
@@ -403,12 +377,11 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([hdc, logfont, out])=>{
-                if ((hdc >>> 0) === 0 || wholeAddress(logfont) === 0 || wholeAddress(out) === 0)
+                if (!hdc || !logfont || !out)
                 {
                     return InvalidParameter;
                 }
-                const { view, name } = readLogfont(logfont, true);
-                return fromLogfont(view, name, out);
+                return fromLogfont(logfont, true, out);
             },
         },
 
@@ -417,12 +390,11 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([hdc, logfont, out])=>{
-                if ((hdc >>> 0) === 0 || wholeAddress(logfont) === 0 || wholeAddress(out) === 0)
+                if (!hdc || !logfont || !out)
                 {
                     return InvalidParameter;
                 }
-                const { view, name } = readLogfont(logfont, false);
-                return fromLogfont(view, name, out);
+                return fromLogfont(logfont, false, out);
             },
         },
 
@@ -434,7 +406,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([hdc, out])=>{
-                if ((hdc >>> 0) === 0 || wholeAddress(out) === 0 || !host.gdi32)
+                if (!hdc || !out || !host.gdi32)
                 {
                     return InvalidParameter;
                 }
@@ -452,8 +424,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
                     {
                         return InvalidParameter;
                     }
-                    const { view, name } = readLogfont(at, true);
-                    return fromLogfont(view, name, out);
+                    return fromLogfont(at, true, out);
                 }
                 finally
                 {
@@ -467,8 +438,8 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([font, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                return !held || wholeAddress(out) === 0 ? InvalidParameter : newFont(held, out);
+                const held = fonts.get(font);
+                return !held || !out ? InvalidParameter : newFont(held, out);
             },
         },
 
@@ -476,7 +447,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
         GdipDeleteFont: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([font])=>(fonts.delete(wholeAddress(font)) ? Ok : InvalidParameter),
+            handler: ([font])=>(fonts.delete(font) ? Ok : InvalidParameter),
         },
 
         /** Status GdipGetFamily(GpFont *font, GpFontFamily **family): a family of its own. */
@@ -484,8 +455,8 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([font, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                return !held || wholeAddress(out) === 0 ? InvalidParameter : newFamily(held.face,
+                const held = fonts.get(font);
+                return !held || !out ? InvalidParameter : newFamily(held.face,
                     out);
             },
         },
@@ -495,12 +466,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([font, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                if (!held || wholeAddress(out) === 0)
+                const held = fonts.get(font);
+                if (!held || !out)
                 {
                     return InvalidParameter;
                 }
-                putFloat(out, held.size);
+                guest.setF32(out, held.size);
                 return Ok;
             },
         },
@@ -510,12 +481,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([font, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                if (!held || wholeAddress(out) === 0)
+                const held = fonts.get(font);
+                if (!held || !out)
                 {
                     return InvalidParameter;
                 }
-                putU32(out, held.style);
+                guest.set32(out, held.style);
                 return Ok;
             },
         },
@@ -525,12 +496,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([font, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                if (!held || wholeAddress(out) === 0)
+                const held = fonts.get(font);
+                if (!held || !out)
                 {
                     return InvalidParameter;
                 }
-                putU32(out, held.unit);
+                guest.set32(out, held.unit);
                 return Ok;
             },
         },
@@ -544,12 +515,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             floats: { 1: 'f32' },
             /** @param {number[]} args */
             handler: ([font, dpi, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                if (!held || wholeAddress(out) === 0)
+                const held = fonts.get(font);
+                if (!held || !out)
                 {
                     return InvalidParameter;
                 }
-                putFloat(out, spacingPixels(held, real(dpi)));
+                guest.setF32(out, spacingPixels(held, bitsFloat(dpi)));
                 return Ok;
             },
         },
@@ -566,15 +537,15 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([font, target, out])=>{
-                const held = fonts.get(wholeAddress(font));
-                if (!held || wholeAddress(out) === 0
-                    || (wholeAddress(target) !== 0 && !isGraphics(wholeAddress(target))))
+                const held = fonts.get(font);
+                if (!held || !out
+                    || (target !== 0 && !isGraphics(target)))
                 {
                     return InvalidParameter;
                 }
                 const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
                     designCell(held.face));
-                putFloat(out, wholeAddress(target) !== 0 ? spacingPixels(held, DPI)
+                guest.setF32(out, target !== 0 ? spacingPixels(held, DPI)
                     : held.size * (cell.ascent + cell.descent) / cell.unitsPerEm);
                 return Ok;
             },
@@ -603,7 +574,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return InvalidParameter;
                 }
@@ -612,7 +583,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
                     installed = handle();
                     collections.set(installed, { installed: true, names: [] });
                 }
-                putPointer(out, installed);
+                guest.setPtr(out, installed);
                 return Ok;
             },
         },
@@ -622,13 +593,13 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return InvalidParameter;
                 }
                 const made = handle();
                 collections.set(made, { installed: false, names: [] });
-                putPointer(out, made);
+                guest.setPtr(out, made);
                 return Ok;
             },
         },
@@ -638,19 +609,18 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([at])=>{
-                if (wholeAddress(at) === 0)
+                if (!at)
                 {
                     return InvalidParameter;
                 }
-                const collection = new DataView(host.readMemory(wholeAddress(at), 4).slice().buffer)
-                    .getUint32(0, true);
+                const collection = guest.ptr(at);
                 const held = collections.get(collection);
                 if (!held || held.installed)
                 {
                     return InvalidParameter;
                 }
                 collections.delete(collection);
-                putPointer(at, 0);
+                guest.setPtr(at, 0);
                 return Ok;
             },
         },
@@ -660,12 +630,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([collection, out])=>{
-                const held = collections.get(wholeAddress(collection));
-                if (!held || wholeAddress(out) === 0)
+                const held = collections.get(collection);
+                if (!held || !out)
                 {
                     return InvalidParameter;
                 }
-                putU32(out, (held.installed ? installedNames() : held.names).length);
+                guest.set32(out, (held.installed ? installedNames() : held.names).length);
                 return Ok;
             },
         },
@@ -680,8 +650,8 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([collection, sought, out, found])=>{
-                const held = collections.get(wholeAddress(collection));
-                if (!held || wholeAddress(out) === 0 || wholeAddress(found) === 0)
+                const held = collections.get(collection);
+                if (!held || !out || !found)
                 {
                     return InvalidParameter;
                 }
@@ -690,9 +660,9 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
                 names.forEach((name, i)=>{
                     const made = handle();
                     families.set(made, name);
-                    putPointer(wholeAddress(out) + i * 4, made);
+                    guest.setPtr(out + i * guest.pointerSize, made);
                 });
-                putU32(found, names.length);
+                guest.set32(found, names.length);
                 return Ok;
             },
         },
@@ -706,13 +676,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 8,
             /** @param {number[]} args */
             handler: async([collection, name])=>{
-                const held = collections.get(wholeAddress(collection));
-                if (!held || held.installed || wholeAddress(name) === 0 || !host.readWideString
-                    || !host.readFile)
+                const held = collections.get(collection);
+                if (!held || held.installed || !name || !host.readFile)
                 {
                     return InvalidParameter;
                 }
-                const bytes = await host.readFile(host.readWideString(wholeAddress(name)));
+                const bytes = await host.readFile(guest.wstr(name, NAME_BYTES));
                 const added = bytes ? fontFamilies(bytes) : [];
                 if (added.length === 0)
                 {
@@ -737,13 +706,12 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([collection, memory, length])=>{
-                const held = collections.get(wholeAddress(collection));
-                if (!held || held.installed || wholeAddress(memory) === 0 || (length | 0) <= 0)
+                const held = collections.get(collection);
+                if (!held || held.installed || !memory || (length | 0) <= 0)
                 {
                     return InvalidParameter;
                 }
-                const added = fontFamilies(host.readMemory(wholeAddress(memory),
-                    length | 0).slice());
+                const added = fontFamilies(guest.snapshot(memory, length | 0));
                 if (added.length === 0)
                 {
                     return 1;
@@ -763,6 +731,7 @@ export function createFontFunctions({ host, handle, putPointer, isGraphics }){
         functions,
         /** A font's face, size, style and unit. @param {number} at */
         font: at=>fonts.get(at >>> 0),
+        putLogfont,
         /** A family's face. @param {number} at */
         family: at=>families.get(at >>> 0),
     };

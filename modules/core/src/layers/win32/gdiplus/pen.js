@@ -89,6 +89,7 @@ const copyCap = cap=>({ ...cap, fill: cap.fill && clonePath(cap.fill),
  *     add: (brush: import('./brush.js').Brush) => number }} deps.brushes
  */
 export function createPenFunctions(kit, { matrices, paths, brushes }){
+    const { guest } = kit;
     const { InvalidParameter, Ok } = Status;
     /** @param {number} at @returns {Pen | undefined} */
     const get = at=>kit.get(at, 'pen');
@@ -113,7 +114,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
     };
     /** An out-parameter written by `write`, InvalidParameter when there is none. */
     const out = (/** @type {number} */ at, /** @type {() => void} */ write)=>{
-        if ((at >>> 0) === 0)
+        if (!at)
         {
             return InvalidParameter;
         }
@@ -126,7 +127,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
      * @param {number} result
      */
     const makePen = (brush, width, unit, result)=>{
-        if ((result >>> 0) === 0 || unit === UnitDisplay || unit > UnitMillimeter)
+        if (!result || unit === UnitDisplay || unit > UnitMillimeter)
         {
             return InvalidParameter;
         }
@@ -185,7 +186,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         }, { floats: { 1: 'f32' } }),
         /** Status GdipClonePen(GpPen *pen, GpPen **clone) */
         GdipClonePen: fn(8, onPen((pen, [result])=>{
-            if ((result >>> 0) === 0)
+            if (!result)
             {
                 return InvalidParameter;
             }
@@ -195,21 +196,21 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         /** Status GdipDeletePen(GpPen *pen) */
         GdipDeletePen: fn(4, ([at])=>(kit.remove(at, 'pen') ? Ok : InvalidParameter)),
         /** Status GdipGetPenWidth(GpPen *pen, REAL *width) */
-        GdipGetPenWidth: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putF32(at, pen.width)))),
+        GdipGetPenWidth: fn(8, onPen((pen, [at])=>out(at, ()=>guest.setF32(at, pen.width)))),
         /** Status GdipSetPenWidth(GpPen *pen, REAL width) */
         GdipSetPenWidth: fn(8, onPen((pen, [width])=>{
             pen.width = kit.real(width);
             return Ok;
         }), { floats: { 1: 'f32' } }),
         /** Status GdipGetPenUnit(GpPen *pen, GpUnit *unit) */
-        GdipGetPenUnit: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.unit)))),
+        GdipGetPenUnit: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.unit)))),
         /** Status GdipGetPenColor(GpPen *pen, ARGB *color): a solid pen's alone. */
         GdipGetPenColor: fn(8, onPen((pen, [at])=>{
-            if ((at >>> 0) === 0 || pen.brush.type !== BrushTypeSolidColor)
+            if (!at || pen.brush.type !== BrushTypeSolidColor)
             {
                 return InvalidParameter;
             }
-            kit.putU32(at, /** @type {number} */ (pen.brush.color));
+            guest.set32(at, /** @type {number} */ (pen.brush.color));
             return Ok;
         })),
         /** Status GdipSetPenColor(GpPen *pen, ARGB color): the pen becomes solid. */
@@ -219,7 +220,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetPenBrushFill(GpPen *pen, GpBrush **brush): a copy of its brush. */
         GdipGetPenBrushFill: fn(8, onPen((pen, [at])=>out(at, ()=>
-            kit.putPointer(at, brushes.add(structuredClone(pen.brush)))))),
+            guest.setPtr(at, brushes.add(structuredClone(pen.brush)))))),
         /** Status GdipSetPenBrushFill(GpPen *pen, GpBrush *brush): a copy of the brush. */
         GdipSetPenBrushFill: fn(8, onPen((pen, [brush])=>{
             const copy = brushes.copy(brush);
@@ -231,9 +232,9 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
             return Ok;
         })),
         /** Status GdipGetPenFillType(GpPen *pen, GpPenType *type): its brush's type. */
-        GdipGetPenFillType: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.brush.type)))),
+        GdipGetPenFillType: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.brush.type)))),
         /** Status GdipGetPenDashStyle(GpPen *pen, GpDashStyle *style) */
-        GdipGetPenDashStyle: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.dashStyle)))),
+        GdipGetPenDashStyle: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.dashStyle)))),
         /** Status GdipSetPenDashStyle(GpPen *pen, GpDashStyle style) */
         GdipSetPenDashStyle: fn(8, onPen((pen, [style])=>{
             if ((style >>> 0) > DashStyleCustom)
@@ -245,7 +246,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetPenDashCount(GpPen *pen, INT *count) */
         GdipGetPenDashCount: fn(8, onPen((pen, [at])=>
-            out(at, ()=>kit.putI32(at, pen.dashes.length)))),
+            out(at, ()=>guest.set32(at, pen.dashes.length)))),
         /**
          * Status GdipGetPenDashArray(GpPen *pen, REAL *dashes, INT count)
          *
@@ -253,7 +254,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
          * another pen has none to hand out but answers for nothing asked.
          */
         GdipGetPenDashArray: fn(12, onPen((pen, [at, count])=>{
-            if ((at >>> 0) === 0 || (count | 0) < 0 || (count | 0) > pen.dashes.length)
+            if (!at || (count | 0) < 0 || (count | 0) > pen.dashes.length)
             {
                 return InvalidParameter;
             }
@@ -270,7 +271,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipSetPenDashArray(GpPen *pen, const REAL *dashes, INT count): all positive. */
         GdipSetPenDashArray: fn(12, onPen((pen, [at, count])=>{
-            if ((at >>> 0) === 0 || (count | 0) <= 0)
+            if (!at || (count | 0) <= 0)
             {
                 return InvalidParameter;
             }
@@ -285,7 +286,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetPenDashOffset(GpPen *pen, REAL *offset) */
         GdipGetPenDashOffset: fn(8, onPen((pen, [at])=>
-            out(at, ()=>kit.putF32(at, pen.dashOffset)))),
+            out(at, ()=>guest.setF32(at, pen.dashOffset)))),
         /** Status GdipSetPenDashOffset(GpPen *pen, REAL offset) */
         GdipSetPenDashOffset: fn(8, onPen((pen, [offset])=>{
             pen.dashOffset = kit.real(offset);
@@ -293,14 +294,14 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         }), { floats: { 1: 'f32' } }),
         /** Status GdipGetPenDashCap197819(GpPen *pen, GpDashCap *cap) */
         GdipGetPenDashCap197819: fn(8, onPen((pen, [at])=>
-            out(at, ()=>kit.putU32(at, pen.dashCap)))),
+            out(at, ()=>guest.set32(at, pen.dashCap)))),
         /** Status GdipSetPenDashCap197819(GpPen *pen, GpDashCap cap) */
         GdipSetPenDashCap197819: fn(8, onPen((pen, [cap])=>{
             pen.dashCap = cap >>> 0;
             return Ok;
         })),
         /** Status GdipGetPenStartCap(GpPen *pen, GpLineCap *cap) */
-        GdipGetPenStartCap: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.startCap)))),
+        GdipGetPenStartCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.startCap)))),
         /** Status GdipSetPenStartCap(GpPen *pen, GpLineCap cap) */
         GdipSetPenStartCap: fn(8, onPen((pen, [cap])=>{
             pen.startCap = cap >>> 0;
@@ -308,7 +309,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
             return Ok;
         })),
         /** Status GdipGetPenEndCap(GpPen *pen, GpLineCap *cap) */
-        GdipGetPenEndCap: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.endCap)))),
+        GdipGetPenEndCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.endCap)))),
         /** Status GdipSetPenEndCap(GpPen *pen, GpLineCap cap) */
         GdipSetPenEndCap: fn(8, onPen((pen, [cap])=>{
             pen.endCap = cap >>> 0;
@@ -326,7 +327,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
             return Ok;
         })),
         /** Status GdipGetPenLineJoin(GpPen *pen, GpLineJoin *join) */
-        GdipGetPenLineJoin: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.join)))),
+        GdipGetPenLineJoin: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.join)))),
         /** Status GdipSetPenLineJoin(GpPen *pen, GpLineJoin join) */
         GdipSetPenLineJoin: fn(8, onPen((pen, [join])=>{
             pen.join = join >>> 0;
@@ -334,14 +335,14 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetPenMiterLimit(GpPen *pen, REAL *limit) */
         GdipGetPenMiterLimit: fn(8, onPen((pen, [at])=>
-            out(at, ()=>kit.putF32(at, pen.miterLimit)))),
+            out(at, ()=>guest.setF32(at, pen.miterLimit)))),
         /** Status GdipSetPenMiterLimit(GpPen *pen, REAL limit) */
         GdipSetPenMiterLimit: fn(8, onPen((pen, [limit])=>{
             pen.miterLimit = kit.real(limit);
             return Ok;
         }), { floats: { 1: 'f32' } }),
         /** Status GdipGetPenMode(GpPen *pen, GpPenAlignment *mode) */
-        GdipGetPenMode: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putU32(at, pen.alignment)))),
+        GdipGetPenMode: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.alignment)))),
         /** Status GdipSetPenMode(GpPen *pen, GpPenAlignment mode) */
         GdipSetPenMode: fn(8, onPen((pen, [mode])=>{
             pen.alignment = mode >>> 0;
@@ -349,10 +350,10 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetPenCompoundCount(GpPen *pen, INT *count) */
         GdipGetPenCompoundCount: fn(8, onPen((pen, [at])=>
-            out(at, ()=>kit.putI32(at, pen.compound.length)))),
+            out(at, ()=>guest.set32(at, pen.compound.length)))),
         /** Status GdipGetPenCompoundArray(GpPen *pen, REAL *values, INT count) */
         GdipGetPenCompoundArray: fn(12, onPen((pen, [at, count])=>{
-            if ((at >>> 0) === 0 || (count | 0) > pen.compound.length)
+            if (!at || (count | 0) > pen.compound.length)
             {
                 return InvalidParameter;
             }
@@ -373,7 +374,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
          * than the one before.
          */
         GdipSetPenCompoundArray: fn(12, onPen((pen, [at, count])=>{
-            if ((at >>> 0) === 0 || (count | 0) < 2 || (count | 0) % 2 !== 0)
+            if (!at || (count | 0) < 2 || (count | 0) % 2 !== 0)
             {
                 return InvalidParameter;
             }
@@ -407,7 +408,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
          * Status GdipMultiplyPenTransform(GpPen *pen, const GpMatrix *matrix, GpMatrixOrder order)
          */
         GdipMultiplyPenTransform: fn(12, onPen((pen, [matrix, order])=>{
-            if ((matrix >>> 0) === 0)
+            if (!matrix)
             {
                 return Ok;
             }
@@ -426,10 +427,10 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         GdipRotatePenTransform: fn(12, onPen((pen, [angle, order])=>
             applyTransform(pen, rotation(kit.real(angle)), order)), { floats: { 1: 'f32' } }),
         /** Status GdipGetPenCustomStartCap(GpPen *pen, GpCustomLineCap **cap): a copy, or none. */
-        GdipGetPenCustomStartCap: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putPointer(at,
+        GdipGetPenCustomStartCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.setPtr(at,
             pen.customStart ? kit.add('cap', copyCap(pen.customStart)) : 0)))),
         /** Status GdipGetPenCustomEndCap(GpPen *pen, GpCustomLineCap **cap) */
-        GdipGetPenCustomEndCap: fn(8, onPen((pen, [at])=>out(at, ()=>kit.putPointer(at,
+        GdipGetPenCustomEndCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.setPtr(at,
             pen.customEnd ? kit.add('cap', copyCap(pen.customEnd)) : 0)))),
         /** Status GdipSetPenCustomStartCap(GpPen *pen, GpCustomLineCap *cap) */
         GdipSetPenCustomStartCap: fn(8, onPen((pen, [at])=>{
@@ -463,9 +464,9 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
          */
         GdipCreateCustomLineCap: { floats: { 3: 'f32' },
             ...fn(20, ([fillAt, strokeAt, base, inset, result])=>{
-                const fill = (fillAt >>> 0) === 0 ? null : paths.get(fillAt);
-                const stroke = (strokeAt >>> 0) === 0 ? null : paths.get(strokeAt);
-                if ((result >>> 0) === 0 || (!fill && !stroke) || fill === undefined
+                const fill = !fillAt ? null : paths.get(fillAt);
+                const stroke = !strokeAt ? null : paths.get(strokeAt);
+                if (!result || (!fill && !stroke) || fill === undefined
                 || stroke === undefined)
                 {
                     return InvalidParameter;
@@ -485,10 +486,10 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         /** Status GdipDeleteCustomLineCap(GpCustomLineCap *cap) */
         GdipDeleteCustomLineCap: fn(4, ([at])=>(kit.remove(at, 'cap') ? Ok : InvalidParameter)),
         /** Status GdipGetCustomLineCapType(GpCustomLineCap *cap, CustomLineCapType *type) */
-        GdipGetCustomLineCapType: fn(8, onCap((cap, [at])=>out(at, ()=>kit.putU32(at, cap.type)))),
+        GdipGetCustomLineCapType: fn(8, onCap((cap, [at])=>out(at, ()=>guest.set32(at, cap.type)))),
         /** Status GdipGetCustomLineCapBaseCap(GpCustomLineCap *cap, GpLineCap *base) */
         GdipGetCustomLineCapBaseCap: fn(8, onCap((cap, [at])=>
-            out(at, ()=>kit.putU32(at, cap.base)))),
+            out(at, ()=>guest.set32(at, cap.base)))),
         /**
          * Status GdipSetCustomLineCapBaseCap(GpCustomLineCap *cap, GpLineCap base): a plain cap.
          */
@@ -502,7 +503,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetCustomLineCapBaseInset(GpCustomLineCap *cap, REAL *inset) */
         GdipGetCustomLineCapBaseInset: fn(8, onCap((cap, [at])=>
-            out(at, ()=>kit.putF32(at, cap.inset)))),
+            out(at, ()=>guest.setF32(at, cap.inset)))),
         /** Status GdipSetCustomLineCapBaseInset(GpCustomLineCap *cap, REAL inset) */
         GdipSetCustomLineCapBaseInset: fn(8, onCap((cap, [inset])=>{
             cap.inset = kit.real(inset);
@@ -510,7 +511,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         }), { floats: { 1: 'f32' } }),
         /** Status GdipGetCustomLineCapStrokeJoin(GpCustomLineCap *cap, GpLineJoin *join) */
         GdipGetCustomLineCapStrokeJoin: fn(8, onCap((cap, [at])=>
-            out(at, ()=>kit.putU32(at, cap.join)))),
+            out(at, ()=>guest.set32(at, cap.join)))),
         /** Status GdipSetCustomLineCapStrokeJoin(GpCustomLineCap *cap, GpLineJoin join) */
         GdipSetCustomLineCapStrokeJoin: fn(8, onCap((cap, [join])=>{
             if ((join >>> 0) > LineJoinMiterClipped)
@@ -524,12 +525,12 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
          * Status GdipGetCustomLineCapStrokeCaps(GpCustomLineCap*, GpLineCap *start, GpLineCap *end)
          */
         GdipGetCustomLineCapStrokeCaps: fn(12, onCap((cap, [start, end])=>{
-            if ((start >>> 0) === 0 || (end >>> 0) === 0)
+            if (!start || !end)
             {
                 return InvalidParameter;
             }
-            kit.putU32(start, cap.startCap);
-            kit.putU32(end, cap.endCap);
+            guest.set32(start, cap.startCap);
+            guest.set32(end, cap.endCap);
             return Ok;
         })),
         /**
@@ -545,7 +546,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         })),
         /** Status GdipGetCustomLineCapWidthScale(GpCustomLineCap *cap, REAL *scale) */
         GdipGetCustomLineCapWidthScale: fn(8, onCap((cap, [at])=>
-            out(at, ()=>kit.putF32(at, cap.scale)))),
+            out(at, ()=>guest.setF32(at, cap.scale)))),
         /** Status GdipSetCustomLineCapWidthScale(GpCustomLineCap *cap, REAL scale) */
         GdipSetCustomLineCapWidthScale: fn(8, onCap((cap, [scale])=>{
             cap.scale = kit.real(scale);
@@ -558,7 +559,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
          */
         GdipCreateAdjustableArrowCap: { floats: { 0: 'f32', 1: 'f32' },
             ...fn(16, ([height, width, filled, result])=>{
-                if ((result >>> 0) === 0)
+                if (!result)
                 {
                     return InvalidParameter;
                 }
@@ -573,7 +574,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
             }) },
         /** Status GdipGetAdjustableArrowCapHeight(GpAdjustableArrowCap *cap, REAL *height) */
         GdipGetAdjustableArrowCapHeight: fn(8, onCap((cap, [at])=>out(at, ()=>
-            kit.putF32(at, /** @type {number} */ (cap.height))), true)),
+            guest.setF32(at, /** @type {number} */ (cap.height))), true)),
         /** Status GdipSetAdjustableArrowCapHeight(GpAdjustableArrowCap *cap, REAL height) */
         GdipSetAdjustableArrowCapHeight: fn(8, onCap((cap, [height])=>{
             cap.height = kit.real(height);
@@ -582,7 +583,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         }, true), { floats: { 1: 'f32' } }),
         /** Status GdipGetAdjustableArrowCapWidth(GpAdjustableArrowCap *cap, REAL *width) */
         GdipGetAdjustableArrowCapWidth: fn(8, onCap((cap, [at])=>out(at, ()=>
-            kit.putF32(at, /** @type {number} */ (cap.width))), true)),
+            guest.setF32(at, /** @type {number} */ (cap.width))), true)),
         /** Status GdipSetAdjustableArrowCapWidth(GpAdjustableArrowCap *cap, REAL width) */
         GdipSetAdjustableArrowCapWidth: fn(8, onCap((cap, [width])=>{
             cap.width = kit.real(width);
@@ -591,7 +592,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         }, true), { floats: { 1: 'f32' } }),
         /** Status GdipGetAdjustableArrowCapMiddleInset(GpAdjustableArrowCap *cap, REAL *inset) */
         GdipGetAdjustableArrowCapMiddleInset: fn(8, onCap((cap, [at])=>out(at, ()=>
-            kit.putF32(at, /** @type {number} */ (cap.middle))), true)),
+            guest.setF32(at, /** @type {number} */ (cap.middle))), true)),
         /** Status GdipSetAdjustableArrowCapMiddleInset(GpAdjustableArrowCap *cap, REAL inset) */
         GdipSetAdjustableArrowCapMiddleInset: fn(8, onCap((cap, [inset])=>{
             cap.middle = kit.real(inset);
@@ -600,7 +601,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         }, true), { floats: { 1: 'f32' } }),
         /** Status GdipGetAdjustableArrowCapFillState(GpAdjustableArrowCap *cap, BOOL *filled) */
         GdipGetAdjustableArrowCapFillState: fn(8, onCap((cap, [at])=>out(at, ()=>
-            kit.putBool(at, cap.filled === true)), true)),
+            guest.set32(at, Number(cap.filled === true))), true)),
         /** Status GdipSetAdjustableArrowCapFillState(GpAdjustableArrowCap *cap, BOOL filled) */
         GdipSetAdjustableArrowCapFillState: fn(8, onCap((cap, [filled])=>{
             cap.filled = filled !== 0;

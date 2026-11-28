@@ -92,12 +92,13 @@ export const rotation = degrees=>{
  * @param {import('./kit.js').Kit} kit
  */
 export function createMatrixFunctions(kit){
+    const { guest } = kit;
     const { InvalidParameter, Ok, OutOfMemory } = Status;
     /** @param {number} at @returns {{ m: Elements } | undefined} */
     const get = at=>kit.get(at, 'matrix');
     /** @param {Elements} m @param {number} out */
     const make = (m, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
@@ -129,7 +130,7 @@ export function createMatrixFunctions(kit){
      */
     const transformPoints = (matrix, points, count, integers, vector)=>{
         const held = get(matrix);
-        if (!held || (points >>> 0) === 0 || (count | 0) <= 0)
+        if (!held || !points || (count | 0) <= 0)
         {
             return InvalidParameter;
         }
@@ -151,7 +152,7 @@ export function createMatrixFunctions(kit){
                 make(/** @type {Elements} */ ([a, b, c, d, e, f].map(kit.real)), out)) },
         /** Status GdipCreateMatrix3(const GpRectF *rect, const GpPointF *pt, GpMatrix **matrix) */
         GdipCreateMatrix3: fn(12, ([rect, points, out])=>{
-            if ((rect >>> 0) === 0 || (points >>> 0) === 0 || (out >>> 0) === 0)
+            if (!rect || !points || !out)
             {
                 return InvalidParameter;
             }
@@ -160,7 +161,7 @@ export function createMatrixFunctions(kit){
         }),
         /** Status GdipCreateMatrix3I(const GpRect *rect, const GpPoint *pt, GpMatrix **matrix) */
         GdipCreateMatrix3I: fn(12, ([rect, points, out])=>{
-            if ((rect >>> 0) === 0 || (points >>> 0) === 0 || (out >>> 0) === 0)
+            if (!rect || !points || !out)
             {
                 return InvalidParameter;
             }
@@ -187,7 +188,7 @@ export function createMatrixFunctions(kit){
         /** Status GdipGetMatrixElements(const GpMatrix *matrix, REAL *out) */
         GdipGetMatrixElements: fn(8, ([matrix, out])=>{
             const held = get(matrix);
-            if (!held || (out >>> 0) === 0)
+            if (!held || !out)
             {
                 return InvalidParameter;
             }
@@ -274,33 +275,33 @@ export function createMatrixFunctions(kit){
             transformPoints(matrix, points, count, true, true)),
         /** Status GdipIsMatrixInvertible(const GpMatrix *matrix, BOOL *result) */
         GdipIsMatrixInvertible: fn(8, ([matrix, out])=>{
-            const held = (out >>> 0) === 0 ? undefined : get(matrix);
+            const held = !out ? undefined : get(matrix);
             if (!held)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, invert(held.m) !== null);
+            guest.set32(out, Number(invert(held.m) !== null));
             return Ok;
         }),
         /** Status GdipIsMatrixIdentity(const GpMatrix *matrix, BOOL *result) */
         GdipIsMatrixIdentity: fn(8, ([matrix, out])=>{
-            const held = (out >>> 0) === 0 ? undefined : get(matrix);
+            const held = !out ? undefined : get(matrix);
             if (!held)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, isIdentity(held.m));
+            guest.set32(out, Number(isIdentity(held.m)));
             return Ok;
         }),
         /** Status GdipIsMatrixEqual(const GpMatrix *a, const GpMatrix *b, BOOL *result) */
         GdipIsMatrixEqual: fn(12, ([first, second, out])=>{
             const a = get(first);
             const b = get(second);
-            if (!a || !b || (out >>> 0) === 0)
+            if (!a || !b || !out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, a.m.every((value, at)=>value === b.m[at]));
+            guest.set32(out, Number(a.m.every((value, at)=>value === b.m[at])));
             return Ok;
         }),
     };

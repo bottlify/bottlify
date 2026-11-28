@@ -17,6 +17,7 @@
  */
 
 import { crc32 } from '../../../system/hash.js';
+import { bufferPort } from '../../../system/port.js';
 
 /** ImageFormat* GUIDs (gdiplusimaging.h), by name. */
 export const IMAGE_FORMAT = Object.freeze({
@@ -105,7 +106,7 @@ const codecInfoSize = pointer=>32 + 7 * pointer + 16;
  * The codecs as ImageCodecInfo records, then their strings and signatures,
  * laid out from `base` as GDI+ lays them in the caller's buffer.
  *
- * @param {Codec[]} codecs @param {number} base @param {number} pointer
+ * @param {Codec[]} codecs @param {number} base @param {4 | 8} pointer
  * @param {(text: string) => Uint8Array} guid  a GUID's bytes
  * @returns {Uint8Array}
  */
@@ -114,7 +115,7 @@ export function codecInfos(codecs, base, pointer, guid){
     /** @type {number[]} */
     const tail = [];
     const head = new Uint8Array(record * codecs.length);
-    const view = new DataView(head.buffer);
+    const fields = bufferPort(head, pointer);
     const tailStart = base + head.length;
     /** @param {number[]} bytes */
     const place = bytes=>{
@@ -125,9 +126,6 @@ export function codecInfos(codecs, base, pointer, guid){
     /** @param {string} text */
     const wide = text=>place([...Array.from(text, c=>[c.charCodeAt(0) & 0xff,
         c.charCodeAt(0) >> 8]).flat(), 0, 0]);
-    /** @param {number} at @param {number} value */
-    const putPointer = (at, value)=>(pointer === 8 ? view.setBigUint64(at, BigInt(value), true)
-        : view.setUint32(at, value, true));
     codecs.forEach((codec, i)=>{
         const at = i * record;
         head.set(guid(codec.clsid), at);
@@ -136,17 +134,14 @@ export function codecInfos(codecs, base, pointer, guid){
         for (const text of [codec.codecName, '', codec.description, codec.extensions,
             codec.mime])
         {
-            putPointer(field, text === '' ? 0 : wide(text));
+            fields.setPtr(field, text === '' ? 0 : wide(text));
             field += pointer;
         }
         const size = Math.max(...codec.patterns.map(p=>p.length));
-        view.setUint32(field, codec.flags, true);
-        view.setUint32(field + 4, 1, true);
-        view.setUint32(field + 8, codec.patterns.length, true);
-        view.setUint32(field + 12, size, true);
+        fields.set32s(field, [codec.flags, 1, codec.patterns.length, size]);
         const padded = codec.patterns.flatMap(p=>[...p, ...new Array(size - p.length).fill(0)]);
-        putPointer(field + 16, place(padded));
-        putPointer(field + 16 + pointer, place(codec.patterns.flatMap(p=>[
+        fields.setPtr(field + 16, place(padded));
+        fields.setPtr(field + 16 + pointer, place(codec.patterns.flatMap(p=>[
             ...new Array(p.length).fill(0xff), ...new Array(size - p.length).fill(0)])));
     });
     const out = new Uint8Array(head.length + tail.length);

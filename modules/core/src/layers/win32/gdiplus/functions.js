@@ -20,7 +20,6 @@
  * a string's outlines - answers NotImplemented, said once as a divergence.
  */
 
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { createFontFunctions } from './fonts.js';
 import { createKit } from './kit.js';
 import { createMatrixFunctions } from './matrix.js';
@@ -44,13 +43,10 @@ const UnsupportedGdiplusVersion = 17;
 
 /**
  * @typedef {Object} GdiplusHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
- * @property {4 | 8} [pointerSize]
  * @property {(api: string, detail: string, kind?: string) => void} [divergence]
- * @property {(address: number) => string} [readWideString]
  * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
  *     a file of the volume, whole; null for none
  * @property {(path: string, bytes: Uint8Array) => boolean} [writeFile]  a file of the
@@ -65,10 +61,9 @@ const UnsupportedGdiplusVersion = 17;
 
 /** @param {GdiplusHost} host */
 export function createGdiplusFunctions(host){
-    const pointer = pointerWidth(host.pointerSize ?? 4);
+    const { guest } = host;
     const kit = createKit(host);
     const handle = kit.handle;
-    const putPointer = kit.putPointer;
     const callGuest = host.callGuest;
     const streams = callGuest ? createGuestStreams({ ...host, callGuest }) : undefined;
     const images = createImageFunctions(kit, { ...host, streams });
@@ -85,10 +80,10 @@ export function createGdiplusFunctions(host){
     const graphics = createGraphicsFunctions(kit, { host, matrices, paths, brushes, pens,
         regions, images, attributes: at=>attributes.forImages(at) });
     late.isGraphics = graphics.isGraphics;
-    const fonts = createFontFunctions({ host, handle, putPointer,
-        isGraphics: graphics.isGraphics });
+    const fonts = createFontFunctions({ host, handle, isGraphics: graphics.isGraphics });
     const formats = createStringFormatFunctions(kit);
-    const text = createTextFunctions(kit, { host, fonts, graphics, brushes, formats, regions });
+    const text = createTextFunctions(kit, { host, fonts, graphics, brushes, formats, regions,
+        images });
 
     const families = {
         ...matrices.functions,
@@ -119,30 +114,27 @@ export function createGdiplusFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: async([token, input, output])=>{
-                if (wholeAddress(token) === 0 || wholeAddress(input) === 0)
+                if (!token || !input)
                 {
                     return InvalidParameter;
                 }
                 // GdiplusStartupInput: the version, the debug callback, then
                 // SuppressBackgroundThread.
-                const fields = new DataView(host.readMemory(wholeAddress(input),
-                    pointer.size * 2 + 4)
-                    .slice().buffer);
-                const version = fields.getUint32(0, true);
+                const version = guest.u32(input);
                 if (version < 1 || version > 2)
                 {
                     return UnsupportedGdiplusVersion;
                 }
-                putPointer(token, handle());
-                if (wholeAddress(output) !== 0)
+                guest.setPtr(token, handle());
+                if (output)
                 {
-                    const suppressed = fields.getUint32(pointer.size * 2, true) !== 0;
+                    const suppressed = guest.u32(input + guest.pointerSize * 2) !== 0;
                     const hook = suppressed
                         ? await host.procAddress?.('GdiplusNotificationHook') ?? 0 : 0;
                     const unhook = suppressed
                         ? await host.procAddress?.('GdiplusNotificationUnhook') ?? 0 : 0;
-                    putPointer(output, hook);
-                    putPointer(wholeAddress(output) + pointer.size, unhook);
+                    guest.setPtr(output, hook);
+                    guest.setPtr(output + guest.pointerSize, unhook);
                 }
                 return Ok;
             },
@@ -157,11 +149,11 @@ export function createGdiplusFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([token])=>{
-                if (wholeAddress(token) === 0)
+                if (!token)
                 {
                     return InvalidParameter;
                 }
-                putPointer(token, handle());
+                guest.setPtr(token, handle());
                 return Ok;
             },
         },
@@ -192,9 +184,9 @@ export function createGdiplusFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([address])=>{
-                if (wholeAddress(address) !== 0)
+                if (address)
                 {
-                    host.free(wholeAddress(address));
+                    host.free(address);
                 }
                 return 0;
             },

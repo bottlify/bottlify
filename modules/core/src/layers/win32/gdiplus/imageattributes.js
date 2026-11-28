@@ -102,6 +102,7 @@ function adjust(a, colour){
 
 /** @param {import('./kit.js').Kit} kit */
 export function createImageAttributesFunctions(kit){
+    const { guest } = kit;
     const { Ok, InvalidParameter } = Status;
     /** @param {number} at @returns {Attributes | undefined} */
     const get = at=>kit.get(at, 'attributes');
@@ -131,7 +132,7 @@ export function createImageAttributesFunctions(kit){
     const functions = {
         /** Status GdipCreateImageAttributes(GpImageAttributes **attributes) */
         GdipCreateImageAttributes: fn(4, ([out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -144,7 +145,7 @@ export function createImageAttributesFunctions(kit){
          */
         GdipCloneImageAttributes: fn(8, ([at, out])=>{
             const attributes = get(at);
-            if (!attributes || (out >>> 0) === 0)
+            if (!attributes || !out)
             {
                 return InvalidParameter;
             }
@@ -161,12 +162,12 @@ export function createImageAttributesFunctions(kit){
          *   const ColorMatrix *gray, ColorMatrixFlags flags)
          */
         GdipSetImageAttributesColorMatrix: setting(24, (a, [color, gray, flags])=>{
-            if ((color >>> 0) === 0 || (flags >>> 0) > ColorMatrixFlagsAltGray
-                || ((flags >>> 0) === ColorMatrixFlagsAltGray && (gray >>> 0) === 0))
+            if (!color || (flags >>> 0) > ColorMatrixFlagsAltGray
+                || ((flags >>> 0) === ColorMatrixFlagsAltGray && !gray))
             {
                 return InvalidParameter;
             }
-            a.matrix = { color: kit.f32s(color, 25), gray: (gray >>> 0) === 0 ? null
+            a.matrix = { color: kit.f32s(color, 25), gray: !gray ? null
                 : kit.f32s(gray, 25), flags: flags >>> 0 };
             return Ok;
         }, a=>{
@@ -238,7 +239,7 @@ export function createImageAttributesFunctions(kit){
          *   UINT size, const ColorMap *map)
          */
         GdipSetImageAttributesRemapTable: setting(20, (a, [size, map])=>{
-            if ((map >>> 0) === 0 || (size >>> 0) === 0)
+            if (!map || !size)
             {
                 return InvalidParameter;
             }
@@ -294,12 +295,12 @@ export function createImageAttributesFunctions(kit){
          */
         GdipGetImageAttributesAdjustedPalette: fn(12, ([at, palette, type])=>{
             const attributes = get(at);
-            if (!attributes || (palette >>> 0) === 0 || (type >>> 0) >= ColorAdjustTypeCount
+            if (!attributes || !palette || (type >>> 0) >= ColorAdjustTypeCount
                 || (type >>> 0) === ColorAdjustTypeDefault)
             {
                 return InvalidParameter;
             }
-            const count = kit.u32(palette + 4);
+            const count = guest.u32(palette + 4);
             if (count === 0)
             {
                 return InvalidParameter;
@@ -310,7 +311,7 @@ export function createImageAttributesFunctions(kit){
                     c >>> 24 & 0xff]);
                 return (alpha << 24 | r << 16 | g << 8 | b) >>> 0;
             });
-            kit.write(palette + 8, new Uint8Array(Uint32Array.from(entries).buffer));
+            guest.set32s(palette + 8, entries);
             return Ok;
         }),
     };

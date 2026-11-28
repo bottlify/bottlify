@@ -23,9 +23,9 @@ import { Status, fn } from './kit.js';
 import { invert } from './matrix.js';
 import { CombineMode, combine, rectNode, transformNode } from './region.js';
 import { Unit, pixelsPer } from './graphics.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16 } from '../common/utf16.js';
 
+/** The most of a NUL-terminated string read, as GDI+'s host reads a name. */
+const STRING_BYTES = 0x8000;
 /** StringFormatFlags. */
 const NoWrap = 0x1000;
 const LineLimit = 0x2000;
@@ -36,11 +36,6 @@ const HotkeyPrefixNone = 0;
 /** DriverStringOptions. */
 const DriverStringOptionsCmapLookup = 1;
 const DriverStringOptionsRealizedAdvance = 4;
-/** FontStyle. */
-const FontStyleBold = 1;
-const FontStyleItalic = 2;
-const FontStyleUnderline = 4;
-const FontStyleStrikeout = 8;
 /** How much larger than the em a string is measured, for advances finer than a pixel. */
 const MEASURE_SCALE = 8;
 
@@ -66,14 +61,19 @@ const MEASURE_SCALE = 8;
  * @param {import('./kit.js').Kit} kit
  * @param {Object} deps
  * @param {import('./image.js').ImageHost & { divergence?: (api: string, detail: string,
- *     kind?: string) => void, readWideString?: (address: number) => string }} deps.host
- * @param {{ font: (at: number) => (Font | undefined) }} deps.fonts
+ *     kind?: string) => void }} deps.host
+ * @param {Pick<ReturnType<typeof import('./image.js').createImageFunctions>, 'dibSection'>}
+ *     deps.images
+ * @param {{ font: (at: number) => (Font | undefined) } & Pick<ReturnType<
+ *     typeof import('./fonts.js').createFontFunctions>, 'putLogfont'>} deps.fonts
  * @param {ReturnType<typeof import('./graphics.js').createGraphicsFunctions>} deps.graphics
  * @param {{ get: (at: number) => (import('./brush.js').Brush | undefined) }} deps.brushes
  * @param {ReturnType<typeof import('./stringformat.js').createStringFormatFunctions>} deps.formats
  * @param {{ set: (at: number, node: import('./region.js').Node) => boolean }} deps.regions
  */
-export function createTextFunctions(kit, { host, fonts, graphics, brushes, formats, regions }){
+export function createTextFunctions(kit, deps){
+    const { host, fonts, graphics, brushes, formats, regions, images } = deps;
+    const { guest } = kit;
     const { Ok, InvalidParameter, ObjectBusy } = Status;
     const gdi32 = host.gdi32;
     /** @type {Set<string>} */
@@ -92,14 +92,8 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
      *
      * @param {number} at @param {number} length
      */
-    const stringAt = (at, length)=>{
-        if ((length | 0) < 0)
-        {
-            return host.readWideString ? host.readWideString(wholeAddress(at)) : '';
-        }
-        const bytes = kit.read(at, (length | 0) * 2);
-        return String.fromCharCode(...new Uint16Array(bytes.buffer, 0, length | 0));
-    };
+    const stringAt = (at, length)=>((length | 0) < 0 ? guest.wstr(at, STRING_BYTES)
+        : guest.text(at, true, (length | 0) * 2, true));
 
     /**
      * A font's em in device pixels on a graphics, and the scale from device
@@ -137,21 +131,8 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
         {
             return none;
         }
-        const bytes = new Uint8Array(92);
-        const view = new DataView(bytes.buffer);
-        view.setInt32(0, -Math.max(1, Math.round(height)), true);
-        view.setInt32(16, font.style & FontStyleBold ? 700 : 400, true);
-        bytes[20] = font.style & FontStyleItalic ? 1 : 0;
-        bytes[21] = font.style & FontStyleUnderline ? 1 : 0;
-        bytes[22] = font.style & FontStyleStrikeout ? 1 : 0;
-        bytes[23] = 1;
         // ANTIALIASED_QUALITY: the coverage is drawn at more than one level.
-        bytes[26] = 4;
-        for (let i = 0; i < Math.min(31, font.face.length); i++)
-        {
-            view.setUint16(28 + i * 2, font.face.charCodeAt(i), true);
-        }
-        kit.write(lf, bytes);
+        fonts.putLogfont(lf, font, Math.max(1, Math.round(height)), true, 4);
         const dc = gdi32('CreateCompatibleDC', [0]);
         const hfont = gdi32('CreateFontIndirectW', [lf]);
         host.free(lf);
@@ -188,7 +169,7 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
             }
             try
             {
-                kit.write(at, utf16(text));
+                guest.writeWide(at, text);
                 const dx = at + text.length * 2;
                 if (gdi32?.('GetTextExtentExPointW', [dc, at, text.length, 0, 0, dx,
                     dx + text.length * 4]) === 0)
@@ -347,56 +328,37 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
         const width = right - left;
         const height = bottom - top;
         const cover = withFont(font, em, dc=>{
-            const info = host.allocate(48);
-            if (info === 0)
+            const made = images.dibSection(dc, width, height);
+            if (!made)
             {
                 return null;
             }
-            try
+            const { section, bits } = made;
+            const old = gdi32('SelectObject', [dc, section]);
+            gdi32('SetBkMode', [dc, 1]);
+            gdi32('SetTextColor', [dc, 0xffffff]);
+            for (const run of runs)
             {
-                const header = new DataView(new ArrayBuffer(40));
-                header.setUint32(0, 40, true);
-                header.setInt32(4, width, true);
-                header.setInt32(8, -height, true);
-                header.setUint16(12, 1, true);
-                header.setUint16(14, 32, true);
-                kit.write(info, new Uint8Array(header.buffer));
-                const section = gdi32('CreateDIBSection', [dc, info, 0, info + 40, 0, 0]);
-                if (section === 0)
-                {
-                    return null;
-                }
-                const bits = kit.u32(info + 40);
-                const old = gdi32('SelectObject', [dc, section]);
-                gdi32('SetBkMode', [dc, 1]);
-                gdi32('SetTextColor', [dc, 0xffffff]);
-                for (const run of runs)
-                {
-                    const at = host.allocate(run.text.length * 2 + 2);
-                    kit.write(at, utf16(run.text));
-                    gdi32('TextOutW', [dc, Math.round(run.x - left), Math.round(run.y - top), at,
-                        run.text.length]);
-                    host.free(at);
-                }
-                const pixels = kit.read(bits, width * height * 4);
-                gdi32('SelectObject', [dc, old]);
-                gdi32('DeleteObject', [section]);
-                const out = new Float32Array(width * height);
-                for (let i = 0; i < out.length; i++)
-                {
-                    const x = left + i % width;
-                    const y = top + Math.floor(i / width);
-                    const inside = !clip || (x >= clip[0] && y >= clip[1] && x < clip[0] + clip[2]
-                        && y < clip[1] + clip[3]);
-                    out[i] = inside ? Math.max(pixels[i * 4], pixels[i * 4 + 1],
-                        pixels[i * 4 + 2]) / 255 : 0;
-                }
-                return out;
+                const at = host.allocate(run.text.length * 2 + 2);
+                guest.writeWide(at, run.text);
+                gdi32('TextOutW', [dc, Math.round(run.x - left), Math.round(run.y - top), at,
+                    run.text.length]);
+                host.free(at);
             }
-            finally
+            const pixels = guest.snapshot(bits, width * height * 4);
+            gdi32('SelectObject', [dc, old]);
+            gdi32('DeleteObject', [section]);
+            const out = new Float32Array(width * height);
+            for (let i = 0; i < out.length; i++)
             {
-                host.free(info);
+                const x = left + i % width;
+                const y = top + Math.floor(i / width);
+                const inside = !clip || (x >= clip[0] && y >= clip[1] && x < clip[0] + clip[2]
+                    && y < clip[1] + clip[3]);
+                out[i] = inside ? Math.max(pixels[i * 4], pixels[i * 4 + 1],
+                    pixels[i * 4 + 2]) / 255 : 0;
             }
+            return out;
         }, null);
         if (!cover)
         {
@@ -414,8 +376,8 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
      */
     const resolve = (g, string, length, fontAt, rect, formatAt)=>{
         const font = fonts.font(fontAt);
-        const format = (formatAt >>> 0) === 0 ? formats.defaultFormat() : formats.get(formatAt);
-        if (!graphics.isGraphics(g) || (string >>> 0) === 0 || !font || (rect >>> 0) === 0
+        const format = !formatAt ? formats.defaultFormat() : formats.get(formatAt);
+        if (!graphics.isGraphics(g) || !string || !font || !rect
             || !format)
         {
             return null;
@@ -464,19 +426,19 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
                 return ObjectBusy;
             }
             const call = resolve(g, string, length, fontAt, rect, formatAt);
-            if (!call || (bounds >>> 0) === 0)
+            if (!call || !bounds)
             {
                 return InvalidParameter;
             }
             const laid = layout(call.text, call.font, call.em, call.box, call.format);
             kit.putF32s(bounds, worldBox(call.m, laid.bounds));
-            if ((fitted >>> 0) !== 0)
+            if (fitted !== 0)
             {
-                kit.putI32(fitted, laid.fitted);
+                guest.set32(fitted, laid.fitted);
             }
-            if ((lines >>> 0) !== 0)
+            if (lines !== 0)
             {
-                kit.putI32(lines, laid.lines.length);
+                guest.set32(lines, laid.lines.length);
             }
             return Ok;
         }),
@@ -495,7 +457,7 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
                 return ObjectBusy;
             }
             const call = resolve(g, string, length, fontAt, rect, formatAt);
-            if (!call || (out >>> 0) === 0 || (count | 0) < call.format.ranges.length)
+            if (!call || !out || (count | 0) < call.format.ranges.length)
             {
                 return InvalidParameter;
             }
@@ -518,7 +480,7 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
                     node = combine(node, rectNode([line.x + x0, line.y, x1 - x0,
                         laid.lineHeight]), CombineMode.Union);
                 }
-                const region = kit.pointerAt(out + i * kit.pointer.size);
+                const region = guest.ptr(out + i * guest.pointerSize);
                 regions.set(region, node.type === 'empty' ? node : transformNode(node, inverse));
             });
             return Ok;
@@ -538,8 +500,8 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
             }
             const font = fonts.font(fontAt);
             const brush = brushes.get(brushAt);
-            if (!graphics.isGraphics(g) || (text >>> 0) === 0 || !font || !brush
-                || (positions >>> 0) === 0 || (length | 0) === 0)
+            if (!graphics.isGraphics(g) || !text || !font || !brush
+                || !positions || (length | 0) === 0)
             {
                 return InvalidParameter;
             }
@@ -573,8 +535,8 @@ export function createTextFunctions(kit, { host, fonts, graphics, brushes, forma
                 return ObjectBusy;
             }
             const font = fonts.font(fontAt);
-            if (!graphics.isGraphics(g) || (text >>> 0) === 0 || !font || (positions >>> 0) === 0
-                || (bounds >>> 0) === 0 || (length | 0) === 0)
+            if (!graphics.isGraphics(g) || !text || !font || !positions
+                || !bounds || (length | 0) === 0)
             {
                 return InvalidParameter;
             }

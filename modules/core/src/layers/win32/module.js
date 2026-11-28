@@ -5220,10 +5220,9 @@ export function createWin32Module(){
                 // CNG's generator, where a program built for Vista on takes its seeds.
                 'bcrypt.dll': ()=>createBcryptFunctions({ writeMemory, readMemory, guest }),
                 // GDI+'s bitmaps over guest memory; its codecs and drawing say they are not here.
-                'gdiplus.dll': ()=>createGdiplusFunctions({ writeMemory, readMemory, pointerSize,
+                'gdiplus.dll': ()=>createGdiplusFunctions({ guest,
                     allocate: bytes=>allocator.allocate(bytes),
-                    free: address=>allocator.free(address),
-                    readWideString: address=>readWideString(address, 0x8000),
+                    free: address=>allocator.free(wholeAddress(address)),
                     readFile: readVolumeFile,
                     writeFile: (path, bytes)=>{
                         const node = volume.open(path,

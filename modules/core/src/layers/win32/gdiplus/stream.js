@@ -4,8 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
-
 /**
  * A program's IStream, read and written through its own vtable: GDI+ loads
  * an image from where the stream stands and saves one there, as Windows'
@@ -20,23 +18,19 @@ const CHUNK = 0x10000;
  * @property {(entry: number, args: number[]) => Promise<number>} callGuest
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /** @param {StreamHost} host */
 export function createGuestStreams(host){
-    /** @param {number} address */
-    const u32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
+    const { guest } = host;
     /**
      * The method in `slot` of the stream's vtable, its HRESULT.
      *
      * @param {number} stream @param {number} slot @param {number[]} args
      */
     const method = async(stream, slot, args)=>
-        (await host.callGuest(u32(u32(stream) + slot * 4), [stream >>> 0,
-            ...args.map(a=>a >>> 0)])) | 0;
+        (await host.callGuest(guest.method(stream, slot), [stream, ...args])) | 0;
     /**
      * Memory of `bytes` for the length of `use`; null when none is left.
      *
@@ -78,8 +72,8 @@ export function createGuestStreams(host){
                 {
                     return null;
                 }
-                const got = Math.min(u32(at), CHUNK);
-                parts.push(host.readMemory(at + 4, got).slice());
+                const got = Math.min(guest.u32(at), CHUNK);
+                parts.push(guest.snapshot(at + 4, got));
                 total += got;
                 if (got < CHUNK)
                 {
@@ -102,9 +96,9 @@ export function createGuestStreams(host){
          * @param {number} stream @param {Uint8Array} bytes
          */
         write: async(stream, bytes)=>(await withBlock(bytes.length + 4, async at=>{
-            host.writeMemory(at + 4, bytes);
+            guest.setBytes(at + 4, bytes);
             const hr = await method(stream, 4, [at + 4, bytes.length, at]);
-            return hr < 0 || u32(at) === bytes.length ? hr : 0x80030070 | 0;
+            return hr < 0 || guest.u32(at) === bytes.length ? hr : 0x80030070 | 0;
         })) ?? (0x8007000e | 0),
     };
 }

@@ -88,6 +88,7 @@ const gradientTransform = ([x, y, width, height], cos, sin)=>{
  *     ({ width: number, height: number } | null) }} deps.images
  */
 export function createBrushFunctions(kit, { matrices, paths, images }){
+    const { guest } = kit;
     const { InvalidParameter, Ok, OutOfMemory, InsufficientBuffer, GenericError,
         NotImplemented } = Status;
     /** @param {number} at @param {...number} types @returns {Brush | undefined} */
@@ -98,7 +99,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
     };
     /** @param {Brush} brush @param {number} out */
     const make = (brush, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return InvalidParameter;
         }
@@ -139,7 +140,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
      * @param {boolean} integers
      */
     const readBlend = (values, positions, count, least, integers)=>{
-        if ((values >>> 0) === 0 || (positions >>> 0) === 0 || (count | 0) < least)
+        if (!values || !positions || (count | 0) < least)
         {
             return null;
         }
@@ -149,7 +150,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             return null;
         }
         const read = integers
-            ? Array.from({ length: count | 0 }, (_, i)=>kit.u32(values + i * 4))
+            ? Array.from({ length: count | 0 }, (_, i)=>guest.u32(values + i * 4))
             : kit.f32s(values, count | 0);
         return { values: read, positions: at };
     };
@@ -161,7 +162,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
     const writeBlend = (values, positions, out, outPositions, count, integers, alone = true)=>{
         if (integers)
         {
-            kit.write(out, new Uint8Array(Uint32Array.from(values).buffer));
+            guest.set32s(out, values);
         }
         else
         {
@@ -194,8 +195,8 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
      * @param {number} image @param {number} wrap @param {number[] | null} part @param {number} out
      */
     const texture = (image, wrap, part, out)=>{
-        const size = (image >>> 0) === 0 ? null : images.size(image);
-        if (!size || (out >>> 0) === 0)
+        const size = !image ? null : images.size(image);
+        if (!size || !out)
         {
             return InvalidParameter;
         }
@@ -248,11 +249,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             make({ type: BrushTypeSolidColor, color: color >>> 0 }, out)),
         /** Status GdipGetSolidFillColor(GpSolidFill *brush, ARGB *color) */
         GdipGetSolidFillColor: fn(8, onBrush([BrushTypeSolidColor], (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.color));
+            guest.set32(out, /** @type {number} */ (brush.color));
             return Ok;
         })),
         /** Status GdipSetSolidFillColor(GpSolidFill *brush, ARGB color) */
@@ -273,38 +274,38 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         }),
         /** Status GdipGetHatchStyle(GpHatch *brush, GpHatchStyle *style) */
         GdipGetHatchStyle: fn(8, onBrush([BrushTypeHatchFill], (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.hatch));
+            guest.set32(out, /** @type {number} */ (brush.hatch));
             return Ok;
         })),
         /** Status GdipGetHatchForegroundColor(GpHatch *brush, ARGB *color) */
         GdipGetHatchForegroundColor: fn(8, onBrush([BrushTypeHatchFill], (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.fore));
+            guest.set32(out, /** @type {number} */ (brush.fore));
             return Ok;
         })),
         /** Status GdipGetHatchBackgroundColor(GpHatch *brush, ARGB *color) */
         GdipGetHatchBackgroundColor: fn(8, onBrush([BrushTypeHatchFill], (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.back));
+            guest.set32(out, /** @type {number} */ (brush.back));
             return Ok;
         })),
         /** Status GdipGetBrushType(GpBrush *brush, GpBrushType *type) */
         GdipGetBrushType: fn(8, onBrush([], (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, brush.type);
+            guest.set32(out, brush.type);
             return Ok;
         })),
         /** Status GdipCloneBrush(GpBrush *brush, GpBrush **clone) */
@@ -349,20 +350,20 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             texture(image, WrapModeTile, rest.slice(0, 4).map(value=>value | 0), rest[4])),
         /** Status GdipGetTextureImage(GpTexture *brush, GpImage **image): a copy of it. */
         GdipGetTextureImage: fn(8, onBrush(TEXTURE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putPointer(out, images.clone(/** @type {number} */ (brush.image)));
+            guest.setPtr(out, images.clone(/** @type {number} */ (brush.image)));
             return Ok;
         })),
         /** Status GdipGetTextureWrapMode(GpTexture *brush, GpWrapMode *wrap) */
         GdipGetTextureWrapMode: fn(8, onBrush(TEXTURE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.wrap));
+            guest.set32(out, /** @type {number} */ (brush.wrap));
             return Ok;
         })),
         /** Status GdipSetTextureWrapMode(GpTexture *brush, GpWrapMode wrap) */
@@ -380,7 +381,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
          * same are OutOfMemory, as GDI+ answers.
          */
         GdipCreateLineBrush: fn(24, ([p1, p2, c1, c2, wrap, out])=>{
-            if ((p1 >>> 0) === 0 || (p2 >>> 0) === 0 || (out >>> 0) === 0)
+            if (!p1 || !p2 || !out)
             {
                 return InvalidParameter;
             }
@@ -414,14 +415,14 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
          *     ARG GpWrapMode, ...)
          */
         GdipCreateLineBrushI: fn(24, ([p1, p2, c1, c2, wrap, out])=>{
-            if ((p1 >>> 0) === 0 || (p2 >>> 0) === 0)
+            if (!p1 || !p2)
             {
                 return InvalidParameter;
             }
             const scratch = new Float32Array([...kit.points(p1, 1, true)[0],
                 ...kit.points(p2, 1, true)[0]]);
             const [x1, y1, x2, y2] = scratch;
-            if ((out >>> 0) === 0 || (wrap >>> 0) === WrapModeClamp)
+            if (!out || (wrap >>> 0) === WrapModeClamp)
             {
                 return InvalidParameter;
             }
@@ -468,7 +469,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             fromRectAngle(rect, true, c1, c2, kit.real(angle), scalable !== 0, wrap, out)),
         /** Status GdipGetLineRect(GpLineGradient *brush, GpRectF *rect) */
         GdipGetLineRect: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -477,21 +478,20 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetLineRectI(GpLineGradient *brush, GpRect *rect) */
         GdipGetLineRectI: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32s(out, /** @type {number[]} */ (brush.rect).map(value=>Math.round(value)));
+            guest.set32s(out, /** @type {number[]} */ (brush.rect).map(value=>Math.round(value)));
             return Ok;
         })),
         /** Status GdipGetLineColors(GpLineGradient *brush, ARGB *colors) */
         GdipGetLineColors: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.write(out, new Uint8Array(Uint32Array.from(
-                /** @type {number[]} */ (brush.colors)).buffer));
+            guest.set32s(out, /** @type {number[]} */ (brush.colors));
             return Ok;
         })),
         /** Status GdipSetLineColors(GpLineGradient *brush, ARGB c1, ARGB c2) */
@@ -501,11 +501,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetLineWrapMode(GpLineGradient *brush, GpWrapMode *wrap) */
         GdipGetLineWrapMode: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.wrap));
+            guest.set32(out, /** @type {number} */ (brush.wrap));
             return Ok;
         })),
         /** Status GdipSetLineWrapMode(GpLineGradient *brush, GpWrapMode wrap): never Clamp. */
@@ -518,11 +518,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetLineGammaCorrection(GpLineGradient *brush, BOOL *gamma) */
         GdipGetLineGammaCorrection: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, brush.gamma === true);
+            guest.set32(out, Number(brush.gamma === true));
             return Ok;
         })),
         /** Status GdipSetLineGammaCorrection(GpLineGradient *brush, BOOL gamma) */
@@ -532,11 +532,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetLineBlendCount(GpLineGradient *brush, INT *count) */
         GdipGetLineBlendCount: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, /** @type {number[]} */ (brush.factors).length);
+            guest.set32(out, /** @type {number[]} */ (brush.factors).length);
             return Ok;
         })),
         /**
@@ -544,7 +544,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
          */
         GdipGetLineBlend: fn(16, onBrush(LINE, (brush, [factors, positions, count])=>{
             const held = /** @type {number[]} */ (brush.factors);
-            if ((factors >>> 0) === 0 || (positions >>> 0) === 0 || (count | 0) <= 0)
+            if (!factors || !positions || (count | 0) <= 0)
             {
                 return InvalidParameter;
             }
@@ -603,11 +603,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         { floats: { 1: 'f32', 2: 'f32' } }),
         /** Status GdipGetLinePresetBlendCount(GpLineGradient *brush, INT *count) */
         GdipGetLinePresetBlendCount: fn(8, onBrush(LINE, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, /** @type {number[]} */ (brush.presetColors).length);
+            guest.set32(out, /** @type {number[]} */ (brush.presetColors).length);
             return Ok;
         })),
         /**
@@ -682,7 +682,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
          *     GpPathGradient**)
          */
         GdipCreatePathGradient: fn(16, ([points, count, wrap, out])=>{
-            if ((points >>> 0) === 0 || (out >>> 0) === 0)
+            if (!points || !out)
             {
                 return InvalidParameter;
             }
@@ -694,7 +694,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         }),
         /** Status GdipCreatePathGradientI(const GpPoint *points, INT count, INT GpWrapMode, ...) */
         GdipCreatePathGradientI: fn(16, ([points, count, wrap, out])=>{
-            if ((points >>> 0) === 0 || (out >>> 0) === 0)
+            if (!points || !out)
             {
                 return InvalidParameter;
             }
@@ -707,7 +707,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         /** Status GdipCreatePathGradientFromPath(const GpPath *path, GpPathGradient **brush) */
         GdipCreatePathGradientFromPath: fn(8, ([at, out])=>{
             const path = paths.get(at);
-            if (!path || (out >>> 0) === 0)
+            if (!path || !out)
             {
                 return InvalidParameter;
             }
@@ -722,7 +722,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         GdipGetPathGradientPath: fn(8, ()=>NotImplemented),
         /** Status GdipGetPathGradientCenterPoint(GpPathGradient *brush, GpPointF *point) */
         GdipGetPathGradientCenterPoint: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -731,16 +731,16 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetPathGradientCenterPointI(GpPathGradient *brush, GpPoint *point) */
         GdipGetPathGradientCenterPointI: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32s(out, /** @type {number[]} */ (brush.center).map(Math.round));
+            guest.set32s(out, /** @type {number[]} */ (brush.center).map(Math.round));
             return Ok;
         })),
         /** Status GdipSetPathGradientCenterPoint(GpPathGradient *brush, const GpPointF *point) */
         GdipSetPathGradientCenterPoint: fn(8, onBrush(PATH, (brush, [at])=>{
-            if ((at >>> 0) === 0)
+            if (!at)
             {
                 return InvalidParameter;
             }
@@ -749,7 +749,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipSetPathGradientCenterPointI(GpPathGradient *brush, const GpPoint *point) */
         GdipSetPathGradientCenterPointI: fn(8, onBrush(PATH, (brush, [at])=>{
-            if ((at >>> 0) === 0)
+            if (!at)
             {
                 return InvalidParameter;
             }
@@ -758,11 +758,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetPathGradientCenterColor(GpPathGradient *brush, ARGB *color) */
         GdipGetPathGradientCenterColor: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.centerColor));
+            guest.set32(out, /** @type {number} */ (brush.centerColor));
             return Ok;
         })),
         /** Status GdipSetPathGradientCenterColor(GpPathGradient *brush, ARGB color) */
@@ -772,20 +772,20 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetPathGradientPointCount(GpPathGradient *brush, INT *count) */
         GdipGetPathGradientPointCount: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, /** @type {[number, number][]} */ (brush.points).length);
+            guest.set32(out, /** @type {[number, number][]} */ (brush.points).length);
             return Ok;
         })),
         /** Status GdipGetPathGradientSurroundColorCount(GpPathGradient *brush, INT *count) */
         GdipGetPathGradientSurroundColorCount: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, /** @type {number[]} */ (brush.surround).length);
+            guest.set32(out, /** @type {number[]} */ (brush.surround).length);
             return Ok;
         })),
         /**
@@ -797,16 +797,16 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
          */
         GdipGetPathGradientSurroundColorsWithCount: fn(12, onBrush(PATH, (brush, [colors, count])=>{
             const held = /** @type {number[]} */ (brush.surround);
-            if ((colors >>> 0) === 0 || (count >>> 0) === 0)
+            if (!colors || !count)
             {
                 return InvalidParameter;
             }
-            if (kit.i32(count) < held.length)
+            if (guest.i32(count) < held.length)
             {
                 return InvalidParameter;
             }
-            kit.write(colors, new Uint8Array(Uint32Array.from(held).buffer));
-            kit.putI32(count, held.every(color=>color === held[0]) ? 1 : held.length);
+            guest.set32s(colors, held);
+            guest.set32(count, held.every(color=>color === held[0]) ? 1 : held.length);
             return Ok;
         })),
         /**
@@ -816,22 +816,22 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
          */
         GdipSetPathGradientSurroundColorsWithCount: fn(12, onBrush(PATH, (brush, [colors, count])=>{
             const held = /** @type {number[]} */ (brush.surround);
-            if ((colors >>> 0) === 0 || (count >>> 0) === 0)
+            if (!colors || !count)
             {
                 return InvalidParameter;
             }
-            const n = kit.i32(count);
+            const n = guest.i32(count);
             if (n <= 0 || n > held.length)
             {
                 return InvalidParameter;
             }
-            const given = Array.from({ length: n }, (_, i)=>kit.u32(colors + i * 4));
+            const given = Array.from({ length: n }, (_, i)=>guest.u32(colors + i * 4));
             brush.surround = held.map((_, i)=>given[Math.min(i, n - 1)]);
             return Ok;
         })),
         /** Status GdipGetPathGradientRect(GpPathGradient *brush, GpRectF *rect) */
         GdipGetPathGradientRect: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
@@ -840,20 +840,20 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetPathGradientRectI(GpPathGradient *brush, GpRect *rect) */
         GdipGetPathGradientRectI: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32s(out, /** @type {number[]} */ (brush.rect).map(Math.round));
+            guest.set32s(out, /** @type {number[]} */ (brush.rect).map(Math.round));
             return Ok;
         })),
         /** Status GdipGetPathGradientWrapMode(GpPathGradient *brush, GpWrapMode *wrap) */
         GdipGetPathGradientWrapMode: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putU32(out, /** @type {number} */ (brush.wrap));
+            guest.set32(out, /** @type {number} */ (brush.wrap));
             return Ok;
         })),
         /** Status GdipSetPathGradientWrapMode(GpPathGradient *brush, GpWrapMode wrap) */
@@ -863,11 +863,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetPathGradientGammaCorrection(GpPathGradient *brush, BOOL *gamma) */
         GdipGetPathGradientGammaCorrection: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putBool(out, brush.gamma === true);
+            guest.set32(out, Number(brush.gamma === true));
             return Ok;
         })),
         /** Status GdipSetPathGradientGammaCorrection(GpPathGradient *brush, BOOL gamma) */
@@ -877,13 +877,13 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         })),
         /** Status GdipGetPathGradientFocusScales(GpPathGradient *brush, REAL *x, REAL *y) */
         GdipGetPathGradientFocusScales: fn(12, onBrush(PATH, (brush, [x, y])=>{
-            if ((x >>> 0) === 0 || (y >>> 0) === 0)
+            if (!x || !y)
             {
                 return InvalidParameter;
             }
             const [sx, sy] = /** @type {[number, number]} */ (brush.focus);
-            kit.putF32(x, sx);
-            kit.putF32(y, sy);
+            guest.setF32(x, sx);
+            guest.setF32(y, sy);
             return Ok;
         })),
         /** Status GdipSetPathGradientFocusScales(GpPathGradient *brush, REAL x, REAL y) */
@@ -893,17 +893,17 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         }), { floats: { 1: 'f32', 2: 'f32' } }),
         /** Status GdipGetPathGradientBlendCount(GpPathGradient *brush, INT *count) */
         GdipGetPathGradientBlendCount: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, /** @type {number[]} */ (brush.factors).length);
+            guest.set32(out, /** @type {number[]} */ (brush.factors).length);
             return Ok;
         })),
         /** Status GdipGetPathGradientBlend(GpPathGradient*, REAL *factors, REAL *positions, INT) */
         GdipGetPathGradientBlend: fn(16, onBrush(PATH, (brush, [factors, positions, count])=>{
             const held = /** @type {number[]} */ (brush.factors);
-            if ((factors >>> 0) === 0 || (positions >>> 0) === 0 || (count | 0) <= 0)
+            if (!factors || !positions || (count | 0) <= 0)
             {
                 return InvalidParameter;
             }
@@ -940,11 +940,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         { floats: { 1: 'f32', 2: 'f32' } }),
         /** Status GdipGetPathGradientPresetBlendCount(GpPathGradient *brush, INT *count) */
         GdipGetPathGradientPresetBlendCount: fn(8, onBrush(PATH, (brush, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return InvalidParameter;
             }
-            kit.putI32(out, /** @type {number[]} */ (brush.presetColors).length);
+            guest.set32(out, /** @type {number[]} */ (brush.presetColors).length);
             return Ok;
         })),
         /** Status GdipGetPathGradientPresetBlend(GpPathGradient*, ARGB*, REAL*, INT count) */
@@ -989,7 +989,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
      * @param {number} mode @param {number} wrap @param {number} out
      */
     function fromRectMode(rect, integers, c1, c2, mode, wrap, out){
-        if ((rect >>> 0) === 0 || (out >>> 0) === 0
+        if (!rect || !out
             || (mode >>> 0) > LinearGradientModeBackwardDiagonal)
         {
             return InvalidParameter;
@@ -1013,7 +1013,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
      * @param {number} angle @param {boolean} scalable @param {number} wrap @param {number} out
      */
     function fromRectAngle(rect, integers, c1, c2, angle, scalable, wrap, out){
-        if ((rect >>> 0) === 0 || (out >>> 0) === 0 || (wrap >>> 0) === WrapModeClamp)
+        if (!rect || !out || (wrap >>> 0) === WrapModeClamp)
         {
             return InvalidParameter;
         }
@@ -1055,7 +1055,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
      */
     function getPreset(brush, colors, positions, count, negative){
         const held = /** @type {number[]} */ (brush.presetColors);
-        if ((colors >>> 0) === 0 || (positions >>> 0) === 0 || count === 0)
+        if (!colors || !positions || count === 0)
         {
             return InvalidParameter;
         }
