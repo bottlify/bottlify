@@ -38,9 +38,8 @@ import { parseWave } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
-import { charactersOf, readToTerminator } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
+import { bufferPort } from '../../../system/port.js';
 
 /** Success, and the errors a caller distinguishes. */
 const MMSYSERR_NOERROR = 0;
@@ -577,8 +576,7 @@ const MMTIME_SIZE = 12;
 
 /**
  * @typedef {Object} WinmmHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {() => number} now
  *           Guest milliseconds since boot -- the same clock the rest of the
  *           engine reads, never the host's.
@@ -621,18 +619,6 @@ const MMTIME_SIZE = 12;
  */
 
 
-/** @param {Uint8Array} bytes @param {number} at */
-const u32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8
-    | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
-
-/** @param {Uint8Array} bytes @param {number} at */
-const u16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
-
-/** @param {number} value */
-const dword = value=>new Uint8Array([
-    value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-]);
-
 /**
  * Which ordinal is which export, for a program that links WINMM.dll by number.
  * Windows exports PlaySoundA a second time as ordinal 2, with no name.
@@ -647,6 +633,7 @@ export const WINMM_ORDINALS = Object.freeze({
  * @param {WinmmHost} host
  */
 export function createWinmmFunctions(host){
+    const { guest } = host;
     /**
      * @typedef {Object} WaveOut
      * @property {number} handle
@@ -705,23 +692,6 @@ export function createWinmmFunctions(host){
     };
 
     /**
-     * An ANSI string out of guest memory, read a window at a time so a short
-     * one near the end of mapped memory is not read past.
-     *
-     * @param {number} address @param {number} limit
-     */
-    const ansiAt = (address, limit)=>charactersOf(
-        readToTerminator(host, address, 1, limit).bytes);
-
-    /**
-     * A UTF-16 string out of guest memory, read the same way.
-     *
-     * @param {number} address @param {number} limit
-     */
-    const wideAt = (address, limit)=>charactersOf(
-        readToTerminator(host, address, 2, limit).bytes, 2);
-
-    /**
      * A string into a caller's buffer of `room` characters, cut to fit with
      * its terminator; nothing at all when there is no room or no buffer.
      *
@@ -729,25 +699,33 @@ export function createWinmmFunctions(host){
      * @param {boolean} wide
      */
     const writeText = (address, room, text, wide)=>{
-        if ((address >>> 0) === 0 || (room >>> 0) === 0)
+        if (address)
         {
-            return;
+            guest.setText(address, text, wide, room >>> 0);
         }
-        const kept = text.slice(0, (room >>> 0) - 1);
-        const bytes = new Uint8Array((kept.length + 1) * (wide ? 2 : 1));
-        for (let at = 0; at < kept.length; at++)
+    };
+
+    /**
+     * WAVEOUTCAPS of the one device, its name ANSI or, `wide`, UTF-16, cut
+     * to what the caller offered: an older header is shorter, and writing the
+     * whole of ours past it would land in whatever follows.
+     *
+     * @param {number} caps @param {number} size @param {boolean} wide
+     */
+    const putCaps = (caps, size, wide)=>{
+        const layout = wide ? WAVEOUTCAPSW : WAVEOUTCAPS;
+        const bytes = new Uint8Array(layout.size);
+        const fields = bufferPort(bytes);
+        for (let at = 0; at < WAVE_OUT_NAME.length; at++)
         {
-            if (wide)
-            {
-                bytes[at * 2] = kept.charCodeAt(at) & 0xff;
-                bytes[at * 2 + 1] = kept.charCodeAt(at) >>> 8;
-            }
-            else
-            {
-                bytes[at] = kept.charCodeAt(at) & 0xff;
-            }
+            (wide ? fields.set16 : fields.set8)(layout.szPname + at * (wide ? 2 : 1),
+                WAVE_OUT_NAME.charCodeAt(at));
         }
-        host.writeMemory(wholeAddress(address), bytes);
+        fields.set32(layout.dwFormats, WAVE_FORMATS);
+        fields.set8(layout.wChannels, 2);
+        fields.set32(layout.dwSupport, WAVE_SUPPORT);
+        guest.setBytes(caps, bytes.subarray(0, Math.min(size >>> 0, layout.size)));
+        return MMSYSERR_NOERROR;
     };
 
     /**
@@ -765,7 +743,7 @@ export function createWinmmFunctions(host){
             {
                 return MMSYSERR_BADERRNUM;
             }
-            if ((room >>> 0) !== 0 && (buffer >>> 0) === 0)
+            if ((room >>> 0) !== 0 && !buffer)
             {
                 return MMSYSERR_INVALPARAM;
             }
@@ -795,11 +773,11 @@ export function createWinmmFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([command, buffer, room])=>{
-            if ((command >>> 0) === 0)
+            if (!command)
             {
                 return MCIERR_MISSING_COMMAND_STRING;
             }
-            const text = wide ? wideAt(command, 1024) : ansiAt(command, 1024);
+            const text = guest.text(command, wide, wide ? 2048 : 1024);
             /** @param {{ error: number, text?: string }} answer */
             const answered = answer=>{
                 writeText(buffer, room, answer.text ?? '', wide);
@@ -828,14 +806,14 @@ export function createWinmmFunctions(host){
             {
                 return MCIERR_INVALID_DEVICE_ID;
             }
-            if ((parameters >>> 0) === 0)
+            if (!parameters)
             {
                 return MCIERR_NULL_PARAMETER_BLOCK;
             }
             /** @param {number} offset */
-            const field = offset=>u32(host.readMemory(wholeAddress(parameters) + offset, 4), 0);
+            const field = offset=>guest.ptr(parameters + offset);
             /** @param {number} address @param {number} limit */
-            const text = (address, limit)=>(wide ? wideAt(address, limit) : ansiAt(address, limit));
+            const text = (address, limit)=>guest.text(address, wide, wide ? limit * 2 : limit);
             if ((flags & MCI_OPEN_TYPE) !== 0)
             {
                 const type = field(8);
@@ -865,7 +843,7 @@ export function createWinmmFunctions(host){
         /** @param {number[]} args */
         handler: ([error, buffer, room])=>{
             const text = MCI_ERROR_TEXT.get(error >>> 0);
-            if (text === undefined || (buffer >>> 0) === 0)
+            if (text === undefined || !buffer)
             {
                 return 0;
             }
@@ -878,12 +856,10 @@ export function createWinmmFunctions(host){
     const deviceOf = handle=>devices.get(handle >>> 0) ?? null;
 
     /** @param {number} header @returns {number} */
-    const flagsOf = header=>
-        u32(host.readMemory(header + WAVEHDR.dwFlags, 4), 0);
+    const flagsOf = header=>guest.u32(header + WAVEHDR.dwFlags);
 
     /** @param {number} header @param {number} flags */
-    const setFlags = (header, flags)=>
-        host.writeMemory(header + WAVEHDR.dwFlags, dword(flags >>> 0));
+    const setFlags = (header, flags)=>guest.set32(header + WAVEHDR.dwFlags, flags);
 
     /**
      * Records that the caller is owed a notification.
@@ -1095,24 +1071,24 @@ export function createWinmmFunctions(host){
             // A header already prepared is left as it is; one that is not
             // starts afresh, neither done nor queued whatever its flags said,
             // as winmm's wave tests read them back.
-            const flags = flagsOf(header >>> 0);
+            const flags = flagsOf(header);
             if ((flags & WHDR_PREPARED) === 0)
             {
-                setFlags(header >>> 0, flags & ~(WHDR_DONE | WHDR_INQUEUE) | WHDR_PREPARED);
+                setFlags(header, flags & ~(WHDR_DONE | WHDR_INQUEUE) | WHDR_PREPARED);
             }
             return MMSYSERR_NOERROR;
         },
     };
 
     const unprepare = onDevice(12, (device, [, header])=>{
-        const flags = flagsOf(header >>> 0);
+        const flags = flagsOf(header);
         if ((flags & WHDR_INQUEUE) !== 0)
         {
             // Unpreparing a buffer the device still owns would let the caller
             // reuse memory that is about to be read.
             return WAVERR_STILLPLAYING;
         }
-        setFlags(header >>> 0, flags & ~WHDR_PREPARED);
+        setFlags(header, flags & ~WHDR_PREPARED);
         return MMSYSERR_NOERROR;
     });
 
@@ -1134,14 +1110,14 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                host.writeMemory(first, dword((SOUND_DEVICE_INTERFACE.length + 1) * 2));
+                guest.set32(first, (SOUND_DEVICE_INTERFACE.length + 1) * 2);
                 return MMSYSERR_NOERROR;
             case DRV_QUERYDEVICEINTERFACE:
                 if (first === 0 || second < (SOUND_DEVICE_INTERFACE.length + 1) * 2)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                host.writeMemory(first, utf16z(SOUND_DEVICE_INTERFACE));
+                guest.writeWide(first, SOUND_DEVICE_INTERFACE);
                 return MMSYSERR_NOERROR;
             case DRVM_MAPPER_PREFERRED_GET:
             case DRVM_MAPPER_CONSOLEVOICECOM_GET:
@@ -1151,8 +1127,8 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                host.writeMemory(first, dword(preferred >>> 0));
-                host.writeMemory(second, dword(0));
+                guest.set32(first, preferred);
+                guest.set32(second, 0);
                 return MMSYSERR_NOERROR;
             default:
                 return MMSYSERR_NOTSUPPORTED;
@@ -1185,7 +1161,7 @@ export function createWinmmFunctions(host){
      * @param {number} sound @param {number} flags
      */
     const playSound = (sound, flags)=>{
-        if ((sound >>> 0) === 0)
+        if (!sound)
         {
             stopSound();
             return 1;
@@ -1201,8 +1177,7 @@ export function createWinmmFunctions(host){
         }
         // The RIFF header carries the image's own length, so the whole of it
         // can be read without the caller saying how much there is.
-        const head = host.readMemory(wholeAddress(sound), 8);
-        const wave = parseWave(host.readMemory(wholeAddress(sound), 8 + u32(head, 4)));
+        const wave = parseWave(guest.snapshot(sound, 8 + guest.u32(sound + 4)));
         if (!wave)
         {
             return 0;
@@ -1282,8 +1257,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                host.writeMemory(wholeAddress(time), dword(TIME_MS));
-                host.writeMemory(wholeAddress(time) + 4, dword(host.now() >>> 0));
+                guest.set32s(time, [TIME_MS, host.now()]);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1298,12 +1272,11 @@ export function createWinmmFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([caps, size])=>{
-                if (wholeAddress(caps) === 0 || (size >>> 0) < 8)
+                if (!caps || (size >>> 0) < 8)
                 {
                     return TIMERR_NOCANDO;
                 }
-                host.writeMemory(wholeAddress(caps), dword(1));
-                host.writeMemory(wholeAddress(caps) + 4, dword(MAX_PERIOD));
+                guest.set32s(caps, [1, MAX_PERIOD]);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1328,12 +1301,12 @@ export function createWinmmFunctions(host){
                 {
                     return target;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
                 const level = volume & 0xffff;
-                host.writeMemory(wholeAddress(out), dword(level | level << 16));
+                guest.set32(out, level | level << 16);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1397,21 +1370,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                const bytes = new Uint8Array(WAVEOUTCAPS.size);
-                const name = WAVE_OUT_NAME;
-                for (let at = 0; at < name.length; at++)
-                {
-                    bytes[WAVEOUTCAPS.szPname + at] = name.charCodeAt(at);
-                }
-                bytes.set(dword(WAVE_FORMATS), WAVEOUTCAPS.dwFormats);
-                bytes[WAVEOUTCAPS.wChannels] = 2;
-                bytes.set(dword(WAVE_SUPPORT), WAVEOUTCAPS.dwSupport);
-                // Truncated to what the caller offered: an older header is
-                // shorter, and writing the whole of ours past it would land in
-                // whatever follows.
-                host.writeMemory(wholeAddress(caps),
-                    bytes.subarray(0, Math.min(size >>> 0, WAVEOUTCAPS.size)));
-                return MMSYSERR_NOERROR;
+                return putCaps(caps, size, false);
             },
         },
 
@@ -1428,14 +1387,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                const bytes = new Uint8Array(WAVEOUTCAPSW.size);
-                bytes.set(utf16(WAVE_OUT_NAME), WAVEOUTCAPSW.szPname);
-                bytes.set(dword(WAVE_FORMATS), WAVEOUTCAPSW.dwFormats);
-                bytes[WAVEOUTCAPSW.wChannels] = 2;
-                bytes.set(dword(WAVE_SUPPORT), WAVEOUTCAPSW.dwSupport);
-                host.writeMemory(wholeAddress(caps),
-                    bytes.subarray(0, Math.min(size >>> 0, WAVEOUTCAPSW.size)));
-                return MMSYSERR_NOERROR;
+                return putCaps(caps, size, true);
             },
         },
 
@@ -1462,7 +1414,7 @@ export function createWinmmFunctions(host){
         waveOutGetID: onDevice(8, (device, [, out])=>{
             // The id the device was opened by: WAVE_MAPPER's -1 for one the
             // mapper chose, as winmm's wave tests read it back.
-            host.writeMemory(wholeAddress(out), dword(device.openedAs));
+            guest.set32(out, device.openedAs);
             return MMSYSERR_NOERROR;
         }),
 
@@ -1486,14 +1438,12 @@ export function createWinmmFunctions(host){
             {
                 return MMSYSERR_ERROR;
             }
-            const wanted = u32(host.readMemory(wholeAddress(time), 4), 0);
+            const wanted = guest.u32(time);
             const head = device.queue[0]?.length ?? 0;
             const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
             const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
-            host.writeMemory(wholeAddress(time), dword(unit));
-            host.writeMemory(wholeAddress(time) + 4, dword(unit === TIME_SAMPLES
-                ? Math.floor(bytes / device.blockAlign)
-                : bytes));
+            guest.set32s(time, [unit, unit === TIME_SAMPLES
+                ? Math.floor(bytes / device.blockAlign) : bytes]);
             return MMSYSERR_NOERROR;
         }),
 
@@ -1513,33 +1463,34 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_BADDEVICEID;
                 }
-                if (wholeAddress(format) === 0)
+                if (!format)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
 
-                const head = host.readMemory(wholeAddress(format), WAVEFORMATEX.size);
                 // The extension too, where the tag says there is one.
-                const header = u16(head, WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE
-                    ? host.readMemory(wholeAddress(format), 40) : head;
+                const header = guest.snapshot(format,
+                    guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE
+                        ? 40 : WAVEFORMATEX.size);
+                const fields = bufferPort(header);
                 const judged = judgeWaveFormat(header, ((flags >>> 0) & WAVE_FORMAT_DIRECT) !== 0);
                 if (judged.result !== MMSYSERR_NOERROR)
                 {
                     // An open that fails leaves no handle; a query touches nothing.
-                    if (((flags >>> 0) & WAVE_FORMAT_QUERY) === 0 && wholeAddress(out) !== 0)
+                    if (((flags >>> 0) & WAVE_FORMAT_QUERY) === 0 && out)
                     {
-                        host.writeMemory(wholeAddress(out), dword(0));
+                        guest.setPtr(out, 0);
                     }
                     return judged.result;
                 }
-                let bytesPerSecond = u32(header, WAVEFORMATEX.nAvgBytesPerSec);
+                let bytesPerSecond = fields.u32(WAVEFORMATEX.nAvgBytesPerSec);
                 if (bytesPerSecond === 0)
                 {
                     // Derivable, and worth deriving: a zero rate would make the
                     // cursor stand still and every buffer queue for ever.
-                    bytesPerSecond = u32(header, WAVEFORMATEX.nSamplesPerSec)
-                        * u16(header, WAVEFORMATEX.nChannels)
-                        * Math.max(1, u16(header, WAVEFORMATEX.wBitsPerSample) / 8);
+                    bytesPerSecond = fields.u32(WAVEFORMATEX.nSamplesPerSec)
+                        * fields.u16(WAVEFORMATEX.nChannels)
+                        * Math.max(1, fields.u16(WAVEFORMATEX.wBitsPerSample) / 8);
                 }
                 if (bytesPerSecond === 0)
                 {
@@ -1569,12 +1520,12 @@ export function createWinmmFunctions(host){
                     queue: [],
                     playedBytes: 0,
                     position: 0,
-                    blockAlign: u16(header, WAVEFORMATEX.nBlockAlign) || 1,
+                    blockAlign: fields.u16(WAVEFORMATEX.nBlockAlign) || 1,
                     sinceMs: host.now(),
                     paused: false,
                     track: mixer?.open({
-                        sampleRate: u32(header, WAVEFORMATEX.nSamplesPerSec),
-                        channels: u16(header, WAVEFORMATEX.nChannels),
+                        sampleRate: fields.u32(WAVEFORMATEX.nSamplesPerSec),
+                        channels: fields.u16(WAVEFORMATEX.nChannels),
                         bitsPerSample: companded ? 16 : judged.bits,
                         ...judged.tag === WAVE_FORMAT_IEEE_FLOAT ? { float: true } : {},
                     }) ?? null,
@@ -1596,7 +1547,7 @@ export function createWinmmFunctions(host){
                 // callback is handed that same handle and a program may use it
                 // straight away, so the variable it is going to read had better
                 // already hold it.
-                host.writeMemory(wholeAddress(out), dword(handle));
+                guest.setPtr(out, handle);
                 notice(opened, MM_WOM_OPEN, 0);
                 return flush(opened, MMSYSERR_NOERROR);
             },
@@ -1619,7 +1570,7 @@ export function createWinmmFunctions(host){
                 return MMSYSERR_INVALPARAM;
             }
 
-            const at = wholeAddress(header);
+            const at = header;
             const flags = flagsOf(at);
             if ((flags & WHDR_PREPARED) === 0)
             {
@@ -1630,7 +1581,7 @@ export function createWinmmFunctions(host){
                 return WAVERR_STILLPLAYING;
             }
 
-            const length = u32(host.readMemory(at + WAVEHDR.dwBufferLength, 4), 0);
+            const length = guest.u32(at + WAVEHDR.dwBufferLength);
             setFlags(at, flags & ~WHDR_DONE | WHDR_INQUEUE);
             if (device.queue.length === 0)
             {
@@ -1647,8 +1598,7 @@ export function createWinmmFunctions(host){
             // heard.
             if (device.track && length > 0)
             {
-                const data = u32(host.readMemory(at + WAVEHDR.lpData, 4), 0);
-                const bytes = host.readMemory(data, length);
+                const bytes = guest.snapshot(guest.ptr(at + WAVEHDR.lpData), length);
                 device.track.write(device.companded ? Uint8Array.from(new Uint8Array(
                     Int16Array.from(bytes, byte=>expandG711(byte,
                         device.companded === WAVE_FORMAT_ALAW)).buffer)) : bytes);
@@ -1901,14 +1851,14 @@ export function createWinmmFunctions(host){
         mciGetDeviceIDA: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([name])=>(wholeAddress(name) === 0 ? 0 : deviceIdOf(ansiAt(name, 128))
-                || (video?.deviceId(ansiAt(name, 128)) ?? 0)),
+            handler: ([name])=>(!name ? 0 : deviceIdOf(guest.cstr(name, 128))
+                || (video?.deviceId(guest.cstr(name, 128)) ?? 0)),
         },
         mciGetDeviceIDW: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([name])=>(wholeAddress(name) === 0 ? 0 : deviceIdOf(wideAt(name, 128))
-                || (video?.deviceId(wideAt(name, 128)) ?? 0)),
+            handler: ([name])=>(!name ? 0 : deviceIdOf(guest.wstr(name, 256))
+                || (video?.deviceId(guest.wstr(name, 256)) ?? 0)),
         },
         /**
          * MCIDEVICEID mciGetDeviceIDFromElementIDA(DWORD dwElementID, LPCSTR lpstrType)

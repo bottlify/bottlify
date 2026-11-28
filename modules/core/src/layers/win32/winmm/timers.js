@@ -141,7 +141,7 @@ export function longTimerLoopCode(stub, at){
  * @typedef {Object} TimerDeps
  * @property {(bytes: number) => number} allocate
  *           Guest memory the processor may execute and the host may write.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(name: string, fn: { argBytes: number, handler: () => any }) => number} register
  *           Binds the loop's trap; answers the stub's guest address.
  * @property {(options: { entry: number, name: string }) => any} createThread
@@ -229,11 +229,6 @@ export function createTimerService(deps){
      * @type {any[]}
      */
     const spareClocks = [];
-
-    /** @param {number} value */
-    const dword = value=>new Uint8Array([
-        value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-    ]);
 
     /**
      * How late each tick was fired past its due time, in guest ms, counted
@@ -326,9 +321,7 @@ export function createTimerService(deps){
                 advance(timer);
                 continue;
             }
-            deps.writeMemory(record + RECORD.ENTRY, dword(timer.target));
-            [timer.id, 0, timer.user, 0, 0].forEach((value, index)=>
-                deps.writeMemory(record + RECORD.ARGS + index * 4, dword(value)));
+            deps.guest.set32s(record + RECORD.ENTRY, [timer.target, timer.id, 0, timer.user, 0, 0]);
             if (timer.period > 0)
             {
                 advance(timer);
@@ -347,7 +340,7 @@ export function createTimerService(deps){
         record = deps.allocate(RECORD.SIZE);
         const stub = deps.register('<mm-timers>', { argBytes: 0, handler: fetch });
         const code = deps.allocate(48);
-        deps.writeMemory(code, (deps.long ? longTimerLoopCode : timerLoopCode)(stub, code));
+        deps.guest.setBytes(code, (deps.long ? longTimerLoopCode : timerLoopCode)(stub, code));
         thread = deps.createThread({ entry: code, name: 'winmm-timer' });
         // Windows runs the multimedia timer thread time-critical: a callback
         // that refills a sound buffer is due at its tick, not after whatever

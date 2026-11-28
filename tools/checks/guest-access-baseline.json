@@ -642,24 +642,8 @@
    "string writeWide": 1
   },
   "win32/winmm/functions.js": {
-   "accessor dword": 2,
-   "accessor u16": 1,
-   "accessor u32": 1,
-   "accessor word": 1,
-   "string ansiAt": 1,
-   "string wideAt": 1
-  },
-  "win32/winmm/mmio.js": {
    "accessor dword": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 7,
-   "string wideAt": 1
-  },
-  "win32/winmm/thread.js": {
-   "accessor dword": 1
-  },
-  "win32/winmm/timers.js": {
-   "accessor dword": 1
+   "accessor word": 1
   },
   "win32/winmm/wave.js": {
    "accessor i16": 1,

@@ -2408,7 +2408,7 @@ export function createWin32Module(){
             const waveNotices = createNoticeThread({
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2436,7 +2436,7 @@ export function createWin32Module(){
                 trap: '<mfplat-queue>',
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2459,7 +2459,7 @@ export function createWin32Module(){
                 trap: '<quartz-stream>',
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2492,7 +2492,7 @@ export function createWin32Module(){
                     trap: `<${name}>`,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
-                    writeMemory,
+                    guest,
                     register: (trapName, fn)=>bridge.register(trapName, fn),
                     /** @param {{ entry: number, name: string }} options */
                     createThread: options=>{
@@ -2540,7 +2540,7 @@ export function createWin32Module(){
                 long: pointerSize === 8,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
-                writeMemory,
+                guest,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {{ entry: number, name: string }} options */
                 createThread: options=>{
@@ -2594,8 +2594,7 @@ export function createWin32Module(){
             // machine, which has to move the play cursor from outside a guest call.
             const winmm = createWinmmFunctions({
                 timers: mmTimers,
-                readMemory,
-                writeMemory,
+                guest,
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>quartz.film(),
@@ -4885,7 +4884,7 @@ export function createWin32Module(){
                     ...winmm.table,
                     // The files a program reads its sounds from are the volume's.
                     ...createMmioFunctions({
-                        readMemory, writeMemory, readCString, files: volume,
+                        guest, files: volume,
                         // A file the program opened itself and hands mmio by its
                         // handle is kernel32's, and closes as CloseHandle closes it.
                         handles: {

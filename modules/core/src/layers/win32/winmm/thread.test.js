@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createNoticeThread, loopCode, LOOP_BYTES } from './thread.js';
 
 const PARKED = Object.freeze({ parked: true });
@@ -31,7 +32,7 @@ function machine(){
             free += bytes;
             return at;
         },
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         register: (name, fn)=>{
             traps[name] = fn;
             return 0x900;

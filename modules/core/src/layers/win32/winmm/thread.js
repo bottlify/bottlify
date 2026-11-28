@@ -96,7 +96,7 @@ export function loopCode(stub, at){
  * @typedef {Object} NoticeThreadDeps
  * @property {(bytes: number) => number} allocate
  *           Guest memory the processor may execute and the host may write.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(name: string, fn: { argBytes: number, handler: (args?: number[]) => any })
  *     => number} register
  *           Puts a host function behind a guest address.
@@ -131,20 +131,12 @@ export function createNoticeThread(deps){
     let record = 0;
     let delivered = 0;
 
-    /** @param {number} value */
-    const dword = value=>new Uint8Array([
-        value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-    ]);
-
     /** Writes the next notice where the loop reads it. @returns {number} */
     const handOut = ()=>{
         const next = /** @type {{ entry: number, args: number[], done?: (answer: number) => void }} */ (
             queue.shift());
-        deps.writeMemory(record + RECORD.ENTRY, dword(next.entry));
-        for (let index = 0; index < ARGS; index++)
-        {
-            deps.writeMemory(record + RECORD.ARGS + index * 4, dword(next.args[index] ?? 0));
-        }
+        deps.guest.set32s(record + RECORD.ENTRY, [next.entry,
+            ...Array.from({ length: ARGS }, (_, index)=>next.args[index] ?? 0)]);
         delivered++;
         running = next;
         return record;
@@ -172,7 +164,7 @@ export function createNoticeThread(deps){
         record = deps.allocate(RECORD.SIZE);
         const stub = deps.register(trap, { argBytes: 4, handler: fetch });
         const code = deps.allocate(LOOP_BYTES);
-        deps.writeMemory(code, loopCode(stub, code));
+        deps.guest.setBytes(code, loopCode(stub, code));
         thread = deps.createThread({ entry: code, name });
     };
 
