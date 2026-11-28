@@ -7,14 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCommonDialogFunctions } from './functions.js';
-import { decodeAnsi } from '../kernel32/locale.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 function machine(){
     const memory = new Uint8Array(0x100);
-    const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>
-            memory.slice(a, a + n),
-    };
+    const host = { guest: guestOver(memory) };
     /** @param {number} at @param {number} value */
     const put32 = (at, value)=>memory.set(new Uint8Array([
         value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
@@ -60,16 +57,7 @@ test('GetFileTitleA is the name out of the path, or the room it needs, or a refu
         return at;
     };
     const fns = createCommonDialogFunctions({
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        readCString: (address, maxLength)=>{
-            let end = address;
-            while (memory[end] !== 0 && end - address < maxLength)
-            {
-                end++;
-            }
-            return String.fromCharCode(...memory.subarray(address, end));
-        },
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
     });
     assert.equal(fns.GetFileTitleA.handler([put(0x10, 'C:\\Games\\Title\\title.exe'), 0x100, 32]),
         0);
@@ -87,16 +75,7 @@ test('GetFileTitleA gives the name back in the bytes the path had', ()=>{
     // the same page.
     const memory = new Uint8Array(0x200);
     const fns = createCommonDialogFunctions({
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        readCString: (address, maxLength)=>{
-            let end = address;
-            while (memory[end] !== 0 && end - address < maxLength)
-            {
-                end++;
-            }
-            return decodeAnsi(memory.subarray(address, end));
-        },
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
     });
     memory.set([0x43, 0x3a, 0x5c, 0x80, 0x5c, 0x99, 0x97, 0xe9, 0], 0x10);
     assert.equal(fns.GetFileTitleA.handler([0x10, 0x100, 32]), 0);
@@ -133,8 +112,7 @@ function dialogsOver(windows = [0x100]){
     /** @type {string[]} */
     const said = [];
     const fns = /** @type {any} */ (createCommonDialogFunctions({
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         isWindow: hwnd=>windows.includes(hwnd),
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     }));
@@ -281,12 +259,7 @@ test('GetFileTitleW reads a path that ends just short of the end of its memory',
     const memory = new Uint8Array(0x400);
     const end = memory.length;
     const fns = /** @type {any} */ (createCommonDialogFunctions({
-        readMemory: (address, length)=>{
-            assert.ok(address + length <= end, `read of ${length} bytes at`
-                + ` 0x${address.toString(16)} runs past the end of memory`);
-            return memory.slice(address, address + length);
-        },
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
     }));
     const path = new Uint8Array(Uint16Array.from('C:\\slot.sav\0', c=>c.charCodeAt(0)).buffer);
     const at = end - 8 - path.length;

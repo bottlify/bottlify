@@ -5026,7 +5026,7 @@ export function createWin32Module(){
                 }),
 
                 'COMDLG32.dll': ()=>createCommonDialogFunctions({
-                    readMemory, readCString, writeMemory,
+                    guest,
                     // Whether a dialog's owner is a window, asked when it is
                     // called: user32's table is built after this one.
                     /** @param {number} hwnd */

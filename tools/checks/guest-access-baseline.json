@@ -240,9 +240,6 @@
    "accessor dword": 1,
    "accessor setDword": 1
   },
-  "win32/comdlg32/functions.js": {
-   "accessor u32": 1
-  },
   "win32/common/compound-writer.js": {
    "accessor putWords": 1
   },
