@@ -286,6 +286,27 @@ test('the played side says how far its GPU ran behind with its diagnostics', ()=
     assert.equal(unbounded.made.latency(), null, 'a played side with no bound says none');
 });
 
+test('a sender closed hands its owner nothing the played side said before it was read: the root has'
+    + ' ended, its process with it', ()=>{
+    const rings = { calls: createRingMemory(64 << 10), replies: createRingMemory(64 << 10) };
+    /** @type {number[]} */
+    const played = [];
+    const made = createSender({ rings, serve: false, later: NONE, now: ()=>0, gapMs: 0,
+        on: { presented: count=>played.push(count) } });
+    const back = openRingOut(rings.replies, { strings: SAID_STRINGS });
+    back.writer.value({ type: 'presented', count: 1 }, NONE);
+    back.publish(KIND.VALUE, 0);
+    made.take();
+    assert.deepEqual(played, [1], 'heard while open');
+    // Said as the process ended, and in the ring when its machine went: a
+    // frame played there is no frame of a process whose CPU is gone.
+    back.writer.value({ type: 'presented', count: 2 }, NONE);
+    back.publish(KIND.VALUE, 0);
+    made.close();
+    made.take();
+    assert.deepEqual(played, [1], 'not handed on once closed');
+});
+
 test('the sender counts everything the played side said back, by type', ()=>{
     const s = sender(0);
     assert.deepEqual(s.made.received(), {});

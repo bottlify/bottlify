@@ -249,6 +249,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** @type {Map<number, (reply: any, parts?: { queued?: number, held?: number, back?: number }) => void>} */
     const waiting = new Map();
     let presents = 0;
+    /** Closed by this side (`close`): nothing it is told is handed on after. */
+    let ended = false;
     let presented = 0;
     /** @type {{ count: number, release: () => void }[]} */
     const held = [];
@@ -375,6 +377,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
     /** @param {any} message  what the receiver said */
     const receive = message=>{
+        // Closed here, the root has ended and its process with it: what the
+        // played side said meanwhile is no one's (a frame played after its
+        // machine's CPU went counted against none).
+        if (ended)
+        {
+            return;
+        }
         const type = String(message?.type);
         received[type] = (received[type] ?? 0) + 1;
         switch (message?.type)
@@ -577,6 +586,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** Ends both rings: the played side ends the root, and nothing more comes back. */
         close(){
+            ended = true;
             out.close();
             back.close();
         },
