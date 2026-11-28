@@ -132,13 +132,13 @@ export async function openRunCache(opened = {}){
      */
     const spaces = new Set();
     /** @type {import('@bottlify/cellar').KeeperCalls['reserve']} */
-    const reserve = (name, length, flags, known, place)=>{
+    const reserve = (name, length, flags, known, place, writer = 0)=>{
         const slash = name.indexOf('/');
         if (slash > 0)
         {
             spaces.add(name.slice(0, slash));
         }
-        return keeper.reserve(name, length, flags, known, place);
+        return keeper.reserve(name, length, flags, known, place, writer);
     };
     const reader = createReader({
         shared: keeper.shared, segments: keeper.segmentBuffers(),
@@ -217,7 +217,10 @@ export async function openRunCache(opened = {}){
             out = false;
             return releaseOwner(keeper, prefix, held, { onTail: tailed, quiet: closing });
         };
-        const one = serveKeeperChannel(channel, answerKeeper({ keeper: remote, owners: {
+        // What the thread on the channel reserves is its own, taken back once
+        // the channel ends: nothing writes through a closed one.
+        const writer = keeper.newWriter();
+        const one = serveKeeperChannel(channel, answerKeeper({ keeper: remote, writer, owners: {
             // One channel is one owner's, given no names past its own.
             own: ()=>null,
             release: (owned, held)=>(owned === prefix ? release(held) : null),
@@ -226,6 +229,7 @@ export async function openRunCache(opened = {}){
         // A channel whose owner closed it is not held to the run's end.
         one.ended.finally(()=>{
             served.delete(one);
+            keeper.writerGone(writer);
             release(null);
         });
     };
@@ -291,8 +295,10 @@ export async function openRunCache(opened = {}){
         across(){
             /** Its owners out, by prefix. @type {Set<string>} */
             const mine = new Set();
+            // What the process reserves and does not commit, taken back as it ends.
+            const writer = keeper.newWriter();
             return {
-                words: keeperWords(answerKeeper({ keeper: remote, owners: {
+                words: keeperWords(answerKeeper({ keeper: remote, writer, owners: {
                     own: kind=>{
                         const { prefix } = own(kind);
                         mine.add(prefix);
@@ -322,6 +328,7 @@ export async function openRunCache(opened = {}){
                     serveOn(channel, prefix);
                 },
                 end(){
+                    keeper.writerGone(writer);
                     for (const prefix of mine)
                     {
                         releaseOut(prefix, null);

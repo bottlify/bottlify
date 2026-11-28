@@ -410,3 +410,24 @@ test('a take of the run\'s account that does not fit lets this keeper\'s cold bo
         run.close();
     }
 });
+
+test('what a process reserved and did not commit is taken back as it ends, not by time', async()=>{
+    // Its worker terminated mid-write: nothing else would ever take the room back.
+    const run = await openRunCache({ budget: 64 << 20 });
+    try
+    {
+        const ended = run.across();
+        const going = acrossOf(run, ended);
+        const staying = acrossOf(run);
+        const place = new Int32Array(PLACE_WORDS);
+        assert.ok(going.keeper.reserve('shared/frame', 9000, 0, Infinity, place));
+        assert.ok(staying.keeper.reserve('shared/other', 100, 0, Infinity, place));
+        assert.equal(run.figures().takenBack, 0);
+        ended.end();
+        assert.equal(run.figures().takenBack, 1, 'the one of the process that ended');
+    }
+    finally
+    {
+        run.close();
+    }
+});
