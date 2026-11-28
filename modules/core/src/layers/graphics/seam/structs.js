@@ -342,6 +342,23 @@ export function dwordsOf(bytes, count){
     return stagingDwords.slice(0, count);
 }
 
+/** @typedef {import('../../../system/port.js').Port} Port */
+
+/**
+ * `count` floats at a guest address, an array of the caller's: read where
+ * they lie through the port's view and staged as `floatsOf` stages them,
+ * which a matrix or a constant every draw reads costs no copy of its own.
+ *
+ * @param {Port} guest @param {number} address @param {number} count
+ */
+export const floatsAt = (guest, address, count)=>floatsOf(guest.view(address, count * 4), count);
+
+/** `count` signed dwords, as `floatsAt`. @param {Port} guest @param {number} address @param {number} count */
+export const intsAt = (guest, address, count)=>intsOf(guest.view(address, count * 4), count);
+
+/** `count` dwords, as `floatsAt`. @param {Port} guest @param {number} address @param {number} count */
+export const dwordsAt = (guest, address, count)=>dwordsOf(guest.view(address, count * 4), count);
+
 /**
  * A colour of four floats, as D3DCOLORVALUE lays it out.
  *

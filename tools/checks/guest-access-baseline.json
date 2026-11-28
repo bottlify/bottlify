@@ -124,9 +124,6 @@
    "accessor u8": 1,
    "string string": 1
   },
-  "graphics/seam/d3d10-effect.js": {
-   "accessor readDwords": 1
-  },
   "graphics/seam/d3d10-ring.js": {
    "accessor word": 1
   },

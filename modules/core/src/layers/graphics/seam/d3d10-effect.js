@@ -145,6 +145,7 @@ const AS = Object.freeze({
  * @property {(detail: string) => void} report
  * @property {(text: string) => number} constantString
  * @property {(address: number) => string} readCString
+ * @property {(address: number, count: number) => number[]} readDwords
  * @property {(object: any, interfaces: any[], id: string, out: number) => number} handBack
  * @property {(address: number, objects: any[], interfaces: any[], id: string) => void}
  *     writeObjects  Objects that already carry the caller's reference, as pointers.
@@ -162,7 +163,7 @@ const AS = Object.freeze({
  */
 export function createEffectSeam(context){
     const { publisher, fields, memory, allocate, free, report, constantString, readCString,
-        handBack, writeObjects, children, writeStateDesc } = context;
+        handBack, writeObjects, readDwords, children, writeStateDesc } = context;
 
     /**
      * @param {string} id
@@ -380,9 +381,6 @@ export function createEffectSeam(context){
      */
     const valid = method=>(variable, args)=>(variable.invalid ? E_FAIL : method(variable, args));
 
-    /** @param {number} at @param {number} count */
-    const readDwords = (at, count)=>Array.from({ length: count },
-        (_, index)=>fields.readU32((at >>> 0) + index * 4));
 
     /**
      * A count a program gave, bounded by what the variable can hold: past
