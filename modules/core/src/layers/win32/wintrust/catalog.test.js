@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { catalogHash, createCatalogFunctions } from './catalog.js';
 import { createSha1 } from '../crypto/digest.js';
 import { OID } from '../crypto/signature.js';
@@ -20,23 +21,14 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NOT_FOUND = 1168;
 const ERROR_INVALID_HANDLE = 6;
 
-/** @param {Record<number, Uint8Array>} files */
-function machine(files){
+/** @param {Record<number, Uint8Array>} files @param {4 | 8} [pointerSize] */
+function machine(files, pointerSize = 4){
     const memory = new Uint8Array(0x10000);
     const view = new DataView(memory.buffer);
     let lastError = 0;
     const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (createCatalogFunctions({
-            readMemory: (at, length)=>memory.subarray(at, at + length),
-            writeMemory: (at, bytes)=>memory.set(bytes, at),
-            readWideString: at=>{
-                let text = '';
-                for (let i = at; view.getUint16(i, true) !== 0; i += 2)
-                {
-                    text += String.fromCharCode(view.getUint16(i, true));
-                }
-                return text;
-            },
+            guest: guestOver(memory, pointerSize),
             setLastErrorFor: (_thread, code)=>{
                 lastError = code;
             },
@@ -87,4 +79,13 @@ test('a context is SHA1 or SHA256 by name; no catalog lists anything', ()=>{
     assert.equal(fns.CryptCATAdminReleaseContext.handler([admin, 0]), 1);
     assert.equal(fns.CryptCATAdminReleaseContext.handler([admin, 0]), 0, 'released once');
     assert.equal(fns.CryptCATAdminAcquireContext.handler([0x100, 0, 0]), 1);
+});
+
+test('in a 64-bit process the HCATADMIN handed back is written at eight bytes', ()=>{
+    const { view, fns } = machine({}, 8);
+    view.setUint32(0x104, 0xffffffff, true);
+    assert.equal(fns.CryptCATAdminAcquireContext.handler([0x100, 0, 0]), 1);
+    const admin = view.getUint32(0x100, true);
+    assert.equal(view.getUint32(0x104, true), 0, 'its upper dword');
+    assert.equal(fns.CryptCATAdminReleaseContext.handler([admin, 0]), 1);
 });

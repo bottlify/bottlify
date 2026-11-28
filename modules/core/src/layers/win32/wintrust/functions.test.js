@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createWintrustFunctions } from './functions.js';
 import { certificates, NOW, SIGNED, signedCabinet } from './fixtures.test.js';
 
@@ -30,7 +31,10 @@ const GENERIC_VERIFY_V2 = [0x6b, 0xc5, 0xaa, 0x00, 0x44, 0xcd, 0xd0, 0x11,
 
 const chain = certificates();
 
-/** @param {{ roots?: (Uint8Array | string)[], crypt32?: (name: string, args: number[]) => number }} [options] */
+/**
+ * @param {{ roots?: (Uint8Array | string)[], crypt32?: (name: string, args: number[]) => number,
+ *     pointerSize?: 4 | 8 }} [options]
+ */
 function machine(options = {}){
     const memory = new Uint8Array(0x10000);
     const view = new DataView(memory.buffer);
@@ -45,16 +49,7 @@ function machine(options = {}){
     /** @type {number[]} */
     const freed = [];
     const fns = createWintrustFunctions({
-        readMemory: (at, length)=>memory.subarray(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readWideString(at, max){
-            let text = '';
-            for (let i = at; i < at + max * 2 && view.getUint16(i, true) !== 0; i += 2)
-            {
-                text += String.fromCharCode(view.getUint16(i, true));
-            }
-            return text;
-        },
+        guest: guestOver(memory, options.pointerSize),
         setLastErrorFor: (_thread, code)=>{
             lastError = code;
         },
@@ -315,4 +310,37 @@ test('a verification that keeps its state lays out the provider data a setup che
     assert.ok(called.includes('CertFreeCertificateChain') && called.includes('CertCloseStore'),
         'and closing it gives everything back');
     assert.ok(m.freed.includes(provider));
+});
+
+test('in a 64-bit process the contexts and the chain crypt32 answers are read whole', ()=>{
+    /** @type {number[]} */
+    const freed = [];
+    /** @type {any} */
+    let m = null;
+    let added = 0;
+    const crypt32 = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+        switch (name)
+        {
+            case 'CertOpenStore': return 0x7000;
+            case 'CertAddEncodedCertificateToStore':
+                m.view.setBigUint64(args[5], BigInt(2 ** 32 + 0x7100 + ++added), true);
+                return 1;
+            case 'CertGetCertificateChain':
+                m.view.setBigUint64(args[7], BigInt(2 ** 32 + 0x7200), true);
+                return 1;
+            case 'CertFreeCertificateContext':
+            case 'CertFreeCertificateChain':
+                freed.push(args[0]);
+                return 1;
+            default: return 1;
+        }
+    };
+    m = machine({ roots: [chain.root], crypt32, pointerSize: 8 });
+    m.file('C:\\signed.cab', signedCabinet());
+    assert.equal(m.verify('C:\\signed.cab', { state: WTD_STATEACTION_VERIFY }), 0);
+    m.view.setUint32(m.data + 28, WTD_STATEACTION_CLOSE, true);
+    assert.equal(m.fns.WinVerifyTrust.handler([0, m.action, m.data]), 0);
+    assert.ok(added >= 2);
+    assert.deepEqual(freed, [2 ** 32 + 0x7200,
+        ...Array.from({ length: added }, (_, i)=>2 ** 32 + 0x7101 + i)]);
 });

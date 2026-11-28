@@ -19,7 +19,6 @@
 
 import { createDigestFor, OID } from '../crypto/signature.js';
 import { readSubject } from './subject.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -32,9 +31,7 @@ const ADMIN_BASE = 0x5ca00000;
 
 /**
  * @typedef {Object} CatalogHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxBytes: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(thread: any, code: number) => void} setLastErrorFor
  * @property {() => any} callerThread
  * @property {(handle: number) => Uint8Array | null | Promise<Uint8Array | null>} fileBytes
@@ -66,17 +63,7 @@ export function createCatalogFunctions(host){
     /** @type {Map<number, string>} admin handle -> its hash's OID */
     const admins = new Map();
     let next = ADMIN_BASE;
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(wholeAddress(address), 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-    /** @param {number} address @param {number} value */
-    const setDword = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { guest } = host;
 
     /**
      * @param {number} out @param {string} oid
@@ -84,7 +71,7 @@ export function createCatalogFunctions(host){
      */
     const acquire = (out, oid)=>{
         const thread = host.callerThread();
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             host.setLastErrorFor(thread, ERROR_INVALID_PARAMETER);
             return 0;
@@ -92,7 +79,7 @@ export function createCatalogFunctions(host){
         const handle = next;
         next += 4;
         admins.set(handle, oid);
-        setDword(out, handle);
+        guest.setPtr(out, handle);
         return 1;
     };
 
@@ -109,14 +96,14 @@ export function createCatalogFunctions(host){
             host.setLastErrorFor(thread, code);
             return 0;
         };
-        if ((sizeAt >>> 0) === 0)
+        if (!sizeAt)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
         const length = oid === OID.SHA256 ? 32 : 20;
-        if ((out >>> 0) === 0 || dword(sizeAt) < length)
+        if (!out || guest.u32(sizeAt) < length)
         {
-            setDword(sizeAt, length);
+            guest.set32(sizeAt, length);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
         /** @param {Uint8Array | null} bytes */
@@ -130,11 +117,11 @@ export function createCatalogFunctions(host){
             {
                 return fail(NTE_BAD_ALGID);
             }
-            host.writeMemory(wholeAddress(out), hash);
-            setDword(sizeAt, hash.length);
+            guest.setBytes(out, hash);
+            guest.set32(sizeAt, hash.length);
             return 1;
         };
-        const bytes = host.fileBytes(file >>> 0);
+        const bytes = host.fileBytes(file);
         return bytes instanceof Promise ? bytes.then(finish) : finish(bytes);
     };
 
@@ -160,8 +147,8 @@ export function createCatalogFunctions(host){
         CryptCATAdminAcquireContext2: {
             argBytes: 20,
             handler: (/** @type {number[]} */ [out, , algorithm])=>{
-                const name = wholeAddress(algorithm) === 0 ? 'SHA1'
-                    : host.readWideString(wholeAddress(algorithm), 32 * 2).toUpperCase();
+                const name = !algorithm ? 'SHA1'
+                    : guest.wstr(algorithm, 32 * 2).toUpperCase();
                 const oid = name === 'SHA1' ? OID.SHA1 : name === 'SHA256' ? OID.SHA256 : null;
                 return oid ? acquire(out, oid) : refuse(NTE_BAD_ALGID);
             },
@@ -184,7 +171,7 @@ export function createCatalogFunctions(host){
         CryptCATAdminCalcHashFromFileHandle2: {
             argBytes: 20,
             handler: (/** @type {number[]} */ [admin, file, size, out])=>{
-                const oid = admins.get(admin >>> 0);
+                const oid = admins.get(admin);
                 return oid ? hashFile(file, size, out, oid) : refuse(ERROR_INVALID_PARAMETER);
             },
         },
@@ -195,7 +182,7 @@ export function createCatalogFunctions(host){
          */
         CryptCATAdminEnumCatalogFromHash: {
             argBytes: 20,
-            handler: (/** @type {number[]} */ [admin])=>refuse(admins.has(admin >>> 0)
+            handler: (/** @type {number[]} */ [admin])=>refuse(admins.has(admin)
                 ? ERROR_NOT_FOUND : ERROR_INVALID_PARAMETER),
         },
 
@@ -208,7 +195,7 @@ export function createCatalogFunctions(host){
         /** BOOL CryptCATAdminReleaseContext(HCATADMIN hCatAdmin, DWORD dwFlags) */
         CryptCATAdminReleaseContext: {
             argBytes: 8,
-            handler: (/** @type {number[]} */ [admin])=>(admins.delete(admin >>> 0) ? 1
+            handler: (/** @type {number[]} */ [admin])=>(admins.delete(admin) ? 1
                 : refuse(ERROR_INVALID_PARAMETER)),
         },
 

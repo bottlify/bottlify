@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { certificateTable, createImageCertificateFunctions } from './image-certificates.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
@@ -36,8 +37,7 @@ function machine(image, writable = true){
     const file = { bytes: image.slice() };
     let lastError = 0;
     const fns = createImageCertificateFunctions({
-        readMemory: (at, length)=>memory.subarray(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
+        guest: guestOver(memory),
         setLastError: code=>{
             lastError = code;
         },

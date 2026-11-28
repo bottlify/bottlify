@@ -23,7 +23,7 @@ import { signerInfoBlock } from './signer-info.js';
 import { createMd5, createSha1, createSha256 } from '../crypto/digest.js';
 import { derElement, oidContents, readGeneralNames } from '../crypto/x509.js';
 import { NAME_STR, stringToName } from './names.js';
-import { wholeAddress } from '../common/pointers.js';
+import { blobBytes, certificateLayout, usagesAt } from './certificates.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 import { utf8 } from '../../../system/text.js';
@@ -81,10 +81,7 @@ const HEADERS = Object.freeze({
 
 /**
  * @typedef {Object} EncodingHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxBytes: number) => string} readWideString
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(bytes: number) => number} localAlloc
  * @property {(api: string, detail: string) => void} [divergence]
@@ -205,17 +202,8 @@ export function stringToBinary(text, format){
 
 /** @param {EncodingHost} host */
 export function createEncodingFunctions(host){
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(address, 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-    /** @param {number} address @param {number} value */
-    const setDword = (address, value)=>{
-        const out = new Uint8Array(4);
-        new DataView(out.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, out);
-    };
+    const { guest } = host;
+    const { publicKey: K } = certificateLayout(guest.pointerSize);
     /** @param {number} code @param {number} [value] */
     const fail = (code, value = 0)=>{
         host.setLastError(code);
@@ -230,16 +218,16 @@ export function createEncodingFunctions(host){
     const answerBytes = (bytes, out, size)=>{
         if (out === 0)
         {
-            setDword(size, bytes.length);
+            guest.set32(size, bytes.length);
             return 1;
         }
-        if (dword(size) < bytes.length)
+        if (guest.u32(size) < bytes.length)
         {
-            setDword(size, bytes.length);
+            guest.set32(size, bytes.length);
             return fail(ERROR_MORE_DATA);
         }
-        host.writeMemory(out, bytes);
-        setDword(size, bytes.length);
+        guest.setBytes(out, bytes);
+        guest.set32(size, bytes.length);
         return 1;
     };
 
@@ -248,30 +236,29 @@ export function createEncodingFunctions(host){
         argBytes: 28,
         /** @param {number[]} args */
         handler: ([pointer, count, flags, out, size, skip, used])=>{
-            if ((pointer >>> 0) === 0 || (size >>> 0) === 0)
+            if (!pointer || !size)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const limit = (count >>> 0) === 0 ? 0x100000 : count >>> 0;
-            const read = wide ? host.readWideString(wholeAddress(pointer), limit * 2)
-                : host.readCString(wholeAddress(pointer), limit);
+            const read = guest.text(pointer, wide, wide ? limit * 2 : limit);
             const text = (count >>> 0) === 0 ? read : read.slice(0, count >>> 0);
             const found = stringToBinary(text, flags & 0xffff);
             if (!found)
             {
                 return fail(ERROR_INVALID_DATA);
             }
-            if ((skip >>> 0) !== 0)
+            if (skip !== 0)
             {
                 const begin = text.indexOf('-----BEGIN');
-                setDword(wholeAddress(skip),
+                guest.set32(skip,
                     found.format === STRING.BASE64HEADER && begin > 0 ? begin : 0);
             }
-            if ((used >>> 0) !== 0)
+            if (used !== 0)
             {
-                setDword(wholeAddress(used), found.format);
+                guest.set32(used, found.format);
             }
-            return answerBytes(found.bytes, wholeAddress(out), wholeAddress(size));
+            return answerBytes(found.bytes, out, size);
         },
     });
 
@@ -280,12 +267,12 @@ export function createEncodingFunctions(host){
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([pointer, length, flags, out, size])=>{
-            if ((size >>> 0) === 0 || ((pointer >>> 0) === 0 && (length >>> 0) !== 0))
+            if (!size || (!pointer && (length >>> 0) !== 0))
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const bytes = (length >>> 0) === 0 ? new Uint8Array(0)
-                : host.readMemory(wholeAddress(pointer), length >>> 0).slice();
+                : guest.view(pointer, length >>> 0);
             const text = binaryToString(bytes, flags >>> 0);
             if (text === null)
             {
@@ -293,31 +280,18 @@ export function createEncodingFunctions(host){
             }
             // Without a buffer the count is with the terminator; with one,
             // without it.
-            if ((out >>> 0) === 0)
+            if (!out)
             {
-                setDword(wholeAddress(size), text.length + 1);
+                guest.set32(size, text.length + 1);
                 return 1;
             }
-            if (dword(wholeAddress(size)) < text.length + 1)
+            if (guest.u32(size) < text.length + 1)
             {
-                setDword(wholeAddress(size), text.length + 1);
+                guest.set32(size, text.length + 1);
                 return fail(ERROR_MORE_DATA);
             }
-            const encoded = new Uint8Array(wide ? text.length * 2 + 2 : text.length + 1);
-            for (let i = 0; i < text.length; i++)
-            {
-                if (wide)
-                {
-                    encoded[i * 2] = text.charCodeAt(i) & 0xff;
-                    encoded[i * 2 + 1] = text.charCodeAt(i) >> 8;
-                }
-                else
-                {
-                    encoded[i] = text.charCodeAt(i) & 0xff;
-                }
-            }
-            host.writeMemory(wholeAddress(out), encoded);
-            setDword(wholeAddress(size), text.length);
+            guest.setText(out, text, wide);
+            guest.set32(size, text.length);
             return 1;
         },
     });
@@ -335,13 +309,13 @@ export function createEncodingFunctions(host){
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([pointer, length, scope])=>{
-            if ((length >>> 0) % CRYPTPROTECTMEMORY_BLOCK_SIZE !== 0 || (pointer >>> 0) === 0)
+            if ((length >>> 0) % CRYPTPROTECTMEMORY_BLOCK_SIZE !== 0 || !pointer)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const key = (scope & (CRYPTPROTECTMEMORY_CROSS_PROCESS | CRYPTPROTECTMEMORY_SAME_LOGON))
                 !== 0 ? machineKey : processKey;
-            const bytes = host.readMemory(wholeAddress(pointer), length >>> 0).slice();
+            const bytes = guest.snapshot(pointer, length >>> 0);
             for (let block = 0; block * 32 < bytes.length; block++)
             {
                 const digest = createSha256();
@@ -354,17 +328,17 @@ export function createEncodingFunctions(host){
                     bytes[block * 32 + i] ^= stream[i];
                 }
             }
-            host.writeMemory(wholeAddress(pointer), bytes);
+            guest.setBytes(pointer, bytes);
             return 1;
         },
     });
 
     /** An LPCSTR struct type for a report. @param {number} pointer */
     const structName = pointer=>((pointer >>> 0) < 0x10000 ? String(pointer >>> 0)
-        : host.readCString(wholeAddress(pointer), 128));
+        : guest.cstr(pointer, 128));
     /** The struct type an LPCSTR names, or -1. @param {number} pointer */
     const structOf = pointer=>((pointer >>> 0) < 0x10000 ? pointer >>> 0
-        : STRUCT_OIDS.get(host.readCString(wholeAddress(pointer), 128)) ?? -1);
+        : STRUCT_OIDS.get(guest.cstr(pointer, 128)) ?? -1);
 
     /**
      * Lays out a decoded structure: `build` is given a writer of trailing
@@ -501,13 +475,13 @@ export function createEncodingFunctions(host){
         {
             case STRUCT.BASIC_CONSTRAINTS2: {
                 const parts = [];
-                if (dword(pointer) !== 0)
+                if (guest.u32(pointer) !== 0)
                 {
                     parts.push(Uint8Array.of(TAG.BOOLEAN, 1, 0xff));
                 }
-                if (dword(pointer + 4) !== 0)
+                if (guest.u32(pointer + 4) !== 0)
                 {
-                    const value = dword(pointer + 8);
+                    const value = guest.u32(pointer + 8);
                     /** @type {number[]} */
                     const octets = [];
                     for (let left = value; ; left = Math.floor(left / 256))
@@ -527,11 +501,8 @@ export function createEncodingFunctions(host){
                 return derElement(TAG.SEQUENCE, ...parts);
             }
             case STRUCT.ENHANCED_KEY_USAGE: {
-                const count = dword(pointer);
-                const list = dword(pointer + 4);
-                const oids = Array.from({ length: Math.min(count, 256) },
-                    (_, i)=>derElement(TAG.OID,
-                        oidContents(host.readCString(dword(list + i * 4), 128))));
+                const oids = usagesAt(guest, pointer, 256)
+                    .map(oid=>derElement(TAG.OID, oidContents(oid)));
                 return derElement(TAG.SEQUENCE, ...oids);
             }
             default:
@@ -544,12 +515,11 @@ export function createEncodingFunctions(host){
         argBytes: 28,
         /** @param {number[]} args */
         handler: ([, text, type, , out, size, error])=>{
-            if ((text >>> 0) === 0 || (size >>> 0) === 0)
+            if (!text || !size)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const string = wide ? host.readWideString(wholeAddress(text), 0x10000)
-                : host.readCString(wholeAddress(text), 0x8000);
+            const string = guest.text(text, wide, wide ? 0x10000 : 0x8000);
             const kind = (type >>> 0) & 0xffff;
             if (kind !== NAME_STR.X500 && kind !== NAME_STR.OID && kind !== NAME_STR.SIMPLE
                 && kind !== 0)
@@ -559,18 +529,17 @@ export function createEncodingFunctions(host){
             const parsed = stringToName(string, type >>> 0);
             if ('error' in parsed)
             {
-                if ((error >>> 0) !== 0)
+                if (error !== 0)
                 {
-                    setDword(wholeAddress(error),
-                        wholeAddress(text) + parsed.error * (wide ? 2 : 1));
+                    guest.setPtr(error, text + parsed.error * (wide ? 2 : 1));
                 }
                 return fail(CRYPT_E_INVALID_X500_STRING);
             }
-            if ((error >>> 0) !== 0)
+            if (error !== 0)
             {
-                setDword(wholeAddress(error), 0);
+                guest.setPtr(error, 0);
             }
-            return answerBytes(parsed.encoded, wholeAddress(out), wholeAddress(size));
+            return answerBytes(parsed.encoded, out, size);
         },
     });
 
@@ -598,11 +567,11 @@ export function createEncodingFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([algorithm, , , pointer, length, out, size])=>{
-                if (wholeAddress(algorithm) === 0 || wholeAddress(size) === 0)
+                if (!algorithm || !size)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const name = host.readWideString(wholeAddress(algorithm), 64 * 2).toUpperCase();
+                const name = guest.wstr(algorithm, 64 * 2).toUpperCase();
                 const make = { SHA1: createSha1, SHA256: createSha256, MD5: createMd5 }[name];
                 if (!make)
                 {
@@ -611,9 +580,9 @@ export function createEncodingFunctions(host){
                 const digest = make();
                 if ((length >>> 0) > 0)
                 {
-                    digest.update(host.readMemory(wholeAddress(pointer), length >>> 0));
+                    digest.update(guest.view(pointer, length >>> 0));
                 }
-                return answerBytes(digest.digest(), wholeAddress(out), wholeAddress(size));
+                return answerBytes(digest.digest(), out, size);
             },
         },
 
@@ -634,7 +603,7 @@ export function createEncodingFunctions(host){
             argBytes: 32,
             /** @param {number[]} args */
             handler: ([, structType, pointer, length, flags, , out, size])=>{
-                if (wholeAddress(pointer) === 0 || wholeAddress(size) === 0 && ((flags >>> 0)
+                if (!pointer || !size && ((flags >>> 0)
                     & CRYPT_DECODE_ALLOC_FLAG) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
@@ -645,8 +614,7 @@ export function createEncodingFunctions(host){
                 try
                 {
                     build = type < 0 ? null
-                        : decode(type, host.readMemory(wholeAddress(pointer),
-                            length >>> 0).slice());
+                        : decode(type, guest.snapshot(pointer, length >>> 0));
                 }
                 catch (e){
                     if (!(e instanceof DerError))
@@ -665,26 +633,26 @@ export function createEncodingFunctions(host){
                 if (((flags >>> 0) & CRYPT_DECODE_ALLOC_FLAG) !== 0)
                 {
                     const block = host.localAlloc(size0);
-                    host.writeMemory(block, build(block));
-                    setDword(wholeAddress(out), block);
-                    if (wholeAddress(size) !== 0)
+                    guest.setBytes(block, build(block));
+                    guest.setPtr(out, block);
+                    if (size !== 0)
                     {
-                        setDword(wholeAddress(size), size0);
+                        guest.set32(size, size0);
                     }
                     return 1;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
-                    setDword(wholeAddress(size), size0);
+                    guest.set32(size, size0);
                     return 1;
                 }
-                if (dword(wholeAddress(size)) < size0)
+                if (guest.u32(size) < size0)
                 {
-                    setDword(wholeAddress(size), size0);
+                    guest.set32(size, size0);
                     return fail(ERROR_MORE_DATA);
                 }
-                host.writeMemory(wholeAddress(out), build(wholeAddress(out)));
-                setDword(wholeAddress(size), size0);
+                guest.setBytes(out, build(out));
+                guest.set32(size, size0);
                 return 1;
             },
         },
@@ -698,12 +666,12 @@ export function createEncodingFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([, structType, info, flags, , out, size])=>{
-                if (wholeAddress(info) === 0)
+                if (!info)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const type = structOf(structType);
-                const bytes = type < 0 ? null : encode(type, wholeAddress(info));
+                const bytes = type < 0 ? null : encode(type, info);
                 if (!bytes)
                 {
                     host.divergence?.('CryptEncodeObjectEx',
@@ -713,19 +681,19 @@ export function createEncodingFunctions(host){
                 if (((flags >>> 0) & CRYPT_ENCODE_ALLOC_FLAG) !== 0)
                 {
                     const block = host.localAlloc(bytes.length);
-                    host.writeMemory(block, bytes);
-                    setDword(wholeAddress(out), block);
-                    if (wholeAddress(size) !== 0)
+                    guest.setBytes(block, bytes);
+                    guest.setPtr(out, block);
+                    if (size !== 0)
                     {
-                        setDword(wholeAddress(size), bytes.length);
+                        guest.set32(size, bytes.length);
                     }
                     return 1;
                 }
-                if (wholeAddress(size) === 0)
+                if (!size)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                return answerBytes(bytes, wholeAddress(out), wholeAddress(size));
+                return answerBytes(bytes, out, size);
             },
         },
 
@@ -767,7 +735,7 @@ export function createEncodingFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([, algorithm, , , info, out, size])=>{
-                if (wholeAddress(info) === 0 || wholeAddress(size) === 0)
+                if (!info || !size)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -776,18 +744,17 @@ export function createEncodingFunctions(host){
                 {
                     return fail(NTE_BAD_ALGID);
                 }
-                const at = wholeAddress(info);
-                const oid = host.readCString(dword(at), 128);
-                const parameters = dword(at + 4) === 0 ? derElement(TAG.NULL)
-                    : host.readMemory(dword(at + 8), dword(at + 4)).slice();
-                const key = dword(at + 12) === 0 ? new Uint8Array(0)
-                    : host.readMemory(dword(at + 16), dword(at + 12)).slice();
+                const at = info;
+                const oid = guest.cstr(guest.ptr(at), 128);
+                const given = blobBytes(guest, at + K.parameters);
+                const parameters = given.length === 0 ? derElement(TAG.NULL) : given;
                 const encoded = derElement(TAG.SEQUENCE,
                     derElement(TAG.SEQUENCE, derElement(TAG.OID, oidContents(oid)), parameters),
-                    derElement(TAG.BIT_STRING, Uint8Array.of(dword(at + 20) & 7), key));
+                    derElement(TAG.BIT_STRING, Uint8Array.of(guest.u32(at + K.unused) & 7),
+                        blobBytes(guest, at + K.bits)));
                 const digest = make();
                 digest.update(encoded);
-                return answerBytes(digest.digest(), wholeAddress(out), wholeAddress(size));
+                return answerBytes(digest.digest(), out, size);
             },
         },
     };

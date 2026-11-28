@@ -20,7 +20,6 @@ import { parseCertificate } from '../crypto/x509.js';
 import { TRUST, verifyAuthenticode } from './authenticode.js';
 import { defaultTrustedRoots } from './roots.js';
 import { msiSubject, readSubject } from './subject.js';
-import { wholeAddress } from '../common/pointers.js';
 import { fromBase64 } from '../../../system/base64.js';
 
 /**
@@ -72,9 +71,7 @@ const PROVIDER_CERT_SIZE = 60;
 
 /**
  * @typedef {Object} WintrustHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(thread: any, code: number) => void} setLastErrorFor
  * @property {() => any} callerThread
  * @property {FileSystem} files
@@ -112,18 +109,7 @@ const CHAIN_PARA_SIZE = 16;
  * @param {WintrustHost} host
  */
 export function createWintrustFunctions(host){
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = host.readMemory(wholeAddress(address), 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { guest } = host;
 
     /**
      * Whether a handle is state a verification handed out; a stale one is not.
@@ -171,12 +157,12 @@ export function createWintrustFunctions(host){
         {
             return null;
         }
-        const store = crypt32('CertOpenStore', [CERT_STORE_PROV_MEMORY, 0, 0, 0, 0]) >>> 0;
+        const store = crypt32('CertOpenStore', [CERT_STORE_PROV_MEMORY, 0, 0, 0, 0]);
         if (store === 0)
         {
             return null;
         }
-        const scratch = allocate(CHAIN_PARA_SIZE + 4 + 8
+        const scratch = allocate(CHAIN_PARA_SIZE + 8 + 8
             + Math.max(...chain.map(one=>one.length)));
         /** @type {number[]} */
         const contexts = [];
@@ -203,30 +189,29 @@ export function createWintrustFunctions(host){
                 return null;
             }
             const out = scratch + CHAIN_PARA_SIZE;
-            const when = out + 4;
+            // Room for a pointer of either width, as crypt32 answers one.
+            const when = out + 8;
             const encoded = when + 8;
             for (const certificate of chain)
             {
-                host.writeMemory(encoded, certificate);
-                writeU32(out, 0);
+                guest.setBytes(encoded, certificate);
+                guest.setPtr(out, 0);
                 crypt32('CertAddEncodedCertificateToStore', [store, X509_ASN_ENCODING, encoded,
                     certificate.length, CERT_STORE_ADD_ALWAYS, out]);
-                contexts.push(readU32(out));
+                contexts.push(guest.ptr(out));
             }
             if (contexts.some(context=>context === 0))
             {
                 release();
                 return null;
             }
-            host.writeMemory(scratch, new Uint8Array(CHAIN_PARA_SIZE));
-            writeU32(scratch, CHAIN_PARA_SIZE);
-            writeU32(out, 0);
+            guest.setBytes(scratch, new Uint8Array(CHAIN_PARA_SIZE));
+            guest.set32(scratch, CHAIN_PARA_SIZE);
+            guest.setPtr(out, 0);
             // A FILETIME: 100 ns since 1601.
-            const ticks = (BigInt(Math.round(time)) + 11644473600000n) * 10000n;
-            writeU32(when, Number(ticks & 0xffffffffn));
-            writeU32(when + 4, Number(ticks >> 32n));
+            guest.set64(when, (BigInt(Math.round(time)) + 11644473600000n) * 10000n);
             crypt32('CertGetCertificateChain', [0, contexts[0], when, store, scratch, 0, 0, out]);
-            chainContext = readU32(out);
+            chainContext = guest.ptr(out);
         }
         finally
         {
@@ -237,23 +222,23 @@ export function createWintrustFunctions(host){
         }
         const signer = block + PROVIDER_DATA_SIZE;
         const certificates = signer + PROVIDER_SIGNER.SIZE;
-        writeU32(block, PROVIDER_DATA_SIZE);
-        writeU32(block + PROVIDER_DATA_WINTRUST, data);
-        writeU32(block + PROVIDER_DATA.SIGNERS, 1);
-        writeU32(block + PROVIDER_DATA.SIGNER_ARRAY, signer);
-        writeU32(block + PROVIDER_DATA_FINAL_ERROR, code);
-        writeU32(signer, PROVIDER_SIGNER.SIZE);
-        writeU32(signer + PROVIDER_SIGNER.CERTS, chain.length);
-        writeU32(signer + PROVIDER_SIGNER.CERT_ARRAY, certificates);
-        writeU32(signer + SIGNER_ERROR, code);
-        writeU32(signer + SIGNER_CHAIN_CONTEXT, chainContext);
+        guest.set32(block, PROVIDER_DATA_SIZE);
+        guest.set32(block + PROVIDER_DATA_WINTRUST, data);
+        guest.set32(block + PROVIDER_DATA.SIGNERS, 1);
+        guest.set32(block + PROVIDER_DATA.SIGNER_ARRAY, signer);
+        guest.set32(block + PROVIDER_DATA_FINAL_ERROR, code);
+        guest.set32(signer, PROVIDER_SIGNER.SIZE);
+        guest.set32(signer + PROVIDER_SIGNER.CERTS, chain.length);
+        guest.set32(signer + PROVIDER_SIGNER.CERT_ARRAY, certificates);
+        guest.set32(signer + SIGNER_ERROR, code);
+        guest.set32(signer + SIGNER_CHAIN_CONTEXT, chainContext);
         contexts.forEach((context, index)=>{
             const at = certificates + index * PROVIDER_CERT_SIZE;
-            writeU32(at, PROVIDER_CERT_SIZE);
-            writeU32(at + CERT_POINTER, context);
+            guest.set32(at, PROVIDER_CERT_SIZE);
+            guest.set32(at + CERT_POINTER, context);
             const last = index === contexts.length - 1;
-            writeU32(at + CERT_TRUSTED_ROOT, last && code === TRUST.OK ? 1 : 0);
-            writeU32(at + CERT_SELF_SIGNED, last && roots().some(root=>root.encoded.length
+            guest.set32(at + CERT_TRUSTED_ROOT, last && code === TRUST.OK ? 1 : 0);
+            guest.set32(at + CERT_SELF_SIGNED, last && roots().some(root=>root.encoded.length
                 === chain[index].length && root.encoded.every((byte, i)=>byte
                 === chain[index][i])) ? 1 : 0);
         });
@@ -330,50 +315,50 @@ export function createWintrustFunctions(host){
             host.setLastErrorFor(thread, code);
             return code;
         };
-        if ((action >>> 0) === 0 || (data >>> 0) === 0)
+        if (!action || !data)
         {
             return answer(ERROR_INVALID_PARAMETER);
         }
-        const state = readU32(data + WTD.STATE_ACTION);
+        const state = guest.u32(data + WTD.STATE_ACTION);
         if (state === WTD_STATEACTION_CLOSE)
         {
-            const handle = readU32(data + WTD.STATE_DATA);
+            const handle = guest.u32(data + WTD.STATE_DATA);
             if (handle !== 0 && isState(handle))
             {
                 host.handles.resolve(handle, 'wintrust-state').provider?.release();
                 host.handles.close(handle);
             }
-            writeU32(data + WTD.STATE_DATA, 0);
+            guest.set32(data + WTD.STATE_DATA, 0);
             return TRUST.OK;
         }
-        const guid = host.readMemory(wholeAddress(action), 16);
+        const guid = guest.view(action, 16);
         if (!guid.every((byte, i)=>byte === WINTRUST_ACTION_GENERIC_VERIFY_V2[i]))
         {
             host.divergence?.('WinVerifyTrust',
                 'an action other than WINTRUST_ACTION_GENERIC_VERIFY_V2');
             return answer(TRUST_E_PROVIDER_UNKNOWN);
         }
-        if (readU32(data) < WTD.MINIMUM_SIZE)
+        if (guest.u32(data) < WTD.MINIMUM_SIZE)
         {
             return answer(ERROR_INVALID_PARAMETER);
         }
-        if (readU32(data + WTD.UNION_CHOICE) !== WTD_CHOICE_FILE)
+        if (guest.u32(data + WTD.UNION_CHOICE) !== WTD_CHOICE_FILE)
         {
             host.divergence?.('WinVerifyTrust', 'a subject other than a file (a catalog member, '
                 + 'a blob, a signer or a certificate)');
             return answer(TRUST.TRUST_E_SUBJECT_FORM_UNKNOWN);
         }
-        if (readU32(data + WTD.REVOCATION_CHECKS) !== WTD_REVOKE_NONE)
+        if (guest.u32(data + WTD.REVOCATION_CHECKS) !== WTD_REVOKE_NONE)
         {
             host.divergence?.('WinVerifyTrust', 'revocation is not checked');
         }
-        const file = readU32(data + WTD.FILE);
-        const pathPointer = file === 0 ? 0 : readU32(file + 4);
+        const file = guest.u32(data + WTD.FILE);
+        const pathPointer = file === 0 ? 0 : guest.u32(file + 4);
         if (pathPointer === 0)
         {
             return answer(ERROR_INVALID_PARAMETER);
         }
-        const flags = readU32(data + WTD.PROVIDER_FLAGS);
+        const flags = guest.u32(data + WTD.PROVIDER_FLAGS);
         /** @param {Uint8Array | null} bytes @param {import('./subject.js').Subject | null} subject */
         const verdict = (bytes, subject)=>{
             /** @type {Uint8Array[]} */
@@ -391,8 +376,8 @@ export function createWintrustFunctions(host){
             }, subject) : CRYPT_E_FILE_ERROR;
             if (state === WTD_STATEACTION_VERIFY)
             {
-                const provider = layProvider(chain, judgedAt, wholeAddress(data), code);
-                writeU32(data + WTD.STATE_DATA, host.handles.open('wintrust-state',
+                const provider = layProvider(chain, judgedAt, data, code);
+                guest.set32(data + WTD.STATE_DATA, host.handles.open('wintrust-state',
                     { code, provider }));
             }
             return answer(code);
@@ -409,7 +394,7 @@ export function createWintrustFunctions(host){
                 ? msiSubject(bytes).then(database=>verdict(bytes, database))
                 : verdict(bytes, subject);
         };
-        const bytes = readWhole(host.fullPath(host.readWideString(pathPointer, WHOLE_NAME * 2)));
+        const bytes = readWhole(host.fullPath(guest.wstr(pathPointer, WHOLE_NAME * 2)));
         return bytes instanceof Promise ? bytes.then(judge) : judge(bytes);
     };
 
@@ -422,9 +407,9 @@ export function createWintrustFunctions(host){
      * @param {number} size
      */
     const element = (countAt, arrayAt, index, size)=>{
-        const array = readU32(arrayAt);
-        return (index >>> 0) < readU32(countAt) && array !== 0
-            ? (array + (index >>> 0) * size) >>> 0 : 0;
+        const array = guest.u32(arrayAt);
+        return (index >>> 0) < guest.u32(countAt) && array !== 0
+            ? array + (index >>> 0) * size : 0;
     };
 
     return {
@@ -467,7 +452,7 @@ export function createWintrustFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([name, flags])=>{
-                const path = host.fullPath(host.readWideString(wholeAddress(name), WHOLE_NAME * 2));
+                const path = host.fullPath(guest.wstr(name, WHOLE_NAME * 2));
                 const stat = host.files.stat(path);
                 if (!stat || stat.isDirectory)
                 {
@@ -491,13 +476,13 @@ export function createWintrustFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([state])=>{
-                const provider = (state >>> 0) !== 0 && isState(state >>> 0)
-                    ? host.handles.resolve(state >>> 0, 'wintrust-state').provider : null;
+                const provider = state !== 0 && isState(state)
+                    ? host.handles.resolve(state, 'wintrust-state').provider : null;
                 if (provider)
                 {
                     return provider.address;
                 }
-                if ((state >>> 0) !== 0 && isState(state >>> 0) && !saidNoProviderData)
+                if (state !== 0 && isState(state) && !saidNoProviderData)
                 {
                     saidNoProviderData = true;
                     host.divergence?.('WTHelperProvDataFromStateData',
@@ -523,12 +508,12 @@ export function createWintrustFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([data, index, counter, counterIndex])=>{
-                if (wholeAddress(data) === 0)
+                if (!data)
                 {
                     return 0;
                 }
-                const signer = element(wholeAddress(data) + PROVIDER_DATA.SIGNERS,
-                    wholeAddress(data) + PROVIDER_DATA.SIGNER_ARRAY, index, PROVIDER_SIGNER.SIZE);
+                const signer = element(data + PROVIDER_DATA.SIGNERS,
+                    data + PROVIDER_DATA.SIGNER_ARRAY, index, PROVIDER_SIGNER.SIZE);
                 if (signer === 0 || counter === 0)
                 {
                     return signer;
@@ -550,9 +535,9 @@ export function createWintrustFunctions(host){
             returns: 'pointer',
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([signer, index])=>(wholeAddress(signer) === 0 ? 0
-                : element(wholeAddress(signer) + PROVIDER_SIGNER.CERTS,
-                    wholeAddress(signer) + PROVIDER_SIGNER.CERT_ARRAY, index, PROVIDER_CERT_SIZE)),
+            handler: ([signer, index])=>(!signer ? 0
+                : element(signer + PROVIDER_SIGNER.CERTS,
+                    signer + PROVIDER_SIGNER.CERT_ARRAY, index, PROVIDER_CERT_SIZE)),
         },
 
         /** BOOL CryptCATClose(HANDLE hCatalog) */
@@ -562,7 +547,7 @@ export function createWintrustFunctions(host){
             handler: ([handle])=>{
                 try
                 {
-                    host.handles.close(handle >>> 0);
+                    host.handles.close(handle);
                     return 1;
                 }
                 catch (e){
