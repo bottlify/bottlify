@@ -1,0 +1,45 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * check-pointer-outs.mjs's reading of one file: which writes of a pointer out
+ * it counts, and which it leaves. The sweep over the layers is the check
+ * itself (`npm run check:boundaries`).
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { dwordOuts } from './check-pointer-outs.mjs';
+
+test('a pointer out written as a dword is counted, in a handler and in a method', ()=>{
+    const code = [
+        '/** HRESULT CoCreate(REFCLSID clsid, LPVOID *ppv) */',
+        'CoCreate: { argBytes: 8, handler: ([clsid, out])=>{',
+        '    guest.set32(out, 0);',
+        '    guest.setPtr(out, made);',
+        '} },',
+        '/** HRESULT GetFont(UINT32 index, IDWriteFont**) */',
+        '{ name: \'GetFont\', argBytes: 12, invoke: (o, [index, out])=>{',
+        '    guest.set32s(out, [pointer]);',
+        '    guest.set32(index, 0);',
+        '} },',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]),
+        [['CoCreate', 3], ['GetFont', 8]]);
+});
+
+test('a count, a structure\'s address and a write past the spec are left', ()=>{
+    const code = [
+        '/** HRESULT GetCount(UINT32 *count, RECT* bounds, FILETIME *time) */',
+        'GetCount: { argBytes: 12, handler: ([count, bounds, time])=>{',
+        '    guest.set32(count, 1);',
+        '    guest.set32s(bounds, [0, 0, 1, 1]);',
+        '    guest.set32s(time, [0, 0]);',
+        '} },',
+        'Other: { argBytes: 4, handler: ([out])=>guest.set32(out, 0) },',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code), []);
+});

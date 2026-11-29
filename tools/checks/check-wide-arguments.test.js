@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    checkAddresses, checkReturns, checkText, layoutOf, namesOf, pointersOf, resultOf,
+    checkAddresses, checkReturns, checkText, layoutOf, namesOf, outsOf, pointersOf, resultOf,
     returnsPointer, cutAddresses, cutsIn, checkTableCuts,
 } from './check-wide-arguments.mjs';
 
@@ -56,6 +56,14 @@ test('the dwords that hold an address, as the 32-bit layout counts them', ()=>{
         [3, 4]);
     assert.deepEqual(pointersOf('GUID g, void *p'), [4]);
     assert.deepEqual(pointersOf('void'), []);
+});
+
+test('a pointer out is a pointer typedef with one star more, or any type with two', ()=>{
+    assert.deepEqual(outsOf('REFIID riid, LPVOID *ppv'), [1]);
+    assert.deepEqual(outsOf('UINT32 index, IDWriteFont**'), [1]);
+    assert.deepEqual(outsOf('WCHAR const **text, LPOLESTR *name, LPSTREAM *stream'), [0, 1, 2]);
+    assert.deepEqual(outsOf('DWORD *count, RECT*, FILETIME *time, SIZE_T *size, void const *key'),
+        [], 'a count, a structure, a size and an address in are none');
 });
 
 test('a P... name that is an enum by value holds no address', ()=>{

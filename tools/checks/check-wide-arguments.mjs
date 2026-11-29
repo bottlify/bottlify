@@ -957,6 +957,47 @@ export function checkTableCuts(text, table){
 }
 
 /**
+ * The dwords of a signature's parameters, in the 32-bit layout, that are a
+ * pointer out: where the callee writes a pointer (`void **`, `IUnknown **`,
+ * `LPOLESTR *`, `LPSTREAM *`), eight bytes in a 64-bit process. A pointer
+ * typedef with one star more is one, as is any type with two.
+ *
+ * @param {string} list  The text between the parentheses.
+ * @returns {number[]}
+ */
+export function outsOf(list){
+    const params = paramsOf(list);
+    if (params.length === 1 && /^void$/i.test(params[0]))
+    {
+        return [];
+    }
+    /** @type {number[]} */
+    const found = [];
+    let word = 0;
+    for (const param of params)
+    {
+        if (param === '...')
+        {
+            break;
+        }
+        const type = param.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
+        // The type's name without its stars: `RECT*` unnamed is a RECT's address.
+        const named = type.replace(NOT_TYPE, ' ').trim().split(/[\s*]+/)[0] ?? '';
+        const stars = (type.match(/\*/g) ?? []).length;
+        if (stars >= 2 || (stars === 1 && !SIZES.has(named) && returnsPointer(named)))
+        {
+            found.push(word);
+        }
+        const layout = layoutOf(param);
+        word += layout.quad.length * 2 + Object.values(layout.structs).reduce((a, b)=>a + b, 0)
+            + Object.values(layout.floats).filter(kind=>kind === 'f64').length * 2
+            + Object.values(layout.floats).filter(kind=>kind === 'f32').length
+            || 1;
+    }
+    return found;
+}
+
+/**
  * Where a spec's own handler cuts an argument it declared whole back to a
  * dword (`name >>> 0`, `name | 0`): the address past 4 GiB the bridge joined
  * is its low half again. The spec's text is read from its `handler:` on.
