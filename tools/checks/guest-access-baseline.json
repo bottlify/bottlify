@@ -367,11 +367,6 @@
   "win32/module.js": {
    "string wide": 1
   },
-  "win32/msacm32/functions.js": {
-   "accessor put32": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 6
-  },
   "win32/msdmo/functions.js": {
    "accessor dword": 1,
    "copy readMemory().slice()": 2

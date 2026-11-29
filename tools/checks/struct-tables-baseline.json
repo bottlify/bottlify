@@ -39,7 +39,6 @@
   "layers/win32/kernel32/threading.js": 2,
   "layers/win32/kernel32/timezones.js": 1,
   "layers/win32/mfplat/async.js": 1,
-  "layers/win32/msacm32/functions.js": 1,
   "layers/win32/msvcirt/functions.js": 6,
   "layers/win32/msvcrt/eh.js": 2,
   "layers/win32/msvcrt/eh64.js": 2,

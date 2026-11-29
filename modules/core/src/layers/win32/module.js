@@ -5999,7 +5999,7 @@ export function createWin32Module(){
                 // The codec manager, with the drivers Windows installs: a sound
                 // engine that keeps its effects ADPCM finds its decoder here.
                 'MSACM32.dll': ()=>createAcmFunctions({
-                    readMemory, writeMemory,
+                    guest,
                     /** @param {number} entry @param {number[]} args @param {any} [thread] */
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),

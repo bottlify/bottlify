@@ -21,7 +21,7 @@
 import {
     MS_COEFFICIENTS, decodeImaBlock, decodeMsBlock, imaSamplesPerBlock, msSamplesPerBlock,
 } from './codecs.js';
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 const MMSYSERR_NOERROR = 0;
 const MMSYSERR_INVALHANDLE = 5;
@@ -46,18 +46,26 @@ const WAVEFORMATEX = Object.freeze({
     wBitsPerSample: 14, cbSize: 16, SIZE: 18, wSamplesPerBlock: 18, wNumCoef: 20, aCoef: 22,
 });
 
-/** ACMDRIVERDETAILS, its strings in the width of the A or W entry point. */
-const DETAILS = Object.freeze({
-    cbStruct: 0, fccType: 4, fccComp: 8, wMid: 12, wPid: 14, vdwACM: 16, vdwDriver: 20,
-    fdwSupport: 24, cFormatTags: 28, cFilterTags: 32, hicon: 36, strings: 40,
-});
+/**
+ * ACMDRIVERDETAILS as msacm.h declares it, short of its strings, which follow
+ * in the entry point's width.
+ */
+const DRIVER_DETAILS = struct([['cbStruct', 'u32'], ['fccType', 'u32'], ['fccComp', 'u32'],
+    ['wMid', 'u16'], ['wPid', 'u16'], ['vdwACM', 'u32'], ['vdwDriver', 'u32'],
+    ['fdwSupport', 'u32'], ['cFormatTags', 'u32'], ['cFilterTags', 'u32'], ['hicon', 'handle']]);
 const DETAIL_STRINGS = Object.freeze([32, 128, 80, 128, 512]);
 
-/** ACMSTREAMHEADER. */
-const HEADER = Object.freeze({
-    cbStruct: 0, fdwStatus: 4, pbSrc: 12, cbSrcLength: 16, cbSrcLengthUsed: 20, pbDst: 28,
-    cbDstLength: 32, cbDstLengthUsed: 36, SIZE: 84,
-});
+/**
+ * ACMSTREAMHEADER as msacm.h declares it: the driver's reserved DWORDs are 10
+ * in a 32-bit process and 15 in a 64-bit one, so it is declared at each width.
+ *
+ * @param {number} reserved
+ */
+const streamHeader = reserved=>struct([['cbStruct', 'u32'], ['fdwStatus', 'u32'],
+    ['dwUser', 'ptr'], ['pbSrc', 'ptr'], ['cbSrcLength', 'u32'], ['cbSrcLengthUsed', 'u32'],
+    ['dwSrcUser', 'ptr'], ['pbDst', 'ptr'], ['cbDstLength', 'u32'], ['cbDstLengthUsed', 'u32'],
+    ['dwDstUser', 'ptr'], ['dwReservedDriver', 'u32', reserved]]);
+const STREAM_HEADER = Object.freeze({ 4: streamHeader(10), 8: streamHeader(15) });
 const ACMSTREAMHEADER_STATUSF_DONE = 0x00010000;
 const ACMSTREAMHEADER_STATUSF_PREPARED = 0x00020000;
 const ACMSTREAMHEADER_STATUSF_INQUEUE = 0x00100000;
@@ -100,11 +108,18 @@ const DRIVERS = Object.freeze([
         short: 'MS-PCM', long: 'Microsoft PCM Converter', comp: 'pcm ', mid: 1, pid: 38 },
 ]);
 
-/** ACMFORMATDETAILS, its name in the width of the entry point. */
-const FORMAT_DETAILS = Object.freeze({
-    cbStruct: 0, dwFormatIndex: 4, dwFormatTag: 8, fdwSupport: 12, pwfx: 16, cbwfx: 20,
-    szFormat: 24, NAME_CHARS: 128,
-});
+/**
+ * ACMFORMATDETAILS as msacm.h declares it, its name in the entry point's
+ * width: keyed by whether that is wide.
+ *
+ * @param {'u8' | 'u16'} unit
+ */
+const formatDetailsIn = unit=>struct([['cbStruct', 'u32'], ['dwFormatIndex', 'u32'],
+    ['dwFormatTag', 'u32'], ['fdwSupport', 'u32'], ['pwfx', 'ptr'], ['cbwfx', 'u32'],
+    ['szFormat', unit, FORMAT_NAME_CHARS]]);
+const FORMAT_NAME_CHARS = 128;
+const FORMAT_DETAILS = Object.freeze({ false: formatDetailsIn('u8'),
+    true: formatDetailsIn('u16') });
 /** ACMFORMATTAGDETAILS. */
 const TAG_DETAILS = Object.freeze({
     cbStruct: 0, dwFormatTagIndex: 4, dwFormatTag: 8, cbFormatSize: 12, fdwSupport: 16,
@@ -124,9 +139,6 @@ const WAVE_FORMAT_UNKNOWN = 0;
 const PCMWAVEFORMAT_SIZE = 16;
 /** The bits of acmFormatSuggest's flags that name what the caller fixed. */
 const ACM_FORMATSUGGESTF_TYPEMASK = 0x00ff0000;
-/** ACMFORMATDETAILS whole, its name in the entry point's width. @param {boolean} wide */
-const formatDetailsSize = wide=>FORMAT_DETAILS.szFormat
-    + FORMAT_DETAILS.NAME_CHARS * (wide ? 2 : 1);
 
 /** The rates the drivers list a format at, as Windows' own do. */
 const STANDARD_RATES = Object.freeze([8000, 11025, 22050, 44100]);
@@ -268,15 +280,18 @@ function largestFormat(drivers){
 
 /**
  * @param {Object} host
- * @param {(address: number, length: number) => Uint8Array} host.readMemory
- * @param {(address: number, bytes: Uint8Array) => void} host.writeMemory
+ * @param {import('../common/guest.js').Guest} host.guest
  * @param {(entry: number, args: number[], thread?: any) => Promise<number>} [host.callGuest]
  * @param {() => any} [host.currentThread]
  * @param {(api: string, detail: string) => void} [host.divergence]
  * @param {() => readonly AcmCodec[]} [host.codecs]  Drivers other layers installed.
  */
 export function createAcmFunctions(host = /** @type {any} */ ({})){
-    const { readMemory, writeMemory } = host;
+    const { guest } = host;
+    const DETAILS = DRIVER_DETAILS.at(guest.pointerSize);
+    const HEADER = STREAM_HEADER[guest.pointerSize].at(guest.pointerSize);
+    /** @param {boolean} wide */
+    const formatLayout = wide=>FORMAT_DETAILS[`${wide}`].at(guest.pointerSize);
 
     /**
      * Every driver, Windows' own first and then the installed ones, each of
@@ -292,26 +307,16 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
     /** The installed codec that decodes a tag. @param {number} tag */
     const codecFor = tag=>(host.codecs?.() ?? []).find(codec=>codec.tag === tag) ?? null;
 
-    /** @param {number} address */
-    const u32 = address=>{
-        const b = readMemory(wholeAddress(address), 4);
-        return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0;
-    };
-    /** @param {number} address @param {number} value */
-    const put32 = (address, value)=>writeMemory(wholeAddress(address), new Uint8Array(
-        [value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff]));
-
     /**
      * @param {number} address
      * @returns {WaveFormat | null}
      */
     const readFormat = address=>{
-        if ((address >>> 0) === 0)
+        if (!address)
         {
             return null;
         }
-        const head = readMemory(wholeAddress(address), WAVEFORMATEX.SIZE);
-        const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+        const view = new DataView(guest.snapshot(address, WAVEFORMATEX.SIZE).buffer);
         const tag = view.getUint16(WAVEFORMATEX.wFormatTag, true);
         const channels = view.getUint16(WAVEFORMATEX.nChannels, true);
         const blockAlign = view.getUint16(WAVEFORMATEX.nBlockAlign, true);
@@ -324,7 +329,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             samplesPerBlock: 0,
             coefficients: [],
             averageBytes: view.getUint32(WAVEFORMATEX.nAvgBytesPerSec, true),
-            extra: extra > 0 ? readMemory(address + WAVEFORMATEX.SIZE, Math.min(extra, 64)).slice()
+            extra: extra > 0 ? guest.snapshot(address + WAVEFORMATEX.SIZE, Math.min(extra, 64))
                 : new Uint8Array(0),
         };
         if (channels === 0 || channels > 2)
@@ -334,25 +339,19 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         if (tag === WAVE_FORMAT_IMA_ADPCM)
         {
             format.samplesPerBlock = extra >= 2
-                ? new DataView(readMemory(address + WAVEFORMATEX.wSamplesPerBlock, 2)
-                    .slice().buffer).getUint16(0, true)
+                ? guest.u16(address + WAVEFORMATEX.wSamplesPerBlock)
                 : imaSamplesPerBlock(blockAlign, channels);
         }
         if (tag === WAVE_FORMAT_ADPCM)
         {
-            const fields = extra >= 4
-                ? readMemory(address + WAVEFORMATEX.wSamplesPerBlock, 4) : null;
-            const fieldView = fields ? new DataView(fields.slice().buffer) : null;
-            format.samplesPerBlock = fieldView?.getUint16(0, true)
-                ?? msSamplesPerBlock(blockAlign, channels);
-            const count = fieldView?.getUint16(2, true) ?? 0;
+            format.samplesPerBlock = extra >= 4 ? guest.u16(address + WAVEFORMATEX.wSamplesPerBlock)
+                : msSamplesPerBlock(blockAlign, channels);
+            const count = extra >= 4 ? guest.u16(address + WAVEFORMATEX.wNumCoef) : 0;
             if (count > 0 && extra >= 4 + count * 4)
             {
-                const table = new DataView(readMemory(address + WAVEFORMATEX.aCoef, count * 4)
-                    .slice().buffer);
+                const at = address + WAVEFORMATEX.aCoef;
                 format.coefficients = Array.from({ length: count },
-                    (_, index)=>[table.getInt16(index * 4, true),
-                        table.getInt16(index * 4 + 2, true)]);
+                    (_, index)=>[guest.i16(at + index * 4), guest.i16(at + index * 4 + 2)]);
             }
             else
             {
@@ -506,7 +505,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         view.setUint32(WAVEFORMATEX.nAvgBytesPerSec, pcm.rate * blockAlign, true);
         view.setUint16(WAVEFORMATEX.nBlockAlign, blockAlign, true);
         view.setUint16(WAVEFORMATEX.wBitsPerSample, pcm.bits, true);
-        writeMemory(wholeAddress(address), bytes.subarray(0, Math.min(room, WAVEFORMATEX.SIZE)));
+        guest.setBytes(address, bytes.subarray(0, Math.min(room, WAVEFORMATEX.SIZE)));
     };
 
     /**
@@ -517,7 +516,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
     const driverDetails = ([handle, details, flags], wide)=>{
         // Windows writes as much of the structure as its size says, however
         // little: only one too small to hold its own size is refused.
-        if ((details >>> 0) === 0 || u32(details) < 4)
+        if (!details || guest.u32(details) < 4)
         {
             return MMSYSERR_INVALPARAM;
         }
@@ -530,9 +529,9 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         {
             return MMSYSERR_INVALHANDLE;
         }
-        const room = u32(details);
+        const room = guest.u32(details);
         const units = wide ? 2 : 1;
-        const size = DETAILS.strings
+        const size = DETAILS.SIZE
             + DETAIL_STRINGS.reduce((sum, length)=>sum + length, 0) * units;
         const bytes = new Uint8Array(size);
         const view = new DataView(bytes.buffer);
@@ -545,7 +544,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         view.setUint32(DETAILS.vdwDriver, ACM_VERSION, true);
         view.setUint32(DETAILS.fdwSupport, driver.support, true);
         view.setUint32(DETAILS.cFormatTags, driver.tag === WAVE_FORMAT_PCM ? 1 : 2, true);
-        let at = DETAILS.strings;
+        let at = DETAILS.SIZE;
         const texts = [driver.short, driver.long, 'Copyright (C) Microsoft Corp.', '', ''];
         texts.forEach((text, index)=>{
             for (let character = 0; character < text.length; character++)
@@ -554,7 +553,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             }
             at += DETAIL_STRINGS[index] * units;
         });
-        writeMemory(wholeAddress(details), bytes.subarray(0, Math.min(room, size)));
+        guest.setBytes(details, bytes.subarray(0, Math.min(room, size)));
         return MMSYSERR_NOERROR;
     };
 
@@ -568,7 +567,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         {
             bytes[index * units] = text.charCodeAt(index) & 0xff;
         }
-        writeMemory(wholeAddress(address), bytes);
+        guest.setBytes(address, bytes);
     };
 
     /**
@@ -579,17 +578,17 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
      * @param {number} support @param {boolean} wide
      */
     const fillFormatDetails = (details, format, index, support, wide)=>{
-        put32(details + FORMAT_DETAILS.dwFormatIndex, index);
-        put32(details + FORMAT_DETAILS.dwFormatTag, format.tag);
-        put32(details + FORMAT_DETAILS.fdwSupport, support);
-        const into = u32(details + FORMAT_DETAILS.pwfx);
-        const room = Math.max(u32(details + FORMAT_DETAILS.cbwfx), format.tag === WAVE_FORMAT_PCM
+        const FORMAT = formatLayout(wide);
+        guest.set32(details + FORMAT.dwFormatIndex, index);
+        guest.set32(details + FORMAT.dwFormatTag, format.tag);
+        guest.set32(details + FORMAT.fdwSupport, support);
+        const into = guest.ptr(details + FORMAT.pwfx);
+        const room = Math.max(guest.u32(details + FORMAT.cbwfx), format.tag === WAVE_FORMAT_PCM
             ? PCMWAVEFORMAT_SIZE : WAVEFORMATEX.SIZE);
-        writeMemory(into, format.bytes.subarray(0, Math.min(room, format.bytes.length)));
-        if (u32(details + FORMAT_DETAILS.cbStruct) > FORMAT_DETAILS.szFormat)
+        guest.setBytes(into, format.bytes.subarray(0, Math.min(room, format.bytes.length)));
+        if (guest.u32(details + FORMAT.cbStruct) > FORMAT.szFormat)
         {
-            writeName(details + FORMAT_DETAILS.szFormat, format.name, FORMAT_DETAILS.NAME_CHARS,
-                wide);
+            writeName(details + FORMAT.szFormat, format.name, FORMAT_NAME_CHARS, wide);
         }
     };
 
@@ -601,10 +600,11 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
      * @param {number[]} args @param {boolean} wide
      */
     const formatEnum = ([handle, details, callback, instance, flags], wide)=>{
-        if ((details >>> 0) === 0 || (callback >>> 0) === 0
-            || u32(details + FORMAT_DETAILS.cbStruct) < formatDetailsSize(wide)
-            || u32(details + FORMAT_DETAILS.pwfx) === 0
-            || u32(details + FORMAT_DETAILS.fdwSupport) !== 0)
+        const FORMAT = formatLayout(wide);
+        if (!details || !callback
+            || guest.u32(details + FORMAT.cbStruct) < FORMAT.SIZE
+            || guest.ptr(details + FORMAT.pwfx) === 0
+            || guest.u32(details + FORMAT.fdwSupport) !== 0)
         {
             return MMSYSERR_INVALPARAM;
         }
@@ -613,12 +613,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         {
             return MMSYSERR_INVALHANDLE;
         }
-        if (u32(details + FORMAT_DETAILS.cbwfx)
+        if (guest.u32(details + FORMAT.cbwfx)
             < largestFormat(/** @type {ReturnType<typeof allDrivers>} */ (drivers)))
         {
             return MMSYSERR_INVALPARAM;
         }
-        const wanted = readFormat(u32(details + FORMAT_DETAILS.pwfx));
+        const wanted = readFormat(guest.ptr(details + FORMAT.pwfx));
         /** @param {ListedFormat} format */
         const passes = format=>!wanted
             || (((flags & ACM_FORMATENUMF_WFORMATTAG) === 0 || format.tag === wanted.tag)
@@ -644,8 +644,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                             continue;
                         }
                         fillFormatDetails(details, format, index, driver.support, wide);
-                        const more = await run(callback >>> 0,
-                            [driver.id, details >>> 0, instance >>> 0, driver.support], thread);
+                        const more = await run(callback,
+                            [driver.id, details, instance, driver.support], thread);
                         if ((more | 0) === 0)
                         {
                             return MMSYSERR_NOERROR;
@@ -665,8 +665,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
      * @param {number[]} args @param {boolean} wide
      */
     const formatTagEnum = ([handle, details, callback, instance, flags], wide)=>{
-        if ((details >>> 0) === 0 || (callback >>> 0) === 0
-            || u32(details + TAG_DETAILS.cbStruct) < TAG_DETAILS.szFormatTag
+        if (!details || !callback
+            || guest.u32(details + TAG_DETAILS.cbStruct) < TAG_DETAILS.szFormatTag
                 + TAG_DETAILS.NAME_CHARS * (wide ? 2 : 1))
         {
             return MMSYSERR_INVALPARAM;
@@ -691,16 +691,16 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             {
                 for (const [index, tag] of tagsOf(driver).entries())
                 {
-                    put32(details + TAG_DETAILS.dwFormatTagIndex, index);
-                    put32(details + TAG_DETAILS.dwFormatTag, tag.tag);
-                    put32(details + TAG_DETAILS.cbFormatSize, Math.max(...tag.formats
+                    guest.set32(details + TAG_DETAILS.dwFormatTagIndex, index);
+                    guest.set32(details + TAG_DETAILS.dwFormatTag, tag.tag);
+                    guest.set32(details + TAG_DETAILS.cbFormatSize, Math.max(...tag.formats
                         .map(format=>format.bytes.length)));
-                    put32(details + TAG_DETAILS.fdwSupport, driver.support);
-                    put32(details + TAG_DETAILS.cStandardFormats, tag.formats.length);
+                    guest.set32(details + TAG_DETAILS.fdwSupport, driver.support);
+                    guest.set32(details + TAG_DETAILS.cStandardFormats, tag.formats.length);
                     writeName(details + TAG_DETAILS.szFormatTag, tag.name, TAG_DETAILS.NAME_CHARS,
                         wide);
-                    const more = await run(callback >>> 0,
-                        [driver.id, details >>> 0, instance >>> 0, driver.support], thread);
+                    const more = await run(callback,
+                        [driver.id, details, instance, driver.support], thread);
                     if ((more | 0) === 0)
                     {
                         return MMSYSERR_NOERROR;
@@ -718,7 +718,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
      * @param {number[]} args @param {boolean} wide
      */
     const formatTagDetails = ([handle, details, flags], wide)=>{
-        if ((details >>> 0) === 0 || u32(details + TAG_DETAILS.cbStruct) < TAG_DETAILS.szFormatTag)
+        if (!details || guest.u32(details + TAG_DETAILS.cbStruct) < TAG_DETAILS.szFormatTag)
         {
             return MMSYSERR_INVALPARAM;
         }
@@ -728,15 +728,15 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         let found;
         if (query === ACM_FORMATTAGDETAILSF_INDEX)
         {
-            found = tags[u32(details + TAG_DETAILS.dwFormatTagIndex)];
+            found = tags[guest.u32(details + TAG_DETAILS.dwFormatTagIndex)];
         }
         else if (query === ACM_FORMATTAGDETAILSF_FORMATTAG)
         {
-            found = tags.find(tag=>tag.tag === u32(details + TAG_DETAILS.dwFormatTag));
+            found = tags.find(tag=>tag.tag === guest.u32(details + TAG_DETAILS.dwFormatTag));
         }
         else if (query === ACM_FORMATTAGDETAILSF_LARGESTSIZE)
         {
-            const asked = u32(details + TAG_DETAILS.dwFormatTag);
+            const asked = guest.u32(details + TAG_DETAILS.dwFormatTag);
             found = tags.filter(tag=>asked === 0 || tag.tag === asked).sort(
                 (a, b)=>b.formats[0].bytes.length - a.formats[0].bytes.length)[0];
         }
@@ -748,13 +748,13 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         {
             return ACMERR_NOTPOSSIBLE;
         }
-        put32(details + TAG_DETAILS.dwFormatTagIndex, tagsOf(found.driver)
+        guest.set32(details + TAG_DETAILS.dwFormatTagIndex, tagsOf(found.driver)
             .findIndex(tag=>tag.tag === found.tag));
-        put32(details + TAG_DETAILS.dwFormatTag, found.tag);
-        put32(details + TAG_DETAILS.cbFormatSize, found.formats[0].bytes.length);
-        put32(details + TAG_DETAILS.fdwSupport, found.driver.support);
-        put32(details + TAG_DETAILS.cStandardFormats, found.formats.length);
-        if (u32(details + TAG_DETAILS.cbStruct) > TAG_DETAILS.szFormatTag)
+        guest.set32(details + TAG_DETAILS.dwFormatTag, found.tag);
+        guest.set32(details + TAG_DETAILS.cbFormatSize, found.formats[0].bytes.length);
+        guest.set32(details + TAG_DETAILS.fdwSupport, found.driver.support);
+        guest.set32(details + TAG_DETAILS.cStandardFormats, found.formats.length);
+        if (guest.u32(details + TAG_DETAILS.cbStruct) > TAG_DETAILS.szFormatTag)
         {
             writeName(details + TAG_DETAILS.szFormatTag, found.name, TAG_DETAILS.NAME_CHARS, wide);
         }
@@ -768,18 +768,19 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
      * @param {number[]} args @param {boolean} wide
      */
     const formatDetails = ([handle, details, flags], wide)=>{
-        const tag = (details >>> 0) === 0 ? 0 : u32(details + FORMAT_DETAILS.dwFormatTag);
+        const FORMAT = formatLayout(wide);
+        const tag = !details ? 0 : guest.u32(details + FORMAT.dwFormatTag);
         // WAVE_FORMAT_UNKNOWN names no tag to look a format up in.
-        if ((details >>> 0) === 0
-            || u32(details + FORMAT_DETAILS.cbStruct) < formatDetailsSize(wide)
-            || u32(details + FORMAT_DETAILS.pwfx) === 0 || tag === WAVE_FORMAT_UNKNOWN
-            || u32(details + FORMAT_DETAILS.fdwSupport) !== 0
-            || u32(details + FORMAT_DETAILS.cbwfx) < PCMWAVEFORMAT_SIZE)
+        if (!details
+            || guest.u32(details + FORMAT.cbStruct) < FORMAT.SIZE
+            || guest.ptr(details + FORMAT.pwfx) === 0 || tag === WAVE_FORMAT_UNKNOWN
+            || guest.u32(details + FORMAT.fdwSupport) !== 0
+            || guest.u32(details + FORMAT.cbwfx) < PCMWAVEFORMAT_SIZE)
         {
             return MMSYSERR_INVALPARAM;
         }
         if ((flags & 0xf) === ACM_FORMATDETAILSF_FORMAT
-            && (readFormat(u32(details + FORMAT_DETAILS.pwfx))?.tag ?? 0) === WAVE_FORMAT_UNKNOWN)
+            && (readFormat(guest.ptr(details + FORMAT.pwfx))?.tag ?? 0) === WAVE_FORMAT_UNKNOWN)
         {
             return MMSYSERR_INVALPARAM;
         }
@@ -792,7 +793,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         }
         if ((flags & 0xf) === ACM_FORMATDETAILSF_INDEX)
         {
-            const index = u32(details + FORMAT_DETAILS.dwFormatIndex);
+            const index = guest.u32(details + FORMAT.dwFormatIndex);
             const format = listed.formats[index];
             if (!format)
             {
@@ -803,12 +804,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         }
         if ((flags & 0xf) === ACM_FORMATDETAILSF_FORMAT)
         {
-            const held = readFormat(u32(details + FORMAT_DETAILS.pwfx));
+            const held = readFormat(guest.ptr(details + FORMAT.pwfx));
             const format = listed.formats.find(candidate=>held
                 && candidate.channels === held.channels
                 && candidate.rate === held.rate && candidate.bits === held.bits);
-            writeName(details + FORMAT_DETAILS.szFormat, format?.name ?? '',
-                FORMAT_DETAILS.NAME_CHARS, wide);
+            writeName(details + FORMAT.szFormat, format?.name ?? '',
+                FORMAT_NAME_CHARS, wide);
             return format ? MMSYSERR_NOERROR : ACMERR_NOTPOSSIBLE;
         }
         return MMSYSERR_INVALFLAG;
@@ -832,7 +833,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -864,7 +865,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                     {
                         return MMSYSERR_INVALHANDLE;
                     }
-                    put32(out, metric === METRIC.DRIVER_SUPPORT
+                    guest.set32(out, metric === METRIC.DRIVER_SUPPORT
                         ? driver.support : drivers.findIndex(one=>one.id === driver.id) + 1);
                     return MMSYSERR_NOERROR;
                 }
@@ -872,7 +873,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_NOTSUPPORTED;
                 }
-                put32(out, counts[metric]);
+                guest.set32(out, counts[metric]);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -887,7 +888,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmDriverEnum: {
             argBytes: 12,
             handler: ([callback, instance])=>{
-                if ((callback >>> 0) === 0)
+                if (!callback)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -900,8 +901,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return (async()=>{
                     for (const driver of allDrivers())
                     {
-                        const more = await run(callback >>> 0,
-                            [driver.id, instance >>> 0, driver.support], thread);
+                        const more = await run(callback,
+                            [driver.id, instance, driver.support], thread);
                         if ((more | 0) === 0)
                         {
                             break;
@@ -915,7 +916,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmDriverOpen: {
             argBytes: 12,
             handler: ([out, id, flags])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -930,7 +931,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 }
                 const handle = nextDriver++;
                 opened.set(handle, driver);
-                put32(out, handle);
+                guest.setPtr(out, handle);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -959,7 +960,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -967,7 +968,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                put32(out, driver.id);
+                guest.setPtr(out, driver.id);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -991,7 +992,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             argBytes: 20,
             handler: ([handle, source, destination, room, flags])=>{
                 const from = readFormat(source);
-                if (!from || wholeAddress(destination) === 0)
+                if (!from || !destination)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1070,7 +1071,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             handler: ([out, , source, destination, filter, , , flags])=>{
                 const from = readFormat(source);
                 const to = readFormat(destination);
-                if (!from || !to || wholeAddress(filter) !== 0)
+                if (!from || !to || filter !== 0)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1084,14 +1085,14 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_NOERROR;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
                 const handle = nextStream++;
                 streams.set(handle, { from, to, carry: { position: 0, base: 0 },
                     codec: codecFor(from.tag)?.open(from, to) });
-                put32(out, handle);
+                guest.setPtr(out, handle);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1116,7 +1117,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1150,7 +1151,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                     // rather than hand back a source of nothing.
                     return ACMERR_NOTPOSSIBLE;
                 }
-                put32(out, size);
+                guest.set32(out, size);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1162,12 +1163,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (wholeAddress(header) === 0 || u32(header + HEADER.cbStruct) < HEADER.SIZE)
+                if (!header || guest.u32(header + HEADER.cbStruct) < HEADER.SIZE)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                const status = u32(header + HEADER.fdwStatus);
-                put32(header + HEADER.fdwStatus, (status | ACMSTREAMHEADER_STATUSF_PREPARED)
+                const status = guest.u32(header + HEADER.fdwStatus);
+                guest.set32(header + HEADER.fdwStatus, (status | ACMSTREAMHEADER_STATUSF_PREPARED)
                     & ~(ACMSTREAMHEADER_STATUSF_DONE | ACMSTREAMHEADER_STATUSF_INQUEUE));
                 return MMSYSERR_NOERROR;
             },
@@ -1180,16 +1181,16 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (wholeAddress(header) === 0)
+                if (!header)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                const status = u32(header + HEADER.fdwStatus);
+                const status = guest.u32(header + HEADER.fdwStatus);
                 if ((status & ACMSTREAMHEADER_STATUSF_PREPARED) === 0)
                 {
                     return ACMERR_UNPREPARED;
                 }
-                put32(header + HEADER.fdwStatus, status & ~ACMSTREAMHEADER_STATUSF_PREPARED);
+                guest.set32(header + HEADER.fdwStatus, status & ~ACMSTREAMHEADER_STATUSF_PREPARED);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1207,27 +1208,27 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (wholeAddress(header) === 0)
+                if (!header)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                const status = u32(header + HEADER.fdwStatus);
+                const status = guest.u32(header + HEADER.fdwStatus);
                 if ((status & ACMSTREAMHEADER_STATUSF_PREPARED) === 0)
                 {
                     return ACMERR_UNPREPARED;
                 }
                 const { from, to } = stream;
-                const sourceAt = u32(header + HEADER.pbSrc);
-                const sourceLength = u32(header + HEADER.cbSrcLength);
-                const destinationAt = u32(header + HEADER.pbDst);
-                const destinationLength = u32(header + HEADER.cbDstLength);
+                const sourceAt = guest.ptr(header + HEADER.pbSrc);
+                const sourceLength = guest.u32(header + HEADER.cbSrcLength);
+                const destinationAt = guest.ptr(header + HEADER.pbDst);
+                const destinationLength = guest.u32(header + HEADER.cbDstLength);
                 let used;
                 /** @type {Uint8Array} */
                 let output;
                 if (stream.codec)
                 {
                     const converted = stream.codec.convert(
-                        readMemory(sourceAt, sourceLength).slice(), destinationLength);
+                        guest.snapshot(sourceAt, sourceLength), destinationLength);
                     used = converted.consumed;
                     output = converted.output;
                 }
@@ -1236,7 +1237,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                     const inFrame = from.channels * (from.bits / 8);
                     const outFrame = to.channels * (to.bits / 8);
                     const frames = Math.floor(sourceLength / inFrame);
-                    const converted = convertPcm(readMemory(sourceAt, frames * inFrame).slice(),
+                    const converted = convertPcm(guest.snapshot(sourceAt, frames * inFrame),
                         from, to, frames, Math.floor(destinationLength / outFrame),
                         stream.carry);
                     used = converted.consumed * inFrame;
@@ -1248,7 +1249,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                         Math.floor(destinationLength / blockOutput(from)));
                     used = blocks * from.blockAlign;
                     const samples = new Int16Array(blocks * from.samplesPerBlock * from.channels);
-                    const source = readMemory(sourceAt, used).slice();
+                    const source = guest.snapshot(sourceAt, used);
                     for (let block = 0; block < blocks; block++)
                     {
                         const bytes = source.subarray(block * from.blockAlign,
@@ -1269,11 +1270,11 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 }
                 if (output.length > 0)
                 {
-                    writeMemory(destinationAt, output);
+                    guest.setBytes(destinationAt, output);
                 }
-                put32(header + HEADER.cbSrcLengthUsed, used);
-                put32(header + HEADER.cbDstLengthUsed, output.length);
-                put32(header + HEADER.fdwStatus, (status | ACMSTREAMHEADER_STATUSF_DONE)
+                guest.set32(header + HEADER.cbSrcLengthUsed, used);
+                guest.set32(header + HEADER.cbDstLengthUsed, output.length);
+                guest.set32(header + HEADER.fdwStatus, (status | ACMSTREAMHEADER_STATUSF_DONE)
                     & ~ACMSTREAMHEADER_STATUSF_INQUEUE);
                 return MMSYSERR_NOERROR;
             },
