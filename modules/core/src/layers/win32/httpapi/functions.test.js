@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createHttpapiFunctions } from './functions.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
@@ -13,28 +14,15 @@ import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
 const URL_ACL = 2;
 const SSL_CERT = 1;
 
-function setup(){
+/** @param {4 | 8} [pointerSize] */
+function setup(pointerSize = 4){
     const memory = new Uint8Array(0x4000);
     const view = new DataView(memory.buffer);
     /** @type {string[]} */
     const said = [];
     const hive = createRegistryService(createHive());
     const fns = createHttpapiFunctions({
-        readMemory: (at, length)=>memory.subarray(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readWideString: (at, max)=>{
-            let text = '';
-            for (let i = 0; i < max; i += 2)
-            {
-                const unit = view.getUint16(at + i, true);
-                if (unit === 0)
-                {
-                    return text;
-                }
-                text += String.fromCharCode(unit);
-            }
-            throw new Error('no terminator');
-        },
+        guest: guestOver(memory, pointerSize),
         hive,
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     });
@@ -118,4 +106,22 @@ test('a store kept nowhere takes a set, says so once, and finds nothing', ()=>{
         2);
     assert.equal(fns.HttpSetServiceConfiguration.handler([0, 9, 0x100, 16, 0]), 87,
         'no such store');
+});
+
+test('in a 64-bit process the URL ACL records are laid out with eight-byte pointers', ()=>{
+    const { view, fns, putWide, wideAt } = setup(8);
+    const url = 'http://+:8080/';
+    const record = 0x100;
+    view.setBigUint64(record, BigInt(putWide(0x200, url)), true);
+    view.setBigUint64(record + 8, BigInt(putWide(0x400, 'D:(A;;GX;;;WD)')), true);
+    assert.equal(fns.HttpSetServiceConfiguration.handler([0, URL_ACL, record, 16, 0]), 0);
+    // HTTP_SERVICE_CONFIG_URLACL_QUERY: QueryDesc 0, pUrlPrefix 8, dwToken 16.
+    const query = 0x600;
+    view.setUint32(query, 0, true);
+    view.setBigUint64(query + 8, BigInt(putWide(0x700, url)), true);
+    assert.equal(fns.HttpQueryServiceConfiguration.handler([0, URL_ACL, query, 24, 0x1000, 0x400,
+        0x900, 0]), 0);
+    assert.equal(wideAt(Number(view.getBigUint64(0x1000, true))), url, 'pUrlPrefix at 0');
+    assert.equal(wideAt(Number(view.getBigUint64(0x1008, true))), 'D:(A;;GX;;;WD)',
+        'pStringSecurityDescriptor at 8');
 });

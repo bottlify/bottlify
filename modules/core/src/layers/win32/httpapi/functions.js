@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { utf16z } from '../common/utf16.js';
 
 /**
@@ -38,6 +38,10 @@ const CONFIG_IDS = 7;
 /** HTTP_SERVICE_CONFIG_QUERY_TYPE */
 const QUERY_EXACT = 0;
 const QUERY_NEXT = 1;
+/** HTTP_SERVICE_CONFIG_URLACL_SET: the prefix and the descriptor's strings. */
+const URLACL_SET = struct([['pUrlPrefix', 'ptr'], ['pStringSecurityDescriptor', 'ptr']]);
+/** HTTP_SERVICE_CONFIG_URLACL_QUERY: how it is asked, the prefix, the place. */
+const URLACL_QUERY = struct([['QueryDesc', 'u32'], ['pUrlPrefix', 'ptr'], ['dwToken', 'u32']]);
 
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const URL_ACL_PATH = 'SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\UrlAclInfo';
@@ -48,9 +52,7 @@ const MAX_TEXT_BYTES = 0x10000;
 
 /**
  * @typedef {Object} HttpapiHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {ReturnType<typeof import('../advapi32/registry-service.js').createRegistryService>} hive
  * @property {(api: string, detail: string) => void} [divergence]
  */
@@ -72,18 +74,11 @@ const textOf = bytes=>{
 
 /** @param {HttpapiHost} host */
 export function createHttpapiFunctions(host){
-    /** @param {number} address */
-    const dword = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address @param {number} value */
-    const writeDword = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { guest } = host;
+    const SET = URLACL_SET.at(guest.pointerSize);
+    const QUERY = URLACL_QUERY.at(guest.pointerSize);
     /** @param {number} pointer */
-    const wide = pointer=>((pointer >>> 0) === 0 ? null
-        : host.readWideString(wholeAddress(pointer), MAX_TEXT_BYTES));
+    const wide = pointer=>guest.optionalText(pointer, true, MAX_TEXT_BYTES);
 
     /** The stores this machine takes and keeps nowhere, each said once. */
     const said = new Set();
@@ -112,12 +107,13 @@ export function createHttpapiFunctions(host){
 
     /** The prefix and descriptor a URL ACL call is given, or null for a bad record. */
     const urlAclSet = (/** @type {number} */ record, /** @type {number} */ length)=>{
-        if ((record >>> 0) === 0 || length < 8)
+        if (!record || length < SET.SIZE)
         {
             return null;
         }
-        const url = wide(dword(record));
-        return url === null || url === '' ? null : { url, sddl: wide(dword(record + 4)) };
+        const url = wide(guest.ptr(record + SET.pUrlPrefix));
+        return url === null || url === '' ? null
+            : { url, sddl: wide(guest.ptr(record + SET.pStringSecurityDescriptor)) };
     };
 
     return {
@@ -133,7 +129,7 @@ export function createHttpapiFunctions(host){
                 const major = version & 0xffff;
                 if ((major !== 1 && major !== 2) || (version >>> 16) !== 0
                     || (flags & ~HTTP_INITIALIZE_ALL) !== 0 || flags === 0
-                    || wholeAddress(spare) !== 0)
+                    || spare !== 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -146,7 +142,7 @@ export function createHttpapiFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([flags, spare])=>((flags & ~HTTP_INITIALIZE_ALL) !== 0 || flags === 0
-                || wholeAddress(spare) !== 0 ? ERROR_INVALID_PARAMETER : NO_ERROR),
+                || spare !== 0 ? ERROR_INVALID_PARAMETER : NO_ERROR),
         },
 
         /**
@@ -160,7 +156,7 @@ export function createHttpapiFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([, id, record, length])=>{
-                if ((id >>> 0) >= CONFIG_IDS || wholeAddress(record) === 0 || (length >>> 0) === 0)
+                if ((id >>> 0) >= CONFIG_IDS || !record || (length >>> 0) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -194,7 +190,7 @@ export function createHttpapiFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([, id, record, length])=>{
-                if ((id >>> 0) >= CONFIG_IDS || wholeAddress(record) === 0 || (length >>> 0) === 0)
+                if ((id >>> 0) >= CONFIG_IDS || !record || (length >>> 0) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -233,25 +229,26 @@ export function createHttpapiFunctions(host){
             argBytes: 32,
             /** @param {number[]} args */
             handler: ([, id, input, inputLength, output, outputLength, returned])=>{
-                if ((id >>> 0) >= CONFIG_IDS || wholeAddress(input) === 0
+                if ((id >>> 0) >= CONFIG_IDS || !input
                     || (inputLength >>> 0) < 4)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const type = dword(input);
+                const type = guest.u32(input + QUERY.QueryDesc);
                 if ((id >>> 0) !== URL_ACL_INFO)
                 {
                     keptNowhere('HttpQueryServiceConfiguration', id >>> 0);
                     return type === QUERY_NEXT ? ERROR_NO_MORE_ITEMS : ERROR_FILE_NOT_FOUND;
                 }
-                if ((inputLength >>> 0) < 12 || (type !== QUERY_EXACT && type !== QUERY_NEXT))
+                if ((inputLength >>> 0) < QUERY.SIZE
+                    || (type !== QUERY_EXACT && type !== QUERY_NEXT))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 let found;
                 if (type === QUERY_EXACT)
                 {
-                    const url = wide(dword(input + 4));
+                    const url = wide(guest.ptr(input + QUERY.pUrlPrefix));
                     if (!url)
                     {
                         return ERROR_INVALID_PARAMETER;
@@ -264,7 +261,7 @@ export function createHttpapiFunctions(host){
                 }
                 else
                 {
-                    found = reserved()[dword(input + 8)];
+                    found = reserved()[guest.u32(input + QUERY.dwToken)];
                     if (!found)
                     {
                         return ERROR_NO_MORE_ITEMS;
@@ -272,20 +269,20 @@ export function createHttpapiFunctions(host){
                 }
                 const url = utf16z(found.url);
                 const sddl = utf16z(found.sddl);
-                const size = 8 + url.length + sddl.length;
-                if (wholeAddress(returned) !== 0)
+                const size = SET.SIZE + url.length + sddl.length;
+                if (returned !== 0)
                 {
-                    writeDword(returned, size);
+                    guest.set32(returned, size);
                 }
-                if (wholeAddress(output) === 0 || (outputLength >>> 0) < size)
+                if (!output || (outputLength >>> 0) < size)
                 {
                     return ERROR_INSUFFICIENT_BUFFER;
                 }
-                const at = wholeAddress(output);
-                writeDword(at, at + 8);
-                writeDword(at + 4, at + 8 + url.length);
-                host.writeMemory(at + 8, url);
-                host.writeMemory(at + 8 + url.length, sddl);
+                const strings = output + SET.SIZE;
+                guest.setPtr(output + SET.pUrlPrefix, strings);
+                guest.setPtr(output + SET.pStringSecurityDescriptor, strings + url.length);
+                guest.setBytes(strings, url);
+                guest.setBytes(strings + url.length, sddl);
                 return NO_ERROR;
             },
         },

@@ -7,16 +7,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCombaseFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
-function setup(){
+/** @param {4 | 8} [pointerSize] @param {number} [origin]  where memory begins */
+function setup(pointerSize = 4, origin = 0){
     const memory = new Uint8Array(0x10000);
     const view = new DataView(memory.buffer);
-    let next = 0x8000;
+    let next = origin + 0x8000;
     /** @type {number[]} */
     const freed = [];
     const fns = createCombaseFunctions({
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory, pointerSize, [], 0, origin),
         allocate: bytes=>{
             const at = next;
             next += (bytes + 15) & ~15;
@@ -76,4 +77,23 @@ test('a string is made, read and deleted; a reference is the caller\'s own', ()=
     const empty = fns.WindowsGetStringRawBuffer.handler([0, 0x104]);
     assert.notEqual(empty, 0, 'whose text is an empty string, not NULL');
     assert.equal(view.getUint32(0x104, true), 0);
+});
+
+test('past 4 GiB a 64-bit process\'s HSTRING, its header and its text are whole', ()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const { fns, view, wide, read } = setup(8, origin);
+    wide(0x200, 'Windows.UI');
+    view.setUint32(0x104, 0xffffffff, true);
+    assert.equal(fns.WindowsCreateString.handler([origin + 0x200, 10, origin + 0x100]), 0);
+    const string = view.getUint32(0x100, true) + view.getUint32(0x104, true) * 2 ** 32;
+    assert.ok(string > 2 ** 32, 'HSTRING, eight bytes');
+    const text = fns.WindowsGetStringRawBuffer.handler([string, 0]);
+    assert.equal(read(text - origin, 10), 'Windows.UI');
+    view.setUint32(0x10c, 0xffffffff, true);
+    assert.equal(fns.WindowsCreateStringReference.handler([origin + 0x200, 10, origin + 0x400,
+        origin + 0x108]), 0);
+    assert.equal(view.getUint32(0x108, true) + view.getUint32(0x10c, true) * 2 ** 32,
+        origin + 0x400, 'the header, as the HSTRING');
+    assert.equal(fns.WindowsGetStringRawBuffer.handler([origin + 0x400, 0]), origin + 0x200,
+        'its text\'s pointer at 16, whole');
 });

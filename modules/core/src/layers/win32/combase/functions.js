@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * combase: the Windows Runtime's start, its strings and its activation, as
@@ -29,15 +29,18 @@ const REGDB_E_CLASSNOTREG = 0x80040154 | 0;
 /** RO_INIT_TYPE: RO_INIT_SINGLETHREADED 0, RO_INIT_MULTITHREADED 1. */
 const RO_INIT_MULTITHREADED = 1;
 const RPC_E_CHANGED_MODE = 0x80010106 | 0;
-/** HSTRING_HEADER is twenty bytes on x86; the reference flag in its first word. */
-const HEADER_SIZE = 20;
+/**
+ * A string's header as it is kept in an HSTRING_HEADER (20 bytes on x86,
+ * 24 on x64): the reference flag, the length, then the text's pointer.
+ */
+const HSTRING_HEADER = struct([['flags', 'u32'], ['length', 'u32'], [null, 'u32', 2],
+    ['buffer', 'ptr']]);
 const REFERENCE = 0x1;
 const MAX_TEXT = 0x7fffffff;
 
 /**
  * @typedef {Object} CombaseHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  0 when none can be had
  * @property {(address: number) => void} free
  * @property {(api: string, detail: string) => void} [divergence]
@@ -45,17 +48,8 @@ const MAX_TEXT = 0x7fffffff;
 
 /** @param {CombaseHost} host */
 export function createCombaseFunctions(host){
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(wholeAddress(address), 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-    /** @param {number} address @param {number} value */
-    const setDword = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { guest } = host;
+    const H = HSTRING_HEADER.at(guest.pointerSize);
     /** The runtime's apartment, once started: 'single' or 'multi'. @type {string | null} */
     let apartment = null;
     let starts = 0;
@@ -70,7 +64,7 @@ export function createCombaseFunctions(host){
      *
      * @param {number} string
      */
-    const headerOf = string=>((string >>> 0) === 0 ? null : string >>> 0);
+    const headerOf = string=>(string === 0 ? null : string);
 
     return {
         /** HRESULT RoInitialize(RO_INIT_TYPE initType) */
@@ -111,9 +105,9 @@ export function createCombaseFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([, , out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    setDword(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 if (!said.has('activation'))
                 {
@@ -128,9 +122,9 @@ export function createCombaseFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    setDword(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 return REGDB_E_CLASSNOTREG;
             },
@@ -145,37 +139,36 @@ export function createCombaseFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([source, length, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
                 const count = length >>> 0;
-                if (wholeAddress(source) === 0 && count !== 0)
+                if (!source && count !== 0)
                 {
                     return E_POINTER;
                 }
                 if (count === 0)
                 {
-                    setDword(out, 0);
+                    guest.setPtr(out, 0);
                     return S_OK;
                 }
                 if (count > MAX_TEXT / 2)
                 {
                     return E_OUTOFMEMORY;
                 }
-                const block = host.allocate(HEADER_SIZE + (count + 1) * 2);
+                const block = host.allocate(H.SIZE + (count + 1) * 2);
                 if (block === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                const bytes = new Uint8Array(HEADER_SIZE + (count + 1) * 2);
-                const view = new DataView(bytes.buffer);
-                view.setUint32(4, count, true);
-                view.setUint32(16, block + HEADER_SIZE, true);
-                bytes.set(host.readMemory(wholeAddress(source), count * 2), HEADER_SIZE);
-                host.writeMemory(block, bytes);
+                guest.fill(block, 0, H.SIZE);
+                guest.set32(block + H.length, count);
+                guest.setPtr(block + H.buffer, block + H.SIZE);
+                guest.copy(block + H.SIZE, source, count * 2);
+                guest.set16(block + H.SIZE + count * 2, 0);
                 made.add(block);
-                setDword(out, block);
+                guest.setPtr(out, block);
                 return S_OK;
             },
         },
@@ -190,32 +183,29 @@ export function createCombaseFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([source, length, header, out])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(header) === 0)
+                if (!out || !header)
                 {
                     return E_INVALIDARG;
                 }
                 const count = length >>> 0;
                 if (count === 0)
                 {
-                    setDword(out, 0);
+                    guest.setPtr(out, 0);
                     return S_OK;
                 }
-                if (wholeAddress(source) === 0)
+                if (!source)
                 {
                     return E_POINTER;
                 }
-                const terminator = host.readMemory(wholeAddress(source) + count * 2, 2);
-                if (terminator[0] !== 0 || terminator[1] !== 0)
+                if (guest.u16(source + count * 2) !== 0)
                 {
                     return E_INVALIDARG;
                 }
-                const bytes = new Uint8Array(HEADER_SIZE);
-                const view = new DataView(bytes.buffer);
-                view.setUint32(0, REFERENCE, true);
-                view.setUint32(4, count, true);
-                view.setUint32(16, wholeAddress(source), true);
-                host.writeMemory(wholeAddress(header), bytes);
-                setDword(out, wholeAddress(header));
+                guest.fill(header, 0, H.SIZE);
+                guest.set32(header + H.flags, REFERENCE);
+                guest.set32(header + H.length, count);
+                guest.setPtr(header + H.buffer, source);
+                guest.setPtr(out, header);
                 return S_OK;
             },
         },
@@ -241,9 +231,9 @@ export function createCombaseFunctions(host){
             /** @param {number[]} args */
             handler: ([string, length])=>{
                 const at = headerOf(string);
-                if (wholeAddress(length) !== 0)
+                if (length !== 0)
                 {
-                    setDword(length, at === null ? 0 : dword(at + 4));
+                    guest.set32(length, at === null ? 0 : guest.u32(at + H.length));
                 }
                 // The empty string's text is an empty terminated string, never NULL.
                 if (at === null)
@@ -251,7 +241,7 @@ export function createCombaseFunctions(host){
                     emptyText ||= host.allocate(2);
                     return emptyText;
                 }
-                return dword(at + 16);
+                return guest.ptr(at + H.buffer);
             },
         },
 
@@ -261,7 +251,7 @@ export function createCombaseFunctions(host){
             /** @param {number[]} args */
             handler: ([string])=>{
                 const at = headerOf(string);
-                return at === null ? 0 : dword(at + 4);
+                return at === null ? 0 : guest.u32(at + H.length);
             },
         },
 
@@ -271,7 +261,7 @@ export function createCombaseFunctions(host){
             /** @param {number[]} args */
             handler: ([string])=>{
                 const at = headerOf(string);
-                return at === null || dword(at + 4) === 0 ? 1 : 0;
+                return at === null || guest.u32(at + H.length) === 0 ? 1 : 0;
             },
         },
     };

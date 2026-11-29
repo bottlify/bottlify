@@ -5243,7 +5243,7 @@ export function createWin32Module(){
                 // and then finds by GetModuleHandle: it must be a module.
                 // The Windows Runtime's start and strings, and no class of it:
                 // what a desktop program falls back from (the winrt API sets).
-                'combase.dll': ()=>createCombaseFunctions({ readMemory, writeMemory,
+                'combase.dll': ()=>createCombaseFunctions({ guest,
                     allocate: bytes=>heap.allocate(bytes), free: address=>heap.free(address),
                     divergence: config?.divergence }),
                 'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ guest }),
@@ -5877,7 +5877,7 @@ export function createWin32Module(){
                         computerName: COMPUTER_NAME, version: windows }) }),
                 'TAPI32.dll': ()=>createTelephonyFunctions({ guest }),
                 // The HTTP Server API's configuration: a setup's URL reservations.
-                'HTTPAPI.dll': ()=>createHttpapiFunctions({ readMemory, writeMemory, readWideString,
+                'HTTPAPI.dll': ()=>createHttpapiFunctions({ guest,
                     hive, divergence: config?.divergence }),
                 // Performance counter names a setup installs for its service.
                 'loadperf.dll': ()=>createLoadperfFunctions({ guest,
