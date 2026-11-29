@@ -19,15 +19,16 @@ import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * A library over guest memory with a context current, the pointers of the
- * process's width.
+ * process's width, the memory from `base` on: past 4 GiB, an address whose
+ * low dword alone names another.
  *
- * @param {4 | 8} [pointerSize]
+ * @param {4 | 8} [pointerSize] @param {number} [base]
  */
-function library(pointerSize = 4){
+function library(pointerSize = 4, base = 0){
     const bytes = new Uint8Array(0x20000);
-    let next = 0x100;
+    let next = base + 0x100;
     const opengl = createOpengl({
-        guest: portOver(bytes, {}, pointerSize),
+        guest: portOver(bytes, {}, pointerSize, base),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{
             const at = next;
@@ -47,16 +48,17 @@ function library(pointerSize = 4){
     const put = data=>{
         const at = next;
         bytes.set(data instanceof Uint8Array ? data : new Uint8Array(new Uint32Array(data).buffer),
-            at);
+            at - base);
         next += (data.length * (data instanceof Uint8Array ? 1 : 4) + 16) & ~15;
         return at;
     };
     /** @param {string} text */
     const string = text=>put(new TextEncoder().encode(`${text}\0`));
     /** @param {number} at @param {number} length */
-    const read = (at, length)=>new TextDecoder().decode(bytes.subarray(at, at + length));
+    const read = (at, length)=>new TextDecoder().decode(bytes.subarray(at - base,
+        at - base + length));
     /** @param {number} at */
-    const word = at=>new DataView(bytes.buffer).getInt32(at, true);
+    const word = at=>new DataView(bytes.buffer).getInt32(at - base, true);
     return { gl, put, string, read, word, bytes };
 }
 
@@ -147,6 +149,24 @@ test('in a 64-bit process the strings\' pointers are eight bytes apart', ()=>{
     const length = put([0]);
     gl('glGetShaderSource', shader, 64, length, source);
     assert.equal(read(source, word(length)), 'void main() { gl_FragColor = vec4(0.5); }');
+});
+
+test('a 64-bit process\'s string pointers past 4 GiB are read whole', ()=>{
+    const { gl, put, string, read, word } = library(8, 2 ** 32);
+    const shader = gl('glCreateShader', GL.FRAGMENT_SHADER);
+    const first = string('void main() { gl_FragColor = ');
+    const second = string('vec4(0.25); }');
+    // Each pointer's low dword, then its high one.
+    const pointers = [first, second].flatMap(at=>[at % 2 ** 32, Math.floor(at / 2 ** 32)]);
+    gl('glShaderSource', shader, 2, put(pointers), 0);
+    gl('glCompileShader', shader);
+    const status = put([7]);
+    gl('glGetShaderiv', shader, GL.COMPILE_STATUS, status);
+    assert.equal(word(status), 1);
+    const source = put(new Array(16).fill(0));
+    const length = put([0]);
+    gl('glGetShaderSource', shader, 64, length, source);
+    assert.equal(read(source, word(length)), 'void main() { gl_FragColor = vec4(0.25); }');
 });
 
 test('glPatchParameterfv reads four outer levels or two inner ones', ()=>{
