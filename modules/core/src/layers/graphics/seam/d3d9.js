@@ -752,7 +752,7 @@ export function createDirect3D9Seam(
     const readTokens = pointer=>{
         /** @type {number[]} */
         const tokens = [];
-        const windows = scanWindows({ readMemory: memory.windowMemory ?? memory.readMemory },
+        const windows = scanWindows({ view: memory.windowMemory ?? memory.readMemory },
             pointer, 4);
         /** @param {number} at */
         const token = at=>{

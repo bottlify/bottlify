@@ -36,10 +36,6 @@ function library(){
     let next = 0x8000;
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-            bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: (/** @type {number} */ size)=>{
             const at = next;

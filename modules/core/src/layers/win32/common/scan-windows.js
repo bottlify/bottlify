@@ -25,10 +25,7 @@ import { wholeAddress } from './pointers.js';
 /** Bytes in a whole window: a multiple of every unit a scan compares. */
 export const SCAN_WINDOW = 256;
 
-/**
- * @typedef {Object} ScannedMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- */
+/** @typedef {Pick<import('../../../system/port.js').Port, 'view'>} ScannedMemory  a port */
 
 /**
  * The windows from `address` on, in order, for as long as the caller asks:
@@ -47,7 +44,7 @@ export function* scanWindows(memory, address, unit = 1){
     {
         const room = SCAN_WINDOW - at % SCAN_WINDOW;
         const length = room < unit ? unit : room - room % unit;
-        const piece = memory.readMemory(at, length);
+        const piece = memory.view(at, length);
         yield piece;
         if (piece.length < length)
         {

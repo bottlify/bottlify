@@ -32,8 +32,6 @@ function library(withAddresses = true){
     const asked = [];
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, value)=>bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{
             const at = next;

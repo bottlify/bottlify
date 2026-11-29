@@ -22,6 +22,7 @@
 import { GL } from './constants.js';
 import { TIMEOUT_IGNORED } from './context-sync.js';
 import { TESS } from './context-tessellation.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * What `exports.js` lends: the current context, and its readers and writers
@@ -35,12 +36,20 @@ import { TESS } from './context-tessellation.js';
  * @property {(address: number, values: readonly number[]) => void} writeU32s
  * @property {(address: number, values: number[] | null,
  *     as: 'byte' | 'word' | 'float' | 'double' | 'pointer') => void} writeQuery
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number) => string} readName  a name, at most 256 bytes
  * @property {(address: number) => string} readText  a string of any length, to its NUL
- * @property {4 | 8} pointerSize
  */
+
+/**
+ * `count` values of a pointer's width, whole: addresses (`guest.ptr`), or
+ * GLintptr and GLsizeiptr (`guest.iptr`).
+ *
+ * @param {import('../../../system/port.js').Port} guest @param {number} address
+ * @param {number} count @param {(address: number) => number} read
+ */
+const pointersAt = (guest, address, count, read)=>Array.from({ length: count },
+    (_, k)=>read(wholeAddress(address) + k * guest.pointerSize));
 
 const bits = new DataView(new ArrayBuffer(8));
 /** @param {number} word */
@@ -60,7 +69,7 @@ const asDouble = (low, high)=>{
  * @returns {Record<string, (args: number[]) => number>}
  */
 export function laterEntryPoints(h){
-    const { current, call, answer, readTyped, writeU32s, writeQuery } = h;
+    const { current, call, answer, readTyped, writeU32s, writeQuery, guest } = h;
 
     /** How many values a sampler parameter's vector form reads. @param {number} pname */
     const samplerCount = pname=>((pname >>> 0) === GL.TEXTURE_BORDER_COLOR
@@ -198,7 +207,7 @@ export function laterEntryPoints(h){
         const bytes = new Uint8Array(values.length * 8);
         const view = new DataView(bytes.buffer);
         values.forEach((value, k)=>view.setBigInt64(k * 8, BigInt(Math.trunc(value)), true));
-        h.writeMemory(address >>> 0, bytes);
+        guest.setBytes(wholeAddress(address), bytes);
     };
 
     /** How many values glClearBuffer reads: four for a colour, one otherwise. @param {number} buffer */
@@ -210,16 +219,8 @@ export function laterEntryPoints(h){
      * @param {number} address @param {number} count
      * @returns {number[]}
      */
-    const readPointers = (address, count)=>{
-        if (count <= 0 || (address >>> 0) === 0)
-        {
-            return [];
-        }
-        const words = readTyped('ui', address, count * (h.pointerSize === 8 ? 2 : 1));
-        return h.pointerSize === 8
-            ? Array.from({ length: count }, (_, k)=>words[k * 2] >>> 0)
-            : words.map(word=>word >>> 0);
-    };
+    const readPointers = (address, count)=>(count <= 0 || address === 0 ? []
+        : pointersAt(guest, address, count, guest.ptr));
 
     /**
      * A string answered into the caller's buffer, as the GL's string getters
@@ -242,7 +243,7 @@ export function laterEntryPoints(h){
         }
         if ((size | 0) > 0 && (out >>> 0) !== 0)
         {
-            h.writeMemory(out >>> 0, bytes);
+            guest.setBytes(wholeAddress(out), bytes);
         }
         if ((lengthOut >>> 0) !== 0)
         {
@@ -306,7 +307,7 @@ export function laterEntryPoints(h){
                 return h.readText(pointer);
             }
             let text = '';
-            const bytes = h.readMemory(pointer, size);
+            const bytes = guest.view(pointer, size);
             for (let i = 0; i < size; i++)
             {
                 text += String.fromCharCode(bytes[i]);
@@ -503,16 +504,10 @@ export function laterEntryPoints(h){
                 ? readTyped('ui', list, count | 0) : null, null)),
         glBindBuffersRange: ([target, first, count, list, offsets, sizes])=>call(context=>{
             const n = Math.max(0, count | 0);
-            // GLintptr and GLsizeiptr: a pointer wide each.
-            const readPointerWords = (/** @type {number} */ address, /** @type {number} */ k)=>{
-                const words = readTyped('i', address, k * (h.pointerSize === 8 ? 2 : 1));
-                return h.pointerSize === 8 ? Array.from({ length: k }, (_, j)=>words[j * 2])
-                    : words;
-            };
             context.glBindBuffers(target >>> 0, first >>> 0, count | 0,
                 (list >>> 0) !== 0 && n > 0 ? readTyped('ui', list, n) : null,
-                (list >>> 0) !== 0 && n > 0 ? { offsets: readPointerWords(offsets, n),
-                    sizes: readPointerWords(sizes, n) } : null);
+                (list >>> 0) !== 0 && n > 0 ? { offsets: pointersAt(guest, offsets, n, guest.iptr),
+                    sizes: pointersAt(guest, sizes, n, guest.iptr) } : null);
         }),
         glTextureBuffer: ([texture, internal, buffer])=>answer(current()?.glTextureBuffer(
             texture >>> 0, internal >>> 0, buffer >>> 0, null)),
@@ -528,7 +523,7 @@ export function laterEntryPoints(h){
             const bytes = context.getnTexImage(true, target >>> 0, level | 0, 0, 0, size | 0);
             if (bytes && (out >>> 0) !== 0)
             {
-                h.writeMemory(out >>> 0, bytes);
+                guest.setBytes(wholeAddress(out), bytes);
             }
         }),
         glGetInternalformati64v: ([target, internal, pname, size, out])=>call(context=>{
@@ -563,7 +558,7 @@ export function laterEntryPoints(h){
             context.glShaderBinary(readTyped('ui', shaders, Math.max(0, count | 0)),
                 format >>> 0, length | 0,
                 (format >>> 0) === GL.SHADER_BINARY_FORMAT_SPIR_V && (length | 0) > 0
-                    && (binary >>> 0) !== 0 ? h.readMemory(binary >>> 0, length | 0) : null)),
+                    && (binary >>> 0) !== 0 ? guest.view(wholeAddress(binary), length | 0) : null)),
         glSpecializeShader: args=>specializeShader(args),
         glSpecializeShaderARB: args=>specializeShader(args),
         glGetShaderPrecisionFormat: ([shaderType, precisionType, range, precision])=>
@@ -1253,7 +1248,7 @@ export function laterEntryPoints(h){
  * @returns {Record<string, (args: number[]) => number>}
  */
 function storageAndNamedEntryPoints(h){
-    const { current, call, answer, readTyped, writeU32s, writeQuery } = h;
+    const { current, call, answer, readTyped, writeU32s, writeQuery, guest } = h;
 
     /** @param {number[]} a @param {number} at @returns {import('./texture-levels.js').Box} */
     const boxAt = (a, at)=>({ x: a[at] | 0, y: a[at + 1] | 0, z: a[at + 2] | 0,
@@ -1263,7 +1258,7 @@ function storageAndNamedEntryPoints(h){
     const deliver = (address, bytes)=>{
         if (bytes && (address >>> 0) !== 0)
         {
-            h.writeMemory(address >>> 0, bytes);
+            guest.setBytes(wholeAddress(address), bytes);
         }
     };
 
@@ -1272,15 +1267,8 @@ function storageAndNamedEntryPoints(h){
      *
      * @param {number} address @param {number} count @returns {number[]}
      */
-    const readOffsets = (address, count)=>{
-        if (count <= 0 || (address >>> 0) === 0)
-        {
-            return [];
-        }
-        const words = readTyped('i', address, count * (h.pointerSize === 8 ? 2 : 1));
-        return h.pointerSize === 8 ? Array.from({ length: count }, (_, k)=>words[k * 2])
-            : words;
-    };
+    const readOffsets = (address, count)=>(count <= 0 || address === 0 ? []
+        : pointersAt(guest, address, count, guest.iptr));
 
     /** @param {(context: any, count: number) => number[]} make */
     const creator = make=>(/** @type {number[]} */ [count, out])=>call(context=>{
@@ -1322,7 +1310,7 @@ function storageAndNamedEntryPoints(h){
         const bytes = new Uint8Array(values.length * 8);
         const view = new DataView(bytes.buffer);
         values.forEach((value, k)=>view.setBigInt64(k * 8, BigInt(Math.trunc(value)), true));
-        h.writeMemory(address >>> 0, bytes);
+        guest.setBytes(wholeAddress(address), bytes);
     };
 
     return {

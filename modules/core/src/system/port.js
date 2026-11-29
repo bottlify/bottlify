@@ -42,6 +42,8 @@
  *     The bytes where they lie, until anything else runs.
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
+ * @property {(address: number, count: number, into: Float32Array | number[]) => void}
+ *     [readF32sInto]  the memory layer's floats read with one check of their span
  * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  *     the memory layer's indivisible swap; accessors over memory no other
@@ -61,6 +63,12 @@
  * @property {(address: number) => bigint} i64
  * @property {(address: number) => number} f32
  * @property {(address: number) => number} f64
+ * @property {<T extends Float32Array | number[]>(address: number, count: number, into: T)
+ *     => T} f32s
+ *     `count` floats decoded into `into` from its start, which is answered: a
+ *     fixed-count vector (a matrix, a shader constant) a hot handler reads
+ *     into a scratch of its own, its span checked once where the memory
+ *     layer can, at a third of the cost of a float at a time.
  * @property {(address: number) => number} ptr  a pointer of the process's width, whole
  * @property {(address: number) => number} iptr
  *     A signed value of the process's width (INT_PTR, LONG_PTR, LPARAM,
@@ -150,7 +158,8 @@ export const writeZeros = (write, address, length)=>writeMade(write, address, le
  * @returns {Port}
  */
 export function createPort(memory, pointerSize = 4){
-    const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes } = memory;
+    const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes, readF32sInto } =
+        memory;
     const wide = pointerSize === 8;
     /**
      * A quadword stored in one write, as the processor's one store: one that
@@ -183,6 +192,18 @@ export function createPort(memory, pointerSize = 4){
             word.setUint32(4, readU32(address + 4), true);
             return word.getFloat64(0, true);
         },
+        f32s: readF32sInto
+            ? (address, count, into)=>{
+                readF32sInto(address, count, into);
+                return into;
+            }
+            : (address, count, into)=>{
+                for (let at = 0; at < count; at++)
+                {
+                    into[at] = port.f32(address + at * 4);
+                }
+                return into;
+            },
         ptr: wide ? address=>readU32(address) + readU32(address + 4) * 2 ** 32 : readU32,
         // Signed apart from `ptr`: an address is never negative, and the one
         // pointer all ones names is no address but the sentinel, which `ptr`

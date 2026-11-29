@@ -27,9 +27,7 @@ function library(pointerSize = 4){
     const bytes = new Uint8Array(0x20000);
     let next = 0x100;
     const opengl = createOpengl({
-        guest: portOver(bytes),
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, value)=>bytes.set(value, at),
+        guest: portOver(bytes, {}, pointerSize),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{
             const at = next;
@@ -37,7 +35,6 @@ function library(pointerSize = 4){
             return at;
         } },
         exportAddress: ()=>0x7000_0000,
-        pointerSize,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         opengl.table);

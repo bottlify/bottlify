@@ -93,9 +93,6 @@ async function framesThrough(remote){
     const queued = [];
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        windowMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, value)=>bytes.set(value, at),
         scratch: { allocate: size=>{
             const at = next;
             next += size + 15 & ~15;
@@ -276,9 +273,6 @@ async function readThrough(remote){
     const bytes = new Uint8Array(0x10000);
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        windowMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, value)=>bytes.set(value, at),
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
@@ -331,14 +325,8 @@ async function queryThrough(remote){
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
     const bytes = new Uint8Array(0x10000);
-    /** @param {number} at @param {number} length */
-    const read = (at, length)=>bytes.subarray(at, at + length);
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: read,
-        windowMemory: read,
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-            bytes.set(value, at),
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
@@ -415,14 +403,8 @@ async function texelsThrough(remote){
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
     const bytes = new Uint8Array(0x10000);
-    /** @param {number} at @param {number} length */
-    const read = (at, length)=>bytes.subarray(at, at + length);
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: read,
-        windowMemory: read,
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-            bytes.set(value, at),
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},

@@ -237,8 +237,6 @@ test('the exports read the module and the specialization from guest memory', ()=
     let next = 0x100;
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, value)=>bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{
             const at = next;
@@ -246,7 +244,6 @@ test('the exports read the module and the specialization from guest memory', ()=
             return at;
         } },
         exportAddress: ()=>0x7000_0000,
-        pointerSize: 4,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         opengl.table);

@@ -955,12 +955,9 @@ export function createGraphicsModule(){
                     // Present does: on the guest's clock, the thread stopped.
                     now: config?.guestNow,
                     waitUntil: config?.waitUntil,
-                    readMemory: services.readMemory,
-                    windowMemory: services.windowMemory,
+                    guest: services.guest,
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory,
-                    readF32sInto: services.readF32sInto,
-                    writeMemory: services.writeMemory,
                     screen: ()=>services.screen,
                     // With a device, contexts draw on it through the one backend
                     // and claim their pictures with the presenter; without one
@@ -1024,7 +1021,7 @@ export function createGraphicsModule(){
                     // Where the routines of a context's command ring find its
                     // block: the calling thread's TEB. A 64-bit process has no
                     // such routines (they are i386 code), and every call traps.
-                    ...config?.pointerSize === 8 ? { pointerSize: 8 } : {
+                    ...config?.pointerSize === 8 ? {} : {
                         currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
                     },
                     // On the configuration rather than the device handle: it

@@ -109,7 +109,6 @@
    "accessor readI32s": 1,
    "accessor readU32s": 1,
    "accessor writeU32s": 1,
-   "accessor writeWord": 1,
    "string readCString": 1
   },
   "graphics/opengl/gpu.js": {

@@ -318,9 +318,6 @@ test('OpenGL: the mirror lets go of the pixels a call read and of the buffers ma
     let played = null;
     const opengl = createOpengl({
         guest: portOver(memory.ram, {}, 4, memory.base),
-        readMemory: memory.windowMemory,
-        windowMemory: memory.windowMemory,
-        writeMemory: memory.writeMemory,
         scratch: { allocate: memory.allocate, free: memory.free },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},

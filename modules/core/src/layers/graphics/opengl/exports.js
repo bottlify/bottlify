@@ -68,6 +68,7 @@ import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { COMMAND_RING_BYTES } from '../seam/block.js';
 import { readToTerminator } from '../../win32/common/scan-windows.js';
 import { toBase64 } from '../../../system/base64.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
@@ -409,31 +410,8 @@ const LIST_TYPES = new Map([
 /**
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, length: number) => Uint8Array} [windowMemory]
- *           The bytes themselves rather than a copy, valid only until the
- *           guest runs again: for the `*v` arguments a draw reads and
- *           consumes before its handler returns. Falls back to `readMemory`
- *           where absent.
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0
  *     at address 0: a context's command ring read where it lies
- * @property {(address: number, count: number, into: Float32Array | number[]) => void}
- *           [readF32sInto]
- *           `count` floats decoded straight into `into`, with nothing else
- *           allocated: for the fixed-count vector arguments (a program
- *           parameter, a matrix) a hot handler reads into its own reused
- *           scratch, and any other float array is read into the array it
- *           answers with. Absent in a build with no such path -- a test that
- *           does not wire one -- and then these are read through a window and
- *           a `DataView` instead.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, value: number, length: number) => void} [fillMemory]
- *     a run of one byte value with no buffer made: the command ring zeroed
- * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
- *     A dword swapped only if it holds `expected`, indivisible against the guest's
- *     threads on the process's other executors.
- * @property {(address: number) => number} [loadU32]  A dword read atomically, in
- *     order after the store it finds: a command record's length.
  * @property {() => { width: number, height: number }} [screen]
  *           How big a drawable is, when nothing better can be asked.
  * @property {(hdc: number) => import('./wgl.js').DrawableInfo | null} [describeDrawable]
@@ -450,9 +428,6 @@ const LIST_TYPES = new Map([
  * @property {(hdc: number) => void} [deleteDc]  a pbuffer's DC gone with it
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
- * @property {4 | 8} [pointerSize]
- *           8 in a 64-bit process, where a pointer a query writes back is
- *           eight bytes.
  * @property {() => number} [currentTeb]
  *           The calling thread's TEB, where the routines of the command ring
  *           find the block of the context current on it. Absent, every call
@@ -573,6 +548,7 @@ const UNANNOUNCED = new Set([...PENDING_VERSION_FUNCTIONS, ...UNANNOUNCED_FUNCTI
  * @param {OpenglServices} services
  */
 export function createOpengl(services){
+    const { guest } = services;
     for (const index of services.keepImages ?? [])
     {
         keptImages.at.add(index);
@@ -587,9 +563,9 @@ export function createOpengl(services){
 
     /** @type {import('./root.js').OpenglRootServices} */
     const rootServices = {
-        readMemory: services.readMemory,
-        windowMemory: services.windowMemory,
-        writeMemory: services.writeMemory,
+        readMemory: guest.snapshot,
+        windowMemory: guest.view,
+        writeMemory: guest.setBytes,
         allocate: services.scratch?.allocate,
         free: services.scratch?.free,
         backend: services.backend,
@@ -622,9 +598,9 @@ export function createOpengl(services){
         currentThread: services.currentThread ?? (()=>0),
         setLastError: services.setLastError,
         memory: {
-            readMemory: services.readMemory,
-            windowMemory: services.windowMemory,
-            writeMemory: services.writeMemory,
+            readMemory: guest.snapshot,
+            windowMemory: guest.view,
+            writeMemory: guest.setBytes,
             allocate: services.scratch?.allocate,
             free: services.scratch?.free,
         },
@@ -806,24 +782,18 @@ export function createOpengl(services){
             }
         }
         const ring = context ? ringOf(context) : null;
-        writeWord(teb + TEB_GL_CONTEXT, ring?.block ?? 0);
+        guest.set32(teb + TEB_GL_CONTEXT, ring?.block ?? 0);
         if (context && ring)
         {
             tebsOf.set(context, teb);
         }
     };
-    /** @param {number} address @param {number} value */
-    const writeWord = (address, value)=>services.writeMemory(address >>> 0,
-        new Uint8Array(new Uint32Array([value >>> 0]).buffer));
-
-    /** The window over guest memory when the host offers one, a copy otherwise. */
-    const windowMemory = services.windowMemory ?? services.readMemory;
 
     /**
-     * `count` values of one type, read from guest memory: a window rather
+     * `count` values of one type, read from guest memory: a view rather
      * than a copy, because every one of these is consumed before the handler
-     * returns, and floats straight into the array through the memory layer's
-     * reader where there is one. The result is always a fresh array -- a
+     * returns, and floats straight into the array through the port's
+     * `f32s`. The result is always a fresh array -- a
      * caller that keeps it (`glDeleteBuffersARB(readU32s(...))`) still gets
      * one nothing else writes.
      *
@@ -833,15 +803,13 @@ export function createOpengl(services){
      * @returns {number[]}
      */
     const readTyped = (type, address, count)=>{
-        if (type === 'f' && count > 0 && services.readF32sInto)
+        if (type === 'f' && count > 0)
         {
-            /** @type {number[]} */
-            const values = new Array(count);
-            services.readF32sInto(address >>> 0, count, values);
-            return values;
+            return guest.f32s(wholeAddress(address), count, /** @type {number[]} */ (
+                new Array(count)));
         }
         const spec = TYPES[type];
-        const bytes = windowMemory(address >>> 0, count * spec.bytes);
+        const bytes = guest.view(wholeAddress(address), count * spec.bytes);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const values = new Array(count);
         for (let index = 0; index < count; index++)
@@ -877,7 +845,7 @@ export function createOpengl(services){
         {
             view.setUint32(index * 4, values[index] >>> 0, true);
         }
-        services.writeMemory(address >>> 0, answerBytes.subarray(0, values.length * 4));
+        guest.setBytes(wholeAddress(address), answerBytes.subarray(0, values.length * 4));
     };
 
     /** @param {number} address @param {number} count @returns {number[]} */
@@ -896,28 +864,18 @@ export function createOpengl(services){
     /**
      * A fixed-count float vector -- a program parameter (4) or a matrix (16)
      * -- decoded into the scratch it is always asked for, reused on every
-     * call: no window, no copy, no per-call array, through the memory
-     * layer's own span-checked reader. The context copies what it needs
-     * (`env.set`, the matrix stack's `copyOf`) before the next call overwrites it;
-     * `enter`'s display-list capture snapshots it too, for a call recorded
-     * rather than run now. A build with no `readF32sInto` (a test that does
-     * not wire one) falls back to `readTyped`, which is always a fresh copy.
+     * call: no window, no copy, no per-call array, through the port's
+     * `f32s`. The context copies what it needs (`env.set`, the matrix
+     * stack's `copyOf`) before the next call overwrites it; `enter`'s
+     * display-list capture snapshots it too, for a call recorded rather than
+     * run now.
      *
      * @param {number} address
      * @param {Float32Array} scratch
      * @returns {Float32Array}
      */
-    const readF32Vector = (address, scratch)=>{
-        if (services.readF32sInto)
-        {
-            services.readF32sInto(address >>> 0, scratch.length, scratch);
-        }
-        else
-        {
-            scratch.set(readTyped('f', address, scratch.length));
-        }
-        return scratch;
-    };
+    const readF32Vector = (address, scratch)=>guest.f32s(wholeAddress(address), scratch.length,
+        scratch);
 
     /** Where the `*v` forms below decode their one to four components. */
     const vectorFloats = new Float32Array(4);
@@ -930,25 +888,20 @@ export function createOpengl(services){
      * chosen when the entry point is bound: up to four components decoded
      * into a scratch reused on every call, which the caller consumes before
      * it returns, handing the context scalars rather than the scratch. A
-     * float vector goes through the memory layer's own reader where there is
-     * one; the rest are copied out of a window into scratch bytes, so no call
-     * makes a view or an array of its own.
+     * float vector goes through the port's `f32s`; the rest are copied out
+     * of a view into scratch bytes, so no call makes an array of its own.
      *
      * @param {string} type
      * @returns {(address: number, count: number) => ArrayLike<number>}
      */
     const vectorReader = type=>{
-        const readF32sInto = services.readF32sInto;
-        if (type === 'f' && readF32sInto)
+        if (type === 'f')
         {
-            return (address, count)=>{
-                readF32sInto(address >>> 0, count, vectorFloats);
-                return vectorFloats;
-            };
+            return (address, count)=>guest.f32s(wholeAddress(address), count, vectorFloats);
         }
         const spec = TYPES[type];
         return (address, count)=>{
-            const bytes = windowMemory(address >>> 0, count * spec.bytes);
+            const bytes = guest.view(wholeAddress(address), count * spec.bytes);
             if (bytes.length < count * spec.bytes)
             {
                 // Short of what was asked -- a memory already given back --
@@ -971,7 +924,7 @@ export function createOpengl(services){
      * @param {number} address @returns {string}
      */
     const readCString = address=>new TextDecoder().decode(
-        readToTerminator(services, address, 1, 256).bytes);
+        readToTerminator(guest, address, 1, 256).bytes);
 
     /**
      * Writes a typed query's answer where the caller asked for it. A query the
@@ -980,7 +933,7 @@ export function createOpengl(services){
      * an extension's limit depends on.
      *
      * A pointer the query answers takes eight bytes in a 64-bit process, the
-     * high half zero (`pointerSize`).
+     * high half zero (the port's `pointerSize`).
      *
      * @param {number} address
      * @param {number[] | null} values
@@ -999,10 +952,10 @@ export function createOpengl(services){
             {
                 bytes[index] = values[index] !== 0 ? 1 : 0;
             }
-            services.writeMemory(address >>> 0, bytes);
+            guest.setBytes(wholeAddress(address), bytes);
             return;
         }
-        const wide = as === 'pointer' && services.pointerSize === 8;
+        const wide = as === 'pointer' && guest.pointerSize === 8;
         const length = count * (as === 'double' || wide ? 8 : 4);
         const view = answerView(length);
         for (let index = 0; index < count; index++)
@@ -1026,7 +979,7 @@ export function createOpengl(services){
                 view.setFloat64(index * 8, values[index], true);
             }
         }
-        services.writeMemory(address >>> 0, answerBytes.subarray(0, length));
+        guest.setBytes(wholeAddress(address), answerBytes.subarray(0, length));
     };
 
     /**
@@ -1052,7 +1005,7 @@ export function createOpengl(services){
         {
             return 0;
         }
-        services.writeMemory(address, encoded);
+        guest.setBytes(address, encoded);
         strings.set(value, address);
         return address;
     };
@@ -1155,7 +1108,7 @@ export function createOpengl(services){
         {
             return null;
         }
-        services.writeMemory(frameAddress, frame.bytes);
+        guest.setBytes(frameAddress, frame.bytes);
         services.present({
             buffer: frameAddress,
             width: frame.width,
@@ -1565,16 +1518,14 @@ export function createOpengl(services){
     const attributeList = list=>{
         /** @type {number[]} */
         const attributes = [];
-        for (let at = list >>> 0; at !== 0 && attributes.length < 256; at += 8)
+        for (let at = wholeAddress(list); at !== 0 && attributes.length < 256; at += 8)
         {
-            const read = services.readMemory(at, 8);
-            const pair = new DataView(read.buffer, read.byteOffset, 8);
-            const name = pair.getUint32(0, true);
+            const name = guest.u32(at);
             if (name === 0)
             {
                 break;
             }
-            attributes.push(name, pair.getInt32(4, true));
+            attributes.push(name, guest.i32(at + 4));
         }
         return attributes;
     };
@@ -1634,9 +1585,9 @@ export function createOpengl(services){
             {
                 return 0;
             }
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
-                writeWord(out >>> 0, value);
+                guest.set32(wholeAddress(out), value);
             }
             return 1;
         },
@@ -1694,7 +1645,7 @@ export function createOpengl(services){
             const teb = tebsOf.get(context);
             if (teb !== undefined)
             {
-                writeWord(teb + TEB_GL_CONTEXT, 0);
+                guest.set32(teb + TEB_GL_CONTEXT, 0);
                 tebsOf.delete(context);
             }
             // The handle is not reused: a program that deletes a context and
@@ -1977,7 +1928,7 @@ export function createOpengl(services){
             const all = context.glAreTexturesResident(names);
             if (all === GL.TRUE && (out >>> 0) !== 0)
             {
-                services.writeMemory(out >>> 0, new Uint8Array(names.length).fill(1));
+                guest.setBytes(wholeAddress(out), new Uint8Array(names.length).fill(1));
             }
             return all;
         }),
@@ -2026,7 +1977,7 @@ export function createOpengl(services){
             const blocks = context.glGetCompressedTexImageARB(target >>> 0, level | 0);
             if (blocks && (out >>> 0) !== 0)
             {
-                services.writeMemory(out >>> 0, blocks);
+                guest.setBytes(wholeAddress(out), blocks);
             }
         }),
 
@@ -2046,7 +1997,7 @@ export function createOpengl(services){
                     return;
                 }
                 context.glCallLists(count | 0, byteRunNames(
-                    windowMemory(lists >>> 0, (count | 0) * width), width, count | 0));
+                    guest.view(wholeAddress(lists), (count | 0) * width), width, count | 0));
                 return;
             }
             context.glCallLists(count | 0, readTyped(letter, lists, Math.max(0, count | 0)));
@@ -2062,7 +2013,7 @@ export function createOpengl(services){
         glEnd: ()=>answer(current()?.glEnd()),
         glEdgeFlag: ([flag])=>answer(current()?.glEdgeFlag(asBoolean(flag))),
         glEdgeFlagv: ([address])=>
-            answer(current()?.glEdgeFlag(windowMemory(address >>> 0, 1)[0])),
+            answer(current()?.glEdgeFlag(guest.view(wholeAddress(address), 1)[0])),
         glFogCoordfEXT: ([coord])=>answer(current()?.glFogCoordfEXT(asFloat(coord))),
         glFogCoordfvEXT: ([address])=>
             answer(current()?.glFogCoordfEXT(readF32s(address, 1)[0])),
@@ -2187,7 +2138,7 @@ export function createOpengl(services){
             const bytes = context.glGetProgramStringARB(target >>> 0, pname >>> 0);
             if (bytes && (out >>> 0) !== 0)
             {
-                services.writeMemory(out >>> 0, bytes);
+                guest.setBytes(wholeAddress(out), bytes);
             }
         }),
 
@@ -2223,7 +2174,7 @@ export function createOpengl(services){
             const unpack = unpackState(context);
             const needed = imageBytes(width | 0, height | 0, format >>> 0, type >>> 0, unpack);
             const texels = needed > 0 && (pixels >>> 0) !== 0
-                ? unpackImage(windowMemory(pixels >>> 0, needed), width | 0, height | 0,
+                ? unpackImage(guest.view(wholeAddress(pixels), needed), width | 0, height | 0,
                     format >>> 0, type >>> 0, unpack)
                 : null;
             context.glDrawPixels(width | 0, height | 0, format >>> 0, type >>> 0, texels);
@@ -2236,11 +2187,10 @@ export function createOpengl(services){
     Object.assign(implemented, handlers);
     Object.assign(implemented, laterEntryPoints({
         current, call, answer, readTyped, writeU32s, writeQuery,
-        writeMemory: services.writeMemory,
-        readMemory: (address, length)=>windowMemory(address >>> 0, length),
+        guest,
         readName: readCString,
         readText: address=>{
-            const bytes = readToTerminator(services, address >>> 0, 1, SOURCE_LIMIT).bytes;
+            const bytes = readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes;
             let text = '';
             for (let at = 0; at < bytes.length; at += 0x8000)
             {
@@ -2248,15 +2198,13 @@ export function createOpengl(services){
             }
             return text;
         },
-        pointerSize: services.pointerSize ?? 4,
     }));
     Object.assign(implemented, legacyEntryPoints({ current, answer, readTyped }));
     const debug = debugEntryPoints({
         current, call, answer, readTyped, writeU32s,
-        writeMemory: services.writeMemory,
-        readMemory: (address, length)=>windowMemory(address >>> 0, length),
+        guest,
         readText: address=>new TextDecoder('latin1').decode(
-            readToTerminator(services, address >>> 0, 1, SOURCE_LIMIT).bytes),
+            readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes),
         callGuest: services.callGuest,
         allocate: services.scratch?.allocate,
         free: services.scratch?.free,
@@ -2311,7 +2259,7 @@ export function createOpengl(services){
                             const view = new DataView(bytes.buffer);
                             values.forEach((value, k)=>view.setBigUint64(k * 8,
                                 BigInt.asUintN(64, BigInt(Math.trunc(value))), true));
-                            services.writeMemory(out >>> 0, bytes);
+                            guest.setBytes(wholeAddress(out), bytes);
                         }
                         else
                         {
@@ -2416,7 +2364,7 @@ export function createOpengl(services){
             const write = bytes=>{
                 if (bytes && (out >>> 0) !== 0)
                 {
-                    services.writeMemory(out >>> 0, bytes);
+                    guest.setBytes(wholeAddress(out), bytes);
                 }
                 return 0;
             };
@@ -2437,7 +2385,7 @@ export function createOpengl(services){
             const write = bytes=>{
                 if (bytes && (out >>> 0) !== 0)
                 {
-                    services.writeMemory(out >>> 0, bytes);
+                    guest.setBytes(wholeAddress(out), bytes);
                 }
                 return 0;
             };
@@ -2496,7 +2444,7 @@ export function createOpengl(services){
     const writeAt = out=>bytes=>{
         if (bytes && (out >>> 0) !== 0)
         {
-            services.writeMemory(out >>> 0, bytes);
+            guest.setBytes(wholeAddress(out), bytes);
         }
     };
     /**
@@ -2536,7 +2484,7 @@ export function createOpengl(services){
                 {
                     if ((out >>> 0) !== 0)
                     {
-                        services.writeMemory(out >>> 0, texels.packed);
+                        guest.setBytes(wholeAddress(out), texels.packed);
                     }
                     return;
                 }
@@ -2555,7 +2503,7 @@ export function createOpengl(services){
                         });
                     if (packed)
                     {
-                        services.writeMemory(out >>> 0, packed);
+                        guest.setBytes(wholeAddress(out), packed);
                     }
                 }
             }),
@@ -2575,7 +2523,7 @@ export function createOpengl(services){
 
     /** @param {number} address @returns {import('./pixelformat.js').PixelFormat} */
     function readDescriptor(address){
-        return decodePixelFormat(windowMemory(address >>> 0, PIXELFORMATDESCRIPTOR.SIZE));
+        return decodePixelFormat(guest.view(wholeAddress(address), PIXELFORMATDESCRIPTOR.SIZE));
     }
 
     /**

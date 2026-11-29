@@ -22,7 +22,7 @@ function memoryOf(size, ends = [size]){
         bytes,
         reads,
         /** @param {number} address @param {number} length */
-        readMemory(address, length){
+        view(address, length){
             for (const end of ends)
             {
                 assert.ok(address >= end || address + length <= end, `read of ${length} bytes`
@@ -151,7 +151,7 @@ test('a string past 4 GiB is read on through its next windows there, not 4 GiB b
     const asked = [];
     const memory = {
         /** @param {number} address @param {number} length */
-        readMemory(address, length){
+        view(address, length){
             asked.push(address);
             const from = address - base;
             assert.ok(from >= 0, `read at 0x${address.toString(16)}, below the string`);

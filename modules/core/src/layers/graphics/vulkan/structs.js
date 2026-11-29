@@ -487,7 +487,8 @@ export function readCString(memory, address, max = 256){
     {
         return '';
     }
-    return new TextDecoder().decode(readToTerminator(memory, address, 1, max).bytes);
+    return new TextDecoder().decode(readToTerminator({ view: memory.readMemory }, address, 1,
+        max).bytes);
 }
 
 /**

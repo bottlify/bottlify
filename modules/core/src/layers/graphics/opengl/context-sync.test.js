@@ -117,8 +117,6 @@ test('the sync exports read a 64-bit timeout from its two words and write what g
     const bytes = new Uint8Array(0x1000);
     const opengl = createOpengl({
         guest: portOver(bytes),
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: ()=>0x800 },
         describeDrawable: (/** @type {number} */ hdc)=>({ key: `dc:${hdc}`, width: 4, height: 4 }),

@@ -183,6 +183,15 @@ function model(){
             view.setUint32(0, unsigned(at, 4), true);
             return view.getFloat32(0, true);
         },
+        /** Floats one at a time, as a loop of loads does. @param {number} at @param {number} count @param {number[]} into */
+        f32s: (at, count, into)=>{
+            for (let i = 0; i < count; i++)
+            {
+                view.setUint32(0, unsigned(at + i * 4, 4), true);
+                into[i] = view.getFloat32(0, true);
+            }
+            return into;
+        },
         /** @param {number} at */
         f64: at=>{
             read(at, 8).forEach((byte, i)=>view.setUint8(i, byte));
@@ -240,8 +249,8 @@ function model(){
     };
 }
 
-const READS = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'f32', 'f64', 'ptr',
-    'snapshot', 'view', 'load32'];
+const READS = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'f32', 'f32s', 'f64',
+    'ptr', 'snapshot', 'view', 'load32'];
 const WRITES = ['set8', 'set16', 'set32', 'set64', 'setF32', 'setF64', 'setPtr', 'set32s',
     'setBytes', 'fill', 'copy', 'compareExchange32'];
 
@@ -263,8 +272,8 @@ function addressOf(next, width){
 }
 
 /**
- * A call's answer as it is compared: a fault by its code alone, bytes as a
- * list, a float by its bits.
+ * A call's answer as it is compared: a fault by its code alone, bytes and
+ * floats as a list, a float by its bits.
  *
  * @param {() => any} call
  */
@@ -272,7 +281,8 @@ function answer(call){
     try
     {
         const value = call();
-        if (value instanceof Uint8Array)
+        // Copied as it is answered: an `into` the next call is handed again.
+        if (value instanceof Uint8Array || Array.isArray(value))
         {
             return [...value];
         }
@@ -321,7 +331,8 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                                     : op === 'fill' ? [at, value, length]
                                         : op === 'copy' ? [at, addressOf(next, width), length]
                                             : op === 'snapshot' || op === 'view' ? [at, length]
-                                                : writing ? [at, value] : [at];
+                                                : op === 'f32s' ? [at, 1 + length % 16, []]
+                                                    : writing ? [at, value] : [at];
                 m.told.length = 0;
                 const got = answer(()=>/** @type {any} */ (port)[op](...args));
                 const want = answer(()=>ref[op](...args));

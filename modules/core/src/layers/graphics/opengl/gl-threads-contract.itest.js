@@ -435,9 +435,6 @@ const pair = (processor, mode)=>{
         const opengl = createOpengl({
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
-            readMemory: (at, length)=>host.readPhysical(at >>> 0, length).slice(),
-            windowMemory: (at, length)=>host.readPhysical(at >>> 0, length),
-            writeMemory: (at, bytes)=>host.writePhysical(at >>> 0, bytes),
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,

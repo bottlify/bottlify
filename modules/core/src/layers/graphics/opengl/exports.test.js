@@ -84,8 +84,6 @@ function library(options = {}){
     const presentedFor = [];
     const opengl = createOpengl({
         guest: box.guest,
-        readMemory: box.readMemory,
-        writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
         present: options.present === false ? undefined
@@ -276,13 +274,13 @@ test('wglGetProcAddress reads a name that ends just short of the end of its memo
     const box = machine();
     const end = 0x2000;
     const opengl = createOpengl({
-        guest: box.guest,
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-            assert.ok(at >= end || at + length <= end,
-                `read of ${length} bytes at 0x${at.toString(16)} runs past the end of memory`);
-            return box.readMemory(at, length);
-        },
-        writeMemory: box.writeMemory,
+        guest: portOver(box.bytes, {
+            window: (/** @type {number} */ at, /** @type {number} */ length)=>{
+                assert.ok(at >= end || at + length <= end,
+                    `read of ${length} bytes at 0x${at.toString(16)} runs past the end of memory`);
+                return box.bytes.subarray(at, at + length);
+            },
+        }),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
         exportAddress: ()=>0x7000_0000,
@@ -671,35 +669,39 @@ test('a swap waits for the blank its interval names once three frames wait, and 
         assert.deepEqual(waits, [], 'interval zero shows each frame at once');
     });
 
-test('a vector argument is decoded from the window over guest memory, not from a copy', ()=>{
+test('a vector argument is decoded where it lies in guest memory, not from a copy', ()=>{
     // The `*v` entry points read a handful of floats the guest points at --
     // four for a program parameter, sixteen for a matrix -- and consume them
     // before the handler returns, so nothing about them outlives the guest's
     // next instruction. A copy buys nothing there, and a title's frame makes
     // thousands of these: four program parameters and a matrix per draw.
     const box = machine();
+    const view = new DataView(box.bytes.buffer);
     let copies = 0;
     let windows = 0;
-    // The window is the graphics module's own service for exactly this (a
-    // block read on every call); the library does not take it yet.
     /** @type {any} */
     const services = {
-        guest: box.guest,
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-            copies++;
-            return box.readMemory(at, length);
-        },
-        windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-            windows++;
-            return box.readMemory(at, length);
-        },
-        writeMemory: box.writeMemory,
+        guest: portOver(box.bytes, {
+            readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>{
+                copies++;
+                return box.bytes.slice(at, at + length);
+            },
+            // The memory layer's floats, read where they lie.
+            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Float32Array | number[]} */ into)=>
+            {
+                windows++;
+                for (let i = 0; i < count; i++)
+                {
+                    into[i] = view.getFloat32(at + i * 4, true);
+                }
+            },
+        }),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
     };
     const { table } = createOpengl(services);
     startDrawing(table);
-    const view = new DataView(box.bytes.buffer);
     [1.5, -2, 0.25, 8].forEach((value, i)=>view.setFloat32(0x3000 + i * 4, value, true));
     for (let i = 0; i < 16; i++)
     {
@@ -715,9 +717,9 @@ test('a vector argument is decoded from the window over guest memory, not from a
     table.glColor4fv.handler([0x3200]);
     assert.equal(table.glGetError.handler([]), GL.NO_ERROR);
     assert.equal(copies, 0, 'no vector argument was copied out of guest memory');
-    assert.equal(windows, 3, 'each was read through the window, once');
+    assert.equal(windows, 3, 'each was read where it lies, once');
 
-    // And the values arrived whole, which is what the window has to keep true.
+    // And the values arrived whole, which is what reading in place has to keep true.
     const out = 0x4000;
     table.glGetProgramEnvParameterfvARB.handler([GL.VERTEX_PROGRAM_ARB, 3, out]);
     assert.deepEqual([0, 1, 2, 3].map(i=>view.getFloat32(out + i * 4, true)), [1.5, -2, 0.25, 8]);
@@ -738,16 +740,16 @@ test('list names in byte runs, an edge flag and glDrawPixels\' image are read th
         let windows = 0;
         /** @type {any} */
         const services = {
-            guest: box.guest,
-            readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-                copies++;
-                return box.readMemory(at, length);
-            },
-            windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-                windows++;
-                return box.readMemory(at, length);
-            },
-            writeMemory: box.writeMemory,
+            guest: portOver(box.bytes, {
+                readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>{
+                    copies++;
+                    return box.bytes.slice(at, at + length);
+                },
+                window: (/** @type {number} */ at, /** @type {number} */ length)=>{
+                    windows++;
+                    return box.bytes.subarray(at, at + length);
+                },
+            }),
             screen: ()=>({ width: 4, height: 4 }),
             scratch: box.scratch,
         };
@@ -777,22 +779,21 @@ test('two consecutive glProgramEnvParameter4fvARB calls hand the context the sam
     const box = machine();
     const view = new DataView(box.bytes.buffer);
     const opengl = createOpengl({
-        guest: box.guest,
-        readMemory: box.readMemory,
-        writeMemory: box.writeMemory,
-        screen: ()=>({ width: 4, height: 4 }),
-        scratch: box.scratch,
         // The memory layer's own reader, decoding straight off the pre-existing
         // view above: no window, no per-call `DataView`, the shape the real
         // accessor takes.
-        readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-            /** @type {Float32Array | number[]} */ into)=>
-        {
-            for (let i = 0; i < count; i++)
+        guest: portOver(box.bytes, {
+            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Float32Array | number[]} */ into)=>
             {
-                into[i] = view.getFloat32(at + i * 4, true);
-            }
-        },
+                for (let i = 0; i < count; i++)
+                {
+                    into[i] = view.getFloat32(at + i * 4, true);
+                }
+            },
+        }),
+        screen: ()=>({ width: 4, height: 4 }),
+        scratch: box.scratch,
     });
     const table = /** @type {Table} */ (opengl.table);
     startDrawing(table);
@@ -954,9 +955,9 @@ test('raster: false reaches the library\'s contexts: a triangle over a clear pai
 test('every typed form hands the context what its type decodes to, through the memory layer\'s '
     + 'reader or a window alike, and makes no view of its own per call', ()=>{
     // The immediate and `*v` forms of each family decode their components in
-    // a handler bound once per name; the float vectors go through the memory
-    // layer's reader where there is one and every other vector through a
-    // window into scratch. Each form is checked against the specification's
+    // a handler bound once per name; the float vectors go through the port's
+    // `f32s` (the memory layer's reader where there is one) and every other
+    // vector through a view into scratch. Each form is checked against the specification's
     // decoding -- the integer types normalised where the family is a colour
     // or a normal, a form short of four components filled with (0, 0, 1) --
     // in a library with the reader and in one without.
@@ -997,25 +998,24 @@ test('every typed form hands the context what its type decodes to, through the m
         const view = new DataView(box.bytes.buffer);
         let windows = 0;
         const opengl = createOpengl({
-            guest: box.guest,
-            readMemory: box.readMemory,
-            windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-                windows++;
-                return box.readMemory(at, length);
-            },
-            writeMemory: box.writeMemory,
+            guest: portOver(box.bytes, {
+                window: (/** @type {number} */ at, /** @type {number} */ length)=>{
+                    windows++;
+                    return box.bytes.subarray(at, at + length);
+                },
+                ...(withReader ? {
+                    readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                        /** @type {Float32Array | number[]} */ into)=>
+                    {
+                        for (let i = 0; i < count; i++)
+                        {
+                            into[i] = view.getFloat32(at + i * 4, true);
+                        }
+                    },
+                } : {}),
+            }),
             screen: ()=>({ width: 4, height: 4 }),
             scratch: box.scratch,
-            ...(withReader ? {
-                readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                    /** @type {Float32Array | number[]} */ into)=>
-                {
-                    for (let i = 0; i < count; i++)
-                    {
-                        into[i] = view.getFloat32(at + i * 4, true);
-                    }
-                },
-            } : {}),
         });
         const table = /** @type {Table} */ (opengl.table);
         startDrawing(table);
@@ -1046,8 +1046,8 @@ test('every typed form hands the context what its type decodes to, through the m
             const readsBefore = windows;
             table[vectorName].handler([...lead, vector]);
             assert.deepEqual(query(), expected.map(floatOf), `${label} ${vectorName}`);
-            assert.equal(windows - readsBefore, withReader && type === 'f' ? 0 : 1,
-                `${label} ${vectorName}: one window, or none where the reader reads floats`);
+            assert.equal(windows - readsBefore, type === 'f' ? 0 : 1,
+                `${label} ${vectorName}: one view, or none for floats, which the port decodes`);
         };
         /** @param {number} query @param {number} count */
         const floats = (query, count)=>{
@@ -1131,20 +1131,18 @@ test('a typed vector form makes no DataView of its own on a call', ()=>{
     const box = machine();
     const view = new DataView(box.bytes.buffer);
     const { table } = createOpengl({
-        guest: box.guest,
-        readMemory: box.readMemory,
-        windowMemory: box.readMemory,
-        writeMemory: box.writeMemory,
+        guest: portOver(box.bytes, {
+            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Float32Array | number[]} */ into)=>
+            {
+                for (let i = 0; i < count; i++)
+                {
+                    into[i] = view.getFloat32(at + i * 4, true);
+                }
+            },
+        }),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
-        readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-            /** @type {Float32Array | number[]} */ into)=>
-        {
-            for (let i = 0; i < count; i++)
-            {
-                into[i] = view.getFloat32(at + i * 4, true);
-            }
-        },
     });
     startDrawing(table);
     box.bytes.set([10, 20, 30, 40], 0x3000);
@@ -1187,8 +1185,6 @@ test('a WGL refusal reaches the program\'s GetLastError', ()=>{
     const box = machine();
     const opengl = createOpengl({
         guest: box.guest,
-        readMemory: box.readMemory,
-        writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
         describeDrawable: (/** @type {number} */ hdc)=>({ key: `dc:${hdc}`, width: 4, height: 4 }),
@@ -1205,8 +1201,6 @@ test('a context handle deleted or never made is ERROR_INVALID_HANDLE to delete o
     const box = machine();
     const opengl = createOpengl({
         guest: box.guest,
-        readMemory: box.readMemory,
-        writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
         setLastError: (/** @type {number} */ code)=>errors.push(code),
@@ -1275,8 +1269,6 @@ test('wglCreateContextAttribsARB refuses what WGL_ARB_create_context refuses and
         const box = machine();
         const opengl = createOpengl({
             guest: box.guest,
-            readMemory: box.readMemory,
-            writeMemory: box.writeMemory,
             screen: ()=>({ width: 4, height: 4 }),
             scratch: box.scratch,
             describeDrawable: (/** @type {number} */ hdc)=>(hdc === 0x900d
@@ -1325,8 +1317,6 @@ test('wglMakeContextCurrentARB reads from its second DC, which must carry the co
         const box = machine();
         const opengl = createOpengl({
             guest: box.guest,
-            readMemory: box.readMemory,
-            writeMemory: box.writeMemory,
             screen: ()=>({ width: 4, height: 4 }),
             scratch: box.scratch,
             describeDrawable: (/** @type {number} */ hdc)=>({ key: `window:${hdc}`,
@@ -1355,8 +1345,6 @@ function pbufferLibrary(log = { errors: [] }){
     const box = machine();
     const opengl = createOpengl({
         guest: box.guest,
-        readMemory: box.readMemory,
-        writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
         describeDrawable: (/** @type {number} */ hdc)=>(hdc === 0x900d

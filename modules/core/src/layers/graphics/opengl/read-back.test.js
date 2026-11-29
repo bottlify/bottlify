@@ -177,10 +177,6 @@ test('the exports write the device\'s answer into the program\'s memory once it 
         let next = 0x100;
         const opengl = createOpengl({
             guest: portOver(bytes),
-            readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
             screen: ()=>({ width: 16, height: 16 }),
             scratch: { allocate: (/** @type {number} */ size)=>{
                 const at = next;

@@ -14,6 +14,8 @@
  * callback. Those calls may wait, so they are answered as the swaps are.
  */
 
+import { wholeAddress } from '../../../system/address.js';
+
 /** GL_SYNC_FENCE, the identifier a sync's label is kept under (`context-debug.js`). */
 const SYNC_FENCE = 0x9116;
 
@@ -24,8 +26,7 @@ const SYNC_FENCE = 0x9116;
  * @property {(value: any) => number} answer
  * @property {(type: string, address: number, count: number) => number[]} readTyped
  * @property {(address: number, values: number[]) => void} writeU32s
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number) => string} readText  to its terminator
  * @property {((call: { entry: number, args: number[] }) => Promise<number>) | undefined}
  *     callGuest
@@ -40,7 +41,7 @@ const SYNC_FENCE = 0x9116;
  *     waiting: Record<string, (args: number[]) => number | Promise<number>> }}
  */
 export function debugEntryPoints(h){
-    const { current, call, answer, readTyped, writeU32s } = h;
+    const { current, call, answer, readTyped, writeU32s, guest } = h;
 
     /** @param {number} address @param {number} length  negative: to its terminator */
     const textAt = (address, length)=>{
@@ -50,9 +51,9 @@ export function debugEntryPoints(h){
         }
         if ((length | 0) < 0)
         {
-            return h.readText(address >>> 0);
+            return h.readText(address);
         }
-        return String.fromCharCode(...h.readMemory(address >>> 0, length | 0));
+        return String.fromCharCode(...guest.view(wholeAddress(address), length | 0));
     };
 
     /** @param {string} text @returns {Uint8Array} its bytes and a terminator */
@@ -86,7 +87,7 @@ export function debugEntryPoints(h){
             return 0;
         }
         const { message } = delivered;
-        h.writeMemory(address, bytesOf(message.text));
+        guest.setBytes(address, bytesOf(message.text));
         return h.callGuest({ entry: delivered.entry, args: [message.source, message.type,
             message.id, message.severity, message.text.length, address, delivered.parameter] })
             .then(()=>{
@@ -110,7 +111,7 @@ export function debugEntryPoints(h){
         const kept = text.slice(0, Math.max(0, (size | 0) - 1));
         if ((size | 0) > 0 && (out >>> 0) !== 0)
         {
-            h.writeMemory(out >>> 0, bytesOf(kept));
+            guest.setBytes(wholeAddress(out), bytesOf(kept));
         }
         if ((lengthOut >>> 0) !== 0)
         {
@@ -158,7 +159,7 @@ export function debugEntryPoints(h){
                     all.set(bytes, at);
                     at += bytes.length;
                 }
-                h.writeMemory(log >>> 0, all);
+                guest.setBytes(wholeAddress(log), all);
             }
             return messages.length;
         },

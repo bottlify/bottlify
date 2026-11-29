@@ -110,8 +110,10 @@ said once a function - its bytes would be read or written 4 GiB below.
 Every layer reads and writes guest memory through one port, the memory layer's `port(pointerSize)`
 ([`system/port.js`](../../modules/core/src/system/port.js)), made once per width over its checked
 accessors: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32`, `f64` and `ptr` read a
-value where it lies, `set8` to `setPtr` and `set32s` write one (a quadword in one store, so one
-that faults on its second half writes nothing of its first), `snapshot` copies a block into a
+value where it lies, `f32s` a fixed count of floats into an array the caller keeps for them (a
+matrix, a shader's constants: their span checked once), `set8` to `setPtr` and `set32s` write
+one (a quadword in one store, so one that faults on its second half writes nothing of its
+first), `snapshot` copies a block into a
 buffer it is given or one it makes, `view` is the block in place until anything else runs,
 `setBytes`, `fill` and `copy` (as memmove) write one, and `load32` and `compareExchange32` are
 the memory's ordered read and indivisible swap of a dword, against the guest's threads on other

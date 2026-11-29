@@ -76,6 +76,7 @@ export function withPointers(memory, pointerSize = 4){
         writeBytes: write,
         fillBytes: memory.fillMemory ?? memory.fillBytes
             ?? ((address, value, length)=>write(address, new Uint8Array(length).fill(value))),
+        ...memory.readF32sInto ? { readF32sInto: memory.readF32sInto } : {},
         ...memory.loadU32 ? { loadU32: memory.loadU32 } : {},
         ...memory.compareExchangeU32 ? { compareExchangeU32: memory.compareExchangeU32 } : {},
     };

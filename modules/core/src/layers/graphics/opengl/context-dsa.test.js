@@ -239,8 +239,6 @@ test('through the exports: names written out, words and boxes as the bound forms
         let next = 0x100;
         const opengl = createOpengl({
             guest: portOver(bytes),
-            readMemory: (at, length)=>bytes.subarray(at, at + length),
-            writeMemory: (at, value)=>bytes.set(value, at),
             screen: ()=>({ width: 4, height: 4 }),
             scratch: { allocate: size=>{
                 const at = next;
