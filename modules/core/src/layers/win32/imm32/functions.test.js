@@ -7,12 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createImmFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 function machine(){
     const memory = new Uint8Array(0x100).fill(0xcd);
     const host = {
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>
-            memory.set(b, a),
+        guest: guestOver(memory),
     };
     return { memory, imm: /** @type {any} */ (createImmFunctions(host)) };
 }
@@ -90,7 +90,7 @@ test('nothing is being composed, in either width, and the buffer is not touched'
     const errors = [];
     const memory = new Uint8Array(0x100).fill(0xcd);
     const imm = /** @type {any} */ (createImmFunctions({
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>memory.set(b, a),
+        guest: guestOver(memory),
         setLastError: (/** @type {number} */ code)=>errors.push(code),
     }));
     const GCS_COMPSTR = 0x8;
@@ -111,7 +111,7 @@ test('the composition font and window are refused, there being no context to kee
     /** @type {number[]} */
     const errors = [];
     const imm = /** @type {any} */ (createImmFunctions({
-        writeMemory: ()=>{},
+        guest: guestOver(new Uint8Array(16)),
         setLastError: (/** @type {number} */ code)=>errors.push(code),
     }));
     for (const name of ['ImmSetCompositionFontA', 'ImmSetCompositionFontW',
@@ -160,7 +160,7 @@ test('setting a context\'s candidate window or composition string is refused for
         /** @type {number[]} */
         const errors = [];
         const imm = /** @type {any} */ (createImmFunctions({
-            writeMemory: ()=>{}, setLastError: code=>errors.push(code),
+            guest: guestOver(new Uint8Array(16)), setLastError: code=>errors.push(code),
         }));
         assert.equal(imm.ImmSetCandidateWindow.handler([0, 0x10]), 0);
         assert.equal(imm.ImmSetCompositionStringA.handler([0, 9, 0x10, 4, 0, 0]), 0);
@@ -173,7 +173,7 @@ test('ImmIsUIMessage knows the IME messages and hands them to the window it is g
     /** @type {number[][]} */
     const sent = [];
     const imm = /** @type {any} */ (createImmFunctions({
-        writeMemory: ()=>{},
+        guest: guestOver(new Uint8Array(16)),
         sendMessage: (hwnd, message, wParam, lParam)=>{
             sent.push([hwnd, message, wParam, lParam]);
             return 0;

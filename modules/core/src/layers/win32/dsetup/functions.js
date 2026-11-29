@@ -22,7 +22,6 @@ import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** DirectXSetup's answer when everything is in place and no restart is needed. */
 export const DSETUPERR_SUCCESS = 0;
@@ -84,7 +83,7 @@ export const DIRECTX_VERSION_WORDS = versionWords();
 
 /**
  * @typedef {Object} DsetupHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {string} [directx]  The version the bottle reports; absent, 9.0c.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(code: number) => void} [setLastError]
@@ -93,10 +92,6 @@ export const DIRECTX_VERSION_WORDS = versionWords();
  *     its redistributable's dsetup32.dll, beside it, holds the licence.
  * @property {(path: string) => Promise<Uint8Array | null>} [readFile]
  */
-
-/** @param {number} value */
-const dword = value=>Uint8Array.of(value & 0xff, value >>> 8 & 0xff,
-    value >>> 16 & 0xff, value >>> 24 & 0xff);
 
 /**
  * @param {DsetupHost} host
@@ -145,11 +140,11 @@ export function createDsetupFunctions(host){
         argBytes: 12,
         /** @param {number[]} args */
         handler: async([buffer, room, language])=>{
-            const to = wholeAddress(buffer);
-            const capacity = wholeAddress(room);
+            const to = buffer;
+            const capacity = room >>> 0;
             if (to !== 0 && capacity !== 0)
             {
-                host.writeMemory(to, new Uint8Array(wide ? 2 : 1));
+                host.guest.setText(to, '', wide);
             }
             const copy = host.brought?.() ?? null;
             const library = copy === null ? null
@@ -169,20 +164,16 @@ export function createDsetupFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const out = new Uint8Array(wide ? needed * 2 : needed);
             if (wide)
             {
-                const view = new DataView(out.buffer);
-                for (let at = 0; at < text.length; at++)
-                {
-                    view.setUint16(at * 2, text.charCodeAt(at), true);
-                }
+                host.guest.writeWide(to, text);
             }
             else
             {
-                out.set(bytes);
+                // The licence's own bytes, already in its code page.
+                host.guest.setBytes(to, bytes);
+                host.guest.set8(to + bytes.length, 0);
             }
-            host.writeMemory(to, out);
             return needed;
         },
     });
@@ -198,13 +189,13 @@ export function createDsetupFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([version, revision])=>{
-                if (wholeAddress(version) !== 0)
+                if (version !== 0)
                 {
-                    host.writeMemory(wholeAddress(version), dword(words.version));
+                    host.guest.set32(version, words.version);
                 }
-                if (wholeAddress(revision) !== 0)
+                if (revision !== 0)
                 {
-                    host.writeMemory(wholeAddress(revision), dword(words.revision));
+                    host.guest.set32(revision, words.revision);
                 }
                 return 1;
             },

@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * dpnhpast — DirectPlay's NAT helper for Internet Connection Sharing, which
@@ -22,7 +21,7 @@ const CLASS_E_CLASSNOTAVAILABLE = 0x80040111;
 
 /**
  * @typedef {Object} DpnhpastHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -44,9 +43,9 @@ export function createDpnhpastFunctions(host){
             handler: ([, , out])=>{
                 host.divergence?.('DllGetClassObject', 'dpnhpast.dll makes no NAT helper: '
                     + 'there is no DirectPlay 8 to use one');
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    host.writeMemory(wholeAddress(out), new Uint8Array(4));
+                    host.guest.setPtr(out, 0);
                 }
                 return CLASS_E_CLASSNOTAVAILABLE;
             },

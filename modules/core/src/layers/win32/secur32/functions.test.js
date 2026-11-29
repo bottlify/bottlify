@@ -6,22 +6,21 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createNcryptFunctions, createSecur32Functions } from './functions.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
 const SEC_E_SECPKG_NOT_FOUND = 0x80090305 | 0;
 
-function machine(){
+/** @param {4 | 8} [pointerSize] */
+function machine(pointerSize = 4){
     const memory = new Uint8Array(0x1000);
     const view = new DataView(memory.buffer);
     /** @type {number[]} */
     const errors = [];
     const host = {
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.subarray(address, address + length),
+        guest: guestOver(memory, pointerSize),
         /** @param {number} code */
         setLastError: code=>errors.push(code),
     };
@@ -87,4 +86,21 @@ test('ncrypt has no storage provider to open and no key behind any handle', ()=>
     assert.equal(ncrypt.NCryptOpenStorageProvider.handler([0, 0x200, 0]), 0x80090027 | 0);
     assert.equal(ncrypt.NCryptCreatePersistedKey.argBytes, 24);
     assert.equal(ncrypt.NCryptImportKey.handler([]), 0x80090026 | 0, 'NTE_INVALID_HANDLE');
+});
+
+test('in a 64-bit process the handles and NULL records answered are eight bytes', ()=>{
+    const { view, sspi, ncrypt } = machine(8);
+    /** @param {number} at */
+    const high = at=>{
+        view.setUint32(at + 4, 0xffffffff, true);
+        return at;
+    };
+    sspi.QuerySecurityPackageInfoW.handler([0x100, high(0x200)]);
+    sspi.EnumerateSecurityPackagesW.handler([0x300, high(0x208)]);
+    sspi.LsaConnectUntrusted.handler([high(0x210)]);
+    ncrypt.NCryptOpenStorageProvider.handler([high(0x218), 0, 0]);
+    for (const at of [0x200, 0x208, 0x210, 0x218])
+    {
+        assert.equal(view.getUint32(at + 4, true), 0, `the upper dword at ${at.toString(16)}`);
+    }
 });

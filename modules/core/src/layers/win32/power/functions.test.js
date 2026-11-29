@@ -6,15 +6,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createPdhFunctions, createPowrprofFunctions } from './functions.js';
 
-function machine(){
+/** @param {4 | 8} [pointerSize] */
+function machine(pointerSize = 4){
     const memory = new Uint8Array(0x1000);
     const view = new DataView(memory.buffer);
     let lastError = 0;
     const host = {
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, address),
+        guest: guestOver(memory, pointerSize),
         setLastError: (/** @type {number} */ code)=>{ lastError = code; },
         processors: 2,
         mhz: 1000,
@@ -59,7 +60,7 @@ test('a pdh query opens and closes, and finds no counter to add or collect', ()=
 test('the platform is a desktop on the Balanced scheme, which keeps no settings to read', ()=>{
     const memory = new Uint8Array(0x1000);
     const fns = createPowrprofFunctions({
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         setLastError: ()=>{},
         processors: 1,
         mhz: 2000,
@@ -75,9 +76,7 @@ test('the platform is a desktop on the Balanced scheme, which keeps no settings 
 test('the XP-era scheme calls find no policy, and only Balanced can be made active', ()=>{
     const m = machine();
     const memory = new Uint8Array(0x100);
-    const power = createPowrprofFunctions({ ...m.host,
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.slice(at, at + length) });
+    const power = createPowrprofFunctions({ ...m.host, guest: guestOver(memory) });
     for (const [name, args] of /** @type {[string, number[]][]} */ ([['ReadPwrScheme', [0, 0x20]],
         ['WritePwrScheme', [0x10, 0, 0, 0x20]], ['DeletePwrScheme', [1]],
         ['EnumPwrSchemes', [0x400000, 0]]]))
@@ -100,11 +99,7 @@ test('PowerEnumerate lists Balanced alone; PowerReadFriendlyName names it', ()=>
     const m = machine();
     const memory = new Uint8Array(0x200);
     const view = new DataView(memory.buffer);
-    const power = createPowrprofFunctions({ ...m.host,
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, at),
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.slice(at, at + length) });
+    const power = createPowrprofFunctions({ ...m.host, guest: guestOver(memory) });
     const SIZE = 0x10;
     const BUFFER = 0x40;
     assert.equal(power.PowerEnumerate.handler([0, 0, 0, 16, 0, 0, SIZE]), 0);
@@ -125,4 +120,15 @@ test('PowerEnumerate lists Balanced alone; PowerReadFriendlyName names it', ()=>
         'Balanced');
     memory[BUFFER] ^= 1;
     assert.equal(power.PowerReadFriendlyName.handler([0, BUFFER, 0, 0, 0x80, SIZE]), 2);
+});
+
+test('in a 64-bit process the scheme\'s GUID* and a PDH_HQUERY are answered at eight bytes', ()=>{
+    const memory = new Uint8Array(0x1000).fill(0xff);
+    const view = new DataView(memory.buffer);
+    const host = { guest: guestOver(memory, 8), setLastError: ()=>{}, processors: 1, mhz: 1000,
+        localAlloc: ()=>0x800 };
+    assert.equal(createPowrprofFunctions(host).PowerGetActiveScheme.handler([0, 0x100]), 0);
+    assert.deepEqual([view.getUint32(0x100, true), view.getUint32(0x104, true)], [0x800, 0]);
+    assert.equal(createPdhFunctions(host).PdhOpenQueryA.handler([0, 0, 0x200]), 0);
+    assert.equal(view.getUint32(0x204, true), 0, 'PDH_HQUERY, its upper dword');
 });

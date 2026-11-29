@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createLzFunctions } from './functions.js';
-import { decodeAnsi } from '../kernel32/locale.js';
 
 const OF_READ = 0x0000;
 const OF_CREATE = 0x1000;
@@ -31,26 +31,7 @@ function setup(initial){
         Object.entries(initial).map(([path, bytes])=>[path.toLowerCase(), bytes]));
     const memory = new Uint8Array(0x2000);
     const fns = createLzFunctions({
-        // As the memory layer reads an ANSI string: in Windows-1252, which is
-        // what the Encoding standard calls latin1.
-        readCString: (address, maxLength)=>{
-            let end = address;
-            while (end - address < maxLength && memory[end] !== 0)
-            {
-                end++;
-            }
-            return decodeAnsi(memory.subarray(address, end));
-        },
-        readWideString: (address, maxLength)=>{
-            let text = '';
-            for (let at = address; text.length < maxLength && (memory[at] | memory[at + 1]) !== 0;
-                at += 2)
-            {
-                text += String.fromCharCode(memory[at] | (memory[at + 1] << 8));
-            }
-            return text;
-        },
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         files: {
             /** @param {string} path */
             stat(path){

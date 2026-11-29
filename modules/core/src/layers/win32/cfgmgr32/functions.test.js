@@ -6,25 +6,25 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { CR, ROOT_DEVNODE, createCfgmgrFunctions } from './functions.js';
 
-const make = (/** @type {Record<number, string>} */ strings = {})=>{
-    const memory = new Uint8Array(64).fill(0xcc);
-    const fns = createCfgmgrFunctions({
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readCString: at=>strings[at] ?? '',
-    });
+const make = (/** @type {Record<number, string>} */ strings = {}, /** @type {4 | 8} */ width = 4)=>{
+    const memory = new Uint8Array(128).fill(0xcc);
+    const guest = guestOver(memory, width);
+    Object.entries(strings).forEach(([at, text])=>guest.writeAnsi(Number(at), text));
+    const fns = createCfgmgrFunctions({ guest });
     const dword = (/** @type {number} */ at)=>new DataView(memory.buffer).getUint32(at, true);
     return { fns, dword };
 };
 
 test('the root is found with no ID or its own, and nothing else is there', ()=>{
-    const { fns, dword } = make({ 40: 'htree\\root\\0', 48: 'PCI\\VEN_8086' });
+    const { fns, dword } = make({ 64: 'htree\\root\\0', 96: 'PCI\\VEN_8086' });
     assert.equal(fns.CM_Locate_DevNodeA.handler([4, 0, 0]), CR.SUCCESS);
     assert.equal(dword(4), ROOT_DEVNODE);
-    assert.equal(fns.CM_Locate_DevNodeA.handler([8, 40, 0]), CR.SUCCESS);
+    assert.equal(fns.CM_Locate_DevNodeA.handler([8, 64, 0]), CR.SUCCESS);
     assert.equal(dword(8), ROOT_DEVNODE);
-    assert.equal(fns.CM_Locate_DevNodeA.handler([12, 48, 0]), CR.NO_SUCH_DEVNODE);
+    assert.equal(fns.CM_Locate_DevNodeA.handler([12, 96, 0]), CR.NO_SUCH_DEVNODE);
     assert.equal(dword(12), 0, 'the handle is cleared on a miss');
     assert.equal(fns.CM_Locate_DevNodeA.handler([0, 0, 0]), CR.INVALID_POINTER);
     assert.equal(fns.CM_Locate_DevNodeA.handler([16, 0, 0x100]), CR.INVALID_FLAG);
@@ -80,4 +80,12 @@ test('the root is up, alone in its tree, and spells its ID in both widths', ()=>
     assert.equal(fns.CM_Get_Device_IDW.handler([ROOT_DEVNODE, 16, 20, 0]), CR.SUCCESS);
     assert.equal(dword(16) & 0xffff, 'H'.charCodeAt(0));
     assert.equal(dword(16) >>> 16, 'T'.charCodeAt(0), 'two bytes a character');
+});
+
+test('in a 64-bit process a LOG_CONF and a RES_DES are cleared at eight bytes', ()=>{
+    const { fns, dword } = make({}, 8);
+    assert.equal(fns.CM_Get_First_Log_Conf.handler([8, ROOT_DEVNODE, 0]), CR.NO_MORE_LOG_CONF);
+    assert.equal(dword(12), 0, 'LOG_CONF, its upper dword');
+    assert.equal(fns.CM_Get_Next_Res_Des.handler([16, 0, 0, 0, 0]), CR.INVALID_LOG_CONF);
+    assert.equal(dword(20), 0, 'RES_DES, its upper dword');
 });

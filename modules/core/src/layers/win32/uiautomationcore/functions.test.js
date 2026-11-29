@@ -11,23 +11,24 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { guestOver } from '../common/guest.fixture.js';
 import { createUiaFunctions } from './functions.js';
 import { UIA_IDS } from './ids.js';
 
 const IID_UNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 const IID_PROVIDER = '{D6DD68D1-86FD-4332-8666-9ABEDEA2D24C}';
 
-function setup(){
+/** @param {4 | 8} [pointerSize] @param {number} [base]  where published objects lie */
+function setup(pointerSize = 4, base = 0){
     const bytes = new Uint8Array(0x1000);
     const view = new DataView(bytes.buffer);
     /** @type {Map<number, { object: any, iid: string }>} */
     const published = new Map();
-    let next = 0x8000;
+    let next = base + 0x8000;
     /** @type {string[]} */
     const said = [];
     const fns = createUiaFunctions({
-        readMemory: (at, length)=>bytes.slice(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
+        guest: guestOver(bytes, pointerSize),
         vtables: { publish: (object, iid)=>{
             for (const [pointer, entry] of published)
             {
@@ -113,4 +114,16 @@ test('no client listens: events go nowhere, WM_GETOBJECT is answered with nothin
     assert.equal(fns.UiaRaiseAutomationEvent.handler([0, 20000]) >>> 0, 0x80070057);
     assert.equal(fns.UiaRaiseAutomationPropertyChangedEvent.argBytes, 40);
     assert.equal(fns.UiaReturnRawElementProvider.handler([0x10010, 0, -25, 0x8010]), 0);
+});
+
+test('in a 64-bit process the interfaces handed out are written whole', ()=>{
+    const { fns, view, published } = setup(8, 2 ** 32);
+    view.setUint32(0x104, 0xffffffff, true);
+    assert.equal(fns.UiaGetReservedMixedAttributeValue.handler([0x100]), 0);
+    const mixed = view.getUint32(0x100, true) + view.getUint32(0x104, true) * 2 ** 32;
+    assert.ok(published.has(mixed), 'IUnknown**, eight bytes');
+    view.setUint32(0x10c, 0xffffffff, true);
+    assert.equal(fns.UiaHostProviderFromHwnd.handler([0x10010, 0x108]), 0);
+    const provider = view.getUint32(0x108, true) + view.getUint32(0x10c, true) * 2 ** 32;
+    assert.ok(published.has(provider), 'IRawElementProviderSimple**, eight bytes');
 });

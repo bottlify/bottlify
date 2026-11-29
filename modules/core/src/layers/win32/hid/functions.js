@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * hid.dll: the HID class driver's user-mode side, on a machine with no HID
@@ -25,7 +24,7 @@ const ERROR_INVALID_HANDLE = 6;
 const HIDP_STATUS_INVALID_PREPARSED_DATA = 0xc0110001;
 
 /**
- * @param {{ writeMemory: (address: number, bytes: Uint8Array) => void,
+ * @param {{ guest: import('../common/guest.js').Guest,
  *           setLastError: (code: number) => void }} host
  */
 export function createHidFunctions(host){
@@ -44,9 +43,9 @@ export function createHidFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([guid])=>{
-                if (wholeAddress(guid) !== 0)
+                if (guid !== 0)
                 {
-                    host.writeMemory(wholeAddress(guid), HID_GUID);
+                    host.guest.setBytes(guid, HID_GUID);
                 }
                 return 0;
             },

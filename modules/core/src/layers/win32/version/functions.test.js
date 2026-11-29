@@ -6,10 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createVersionFunctions, systemVersionResource } from './functions.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
-import { decodeAnsi } from '../kernel32/locale.js';
 
 /**
  * Builds a VS_VERSIONINFO block by hand.
@@ -95,30 +95,11 @@ function block(){
     });
 }
 
-/** @param {Uint8Array | null} resource */
-function machine(resource = block()){
+/** @param {Uint8Array | null} resource @param {4 | 8} [pointerSize] */
+function machine(resource = block(), pointerSize = 4){
     const memory = new Uint8Array(0x2000);
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>
-            memory.slice(a, a + n),
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>
-            memory.set(b, a),
-        readCString: (/** @type {number} */ a)=>{
-            let text = '';
-            for (let at = a; memory[at] !== 0 && at < memory.length; at++)
-            {
-                text += String.fromCharCode(memory[at]);
-            }
-            return text;
-        },
-        readWideString: (/** @type {number} */ a)=>{
-            let text = '';
-            for (let at = a; (memory[at] | memory[at + 1]) !== 0 && at < memory.length; at += 2)
-            {
-                text += String.fromCharCode(memory[at] | memory[at + 1] << 8);
-            }
-            return text;
-        },
+        guest: guestOver(memory, pointerSize),
         setLastError: ()=>{},
         versionInfo: ()=>resource,
     };
@@ -171,16 +152,7 @@ test('GetFileVersionInfoSizeA tells a missing file from one with no version reso
     /** @type {number[]} */
     const errors = [];
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>memory.slice(a, a + n),
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>memory.set(b, a),
-        readCString: (/** @type {number} */ a)=>{
-            let text = '';
-            for (let at = a; memory[at] !== 0 && at < memory.length; at++)
-            {
-                text += String.fromCharCode(memory[at]);
-            }
-            return text;
-        },
+        guest: guestOver(memory),
         setLastError: (/** @type {number} */ code)=>errors.push(code),
         files,
     };
@@ -258,16 +230,7 @@ test('a system library the engine answers for has the version of the system it b
         const files = /** @type {any} */ (fakeFiles());
         const view = new DataView(memory.buffer);
         const version = /** @type {any} */ (createVersionFunctions({
-            readMemory: (a, n)=>memory.slice(a, a + n),
-            writeMemory: (a, b)=>memory.set(b, a),
-            readCString: a=>{
-                let text = '';
-                for (let at = a; memory[at] !== 0; at++)
-                {
-                    text += String.fromCharCode(memory[at]);
-                }
-                return text;
-            },
+            guest: guestOver(memory),
             setLastError: code=>errors.push(code),
             versionInfo: ()=>null,
             files,
@@ -331,9 +294,7 @@ test('a system library carries the version of the Windows the machine is', ()=>{
         const memory = new Uint8Array(0x4000);
         const view = new DataView(memory.buffer);
         const version = /** @type {any} */ (createVersionFunctions({
-            readMemory: (a, n)=>memory.slice(a, a + n),
-            writeMemory: (a, b)=>memory.set(b, a),
-            readCString: a=>String.fromCharCode(...memory.subarray(a, memory.indexOf(0, a))),
+            guest: guestOver(memory),
             setLastError: ()=>{},
             versionInfo: ()=>null,
             files: /** @type {any} */ (fakeFiles()),
@@ -423,7 +384,7 @@ test('the W spellings name the file and the path in UTF-16 and answer in it', ()
     assert.equal(m.version.VerQueryValueW.handler([0x400, 0x200, 0x30, 0x34]), 1);
     assert.equal(m.get32(0x34), 5);
     const at = m.get32(0x30);
-    assert.equal(m.host.readWideString(at), '1.26');
+    assert.equal(m.host.guest.wstr(at), '1.26');
     assert.ok(at < 0x400 + block().length, 'the block\'s own string, where it lies');
     assert.equal(m.version.VerQueryValueW.argBytes, 16);
     assert.equal(m.version.GetFileVersionInfoW.argBytes, 16);
@@ -511,9 +472,7 @@ test('VerFindFileA recommends the program directory, and reports a copy that liv
     };
     const files = /** @type {any} */ (fakeFiles());
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>memory.slice(a, a + n),
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>memory.set(b, a),
-        readCString: readAt,
+        guest: guestOver(memory),
         setLastError: ()=>{},
         files,
     };
@@ -606,7 +565,6 @@ test('the ANSI answers are in the ANSI page: a string value, and a directory', (
     const at = m.get32(0x30);
     assert.deepEqual([...m.memory.subarray(at, at + 7)], [0x58, 0x99, 0x20, 0x80, 0x97, 0x3f, 0]);
 
-    m.host.readCString = (/** @type {number} */ a)=>decodeAnsi(m.memory.subarray(a, m.memory.indexOf(0, a)));
     m.memory.set([0x44, 0x2e, 0x64, 0x6c, 0x6c, 0], 0x40);
     m.memory.set([0x43, 0x3a, 0x5c, 0x80, 0x99, 0], 0x50);
     m.memory.set([0x04, 1, 0, 0], 0x1f00);
@@ -627,16 +585,7 @@ test('VerInstallFileA expands a compressed source into the destination directory
         0b00000011, 0x61, 0x62, 0xf0, 0xf3,
     ]));
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>memory.slice(a, a + n),
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>memory.set(b, a),
-        readCString: (/** @type {number} */ a)=>{
-            let text = '';
-            for (let at = a; memory[at] !== 0 && at < memory.length; at++)
-            {
-                text += String.fromCharCode(memory[at]);
-            }
-            return text;
-        },
+        guest: guestOver(memory),
         setLastError: ()=>{},
         files,
     };
@@ -689,16 +638,7 @@ test('VerInstallFileA keeps a newer file already in place and says so, unless fo
         'C:\\SYS\\newer.dll': versioned(11),
     };
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>memory.slice(a, a + n),
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>memory.set(b, a),
-        readCString: (/** @type {number} */ a)=>{
-            let text = '';
-            for (let at = a; memory[at] !== 0 && at < memory.length; at++)
-            {
-                text += String.fromCharCode(memory[at]);
-            }
-            return text;
-        },
+        guest: guestOver(memory),
         setLastError: ()=>{},
         versionInfo: (/** @type {string} */ path)=>versions[path] ?? null,
         files,
@@ -726,9 +666,7 @@ test('VerInstallFileA keeps a newer file already in place and says so, unless fo
 test('VerInstallFileA without a volume reports it cannot create the file', ()=>{
     const memory = new Uint8Array(0x100);
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>memory.slice(a, a + n),
-        writeMemory: ()=>{},
-        readCString: ()=>'x',
+        guest: guestOver(memory),
         setLastError: ()=>{},
     };
     const version = /** @type {any} */ (createVersionFunctions(host));
@@ -843,18 +781,7 @@ test('a wide path is read whole, not cut at half of MAX_PATH', ()=>{
     /** @type {string[]} */
     const asked = [];
     const host = {
-        readMemory: (/** @type {number} */ a, /** @type {number} */ n)=>memory.slice(a, a + n),
-        writeMemory: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>memory.set(b, a),
-        readCString: ()=>'',
-        // As the layer reads: the limit in bytes, a longer string cut there.
-        readWideString: (/** @type {number} */ a, /** @type {number} */ limit)=>{
-            let text = '';
-            for (let at = a; at + 2 <= a + limit && (memory[at] | memory[at + 1]) !== 0; at += 2)
-            {
-                text += String.fromCharCode(memory[at] | memory[at + 1] << 8);
-            }
-            return text;
-        },
+        guest: guestOver(memory),
         setLastError: ()=>{},
         files: /** @type {any} */ ({ stat: (/** @type {string} */ p)=>{
             asked.push(p);
@@ -898,4 +825,15 @@ test('a system program the engine runs carries the system\'s version, as an appl
     assert.equal(m.get32(m.get32(0x30) + 36), 1, 'VFT_APP');
     m.putString(0x10, 'C:\\WINDOWS\\system32\\calc.exe');
     assert.equal(version.GetFileVersionInfoSizeA.handler([0x10, 0]), 0, 'one it does not run');
+});
+
+test('in a 64-bit process VerQueryValue answers its value\'s pointer at eight bytes', ()=>{
+    const m = machine(block(), 8);
+    m.putString(0x10, 'C:\\thing.exe');
+    m.version.GetFileVersionInfoA.handler([0x10, 0, ROOMY, 0x400]);
+    m.putString(0x20, '\\StringFileInfo\\040904b0\\ProductName');
+    m.memory.fill(0xff, 0x80, 0x88);
+    assert.equal(m.version.VerQueryValueA.handler([0x400, 0x20, 0x80, 0x90]), 1);
+    assert.equal(m.get32(0x84), 0, 'the pointer\'s upper dword');
+    assert.equal(m.readString(m.get32(0x80)), 'A Program');
 });

@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * netapi32's NetBIOS, tapi32 and SensApi -- the libraries a program links to
@@ -20,12 +20,16 @@ import { wholeAddress } from '../common/pointers.js';
  * was pushed.
  */
 
-/** NCB fields: the command, its return code and its completion code; the buffer and its length. */
-const NCB_COMMAND = 0;
-const NCB_RETCODE = 1;
-const NCB_BUFFER = 4;
-const NCB_LENGTH = 8;
-const NCB_CMD_CPLT = 49;
+/** NCB's fields before its reserve, which nb30.h sizes by the width. */
+const NCB_HEAD = /** @type {const} */ ([['ncb_command', 'u8'], ['ncb_retcode', 'u8'], ['ncb_lsn', 'u8'],
+    ['ncb_num', 'u8'], ['ncb_buffer', 'ptr'], ['ncb_length', 'u16'], ['ncb_callname', 'u8', 16],
+    ['ncb_name', 'u8', 16], ['ncb_rto', 'u8'], ['ncb_sto', 'u8'], ['ncb_post', 'ptr'],
+    ['ncb_lana_num', 'u8'], ['ncb_cmd_cplt', 'u8']]);
+/** NCB at each width: its reserve 10 bytes at 32 bits and 18 at 64, then the event. */
+const NCB = {
+    4: struct([...NCB_HEAD, ['ncb_reserve', 'u8', 10], ['ncb_event', 'handle']]),
+    8: struct([...NCB_HEAD, ['ncb_reserve', 'u8', 18], ['ncb_event', 'handle']]),
+};
 const NCBENUM = 0x37;
 const ASYNCH = 0x80;
 const NRC_GOODRET = 0x00;
@@ -40,13 +44,9 @@ const LINEERR_INVALPOINTER = 0x80000035;
 
 /**
  * @typedef {Object} OfflineHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} [setLastError]
  */
-
-/** @param {number} value */
-const u32 = value=>new Uint8Array(new Uint32Array([value >>> 0]).buffer);
 
 /** @param {OfflineHost} host */
 export function createNetbiosFunctions(host){
@@ -63,27 +63,25 @@ export function createNetbiosFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([ncb])=>{
-                const at = wholeAddress(ncb);
-                if (at === 0)
+                const { guest } = host;
+                if (ncb === 0)
                 {
                     return NRC_BRIDGE;
                 }
-                const head = host.readMemory(at, NCB_LENGTH + 2);
-                const command = head[NCB_COMMAND] & ~ASYNCH;
+                const N = NCB[guest.pointerSize].at(guest.pointerSize);
+                const command = guest.u8(ncb + N.ncb_command) & ~ASYNCH;
                 let code = NRC_BRIDGE;
                 if (command === NCBENUM)
                 {
-                    const buffer = new DataView(head.buffer, head.byteOffset)
-                        .getUint32(NCB_BUFFER, true);
-                    const length = head[NCB_LENGTH] | head[NCB_LENGTH + 1] << 8;
-                    code = buffer && length ? NRC_GOODRET : NRC_BUFLEN;
+                    const buffer = guest.ptr(ncb + N.ncb_buffer);
+                    code = buffer && guest.u16(ncb + N.ncb_length) ? NRC_GOODRET : NRC_BUFLEN;
                     if (code === NRC_GOODRET)
                     {
-                        host.writeMemory(buffer, new Uint8Array([0]));
+                        guest.set8(buffer, 0);
                     }
                 }
-                host.writeMemory(at + NCB_RETCODE, new Uint8Array([code]));
-                host.writeMemory(at + NCB_CMD_CPLT, new Uint8Array([code]));
+                guest.set8(ncb + N.ncb_retcode, code);
+                guest.set8(ncb + N.ncb_cmd_cplt, code);
                 return code;
             },
         },
@@ -115,15 +113,15 @@ export function createTelephonyFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([out, , , , count])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(count) === 0)
+                if (!out || !count)
                 {
                     return LINEERR_INVALPOINTER;
                 }
                 const app = nextApp;
                 nextApp += 4;
                 apps.add(app);
-                host.writeMemory(wholeAddress(out), u32(app));
-                host.writeMemory(wholeAddress(count), u32(0));
+                host.guest.set32(out, app);
+                host.guest.set32(count, 0);
                 return 0;
             },
         },

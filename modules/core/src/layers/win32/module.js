@@ -4963,10 +4963,7 @@ export function createWin32Module(){
                 }),
 
                 'VERSION.dll': ()=>createVersionFunctions({
-                    readMemory,
-                    writeMemory,
-                    readCString,
-                    readWideString,
+                    guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     currentThread: ()=>kernel.currentThread(),
@@ -4987,8 +4984,7 @@ export function createWin32Module(){
                     directx: directx?.version,
                 }),
 
-                'LZ32.dll': ()=>createLzFunctions({
-                    readCString, readWideString, writeMemory, files: volume }),
+                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume }),
 
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
@@ -5031,7 +5027,7 @@ export function createWin32Module(){
                 }),
 
                 'IMM32.dll': ()=>createImmFunctions({
-                    writeMemory, setLastError: setError,
+                    guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
                     /**
@@ -5204,12 +5200,12 @@ export function createWin32Module(){
                     divergence: config?.divergence,
                 }),
 
-                'POWRPROF.dll': ()=>createPowrprofFunctions({ writeMemory, readMemory,
+                'POWRPROF.dll': ()=>createPowrprofFunctions({ guest,
                     setLastError: setError,
                     processors: processors.count(), mhz: config?.processorMhz ?? PROCESSOR.mhz,
                     localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
                         .handler([0x40, bytes])) }),
-                'pdh.dll': ()=>createPdhFunctions({ writeMemory }),
+                'pdh.dll': ()=>createPdhFunctions({ guest }),
                 // CNG's generator, where a program built for Vista on takes its seeds.
                 'bcrypt.dll': ()=>createBcryptFunctions({ guest }),
                 // GDI+'s bitmaps over guest memory; its codecs and drawing say they are not here.
@@ -5265,9 +5261,9 @@ export function createWin32Module(){
                 'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ guest }),
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
-                'Secur32.dll': ()=>createSecur32Functions({ writeMemory, readMemory,
+                'Secur32.dll': ()=>createSecur32Functions({ guest,
                     setLastError: setError }),
-                'ncrypt.dll': ()=>createNcryptFunctions({ writeMemory, readMemory,
+                'ncrypt.dll': ()=>createNcryptFunctions({ guest,
                     setLastError: setError }),
 
                 // Libraries every Windows has and nothing here calls into: a
@@ -5283,9 +5279,9 @@ export function createWin32Module(){
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
 
-                'SFC.dll': ()=>createSfcFunctions({ writeMemory, readCString, files: volume }),
+                'SFC.dll': ()=>createSfcFunctions({ guest, files: volume }),
                 // The OLE dialogs MFC's library imports by number, embedding or not.
-                'OLEDLG.dll': ()=>createOledlgFunctions({ readMemory, writeMemory, pointerSize,
+                'OLEDLG.dll': ()=>createOledlgFunctions({ guest,
                     user32: ()=>libraries['USER32.dll'], lent, divergence: config?.divergence }),
                 'faultrep.dll': ()=>createFaultrepFunctions({ reported: ()=>{
                     faultReported = true;
@@ -5337,22 +5333,22 @@ export function createWin32Module(){
                         vtables: comVtables, makeObject: createComObject,
                         divergence: config?.divergence }),
                 }),
-                'HID.DLL': ()=>createHidFunctions({ writeMemory, setLastError: setError }),
+                'HID.DLL': ()=>createHidFunctions({ guest, setLastError: setError }),
 
                 // The ODBC Driver Manager, with no driver and no data source set up.
-                'ODBC32.dll': ()=>createOdbcFunctions({ writeMemory }),
+                'ODBC32.dll': ()=>createOdbcFunctions({ guest }),
 
                 // XP's registry of OS components, which DirectX's setup
                 // registers its exception package with.
-                'SYSSETUP.dll': ()=>createSyssetupFunctions({ readMemory, writeMemory,
+                'SYSSETUP.dll': ()=>createSyssetupFunctions({ guest,
                     setLastError: setError }),
 
                 // What MFC links of Active Accessibility, which nothing here asks for.
-                'OLEACC.dll': ()=>createOleaccFunctions({ writeMemory,
+                'OLEACC.dll': ()=>createOleaccFunctions({ guest,
                     divergence: config?.divergence }),
 
                 // The device tree: its root alone, with no bus resources.
-                'CFGMGR32.dll': ()=>createCfgmgrFunctions({ writeMemory, readCString }),
+                'CFGMGR32.dll': ()=>createCfgmgrFunctions({ guest }),
 
                 // Video for Windows: the compressor manager with the codecs
                 // Windows installs, DrawDib, and no MCI video device.
@@ -5423,7 +5419,7 @@ export function createWin32Module(){
                 }),
 
                 // The AVIFile library with no file handlers registered.
-                'AVIFIL32.dll': ()=>createAvifilFunctions({ writeMemory }),
+                'AVIFIL32.dll': ()=>createAvifilFunctions({ guest }),
 
                 // The DMOs' registry, kept under the classes root where Windows
                 // keeps it, and the media type helpers in task memory.
@@ -5483,14 +5479,14 @@ export function createWin32Module(){
 
                 // The DirectX setup library a game's autorun asks for the
                 // installed runtime's version before it decides to install one.
-                'DSETUP.dll': ()=>createDsetupFunctions({ writeMemory, directx: directx?.version,
+                'DSETUP.dll': ()=>createDsetupFunctions({ guest, directx: directx?.version,
                     divergence: config?.divergence, setLastError: setError,
                     brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
                     readFile: path=>modules.readFile?.(path) ?? Promise.resolve(null) }),
 
                 // DirectX 8.1's DirectPlay NAT helper: a version check finds
                 // DirectX 8.1 by this library being there beside d3d8.dll.
-                'DPNHPAST.dll': ()=>createDpnhpastFunctions({ writeMemory,
+                'DPNHPAST.dll': ()=>createDpnhpastFunctions({ guest,
                     divergence: config?.divergence }),
 
                 // An installer's INF files, cabinets and file queues, over the
@@ -5883,24 +5879,23 @@ export function createWin32Module(){
                     },
                 }),
 
-                'WINSPOOL.DRV': ()=>createSpoolerFunctions({ setLastError: setError, readMemory,
-                    writeMemory }),
+                'WINSPOOL.DRV': ()=>createSpoolerFunctions({ setLastError: setError, guest }),
 
-                'MPR.dll': ()=>createNetworkFunctions({ setLastError: setError, writeMemory }),
+                'MPR.dll': ()=>createNetworkFunctions({ setLastError: setError, guest }),
 
                 // Network adapters, modems and connectivity a game asks about
                 // for its online modes: none of them on this machine.
-                'NETAPI32.dll': ()=>({ ...createNetbiosFunctions({ readMemory, writeMemory }),
+                'NETAPI32.dll': ()=>({ ...createNetbiosFunctions({ guest }),
                     // The workstation's name, workgroup and the system's own version.
-                    ...createWorkstationFunctions({ readMemory, writeMemory,
+                    ...createWorkstationFunctions({ guest,
                         allocate: bytes=>heap.allocate(bytes), release: address=>heap.free(address),
                         computerName: COMPUTER_NAME, version: windows }) }),
-                'TAPI32.dll': ()=>createTelephonyFunctions({ readMemory, writeMemory }),
+                'TAPI32.dll': ()=>createTelephonyFunctions({ guest }),
                 // The HTTP Server API's configuration: a setup's URL reservations.
                 'HTTPAPI.dll': ()=>createHttpapiFunctions({ readMemory, writeMemory, readWideString,
                     hive, divergence: config?.divergence }),
                 // Performance counter names a setup installs for its service.
-                'loadperf.dll': ()=>createLoadperfFunctions({ readWideString, readCString,
+                'loadperf.dll': ()=>createLoadperfFunctions({ guest,
                     divergence: config?.divergence }),
                 'WTSAPI32.dll': ()=>({ ...createSessionNotificationFunctions(),
                     ...createSessionInformationFunctions({ ...displayHost,
@@ -5955,11 +5950,11 @@ export function createWin32Module(){
                     },
                     gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0 }),
                 // The monitor configuration API: one physical monitor, no DDC/CI.
-                'dxva2.dll': ()=>createDxva2Functions({ readMemory, writeMemory,
+                'dxva2.dll': ()=>createDxva2Functions({ guest,
                     setLastError: setError, isMonitor: monitor=>monitor === PRIMARY_MONITOR }),
                 // UI Automation's core, which WPF's automation peers register
                 // their identifiers with and raise events to (uiautomationcore/).
-                'UIAutomationCore.dll': ()=>createUiaFunctions({ readMemory, writeMemory,
+                'UIAutomationCore.dll': ()=>createUiaFunctions({ guest,
                     vtables: comVtables,
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1,
                     divergence: config?.divergence }),
@@ -6006,7 +6001,7 @@ export function createWin32Module(){
                         .ExpandEnvironmentStringsW.handler([source, target, size]),
                     setLastError: setError,
                 }),
-                'SensApi.dll': ()=>createSensFunctions({ readMemory, writeMemory,
+                'SensApi.dll': ()=>createSensFunctions({ guest,
                     setLastError: setError }),
 
                 'UXTHEME.dll': ()=>createThemeFunctions({
@@ -7005,10 +7000,9 @@ export function createWin32Module(){
                     }
                 };
                 libraries['mscoree.dll'] = { ...createMscoreeFunctions({
-                    pointerSize,
+                    guest,
                     allocate: bytes=>heap.allocate(bytes),
                     allocateCode: bytes=>heap.allocateCode(bytes),
-                    writeMemory,
                     installRoot,
                     windowsDirectory: ()=>'C:\\WINDOWS',
                     exists: path=>volume.stat(path)?.exists === true,

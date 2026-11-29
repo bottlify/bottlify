@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { recordingGuest } from '../common/guest.fixture.js';
 import { CLR_E_SHIM_RUNTIMELOAD, MSCOREE_FORWARDS, MSCOREE_ORDINALS, STATUS_DLL_NOT_FOUND,
     createMscoreeFunctions, forwardingStub } from './functions.js';
 
@@ -19,7 +20,7 @@ const CLASS_E_CLASSNOTAVAILABLE = 0x80040111;
  *     exports?: Record<string | number, number> }} [given]
  */
 function hostFor({ files = [], installRoot = null, exports = {} } = {}){
-    const memory = new Map();
+    const { guest } = recordingGuest();
     let next = 0x100000;
     /** @type {string[]} */
     const loaded = [];
@@ -32,8 +33,7 @@ function hostFor({ files = [], installRoot = null, exports = {} } = {}){
     const host = {
         allocate: ()=>(next += 0x1000) - 0x1000,
         allocateCode: ()=>(next += 0x1000) - 0x1000,
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            bytes.forEach((byte, index)=>memory.set(at + index, byte)),
+        guest,
         installRoot: ()=>installRoot,
         windowsDirectory: ()=>'C:\\WINDOWS',
         exists: (/** @type {string} */ path)=>files.includes(path),
@@ -59,8 +59,7 @@ function hostFor({ files = [], installRoot = null, exports = {} } = {}){
     };
     const table = createMscoreeFunctions(host);
     /** @param {number} at */
-    const u32 = at=>[0, 1, 2, 3].reduce((sum, index)=>sum + (memory.get(at + index) ?? 0)
-        * 2 ** (8 * index), 0);
+    const u32 = at=>guest.u32(at);
     /** @param {number} at */
     const i32 = at=>u32(at) | 0;
     /**

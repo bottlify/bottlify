@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createNetbiosFunctions, createSensFunctions, createSessionNotificationFunctions,
     createTelephonyFunctions }
     from './functions.js';
@@ -15,13 +16,13 @@ const LANA = 0x200;
 const OUT = 0x300;
 const COUNT = 0x304;
 
-function setup(){
+/** @param {4 | 8} [pointerSize] */
+function setup(pointerSize = 4){
     const bytes = new Uint8Array(0x400);
     /** @type {number[]} */
     const errors = [];
     const host = {
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.slice(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
+        guest: guestOver(bytes, pointerSize),
         setLastError: (/** @type {number} */ code)=>errors.push(code),
     };
     const view = new DataView(bytes.buffer);
@@ -80,4 +81,18 @@ test('a window registered for session changes is kept, and none ever comes', ()=
     assert.equal(fns.WTSRegisterSessionNotification.argBytes, 8);
     assert.equal(fns.WTSRegisterSessionNotification.handler(), 1);
     assert.equal(fns.WTSUnRegisterSessionNotification.handler(), 1);
+});
+
+test('in a 64-bit process the NCB is read at its width: ncb_buffer at 8, ncb_cmd_cplt at 65', ()=>{
+    const { bytes, view, host } = setup(8);
+    const { Netbios } = createNetbiosFunctions(host);
+    bytes[NCB] = 0x37;
+    view.setBigUint64(NCB + 8, BigInt(LANA), true);
+    view.setUint16(NCB + 16, 255, true);
+    bytes[LANA] = 7;
+    assert.equal(Netbios.handler([NCB]), 0);
+    assert.equal(bytes[LANA], 0, 'LANA_ENUM.length, through ncb_buffer');
+    bytes[NCB] = 0x32;
+    assert.equal(Netbios.handler([NCB]), 0x23);
+    assert.equal(bytes[NCB + 65], 0x23, 'ncb_cmd_cplt');
 });

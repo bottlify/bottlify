@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
@@ -22,15 +23,7 @@ async function machine(){
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
     const volume = /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') }));
     const fns = createSfcFunctions({
-        writeMemory: (address, data)=>bytes.set(data, address),
-        readCString: (address, maxLength)=>{
-            let text = '';
-            for (let at = address; at < address + maxLength && bytes[at] !== 0; at++)
-            {
-                text += String.fromCharCode(bytes[at]);
-            }
-            return text;
-        },
+        guest: guestOver(bytes),
         files: volume,
     });
     /** @param {number} at @param {string} text */

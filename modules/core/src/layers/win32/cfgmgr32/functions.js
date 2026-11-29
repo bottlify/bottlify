@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * cfgmgr32 — the Configuration Manager's user-mode client: the device tree and
@@ -50,31 +49,25 @@ const MAX_DEVICE_ID_LEN = 200;
 
 /**
  * @typedef {Object} CfgmgrHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} [readCString]
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /**
  * @param {CfgmgrHost} host
  */
 export function createCfgmgrFunctions(host){
-    /** @param {number} address @param {number} value */
-    const writeDword = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { guest } = host;
 
     /** CM_Get_Parent, CM_Get_Child and CM_Get_Sibling: the root has no relative. */
     const noRelative = {
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([out, devnode, flags])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return CR.INVALID_POINTER;
             }
-            writeDword(out, 0);
+            guest.set32(out, 0);
             if ((flags >>> 0) !== 0)
             {
                 return CR.INVALID_FLAG;
@@ -88,7 +81,7 @@ export function createCfgmgrFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([devnode, buffer, length, flags])=>{
-            if ((buffer >>> 0) === 0)
+            if (!buffer)
             {
                 return CR.INVALID_POINTER;
             }
@@ -106,7 +99,7 @@ export function createCfgmgrFunctions(host){
                 bytes[at * unit] = ch.charCodeAt(0);
             });
             const room = (length >>> 0) * unit;
-            host.writeMemory(wholeAddress(buffer), bytes.subarray(0, Math.min(room, bytes.length)));
+            guest.setBytes(buffer, bytes.subarray(0, Math.min(room, bytes.length)));
             return room < bytes.length - unit ? CR.BUFFER_SMALL : CR.SUCCESS;
         },
     });
@@ -123,22 +116,21 @@ export function createCfgmgrFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([out, id, flags])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return CR.INVALID_POINTER;
                 }
-                writeDword(out, 0);
+                guest.set32(out, 0);
                 if (((flags >>> 0) & ~LOCATE_FLAGS) !== 0)
                 {
                     return CR.INVALID_FLAG;
                 }
-                const name = (id >>> 0) === 0 || !host.readCString
-                    ? '' : host.readCString(wholeAddress(id), MAX_DEVICE_ID_LEN);
+                const name = id === 0 ? '' : guest.cstr(id, MAX_DEVICE_ID_LEN);
                 if (name !== '' && name.toUpperCase() !== ROOT_ID)
                 {
                     return CR.NO_SUCH_DEVNODE;
                 }
-                writeDword(out, ROOT_DEVNODE);
+                guest.set32(out, ROOT_DEVNODE);
                 return CR.SUCCESS;
             },
         },
@@ -153,9 +145,9 @@ export function createCfgmgrFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([out, devnode, flags])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    writeDword(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 if (((flags >>> 0) & ~LOG_CONF_FLAGS) !== 0)
                 {
@@ -176,11 +168,11 @@ export function createCfgmgrFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return CR.INVALID_POINTER;
                 }
-                writeDword(out, 0);
+                guest.setPtr(out, 0);
                 return CR.INVALID_LOG_CONF;
             },
         },
@@ -190,11 +182,11 @@ export function createCfgmgrFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return CR.INVALID_POINTER;
                 }
-                writeDword(out, 0);
+                guest.set32(out, 0);
                 return CR.INVALID_RES_DES;
             },
         },
@@ -207,7 +199,7 @@ export function createCfgmgrFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([,
-                buffer])=>(wholeAddress(buffer) === 0 ? CR.INVALID_POINTER : CR.INVALID_RES_DES),
+                buffer])=>(!buffer ? CR.INVALID_POINTER : CR.INVALID_RES_DES),
         },
 
         /**
@@ -220,7 +212,7 @@ export function createCfgmgrFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([status, problem, devnode, flags])=>{
-                if (wholeAddress(status) === 0 || wholeAddress(problem) === 0)
+                if (!status || !problem)
                 {
                     return CR.INVALID_POINTER;
                 }
@@ -232,8 +224,8 @@ export function createCfgmgrFunctions(host){
                 {
                     return CR.INVALID_DEVNODE;
                 }
-                writeDword(status, STARTED);
-                writeDword(problem, 0);
+                guest.set32(status, STARTED);
+                guest.set32(problem, 0);
                 return CR.SUCCESS;
             },
         },

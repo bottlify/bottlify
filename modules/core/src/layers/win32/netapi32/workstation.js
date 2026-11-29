@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { bufferPort } from '../../../system/port.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * netapi32's workstation information and the buffers it is handed in.
@@ -30,10 +31,16 @@ const WORKGROUP = 'WORKGROUP';
 /** NETSETUP_JOIN_STATUS: in a workgroup, not a domain. */
 const NET_SETUP_WORKGROUP_NAME = 2;
 
+/** WKSTA_INFO_100, and 101 and 102, each the one before with a field after. */
+const WKSTA_100 = [['platform_id', 'u32'], ['computername', 'ptr'], ['langroup', 'ptr'],
+    ['ver_major', 'u32'], ['ver_minor', 'u32']];
+const WKSTA_INFO = new Map([[100, struct(/** @type {any} */ (WKSTA_100))],
+    [101, struct(/** @type {any} */ ([...WKSTA_100, ['lanroot', 'ptr']]))],
+    [102, struct(/** @type {any} */ ([...WKSTA_100, ['lanroot', 'ptr'], ['logged_on_users', 'u32']]))]]);
+
 /**
  * @typedef {Object} WorkstationHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  guest memory, 0 when there is none
  * @property {(address: number) => void} release
  * @property {string} computerName
@@ -42,12 +49,13 @@ const NET_SETUP_WORKGROUP_NAME = 2;
 
 /** @param {WorkstationHost} host */
 export function createWorkstationFunctions(host){
+    const { guest } = host;
     /** The buffers NetApiBufferAllocate and the Get calls handed out, by address, with their sizes. */
     const buffers = new Map();
 
     /** @param {number} bytes @returns {number} */
     const allocate = bytes=>{
-        const at = wholeAddress(host.allocate(Math.max(bytes, 1)));
+        const at = host.allocate(Math.max(bytes, 1));
         if (at !== 0)
         {
             buffers.set(at, bytes);
@@ -55,35 +63,14 @@ export function createWorkstationFunctions(host){
         return at;
     };
 
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>
-        host.writeMemory(wholeAddress(address),
-            new Uint8Array(new Uint32Array([value >>> 0]).buffer));
-
     /**
      * The name a server is given by, its leading backslashes taken off; empty
      * for none.
      *
      * @param {number} pointer
      */
-    const serverName = pointer=>{
-        if ((pointer >>> 0) === 0)
-        {
-            return '';
-        }
-        let text = '';
-        for (let at = wholeAddress(pointer); text.length < 256; at += 2)
-        {
-            const [low, high] = host.readMemory(at, 2);
-            const unit = low | high << 8;
-            if (unit === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(unit);
-        }
-        return text.replace(/^\\\\/, '');
-    };
+    const serverName = pointer=>(pointer === 0 ? ''
+        : guest.wstr(pointer, 512).replace(/^\\\\/, ''));
 
     return {
         /** NET_API_STATUS NetApiBufferAllocate(DWORD ByteCount, LPVOID *Buffer) */
@@ -91,12 +78,12 @@ export function createWorkstationFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([bytes, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 const at = allocate(bytes >>> 0);
-                writeU32(out, at);
+                guest.setPtr(out, at);
                 return at === 0 ? ERROR_NOT_ENOUGH_MEMORY : NERR_SUCCESS;
             },
         },
@@ -106,7 +93,7 @@ export function createWorkstationFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([buffer])=>{
-                const at = wholeAddress(buffer);
+                const at = buffer;
                 if (at !== 0 && buffers.delete(at))
                 {
                     host.release(at);
@@ -120,12 +107,12 @@ export function createWorkstationFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([buffer, out])=>{
-                const size = buffers.get(wholeAddress(buffer));
-                if (size === undefined || wholeAddress(out) === 0)
+                const size = buffers.get(buffer);
+                if (size === undefined || !out)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                writeU32(out, size);
+                guest.set32(out, size);
                 return NERR_SUCCESS;
             },
         },
@@ -142,7 +129,7 @@ export function createWorkstationFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([server, out, status])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(status) === 0)
+                if (!out || !status)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -155,17 +142,12 @@ export function createWorkstationFunctions(host){
                 const at = allocate(size);
                 if (at === 0)
                 {
-                    writeU32(out, 0);
+                    guest.setPtr(out, 0);
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
-                const bytes = new Uint8Array(size);
-                for (let index = 0; index < WORKGROUP.length; index++)
-                {
-                    bytes[index * 2] = WORKGROUP.charCodeAt(index);
-                }
-                host.writeMemory(at, bytes);
-                writeU32(out, at);
-                writeU32(status, NET_SETUP_WORKGROUP_NAME);
+                guest.writeWide(at, WORKGROUP);
+                guest.setPtr(out, at);
+                guest.set32(status, NET_SETUP_WORKGROUP_NAME);
                 return NERR_SUCCESS;
             },
         },
@@ -183,7 +165,7 @@ export function createWorkstationFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([server, level, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -192,48 +174,44 @@ export function createWorkstationFunctions(host){
                 {
                     return ERROR_BAD_NETPATH;
                 }
-                const fields = level === 100 ? 5 : level === 101 ? 6 : level === 102 ? 7 : 0;
-                if (fields === 0)
+                const info = WKSTA_INFO.get(level)?.at(guest.pointerSize);
+                if (!info)
                 {
                     return ERROR_INVALID_LEVEL;
                 }
                 const strings = [host.computerName, WORKGROUP, ...level >= 101 ? [''] : []];
-                const head = fields * 4;
+                const head = info.SIZE;
                 const size = head + strings.reduce((sum, text)=>sum + (text.length + 1) * 2, 0);
                 const at = allocate(size);
                 if (at === 0)
                 {
-                    writeU32(out, 0);
+                    guest.setPtr(out, 0);
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
-                const bytes = new Uint8Array(size);
-                const view = new DataView(bytes.buffer);
-                let place = head;
-                /** @type {number[]} */
-                const pointers = strings.map(text=>{
+                let place = at + head;
+                const [computer, group, root] = strings.map(text=>{
                     const here = place;
-                    for (let index = 0; index < text.length; index++)
-                    {
-                        view.setUint16(here + index * 2, text.charCodeAt(index), true);
-                    }
+                    guest.writeWide(here, text);
                     place += (text.length + 1) * 2;
-                    return at + here;
+                    return here;
                 });
-                view.setUint32(0, PLATFORM_ID_NT, true);
-                view.setUint32(4, pointers[0], true);
-                view.setUint32(8, pointers[1], true);
-                view.setUint32(12, host.version.major, true);
-                view.setUint32(16, host.version.minor, true);
+                const record = new Uint8Array(head);
+                const fields = bufferPort(record, guest.pointerSize);
+                fields.set32(info.platform_id, PLATFORM_ID_NT);
+                fields.setPtr(info.computername, computer);
+                fields.setPtr(info.langroup, group);
+                fields.set32(info.ver_major, host.version.major);
+                fields.set32(info.ver_minor, host.version.minor);
                 if (level >= 101)
                 {
-                    view.setUint32(20, pointers[2], true);
+                    fields.setPtr(info.lanroot, root);
                 }
                 if (level === 102)
                 {
-                    view.setUint32(24, 1, true);
+                    fields.set32(info.logged_on_users, 1);
                 }
-                host.writeMemory(at, bytes);
-                writeU32(out, at);
+                guest.setBytes(at, record);
+                guest.setPtr(out, at);
                 return NERR_SUCCESS;
             },
         },

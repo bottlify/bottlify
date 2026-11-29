@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * odbc32 — the ODBC Driver Manager of a machine with no driver and no data
@@ -56,7 +55,7 @@ export const ODBC32_ORDINALS = Object.freeze({
 
 /**
  * @typedef {Object} OdbcHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /**
@@ -75,22 +74,11 @@ export function createOdbcFunctions(host){
     // for a handle of another kind.
     let next = 0x0d0b0000;
 
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
-    /** @param {number} address @param {number} value */
-    const writeI16 = (address, value)=>{
-        const bytes = new Uint8Array(2);
-        new DataView(bytes.buffer).setInt16(0, value, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { guest } = host;
 
     /** @param {number} handle @param {number} [type] */
     const find = (handle, type)=>{
-        const held = handles.get(handle >>> 0);
+        const held = handles.get(handle);
         return held && (type === undefined || held.type === type) ? held : null;
     };
 
@@ -100,14 +88,14 @@ export function createOdbcFunctions(host){
      * @param {number} type @param {number} parent @param {number} out
      */
     const allocate = (type, parent, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return SQL_ERROR;
         }
         const handle = next;
         next += 4;
-        handles.set(handle, { type, parent: parent >>> 0, version: 0, diagnostics: [] });
-        writeU32(out, handle);
+        handles.set(handle, { type, parent, version: 0, diagnostics: [] });
+        guest.setPtr(out, handle);
         return SQL_SUCCESS;
     };
 
@@ -119,9 +107,9 @@ export function createOdbcFunctions(host){
      * @param {number} type @param {number} input @param {number} out
      */
     const allocHandle = (type, input, out)=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
-            writeU32(out, 0);
+            guest.setPtr(out, 0);
         }
         if (type === SQL_HANDLE_ENV)
         {
@@ -163,12 +151,12 @@ export function createOdbcFunctions(host){
             return SQL_INVALID_HANDLE;
         }
         // A handle with others made under it is still in use.
-        if ([...handles.values()].some(child=>child.parent === (handle >>> 0)))
+        if ([...handles.values()].some(child=>child.parent === handle))
         {
             held.diagnostics = [SEQUENCE];
             return SQL_ERROR;
         }
-        handles.delete(handle >>> 0);
+        handles.delete(handle);
         return SQL_SUCCESS;
     };
 
@@ -194,25 +182,22 @@ export function createOdbcFunctions(host){
      * @param {number} room @param {number} length
      */
     const writeRecord = (record, state, native, message, room, length)=>{
-        if ((state >>> 0) !== 0)
+        if (state !== 0)
         {
-            host.writeMemory(wholeAddress(state), Uint8Array.from([...record.state, '\0']
-                .map(ch=>ch.charCodeAt(0))));
+            guest.writeAnsi(state, record.state);
         }
-        if ((native >>> 0) !== 0)
+        if (native !== 0)
         {
-            writeU32(native, 0);
+            guest.set32(native, 0);
         }
-        if ((length >>> 0) !== 0)
+        if (length !== 0)
         {
-            writeI16(length, record.text.length);
+            guest.set16(length, record.text.length);
         }
         const fits = (room | 0) > record.text.length;
-        if ((message >>> 0) !== 0 && (room | 0) > 0)
+        if (message !== 0 && (room | 0) > 0)
         {
-            const kept = record.text.slice(0, (room | 0) - 1);
-            host.writeMemory(wholeAddress(message), Uint8Array.from([...kept, '\0']
-                .map(ch=>ch.charCodeAt(0) & 0xff)));
+            guest.writeAnsi(message, record.text, room | 0);
         }
         return fits ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
     };
@@ -362,7 +347,7 @@ export function createOdbcFunctions(host){
             /** @param {number[]} args */
             handler: ([environment, connection, statement, state, native, message, room,
                 length])=>{
-                const handle = [statement, connection, environment].find(each=>(each >>> 0) !== 0);
+                const handle = [statement, connection, environment].find(each=>each !== 0);
                 const held = handle === undefined ? null : find(handle);
                 if (!held)
                 {

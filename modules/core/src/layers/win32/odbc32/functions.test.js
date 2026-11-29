@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ODBC32_ORDINALS, createOdbcFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const SQL_SUCCESS = 0;
 const SQL_SUCCESS_WITH_INFO = 1;
@@ -19,18 +20,17 @@ const SQL_HANDLE_STMT = 3;
 const SQL_ATTR_ODBC_VERSION = 200;
 const SQL_OV_ODBC3 = 3;
 
-function machine(){
+/** @param {4 | 8} [pointerSize] */
+function machine(pointerSize = 4){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
-    const fns = createOdbcFunctions({
-        writeMemory: (address, data)=>bytes.set(data, address),
-    });
+    const fns = createOdbcFunctions({ guest: guestOver(bytes, pointerSize) });
     /** @param {string} name @param {number[]} args */
     const call = (name, args)=>/** @type {number} */ (fns[/** @type {keyof typeof fns} */ (name)]
         .handler(args)) | 0;
     /** @param {number} at @param {number} length */
     const text = (at, length)=>String.fromCharCode(...bytes.subarray(at, at + length));
-    return { fns, call, u32: (/** @type {number} */ at)=>view.getUint32(at, true),
+    return { fns, call, view, u32: (/** @type {number} */ at)=>view.getUint32(at, true),
         i16: (/** @type {number} */ at)=>view.getInt16(at, true), text };
 }
 
@@ -99,4 +99,12 @@ test('the export table\'s numbers name the entries Windows exports by them', ()=
     {
         assert.ok(name in fns, `${name} is answered`);
     }
+});
+
+test('in a 64-bit process an SQLHANDLE is answered at eight bytes', ()=>{
+    const { call, u32, view } = machine(8);
+    view.setUint32(0x104, 0xffffffff, true);
+    assert.equal(call('SQLAllocHandle', [SQL_HANDLE_ENV, 0, 0x100]), SQL_SUCCESS);
+    assert.notEqual(u32(0x100), 0);
+    assert.equal(u32(0x104), 0, 'its upper dword');
 });

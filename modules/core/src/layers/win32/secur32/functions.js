@@ -24,8 +24,6 @@
 
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 
 const SEC_E_OK = 0;
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
@@ -52,17 +50,9 @@ const LSA_HANDLE = 0x5e000004;
 
 /**
  * @typedef {Object} SecurityHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  */
-
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
 
 /**
  * An export that answers the same status whatever it is given.
@@ -73,11 +63,8 @@ const answers = (argBytes, status)=>({ argBytes, handler: ()=>status });
 
 /** @param {SecurityHost} host */
 export function createSecur32Functions(host){
+    const { guest } = host;
     let lsaOpen = false;
-
-    /** @param {number} address */
-    const u32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
 
     /**
      * GetUserNameEx in either width: the name into a buffer of `*size`
@@ -92,7 +79,7 @@ export function createSecur32Functions(host){
         handler: ([format, buffer, size])=>{
             const name = (format >>> 0) === NAME_SAM_COMPATIBLE ? `${COMPUTER_NAME}\\${USER_NAME}`
                 : (format >>> 0) === NAME_DISPLAY ? USER_NAME : null;
-            if ((size >>> 0) === 0)
+            if (!size)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -102,17 +89,14 @@ export function createSecur32Functions(host){
                 host.setLastError(ERROR_NONE_MAPPED);
                 return 0;
             }
-            if (u32(size) < name.length + 1 || (buffer >>> 0) === 0)
+            if (guest.u32(size) < name.length + 1 || !buffer)
             {
-                host.writeMemory(wholeAddress(size), dword(name.length + 1));
+                guest.set32(size, name.length + 1);
                 host.setLastError(ERROR_MORE_DATA);
                 return 0;
             }
-            const text = wide
-                ? utf16z(name)
-                : Uint8Array.from(`${name}\0`, c=>c.charCodeAt(0));
-            host.writeMemory(wholeAddress(buffer), text);
-            host.writeMemory(wholeAddress(size), dword(name.length));
+            guest.setText(buffer, name, wide);
+            guest.set32(size, name.length);
             return 1;
         },
     });
@@ -125,9 +109,9 @@ export function createSecur32Functions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([, out])=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
             }
             return SEC_E_SECPKG_NOT_FOUND;
         },
@@ -138,13 +122,13 @@ export function createSecur32Functions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([count, out])=>{
-            if ((count >>> 0) !== 0)
+            if (count !== 0)
             {
-                host.writeMemory(wholeAddress(count), dword(0));
+                guest.set32(count, 0);
             }
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
-                host.writeMemory(wholeAddress(out), dword(0));
+                guest.setPtr(out, 0);
             }
             return SEC_E_OK;
         },
@@ -206,7 +190,7 @@ export function createSecur32Functions(host){
             /** @param {number[]} args */
             handler: ([out])=>{
                 lsaOpen = true;
-                host.writeMemory(wholeAddress(out), dword(LSA_HANDLE));
+                guest.setPtr(out, LSA_HANDLE);
                 return STATUS_SUCCESS;
             },
         },
@@ -216,7 +200,7 @@ export function createSecur32Functions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!lsaOpen || (handle >>> 0) !== LSA_HANDLE)
+                if (!lsaOpen || handle !== LSA_HANDLE)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
@@ -252,11 +236,11 @@ export function createNcryptFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return NTE_INVALID_PARAMETER;
                 }
-                host.writeMemory(wholeAddress(out), dword(0));
+                host.guest.setPtr(out, 0);
                 return NTE_NOT_SUPPORTED;
             },
         },

@@ -3,7 +3,6 @@
  * Licensed under the Mozilla Public License, version 2.0
  * See LICENSE for details
  */
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * syssetup -- of Windows XP's setup library, the registry of OS components:
@@ -30,8 +29,7 @@ const MOST = 0x10000;
 
 /**
  * @typedef {Object} SyssetupHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  */
 
@@ -41,16 +39,11 @@ export function createSyssetupFunctions(host){
     /** @type {Map<string, { data: Uint8Array, exception: Uint8Array }>} */
     const components = new Map();
 
-    /** @param {number} address */
-    const dword = address=>new DataView(host.readMemory(address, 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address */
-    const guidAt = address=>Array.from(host.readMemory(address, 16), byte=>byte
-        .toString(16).padStart(2, '0')).join('');
+    const { guest } = host;
     /** A structure as its first dword sizes it, or null for one too small. @param {number} at */
     const structure = (at, least = 4)=>{
-        const size = dword(at);
-        return size >= least && size <= MOST ? host.readMemory(at, size).slice() : null;
+        const size = guest.u32(at);
+        return size >= least && size <= MOST ? guest.snapshot(at, size) : null;
     };
     /** @param {number} code */
     const fail = code=>{
@@ -67,15 +60,13 @@ export function createSyssetupFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([data, exception])=>{
-                const component = wholeAddress(data) === 0 ? null : structure(wholeAddress(data),
-                    COMPONENT_HEAD);
-                const pack =
-                    wholeAddress(exception) === 0 ? null : structure(wholeAddress(exception));
+                const component = data === 0 ? null : structure(data, COMPONENT_HEAD);
+                const pack = exception === 0 ? null : structure(exception);
                 if (!component || !pack)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                components.set(guidAt(wholeAddress(data) + 4), { data: component,
+                components.set(guest.guid(data + 4), { data: component,
                     exception: pack });
                 return 1;
             },
@@ -86,11 +77,11 @@ export function createSyssetupFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([guid])=>{
-                if (wholeAddress(guid) === 0)
+                if (!guid)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                return components.delete(guidAt(wholeAddress(guid))) ? 1
+                return components.delete(guest.guid(guid)) ? 1
                     : fail(ERROR_FILE_NOT_FOUND);
             },
         },
@@ -108,21 +99,21 @@ export function createSyssetupFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([guid, data, exception])=>{
-                if (wholeAddress(guid) === 0 || wholeAddress(data) === 0
-                    || wholeAddress(exception) === 0)
+                if (!guid || !data
+                    || !exception)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const found = components.get(guidAt(wholeAddress(guid)));
+                const found = components.get(guest.guid(guid));
                 if (!found)
                 {
                     return fail(ERROR_FILE_NOT_FOUND);
                 }
                 for (const [at, kept] of /** @type {[number, Uint8Array][]} */ ([
-                    [wholeAddress(data), found.data], [wholeAddress(exception), found.exception]]))
+                    [data, found.data], [exception, found.exception]]))
                 {
-                    const room = dword(at);
-                    host.writeMemory(at + 4, kept.subarray(4, Math.min(kept.length, room)));
+                    const room = guest.u32(at);
+                    guest.setBytes(at + 4, kept.subarray(4, Math.min(kept.length, room)));
                 }
                 return 1;
             },

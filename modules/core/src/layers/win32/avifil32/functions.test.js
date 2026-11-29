@@ -9,10 +9,11 @@ import assert from 'node:assert/strict';
 import {
     AVIERR_BADHANDLE, AVIERR_FILEOPEN, AVIERR_UNSUPPORTED, createAvifilFunctions,
 } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
-const make = ()=>{
+const make = (/** @type {4 | 8} */ pointerSize = 4)=>{
     const memory = new Uint8Array(64).fill(0xcc);
-    const fns = createAvifilFunctions({ writeMemory: (at, bytes)=>memory.set(bytes, at) });
+    const fns = createAvifilFunctions({ guest: guestOver(memory, pointerSize) });
     const dword = (/** @type {number} */ at)=>new DataView(memory.buffer).getUint32(at, true);
     return { fns, memory, dword };
 };
@@ -68,4 +69,12 @@ test('the reading calls a film player links fail as for a stream nobody holds', 
     assert.equal(fns.AVIStreamGetFrameClose.handler(), AVIERR_BADHANDLE);
     assert.equal(fns.AVISaveOptions.handler(), 0);
     assert.equal(fns.AVISaveOptions.argBytes, 20);
+});
+
+test('in a 64-bit process an interface out is NULL at eight bytes, a count at four', ()=>{
+    const { fns, memory } = make(8);
+    assert.equal(fns.AVIFileOpenA.handler([8, 0x100, 0x1001, 0]), AVIERR_FILEOPEN);
+    assert.deepEqual([...memory.subarray(8, 16)], [0, 0, 0, 0, 0, 0, 0, 0], 'PAVIFILE');
+    assert.equal(fns.AVIStreamRead.handler([0, 0, 1, 0, 0, 24, 32]), AVIERR_BADHANDLE);
+    assert.deepEqual([...memory.subarray(24, 29)], [0, 0, 0, 0, 0xcc], 'a LONG');
 });

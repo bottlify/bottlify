@@ -229,9 +229,6 @@
   "win32/cabinet/functions.js": {
    "accessor writeU32": 1
   },
-  "win32/cfgmgr32/functions.js": {
-   "accessor writeDword": 1
-  },
   "win32/combase/functions.js": {
    "accessor dword": 1,
    "accessor setDword": 1
@@ -271,9 +268,6 @@
    "copy readMemory().slice()": 4,
    "string readString": 1
   },
-  "win32/dsetup/functions.js": {
-   "accessor dword": 1
-  },
   "win32/dwrite/functions.js": {
    "accessor f32": 1,
    "accessor readU16s": 1,
@@ -286,11 +280,6 @@
   "win32/dwrite/sfnt.js": {
    "accessor u16": 1,
    "accessor u32": 1
-  },
-  "win32/dxva2/functions.js": {
-   "accessor putU32": 1,
-   "accessor readU32": 1,
-   "copy readMemory().slice()": 1
   },
   "win32/gdi32/emf.js": {
    "accessor word": 1
@@ -446,24 +435,6 @@
    "accessor writeU32": 1,
    "copy readMemory().slice()": 4
   },
-  "win32/netapi32/workstation.js": {
-   "accessor writeU32": 1
-  },
-  "win32/odbc32/functions.js": {
-   "accessor writeI16": 1,
-   "accessor writeU32": 1
-  },
-  "win32/offline/functions.js": {
-   "accessor u32": 1
-  },
-  "win32/oledlg/functions.js": {
-   "accessor readU32": 1,
-   "copy readMemory().slice()": 1
-  },
-  "win32/power/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/programs/dxsetup.js": {
    "accessor u32": 1
   },
@@ -516,11 +487,6 @@
    "accessor writeI64": 1,
    "copy readMemory().slice()": 1
   },
-  "win32/secur32/functions.js": {
-   "accessor dword": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/setupapi/devices.js": {
    "accessor dword": 1
   },
@@ -534,13 +500,6 @@
   },
   "win32/steamclient/steam-start.js": {
    "accessor u32": 1
-  },
-  "win32/syssetup/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 2
-  },
-  "win32/uiautomationcore/functions.js": {
-   "accessor putU32": 1
   },
   "win32/urlmon/monikers.js": {
    "accessor readU32": 1,
@@ -561,7 +520,6 @@
    "copy readMemory().slice()": 1
   },
   "win32/version/functions.js": {
-   "accessor dword": 1,
    "accessor u16": 1,
    "string wide": 1
   },
@@ -613,7 +571,6 @@
    "accessor u32": 1
   },
   "win32/winspool/functions.js": {
-   "accessor writeDword": 1,
    "string readString": 1
   }
  }

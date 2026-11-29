@@ -10,7 +10,6 @@ import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { verLanguageName } from '../kernel32/languages.js';
 import { DISPLAY_DRIVER } from '../user32/display.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 
 /**
@@ -87,10 +86,7 @@ const FIXED_FILE_VERSION_LS = 12;
 
 /**
  * @typedef {Object} VersionHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
- * @property {(address: number, maxLength: number) => string} [readWideString]
+ * @property {import('../common/guest.js').Guest} guest
  *           For the W spellings; without it they read an empty path.
  * @property {(code: number) => void} setLastError
  * @property {(thread: unknown, code: number) => void} [setLastErrorFor]
@@ -228,11 +224,6 @@ const ERROR_RESOURCE_TYPE_NOT_FOUND = 1813;
 
 /** @param {Uint8Array} block @param {number} at */
 const u16 = (block, at)=>block[at] | block[at + 1] << 8;
-
-/** @param {number} value */
-const dword = value=>new Uint8Array([
-    value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-]);
 
 /** Rounds up to the next dword, which every part of this structure sits on. */
 const aligned = (/** @type {number} */ at)=>at + 3 & ~3;
@@ -382,6 +373,7 @@ export function versionStringOf(block, key){
  * @param {VersionHost} host
  */
 export function createVersionFunctions(host){
+    const { guest } = host;
     /**
      * Continues with an answer that may still be on its way, as a file's
      * version is while its bytes are.
@@ -503,11 +495,9 @@ export function createVersionFunctions(host){
     // A NULL string is the empty one: a path that names no file, the root
     // of a version block.
     /** @param {number} address */
-    const narrow = address=>((address >>> 0) === 0 ? ''
-        : host.readCString(wholeAddress(address), WHOLE_NAME));
+    const narrow = address=>(address === 0 ? '' : guest.cstr(address, WHOLE_NAME));
     /** @param {number} address */
-    const wide = address=>((address >>> 0) === 0 ? ''
-        : host.readWideString?.(address >>> 0, WHOLE_NAME * 2) ?? '');
+    const wide = address=>(address === 0 ? '' : guest.wstr(address, WHOLE_NAME * 2));
 
     /**
      * GetFileVersionInfoSize, for either spelling: the block and the room its
@@ -516,12 +506,12 @@ export function createVersionFunctions(host){
      * @param {string} path @param {number} handle
      */
     const sizeOf = (path, handle)=>{
-        if ((handle >>> 0) !== 0)
+        if (handle !== 0)
         {
             // Documented as always zero, and a caller passes it back to
             // GetFileVersionInfo, so leaving it unwritten leaves it whatever
             // the caller's stack happened to hold.
-            host.writeMemory(wholeAddress(handle), dword(0));
+            guest.set32(handle, 0);
         }
         return after(resourceFor(path, errorSetter()), resource=>
             (resource ? resource.length + scratchFor(resource.length) : 0));
@@ -547,10 +537,10 @@ export function createVersionFunctions(host){
                 fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
                 return 0;
             }
-            host.writeMemory(wholeAddress(data), resource);
+            guest.setBytes(data, resource);
             if (ansi && (length >>> 0) >= resource.length + scratchFor(resource.length))
             {
-                host.writeMemory(wholeAddress(data) + resource.length, ROOM_MARK);
+                guest.setBytes(data + resource.length, ROOM_MARK);
             }
             return 1;
         });
@@ -567,14 +557,13 @@ export function createVersionFunctions(host){
         // The head says how long the block is, and the block has to be read
         // whole before it can be walked -- reading the head alone and asking
         // it to parse itself fails its own bounds check.
-        const base = wholeAddress(blockAddress);
-        const head = host.readMemory(base, 2);
-        const total = head[0] | head[1] << 8;
+        const base = blockAddress;
+        const total = guest.u16(base);
         if (total < 6)
         {
             return 0;
         }
-        const block = host.readMemory(base, total);
+        const block = guest.snapshot(base, total);
 
         const path = subBlock.split('\\').filter(step=>step.length > 0);
         const node = find(block, path);
@@ -617,14 +606,13 @@ export function createVersionFunctions(host){
             }
             const text = new Uint8Array(node.valueLength);
             text.set(encodeAnsi(units));
-            const mark = host.readMemory(base + total, ROOM_MARK.length);
+            const mark = guest.view(base + total, ROOM_MARK.length);
             const roomy = mark.every((byte, index)=>byte === ROOM_MARK[index]);
             answer = roomy ? base + total + ROOM_MARK.length + (node.value >>> 1) : answer;
-            host.writeMemory(answer, text);
+            guest.setBytes(answer, text);
         }
-        host.writeMemory(wholeAddress(buffer), dword(answer));
-        host.writeMemory(wholeAddress(length),
-            dword(isRoot ? FIXED_FILE_INFO_SIZE : node.valueLength));
+        guest.setPtr(buffer, answer);
+        guest.set32(length, isRoot ? FIXED_FILE_INFO_SIZE : node.valueLength);
         return 1;
     };
 
@@ -640,18 +628,17 @@ export function createVersionFunctions(host){
      * @returns {number} VFF_BUFFTOOSMALL when the buffer was short, else 0
      */
     const writeDirectory = (buffer, lengthAt, text)=>{
-        if ((lengthAt >>> 0) === 0)
+        if (!lengthAt)
         {
             return 0;
         }
-        const room = host.readMemory(wholeAddress(lengthAt), 4);
-        const have = (room[0] | room[1] << 8 | room[2] << 16 | room[3] << 24) >>> 0;
+        const have = guest.u32(lengthAt);
         const needed = text.length + 1;
-        if ((buffer >>> 0) !== 0 && have > 0)
+        if (buffer !== 0 && have > 0)
         {
-            host.writeMemory(wholeAddress(buffer), encodeAnsi(`${text.slice(0, have - 1)}\0`));
+            guest.writeAnsi(buffer, text, have);
         }
-        host.writeMemory(wholeAddress(lengthAt), dword(needed));
+        guest.set32(lengthAt, needed);
         return needed > have ? VFF_BUFFTOOSMALL : 0;
     };
 
@@ -663,9 +650,9 @@ export function createVersionFunctions(host){
          * translation names, spelled for the user.
          */
         VerLanguageNameA: verLanguageName((address, text)=>
-            host.writeMemory(address, encodeAnsi(text))),
+            guest.setBytes(address, encodeAnsi(text))),
         VerLanguageNameW: verLanguageName((address, text)=>{
-            host.writeMemory(address, utf16(text));
+            guest.setBytes(address, utf16(text));
         }),
 
         /**
@@ -820,7 +807,7 @@ export function createVersionFunctions(host){
 
                 // No name, or a drive that is not there, is a source that
                 // cannot be read.
-                const stat = wholeAddress(srcName) === 0 || wholeAddress(destName) === 0 ? null
+                const stat = !srcName || !destName ? null
                     : statOrNull(source);
                 if (!stat || !stat.exists || stat.isDirectory)
                 {
@@ -857,13 +844,13 @@ export function createVersionFunctions(host){
                     // The temp-file out-parameters name no temp file, because
                     // none was left: an empty string and a length of zero, which
                     // is what a caller reads when the install completed on its own.
-                    if (wholeAddress(tmpFile) !== 0)
+                    if (tmpFile !== 0)
                     {
-                        host.writeMemory(wholeAddress(tmpFile), new Uint8Array([0]));
+                        guest.set8(tmpFile, 0);
                     }
-                    if (wholeAddress(tmpLen) !== 0)
+                    if (tmpLen !== 0)
                     {
-                        host.writeMemory(wholeAddress(tmpLen), dword(0));
+                        guest.set32(tmpLen, 0);
                     }
                     return 0;
                 };

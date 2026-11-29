@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * oledlg - the OLE user interface library: the standard dialogs for inserting,
@@ -70,9 +69,7 @@ const STRUCTURE_SIZES = {
 
 /**
  * @typedef {Object} OledlgHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {4 | 8} [pointerSize]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {() => Record<string, any>} user32  USER32's table, whose menu calls build the
  *           verb menu: asked for at the call, as it is made after this one.
  * @property {(bytes: Uint8Array, use: (address: number) => any) => any} lent
@@ -98,11 +95,8 @@ export const OLEDLG_ORDINALS = Object.freeze({
  * @returns {Record<string, any>}
  */
 export function createOledlgFunctions(host){
-    const pointer = host.pointerSize ?? 4;
-
-    /** @param {number} address */
-    const readU32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
+    const { guest } = host;
+    const pointer = guest.pointerSize;
 
     /**
      * A dialog's entry: its structure checked, then Cancel, the dialog not shown.
@@ -116,11 +110,11 @@ export function createOledlgFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([structure])=>{
-                if ((structure >>> 0) === 0)
+                if (!structure)
                 {
                     return OLEUI_ERR_STRUCTURENULL;
                 }
-                if (readU32(structure) !== size)
+                if (guest.u32(structure) !== size)
                 {
                     return OLEUI_ERR_CBSTRUCTINCORRECT;
                 }
@@ -145,11 +139,11 @@ export function createOledlgFunctions(host){
         argBytes: 36,
         /** @param {number[]} args */
         handler: ([object, , menu, position, , , , , cascade])=>{
-            if ((cascade >>> 0) !== 0)
+            if (cascade !== 0)
             {
-                host.writeMemory(wholeAddress(cascade), new Uint8Array(pointer));
+                guest.setPtr(cascade, 0);
             }
-            if ((menu >>> 0) !== 0)
+            if (menu !== 0)
             {
                 const user32 = host.user32();
                 user32.DeleteMenu.handler([menu, position, MF_BYPOSITION]);
@@ -157,7 +151,7 @@ export function createOledlgFunctions(host){
                 host.lent(textOf(OBJECT_ITEM, wide), at=>user32[name].handler([menu, position,
                     MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, at]));
             }
-            if ((object >>> 0) !== 0)
+            if (object !== 0)
             {
                 host.divergence?.(wide ? 'OleUIAddVerbMenuW' : 'OleUIAddVerbMenuA',
                     'the object\'s verbs are not listed: a greyed "Object" item stands in');

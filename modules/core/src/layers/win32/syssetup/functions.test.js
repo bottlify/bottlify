@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createSyssetupFunctions } from './functions.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
@@ -23,8 +24,7 @@ function setup(){
     /** @type {number[]} */
     const errors = [];
     const fns = /** @type {any} */ (createSyssetupFunctions({
-        readMemory: (at, length)=>memory.subarray(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
+        guest: guestOver(memory),
         setLastError: code=>errors.push(code),
     }));
     return { memory, view, errors, fns };
