@@ -7,73 +7,51 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdvpackFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
+
+const none = guestOver(new Uint8Array(16));
 import { HKEY_CLASSES_ROOT, REG_EXPAND_SZ, REG_SZ, createHive } from '../advapi32/registry.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 
 test('IsNTAdmin says whether the account is in BUILTIN\\Administrators', ()=>{
-    assert.equal(createAdvpackFunctions({ isAdministrator: ()=>true }).IsNTAdmin.handler(), 1);
-    assert.equal(createAdvpackFunctions({ isAdministrator: ()=>false }).IsNTAdmin.handler(), 0);
-    assert.equal(createAdvpackFunctions({ isAdministrator: ()=>true }).IsNTAdmin.argBytes, 8,
-        'two reserved arguments, popped by the callee');
+    /** @param {boolean} administrator */
+    const admin = administrator=>createAdvpackFunctions({ isAdministrator: ()=>administrator,
+        guest: none }).IsNTAdmin;
+    assert.equal(admin(true).handler(), 1);
+    assert.equal(admin(false).handler(), 0);
+    assert.equal(admin(true).argBytes, 8, 'two reserved arguments, popped by the callee');
 });
 
 /**
  * A library mapped at BASE with a REGINST INF among its resources, and memory
- * holding a string table its DllRegisterServer would hand over.
+ * holding a string table its DllRegisterServer would hand over, laid out at
+ * the process's width; the memory begins at BASE.
  *
  * @param {string} inf @param {[string, string][]} table @param {boolean} [wide]
+ * @param {4 | 8} [pointerSize] @param {number} [BASE]
  */
-function library(inf, table, wide = false){
-    const BASE = 0x10000000;
+function library(inf, table, wide = false, pointerSize = 4, BASE = 0x10000000){
     const memory = new Uint8Array(0x10000);
-    const MEMORY = 0x20000;
+    const guest = guestOver(memory, pointerSize, [], 0, BASE);
     const bytes = new TextEncoder().encode(inf);
     memory.set(bytes, 0x100);
-    let next = 0x8000;
+    let next = BASE + 0x8000;
     /** @param {string} text */
     const put = text=>{
         const at = next;
-        for (let index = 0; index < text.length; index++)
-        {
-            if (wide)
-            {
-                memory[at + index * 2] = text.charCodeAt(index);
-            }
-            else
-            {
-                memory[at + index] = text.charCodeAt(index);
-            }
-        }
+        guest.setText(at, text, wide);
         next += (text.length + 1) * (wide ? 2 : 1) + 4;
-        return MEMORY + at;
+        return at;
     };
-    const view = new DataView(memory.buffer);
-    view.setUint32(0x7000, table.length, true);
-    view.setUint32(0x7004, MEMORY + 0x7100, true);
+    // STRTABLE, then its STRENTRY pairs, each a pointer wide.
+    guest.set32(BASE + 0x7000, table.length);
+    guest.setPtr(BASE + 0x7000 + pointerSize, BASE + 0x7100);
     table.forEach(([name, value], index)=>{
-        view.setUint32(0x7100 + index * 8, put(name), true);
-        view.setUint32(0x7104 + index * 8, put(value), true);
+        guest.setPtr(BASE + 0x7100 + index * 2 * pointerSize, put(name));
+        guest.setPtr(BASE + 0x7100 + (index * 2 + 1) * pointerSize, put(value));
     });
     const section = put('Reg');
     const unregister = put('Unreg');
-    /** @param {number} address @param {number} length */
-    const read = (address, length)=>(address >= BASE
-        ? memory.subarray(address - BASE, address - BASE + length)
-        : memory.subarray(address - MEMORY, address - MEMORY + length));
-    /** @param {number} address @param {number} max @param {number} unit */
-    const text = (address, max, unit)=>{
-        let out = '';
-        for (let at = address - MEMORY; out.length < max; at += unit)
-        {
-            const code = unit === 2 ? memory[at] | memory[at + 1] << 8 : memory[at];
-            if (code === 0)
-            {
-                break;
-            }
-            out += String.fromCharCode(code);
-        }
-        return out;
-    };
     const hive = createHive();
     /** @type {string[]} */
     const said = [];
@@ -85,12 +63,10 @@ function library(inf, table, wide = false){
             && name === 'REGINST' ? { rva: 0x100, size: bytes.length } : null),
         moduleBase: instance=>(instance === BASE ? BASE : 0),
         modulePath: ()=>'C:\\WINDOWS\\system32\\server.dll',
-        readMemory: read,
-        readCString: (address, max)=>text(address, max, 1),
-        readWideString: (address, max)=>text(address, max, 2),
+        guest,
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     });
-    return { BASE, functions, hive, said, table: MEMORY + 0x7000, section, unregister };
+    return { BASE, functions, hive, said, table: BASE + 0x7000, section, unregister };
 }
 
 const SERVER_INF = `[Version]
@@ -161,3 +137,11 @@ test('RegInstall\'s other sections undo it, and a module with no INF or no such 
             missing.table]) >>> 0, E_FAIL, 'no such section');
         assert.match(missing.said.join('\n'), /no section \[Reg\]/);
     });
+
+test('a 64-bit library past 4 GiB hands its STRTABLE over with eight-byte pointers', ()=>{
+    const { BASE, functions, hive, table, section } = library(SERVER_INF,
+        [['MODEL', 'Both'], ['NAME', 'From the table']], true, 8, 0x180000000);
+    assert.equal(functions.RegInstallW.handler([BASE, section, table]), 0, 'S_OK');
+    assert.deepEqual(valueAt(hive, 'CLSID\\{11111111-2222-3333-4444-555555555555}', ''),
+        { type: REG_SZ, text: 'From the table\0' });
+});

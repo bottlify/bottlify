@@ -5108,9 +5108,7 @@ export function createWin32Module(){
                         modules.findResource?.(instance, type, name) ?? null,
                     moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
                     modulePath,
-                    readMemory,
-                    readCString,
-                    readWideString,
+                    guest,
                     divergence: config?.divergence,
                 }),
 

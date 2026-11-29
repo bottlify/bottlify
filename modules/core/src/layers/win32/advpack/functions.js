@@ -19,7 +19,7 @@
 import { infText, parseInf } from '../setupapi/inf.js';
 import { standardDirids } from '../setupapi/dirids.js';
 import { installRegistry } from '../setupapi/registry.js';
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005;
@@ -40,19 +40,28 @@ const CARRIED_OUT = new Set(['addreg', 'delreg']);
  *     => { rva: number, size: number } | null} [findResource]
  * @property {(instance: number) => number} [moduleBase]
  * @property {(module: number) => string | null} [modulePath]  As GetModuleFileName answers.
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
- * @property {(address: number, maxLength: number) => string} [readCString]
- * @property {(address: number, maxLength: number) => string} [readWideString]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
 /** The longest text a string table entry is read to. */
 const MAX_ENTRY = 0x1000;
+/** STRTABLE: a count and its entries; STRENTRY: a name and its value. */
+const STRTABLE = struct([['cEntries', 'u32'], ['pse', 'ptr']]);
+const STRENTRY = struct([['pszName', 'ptr'], ['pszValue', 'ptr']]);
 
 /**
  * @param {AdvpackHost} host
  */
 export function createAdvpackFunctions(host){
+    const { guest } = host;
+    /**
+     * A string the caller names, in its width; NULL is the empty one.
+     *
+     * @param {number} pointer @param {boolean} wide
+     */
+    const stringAt = (pointer, wide)=>(pointer === 0 ? ''
+        : guest.text(pointer, wide, wide ? MAX_ENTRY * 2 : MAX_ENTRY));
     /**
      * The strings RegInstall defines before the library's own: the module's
      * path, the same with the Windows directory written as %SystemRoot% --
@@ -79,16 +88,14 @@ export function createAdvpackFunctions(host){
      * @returns {[string, string][]}
      */
     const tableEntries = (table, wide)=>{
-        if ((table >>> 0) === 0 || !host.readMemory)
+        if (!table)
         {
             return [];
         }
-        const head = new DataView(host.readMemory(wholeAddress(table), 8).slice().buffer);
-        const count = head.getUint32(0, true);
-        const entries = head.getUint32(4, true);
-        const read = (/** @type {number} */ pointer)=>((pointer >>> 0) === 0 ? ''
-            : wide ? host.readWideString?.(pointer >>> 0, MAX_ENTRY * 2) ?? ''
-                : host.readCString?.(pointer >>> 0, MAX_ENTRY) ?? '');
+        const T = STRTABLE.at(guest.pointerSize);
+        const E = STRENTRY.at(guest.pointerSize);
+        const count = guest.u32(table + T.cEntries);
+        const entries = guest.ptr(table + T.pse);
         /** @type {[string, string][]} */
         const found = [];
         if (entries === 0)
@@ -97,8 +104,9 @@ export function createAdvpackFunctions(host){
         }
         for (let index = 0; index < Math.min(count, 0x10000); index++)
         {
-            const pair = new DataView(host.readMemory(entries + index * 8, 8).slice().buffer);
-            found.push([read(pair.getUint32(0, true)), read(pair.getUint32(4, true))]);
+            const entry = entries + index * E.SIZE;
+            found.push([stringAt(guest.ptr(entry + E.pszName), wide),
+                stringAt(guest.ptr(entry + E.pszValue), wide)]);
         }
         return found;
     };
@@ -111,16 +119,16 @@ export function createAdvpackFunctions(host){
      */
     const regInstall = (module, sectionName, table)=>{
         const say = (/** @type {string} */ detail)=>host.divergence?.('RegInstall', detail);
-        const found = host.findResource?.(module >>> 0, 'REGINST', 'REGINST') ?? null;
-        const base = host.moduleBase?.(module >>> 0) ?? 0;
-        if (!found || base === 0 || !host.readMemory || !host.hive)
+        const found = host.findResource?.(module, 'REGINST', 'REGINST') ?? null;
+        const base = host.moduleBase?.(module) ?? 0;
+        if (!found || base === 0 || !host.hive)
         {
             say('the module carries no REGINST resource');
             return E_FAIL;
         }
-        const path = host.modulePath?.(module >>> 0) ?? '';
+        const path = host.modulePath?.(module) ?? '';
         const systemRoot = host.folders?.Windows ?? '';
-        const parsed = parseInf(infText(host.readMemory(base + found.rva, found.size).slice()), {
+        const parsed = parseInf(infText(guest.snapshot(base + found.rva, found.size)), {
             dirid: host.folders ? standardDirids(host.folders) : undefined,
             // The library's own entries are written last, over the predefined.
             strings: new Map([...predefined(path, systemRoot), ...table]),
@@ -151,16 +159,12 @@ export function createAdvpackFunctions(host){
         return S_OK;
     };
 
-    /** @param {number} pointer @param {boolean} wide */
-    const sectionAt = (pointer, wide)=>((pointer >>> 0) === 0 ? ''
-        : wide ? host.readWideString?.(pointer >>> 0, MAX_ENTRY * 2) ?? ''
-            : host.readCString?.(pointer >>> 0, MAX_ENTRY) ?? '');
 
     /** @type {{ argBytes: number, handler: (args: number[]) => number }} */
     const regInstallA = {
         argBytes: 12,
         handler: ([module, section, table])=>
-            regInstall(module, sectionAt(section, false), tableEntries(table, false)),
+            regInstall(module, stringAt(section, false), tableEntries(table, false)),
     };
 
     return {
@@ -186,7 +190,7 @@ export function createAdvpackFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([module, section, table])=>
-                regInstall(module, sectionAt(section, true), tableEntries(table, true)),
+                regInstall(module, stringAt(section, true), tableEntries(table, true)),
         },
     };
 }

@@ -218,7 +218,7 @@
    "accessor dword": 1
   },
   "win32/advpack/functions.js": {
-   "copy readMemory().slice()": 3
+   "string stringAt": 1
   },
   "win32/cabinet/fci.js": {
    "accessor readU16": 1,
