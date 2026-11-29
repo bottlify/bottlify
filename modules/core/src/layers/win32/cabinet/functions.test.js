@@ -11,6 +11,7 @@ import { COMPRESSION } from './cabinet.js';
 import { buildCabinet } from './cabinet.fixture.js';
 import { FDIERROR, FDINT, createCabinetFunctions } from './functions.js';
 import { windowsVersion } from '../kernel32/versions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length }, (_, at)=>(at * 13 + seed) % 247);
@@ -20,15 +21,29 @@ const ENTRIES = { alloc: 0x1000, free: 0x1004, open: 0x1008, read: 0x100c, write
     close: 0x1014, seek: 0x1018, notify: 0x101c };
 
 /**
+ * FDINOTIFICATION's fields as fdi.h lays them out at each width, written here
+ * from the header, apart from the code's own declaration: what a program reads.
+ */
+const NOTIFICATION = {
+    4: { cb: 0, psz1: 4, psz2: 8, psz3: 12, pv: 16, hf: 20, attribs: 28, setID: 30, iCabinet: 32,
+        iFolder: 34 },
+    8: { cb: 0, psz1: 8, psz2: 16, psz3: 24, pv: 32, hf: 40, attribs: 52, setID: 54, iCabinet: 56,
+        iFolder: 58 },
+};
+
+/**
  * The guest: a block of memory, and the callbacks a program hands FDI, each
  * a function here reached by its address. The cabinet is a file the program
  * "opens" by name; what it is told to write is collected by handle.
  *
  * @param {Uint8Array} cabinet
  * @param {(kind: number, fields: Record<string, any>) => number} [onNotify]
+ * @param {4 | 8} [pointerSize]
  */
-function setup(cabinet, onNotify){
+function setup(cabinet, onNotify, pointerSize = 4){
     const memory = new Uint8Array(0x40000);
+    const guest = guestOver(memory, pointerSize);
+    const place = NOTIFICATION[pointerSize];
     let top = 0x2000;
     /** @type {Map<number, Uint8Array[]>} */
     const written = new Map();
@@ -49,12 +64,7 @@ function setup(cabinet, onNotify){
     };
     const calls = [];
     const host = {
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            memory.subarray(address, address + length),
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-            memory.set(bytes, address);
-        },
-        readCString: (/** @type {number} */ address)=>text(address),
+        guest,
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;
@@ -111,17 +121,20 @@ function setup(cabinet, onNotify){
                 case ENTRIES.notify:
                 {
                     const [kind, address] = args;
+                    /** @param {number} field */
+                    const name = field=>(guest.ptr(address + field) === 0 ? ''
+                        : text(guest.ptr(address + field)));
                     const fields = {
-                        cb: view.getInt32(address, true),
-                        psz1: view.getUint32(address + 4, true) === 0 ? '' : text(
-                            view.getUint32(address + 4, true)),
-                        psz2: view.getUint32(address + 8, true) === 0 ? '' : text(
-                            view.getUint32(address + 8, true)),
-                        pv: view.getUint32(address + 16, true),
-                        hf: view.getInt32(address + 20, true),
-                        attribs: view.getUint16(address + 28, true),
-                        setId: view.getUint16(address + 30, true),
-                        iFolder: view.getUint16(address + 34, true),
+                        cb: guest.i32(address + place.cb),
+                        psz1: name(place.psz1),
+                        psz2: name(place.psz2),
+                        psz3: name(place.psz3),
+                        pv: guest.ptr(address + place.pv),
+                        hf: guest.i32(address + place.hf),
+                        attribs: guest.u16(address + place.attribs),
+                        setId: guest.u16(address + place.setID),
+                        iCabinet: guest.u16(address + place.iCabinet),
+                        iFolder: guest.u16(address + place.iFolder),
                     };
                     notifications.push([kind, fields]);
                     if (onNotify)
@@ -248,10 +261,7 @@ test('DllGetVersion answers the machine\'s own build on the NT platform, in eith
     const memory = new Uint8Array(0x100);
     const view = new DataView(memory.buffer);
     const fns = createCabinetFunctions(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, at),
+        guest: guestOver(memory),
         windows: windowsVersion('win7'),
     }));
     view.setUint32(0x10, 20, true);
@@ -266,3 +276,25 @@ test('DllGetVersion answers the machine\'s own build on the NT platform, in eith
     assert.equal(fns.DllGetVersion.handler([0x80]), 0x80070057 | 0, 'another size refused');
     assert.equal(fns.DllGetVersion.handler([0]), 0x80070057 | 0, 'no structure refused');
 });
+
+test('each notification is laid out as fdi.h has it, at either width: its set and number in place',
+    async()=>{
+        // CABINET_INFO wrote setID and iCabinet at 28 and 30, attribs' and
+        // setID's places: a program read the cabinet's number as its set.
+        for (const pointerSize of /** @type {const} */ ([4, 8]))
+        {
+            const cabinet = sample();
+            new DataView(cabinet.buffer).setUint16(32, 0x1234, true);
+            new DataView(cabinet.buffer).setUint16(34, 3, true);
+            const { fns, ctx, notifications } = setup(cabinet, undefined, pointerSize);
+            assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0,
+                0x77]), 1);
+            const [info, copy, close] = notifications.map(([, fields])=>fields);
+            assert.deepEqual([info.setId, info.iCabinet, info.psz3, info.pv],
+                [0x1234, 3, 'C:\\dir\\', 0x77], `${pointerSize}: CABINET_INFO`);
+            assert.deepEqual([copy.cb, copy.psz1, copy.setId, copy.iCabinet, copy.pv],
+                [30000, 'a.bin', 0x1234, 3, 0x77], `${pointerSize}: COPY_FILE`);
+            assert.deepEqual([close.psz1, close.hf, close.pv], ['a.bin', 7, 0x77],
+                `${pointerSize}: CLOSE_FILE_INFO`);
+        }
+    });

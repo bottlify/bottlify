@@ -26,7 +26,7 @@
 
 import { cabinetChecksum, COMPRESSION } from './cabinet.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
+import { CCAB_LAYOUT, ERF } from './structs.js';
 
 /** FCIERR values an ERF's erfOper carries. */
 export const FCIERR = Object.freeze({
@@ -43,8 +43,10 @@ const statusCabinet = 2;
 const BLOCK = 32768;
 
 /** CCAB's fields (fci.h, packed to four): sizes, reserves, numbers, then the names. */
-const CCAB = Object.freeze({ CB: 0, RESERVE_HEADER: 8, RESERVE_FOLDER: 12, RESERVE_DATA: 16,
-    ICAB: 20, IDISK: 24, SETID: 32, DISK: 34, CAB: 290, CAB_PATH: 546, NAME: 256 });
+/** CCAB: no pointers, one layout at either width. */
+const CCAB = CCAB_LAYOUT.at(4);
+/** CCAB's names, a char[256] each. */
+const NAME = 256;
 
 /** _A_EXEC: the file is to be run when extracted. */
 const A_EXEC = 0x40;
@@ -184,9 +186,7 @@ export async function writeCabinet(spec){
 
 /**
  * @typedef {Object} FciHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {(entry: number, args: number[], thread?: any) => number | Promise<number>} call
@@ -212,15 +212,7 @@ export function createFciFunctions(host){
     const contexts = new Map();
     let next = 0x0fc10001;
 
-    /** @param {number} address */
-    const readU32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Uint32Array.of(value >>> 0).buffer));
-    /** @param {number} address */
-    const readU16 = address=>new DataView(host.readMemory(wholeAddress(address), 2).slice().buffer)
-        .getUint16(0, true);
+    const { guest } = host;
 
     /**
      * The ERF the program gave: what went wrong, and FALSE.
@@ -228,11 +220,11 @@ export function createFciFunctions(host){
      * @param {number} erf @param {number} code @param {number} [type]  The C runtime's errno.
      */
     const fail = (erf, code, type = 0)=>{
-        if ((erf >>> 0) !== 0)
+        if (erf)
         {
-            writeU32(erf, code);
-            writeU32(erf + 4, type);
-            writeU32(erf + 8, code === FCIERR.NONE ? 0 : 1);
+            guest.set32(erf + ERF.erfOper, code);
+            guest.set32(erf + ERF.erfType, type);
+            guest.set32(erf + ERF.fError, code === FCIERR.NONE ? 0 : 1);
         }
         return 0;
     };
@@ -258,7 +250,7 @@ export function createFciFunctions(host){
             string(text){
                 const bytes = encodeAnsi(`${text}\0`);
                 const at = this.block(bytes.length);
-                host.writeMemory(at, bytes);
+                guest.setBytes(at, bytes);
                 return at;
             },
             release(){
@@ -283,22 +275,21 @@ export function createFciFunctions(host){
      */
     const flush = async(context, progress, thread)=>{
         closeFolder(context);
-        const ccab = new DataView(host.readMemory(context.ccab, CCAB.CAB_PATH + CCAB.NAME)
-            .slice().buffer);
-        const cut = (/** @type {number} */ at)=>host.readCString(context.ccab + at, CCAB.NAME);
+        const ccab = context.ccab;
+        const cut = (/** @type {number} */ name)=>guest.cstr(ccab + name, NAME);
         const bytes = await writeCabinet({
-            setID: ccab.getUint16(CCAB.SETID, true), iCabinet: ccab.getInt32(CCAB.ICAB, true),
-            reserve: { header: ccab.getUint32(CCAB.RESERVE_HEADER, true),
-                folder: ccab.getUint32(CCAB.RESERVE_FOLDER, true),
-                data: ccab.getUint32(CCAB.RESERVE_DATA, true) },
+            setID: guest.u16(ccab + CCAB.setID), iCabinet: guest.i32(ccab + CCAB.iCab),
+            reserve: { header: guest.u32(ccab + CCAB.cbReserveCFHeader),
+                folder: guest.u32(ccab + CCAB.cbReserveCFFolder),
+                data: guest.u32(ccab + CCAB.cbReserveCFData) },
             folders: context.folders,
         });
-        if (bytes.length > ccab.getUint32(CCAB.CB, true))
+        if (bytes.length > guest.u32(ccab + CCAB.cb))
         {
             host.divergence?.('FCIFlushCabinet', 'the cabinet is larger than CCAB.cb asks, '
                 + 'and a set of cabinets is not made');
         }
-        if ((progress >>> 0) !== 0
+        if (progress
             && ((await host.call(progress, [statusCabinet, bytes.length, bytes.length,
                 context.pv], thread)) | 0) === -1)
         {
@@ -308,8 +299,8 @@ export function createFciFunctions(host){
         try
         {
             const err = memory.block(4);
-            const file = (await host.call(context.open, [memory.string(cut(CCAB.CAB_PATH)
-                + cut(CCAB.CAB)), O_CABINET, S_READ_WRITE, err, context.pv], thread)) | 0;
+            const file = (await host.call(context.open, [memory.string(cut(CCAB.szCabPath)
+                + cut(CCAB.szCab)), O_CABINET, S_READ_WRITE, err, context.pv], thread)) | 0;
             if (file === -1)
             {
                 return FCIERR.CAB_FILE;
@@ -318,7 +309,7 @@ export function createFciFunctions(host){
             for (let at = 0; at < bytes.length; at += CHUNK)
             {
                 const part = bytes.subarray(at, at + CHUNK);
-                host.writeMemory(buffer, part);
+                guest.setBytes(buffer, part);
                 const wrote = (await host.call(context.write, [file, buffer, part.length, err,
                     context.pv], thread)) | 0;
                 if (wrote !== part.length)
@@ -357,24 +348,22 @@ export function createFciFunctions(host){
             handler: ([erf, placed, alloc, free, open, read, write, close, seek, remove,
                 temp, ccab, pv])=>{
                 if ([placed, alloc, free, open, read, write, close, seek, remove, temp, ccab]
-                    .some(entry=>(entry >>> 0) === 0) || wholeAddress(erf) === 0)
+                    .some(entry=>!entry) || !erf)
                 {
                     return fail(erf, FCIERR.NONE);
                 }
-                const copy = host.allocate(CCAB.CAB_PATH + CCAB.NAME);
+                const copy = host.allocate(CCAB.SIZE);
                 if (!copy)
                 {
                     return fail(erf, FCIERR.ALLOC_FAIL);
                 }
-                host.writeMemory(copy, host.readMemory(wholeAddress(ccab),
-                    CCAB.CAB_PATH + CCAB.NAME)
-                    .slice());
+                guest.setBytes(copy, guest.snapshot(ccab, CCAB.SIZE));
                 const handle = next++;
-                contexts.set(handle, { erf: wholeAddress(erf), placed: wholeAddress(placed),
-                    open: wholeAddress(open),
-                    read: wholeAddress(read), write: wholeAddress(write),
-                    close: wholeAddress(close), ccab: copy,
-                    pv: wholeAddress(pv), folders: [], folder: null });
+                contexts.set(handle, { erf: erf, placed: placed,
+                    open: open,
+                    read: read, write: write,
+                    close: close, ccab: copy,
+                    pv: pv, folders: [], folder: null });
                 fail(erf, FCIERR.NONE);
                 return handle;
             },
@@ -407,12 +396,12 @@ export function createFciFunctions(host){
                         + 'made, not LZX or Quantum');
                     return fail(context.erf, FCIERR.BAD_COMPR_TYPE);
                 }
-                if (wholeAddress(sourcePointer) === 0 || wholeAddress(namePointer) === 0
-                    || wholeAddress(openInfo) === 0)
+                if (!sourcePointer || !namePointer
+                    || !openInfo)
                 {
                     return fail(context.erf, FCIERR.OPEN_SRC);
                 }
-                const name = host.readCString(wholeAddress(namePointer), 256);
+                const name = guest.cstr(namePointer, 256);
                 const thread = host.callerThread();
                 return (async()=>{
                     const memory = scratch();
@@ -422,12 +411,12 @@ export function createFciFunctions(host){
                         const time = memory.block(2);
                         const attribs = memory.block(2);
                         const err = memory.block(4);
-                        const file = (await host.call(wholeAddress(openInfo),
-                            [wholeAddress(sourcePointer), date,
+                        const file = (await host.call(openInfo,
+                            [sourcePointer, date,
                                 time, attribs, err, context.pv], thread)) | 0;
                         if (file === -1)
                         {
-                            return fail(context.erf, FCIERR.OPEN_SRC, readU32(err));
+                            return fail(context.erf, FCIERR.OPEN_SRC, guest.u32(err));
                         }
                         const buffer = memory.block(CHUNK);
                         /** @type {Uint8Array[]} */
@@ -439,13 +428,13 @@ export function createFciFunctions(host){
                             if (got < 0)
                             {
                                 await host.call(context.close, [file, err, context.pv], thread);
-                                return fail(context.erf, FCIERR.READ_SRC, readU32(err));
+                                return fail(context.erf, FCIERR.READ_SRC, guest.u32(err));
                             }
                             if (got === 0)
                             {
                                 break;
                             }
-                            parts.push(host.readMemory(buffer, got).slice());
+                            parts.push(guest.snapshot(buffer, got));
                         }
                         await host.call(context.close, [file, err, context.pv], thread);
                         const data = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
@@ -459,17 +448,17 @@ export function createFciFunctions(host){
                             closeFolder(context);
                         }
                         context.folder ??= { compression, files: [] };
-                        context.folder.files.push({ name, data, date: readU16(date),
-                            time: readU16(time),
-                            attribs: readU16(attribs) | ((execute >>> 0) !== 0 ? A_EXEC : 0) });
-                        if (wholeAddress(progress) !== 0
-                            && ((await host.call(wholeAddress(progress),
+                        context.folder.files.push({ name, data, date: guest.u16(date),
+                            time: guest.u16(time),
+                            attribs: guest.u16(attribs) | ((execute >>> 0) !== 0 ? A_EXEC : 0) });
+                        if (progress
+                            && ((await host.call(progress,
                                 [statusFile, data.length, data.length, context.pv], thread)) | 0)
                             === -1)
                         {
                             return fail(context.erf, FCIERR.USER_ABORT);
                         }
-                        await host.call(context.placed, [context.ccab, wholeAddress(namePointer),
+                        await host.call(context.placed, [context.ccab, namePointer,
                             data.length, 0, context.pv], thread);
                         fail(context.erf, FCIERR.NONE);
                         return 1;
@@ -498,12 +487,12 @@ export function createFciFunctions(host){
                     return 0;
                 }
                 closeFolder(context);
-                if (wholeAddress(progress) === 0)
+                if (!progress)
                 {
                     return 1;
                 }
                 const thread = host.callerThread();
-                return Promise.resolve(host.call(wholeAddress(progress), [statusFolder, 0, 0,
+                return Promise.resolve(host.call(progress, [statusFolder, 0, 0,
                     context.pv], thread)).then(answer=>((answer | 0) === -1
                     ? fail(context.erf, FCIERR.USER_ABORT) : 1));
             },
@@ -527,7 +516,7 @@ export function createFciFunctions(host){
                     return 0;
                 }
                 const thread = host.callerThread();
-                return flush(context, wholeAddress(progress),
+                return flush(context, progress,
                     thread).then(code=>(code === FCIERR.NONE
                     ? (fail(context.erf, FCIERR.NONE), 1) : fail(context.erf, code)));
             },

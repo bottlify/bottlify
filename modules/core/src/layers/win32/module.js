@@ -5577,9 +5577,7 @@ export function createWin32Module(){
                 // The File Decompression Interface a setup unpacks its own
                 // cabinets with, over the program's callbacks.
                 'CABINET.dll': ()=>createCabinetFunctions({
-                    readMemory,
-                    writeMemory,
-                    readCString,
+                    guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
                     /** @param {number} address */

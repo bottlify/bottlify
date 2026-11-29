@@ -25,7 +25,7 @@ import { CabinetError, COMPRESSION } from './cabinet.js';
 import { extractCabinet, readCabinetHead } from './stream.js';
 import { createFciFunctions } from './fci.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
+import { ERF, FDICABINETINFO, FDINOTIFICATION } from './structs.js';
 import { windowsVersion } from '../kernel32/versions.js';
 
 const E_INVALIDARG = 0x80070057 | 0;
@@ -63,18 +63,13 @@ class TargetError extends Error {}
 const O_RDONLY_BINARY = 0x8000;
 const SEEK_SET = 0;
 
-/** FDINOTIFICATION's size, and FDICABINETINFO's. */
-const NOTIFICATION_SIZE = 40;
-const CABINET_INFO_SIZE = 24;
 
 /** How much of the cabinet is read from the program in one callback. */
 const READ_CHUNK = 64 * 1024;
 
 /**
  * @typedef {Object} CabinetHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {(entry: number, args: number[], thread?: any) => number | Promise<number>} call
@@ -100,9 +95,8 @@ export function createCabinetFunctions(host){
     const contexts = new Map();
     let next = 0x0fd10001;
 
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Uint32Array.of(value >>> 0).buffer));
+    const { guest } = host;
+    const N = FDINOTIFICATION.at(guest.pointerSize);
 
     /**
      * The ERF the program gave: what went wrong, for it to read.
@@ -112,9 +106,9 @@ export function createCabinetFunctions(host){
     const fail = (context, code)=>{
         if (context.erf !== 0)
         {
-            writeU32(context.erf, code);
-            writeU32(context.erf + 4, 0);
-            writeU32(context.erf + 8, code === FDIERROR.NONE ? 0 : 1);
+            guest.set32(context.erf + ERF.erfOper, code);
+            guest.set32(context.erf + ERF.erfType, 0);
+            guest.set32(context.erf + ERF.fError, code === FDIERROR.NONE ? 0 : 1);
         }
         return 0;
     };
@@ -154,7 +148,7 @@ export function createCabinetFunctions(host){
                     {
                         break;
                     }
-                    out.set(host.readMemory(buffer, got), done);
+                    out.set(guest.view(buffer, got), done);
                     done += got;
                 }
                 return done === length ? out : out.subarray(0, done);
@@ -167,7 +161,7 @@ export function createCabinetFunctions(host){
     const guestString = text=>{
         const bytes = encodeAnsi(`${text}\0`);
         const block = host.allocate(bytes.length);
-        host.writeMemory(block, bytes);
+        guest.setBytes(block, bytes);
         return block;
     };
 
@@ -188,12 +182,11 @@ export function createCabinetFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (wholeAddress(info) === 0)
+                if (!info)
                 {
                     return E_INVALIDARG;
                 }
-                const head = host.readMemory(wholeAddress(info), 4);
-                const size = (head[0] | head[1] << 8 | head[2] << 16 | head[3] << 24) >>> 0;
+                const size = guest.u32(info);
                 if (size !== 20 && size !== 32)
                 {
                     return E_INVALIDARG;
@@ -213,7 +206,7 @@ export function createCabinetFunctions(host){
                     fields.setUint16(24, minor, true);
                     fields.setUint16(26, major, true);
                 }
-                host.writeMemory(wholeAddress(info) + 4, new Uint8Array(fields.buffer));
+                guest.setBytes(info + 4, new Uint8Array(fields.buffer));
                 return 0;
             },
         },
@@ -229,7 +222,7 @@ export function createCabinetFunctions(host){
             /** @param {number[]} args */
             handler: ([alloc, free, open, read, write, close, seek, , erf])=>{
                 const context = { alloc, free, open, read, write, close, seek, erf };
-                if ([alloc, free, open, read, write, close, seek].some(entry=>(entry >>> 0) === 0))
+                if ([alloc, free, open, read, write, close, seek].some(entry=>!entry))
                 {
                     fail(context, FDIERROR.ALLOC_FAIL);
                     return 0;
@@ -268,19 +261,18 @@ export function createCabinetFunctions(host){
                 try
                 {
                     const cabinet = await readCabinetHead(source);
-                    if (wholeAddress(info) !== 0)
+                    if (info)
                     {
-                        const block = new Uint8Array(CABINET_INFO_SIZE);
-                        const view = new DataView(block.buffer);
-                        view.setInt32(0, cabinet.size, true);
-                        view.setUint16(4, cabinet.folders.length, true);
-                        view.setUint16(6, cabinet.files.length, true);
-                        view.setUint16(8, cabinet.setId, true);
-                        view.setUint16(10, cabinet.index, true);
-                        view.setInt32(12, (cabinet.flags & 4) !== 0 ? 1 : 0, true);
-                        view.setInt32(16, cabinet.previous !== null ? 1 : 0, true);
-                        view.setInt32(20, cabinet.next !== null ? 1 : 0, true);
-                        host.writeMemory(wholeAddress(info), block);
+                        const C = FDICABINETINFO;
+                        guest.fill(info, 0, C.SIZE);
+                        guest.set32(info + C.cbCabinet, cabinet.size);
+                        guest.set16(info + C.cFolders, cabinet.folders.length);
+                        guest.set16(info + C.cFiles, cabinet.files.length);
+                        guest.set16(info + C.setID, cabinet.setId);
+                        guest.set16(info + C.iCabinet, cabinet.index);
+                        guest.set32(info + C.fReserve, (cabinet.flags & 4) !== 0 ? 1 : 0);
+                        guest.set32(info + C.hasprev, cabinet.previous !== null ? 1 : 0);
+                        guest.set32(info + C.hasnext, cabinet.next !== null ? 1 : 0);
                     }
                     return 1;
                 }
@@ -317,18 +309,22 @@ export function createCabinetFunctions(host){
                     return 0;
                 }
                 const thread = host.callerThread();
-                const name = host.readCString(wholeAddress(cabinetName), WHOLE_NAME);
-                const directory = host.readCString(wholeAddress(cabinetPath), WHOLE_NAME);
+                const name = guest.cstr(cabinetName, WHOLE_NAME);
+                const directory = guest.cstr(cabinetPath, WHOLE_NAME);
                 const path = guestString(directory + name);
-                /** @param {number} kind @param {(block: Uint8Array) => void} fill */
+                /**
+                 * An FDINOTIFICATION, its pv the program's, the rest as `fill` writes it.
+                 *
+                 * @param {number} kind @param {(at: number) => void} fill
+                 */
                 const tell = async(kind, fill)=>{
-                    const block = new Uint8Array(NOTIFICATION_SIZE);
-                    fill(block);
-                    const address = host.allocate(NOTIFICATION_SIZE);
-                    host.writeMemory(address, block);
+                    const address = host.allocate(N.SIZE);
+                    guest.fill(address, 0, N.SIZE);
+                    guest.setPtr(address + N.pv, user);
+                    fill(address);
                     try
                     {
-                        return (await host.call(wholeAddress(notify), [kind, address], thread)) | 0;
+                        return (await host.call(notify, [kind, address], thread)) | 0;
                     }
                     finally
                     {
@@ -364,14 +360,12 @@ export function createCabinetFunctions(host){
                             return fail(context, FDIERROR.BAD_COMPR_TYPE);
                         }
                     }
-                    const info = await tell(fdintCABINET_INFO, block=>{
-                        const view = new DataView(block.buffer);
-                        view.setUint32(4, string(cabinet.next ?? ''), true);
-                        view.setUint32(8, string(''), true);
-                        view.setUint32(12, string(directory), true);
-                        view.setUint32(16, wholeAddress(user), true);
-                        view.setUint16(28, cabinet.setId, true);
-                        view.setUint16(30, cabinet.index, true);
+                    const info = await tell(fdintCABINET_INFO, at=>{
+                        guest.setPtr(at + N.psz1, string(cabinet.next ?? ''));
+                        guest.setPtr(at + N.psz2, string(''));
+                        guest.setPtr(at + N.psz3, string(directory));
+                        guest.set16(at + N.setID, cabinet.setId);
+                        guest.set16(at + N.iCabinet, cabinet.index);
                     });
                     if (info === -1)
                     {
@@ -386,17 +380,15 @@ export function createCabinetFunctions(host){
                             return null;
                         }
                         const text = entry.name;
-                        const destination = await tell(fdintCOPY_FILE, block=>{
-                            const view = new DataView(block.buffer);
-                            view.setInt32(0, entry.size, true);
-                            view.setUint32(4, string(text), true);
-                            view.setUint32(16, wholeAddress(user), true);
-                            view.setUint16(24, entry.date, true);
-                            view.setUint16(26, entry.time, true);
-                            view.setUint16(28, entry.attributes & ~A_NAME_IS_UTF, true);
-                            view.setUint16(30, cabinet.setId, true);
-                            view.setUint16(32, cabinet.index, true);
-                            view.setUint16(34, entry.folder, true);
+                        const destination = await tell(fdintCOPY_FILE, at=>{
+                            guest.set32(at + N.cb, entry.size);
+                            guest.setPtr(at + N.psz1, string(text));
+                            guest.set16(at + N.date, entry.date);
+                            guest.set16(at + N.time, entry.time);
+                            guest.set16(at + N.attribs, entry.attributes & ~A_NAME_IS_UTF);
+                            guest.set16(at + N.setID, cabinet.setId);
+                            guest.set16(at + N.iCabinet, cabinet.index);
+                            guest.set16(at + N.iFolder, entry.folder);
                         });
                         if (destination === -1)
                         {
@@ -415,7 +407,7 @@ export function createCabinetFunctions(host){
                                 {
                                     const part = bytes.subarray(at,
                                         Math.min(bytes.length, at + 32768));
-                                    host.writeMemory(buffer, part);
+                                    guest.setBytes(buffer, part);
                                     const wrote = (await host.call(context.write,
                                         [destination, buffer, part.length], thread)) >>> 0;
                                     if (wrote !== part.length)
@@ -425,15 +417,13 @@ export function createCabinetFunctions(host){
                                 }
                             },
                             close: async()=>{
-                                const answer = await tell(fdintCLOSE_FILE_INFO, block=>{
-                                    const view = new DataView(block.buffer);
-                                    view.setUint32(4, string(text), true);
-                                    view.setUint32(16, wholeAddress(user), true);
-                                    view.setInt32(20, destination, true);
-                                    view.setUint16(24, entry.date, true);
-                                    view.setUint16(26, entry.time, true);
-                                    view.setUint16(28, entry.attributes & ~A_NAME_IS_UTF, true);
-                                    view.setUint16(34, entry.folder, true);
+                                const answer = await tell(fdintCLOSE_FILE_INFO, at=>{
+                                    guest.setPtr(at + N.psz1, string(text));
+                                    guest.setIptr(at + N.hf, destination);
+                                    guest.set16(at + N.date, entry.date);
+                                    guest.set16(at + N.time, entry.time);
+                                    guest.set16(at + N.attribs, entry.attributes & ~A_NAME_IS_UTF);
+                                    guest.set16(at + N.iFolder, entry.folder);
                                 });
                                 if (answer === -1)
                                 {

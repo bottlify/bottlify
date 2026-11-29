@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { COMPRESSION, decodeFolder, readCabinet } from './cabinet.js';
 import { writeCabinet } from './fci.js';
 import { createCabinetFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length },
@@ -80,11 +81,7 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
         return handle;
     };
     const host = {
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, at),
-        readCString: (/** @type {number} */ at)=>text(at),
+        guest: guestOver(memory),
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;

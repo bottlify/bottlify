@@ -220,15 +220,6 @@
   "win32/advpack/functions.js": {
    "string stringAt": 1
   },
-  "win32/cabinet/fci.js": {
-   "accessor readU16": 1,
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 5
-  },
-  "win32/cabinet/functions.js": {
-   "accessor writeU32": 1
-  },
   "win32/common/compound-writer.js": {
    "accessor putWords": 1
   },
