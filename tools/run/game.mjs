@@ -1188,6 +1188,13 @@ function describe(result, context, calls, symbols){
                 + ` ${theirs?.said ?? 'not measured'}, woke e0 asleep on the bell`
                 + ` ${theirs?.wokeBell ?? 'not measured'}; its answer waits slept`
                 + ` ${theirs?.slept ?? 'not measured'} of ${spent.traps + spent.faults}`);
+            // What waited on the link at most, each side: sends it held for want of
+            // room, and calls it waited on - what a bound on either would refuse.
+            const most = (/** @type {any} */ side, /** @type {string} */ name)=>
+                side?.[name] ?? 'not measured';
+            say(`      link at most: unsent ${most(ours, 'unsentBytesPeak')} bytes here,`
+                + ` ${most(theirs, 'unsentBytesPeak')} there; calls waiting`
+                + ` ${most(ours, 'waitingPeak')} here, ${most(theirs, 'waitingPeak')} there`);
             const bounds = spent.answerBoundsUs;
             if (Array.isArray(spent.answerWaits) && Array.isArray(bounds))
             {
