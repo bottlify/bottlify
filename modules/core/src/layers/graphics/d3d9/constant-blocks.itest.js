@@ -31,6 +31,7 @@ import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const SEEDS = 24;
@@ -203,7 +204,7 @@ async function play(calls, keep){
     const d3d = createDirect3D9({ ...deviceRooms(), backend,
         vertexShaderVersion: { major: 2, minor: 0 },
         pixelShaderVersion: { major: 2, minor: 0 },
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
             const address = next;

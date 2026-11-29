@@ -43,6 +43,7 @@ import { D3DLOCK_NO_DIRTY_UPDATE } from './resources.js';
 import {
     blendPixel, clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** Where the harness's allocator hands storage out from, backed by real bytes. */
 const RAM_BASE = 0x40000000;
@@ -65,8 +66,8 @@ const argb = (r, g, b, a = 255)=>((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
  * with nothing reporting a failure.
  *
  * @param {{ width?: number, height?: number, depth?: boolean,
- *     occlusionSamples?: (slot: number) => number, window?: boolean }} [options]
- *     `window`: the memory also reads in place, each such read kept in `windows`
+ *     occlusionSamples?: (slot: number) => number }} [options]
+ *     every read through a copy is kept in `reads`, every read in place in `windows`
  */
 function harness(options = {}){
     const gpu = createFakeDevice({ occlusionSamples: options.occlusionSamples });
@@ -86,16 +87,16 @@ function harness(options = {}){
     /** Every read in place, as [address, length]. @type {number[][]} */
     const windows = [];
     const d3d = createDirect3D9({ ...deviceRooms(), backend,
-        readMemory: (address, length)=>{
-            reads.push([address, length]);
-            return ram.slice(address - RAM_BASE, address - RAM_BASE + length);
-        },
-        ...options.window ? {
-            windowMemory: (/** @type {number} */ address, /** @type {number} */ length)=>{
+        guest: portOver(ram, {
+            readBytes: (address, length)=>{
+                reads.push([address, length]);
+                return ram.slice(address - RAM_BASE, address - RAM_BASE + length);
+            },
+            window: (address, length)=>{
                 windows.push([address, length]);
                 return ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
             },
-        } : {},
+        }, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
             const address = next;
@@ -591,7 +592,8 @@ test('draws in one run of the command ring compare a dynamic buffer\'s range onc
     // Every draw reads the whole buffer: the first vertex and all the triangles.
     const records = new Uint32Array(Array.from({ length: DRAWS },
         ()=>draw([D3DPT.TRIANGLELIST, 0, DRAWS])).flat());
-    const bytesRead = ()=>h.reads.filter(([address])=>address >= at && address < at + length)
+    const bytesRead = ()=>[...h.reads, ...h.windows]
+        .filter(([address])=>address >= at && address < at + length)
         .reduce((sum, [, size])=>sum + size, 0);
     const before = bytesRead();
     assert.equal(device.commands(new Uint8Array(records.buffer)), DRAWS);
@@ -1749,7 +1751,7 @@ test('a present moves the back buffers\' contents one place down', async()=>{
         presentTo: ()=>{}, now: ()=>0 });
     let next = RAM_BASE;
     const d3d = createDirect3D9({ ...deviceRooms(), backend,
-        readMemory: (_address, length)=>new Uint8Array(length),
+        guest: portOver(new Uint8Array(4 << 20), {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
             const address = next;
@@ -1943,8 +1945,9 @@ test('StretchRect scales an offscreen plain surface into a target, from its byte
         call.descriptor.label === 'plain');
     assert.ok(made, 'the plain surface was given a GPU copy');
     assert.equal(stretch.source.texture, made.texture, 'and the stretch draws from it');
-    assert.ok(h.reads.some(([address, length])=>address === plain.surface.base && length >= 16),
-        'its bytes were taken up');
+    const taken = [...h.reads, ...h.windows]
+        .some(([address, length])=>address === plain.surface.base && length >= 16);
+    assert.ok(taken, 'its bytes were taken up');
     assert.deepEqual(h.gpu.errors, []);
 });
 
@@ -2238,7 +2241,7 @@ test('a clear clears a target of another size than the first in a pass of its ow
 });
 
 test('a plain surface a stretch draws from is taken up from where its bytes lie', async()=>{
-    const h = harness({ width: 8, height: 8, window: true });
+    const h = harness({ width: 8, height: 8 });
     const { device } = h;
     /** @type {{ surface?: any }} */
     const plain = {};

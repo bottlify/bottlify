@@ -61,6 +61,7 @@ import { formatTraits } from '../webgpu/internal/textures.js';
 import { D3DFMT as D3DFMT9, FORMAT_INFO, isCompressed, sampledOnes } from '../d3d9/constants.js';
 import { floatBits, toHalf } from '../../../system/floats.js';
 import { decodeS3tc } from '../../media/internal/s3tc.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * The sampler state of stage zero as the last uniform block on the queue carries it.
@@ -93,7 +94,7 @@ const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
  *           probeTexture?: string,
  *           divergence?: (api: string, detail: string)=>void,
  *           skipTexture?: string, compressedTextures?: boolean,
- *           driverRules?: 'legacy' | 'current', writable?: boolean,
+ *           driverRules?: 'legacy' | 'current',
  *           gpu?: Parameters<typeof createFakeDevice>[0] }} [options]
  */
 function harness(options = {}){
@@ -113,17 +114,12 @@ function harness(options = {}){
     /** @type {number[]} */
     const windows = [];
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        windowMemory: (address, length)=>{
-            windows.push(length);
-            return ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
-        },
-        // Given, what a target holds can be read back into its memory.
-        ...options.writable ? {
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-                ram.set(bytes, address - RAM_BASE);
+        guest: portOver(ram, {
+            window: (address, length)=>{
+                windows.push(length);
+                return ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
             },
-        } : {},
+        }, 4, RAM_BASE),
         createSampler: descriptor=>{
             const sampler = { kind: 'sampler', descriptor };
             samplers.push(sampler);
@@ -397,7 +393,7 @@ test('a back buffer copied into a system-memory surface is read back first, not 
         // into a system-memory texture's level, then a lock of that level. The
         // copy was made on the GPU and the level's memory stayed empty, so
         // every colour read back was black.
-        const h = harness({ writable: true });
+        const h = harness();
         const { device } = h;
         /** @type {{ surface?: any }} */
         const back = {};
@@ -2396,7 +2392,7 @@ test('recorded: a textured draw without a sampler factory fails loudly, not whit
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{} });
     const ram = new Uint8Array(RAM_SIZE);
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
+        guest: portOver(ram, {}, 4, RAM_BASE),
     });
     /** @type {{ device?: any }} */
     const out = {};
@@ -2412,7 +2408,7 @@ test('recorded: a textured draw without a sampler factory fails loudly, not whit
     assert.equal(device.SetVertexShader(FVF_TEXTURED_QUAD), D3D_OK);
     assert.throws(()=>device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(84), 28),
         /sampler factory/);
-    assert.throws(()=>createDirect3D8({ ...deviceRooms(), backend }), /readMemory/);
+    assert.throws(()=>createDirect3D8({ ...deviceRooms(), backend }), /the guest's memory/);
 });
 
 test('a DXT1 base narrower than one block is refused; a decoded one lies in B, G, R, A',
@@ -5129,7 +5125,7 @@ test('a texture written in a rectangle sends the rectangle\'s rows, read where t
 });
 
 test('a render target the program wrote and a volume level go up read where they lie', async()=>{
-    const h = harness({ depth: false, writable: true });
+    const h = harness({ depth: false });
     const { device } = h;
     /** @type {{ surface?: any }} */
     const target = {};

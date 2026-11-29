@@ -16,6 +16,7 @@
  */
 
 import { createRecording, playedOverMirror } from './replay.js';
+import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
@@ -36,13 +37,7 @@ const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 're
 export function recordedOpengl(factory, services, transport){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
-    const { readMemory, windowMemory, writeMemory, allocate } = services;
-    /** @param {(address: number, length: number) => Uint8Array} read */
-    const tapped = read=>(/** @type {number} */ address, /** @type {number} */ length)=>{
-        const bytes = read(address, length);
-        recording?.read(address, length);
-        return bytes;
-    };
+    const { guest, allocate } = services;
     const root = factory({
         ...services,
         model: true,
@@ -54,13 +49,11 @@ export function recordedOpengl(factory, services, transport){
         // whole of it; these would add what only lacking a renderer makes
         // them say.
         divergence: undefined,
-        readMemory: readMemory && tapped(readMemory),
-        windowMemory: windowMemory && tapped(windowMemory),
-        writeMemory: writeMemory && ((/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-        {
-            writeMemory(address, bytes);
-            recording?.wrote(address, bytes.length);
-        }),
+        // What the contexts read and write there the played side is told of.
+        guest: guest && createPort(observed(guest, {
+            read: (address, length)=>recording?.read(address, length),
+            wrote: (address, length)=>recording?.wrote(address, length),
+        }), guest.pointerSize),
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // A refusal too: the played context is given the same answer.
             const address = allocate(bytes);
@@ -70,8 +63,8 @@ export function recordedOpengl(factory, services, transport){
     });
     recording = createRecording({
         root,
-        readMemory: readMemory ?? ((/** @type {number} */ address,
-            /** @type {number} */ length)=>new Uint8Array(length)),
+        // Contexts given no memory of the program's read none.
+        guest: /** @type {import('../../../system/port.js').Port} */ (guest),
         transport,
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
@@ -83,8 +76,9 @@ export function recordedOpengl(factory, services, transport){
  * The root that draws, over a guest memory of only the bytes it was sent.
  *
  * @param {(services: import('../opengl/root.js').OpenglRootServices) => any} factory
- * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8 }} services
- *     what the factory is given but for memory, which is the mirror's: `writeMemory` is where
+ * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8,
+ *     writeBack: (address: number, bytes: Uint8Array) => void }} services
+ *     what the factory is given but for memory, which is the mirror's: `writeBack` is where
  *     what the played contexts write outside a call goes, and nothing does today;
  *     `pointerSize`, the process's (`connect.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
@@ -97,10 +91,8 @@ export function playedOpengl(factory, services){
     return playedOverMirror(memory=>factory({
         ...services,
         model: false,
-        readMemory: memory.read,
-        windowMemory: memory.window,
-        writeMemory: memory.write,
+        guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
-    }), { write: services.writeMemory, pointerSize: services.pointerSize });
+    }), { write: services.writeBack, pointerSize: services.pointerSize });
 }

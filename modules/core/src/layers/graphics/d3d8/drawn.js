@@ -26,13 +26,13 @@ const DYNAMIC = 0x200;
  * @param {number} first  the first vertex read @param {number} count  how many
  * An indexed draw reads only the vertices its indices name, and a program
  * that appends batches to one buffer often declares the rest of the buffer
- * as the draw's range: with `read` the indices are read and the range is
+ * as the draw's range: with `guest` the indices are read and the range is
  * the lowest to the highest they name, when reading them costs less than
  * comparing the declared range would.
  *
  * @param {any} [indices]  the index buffer of an indexed draw
  * @param {number} [startIndex] @param {number} [indexCount]
- * @param {{ read: (address: number, length: number) => Uint8Array, base: number,
+ * @param {{ guest: import('../../../system/port.js').Port, base: number,
  *     ranges?: IndexRanges | null }} [indexed]
  *        guest memory as a view, the draw's base vertex index, and the vertices
  *        ranges of a static index buffer named when last read (`createIndexRanges`)
@@ -88,7 +88,7 @@ const SCAN_RATIO = 4;
  *
  * @param {Iterable<{ buffer: any, stride: number, whole?: boolean }>} streams
  * @param {number} count @param {any} indices @param {number} startIndex @param {number} indexCount
- * @param {{ read: (address: number, length: number) => Uint8Array, base: number,
+ * @param {{ guest: import('../../../system/port.js').Port, base: number,
  *     ranges?: IndexRanges | null }} indexed
  * @returns {{ first: number, count: number } | null}
  */
@@ -115,7 +115,7 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     {
         return { first: indexed.base + kept.low, count: kept.high - kept.low + 1 };
     }
-    const view = indexed.read(at, bytes);
+    const view = indexed.guest.view(at, bytes);
     if (view.length < bytes)
     {
         return null;

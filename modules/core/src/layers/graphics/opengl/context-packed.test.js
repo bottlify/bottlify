@@ -16,6 +16,7 @@ import { createGlContext } from './context.js';
 import { unpackWord } from './arrays.js';
 import { planLayout } from './gpu-layout.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** x, y, z in ten bits each from the low end, w in the top two. */
 const word = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ z,
@@ -47,8 +48,7 @@ test('packed arrays take four components, and draw what their words hold', ()=>{
     const bytes = new Uint8Array(0x1000);
     const view = new DataView(bytes.buffer);
     const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
+        guest: portOver(bytes),
     }, keepPrimitives: true }));
     gl.attach({ width: 8, height: 8, doubleBuffered: false });
     gl.glColorPointer(3, GL.UNSIGNED_INT_2_10_10_10_REV, 0, 0x100);

@@ -475,16 +475,13 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     question about its own state.
  * @property {any} [backend]
  *     What draws. Its absence is what makes a headless build work.
- * @property {(address: number, length: number)=>Uint8Array} [readMemory]
- *     Required alongside a backend: the bytes a draw reads are the guest's.
- * @property {(address: number, length: number)=>Uint8Array} [windowMemory]
+ * @property {import('../../../system/port.js').Port} [guest]
+ *     The program's memory. Required alongside a backend: the bytes a draw
+ *     reads are the guest's; a fill or a copy between surfaces writes there.
  * @property {(address: number, length: number) => ({ take: (address: number, length: number)
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
- * @property {(address: number, bytes: Uint8Array)=>void} [writeMemory]
- *     Where a fill or a copy between surfaces writes. Without it those calls
- *     describe their moves for the caller to make.
  * @property {(descriptor: any)=>any} [createSampler]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Where a resource's storage goes. It has to be memory the guest can write
@@ -573,7 +570,7 @@ const CONVERTED_RGB = new Set([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, 
  */
 export function createDirect3D9(options = {}){
     const {
-        backend, readMemory, windowMemory, writeMemory, createSampler, allocate: guestMemory,
+        backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
@@ -585,7 +582,7 @@ export function createDirect3D9(options = {}){
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
     /** @type {DeviceServices} */
     const services = {
-        backend, readMemory, windowMemory, writeMemory, createSampler, allocate: guestMemory,
+        backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, dumpDraws, dumpEvery,
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
@@ -593,9 +590,10 @@ export function createDirect3D9(options = {}){
         drawsFrom, leftStorage, whileStill, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
-    if (backend && !readMemory)
+    if (backend && !guest)
     {
-        throw new Error('graphics/d3d9: a device that draws needs readMemory as well as a backend');
+        throw new Error('graphics/d3d9: a device that draws needs the guest\'s memory as well as a'
+            + ' backend');
     }
     const count = createReferenceCount();
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
@@ -1091,9 +1089,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
-            readMemory: /** @type {(address: number, length: number)=>Uint8Array} */ (
-                services.readMemory),
-            windowMemory: services.windowMemory,
+            guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws,
@@ -1126,8 +1122,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @returns {import('./resources.js').TargetPixels | undefined}
      */
     const targetPixels = ()=>{
-        const write = services.writeMemory;
-        if (!renderer?.readSurface || !write)
+        const { guest } = services;
+        if (!renderer?.readSurface || !guest)
         {
             return undefined;
         }
@@ -1136,7 +1132,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
                     if (pixels)
                     {
-                        writePixels(surface, pixels.data, write);
+                        writePixels(surface, pixels.data, guest);
                     }
                 }),
             written: surface=>renderer.markDirty?.(surface),
@@ -2082,8 +2078,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const deliverMoves = (moves, out)=>{
         out.moves = moves;
-        const read = services.windowMemory ?? services.readMemory;
-        if (!services.writeMemory || !read)
+        const { guest } = services;
+        if (!guest)
         {
             return;
         }
@@ -2091,13 +2087,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             if (move.rowBytes === move.fromPitch && move.rowBytes === move.toPitch)
             {
-                services.writeMemory(move.to, read(move.from, move.rowBytes * move.rows));
+                guest.copy(move.to, move.from, move.rowBytes * move.rows);
                 continue;
             }
             for (let row = 0; row < move.rows; row++)
             {
-                services.writeMemory(move.to + row * move.toPitch,
-                    read(move.from + row * move.fromPitch, move.rowBytes));
+                guest.copy(move.to + row * move.toPitch, move.from + row * move.fromPitch,
+                    move.rowBytes);
             }
         }
     };
@@ -2158,10 +2154,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @param {{ x: number, y: number }} point
      */
     const convertBytes = (source, rect, destination, point)=>{
-        const read = services.windowMemory ?? services.readMemory;
+        const { guest } = services;
         const from = describe(source);
         const to = describe(destination);
-        if (!services.writeMemory || !read || !CONVERTED.has(from.Format)
+        if (!guest || !CONVERTED.has(from.Format)
             || !CONVERTED.has(to.Format))
         {
             return false;
@@ -2173,7 +2169,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         for (let y = 0; y < rect.bottom - rect.top; y++)
         {
             const at = source.base + (rect.top + y) * pitchOf(from) + rect.left * fromBytes;
-            const bgra = expandTexels(from.Format, read(at, width * fromBytes), width);
+            const bgra = expandTexels(from.Format, guest.view(at, width * fromBytes), width);
             for (let x = 0; x < width; x++)
             {
                 const bits = packBits(to.Format, ((bgra[x * 4 + 3] << 24) | (bgra[x * 4 + 2] << 16)
@@ -2183,8 +2179,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     row[x * toBytes + byte] = (bits >>> (byte * 8)) & 0xff;
                 }
             }
-            services.writeMemory(destination.base + (point.y + y) * pitchOf(to)
-                + point.x * toBytes, row);
+            guest.setBytes(destination.base + (point.y + y) * pitchOf(to) + point.x * toBytes, row);
         }
         return true;
     };
@@ -2210,7 +2205,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @param {any} surface @param {Rect} rect @param {number} colour
      */
     const fillBytes = (surface, rect, colour)=>{
-        if (!services.writeMemory)
+        const { guest } = services;
+        if (!guest)
         {
             return;
         }
@@ -2225,7 +2221,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         const pitch = pitchOf(desc);
         for (let y = rect.top; y < rect.bottom; y++)
         {
-            services.writeMemory(surface.base + y * pitch + rect.left * bytes, row);
+            guest.setBytes(surface.base + y * pitch + rect.left * bytes, row);
         }
     };
 
@@ -2267,7 +2263,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * @param {any} surface @param {Rect} rect @param {Uint8Array} block
      */
     const fillBlocks = (surface, rect, block)=>{
-        if (!services.writeMemory)
+        const { guest } = services;
+        if (!guest)
         {
             return;
         }
@@ -2281,7 +2278,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         const pitch = pitchOf(desc);
         for (let y = rect.top / 4; y < Math.ceil(rect.bottom / 4); y++)
         {
-            services.writeMemory(surface.base + y * pitch + (rect.left / 4) * block.length, row);
+            guest.setBytes(surface.base + y * pitch + (rect.left / 4) * block.length, row);
         }
     };
 
@@ -2461,8 +2458,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             return D3DERR_INVALIDCALL;
         }
-        const write = services.writeMemory;
-        if (!renderer?.readFront || !write)
+        const { guest } = services;
+        if (!renderer?.readFront || !guest)
         {
             report('frontbuffer', 'GetFrontBufferData was refused: this build draws nothing'
                 + ' it can read back');
@@ -2478,7 +2475,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             ? chain.presented ? renderer.readFront(chain.presented) : Promise.resolve(null)
             : renderer.readFront();
         return read.then((/** @type {any} */ image)=>{
-            writeFrontBuffer(destination, image, write);
+            writeFrontBuffer(destination, image, guest);
             renderer.markDirty?.(destination);
             return D3D_OK;
         });
@@ -3851,10 +3848,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             baseVertexIndex = base + bias;
             if (services.drawsFrom)
             {
-                const read = services.windowMemory ?? services.readMemory;
+                const { guest } = services;
                 reportDynamicReads(services.drawsFrom, drawnStreams(), base + minIndex, numVertices,
                     indices, startIndex, vertexCountOf(type, primitiveCount),
-                    read ? { read, base, ranges: indexRanges } : undefined);
+                    guest ? { guest, base, ranges: indexRanges } : undefined);
             }
             renderer?.drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex,
                 numVertices);
@@ -3940,7 +3937,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            if (vertexShader || !services.readMemory || !services.writeMemory)
+            if (vertexShader || !services.guest)
             {
                 report('process', vertexShader
                     ? 'ProcessVertices through a vertex shader was refused: no shader runs on'
@@ -3957,7 +3954,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             return processStreams({
-                memory: { readMemory: services.readMemory, writeMemory: services.writeMemory },
+                guest: services.guest,
                 model,
                 attributes,
                 streamAt: index=>{
@@ -4800,14 +4797,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            if (renderer?.readSurface && services.writeMemory)
+            const { guest } = services;
+            if (renderer?.readSurface && guest)
             {
-                const write = services.writeMemory;
                 return renderer.readSurface(target).then(
                     (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
                         if (pixels)
                         {
-                            writePixels(destination, pixels.data, write);
+                            writePixels(destination, pixels.data, guest);
                         }
                         return D3D_OK;
                     });

@@ -30,6 +30,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { floatBits } from '../../../system/floats.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const CAMERASPACENORMAL = 0x10000;
@@ -148,9 +149,7 @@ function scene(){
         now: ()=>0 });
     const ram = new Uint8Array(4 << 20);
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        windowMemory: (address, length)=>ram.subarray(address - RAM_BASE,
-            address - RAM_BASE + length),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', id: `sampler-${JSON.stringify(descriptor)}`,
             descriptor }),
     });

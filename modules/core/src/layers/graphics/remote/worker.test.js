@@ -18,6 +18,12 @@ import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
 import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+
+/** A program's memory of its own, for a root that records. */
+const programMemory = ()=>portOver(new Uint8Array(1 << 16));
+/** What a recorded root is given: the rooms and the program's memory. */
+const recording = ()=>({ ...deviceRooms(), guest: programMemory() });
 
 /** The roots made here, numbered as the program's thread numbers them. */
 let rootsMade = 0;
@@ -64,7 +70,7 @@ async function openedWorker(){
 const deviceOn = (sender, services = {})=>{
     /** @type {{ device?: any }} */
     const out = {};
-    assert.equal(recordedDirect3D(createDirect3D9, { ...deviceRooms(), ...services },
+    assert.equal(recordedDirect3D(createDirect3D9, { ...recording(), ...services },
         sender).CreateDevice({
         swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
         backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out), D3D_OK);
@@ -107,7 +113,7 @@ test('the worker sends one frame at a time, the newest, and counts those replace
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
-        const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
         const out = {};
         assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -170,7 +176,7 @@ async function presentingWorker(){
     scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
     await settle();
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -328,7 +334,7 @@ test('counting, the worker says every frame presented, without its picture', asy
     await settle();
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
         source: 7 });
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -420,7 +426,7 @@ test('on SwiftShader the worker sends its frames as bytes, asked for pictures or
         await settle();
         const keeper = await lentKeeper(scope);
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
-        const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
         const out = {};
         d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -465,7 +471,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     await settle();
     const keeper = await lentKeeper(scope);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -525,7 +531,7 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
-        const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
         const out = {};
         d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -572,7 +578,7 @@ async function presentedPastTheGpu(frameLatency){
     await settle();
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
         ...frameLatency === undefined ? {} : { frameLatency } });
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -662,7 +668,7 @@ test('a client port takes roots as the worker does, and is told when the GPU goe
         const told = [];
         client.port1.onmessage = event=>told.push(event.data);
         const sender = rootOn(data=>client.port1.postMessage(data), { api: 'd3d9', options: {} });
-        const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
         const out = {};
         try
@@ -720,7 +726,7 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
             senders.push(sender);
             /** @type {{ device?: any }} */
             const out = {};
-            recordedDirect3D(createDirect3D9, deviceRooms(), sender).CreateDevice({
+            recordedDirect3D(createDirect3D9, recording(), sender).CreateDevice({
                 swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: size,
                 backBufferHeight: size, backBufferFormat: D3DFMT.X8R8G8B8 }, out);
             return out.device;
@@ -816,7 +822,7 @@ test('frozen on a shown frame, the worker sends what a message can carry', async
     scope.onmessage({ data: { type: 'open', frames: 'pixels' } });
     await settle();
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -868,7 +874,7 @@ test('a client\'s process gone however it went takes every root made through it 
             source: 0x2010 });
         /** @type {{ device?: any }} */
         const out = {};
-        recordedDirect3D(createDirect3D9, deviceRooms(), sender).CreateDevice({
+        recordedDirect3D(createDirect3D9, recording(), sender).CreateDevice({
             swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
             backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out);
         out.device.BeginScene();
@@ -913,7 +919,7 @@ test('an occlusion count that lands in its query\'s block is not sent to the pro
     /** @type {any[]} */
     const told = [];
     sender.hearCounts(counts=>told.push(counts));
-    const d3d = recordedDirect3D(createDirect3D9, { ...deviceRooms(), countsInGuest: true },
+    const d3d = recordedDirect3D(createDirect3D9, { ...recording(), countsInGuest: true },
         sender);
     /** @type {{ device?: any }} */
     const out = {};

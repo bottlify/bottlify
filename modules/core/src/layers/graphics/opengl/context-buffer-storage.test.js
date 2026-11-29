@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, view: DataView, freed: number[] }} */
 function fixture(){
@@ -23,8 +24,7 @@ function fixture(){
     const freed = [];
     let next = 0x8000;
     const gl = createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.slice(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += (size + 16) & ~15;

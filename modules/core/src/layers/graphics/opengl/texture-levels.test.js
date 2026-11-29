@@ -19,6 +19,7 @@ import { createGlContext } from './context.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { blankStorage, copyBox, rgbaOf, storageBytes, uncompressedTwin } from './texture-levels.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 function gl(){
     const bytes = new Uint8Array(0x10000);
@@ -28,10 +29,7 @@ function gl(){
     const context = createGlContext({
         holds: roomy.api.hold,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
+            guest: portOver(bytes),
         },
         divergence: detail=>said.push(detail),
     });

@@ -67,9 +67,9 @@ const hex = (bytes, from)=>Array.from(bytes.subarray(Math.max(0, from), from + S
     byte=>byte.toString(16).padStart(2, '0')).join('');
 
 /**
- * @param {(address: number, length: number) => Uint8Array} read  the played side's memory
+ * @param {import('../../../system/port.js').Port} guest  the played side's memory
  */
-export function createDynamicVerify(read){
+export function createDynamicVerify(guest){
     const figures = {
         draws: 0, ranges: 0, bytes: 0,
         /** Ranges whose buffer copy differed as the draw was recorded. */
@@ -191,7 +191,7 @@ export function createDynamicVerify(read){
                         declared: `${declared.from}..${declared.to}`, ...more });
                 }
             }
-            const expected = read(source.base + from, to - from).slice();
+            const expected = guest.snapshot(source.base + from, to - from);
             const copy = wrapper.bytes(from, to - from);
             const found = differing(expected, copy);
             if (found.count > 0)

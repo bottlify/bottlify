@@ -45,10 +45,10 @@ const SAMPLES = 24;
  */
 
 /**
- * @param {(address: number, length: number) => Uint8Array} read  guest memory, now
+ * @param {import('../../../system/port.js').Port} guest  the program's memory, now
  * @returns {DrawCheck}
  */
-export function createDrawCheck(read){
+export function createDrawCheck(guest){
     /** What the played side has of each page, and which of its bytes it has. @type {Map<number, { bytes: Uint8Array, known: Uint8Array }>} */
     const pages = new Map();
     const figures = { draws: 0, stale: 0, staleBytes: 0, unknownBytes: 0,
@@ -67,9 +67,9 @@ export function createDrawCheck(read){
         sent(address, bytes){
             for (let at = 0; at < bytes.length;)
             {
-                const where = (address + at) >>> 0;
-                const entry = pageOf(where >>> PAGE_SHIFT);
-                const offset = where & (PAGE - 1);
+                const where = address + at;
+                const entry = pageOf(Math.floor(where / PAGE));
+                const offset = where % PAGE;
                 const count = Math.min(PAGE - offset, bytes.length - at);
                 entry.bytes.set(bytes.subarray(at, at + count), offset);
                 entry.known.fill(1, offset, offset + count);
@@ -82,14 +82,14 @@ export function createDrawCheck(read){
                 return;
             }
             figures.draws++;
-            const now = read(address, length);
+            const now = guest.view(address, length);
             let stale = 0;
             let first = -1;
             for (let at = 0; at < length;)
             {
-                const where = (address + at) >>> 0;
-                const entry = pages.get(where >>> PAGE_SHIFT);
-                const offset = where & (PAGE - 1);
+                const where = address + at;
+                const entry = pages.get(Math.floor(where / PAGE));
+                const offset = where % PAGE;
                 const count = Math.min(PAGE - offset, length - at);
                 if (!entry)
                 {
@@ -123,7 +123,7 @@ export function createDrawCheck(read){
             if (figures.samples.length < SAMPLES)
             {
                 figures.samples.push({ ...what, address, length, stale, first,
-                    page: ((address + first) >>> PAGE_SHIFT).toString(16) });
+                    page: Math.floor((address + first) / PAGE).toString(16) });
             }
         },
         figures: ()=>({ ...figures, samples: [...figures.samples] }),

@@ -3259,8 +3259,9 @@ const CLEAR_STRIDE = 20;
 /**
  * @typedef {Object} RendererOptions
  * @property {any} backend
- * @property {(address: number, length: number)=>Uint8Array} readMemory
- * @property {(address: number, length: number)=>Uint8Array} [windowMemory]
+ * @property {import('../../../system/port.js').Port} guest
+ *     The program's memory: a copy (`snapshot`) where the bytes are kept, in
+ *     place (`view`) where they are uploaded before the guest runs again.
  * @property {(address: number, length: number) => ({ take: (address: number, length: number)
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
@@ -3382,12 +3383,11 @@ const uploadsOf = own=>({
  * @returns {any}
  */
 export function createRenderer(options){
-    const { readMemory } = options;
+    const { guest } = options;
     // The device's own view: what it still holds goes back when it goes (`dispose`).
     const backend = options.backend.scope?.() ?? options.backend;
-    const windowMemory = options.windowMemory ?? readMemory;
     const verify = options.verifyDynamic === true
-        ? createDynamicVerify(windowMemory) : null;
+        ? createDynamicVerify(guest) : null;
     /** The vertices the draw being verified reads, numbered as stream zero's. @type {{ first: number, count: number } | null} */
     let verifySpan = null;
     /**
@@ -4752,7 +4752,7 @@ export function createRenderer(options){
         const skipped = streamZeroStart(model) + model.baseVertexIndex * stream.stride;
         const wanted = Math.min((most + 1) * stream.stride, stream.buffer.length - skipped);
         const vertices = wanted > 0
-            ? readMemory(stream.buffer.base + skipped, wanted)
+            ? guest.snapshot(stream.buffer.base + skipped, wanted)
             : new Uint8Array(0);
         dumpDraw(model, prepared, vertices, stream.stride, order);
         noteDumpVertices(prepared, vertices, skipped, stream.stride);
@@ -4951,19 +4951,19 @@ export function createRenderer(options){
      * Bytes the GPU holds against bytes the program wrote, as one clause.
      *
      * @param {string} name
-     * @param {Uint8Array} guest
+     * @param {Uint8Array} program
      * @param {Uint8Array} gpu
      */
-    const describeBytes = (name, guest, gpu)=>{
-        if (gpu.byteLength !== guest.byteLength)
+    const describeBytes = (name, program, gpu)=>{
+        if (gpu.byteLength !== program.byteLength)
         {
-            return `${name}=short(${gpu.byteLength}/${guest.byteLength})`;
+            return `${name}=short(${gpu.byteLength}/${program.byteLength})`;
         }
         let differing = 0;
         let first = -1;
-        for (let at = 0; at < guest.byteLength; at++)
+        for (let at = 0; at < program.byteLength; at++)
         {
-            if (gpu[at] !== guest[at])
+            if (gpu[at] !== program[at])
             {
                 differing++;
                 if (first < 0)
@@ -4974,7 +4974,7 @@ export function createRenderer(options){
         }
         return differing === 0
             ? `${name}=same`
-            : `${name}=differs(${differing}/${guest.byteLength} bytes, first at ${first})`;
+            : `${name}=differs(${differing}/${program.byteLength} bytes, first at ${first})`;
     };
 
     /**
@@ -4985,16 +4985,16 @@ export function createRenderer(options){
      * @param {Uint8Array} gpu
      */
     const describeCheck = (check, gpu)=>{
-        const guest = check.bytes;
-        if (gpu.byteLength !== guest.byteLength)
+        const program = check.bytes;
+        if (gpu.byteLength !== program.byteLength)
         {
-            return `gpu=short(${gpu.byteLength}/${guest.byteLength})`;
+            return `gpu=short(${gpu.byteLength}/${program.byteLength})`;
         }
         let differing = 0;
         let first = -1;
-        for (let at = 0; at < guest.byteLength; at++)
+        for (let at = 0; at < program.byteLength; at++)
         {
-            if (gpu[at] !== guest[at])
+            if (gpu[at] !== program[at])
             {
                 differing++;
                 if (first < 0)
@@ -5012,13 +5012,13 @@ export function createRenderer(options){
         if (check.texCoord !== undefined)
         {
             const at = vertex * check.stride + check.texCoord;
-            const wrote = new DataView(guest.buffer, guest.byteOffset, guest.byteLength);
+            const wrote = new DataView(program.buffer, program.byteOffset, program.byteLength);
             const held = new DataView(gpu.buffer, gpu.byteOffset, gpu.byteLength);
             coordinates = ` uv@${vertex}=${round(wrote.getFloat32(at, true))}`
                 + `,${round(wrote.getFloat32(at + 4, true))}`
                 + `->${round(held.getFloat32(at, true))},${round(held.getFloat32(at + 4, true))}`;
         }
-        return `gpu=differs(${differing}/${guest.byteLength} bytes, first at vertex ${vertex})`
+        return `gpu=differs(${differing}/${program.byteLength} bytes, first at vertex ${vertex})`
             + coordinates;
     };
 
@@ -5258,7 +5258,7 @@ export function createRenderer(options){
             }
             for (let index = 0; index < spans.length; index += 2)
             {
-                gpu.rewrite(spans[index], windowMemory(source.base + spans[index],
+                gpu.rewrite(spans[index], guest.view(source.base + spans[index],
                     spans[index + 1] - spans[index]));
             }
             return;
@@ -5270,7 +5270,7 @@ export function createRenderer(options){
         {
             const start = open[part];
             const length = open[part + 1] - start;
-            const now = windowMemory(source.base + start, length);
+            const now = guest.view(source.base + start, length);
             const spans = changedSpans(now, gpu.bytes(start, length));
             if (spans.length > 0)
             {
@@ -5325,7 +5325,7 @@ export function createRenderer(options){
             readLoose(source, gpu, from, start);
         }
         // Uploaded at the frame's end with the rest, as above.
-        gpu.rewrite(start, windowMemory(source.base + start, end - start));
+        gpu.rewrite(start, guest.view(source.base + start, end - start));
         if (end < to)
         {
             readLoose(source, gpu, end, to);
@@ -5603,7 +5603,7 @@ export function createRenderer(options){
                 && blockAligned(desc.Width, desc.Height);
             // Read where it lies unless its blocks go up as they are: the
             // upload waits in the frame's order and keeps what it is given.
-            const bytes = (keepsBlocks ? readMemory : windowMemory)(surface.base,
+            const bytes = (keepsBlocks ? guest.snapshot : guest.view)(surface.base,
                 surfaceBytes(desc.Format, desc.Width, desc.Height));
             uploadTexels(made, {
                 format: made.format,
@@ -5654,7 +5654,7 @@ export function createRenderer(options){
             });
             plainSurfaces.set(surface, made);
         }
-        const bytes = windowMemory(surface.base,
+        const bytes = guest.view(surface.base,
             surfaceBytes(desc.Format, desc.Width, desc.Height));
         uploadTexels(made, {
             format: made.format,
@@ -6032,7 +6032,7 @@ export function createRenderer(options){
         }
         held.volume.release();
         const depth = levelExtent(record.depth, level);
-        const bytes = windowMemory(held.volume.base, held.volume.slicePitch * depth);
+        const bytes = guest.view(held.volume.base, held.volume.slicePitch * depth);
         uploadTexels(record.gpu, {
             format: gpuFormatOf(record.format, record.width, record.height, false, float32),
             mipLevel: level, width, height, depth,
@@ -6138,7 +6138,7 @@ export function createRenderer(options){
                 {
                     const across = part.right - part.left;
                     const rows = part.bottom - part.top;
-                    const view = windowMemory(held.surface.base + part.top * pitch
+                    const view = guest.view(held.surface.base + part.top * pitch
                         + part.left * texel, (rows - 1) * pitch + across * texel);
                     uploadTexels(record.gpu, { format: gpuFormat, mipLevel: level,
                         width: across, height: rows,
@@ -6152,7 +6152,8 @@ export function createRenderer(options){
                     (record.written ??= new Set()).add(level);
                     continue;
                 }
-                const bytes = (keepsBlocks && keeps ? readMemory : windowMemory)(held.surface.base,
+                const read = keepsBlocks && keeps ? guest.snapshot : guest.view;
+                const bytes = read(held.surface.base,
                     surfaceBytes(record.format, width, height));
                 // Compressed blocks go as they lie when the surface stayed a
                 // BC texture; a compressed base too narrow or short for a
@@ -8933,7 +8934,7 @@ export function createRenderer(options){
             return `texture ${id}: no top level to read`;
         }
         held.surface.release();
-        const bytes = readMemory(held.surface.base,
+        const bytes = guest.snapshot(held.surface.base,
             surfaceBytes(entry.format, entry.width, entry.height));
         const wide = FORMAT_INFO[entry.format]?.wide;
         /** @type {ArrayLike<number>} */
@@ -10289,7 +10290,7 @@ export function createRenderer(options){
                     held.offset + held.length);
                 for (let index = 0; index < spans.length; index += 2)
                 {
-                    held.data.set(windowMemory(buffer.base + spans[index],
+                    held.data.set(guest.view(buffer.base + spans[index],
                         spans[index + 1] - spans[index]), spans[index] - held.offset);
                 }
                 entry.gpu.unlock(held, spans.length > 0 ? spans[0] - held.offset : 0,
@@ -10298,7 +10299,7 @@ export function createRenderer(options){
                 return;
             }
             const now = bytes ? bytes.subarray(held.offset, held.offset + held.length)
-                : windowMemory(buffer.base + held.offset, held.length);
+                : guest.view(buffer.base + held.offset, held.length);
             if (held.length < DIFFED_UNLOCK)
             {
                 held.data.set(now);
@@ -11197,7 +11198,7 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                const vertices = readMemory(stream.buffer.base + start
+                const vertices = guest.snapshot(stream.buffer.base + start
                     + startVertex * stream.stride, count * stream.stride);
                 dumpDraw(model, prepared, vertices, stream.stride, null);
                 noteDumpVertices(prepared, vertices, startVertex * stream.stride, stream.stride);
@@ -11351,7 +11352,8 @@ export function createRenderer(options){
                 }
                 else if (dumping())
                 {
-                    const bytes = readMemory(model.indices.base + byteOffset, count * format.bytes);
+                    const bytes = guest.snapshot(model.indices.base + byteOffset,
+                        count * format.bytes);
                     dumpIndexed(model, prepared, indicesFrom(bytes, format.bytes));
                     noteDumpIndices(bytes);
                 }

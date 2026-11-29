@@ -27,6 +27,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { createScratches } from '../../cache/scratch.js';
 import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 
@@ -79,9 +80,7 @@ function deviceWith(scratches){
         ...deviceRooms(),
         backend,
         scratches,
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        windowMemory: (address, length)=>ram.subarray(address - RAM_BASE,
-            address - RAM_BASE + length),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', id: `sampler-${JSON.stringify(descriptor)}`,
             descriptor }),
         allocate: bytes=>{

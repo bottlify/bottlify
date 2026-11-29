@@ -55,6 +55,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 16 << 20;
@@ -135,13 +136,7 @@ function guestMemory(shared){
         free: (/** @type {number} */ address)=>{
             void address;
         },
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        /** @param {number} address @param {number} length */
-        windowMemory: (address, length)=>
-            ram.subarray(address - RAM_BASE, address - RAM_BASE + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>ram.set(bytes, address - RAM_BASE),
+        guest: portOver(ram, {}, 4, RAM_BASE),
     };
 }
 
@@ -213,10 +208,7 @@ function rig(version, way, caps = {}){
     const services = {
         ...caps,
         ...(way.endsWith('watched') ? { watchWrites: everyPage } : {}),
-        readMemory: memory.readMemory,
-        // Direct3D 9's root is given no window; its copies read through readMemory.
-        ...(version === 8 ? { windowMemory: memory.windowMemory } : {}),
-        writeMemory: memory.writeMemory,
+        guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
     };
@@ -251,13 +243,12 @@ function rig(version, way, caps = {}){
             backend: backendOf(gpu),
             occlusionCounted: ()=>counted(),
             createSampler,
-            readMemory: true,
             borrow: buffers ? createBorrower({ ...buffers, memory: memory.ram, base: RAM_BASE })
                 : undefined,
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
+            writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 if (lend)
                 {
-                    memory.writeMemory(address, bytes);
+                    memory.guest.setBytes(address, bytes);
                     toSender({ type: 'wrote', writes: [{ address, length: bytes.length }] });
                     return;
                 }
@@ -277,7 +268,7 @@ function rig(version, way, caps = {}){
                 {
                     if (bytes)
                     {
-                        memory.writeMemory(address, bytes);
+                        memory.guest.setBytes(address, bytes);
                     }
                 }
             };
@@ -291,7 +282,7 @@ function rig(version, way, caps = {}){
                 served: true,
                 later: ()=>{},
                 now: ()=>0,
-                on: { wrote: memory.writeMemory, adopted: ()=>{} },
+                on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
                 lending: buffers && { ...buffers, memory: memory.ram, base: RAM_BASE },
             });
             const { sender, receiver, pump } = carried;
@@ -322,7 +313,7 @@ function rig(version, way, caps = {}){
             const sender = createSender({
                 rings,
                 now: ()=>0,
-                on: { wrote: memory.writeMemory, adopted: ()=>{} },
+                on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
                 lending: buffers && { ...buffers, memory: memory.ram, base: RAM_BASE },
             });
             const receiver = createReceiver({ played, rings });
@@ -585,7 +576,7 @@ function runner(on){
          * @param {string} label @param {number} address @param {number} length
          */
         bytes(label, address, length){
-            const bytes = on.memory.readMemory(address, length);
+            const bytes = on.memory.guest.snapshot(address, length);
             seen.push(`${label} @${(address >>> 0).toString(16)} = ${createHash('sha1')
                 .update(bytes).digest('hex').slice(0, 16)}`);
             return bytes;
@@ -798,8 +789,8 @@ function applyMoves(run, held){
     {
         for (let row = 0; row < move.rows; row++)
         {
-            run.on.memory.writeMemory(move.to + row * move.toPitch,
-                run.on.memory.readMemory(move.from + row * move.fromPitch, move.rowBytes));
+            run.on.memory.guest.setBytes(move.to + row * move.toPitch,
+                run.on.memory.guest.snapshot(move.from + row * move.fromPitch, move.rowBytes));
         }
     }
 }
@@ -1257,9 +1248,9 @@ test('Direct3D 8: a managed texture written every frame and copied by CopyRects 
                 ()=>made.video.texture.LockRect(0, after, null, 0), [after]);
             // What the lock hands the program is the copied picture, as a
             // managed texture's own memory is on Windows after the copy.
-            const source = run.on.memory.readMemory(/** @type {number} */ (rect.pBits),
+            const source = run.on.memory.guest.snapshot(/** @type {number} */ (rect.pBits),
                 size * size * 4);
-            const copied = run.on.memory.readMemory(/** @type {number} */ (after.pBits),
+            const copied = run.on.memory.guest.snapshot(/** @type {number} */ (after.pBits),
                 size * size * 4);
             assert.deepEqual([...copied.slice(0, 64)], [...source.slice(0, 64)],
                 `frame ${frame}: the lock after the copy reads the copied picture`);

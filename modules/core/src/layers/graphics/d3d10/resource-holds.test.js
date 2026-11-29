@@ -30,6 +30,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createScratches, roomFor } from '../../cache/scratch.js';
 import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {number} seed */
 const random = seed=>{
@@ -70,8 +71,7 @@ function guestMemory(){
                 return next <= memory.length ? at : 0;
             },
             free: ()=>{},
-            readMemory: (address, length)=>memory.slice(address, address + length),
-            writeMemory: (address, bytes)=>memory.set(bytes, address),
+            memory: portOver(memory),
             watchWrites: ()=>({
                 take: (address, length)=>{
                     const pages = [...written].filter(page=>page >= address >>> 12

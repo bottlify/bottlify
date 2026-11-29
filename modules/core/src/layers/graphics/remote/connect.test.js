@@ -12,6 +12,10 @@ import { KIND, createRingMemory, openRingIn, openRingOut } from './ring.js';
 import { WAIT } from './wire.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+
+/** A program's memory of its own, for a root that records. */
+const programMemory = ()=>portOver(new Uint8Array(1 << 16));
 
 /** A worker's end as `connectGraphicsWorker` and `openGraphicsWorker` see it. */
 /**
@@ -87,7 +91,7 @@ test('a frame the worker found no room for in the run\'s cache is a loss here', 
     const said = [];
     const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{},
         divergence: (...seen)=>said.push(seen) });
-    end.root('d3d9', ()=>({}), {});
+    end.root('d3d9', ()=>({}), { guest: programMemory() });
     worker.answer({ type: 'unshown', message: 'a frame of 64 bytes found no room' });
     assert.deepEqual(said, [['graphics', 'a frame of 64 bytes found no room', 'loss']]);
     end.dispose();
@@ -256,7 +260,7 @@ test('a process that drew on the worker shows its frames over one that did not',
     const connect = who=>connectGraphicsWorker({ worker, device: fakeDevice(),
         presentTo: ()=>shown.push(who) });
     const game = connect('game');
-    game.root('d3d9', ()=>({}), {});
+    game.root('d3d9', ()=>({}), { guest: programMemory() });
     const helper = connect('helper');
     try
     {
@@ -280,7 +284,7 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
     const root = end.root('d3d9', (/** @type {any} */ services)=>({
         services,
         Hello: ()=>0,
-    }), { vertexShaderVersion: { major: 2, minor: 0 }, readMemory: ()=>new Uint8Array(0),
+    }), { vertexShaderVersion: { major: 2, minor: 0 }, guest: portOver(new Uint8Array(0x10000)),
         gamma: { applies: ()=>true, set(){} } });
     assert.equal(root.Hello(), 0);
     const message = worker.posted.find(posted=>posted.type === 'root');
@@ -349,7 +353,8 @@ test('what each root\'s mirror holds of the program\'s memory is summed, and not
     + ' one has not said', async t=>{
     const worker = fakeWorker();
     const end = connectGraphicsWorker({ worker });
-    const services = { readMemory: ()=>new Uint8Array(0), gamma: { applies: ()=>true, set(){} } };
+    const services = { guest: portOver(new Uint8Array(0x10000)),
+        gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
     end.root('d3d9', factory, services);
     end.root('d3d8', factory, services);
@@ -368,7 +373,8 @@ test('what each root\'s mirror holds of the program\'s memory is summed, and not
 test('the worker\'s phase totals are summed over the roots that said them', async()=>{
     const worker = fakeWorker();
     const end = connectGraphicsWorker({ worker });
-    const services = { readMemory: ()=>new Uint8Array(0), gamma: { applies: ()=>true, set(){} } };
+    const services = { guest: portOver(new Uint8Array(0x10000)),
+        gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
     end.root('d3d9', factory, services);
     end.root('d3d9', factory, services);
@@ -395,7 +401,8 @@ test('the worker\'s phase totals are summed over the roots that said them', asyn
 test('each root goes with the run\'s frame bound, and the roots\' holds are summed', async()=>{
     const worker = fakeWorker();
     const end = connectGraphicsWorker({ worker, maxFrameLatency: 6 });
-    const services = { readMemory: ()=>new Uint8Array(0), gamma: { applies: ()=>true, set(){} } };
+    const services = { guest: portOver(new Uint8Array(0x10000)),
+        gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
     end.root('d3d9', factory, services);
     end.root('d3d9', factory, services);
@@ -428,7 +435,7 @@ test('a root goes without a frame bound where the run named none', ()=>{
     const worker = fakeWorker();
     const end = connectGraphicsWorker({ worker });
     end.root('d3d9', (/** @type {any} */ given)=>({ given }),
-        { readMemory: ()=>new Uint8Array(0), gamma: { applies: ()=>true, set(){} } });
+        { guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } });
     const [root] = worker.posted.filter(posted=>posted.type === 'root');
     try
     {
@@ -445,7 +452,7 @@ test('the guest\'s RAM goes only to a root that lends from it', ()=>{
     const ram = new Uint8Array(new SharedArrayBuffer(1 << 16));
     const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram });
     const services = { vertexShaderVersion: { major: 2, minor: 0 },
-        readMemory: ()=>new Uint8Array(0), gamma: { applies: ()=>true, set(){} } };
+        guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
     end.root('opengl', ()=>({}), services);
     end.root('d3d9', ()=>({}), services);
     const [opengl, d3d9] = worker.posted.filter(posted=>posted.type === 'root');
@@ -480,14 +487,15 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
     const end = connectGraphicsWorker({ worker });
     try
     {
-        const services = { readMemory: ()=>new Uint8Array(0),
+        const services = { guest: portOver(new Uint8Array(0x10000)),
             gamma: { applies: ()=>true, set(){} } };
         const factory = (/** @type {any} */ given)=>({ services: given });
         end.root('opengl', factory, services, run);
         end.root('opengl', factory, services, run);
         end.root('d3d9', factory,
             { ...services, vertexShaderVersion: { major: 2, minor: 0 } }, run);
-        end.root('d3d10', factory, services, run);
+        end.root('d3d10', factory,
+            { ...services, guest: { memory: services.guest, allocate: ()=>0 } }, run);
         const roots = worker.posted.filter(posted=>posted.type === 'root');
         const prefixes = roots.map(root=>root.cache?.prefix ?? null);
         assert.match(prefixes[3], /^resources\/\d+\/$/,
@@ -519,7 +527,7 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
         openRingOut(root.rings.replies).close();
     }));
     const services = { vertexShaderVersion: { major: 2, minor: 0 },
-        readMemory: ()=>new Uint8Array(0), gamma: { applies: ()=>true, set(){} } };
+        guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
     end.root('d3d9', ()=>({}), services);
     end.root('opengl', ()=>({}), services);
     const roots = worker.posted.filter(posted=>posted.type === 'root');

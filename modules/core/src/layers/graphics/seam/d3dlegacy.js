@@ -877,7 +877,8 @@ export function createLegacyDirect3DSeam(
          * @param {any} surface @param {number[]} args
          */
         Load: (surface, [source])=>loadTexture({
-            memory, dest: surface, destPoint: null, src: publisher.objectAt(source), srcRect: null,
+            guest: memory.guest, dest: surface, destPoint: null, src: publisher.objectAt(source),
+            srcRect: null,
             keepDestinationKey: true,
         }),
 
@@ -1518,7 +1519,7 @@ export function createLegacyDirect3DSeam(
             },
 
             /** @param {any} device @param {number[]} args */
-            Execute: (device, [buffer, viewport])=>executeBuffer({ memory, device,
+            Execute: (device, [buffer, viewport])=>executeBuffer({ guest: memory.guest, device,
                 buffer: publisher.objectAt(buffer), viewport: publisher.objectAt(viewport) }),
 
             /** @param {any} device @param {number[]} args */

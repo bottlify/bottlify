@@ -23,6 +23,7 @@
  */
 
 import { createRecording, playedOverMirror } from './replay.js';
+import { createPort, observed } from '../../../system/port.js';
 
 /** D3D10_QUERY_OCCLUSION and _OCCLUSION_PREDICATE: the GPU's counts. */
 const QUERY_OCCLUSION = 1;
@@ -106,22 +107,18 @@ export function recordedDirect3D10(factory, options, transport){
                 recording?.freed(address);
                 guest.free?.(address);
             },
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-                recording?.writing(address, bytes.length);
-                guest.writeMemory(address, bytes);
-                recording?.wrote(address, bytes.length);
-            },
-            readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>{
-                const bytes = guest.readMemory(address, length);
-                recording?.read(address, length);
-                return bytes;
-            },
+            // What the device reads and writes there the played side is told of.
+            memory: createPort(observed(guest.memory, {
+                read: (address, length)=>recording?.read(address, length),
+                writing: (address, length)=>recording?.writing(address, length),
+                wrote: (address, length)=>recording?.wrote(address, length),
+            }), guest.memory.pointerSize),
         },
     });
     recording = createRecording({
         root,
-        readMemory: guest?.readMemory ?? ((/** @type {number} */ address,
-            /** @type {number} */ length)=>new Uint8Array(length)),
+        // A device given no guest memory maps nothing there and reads none.
+        guest: /** @type {import('../../../system/port.js').Port} */ (guest?.memory),
         watchWrites: guest?.watchWrites,
         transport,
         answered: answeredByRenderer10,
@@ -134,9 +131,9 @@ export function recordedDirect3D10(factory, options, transport){
  * The root that draws, over a guest memory of only the bytes it was sent.
  *
  * @param {(options: import('../d3d10/device.js').DeviceOptions) => any} factory
- * @param {import('../d3d10/device.js').DeviceOptions & { writeMemory?: (address: number,
+ * @param {import('../d3d10/device.js').DeviceOptions & { writeBack: (address: number,
  *     bytes: Uint8Array) => void, pointerSize?: 4 | 8 }} options  what the factory is given
- *     but for guest memory, which is the mirror's: `writeMemory` is where what the played
+ *     but for guest memory, which is the mirror's: `writeBack` is where what the played
  *     device writes outside a call goes -- a staging resource read back, which the program
  *     waits for; `pointerSize`, the process's (`connect.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
@@ -162,9 +159,8 @@ export function playedDirect3D10(factory, options){
                 }
             },
             free: memory.free,
-            readMemory: memory.read,
-            writeMemory: memory.write,
+            memory: memory.guest,
             watchWrites: memory.watch,
         },
-    }), { write: options.writeMemory, pointerSize: options.pointerSize });
+    }), { write: options.writeBack, pointerSize: options.pointerSize });
 }

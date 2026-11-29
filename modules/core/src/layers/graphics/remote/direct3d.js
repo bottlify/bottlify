@@ -12,6 +12,7 @@
 
 import { createRecording, playedOverMirror } from './replay.js';
 import { WAIT, createWriter } from './wire.js';
+import { createPort, observed } from '../../../system/port.js';
 
 /** D3DQUERYTYPE_EVENT. */
 const D3DQUERYTYPE_EVENT = 8;
@@ -92,7 +93,8 @@ export function recordedDirect3D(factory, services, transport){
         });
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
-    const write = services.writeMemory;
+    /** The program's memory. @type {import('../../../system/port.js').Port} */
+    const memory = services.guest;
     const recorded = factory({
         ...services,
         backend: undefined,
@@ -133,11 +135,11 @@ export function recordedDirect3D(factory, services, transport){
         leftStorage: (/** @type {number} */ address, /** @type {number} */ length)=>
             recording?.claim(address, length),
         whileStill: (/** @type {() => any} */ work)=>(recording ? recording.still(work) : work()),
-        writeMemory: write && ((/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-            recording?.writing(address, bytes.length);
-            write(address, bytes);
-            recording?.wrote(address, bytes.length);
-        }),
+        // What the device writes there the played side is told of.
+        guest: createPort(observed(memory, {
+            writing: (address, length)=>recording?.writing(address, length),
+            wrote: (address, length)=>recording?.wrote(address, length),
+        }), memory.pointerSize),
         // The display is told which device owns the ramp: the one the
         // program holds.
         gamma: services.gamma && {
@@ -149,9 +151,7 @@ export function recordedDirect3D(factory, services, transport){
     const targets = createTargetReads();
     recording = createRecording({
         root: recorded,
-        readMemory: services.readMemory ?? ((/** @type {number} */ address,
-            /** @type {number} */ length)=>new Uint8Array(length)),
-        windowMemory: services.windowMemory,
+        guest: memory,
         watchWrites: services.watchWrites,
         checkDraws: services.checkDraws,
         transport,
@@ -162,19 +162,16 @@ export function recordedDirect3D(factory, services, transport){
         // memory when it answered.
         // Each row is read where it lies and written at once, before the
         // guest runs again: no copy of it is kept.
-        applyMoves: write && services.readMemory
-            ? (/** @type {any[]} */ moves)=>{
-                const rowAt = services.windowMemory ?? services.readMemory;
-                for (const move of moves)
+        applyMoves: (/** @type {any[]} */ moves)=>{
+            for (const move of moves)
+            {
+                for (let row = 0; row < move.rows; row++)
                 {
-                    for (let row = 0; row < move.rows; row++)
-                    {
-                        write(move.to + row * move.toPitch,
-                            rowAt(move.from + row * move.fromPitch, move.rowBytes));
-                    }
+                    memory.copy(move.to + row * move.toPitch, move.from + row * move.fromPitch,
+                        move.rowBytes);
                 }
             }
-            : undefined,
+        },
     });
     return recording.root;
 }
@@ -272,9 +269,9 @@ export function createTargetReads(){
  * The root that draws, over a guest memory of only the bytes it was sent.
  *
  * @param {(services: any) => any} factory
- * @param {any} services  what the factory is given, but for memory: `readMemory`
- *     says only whether the program has any, and `writeMemory` is where what
- *     the played device writes outside a call goes -- a render target's pixels
+ * @param {any} services  what the factory is given, but for memory, which is the
+ *     mirror's: `writeBack` is where what the played device writes outside a
+ *     call goes -- a render target's pixels
  *     read back, which the program waits for; `borrow`, where guest memory is
  *     shared, reads what the recording lent (`lending.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
@@ -291,18 +288,14 @@ export function createTargetReads(){
 export function playedDirect3D(factory, services){
     const played = playedOverMirror(memory=>factory({
         ...services,
-        // Without memory of the caller's, nor does this one have any: a
-        // device that draws refuses to be made so.
-        readMemory: services.readMemory && memory.read,
-        windowMemory: services.readMemory && memory.window,
-        watchWrites: services.readMemory && memory.watch,
-        writeMemory: services.writeMemory && memory.write,
+        guest: memory.guest,
+        watchWrites: memory.watch,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
-    }), { write: services.writeMemory, borrow: services.borrow,
+    }), { write: services.writeBack, borrow: services.borrow,
         pointerSize: services.pointerSize });
     const { root } = played;
     return {

@@ -25,9 +25,8 @@ const SPILL_SWAPS = 60;
 
 /**
  * @typedef {Object} OpenglRootServices
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
- * @property {(address: number, length: number) => Uint8Array} [windowMemory]
- * @property {(address: number, bytes: Uint8Array) => void} [writeMemory]
+ * @property {import('../../../system/port.js').Port} [guest]  the program's memory: absent, a context
+ *     reads no arrays or pixels of the program's
  * @property {(bytes: number) => number} [allocate]  guest memory a mapped buffer is put in
  * @property {(address: number) => void} [free]  gives a mapped buffer's memory back
  * @property {() => any} [backend]  with `createSampler`, a device every context draws on
@@ -54,14 +53,8 @@ const SPILL_SWAPS = 60;
  */
 export function createOpenglRoot(services){
     /** @type {import('./kernel.js').ContextMemory | undefined} */
-    const memory = services.readMemory && services.writeMemory
-        ? {
-            read: services.readMemory,
-            window: services.windowMemory,
-            write: services.writeMemory,
-            allocate: services.allocate,
-            free: services.free,
-        }
+    const memory = services.guest
+        ? { guest: services.guest, allocate: services.allocate, free: services.free }
         : undefined;
 
     /**

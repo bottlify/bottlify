@@ -563,9 +563,7 @@ export function createOpengl(services){
 
     /** @type {import('./root.js').OpenglRootServices} */
     const rootServices = {
-        readMemory: guest.snapshot,
-        windowMemory: guest.view,
-        writeMemory: guest.setBytes,
+        guest,
         allocate: services.scratch?.allocate,
         free: services.scratch?.free,
         backend: services.backend,
@@ -598,9 +596,7 @@ export function createOpengl(services){
         currentThread: services.currentThread ?? (()=>0),
         setLastError: services.setLastError,
         memory: {
-            readMemory: guest.snapshot,
-            windowMemory: guest.view,
-            writeMemory: guest.setBytes,
+            guest,
             allocate: services.scratch?.allocate,
             free: services.scratch?.free,
         },

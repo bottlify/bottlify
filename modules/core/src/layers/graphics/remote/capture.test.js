@@ -22,6 +22,7 @@ import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS } from '../d3d8/constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** Turns of the event loop, for what crosses ports and settles in promises. */
 const settle = async(turns = 20)=>{
@@ -104,15 +105,13 @@ test('a capture played again asks of the GPU what the run asked, with the progra
         const sender = createSender({ rings, framesAhead: 100 });
         const ram = new Uint8Array(4 << 20);
         let next = RAM_BASE + (1 << 20);
-        const d3d = recordedDirect3D(createDirect3D9, { ...deviceRooms(), readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            ram.slice(at - RAM_BASE, at - RAM_BASE + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            ram.set(bytes, at - RAM_BASE),
-        allocate: (/** @type {number} */ bytes)=>{
-            const at = next;
-            next += bytes + 0x100;
-            return at;
-        },
+        const d3d = recordedDirect3D(createDirect3D9, { ...deviceRooms(),
+            guest: portOver(ram, {}, 4, RAM_BASE),
+            allocate: (/** @type {number} */ bytes)=>{
+                const at = next;
+                next += bytes + 0x100;
+                return at;
+            },
         }, sender);
         /** @param {number} value */
         const ok = value=>assert.equal(value, D3D_OK);

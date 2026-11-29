@@ -16,6 +16,7 @@ import { D3DPV_DONOTCOPYDATA, D3DVOP, processVertices } from './process.js';
 import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
 import { D3DLIGHTTYPE, D3DMCS, D3DRS, D3DTS } from '../d3d8/constants.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
@@ -24,12 +25,8 @@ function space(){
     const ram = new Uint8Array(1 << 16);
     const view = new DataView(ram.buffer);
     let next = 0x100;
-    const memory = {
-        /** @param {number} at @param {number} length */
-        readMemory: (at, length)=>ram.slice(at, at + length),
-        /** @param {number} at @param {Uint8Array} bytes */
-        writeMemory: (at, bytes)=>ram.set(bytes, at),
-    };
+    const guest = portOver(ram);
+    const memory = { from: guest, into: guest };
     /** @param {number} fvf @param {number} numVertices */
     const buffer = (fvf, numVertices)=>{
         const stride = decodeFvf(fvf).stride;

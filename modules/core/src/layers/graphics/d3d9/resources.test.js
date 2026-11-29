@@ -18,6 +18,14 @@ import {
 } from './resources.js';
 import { SURFACE_TYPE } from './validity.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+
+/**
+ * Memory whose writes go to `write`: what a read-back hands the program.
+ *
+ * @param {(address: number, bytes: Uint8Array) => void} write
+ */
+const writesTo = write=>portOver(new Uint8Array(0), { writeBytes: write });
 
 const SIZE = 128;
 const BYTES_PER_PIXEL = 4;
@@ -762,7 +770,8 @@ test('writePixels turns a wide target\'s half floats into the format it was made
             (_, index)=>values[index % values.length]);
         const pixels = new Uint8Array(Uint16Array.from(read, toHalf).buffer);
         const arrived = new Uint8Array(surfacePitch(format, width) * height);
-        writePixels(surface, pixels, (address, bytes)=>arrived.set(bytes, address - base));
+        writePixels(surface, pixels,
+            writesTo((address, bytes)=>arrived.set(bytes, address - base)));
         assert.deepEqual(decode(arrived), read.map(expected), `format ${format}`);
     }
 });
@@ -775,7 +784,7 @@ test('writePixels keeps an L16 surface\'s red from the four halves a texel the G
     });
     const pixels = new Uint8Array(Uint16Array.from([1, 0, 0, 1, 0.5, 1, 1, 1], toHalf).buffer);
     const arrived = new Uint8Array(4);
-    writePixels(surface, pixels, (address, bytes)=>arrived.set(bytes, address - base));
+    writePixels(surface, pixels, writesTo((address, bytes)=>arrived.set(bytes, address - base)));
     assert.deepEqual([...new Uint16Array(arrived.buffer)], [0xffff, 0x8000]);
 });
 
@@ -824,7 +833,7 @@ for (const { format, name, pack } of [
         /** @type {{ address: number, bytes: Uint8Array }[]} */
         const writes = [];
         writePixels(surface, pixels,
-            (address, bytes)=>writes.push({ address, bytes: bytes.slice() }));
+            writesTo((address, bytes)=>writes.push({ address, bytes: bytes.slice() })));
 
         const pitch = surfacePitch(format, width);
         const arrived = new Uint8Array(pitch * height);
@@ -860,7 +869,7 @@ test('writePixels hands a four-byte read-back to guest memory whole, not a view 
     const pixels = new Uint8Array(4 * 2 * 4);
     /** @type {Uint8Array[]} */
     const handed = [];
-    writePixels(surface, pixels, (_address, bytes)=>handed.push(bytes));
+    writePixels(surface, pixels, writesTo((_address, bytes)=>handed.push(bytes)));
     // The rows are contiguous at the surface's pitch, so the read-back is the
     // surface's bytes already: one write of it, and nothing copied in between.
     assert.equal(handed.length, 1);

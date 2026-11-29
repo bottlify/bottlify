@@ -18,6 +18,7 @@ import vm from 'node:vm';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A guest address space the context reads its arrays and pixels from. */
 function machine(){
@@ -26,10 +27,7 @@ function machine(){
     return {
         bytes,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
+            guest: portOver(bytes),
             allocate: (/** @type {number} */ size)=>{
                 const at = next;
                 next += (size + 16) & ~15;
@@ -495,14 +493,16 @@ test('arrays, indices and buffer contents are read through the window, not copie
     /** @type {any} */
     const context = createGlContext({ holds: roomy.api.hold, memory: {
         ...box.memory,
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>{
-            copies++;
-            return box.bytes.slice(at, at + length);
-        },
-        window: (/** @type {number} */ at, /** @type {number} */ length)=>{
-            windows++;
-            return box.bytes.subarray(at, at + length);
-        },
+        guest: portOver(box.bytes, {
+            readBytes: (at, length)=>{
+                copies++;
+                return box.bytes.slice(at, at + length);
+            },
+            window: (at, length)=>{
+                windows++;
+                return box.bytes.subarray(at, at + length);
+            },
+        }),
     } });
     context.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
     context.glOrtho(0, 8, 0, 8, -1, 1);

@@ -401,8 +401,9 @@ function join(worker, connection){
  *     memory at
  * @param {number} [options.source]  the process this connection's roots draw for: its
  *     frames say so, for the screen composed of every process's picture
- * @param {(address: number, bytes: Uint8Array) => void} [options.writeMemory]
- *     guest memory the worker wrote for a call the program waited on: pixels read back
+ * @param {import('../../../system/port.js').Port} [options.guest]
+ *     the program's memory, where the worker wrote for a call the program waited on:
+ *     pixels read back
  * @param {() => Uint8Array | null} [options.sharedMemory]  the guest's RAM over a
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
@@ -419,7 +420,7 @@ function join(worker, connection){
  * @returns {GraphicsWorkerEnd}
  */
 export function connectGraphicsWorker(options){
-    const { worker, device, presentTo, framePlayed, writeMemory, sharedMemory, memoryGrown,
+    const { worker, device, presentTo, framePlayed, guest, sharedMemory, memoryGrown,
         adoptMemory, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
@@ -608,7 +609,7 @@ export function connectGraphicsWorker(options){
                 on: {
                     wrote: (address, bytes)=>{
                         readBack.sent += bytes.length;
-                        writeMemory?.(address, bytes);
+                        guest?.setBytes(address, bytes);
                     },
                     adopted: (address, length)=>{
                         readBack.shared += length;

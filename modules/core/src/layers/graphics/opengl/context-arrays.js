@@ -402,7 +402,7 @@ export function installArrayCalls(context, kernel){
         const memory = kernel.memory();
         // A window: whatever reads an array copies what it keeps before the
         // call returns -- the processor's vertices, the device's scratch ring.
-        const view = memory?.window ?? memory?.read;
+        const view = memory?.guest.view;
         return view ? (at, length)=>view(at, length) : null;
     };
 
@@ -697,7 +697,7 @@ export function installArrayCalls(context, kernel){
                 buffer: bufferObject, offset: base };
         }
         const memory = kernel.memory();
-        const view = memory?.window ?? memory?.read;
+        const view = memory?.guest.view;
         return kernel.drawArrays({
             mode,
             first,
@@ -929,7 +929,7 @@ export function installArrayCalls(context, kernel){
             {
                 continue;
             }
-            const now = memory.read(buffer.mapped, buffer.mapLength);
+            const now = memory.guest.snapshot(buffer.mapped, buffer.mapLength);
             const store = buffer.data.subarray(buffer.mapOffset,
                 buffer.mapOffset + buffer.mapLength);
             let first = 0;
@@ -968,7 +968,7 @@ export function installArrayCalls(context, kernel){
         {
             // Written into guest memory before the call returns: the store's
             // own bytes are handed, not a copy of them.
-            kernel.memory()?.write(buffer.mapped + start - buffer.mapOffset,
+            kernel.memory()?.guest.setBytes(buffer.mapped + start - buffer.mapOffset,
                 buffer.data.subarray(start, end));
         }
     };
@@ -1041,7 +1041,7 @@ export function installArrayCalls(context, kernel){
             & (GL.MAP_INVALIDATE_RANGE_BIT | GL.MAP_INVALIDATE_BUFFER_BIT)) !== 0;
         if (!discards && length > 0)
         {
-            /** @type {NonNullable<typeof memory>} */ (memory).write(address,
+            /** @type {NonNullable<typeof memory>} */ (memory).guest.setBytes(address,
                 buffer.data.subarray(offset, offset + length));
         }
         buffer.mapped = address;
@@ -1069,7 +1069,8 @@ export function installArrayCalls(context, kernel){
         {
             return;
         }
-        buffer.data.set(memory.read(buffer.mapped + offset - buffer.mapOffset, length), offset);
+        buffer.data.set(memory.guest.view(buffer.mapped + offset - buffer.mapOffset, length),
+            offset);
         noteWritten(buffer, offset, length);
     };
 
@@ -2210,7 +2211,7 @@ export function installArrayCalls(context, kernel){
                 const memory = kernel.memory();
                 if (memory)
                 {
-                    buffer.data.set((memory.window ?? memory.read)(data, size));
+                    buffer.data.set(memory.guest.view(data, size));
                 }
             }
         },
@@ -2257,7 +2258,7 @@ export function installArrayCalls(context, kernel){
             buffer.version++;
             const memory = kernel.memory();
             const given = data instanceof Uint8Array ? data.subarray(0, size)
-                : data && memory ? (memory.window ?? memory.read)(data, size) : null;
+                : data && memory ? memory.guest.view(data, size) : null;
             if (given)
             {
                 buffer.data.set(given);
@@ -2294,7 +2295,7 @@ export function installArrayCalls(context, kernel){
             refreshMapped();
             const memory = kernel.memory();
             const bytes = data instanceof Uint8Array ? data.subarray(0, size)
-                : memory ? (memory.window ?? memory.read)(data, size) : null;
+                : memory ? memory.guest.view(data, size) : null;
             if (bytes && size > 0)
             {
                 buffer.data.set(bytes, offset);
@@ -2355,7 +2356,7 @@ export function installArrayCalls(context, kernel){
             const pixel = clientBytes(1, 1, 1, format, type, PLAIN_UNPACK);
             const memory = kernel.memory();
             const given = data instanceof Uint8Array ? data.subarray(0, pixel)
-                : data === 0 ? null : memory ? (memory.window ?? memory.read)(data, pixel) : null;
+                : data === 0 ? null : memory ? memory.guest.view(data, pixel) : null;
             const value = given
                 ? unpackToStorage(given, 1, 1, 1, format, type, PLAIN_UNPACK, sized)
                     ?.subarray(0, element) ?? null

@@ -127,12 +127,11 @@ function seamed(options = {}){
                 divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                     divergences.push(`${api}: ${detail}`),
             };
-            const guest = { allocate, free: ()=>{}, readMemory: memory.readBytes,
-                writeMemory: memory.writeBytes };
+            const guest = { allocate, free: ()=>{}, memory: memory.guest };
             return options.elsewhere
                 ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), factoryOptions, guest },
                     playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
-                        writeMemory: memory.writeBytes })))
+                        writeBack: memory.writeBytes })))
                 : createDirect3D10({ ...deviceRooms(), ...drawing, guest });
         },
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),

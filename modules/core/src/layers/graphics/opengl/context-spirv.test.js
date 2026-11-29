@@ -26,8 +26,7 @@ import { portOver } from '../../memory/pointers.fixture.js';
 function context(){
     const bytes = new Uint8Array(0x1000);
     const gl = createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.slice(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
+        guest: portOver(bytes),
     } });
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     return gl;

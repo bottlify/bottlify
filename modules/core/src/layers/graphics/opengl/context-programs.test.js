@@ -10,6 +10,7 @@ import { GL } from './constants.js';
 import { PROGRAM_LIMITS } from './arb-program.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const VP = GL.VERTEX_PROGRAM_ARB;
 const FP = GL.FRAGMENT_PROGRAM_ARB;
@@ -19,9 +20,7 @@ function fixture(){
     const bytes = new Uint8Array(0x10000);
     let next = 0x1000;
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const context = createGlContext({ holds: roomy.api.hold, memory });
@@ -300,8 +299,7 @@ test('program objects are the share group\'s, and both contexts bind the same on
         holds: roomy.api.hold,
         shareGroup: context.shareGroup,
         memory: {
-            read: (at, length)=>bytes.subarray(at, at + length),
-            write: (at, value)=>bytes.set(value, at),
+            guest: portOver(bytes),
         },
     });
     other.attach({ width: 8, height: 8, doubleBuffered: false });

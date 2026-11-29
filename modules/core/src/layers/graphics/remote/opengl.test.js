@@ -235,7 +235,8 @@ async function framesThrough(remote){
  * @param {any} factory @param {any} services
  */
 const loopback = (factory, services)=>recordedOpengl(factory, services,
-    playedAtOnce(/** @type {any} */ (playedOpengl(factory, services))));
+    playedAtOnce(/** @type {any} */ (playedOpengl(factory,
+        { ...services, writeBack: services.guest.setBytes }))));
 
 test('OpenGL frames played from a record ask of the GPU what the contexts themselves asked',
     async()=>{
@@ -466,7 +467,7 @@ test('a level read back answers what was uploaded, wherever the device is', asyn
 const acrossRings = (factory, services)=>{
     const rings = { calls: createRingMemory(CALLS_BYTES),
         replies: createRingMemory(REPLIES_BYTES) };
-    const played = playedOpengl(factory, services);
+    const played = playedOpengl(factory, { ...services, writeBack: services.guest.setBytes });
     const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
     const sender = createSender({ rings });
     ends.push(()=>{

@@ -434,11 +434,9 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  * @param {(moves: any[]) => void} [options.applyMoves]
  *     makes the copies a call describes in guest memory, as the caller would
  *     have: for a copy back the program is answered before it is made
- * @param {(address: number, length: number) => Uint8Array} options.readMemory
- *     the guest memory the locked bytes are read from
- * @param {(address: number, length: number) => Uint8Array} [options.windowMemory]
- *     the same bytes in place, for those copied into the batch before anything
- *     can write them
+ * @param {import('../../../system/port.js').Port} options.guest
+ *     the program's memory the locked bytes are read from: in place (`view`)
+ *     for those copied into the batch before anything can write them
  * @param {(address: number, length: number) => ({ take: (address: number, length: number)
  *     => number[] } | null)} [options.watchWrites]
  *     a watch over a range, the program's writes and the host's, whose `take`
@@ -485,9 +483,8 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     recorded answered there
  */
 export function createRecording(options){
-    const { root, readMemory, transport, answered = ()=>false, answers = new Set(),
+    const { root, guest, transport, answered = ()=>false, answers = new Set(),
         observe = null, applyMoves = null, watchWrites = null } = options;
-    const windowMemory = options.windowMemory ?? readMemory;
     // On from the start, or switched on and off as the program runs: the
     // switch says how many times it was turned on (0 while off), and a check
     // turned on again starts afresh, since it saw nothing sent while off.
@@ -501,7 +498,7 @@ export function createRecording(options){
         if (turn !== checkTurn)
         {
             checkTurn = turn;
-            check = turn === 0 ? null : createDrawCheck(readMemory);
+            check = turn === 0 ? null : createDrawCheck(guest);
             if (check)
             {
                 transport.checking?.(check.figures);
@@ -656,7 +653,7 @@ export function createRecording(options){
      * @param {{ address: number, bytes: Uint8Array }[]} into
      */
     const changedSince = (sent, from, to, into)=>{
-        const now = windowMemory(sent.base + from, to - from);
+        const now = guest.view(sent.base + from, to - from);
         const spans = changedSpans(now, sent.bytes.subarray(from, to));
         for (let index = 0; index < spans.length; index += 2)
         {
@@ -692,7 +689,7 @@ export function createRecording(options){
         for (let index = 0; index < spans.length; index += 2)
         {
             into.push({ address: sent.base + spans[index],
-                bytes: windowMemory(sent.base + spans[index], spans[index + 1] - spans[index]) });
+                bytes: guest.view(sent.base + spans[index], spans[index + 1] - spans[index]) });
         }
         return 0;
     };
@@ -996,11 +993,11 @@ export function createRecording(options){
             if (slot >= 0)
             {
                 lent.push({ address, length: extent, slot });
-                checking()?.sent(address, readMemory(address, extent));
+                checking()?.sent(address, guest.snapshot(address, extent));
             }
             else
             {
-                taken.push(...rangeFrom({ address, length }, windowMemory));
+                taken.push(...rangeFrom({ address, length }, guest.view));
             }
         }
         if (lent.length > 0)
@@ -1134,7 +1131,7 @@ export function createRecording(options){
      * @param {(address: number, length: number) => Uint8Array} [read]
      * @returns {{ address: number, bytes: Uint8Array }[]}
      */
-    const rangeFrom = ({ address, length }, read = readMemory)=>{
+    const rangeFrom = ({ address, length }, read = guest.snapshot)=>{
         const extent = extentOf(address, length);
         return extent > 0 ? [{ address, bytes: read(address, extent) }] : [];
     };
@@ -1723,7 +1720,7 @@ export function createRecording(options){
                     for (let at = 0; at < readRanges.length; at += 2)
                     {
                         read.push({ address: readRanges[at],
-                            bytes: windowMemory(readRanges[at], readRanges[at + 1]) });
+                            bytes: guest.view(readRanges[at], readRanges[at + 1]) });
                     }
                     shippedAs('reads', read);
                     shipped = shipped ? [...shipped, ...read] : read;
@@ -2186,10 +2183,10 @@ export function createRecording(options){
         wrote(address, length){
             if (depth > 0)
             {
-                (writes ??= []).push({ address, bytes: readMemory(address, length) });
+                (writes ??= []).push({ address, bytes: guest.snapshot(address, length) });
                 return;
             }
-            const bytes = windowMemory(address, length);
+            const bytes = guest.view(address, length);
             writer.u8(OP.WROTE);
             writer.u32(1);
             writer.memory(address, bytes);
@@ -2219,7 +2216,7 @@ export function createRecording(options){
                 // the call's record copies them when it is finished, before
                 // the program runs again. Kept, and so copied, only to compare
                 // against where there is no watch to say.
-                const bytes = (watch ? windowMemory : readMemory)(base, buffer.length);
+                const bytes = (watch ? guest.view : guest.snapshot)(base, buffer.length);
                 sentOf.set(key, { base, length: buffer.length, bytes: watch ? null : bytes,
                     watch, dirty: pageMarksOf(base, buffer.length) });
                 compared.take(key, 0, buffer.length);
@@ -2266,7 +2263,7 @@ export function createRecording(options){
                 (reads ??= []).push(address, length);
                 return;
             }
-            const bytes = windowMemory(address, length);
+            const bytes = guest.view(address, length);
             writer.u8(OP.WROTE);
             writer.u32(1);
             writer.memory(address, bytes);
@@ -2787,10 +2784,11 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  *
  * @template {Record<string, any>} R
  * @param {(memory: PlayedMemory) => R} make
- * @param {{ write?: (address: number, bytes: Uint8Array) => void,
+ * @param {{ write: (address: number, bytes: Uint8Array) => void,
  *     borrow?: ReturnType<typeof import('./lending.js').createBorrower>,
- *     pointerSize?: 4 | 8 }} [options]
- *     `write`, where what the device writes outside a call goes; `borrow`, where
+ *     pointerSize?: 4 | 8 }} options
+ *     `write`, where what the device writes outside a call goes (pixels read back,
+ *     which the program waits for): required, so none is dropped; `borrow`, where
  *     guest memory is shared, reads what the recording lent; `pointerSize`, the
  *     program's process's
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
@@ -2799,13 +2797,17 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
  *     counts: () => OcclusionCount[] }}
  */
-export function playedOverMirror(make, { write, borrow, pointerSize = 4 } = {}){
+export function playedOverMirror(make, { write, borrow, pointerSize = 4 }){
+    if (typeof write !== 'function')
+    {
+        throw new Error('remote: a played root needs where what it writes outside a call goes');
+    }
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
     const mirror = createMirror({ forward: (address, bytes)=>{
         if (!playing)
         {
-            write?.(address, bytes);
+            write(address, bytes);
         }
     } });
     /** The bytes of each allocation the device holds, by its address. @type {Map<number, number>} */

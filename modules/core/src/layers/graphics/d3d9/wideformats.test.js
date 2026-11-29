@@ -27,6 +27,7 @@ import { FVF } from '../webgpu/internal/vertexformat.js';
 
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 4 << 20;
@@ -95,8 +96,7 @@ function harness(features = []){
     /** @type {string[]} */
     const reports = [];
     const d3d = createDirect3D9({ ...deviceRooms(), backend,
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        writeMemory: (address, bytes)=>ram.set(bytes, address - RAM_BASE),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
             const address = next;

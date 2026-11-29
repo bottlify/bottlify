@@ -31,6 +31,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { UNIFORM_FLOATS, multiplyMatrices, normalMatrixOf } from '../d3d8/render.js';
 import { floatBits } from '../../../system/floats.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 4 << 20;
@@ -119,7 +120,7 @@ function harness(options = {}){
     const d3d = createDirect3D9({ ...deviceRooms(), backend,
         vertexShaderVersion: { major: options.model ?? 2, minor: 0 },
         pixelShaderVersion: { major: options.model ?? 2, minor: 0 },
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
             const address = next;

@@ -119,11 +119,7 @@ const TEXTURE_TARGETS = new Set(/** @type {number[]} */ ([WGL.NO_TEXTURE_ARB, WG
  * @property {Readonly<Record<string, readonly string[]>>} [extensions]
  *           Extension name -> the functions it adds. What is not in here is
  *           not reported and is not obtainable, which is the honest answer.
- * @property {{ readMemory: (address: number, length: number) => Uint8Array,
- *              windowMemory?: (address: number, length: number) => Uint8Array,
- *              writeMemory: (address: number, bytes: Uint8Array) => void,
- *              allocate?: (bytes: number) => number,
- *              free?: (address: number) => void }} [memory]
+ * @property {import('./kernel.js').ContextMemory} [memory]
  *           DescribePixelFormat writes through it when given an address, and
  *           every context made here reads its pixels and arrays through it.
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
@@ -197,15 +193,7 @@ export function createWgl(options){
     });
 
     /** @type {import('./kernel.js').ContextMemory | undefined} */
-    const contextMemory = options.memory
-        ? {
-            read: options.memory.readMemory,
-            window: options.memory.windowMemory,
-            write: options.memory.writeMemory,
-            allocate: options.memory.allocate,
-            free: options.memory.free,
-        }
-        : undefined;
+    const contextMemory = options.memory;
 
     /** @type {Map<number, { context: any, hdc: number, readHdc: number }>} thread -> what it holds */
     const current = new Map();
@@ -281,7 +269,7 @@ export function createWgl(options){
             if (index > 0 && address !== undefined && options.memory && bytes > 0)
             {
                 writePixelFormatDescriptor(
-                    options.memory, address, PIXEL_FORMATS[index - 1], bytes);
+                    options.memory.guest, address, PIXEL_FORMATS[index - 1], bytes);
             }
             return PIXEL_FORMATS.length;
         },

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createIndexRanges, reportDynamicReads } from './drawn.js';
 import { D3DFMT_INDEX } from './constants.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const DYNAMIC = 0x200;
 
@@ -61,7 +62,7 @@ test('an indexed draw reports the vertices its indices name, never fewer than it
         // read once by the scan of the indices, they reported nothing.
         const streams = new Map([[0, { buffer: vertexBuffer, offset: 0, stride }]]).values();
         reportDynamicReads(drawsFrom, streams, base, declaredCount, indices, startIndex, indexCount,
-            { read: (at, length)=>memory.subarray(at, at + length), base });
+            { guest: portOver(memory), base });
         const vertexRange = reported.find(([buffer])=>buffer === vertexBuffer);
         assert.ok(vertexRange, `round ${round}: the vertices are reported`);
         const [, from, to] = /** @type {[any, number, number]} */ (vertexRange);
@@ -89,7 +90,7 @@ test('a declared range no larger than its indices is compared as it is', ()=>{
     const reported = [];
     reportDynamicReads((_, from, to)=>reported.push([from, to]),
         [{ buffer: vertexBuffer, offset: 0, stride: 4 }], 2, 6, indices, 0, 48,
-        { read: (at, length)=>memory.subarray(at, at + length), base: 2 });
+        { guest: portOver(memory), base: 2 });
     assert.deepEqual(reported, [[8, 32]]);
 });
 
@@ -202,7 +203,7 @@ test('kept ranges of a static index buffer report what reading it at every draw 
                     }
                 }, [{ buffer: vertexBuffer, offset: 0, stride }], base, 60000 - base, indices,
                 startIndex, indexCount,
-                { read: (at, length)=>memory.subarray(at, at + length), base, ranges: kept });
+                { guest: portOver(memory), base, ranges: kept });
                 return got;
             };
             assert.deepEqual(reported(ranges), reported(null),

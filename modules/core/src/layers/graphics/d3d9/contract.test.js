@@ -25,6 +25,7 @@ import {
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, SHADER_KIND, versionToken } from './shader.js';
 import { D3DSAMP } from './samplerstates.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const FVF_XYZ = 0x002;
 const FVF_XYZ_DIFFUSE = 0x042;
@@ -1024,10 +1025,7 @@ function makeWithMemory(){
             next += (bytes + 15) & ~15;
             return at;
         },
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: portOver(memory),
         /** @param {string} api @param {string} detail */
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
     };
@@ -1440,12 +1438,12 @@ test('StretchRect between targets drawn elsewhere, or not at all, moves no guest
                 next += (bytes + 15) & ~15;
                 return at;
             },
-            readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-                memory.slice(address, address + length),
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-                writes++;
-                memory.set(bytes, address);
-            },
+            guest: portOver(memory, {
+                writeBytes: (address, bytes)=>{
+                    writes++;
+                    memory.set(bytes, address);
+                },
+            }),
         } });
         /** @type {{ surface?: any }} */
         const source = {};
@@ -1551,11 +1549,7 @@ test('StretchRect takes a texture level only into a target, a plain surface only
             next += (bytes + 15) & ~15;
             return at;
         },
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            memory.slice(address, address + length),
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-            memory.set(bytes, address);
-        },
+        guest: portOver(memory),
     } });
     /** @param {number} format */
     const textureLevel = format=>{
@@ -1618,11 +1612,7 @@ test('ColorFill of a target drawn elsewhere, or not at all, writes no guest byte
                 next += (bytes + 15) & ~15;
                 return at;
             },
-            readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-                memory.slice(address, address + length),
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
-                memory.set(bytes, address);
-            },
+            guest: portOver(memory),
         } });
         /** @type {{ surface?: any }} */
         const target = {};
@@ -1712,10 +1702,7 @@ test('GetRenderTargetData wants a system-memory twin of the target', ()=>{
             next += (bytes + 15) & ~15;
             return at;
         },
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: portOver(memory),
         divergence: (/** @type {string} */ _api, /** @type {string} */ detail)=>reports.push(detail),
     } });
     /** @type {{ surface?: any }} */

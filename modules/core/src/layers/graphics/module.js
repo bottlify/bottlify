@@ -658,7 +658,7 @@ export function createGraphicsModule(){
                     device: device?.device,
                     presentTo: device?.presentTo,
                     framePlayed: config?.framePlayed,
-                    writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
+                    guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                     pointerSize: config?.pointerSize === 8 ? 8 : 4,
                     // Where the memory is shared the worker writes what it reads
                     // back in place, and says only where.
@@ -850,15 +850,13 @@ export function createGraphicsModule(){
                     // is: a device made in a headless assembly still keeps and
                     // answers every state a program sets.
                     backend: device && !remote ? api.backend() : undefined,
-                    readMemory: services.readMemory,
-                    windowMemory: services.windowMemory,
+                    // What a draw reads; where a lock of a render target brings
+                    // its pixels back before the pointer is handed out.
+                    guest: services.guest,
                     // What a buffer's unlock uploads, and a recording sends, is
                     // the pages written since: without it every byte is compared.
                     watchWrites: services.watchWrites,
                     checkDraws: services.checkDraws,
-                    // A lock of a render target brings its pixels back into the
-                    // guest's bytes before the pointer is handed out.
-                    writeMemory: services.writeMemory,
                     createSampler: device ? (/** @type {any} */ descriptor)=>
                         device.device.createSampler(descriptor) : undefined,
                     // Where a locked surface or buffer's bytes live. It has to be
@@ -913,17 +911,14 @@ export function createGraphicsModule(){
                     // everything was seen, so the program culls nothing it would
                     // draw on a GPU and runs the work it would run there.
                     drawsNothing: !drawing,
-                    readMemory: services.readMemory,
-                    // What a draw from a dynamic buffer compares, in place: as a
-                    // copy, it was most of a frame in a game that skins into one.
-                    windowMemory: services.windowMemory,
+                    // What a draw reads, a dynamic buffer's in place; the copies
+                    // between surfaces (UpdateSurface, StretchRect,
+                    // GetRenderTargetData) move bytes only through it, the seam
+                    // makes none of them itself.
+                    guest: services.guest,
                     // The pages written since, as Direct3D 8 is given them.
                     watchWrites: services.watchWrites,
                     checkDraws: services.checkDraws,
-                    // The copies between surfaces (UpdateSurface, StretchRect,
-                    // GetRenderTargetData) move bytes only through this; the
-                    // seam makes none of them itself.
-                    writeMemory: services.writeMemory,
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
@@ -1076,11 +1071,9 @@ export function createGraphicsModule(){
                     // hands out an address and an unmap reads what it wrote
                     // (the pages written, where the engine watches them).
                     guest: config?.allocate ? {
+                        memory: services.guest,
                         allocate: config.allocate,
                         free: config.free,
-                        readMemory: services.readMemory,
-                        windowMemory: services.windowMemory,
-                        writeMemory: services.writeMemory,
                         watchWrites: services.watchWrites,
                     } : undefined,
                 }),
@@ -1563,10 +1556,9 @@ export function createGraphicsModule(){
                             remote.root('d3d7', ()=>null, { ...renderServices, ddraw })
                         : undefined,
                     backend: device && !remote ? api.backend() : undefined,
-                    readMemory: services.readMemory,
-                    // A lock, a device context or a blit of a render target brings
-                    // what the GPU drew back into the guest's bytes first.
-                    writeMemory: services.writeMemory,
+                    // What a draw reads; a lock, a device context or a blit of a
+                    // render target brings what the GPU drew back there first.
+                    guest: services.guest,
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,

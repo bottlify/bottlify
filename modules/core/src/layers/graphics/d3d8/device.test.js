@@ -20,6 +20,7 @@ import { DEVICE_STATE, LIGHT_ENABLED, createDirect3D8 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** Distinguishes "the call wrote nothing" from "the call wrote a zero". */
 const UNTOUCHED = Symbol('untouched');
@@ -2254,7 +2255,8 @@ test('Clear takes the rectangle count at its word and the missing array as the w
             scratches: testScratch,
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0,
         });
-        const device = createDevice({ caps: { backend, readMemory: ()=>new Uint8Array(0) } });
+        const device = createDevice({
+            caps: { backend, guest: portOver(new Uint8Array(0x10000)) } });
         const everything = [{ x1: 0, y1: 0, x2: WIDTH, y2: HEIGHT }];
 
         assert.equal(device.Clear(0, everything, D3DCLEAR.TARGET, 0xffff0000, 0, 0), D3D_OK);

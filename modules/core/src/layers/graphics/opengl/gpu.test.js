@@ -15,6 +15,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -59,9 +60,7 @@ function rig(services = {}){
     });
     const bytes = new Uint8Array(0x10000);
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const context = createGlContext({ holds: roomy.api.hold,
@@ -1785,8 +1784,7 @@ test('a program draw on the processor path is reported and draws nothing', ()=>{
     const context = createGlContext({
         holds: roomy.api.hold,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
+            guest: portOver(bytes),
         },
         divergence: d=>divergences.push(d),
     });

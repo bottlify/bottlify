@@ -31,6 +31,7 @@ import { openRunCache } from '../../../process/run-cache.js';
 import { createScratches } from '../../cache/scratch.js';
 import { channelSpace, ownedSpace } from '../../cache/module.js';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const ok = (/** @type {number} */ value)=>assert.equal(value, D3D_OK);
@@ -122,9 +123,7 @@ async function run(seed, where, { mutate = false } = {}){
                 losses.push(detail);
             }
         },
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        windowMemory: (address, length)=>ram.subarray(address - RAM_BASE,
-            address - RAM_BASE + length),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', id: `sampler-${JSON.stringify(descriptor)}`,
             descriptor }),
         allocate: bytes=>{

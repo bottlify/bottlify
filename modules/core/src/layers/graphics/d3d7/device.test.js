@@ -37,6 +37,7 @@ import {
     DDSD_CAPS, DDSD_HEIGHT, DDSD_MIPMAPCOUNT, DDSD_PIXELFORMAT, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,
 } from '../ddraw/constants.js';
 import { floatBits } from '../../../system/floats.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const HWND = 0x00010044;
 const FVF_TL = FVF.XYZRHW | FVF.DIFFUSE;
@@ -752,7 +753,7 @@ test('the material, clip status and clip planes read back as copies', ()=>{
 /**
  * A device over the recording GPU, with guest memory the test owns.
  *
- * @param {{ writable?: boolean, driverRules?: 'legacy' | 'current',
+ * @param {{ driverRules?: 'legacy' | 'current',
  *     divergence?: (api: string, detail: string, severity?: 'loss') => any,
  *     reuse?: boolean }} [options]
  *     Whether the device may write guest memory, the renderer's rules, where it diverges, and
@@ -788,11 +789,7 @@ function recorded(options = {}){
         free: address=>given.push(address),
     });
     const d3d = createDirect3D7(root, { ...deviceRooms(), backend,
-        readMemory: (address, length)=>ram.slice(address, address + length),
-        ...(options.writable
-            ? { writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-                ram.set(bytes, address) }
-            : {}),
+        guest: portOver(ram),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         ...(options.driverRules ? { driverRules: options.driverRules } : {}),
         ...(options.divergence ? { divergence: options.divergence } : {}),
@@ -872,7 +869,7 @@ test('recorded: two devices on one surface draw into one picture, shown through 
     + ' then the one left (test_multiple_devices)', async()=>{
     /** @param {number} devices @returns {Promise<number>} the targets drawn into */
     const drawn = async devices=>{
-        const f = recorded({ writable: true });
+        const f = recorded();
         const others = Array.from({ length: devices - 1 },
             ()=>f.d3d.createDevice(DEVICE_IDS.TNLHAL, f.target).device);
         for (const one of [f.device, ...others, f.device])
@@ -977,7 +974,7 @@ test('recorded: a target made where a depth buffer\'s pixels were is a colour ta
     // address, and drew into the colour target as the depth buffer it had
     // been -- a pipeline WebGPU refused -- and a lock of it read the depth
     // texture back, which threw.
-    const f = recorded({ writable: true, reuse: true });
+    const f = recorded({ reuse: true });
     const { device, gpu, root, target } = f;
     const depth = surface(root, { caps: DDSCAPS_ZBUFFER, width: 16, height: 16,
         zBufferBitDepth: 16 });
@@ -1014,7 +1011,7 @@ test('recorded: a colour fill of the device\'s target clears it on the GPU, no r
         // As Direct3D 9's ColorFill: the target's picture is the GPU's, and a
         // fill read back, filled in memory and taken up again cost a game
         // clearing its target by Blt a wait for the GPU every frame.
-        const f = recorded({ writable: true });
+        const f = recorded();
         const { device, gpu, root, target } = f;
         const other = surface(root, { caps: DDSCAPS_TEXTURE, pixelFormat: ARGB32 });
 
@@ -1331,7 +1328,7 @@ test('recorded: a render target\'s pixels are read back into its guest bytes whe
     + ' and taken up again when the program wrote them', async()=>{
     // ddraw7.c get_surface_color (453-470) locks the target after drawing;
     // the lock's bytes are the GPU's picture only once they are read back.
-    const f = recorded({ writable: true });
+    const f = recorded();
     const { device, gpu, ram, root, target } = f;
     const depth = surface(root, { caps: DDSCAPS_ZBUFFER, zBufferBitDepth: 16 });
     assert.equal(target.addAttachedSurface(depth), D3D_OK);
@@ -1393,7 +1390,7 @@ test('recorded: a render target\'s pixels are read back into its guest bytes whe
 test('recorded: a depth buffer drawn against is read back in its own depth format, and what the'
     + ' program wrote into it is drawn into the GPU\'s copy (test_depth_readback, test_depth_blit)',
 async()=>{
-    const f = recorded({ writable: true });
+    const f = recorded();
     const { device, gpu, ram, root, target } = f;
     const depth = surface(root, { caps: DDSCAPS_ZBUFFER, zBufferBitDepth: 16 });
     assert.equal(target.addAttachedSurface(depth), D3D_OK);

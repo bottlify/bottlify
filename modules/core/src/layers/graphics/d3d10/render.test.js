@@ -49,6 +49,7 @@ import { createFrameLatency } from '../webgpu/internal/latency.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * Guest memory as the engine gives it: a bump heap, and a write watch at
@@ -76,10 +77,7 @@ function guestMemory(){
                 return at;
             },
             free: ()=>{},
-            readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-                memory.slice(address, address + length),
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-                memory.set(bytes, address),
+            memory: portOver(memory),
             watchWrites: ()=>({
                 take: (/** @type {number} */ address, /** @type {number} */ length)=>{
                     const pages = [...written].filter(page=>page >= address >>> 12
@@ -788,12 +786,12 @@ test('an unmap takes the pages the program wrote from where it wrote them, copie
     let copies = 0;
     const storage = {
         ...guest.storage,
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>{
-            copies++;
-            return guest.storage.readMemory(address, length);
-        },
-        windowMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            guest.memory.subarray(address, address + length),
+        memory: portOver(guest.memory, {
+            readBytes: (address, length)=>{
+                copies++;
+                return guest.memory.slice(address, address + length);
+            },
+        }),
     };
     const h = harness({ guest: storage });
     /** @type {{ resource?: any }} */

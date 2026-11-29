@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     assemble, cb, dclConstantBuffer, dclOutput, mov, o, ret,
@@ -63,8 +64,7 @@ export function guestMemory(){
                 return at;
             },
             free: ()=>{},
-            readMemory: (address, length)=>memory.slice(address, address + length),
-            writeMemory: store,
+            memory: portOver(memory, { writeBytes: store }),
             watchWrites: (base, length)=>{
                 const seen = versions.slice(base >>> 12, ((base + length - 1) >>> 12) + 1);
                 return {

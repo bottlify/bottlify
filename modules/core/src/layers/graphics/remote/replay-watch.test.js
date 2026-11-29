@@ -16,8 +16,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
-import { carriedTo } from './ring-fixtures.js';
+import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A seeded generator. @param {number} seed */
 function random(seed){
@@ -59,7 +60,7 @@ const toy = (seen, dynamic = true)=>(/** @type {any} */ services)=>{
         Draw(buffer, from, to){
             if (played)
             {
-                seen[seen.length - 1].push(services.readMemory(buffer.base + from, to - from)
+                seen[seen.length - 1].push(services.guest.snapshot(buffer.base + from, to - from)
                     .slice());
             }
             else if (dynamic)
@@ -139,19 +140,16 @@ function run(seed, watched, dynamic = true, checking = null){
             free += bytes;
             return at;
         },
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            ram.slice(at, at + length),
-        // In place, as the engine's memory reads: what the recording keeps
-        // it copies when the call is finished, before the program runs again.
-        windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            ram.subarray(at, at + length),
+        // Read in place where the engine's memory is: what the recording
+        // keeps it copies when the call is finished, before the program runs again.
+        guest: portOver(ram),
         ...(watched ? { watchWrites: engine.watchWrites } : {}),
         ...(checking ? { checkDraws: ()=>turn } : {}),
     };
     /** @type {Uint8Array[][]} */
     const seen = [];
     const played = playedDirect3D(toy(seen, dynamic),
-        { ...deviceRooms(), ...services, backend: {}, readMemory: true });
+        { ...deviceRooms(), ...services, writeBack: nothingWrittenBack, backend: {} });
     const { sender } = carriedTo(played);
     const root = recordedDirect3D(toy(seen, dynamic), { ...deviceRooms(), ...services }, sender);
     const buffers = [0x1800, 0x1800, 0x900, 0x5000].map(length=>{
@@ -284,8 +282,7 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
             free += bytes;
             return at;
         },
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            ram.slice(at, at + length),
+        guest: portOver(ram),
         watchWrites: engine.watchWrites,
     };
     /** @type {Uint8Array[][]} */
@@ -308,7 +305,7 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
         Draw(buffer){
             if (use.backend !== undefined)
             {
-                seen[seen.length - 1].push(use.readMemory(buffer.base, LENGTH).slice());
+                seen[seen.length - 1].push(use.guest.snapshot(buffer.base, LENGTH).slice());
             }
             else
             {
@@ -317,8 +314,8 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
             return D3D_OK;
         },
     });
-    const played = playedDirect3D(twoStorages, { ...deviceRooms(), ...services, backend: {},
-        readMemory: true });
+    const played = playedDirect3D(twoStorages,
+        { ...deviceRooms(), ...services, writeBack: nothingWrittenBack, backend: {} });
     const { sender } = carriedTo(played);
     const root = recordedDirect3D(twoStorages, { ...deviceRooms(), ...services }, sender);
     /** @type {{ buffer?: any }} */
@@ -364,18 +361,18 @@ test('a watched buffer\'s first draw sends all of it read where it lies, not cop
             const copied = [];
             const services = {
                 allocate: ()=>0x1000,
-                readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
-                    copied.push(length);
-                    return ram.slice(at, at + length);
-                },
-                windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                    ram.subarray(at, at + length),
+                guest: portOver(ram, {
+                    readBytes: (at, length)=>{
+                        copied.push(length);
+                        return ram.slice(at, at + length);
+                    },
+                }),
                 ...(watched ? { watchWrites: engine.watchWrites } : {}),
             };
             /** @type {Uint8Array[][]} */
             const seen = [[]];
-            const played = playedDirect3D(toy(seen), { ...deviceRooms(), ...services, backend: {},
-                readMemory: true });
+            const played = playedDirect3D(toy(seen),
+                { ...deviceRooms(), ...services, writeBack: nothingWrittenBack, backend: {} });
             const { sender } = carriedTo(played);
             const root = recordedDirect3D(toy(seen), { ...deviceRooms(), ...services }, sender);
             /** @type {{ buffer?: any }} */

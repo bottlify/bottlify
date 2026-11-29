@@ -19,6 +19,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const VS = `#version 400
 in vec4 position; out vec4 colour; void main() { colour = position; gl_Position = position; }`;
@@ -46,9 +47,7 @@ function rig(){
         createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
     const bytes = new Uint8Array(0x10000);
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold, memory, gpu: renderer });

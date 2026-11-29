@@ -14,7 +14,7 @@ import { OP, SECTION, WAIT, createWriter } from './wire.js';
 import { answeredByRenderer, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
-import { carriedTo } from './ring-fixtures.js';
+import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { LEND, LEND_LEAST, createBorrower, createLender, createLendingBuffers } from './lending.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
 import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DTS } from '../d3d8/constants.js';
@@ -27,6 +27,12 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import v8 from 'node:v8';
 import vm from 'node:vm';
+import { portOver } from '../../memory/pointers.fixture.js';
+
+/** A program's memory of its own, for a root that records. */
+const programMemory = ()=>portOver(new Uint8Array(1 << 16));
+/** What a recorded root is given: the rooms and the program's memory. */
+const recording = ()=>({ ...deviceRooms(), guest: programMemory() });
 
 const RAM_BASE = 0x40000000;
 
@@ -55,7 +61,7 @@ function toy(sides){
                         return D3D_OK;
                     },
                     Unlock(){
-                        side.seen.push([...services.readMemory(base, 4)]);
+                        side.seen.push([...services.guest.snapshot(base, 4)]);
                         return D3D_OK;
                     },
                     /** @param {{ pBits?: number }} locked @param {any} rect @param {number} flags */
@@ -80,7 +86,7 @@ function toy(sides){
                     Peek(){
                         if (side.played)
                         {
-                            side.seen.push([...services.readMemory(base, 4)]);
+                            side.seen.push([...services.guest.snapshot(base, 4)]);
                         }
                         return D3D_OK;
                     },
@@ -119,7 +125,7 @@ function toy(sides){
             },
             /** @param {number} from @param {number} to */
             Copy(from, to){
-                services.writeMemory(to, services.readMemory(from, 4));
+                services.guest.setBytes(to, services.guest.snapshot(from, 4));
                 return D3D_OK;
             },
             /** @param {{ value?: number }} out */
@@ -162,9 +168,7 @@ function toyLoop(){
             next += bytes;
             return at;
         },
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>ram.slice(at,
-            at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>ram.set(bytes, at),
+        guest: portOver(ram),
     });
     return { root, ram, recorded: sides.find(side=>!side.played),
         played: sides.find(side=>side.played) };
@@ -189,12 +193,11 @@ function toyAcross(lend, least = 0){
             next += bytes;
             return at;
         },
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>ram.slice(at,
-            at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>ram.set(bytes, at),
+        guest: portOver(ram),
     };
     const buffers = createLendingBuffers();
     const played = playedDirect3D(toy(sides), { ...deviceRooms(), ...services,
+        writeBack: nothingWrittenBack,
         borrow: createBorrower({ ...buffers, memory: ram }) });
     /** What the played side said back. @type {any[]} */
     const said = [];
@@ -956,10 +959,7 @@ async function framesThrough(make, late = false){
     let next = RAM_BASE + (2 << 20);
     const d3d = make({ ...deviceRooms(),
         backend,
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            ram.slice(at - RAM_BASE, at - RAM_BASE + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            ram.set(bytes, at - RAM_BASE),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         allocate: (/** @type {number} */ bytes)=>{
@@ -1074,11 +1074,11 @@ function acrossRings(services){
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     const played = playedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
+        writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
             receiver?.post({ type: 'wrote', writes: [{ address, bytes }] }),
     });
     receiver = createReceiver({ played, rings });
-    const sender = createSender({ rings, on: { wrote: services.writeMemory } });
+    const sender = createSender({ rings, on: { wrote: services.guest.setBytes } });
     const root = recordedDirect3D(createDirect3D9, { ...deviceRooms(), ...services }, sender);
     return Object.assign(root, { close: ()=>{
         sender.close();
@@ -1112,16 +1112,15 @@ test('a buffer locked a few bytes at a time sends those bytes at each unlock, no
         const ram = new Uint8Array(4 << 20);
         let next = RAM_BASE + (1 << 20);
         const services = {
-            readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                ram.slice(at - RAM_BASE, at - RAM_BASE + length),
+            guest: portOver(ram, {}, 4, RAM_BASE),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = next;
                 next += bytes + 0x100;
                 return at;
             },
         };
-        const played = playedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,
-            readMemory: true });
+        const played = playedDirect3D(createDirect3D9,
+            { ...deviceRooms(), ...services, writeBack: nothingWrittenBack });
         const { sender } = carriedTo(played);
         const sentBytes = ()=>sender.sent().bytes;
         const d3d = recordedDirect3D(createDirect3D9, { ...deviceRooms(), ...services }, sender);
@@ -1156,16 +1155,15 @@ test('a dynamic buffer unlocked and drawn from in one pause is compared once; ap
         const ram = new Uint8Array(4 << 20);
         let next = RAM_BASE + (1 << 20);
         const services = {
-            readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                ram.slice(at - RAM_BASE, at - RAM_BASE + length),
+            guest: portOver(ram, {}, 4, RAM_BASE),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = next;
                 next += bytes + 0x100;
                 return at;
             },
         };
-        const played = playedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,
-            readMemory: true });
+        const played = playedDirect3D(createDirect3D9,
+            { ...deviceRooms(), ...services, writeBack: nothingWrittenBack });
         const { sender } = carriedTo(played);
         const d3d = recordedDirect3D(createDirect3D9, { ...deviceRooms(), ...services }, sender);
         /** @param {number} value */
@@ -1223,9 +1221,10 @@ test('an event query answers on the program\'s side; an occlusion query asks the
     // renderer signals it: a round trip only made the program wait for the
     // played side to catch up.
 
-    const played = playedDirect3D(createDirect3D9, deviceRooms());
+    const played = playedDirect3D(createDirect3D9,
+        { ...deviceRooms(), writeBack: nothingWrittenBack });
     const { sender } = carriedTo(played);
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -1254,9 +1253,10 @@ test('objects are numbered alike when the recording has a diagnostic the played 
     // 3DMark2001 SE does, and every call on the device must reach the played one.
     for (const factory of [createDirect3D8, createDirect3D9])
     {
-        const played = playedDirect3D(factory, deviceRooms());
+        const played = playedDirect3D(factory, { ...deviceRooms(), writeBack: nothingWrittenBack });
         const { sender } = carriedTo(played);
-        const d3d = recordedDirect3D(factory, { ...deviceRooms(), checkDraws: ()=>0 }, sender);
+        const d3d = recordedDirect3D(factory, { ...recording(), checkDraws: ()=>0 },
+            sender);
         assert.equal(typeof d3d.caps, 'object');
         /** @type {{ device?: any }} */
         const out = {};
@@ -1272,10 +1272,11 @@ test('a getter of plain state answers on the program\'s side and sends nothing',
     // getter a state: each was recorded and played for an answer the recording
     // device already had.
 
-    const played = playedDirect3D(createDirect3D9, deviceRooms());
+    const played = playedDirect3D(createDirect3D9,
+        { ...deviceRooms(), writeBack: nothingWrittenBack });
     const { sender } = carriedTo(played);
     const sentBytes = ()=>sender.sent().bytes;
-    const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+    const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -1316,7 +1317,7 @@ test('a run of the command ring is one call recorded, and the played device make
                 return hr;
             };
             return root;
-        }, deviceRooms());
+        }, { ...deviceRooms(), writeBack: nothingWrittenBack });
         /** @type {string[]} */
         const names = [];
         const { sender } = carriedTo({ ...played,
@@ -1324,7 +1325,7 @@ test('a run of the command ring is one call recorded, and the played device make
                 names.push(String(call.m));
                 return each(call);
             }, length, start) });
-        const d3d = recordedDirect3D(createDirect3D9, deviceRooms(), sender);
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
         const out = {};
         assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -1358,7 +1359,7 @@ test('an occlusion count is asked of the renderer without waiting, and taken whe
         // A driver answers S_FALSE until the GPU has counted and the program
         // polls; waiting for the renderer instead held the program for the
         // replay of everything before the ask, every frame.
-        const d3d = acrossRings({ writeMemory: ()=>{} });
+        const d3d = acrossRings({ guest: portOver(new Uint8Array(0x10000)) });
         t.after(()=>d3d.close());
         /** @type {{ device?: any }} */
         const out = {};
@@ -1391,7 +1392,7 @@ test('an occlusion count is asked of the renderer without waiting, and taken whe
 
 test('a caller is told an occlusion count as it comes, its own and those beside it, so the guest'
     + ' may answer the polls till then', async t=>{
-    const d3d = acrossRings({ writeMemory: ()=>{} });
+    const d3d = acrossRings({ guest: portOver(new Uint8Array(0x10000)) });
     t.after(()=>d3d.close());
     /** @type {{ device?: any }} */
     const out = {};
@@ -1429,7 +1430,7 @@ test('the counts the renderer holds come beside one query\'s answer, each for it
         // A program that waits on its queries one after another crossed to the
         // played side and back for each, where the GPU had counted them all
         // in one read: two hundred round trips a frame.
-        const d3d = acrossRings({ writeMemory: ()=>{} });
+        const d3d = acrossRings({ guest: portOver(new Uint8Array(0x10000)) });
         t.after(()=>d3d.close());
         /** @type {{ device?: any }} */
         const out = {};
@@ -1473,7 +1474,7 @@ test('the counts the renderer holds come beside one query\'s answer, each for it
         // A program that waits on its queries one after another crossed to the
         // played side and back for each, where the GPU had counted them all
         // in one read: two hundred round trips a frame.
-        const d3d = acrossRings({ writeMemory: ()=>{} });
+        const d3d = acrossRings({ guest: portOver(new Uint8Array(0x10000)) });
         t.after(()=>d3d.close());
         /** @type {{ device?: any }} */
         const out = {};
@@ -1532,17 +1533,17 @@ test('a surface a read-back is still filling keeps its memory until the pixels h
                 now: ()=>0 }),
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
                 id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
-            readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                ram.slice(at - RAM_BASE, at - RAM_BASE + length),
-            writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
-                const owned = [...live].some(([base, size])=>at >= base
-                    && at + bytes.length <= base + size);
-                if (!owned)
-                {
-                    strays.push(`0x${at.toString(16)}+${bytes.length}`);
-                }
-                ram.set(bytes, at - RAM_BASE);
-            },
+            guest: portOver(ram, {
+                writeBytes: (at, bytes)=>{
+                    const owned = [...live].some(([base, size])=>at >= base
+                        && at + bytes.length <= base + size);
+                    if (!owned)
+                    {
+                        strays.push(`0x${at.toString(16)}+${bytes.length}`);
+                    }
+                    ram.set(bytes, at - RAM_BASE);
+                },
+            }, 4, RAM_BASE),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = next;
                 next += (bytes + 0xfff) & ~0xfff;

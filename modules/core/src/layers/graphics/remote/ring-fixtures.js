@@ -18,6 +18,17 @@ import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 
 /**
+ * A played root's write-back for a test that reads nothing back: anything the
+ * played device writes outside a call fails the test rather than going nowhere.
+ *
+ * @param {number} address @param {Uint8Array} bytes
+ */
+export const nothingWrittenBack = (address, bytes)=>{
+    throw new Error(`a played device wrote back ${bytes.length} bytes at 0x${address.toString(16)}`
+        + ' in a test that reads nothing back');
+};
+
+/**
  * @param {Parameters<typeof createReceiver>[0]['played']} played
  * @param {Omit<Parameters<typeof createSender>[0], 'rings' | 'serve'> & {
  *     calls?: number, replies?: number,

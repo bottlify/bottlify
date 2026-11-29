@@ -238,7 +238,8 @@ function machine(version, options){
         scratches: testScratch,
         graphics: {
             create: ()=>(options.recorded
-                ? loopbackDirect3D(version.factory, { ...deviceRooms(), divergence })
+                ? loopbackDirect3D(version.factory,
+                    { ...deviceRooms(), divergence, guest: services.guest })
                 : version.factory({ divergence })),
             available: ()=>false,
             adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),

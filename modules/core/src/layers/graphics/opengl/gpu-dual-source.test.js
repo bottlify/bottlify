@@ -20,6 +20,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {string[]} features @returns {any} */
 function rig(features){
@@ -38,7 +39,7 @@ function rig(features){
         } });
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold,
-        memory: { read: ()=>new Uint8Array(0), write: ()=>{} },
+        memory: { guest: portOver(new Uint8Array(0x10000)) },
         gpu: renderer });
     gl.attach({ width: 8, height: 8, doubleBuffered: true });
     const [vertices] = gl.glGenBuffersARB(1);

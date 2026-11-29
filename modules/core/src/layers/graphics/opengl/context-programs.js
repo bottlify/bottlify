@@ -398,7 +398,7 @@ export function installProgramCalls(context, kernel){
             // Decoded one byte per character so that the error position the
             // parser reports is the byte offset the query promises.
             const text = new TextDecoder('latin1')
-                .decode(memory.read(address >>> 0, length).subarray(0, length));
+                .decode(memory.guest.view(address, length));
             const parsed = parseProgram(text);
             if (!('error' in parsed) && parsed.kind !== kind)
             {

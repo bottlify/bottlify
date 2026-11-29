@@ -298,7 +298,7 @@ export function installLegacyCalls(context, kernel){
             return buffer.data.subarray(address, address + length);
         }
         const memory = kernel.memory();
-        return memory && address !== 0 ? memory.read(address, length) : null;
+        return memory && address !== 0 ? memory.guest.snapshot(address, length) : null;
     };
 
     /**
@@ -328,9 +328,9 @@ export function installLegacyCalls(context, kernel){
         {
             return;
         }
-        const bytes = memory.read(address, length);
+        const bytes = memory.guest.snapshot(address, length);
         fill(bytes);
-        memory.write(address, bytes);
+        memory.guest.setBytes(address, bytes);
     };
 
     /**
@@ -888,7 +888,7 @@ export function installLegacyCalls(context, kernel){
                     view.setInt32(k * 4, Math.round(value), true);
                 }
             });
-            memory.write(address, bytes);
+            memory.guest.setBytes(address, bytes);
         },
 
         /** @param {number} n @param {number} u1 @param {number} u2 */

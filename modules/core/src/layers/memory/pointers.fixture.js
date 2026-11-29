@@ -21,9 +21,7 @@
  */
 
 import { createPort } from '../../system/port.js';
-
-/** @param {number} value */
-const unsigned = value=>(value < 0 ? value >>> 0 : value);
+import { wholeAddress } from '../../system/address.js';
 
 /**
  * @template {Record<string, any>} M
@@ -93,7 +91,7 @@ export function withPointers(memory, pointerSize = 4){
             ? readDword(address) + readDword(address + 4) * 2 ** 32 : readDword(address)),
         /** @param {number} address @param {number} value @param {4 | 8} bytes */
         writePointer: (address, value, bytes)=>{
-            const whole = unsigned(value);
+            const whole = wholeAddress(value);
             writeDword(address, whole % 2 ** 32);
             if (bytes === 8)
             {

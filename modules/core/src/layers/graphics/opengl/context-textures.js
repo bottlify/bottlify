@@ -1218,7 +1218,7 @@ export function installTextureCalls(context, kernel){
             return buffer ? buffer.data.subarray(data, data + length) : null;
         }
         const memory = kernel.memory();
-        return data && memory ? memory.read(data, length) : null;
+        return data && memory ? memory.guest.snapshot(data, length) : null;
     }
 
     /**
@@ -3279,7 +3279,7 @@ export function installTextureCalls(context, kernel){
         // Read before a list or a twin decides anything, as an image is.
         const pixel = data instanceof Uint8Array ? data
             : data && memory && transferError(RGBA8, format, type) !== GL.INVALID_ENUM
-                ? memory.read(data, clientBytes(1, 1, 1, format, type, tight)) : null;
+                ? memory.guest.snapshot(data, clientBytes(1, 1, 1, format, type, tight)) : null;
         if (!enter(name, [textureName, level, box, format, type, pixel]))
         {
             return;

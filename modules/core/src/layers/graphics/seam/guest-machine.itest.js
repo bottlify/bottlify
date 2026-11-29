@@ -419,7 +419,7 @@ export function machine(version, guestCode, options = {}){
                 // the graphics layer has it keep them in the guest's, and
                 // draws through a backend over the recording GPU when asked.
                 const services = { ...options.caps, allocate, free: ()=>{},
-                    readMemory: readBytes, writeMemory: writeBytes, windowMemory: readBytes };
+                    guest: memory.guest };
                 const drawing = gpu ? {
                     backend: createBackend({ scratches: testScratch,
                         device: gpu.device, queue: gpu.queue,
@@ -432,8 +432,7 @@ export function machine(version, guestCode, options = {}){
                 const root = options.worker
                     ? recordedDirect3D(version.root, services, playedAtOnce(playedDirect3D(
                         version.root, { ...deviceRooms(), ...options.caps, ...drawing,
-                            readMemory: true,
-                            writeMemory: writeBytes })))
+                            writeBack: writeBytes })))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{

@@ -18,6 +18,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { TEX } from './formats.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 function gl(){
     const bytes = new Uint8Array(0x10000);
@@ -25,10 +26,7 @@ function gl(){
     const context = createGlContext({
         holds: roomy.api.hold,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
+            guest: portOver(bytes),
         },
     });
     context.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });

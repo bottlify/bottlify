@@ -32,6 +32,7 @@ import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import {
     clear as referenceClear, createReferenceSurface, fillRect, toBase64,
 } from '../webgpu/internal/reference.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 32 << 20;
@@ -73,13 +74,7 @@ function harness(version, options = {}){
     const reports = [];
     const services = {
         backend,
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        /** @param {number} address @param {number} length */
-        windowMemory: (address, length)=>
-            ram.subarray(address - RAM_BASE, address - RAM_BASE + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>ram.set(bytes, address - RAM_BASE),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         /** @param {any} descriptor */
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         /** @param {number} bytes */

@@ -18,6 +18,7 @@ import { createGlContext } from './context.js';
 import { GL_EXTENSIONS } from './extensions.js';
 import { instanceElements, planLayout } from './gpu-layout.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {{ gl: any, floats: (at: number, values: number[]) => void }} */
 function fixture(){
@@ -26,8 +27,7 @@ function fixture(){
     /** @type {string[]} */
     const said = [];
     const gl = createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
+        guest: portOver(bytes),
     }, keepPrimitives: true, divergence: d=>said.push(d) });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
     return {

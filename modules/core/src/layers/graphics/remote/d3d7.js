@@ -233,15 +233,15 @@ export function createStandIns(memory){
  * renderer behind them, and sent.
  *
  * @param {any} ddraw  the DirectDraw model root
- * @param {import('../d3d7/device.js').RenderServices & { readMemory: (address: number,
- *     length: number) => Uint8Array }} services  what the device would be given;
+ * @param {import('../d3d7/device.js').RenderServices & { guest:
+ *     import('../../../system/port.js').Port }} services  what the device would be given;
  *     its backend is not used, and its presenter is told the addresses the
  *     played side draws into
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
 export function recordedDirect3D7(ddraw, services, transport){
-    const { readMemory, presenter } = services;
+    const { guest, presenter } = services;
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     // The device's own allocations, a vertex buffer's, are made through the
@@ -252,10 +252,10 @@ export function recordedDirect3D7(ddraw, services, transport){
         recording?.allocated(address, Math.max(bytes, 1));
         return address;
     };
-    const root = direct3D7Root(seen, { readMemory });
+    const root = direct3D7Root(seen, { guest });
     recording = createRecording({
         root,
-        readMemory,
+        guest,
         transport,
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
@@ -591,8 +591,10 @@ export function recordedDirect3D7(ddraw, services, transport){
  * The Direct3D 7 object that draws, over stand-ins of the program's surfaces
  * and a guest memory of only the bytes it was sent.
  *
- * @param {import('../d3d7/device.js').RenderServices & { pointerSize?: 4 | 8 }} services
- *     what the device is given but for memory: `writeMemory` is where pixels read back go;
+ * @param {import('../d3d7/device.js').RenderServices & { pointerSize?: 4 | 8,
+ *     writeBack: (address: number, bytes: Uint8Array) => void }} services
+ *     what the device is given but for memory, which is the mirror's: `writeBack` is where
+ *     pixels read back go;
  *     `pointerSize`, the process's (`connect.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -610,9 +612,8 @@ export function playedDirect3D7(services){
         watchPixels: ()=>()=>{},
     }, {
         ...services,
-        readMemory: memory.read,
+        guest: memory.guest,
         watchWrites: memory.watch,
-        writeMemory: memory.write,
         presenter: undefined,
-    }, createStandIns(memory)), { write: services.writeMemory, pointerSize: services.pointerSize });
+    }, createStandIns(memory)), { write: services.writeBack, pointerSize: services.pointerSize });
 }

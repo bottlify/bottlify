@@ -22,6 +22,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D7, recordedDirect3D7 } from './d3d7.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const FVF_TL = FVF.XYZRHW | FVF.DIFFUSE;
 const FVF_TL_TEX = FVF_TL | (1 << FVF.TEXCOUNT_SHIFT);
@@ -125,10 +126,7 @@ async function framesThrough(make, ring = false, queued = null){
     const refused = [];
     const d3d = make(root, { ...deviceRooms(),
         backend,
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            ram.slice(address, address + length),
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            ram.set(bytes, address),
+        guest: portOver(ram),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         presenter: {
@@ -352,7 +350,8 @@ async function framesThrough(make, ring = false, queued = null){
  * @param {any} ddraw @param {any} services
  */
 const loopback = (ddraw, services)=>recordedDirect3D7(ddraw, services,
-    playedAtOnce(/** @type {any} */ (playedDirect3D7({ ...deviceRooms(), ...services }))));
+    playedAtOnce(/** @type {any} */ (playedDirect3D7({ ...deviceRooms(), ...services,
+        writeBack: services.guest.setBytes }))));
 
 test('Direct3D 7 frames played from a record ask of the GPU what the device itself asked',
     async()=>{
@@ -397,10 +396,7 @@ async function lateDraws(make){
         backend: createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
             now: ()=>0 }),
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            ram.slice(address, address + length),
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            ram.set(bytes, address),
+        guest: portOver(ram),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         presenter: {

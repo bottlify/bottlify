@@ -22,6 +22,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * @param {string[]} [features] @param {boolean} [compressedTextures]  BC sampled as blocks
@@ -46,9 +47,7 @@ function rig(features = [], compressedTextures = false, liveDump = null){
     const context = createGlContext({
         holds: roomy.api.hold,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+            guest: portOver(bytes),
         },
         gpu: renderer, divergence: detail=>said.push(detail),
     });

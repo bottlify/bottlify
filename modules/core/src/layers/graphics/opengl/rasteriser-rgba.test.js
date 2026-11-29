@@ -24,6 +24,7 @@ import { TEX } from './formats.js';
 import { createGlContext } from './context.js';
 import { createScratches } from '../../cache/scratch.js';
 import { freshSpace, testCache } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -133,8 +134,7 @@ async function run(seed, where, { shared = false } = {}){
     const guest = new Uint8Array(1 << 16);
     const gl = /** @type {any} */ (createGlContext({
         memory: {
-            read: (at, length)=>guest.slice(at, at + length),
-            write: (at, value)=>guest.set(value, at),
+            guest: portOver(guest),
         },
         holds: shared
             ? (name, length)=>({ bytes: one.bytes(length), release: ()=>{} })

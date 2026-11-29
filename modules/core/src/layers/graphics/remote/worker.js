@@ -718,7 +718,7 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-                writeMemory: wrote,
+                writeBack: wrote,
                 frameQueued,
             });
         }
@@ -737,7 +737,7 @@ export function serveGraphics(scope, deps){
                     && device.features?.has?.('texture-compression-bc') === true,
                 depthClipControl: options.depthClipControl === true
                     && device.features?.has?.('depth-clip-control') === true,
-                writeMemory: wrote,
+                writeBack: wrote,
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
@@ -760,7 +760,7 @@ export function serveGraphics(scope, deps){
                     && device.features?.has?.('texture-compression-bc') === true,
                 astcTextures: options.astcTextures === true
                     && device.features?.has?.('texture-compression-astc') === true,
-                writeMemory: wrote,
+                writeBack: wrote,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
                 frameQueued,
@@ -776,12 +776,10 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-                // The program has memory; what of it this side reads is what it is sent.
-                readMemory: true,
                 borrow: memory && lending
                     ? createBorrower({ ...lending, memory: ()=>/** @type {Uint8Array} */ (memory) })
                     : undefined,
-                writeMemory: wrote,
+                writeBack: wrote,
                 storeCount,
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>

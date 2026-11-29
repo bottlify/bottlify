@@ -210,8 +210,7 @@ function machine(guestCode, worker, eleven = false){
             },
         };
     };
-    const guest = { allocate, free: ()=>{}, readMemory: readBytes, writeMemory: writeBytes,
-        watchWrites };
+    const guest = { allocate, free: ()=>{}, memory: memory.guest, watchWrites };
     const drawing = {
         backend: createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -232,7 +231,7 @@ function machine(guestCode, worker, eleven = false){
                     ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), ...caps, guest },
                         playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(),
                             ...caps, ...drawing,
-                            writeMemory: writeBytes })))
+                            writeBack: writeBytes })))
                     : createDirect3D10({ ...deviceRooms(), ...caps, ...drawing, guest });
             },
             available: ()=>false,

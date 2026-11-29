@@ -82,12 +82,7 @@ const freshMemory = (base = 0)=>{
             return at;
         },
         free: ()=>{},
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            ram.slice(address - base, address - base + length),
-        windowMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            ram.subarray(address - base, address - base + length),
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            ram.set(bytes, address - base),
+        guest: portOver(ram, {}, 4, base),
         /** @param {number} address @param {number} length @param {number} value */
         fill: (address, length, value)=>ram.fill(value, address - base, address - base + length),
     };
@@ -147,10 +142,8 @@ const direct3DRounds = version=>{
     const memory = freshMemory(0x40000000);
     const { backend } = gpuServices();
     const played = answering(playedDirect3D(factory, { ...deviceRooms(), backend, createSampler,
-        readMemory: true,
-        writeMemory: memory.writeMemory }));
-    const d3d = recordedDirect3D(factory, { ...deviceRooms(), readMemory: memory.readMemory,
-        windowMemory: memory.windowMemory, writeMemory: memory.writeMemory,
+        writeBack: memory.guest.setBytes }));
+    const d3d = recordedDirect3D(factory, { ...deviceRooms(), guest: memory.guest,
         allocate: memory.allocate, free: memory.free }, playedAtOnce(played));
     /** @type {{ device?: any }} */
     const out = {};
@@ -222,9 +215,10 @@ test('Direct3D 7: the mirror lets go of the pixels of surfaces DirectDraw gave b
         allocate: memory.allocate });
     ddraw.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
     const { backend } = gpuServices();
-    const services = { backend, createSampler, readMemory: memory.readMemory,
-        writeMemory: memory.writeMemory, presenter: { claim: ()=>{}, release: ()=>{} } };
-    const played = answering(playedDirect3D7({ ...deviceRooms(), ...services }));
+    const services = { backend, createSampler, guest: memory.guest,
+        presenter: { claim: ()=>{}, release: ()=>{} } };
+    const played = answering(playedDirect3D7({ ...deviceRooms(), ...services,
+        writeBack: memory.guest.setBytes }));
     const d3d = recordedDirect3D7(ddraw, { ...deviceRooms(), ...services }, playedAtOnce(/** @type {any} */ (played)));
     /** @param {any} request */
     const surface = request=>{
@@ -271,12 +265,11 @@ test('Direct3D 7: the mirror lets go of the pixels of surfaces DirectDraw gave b
 
 test('Direct3D 10: the mirror lets go of the storage of buffers the device let go of', async()=>{
     const memory = freshMemory();
-    const storage = { allocate: memory.allocate, free: memory.free,
-        readMemory: memory.readMemory, writeMemory: memory.writeMemory };
+    const storage = { allocate: memory.allocate, free: memory.free, memory: memory.guest };
     const { gpu, backend } = gpuServices();
     const played = answering(playedDirect3D10(createDirect3D10, { ...deviceRooms(), backend,
         createSampler,
-        createTexture: gpu.device.createTexture, writeMemory: memory.writeMemory }));
+        createTexture: gpu.device.createTexture, writeBack: memory.guest.setBytes }));
     const root = recordedDirect3D10(createDirect3D10, { ...deviceRooms(), guest: storage },
         playedAtOnce(/** @type {any} */ (played)));
     const desc = defaultSwapChainDesc();
@@ -325,7 +318,8 @@ test('OpenGL: the mirror lets go of the pixels a call read and of the buffers ma
         backend: ()=>backend,
         createSampler,
         remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
-            played = answering(playedOpengl(factory, services));
+            played = answering(playedOpengl(factory,
+                { ...services, writeBack: services.guest.setBytes }));
             return recordedOpengl(factory, services, playedAtOnce(played));
         },
     });
@@ -338,7 +332,7 @@ test('OpenGL: the mirror lets go of the pixels a call read and of the buffers ma
     assert.equal(gl('wglMakeCurrent', 0x900d, context), 1);
     const names = memory.allocate(16);
     gl('glGenBuffersARB', 1, names);
-    const buffer = memory.readMemory(names, 4)[0] | memory.readMemory(names + 1, 1)[0] << 8;
+    const buffer = memory.guest.u16(names);
     gl('glBindBufferARB', GL.ARRAY_BUFFER, buffer);
     gl('glBufferDataARB', GL.ARRAY_BUFFER, PAGE, 0, GL.DYNAMIC_DRAW);
     opengl.diagnostics();
@@ -350,7 +344,7 @@ test('OpenGL: the mirror lets go of the pixels a call read and of the buffers ma
         const pixels = memory.allocate(PAGE);
         memory.fill(pixels, PAGE, round + 1);
         gl('glGenTextures', 1, names);
-        const texture = memory.readMemory(names, 4)[0] | memory.readMemory(names + 1, 1)[0] << 8;
+        const texture = memory.guest.u16(names);
         gl('glBindTexture', GL.TEXTURE_2D, texture);
         gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 128, 128, 0, GL.RGBA, GL.UNSIGNED_BYTE,
             pixels);

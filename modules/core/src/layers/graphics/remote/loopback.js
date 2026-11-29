@@ -18,12 +18,13 @@ import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
 
 /**
  * @param {(services: any) => any} factory  `createDirect3D9` or `createDirect3D8`
- * @param {any} [services]  what the factory would be given: its backend draws for the played device
+ * @param {any} services  what the factory would be given: its backend draws for the played
+ *     device, and what that writes outside a call goes into the program's memory (`guest`)
  * @param {(services: any) => any} [playedFactory]  the same, as the played device's
  *     thread has it: of a module graph of its own, as another thread's would be
  * @returns {any} the root the program is given
  */
-export function loopbackDirect3D(factory, services = {}, playedFactory = factory){
-    return recordedDirect3D(factory, services,
-        playedAtOnce(playedDirect3D(playedFactory, services)));
+export function loopbackDirect3D(factory, services, playedFactory = factory){
+    return recordedDirect3D(factory, services, playedAtOnce(playedDirect3D(playedFactory,
+        { ...services, writeBack: services.guest.setBytes })));
 }

@@ -86,8 +86,7 @@ export function fvfNaming(attributes){
 
 /**
  * @param {Object} request
- * @param {{ readMemory: (address: number, length: number) => Uint8Array,
- *           writeMemory: (address: number, bytes: Uint8Array) => void }} request.memory
+ * @param {import('../../../system/port.js').Port} request.guest  the program's memory
  * @param {import('./render.js').RenderModel} request.model  The device's state.
  * @param {readonly SourceAttribute[]} request.attributes
  * @param {(stream: number) => SourceStream | null} request.streamAt
@@ -101,7 +100,7 @@ export function fvfNaming(attributes){
  * @returns {number} HRESULT
  */
 export function processStreams(request){
-    const { memory, model, attributes, destination } = request;
+    const { guest, model, attributes, destination } = request;
     const start = request.start >>> 0;
     const count = request.count >>> 0;
     const sourceFvf = fvfNaming(attributes);
@@ -126,7 +125,7 @@ export function processStreams(request){
     const rs = (/** @type {number} */ state)=>model.renderStates.get(state) ?? 0;
     const rect = model.viewport.rect;
     const hr = transformAndLight({
-        memory,
+        memory: { from: guest, into: guest },
         // Lighting follows D3DRS_LIGHTING, as a draw's does; the Direct3D 7
         // operation flags have no counterpart here.
         vertexOp: D3DVOP.TRANSFORM | D3DVOP.LIGHT,

@@ -20,10 +20,6 @@ import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
 import { DDCKEY_SRCBLT } from '../ddraw/constants.js';
 
 /**
- * @typedef {Object} LoadMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- *
  * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
  * @typedef {{ x: number, y: number }} Point
  */
@@ -52,13 +48,13 @@ function halve(rect, point){
 }
 
 /**
- * @param {LoadMemory} memory
+ * @param {import('../../../system/port.js').Port} guest
  * @param {any} dest  One level.
  * @param {Point} point
  * @param {any} src   One level.
  * @param {Rect} rect
  */
-function copyLevel(memory, dest, point, src, rect){
+function copyLevel(guest, dest, point, src, rect){
     const bpp = dest.bytesPerPixel;
     const width = Math.min(rect.right, src.width) - rect.left;
     const height = Math.min(rect.bottom, src.height) - rect.top;
@@ -66,16 +62,15 @@ function copyLevel(memory, dest, point, src, rect){
     const rows = Math.min(height, dest.height - point.y);
     for (let row = 0; row < rows; row++)
     {
-        const bytes = memory.readMemory(
+        guest.copy(dest.buffer + (point.y + row) * dest.pitch + point.x * bpp,
             src.buffer + (rect.top + row) * src.pitch + rect.left * bpp, columns * bpp);
-        memory.writeMemory(dest.buffer + (point.y + row) * dest.pitch + point.x * bpp, bytes);
     }
     dest.changeUniquenessValue();
 }
 
 /**
  * @param {Object} request
- * @param {LoadMemory} request.memory
+ * @param {import('../../../system/port.js').Port} request.guest  the program's memory
  * @param {any} request.dest        The destination texture's top level.
  * @param {Point | null} request.destPoint  Null for the corner.
  * @param {any} request.src         The source texture's top level.
@@ -87,7 +82,7 @@ function copyLevel(memory, dest, point, src, rect){
  * @returns {number} HRESULT
  */
 export function loadTexture(request){
-    const { memory, dest, src } = request;
+    const { guest, dest, src } = request;
     if (!dest || !src || dest.bytesPerPixel !== src.bytesPerPixel)
     {
         return DDERR_INVALIDPARAMS;
@@ -128,7 +123,7 @@ export function loadTexture(request){
     }
 
     targets.forEach((target, level)=>{
-        copyLevel(memory, target, point, sources[offset + level], rect);
+        copyLevel(guest, target, point, sources[offset + level], rect);
         ({ rect, point } = halve(rect, point));
     });
 

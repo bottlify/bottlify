@@ -13,6 +13,7 @@ import { createModelRenderer } from './gpu-model.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * A context over one memory whose every read is logged, on the renderer
@@ -31,7 +32,7 @@ function contextOn(bytes, renderer){
     /** @type {any} */
     const context = createGlContext({
         holds: roomy.api.hold,
-        memory: { read, window: read, write: ()=>{} },
+        memory: { guest: portOver(bytes, { readBytes: read, window: read }) },
         gpu: renderer,
         keepPrimitives: true,
     });

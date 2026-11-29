@@ -23,6 +23,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {{ gl: any, divergences: string[] }} */
 function processor(){
@@ -30,8 +31,7 @@ function processor(){
     const divergences = [];
     const bytes = new Uint8Array(0x10000);
     const gl = createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.slice(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     }, divergence: d=>divergences.push(d) });
     gl.attach({ width: 4, height: 4, doubleBuffered: false });
     return { gl, divergences };

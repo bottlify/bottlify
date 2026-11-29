@@ -21,6 +21,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { fvfNaming, processStreams } from './process.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const RAM_BASE = 0x40000000;
@@ -30,10 +31,7 @@ function harness(version){
     const ram = new Uint8Array(4 << 20);
     let next = RAM_BASE;
     const services = {
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>ram.set(bytes, address - RAM_BASE),
+        guest: portOver(ram, {}, 4, RAM_BASE),
         /** @param {number} bytes */
         allocate: bytes=>{
             const address = next;
@@ -64,11 +62,11 @@ function harness(version){
         words.forEach((word, index)=>(Number.isInteger(word) && word > 0xffff
             ? bytes.setUint32(index * 4, word, true)
             : bytes.setFloat32(index * 4, word, true)));
-        services.writeMemory(buffer.base, new Uint8Array(bytes.buffer));
+        services.guest.setBytes(buffer.base, new Uint8Array(bytes.buffer));
     };
     /** @param {any} buffer @param {number} vertex @param {number} stride @param {number} words */
     const read = (buffer, vertex, stride, words)=>{
-        const bytes = services.readMemory(buffer.base + vertex * stride, words * 4);
+        const bytes = services.guest.snapshot(buffer.base + vertex * stride, words * 4);
         return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     };
     /** @param {number} fvf */
@@ -228,10 +226,7 @@ test('the source is named by a format, and the destination\'s written range is u
     const calls = [];
     const destination = { base: 1024, length: 64 };
     assert.equal(processStreams({
-        memory: {
-            readMemory: (at, length)=>ram.slice(at, at + length),
-            writeMemory: (at, bytes)=>ram.set(bytes, at),
-        },
+        guest: portOver(ram),
         model: /** @type {any} */ ({
             renderStates: new Map(), transforms: new Map(), lights: new Map(),
             material: {}, viewport: { rect: { x: 0, y: 0, width: 2, height: 2,

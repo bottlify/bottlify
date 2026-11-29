@@ -20,6 +20,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -89,8 +90,7 @@ async function run(seed, reference){
     const guest = new Uint8Array(0x40000);
     let free = 0x1000;
     const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, gpu: renderer, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>guest.slice(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>guest.set(value, at),
+        guest: portOver(guest),
         allocate: (/** @type {number} */ size)=>{
             const at = free;
             free += (size + 16) & ~15;

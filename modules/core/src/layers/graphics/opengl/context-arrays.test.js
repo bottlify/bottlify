@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * A context whose renderer records the draws it is handed, so a test reads
@@ -38,10 +39,7 @@ function fixture(){
     const context = createGlContext({
         holds: roomy.api.hold,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
+            guest: portOver(bytes),
         },
         gpu,
     });
@@ -170,7 +168,7 @@ test('a lit draw reaches the device as it is, with the lighting its shader light
     /** @type {any} */
     const context = createGlContext({
         holds: roomy.api.hold,
-        memory: { read: ()=>new Uint8Array(64), write: ()=>{} }, gpu,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
     context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     context.glEnable(GL.LIGHTING);
@@ -211,7 +209,7 @@ test('a draw assembled vertex by vertex is counted, with why it was', ()=>{
     /** @type {any} */
     const context = createGlContext({
         holds: roomy.api.hold,
-        memory: { read: ()=>new Uint8Array(64), write: ()=>{} }, gpu,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
     context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     context.glEnableClientState(GL.VERTEX_ARRAY);
@@ -242,7 +240,7 @@ test('an immediate vertex keeps the attributes current at its glVertex, whatever
     /** @type {any} */
     const context = createGlContext({
         holds: roomy.api.hold,
-        memory: { read: ()=>new Uint8Array(0), write: ()=>{} }, gpu,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
     context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     context.glBegin(GL.TRIANGLES);
@@ -278,7 +276,7 @@ test('a texture copied from the framebuffer reads as one blank image, not one a 
     /** @type {any} */
     const context = createGlContext({
         holds: roomy.api.hold,
-        memory: { read: ()=>new Uint8Array(0), write: ()=>{} }, gpu,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
     context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     context.glBindTexture(GL.TEXTURE_2D, 1);

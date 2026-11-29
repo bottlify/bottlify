@@ -18,6 +18,7 @@ import { createGlContext } from './context.js';
 import { sample2D } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @type {string[]} what the last context made said */
 let said = [];
@@ -29,10 +30,7 @@ function gl(){
     const context = createGlContext({
         holds: roomy.api.hold,
         memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
+            guest: portOver(bytes),
         },
         divergence: (/** @type {string} */ detail)=>said.push(detail),
     });

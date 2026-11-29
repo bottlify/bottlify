@@ -20,6 +20,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {any} */
 function context(){
@@ -166,10 +167,7 @@ test('on the device a view samples its original\'s surface over the range it cov
             divergence: detail=>divergences.push(detail) });
         const bytes = new Uint8Array(0x10000);
         const memory = {
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                bytes.set(value, at),
+            guest: portOver(bytes),
         };
         /** @type {any} */
         const gl = createGlContext({ holds: roomy.api.hold, memory, gpu: renderer,

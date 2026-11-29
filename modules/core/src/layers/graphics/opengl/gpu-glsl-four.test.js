@@ -21,6 +21,7 @@ import { VERTEX_PROGRAM_BINDING, samplerBinding, samplerIndex } from './arb-wgsl
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const VS = `#version 460
 in vec4 position; out vec4 colour;
@@ -41,9 +42,7 @@ function rig(vertex){
         divergence: d=>divergences.push(d) });
     const bytes = new Uint8Array(0x10000);
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold,
@@ -122,7 +121,7 @@ test('sixteen texture units: a program\'s ninth sampler on is bound past the oth
         createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold,
-        memory: { read: ()=>new Uint8Array(0), write: ()=>{} },
+        memory: { guest: portOver(new Uint8Array(0x10000)) },
         gpu: renderer });
     gl.attach({ width: 8, height: 8, doubleBuffered: true });
     const samplers = Array.from({ length: 12 }, (_, k)=>`uniform sampler2D u${k};`).join(' ');
@@ -208,7 +207,7 @@ test('a texture wrapped GL_CLAMP_TO_BORDER is sampled clamped to its edge, and t
             divergence: d=>divergences.push(d) });
         /** @type {any} */
         const gl = createGlContext({ holds: roomy.api.hold,
-            memory: { read: ()=>new Uint8Array(0), write: ()=>{} },
+            memory: { guest: portOver(new Uint8Array(0x10000)) },
             gpu: renderer, divergence: d=>divergences.push(d) });
         gl.attach({ width: 8, height: 8, doubleBuffered: true });
         const program = gl.glCreateProgram();

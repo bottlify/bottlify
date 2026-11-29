@@ -32,6 +32,7 @@ import { D3DVOP, processVertices } from './process.js';
 import { loadTexture } from './load.js';
 import { multiplyMatrices } from '../d3d8/render.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
+import { bufferPort } from '../../../system/port.js';
 
 /** Every vertex an execute buffer holds is 32 bytes, whichever of the three it is. */
 const VERTEX_BYTES = 32;
@@ -43,10 +44,6 @@ const MAX_VERTICES = 0x10000;
 const INSTRUCTION_BYTES = 4;
 
 /**
- * @typedef {Object} ExecuteMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- *
  * @typedef {Object} ExecuteData  D3DEXECUTEDATA's fields.
  * @property {number} vertexOffset
  * @property {number} vertexCount
@@ -133,13 +130,13 @@ export function createExecuteBuffer(desc){
  * Runs an execute buffer's instructions on a device, through a viewport.
  *
  * @param {Object} request
- * @param {ExecuteMemory} request.memory
+ * @param {import('../../../system/port.js').Port} request.guest  the program's memory
  * @param {any} request.device    A legacy device (`d3d7/legacy.js`).
  * @param {ReturnType<typeof createExecuteBuffer>} request.buffer
  * @param {any} request.viewport  One of the device's.
  * @returns {number} HRESULT: the first draw's failure, or D3D_OK
  */
-export function executeBuffer({ memory, device, buffer, viewport }){
+export function executeBuffer({ guest, device, buffer, viewport }){
     if (!buffer || !viewport)
     {
         return DDERR_INVALIDPARAMS;
@@ -154,13 +151,15 @@ export function executeBuffer({ memory, device, buffer, viewport }){
     /** @param {number} offset @param {number} length */
     const read = (offset, length)=>(offset < 0 || offset + length > end
         ? null
-        : memory.readMemory(buffer.data + offset, length));
+        : guest.snapshot(buffer.data + offset, length));
 
     // The transformed array holds what the processing instructions put in it:
     // D3DEXECUTEDATA's vertex count does not bound it (Wine's ddraw1
     // test_execute_buffer_updates), only the most an index can name does.
     let vertexCount = Math.min(data.vertexCount, MAX_VERTICES);
     let transformed = new Uint8Array(vertexCount * VERTEX_BYTES);
+    /** The array as memory processed vertices are written into, made again as it grows. */
+    let into = bufferPort(transformed);
     /** @param {number} count  Vertices the array is to hold. */
     const holding = count=>{
         if (transformed.length < count * VERTEX_BYTES)
@@ -168,6 +167,7 @@ export function executeBuffer({ memory, device, buffer, viewport }){
             const grown = new Uint8Array(count * VERTEX_BYTES);
             grown.set(transformed);
             transformed = grown;
+            into = bufferPort(transformed);
         }
         vertexCount = Math.max(vertexCount, count);
     };
@@ -294,7 +294,7 @@ export function executeBuffer({ memory, device, buffer, viewport }){
                 {
                     const dest = device.legacy.textures.surfaceOf(dword(k, 0));
                     const src = device.legacy.textures.surfaceOf(dword(k, 4));
-                    loadTexture({ memory, dest, destPoint: null, src, srcRect: null,
+                    loadTexture({ guest, dest, destPoint: null, src, srcRect: null,
                         keepDestinationKey: true });
                 }
                 return D3D_OK;
@@ -362,10 +362,7 @@ export function executeBuffer({ memory, device, buffer, viewport }){
         }
         processVertices({
             // The source is the program's buffer; what is written is this run's array.
-            memory: {
-                readMemory: memory.readMemory,
-                writeMemory: (address, bytes)=>transformed.set(bytes, address),
-            },
+            memory: { from: guest, into },
             vertexOp: operation === D3DPROCESSVERTICES.TRANSFORMLIGHT
                 ? D3DVOP.TRANSFORM | D3DVOP.LIGHT
                 : D3DVOP.TRANSFORM,

@@ -16,6 +16,7 @@ import {
     readPixelFormatDescriptor,
     writePixelFormatDescriptor,
 } from './pixelformat.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * These are the only tests in this directory with no context to tear down:
@@ -28,10 +29,7 @@ function memoryOf(bytes){
     const storage = new Uint8Array(bytes);
     return {
         storage,
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>storage.subarray(address, address + length),
-        /** @param {number} address @param {Uint8Array} data */
-        writeMemory: (address, data)=>storage.set(data, address),
+        guest: portOver(storage),
     };
 }
 
@@ -90,8 +88,8 @@ test('a descriptor written into memory reads back field for field', ()=>{
     const memory = memoryOf(0x200);
     const format = PIXEL_FORMATS[3];
 
-    writePixelFormatDescriptor(memory, 0x40, format, PIXELFORMATDESCRIPTOR.SIZE);
-    const read = readPixelFormatDescriptor(memory, 0x40);
+    writePixelFormatDescriptor(memory.guest, 0x40, format, PIXELFORMATDESCRIPTOR.SIZE);
+    const read = readPixelFormatDescriptor(memory.guest, 0x40);
 
     assert.equal(read.nSize, PIXELFORMATDESCRIPTOR.SIZE);
     assert.equal(read.dwFlags, format.dwFlags);
@@ -106,7 +104,7 @@ test('a descriptor is truncated to the size the caller said it had', ()=>{
     const memory = memoryOf(0x200);
     memory.storage.fill(0xcd);
 
-    writePixelFormatDescriptor(memory, 0x40, PIXEL_FORMATS[3], 11);
+    writePixelFormatDescriptor(memory.guest, 0x40, PIXEL_FORMATS[3], 11);
 
     assert.equal(memory.storage[0x40 + PIXELFORMATDESCRIPTOR.cRedBits], 8,
         'the last field that fits was written');

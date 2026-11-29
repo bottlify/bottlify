@@ -22,6 +22,7 @@ import {
     DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT,
     DDSD_PIXELFORMAT, DDSD_WIDTH,
 } from '../ddraw/constants.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const HWND = 0x00010044;
 const XRGB32 = Object.freeze({
@@ -33,12 +34,7 @@ const XRGB32 = Object.freeze({
 function fixture(){
     const bytes = new Uint8Array(1 << 16);
     const view = new DataView(bytes.buffer);
-    const memory = {
-        /** @param {number} at @param {number} length */
-        readMemory: (at, length)=>bytes.slice(at, at + length),
-        /** @param {number} at @param {Uint8Array} value */
-        writeMemory: (at, value)=>bytes.set(value, at),
-    };
+    const guest = portOver(bytes);
     const root = createDirectDraw({ version: 1, screenWidth: 64, screenHeight: 48 });
     root.setCooperativeLevel(HWND, DDSCL_NORMAL);
     const d3d7 = createDirect3D7(root, deviceRooms());
@@ -111,7 +107,7 @@ function fixture(){
             status: { flags: 0, status: 0, extent: [0, 0, 0, 0] } });
         draws.length = 0;
         device.BeginScene();
-        const hr = executeBuffer({ memory, device, buffer, viewport });
+        const hr = executeBuffer({ guest, device, buffer, viewport });
         device.EndScene();
         assert.equal(hr, D3D_OK);
         assert.equal(draws.length, 1, 'one draw of the square');

@@ -96,14 +96,13 @@ const FILTER_NUMBERING = Object.freeze({
  * @typedef {Object} RenderServices
  *     What a device that draws needs; absent, the device is the pure model.
  * @property {any} [backend]
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
+ * @property {import('../../../system/port.js').Port} [guest]
+ *     The program's memory: what a draw reads, and where a render target's
+ *     pixels read back off the GPU reach its bytes.
  * @property {(address: number, length: number) => ({ take: (address: number, length: number)
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a buffer's unlock
  *     uploads, compared against nothing. Absent where nothing can say.
- * @property {(address: number, bytes: Uint8Array) => void} [writeMemory]
- *     How a render target's pixels read back off the GPU reach its guest
- *     bytes; without it a lock of a target hands out bytes nobody drew.
  * @property {(descriptor: any) => any} [createSampler]
  * @property {{ claim: (buffer: number, show: () => void) => void,
  *              release: (buffer: number) => void }} [presenter]
@@ -379,8 +378,7 @@ export function createDirect3D7(ddraw, services = {}){
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
-            readMemory: /** @type {(address: number, length: number) => Uint8Array} */ (
-                services.readMemory),
+            guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
@@ -1156,8 +1154,7 @@ export function createDirect3D7(ddraw, services = {}){
         const depthDrawnAt = surface=>((surface.caps & DDSCAPS_ZBUFFER) !== 0
             ? targetAdapters.get(surface.buffer) ?? null
             : null);
-        const write = services.writeMemory;
-        const read = services.readMemory;
+        const { guest } = services;
         /** @param {any} surface */
         const depthPixels = surface=>({ width: surface.width, height: surface.height,
             pitch: surface.pitch, bytesPerPixel: surface.bytesPerPixel });
@@ -1178,23 +1175,23 @@ export function createDirect3D7(ddraw, services = {}){
                 return null;
             }
             const depth = depthDrawnAt(surface);
-            if (depth && renderer && write && read)
+            if (depth && renderer && guest)
             {
                 return renderer.readDepth(depth).then(
                     (/** @type {{ depths: Float32Array, stencils: Uint8Array | null } | null} */
                         values)=>{
                         if (values)
                         {
-                            const bytes = read(surface.buffer, surface.pitch * surface.height)
-                                .slice();
+                            const bytes = guest.snapshot(surface.buffer,
+                                surface.pitch * surface.height);
                             packDepths(bytes, depthPixels(surface), surface.pixelFormat,
                                 values.depths, values.stencils);
-                            write(surface.buffer, bytes);
+                            guest.setBytes(surface.buffer, bytes);
                         }
                     });
             }
             const adapter = drawnAt(surface);
-            if (!adapter || !renderer || !write)
+            if (!adapter || !renderer || !guest)
             {
                 return null;
             }
@@ -1202,7 +1199,7 @@ export function createDirect3D7(ddraw, services = {}){
                 (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
                     if (pixels)
                     {
-                        writePixels(adapter, pixels.data, write);
+                        writePixels(adapter, pixels.data, guest);
                     }
                 });
         };
@@ -1213,9 +1210,10 @@ export function createDirect3D7(ddraw, services = {}){
                 return;
             }
             const depth = depthDrawnAt(surface);
-            if (depth && renderer && read)
+            if (depth && renderer && guest)
             {
-                const values = unpackDepths(read(surface.buffer, surface.pitch * surface.height),
+                const values = unpackDepths(
+                    guest.view(surface.buffer, surface.pitch * surface.height),
                     depthPixels(surface), surface.pixelFormat);
                 renderer.writeDepth(depth, values.depths, values.stencils);
                 return;
@@ -1260,7 +1258,7 @@ export function createDirect3D7(ddraw, services = {}){
          */
         const colorFilled = (surface, rect, value)=>{
             const adapter = drawnAt(surface);
-            if (!adapter || !renderer || !write)
+            if (!adapter || !renderer || !guest)
             {
                 return false;
             }

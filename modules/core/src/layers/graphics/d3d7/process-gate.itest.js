@@ -20,6 +20,7 @@ import { D3DPV_DONOTCOPYDATA, D3DVOP, processVertices } from './process.js';
 import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
 import { D3DLIGHTTYPE, D3DMCS, D3DRS, D3DTS } from '../d3d8/constants.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 // --- the oracle: ProcessVertices as it was before it read and wrote in pieces ---
 
@@ -28,8 +29,8 @@ const DEGENERATE_DEPTH = 0.001;
 
 /**
  * @typedef {Object} ProcessMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../../../system/port.js').Port} from
+ * @property {import('../../../system/port.js').Port} into
  *
  * @typedef {Object} ProcessingState  The device's state as a vertex sees it.
  * @property {(type: number) => ArrayLike<number>} transform  By D3D8 number.
@@ -202,13 +203,13 @@ function oracleProcessVertices(request){
 
     /** @param {number} address @param {number} floats */
     const readFloats = (address, floats)=>{
-        const bytes = memory.readMemory(address, floats * 4);
+        const bytes = memory.from.snapshot(address, floats * 4);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         return Array.from({ length: floats }, (_, k)=>view.getFloat32(k * 4, true));
     };
     /** @param {number} address */
     const readDword = address=>{
-        const bytes = memory.readMemory(address, 4);
+        const bytes = memory.from.snapshot(address, 4);
         return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
     };
     /** @param {number} address @param {number[]} values */
@@ -216,11 +217,11 @@ function oracleProcessVertices(request){
         const bytes = new Uint8Array(values.length * 4);
         const view = new DataView(bytes.buffer);
         values.forEach((value, k)=>view.setFloat32(k * 4, value, true));
-        memory.writeMemory(address, bytes);
+        memory.into.setBytes(address, bytes);
     };
     /** @param {number} address @param {number} value */
     const writeDword = (address, value)=>{
-        memory.writeMemory(address, Uint8Array.of(value & 0xff, (value >>> 8) & 0xff,
+        memory.into.setBytes(address, Uint8Array.of(value & 0xff, (value >>> 8) & 0xff,
             (value >>> 16) & 0xff, (value >>> 24) & 0xff));
     };
 
@@ -598,12 +599,7 @@ test('ProcessVertices writes what the vertex-at-a-time implementation wrote, byt
          * @param {(request: any) => number} process
          */
         const run = (memory, process)=>process({
-            memory: {
-                readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                    memory.slice(at, at + length),
-                writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-                    memory.set(bytes, at),
-            },
+            memory: { from: portOver(memory), into: portOver(memory) },
             vertexOp, dest, destIndex, count, source, state, flags,
         });
         const before = ram.slice();

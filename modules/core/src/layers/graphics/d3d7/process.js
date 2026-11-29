@@ -41,8 +41,9 @@ const DEGENERATE_DEPTH = 0.001;
 
 /**
  * @typedef {Object} ProcessMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../../../system/port.js').Port} from  the program's memory, the source vertices read from it
+ * @property {import('../../../system/port.js').Port} into  where the processed vertices go: the program's memory,
+ *     or an execute buffer's own array of them
  *
  * @typedef {Object} ProcessingState  The device's state as a vertex sees it.
  * @property {(type: number) => ArrayLike<number>} transform  By D3D8 number.
@@ -211,7 +212,7 @@ function streamOf(memory, source, name, count, bytes, skip = 0){
     }
     const first = at + skip;
     const step = count > 1 ? /** @type {number} */ (source.addressOf(name, 1)) - at : 0;
-    const span = memory.readMemory(first, (count - 1) * step + bytes);
+    const span = memory.from.snapshot(first, (count - 1) * step + bytes);
     return { view: new DataView(span.buffer, span.byteOffset, span.byteLength), step };
 }
 
@@ -557,7 +558,7 @@ export function processVertices(request){
         const base = dest.base + destIndex * stride;
         if (coversVertex(fields, stride))
         {
-            memory.writeMemory(base, out);
+            memory.into.setBytes(base, out);
         }
         else
         {
@@ -566,7 +567,7 @@ export function processVertices(request){
                 for (const [offset, bytes] of fields)
                 {
                     const at = k * stride + offset;
-                    memory.writeMemory(base + at, out.subarray(at, at + bytes));
+                    memory.into.setBytes(base + at, out.subarray(at, at + bytes));
                 }
             }
         }
@@ -578,7 +579,7 @@ export function processVertices(request){
     {
         const rhw = new Uint8Array(4);
         new DataView(rhw.buffer).setFloat32(0, lastRhw, true);
-        memory.writeMemory(dest.base + (destIndex + count) * stride, rhw);
+        memory.into.setBytes(dest.base + (destIndex + count) * stride, rhw);
     }
     return D3D_OK;
 }

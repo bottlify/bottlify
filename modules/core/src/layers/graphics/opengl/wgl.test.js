@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { GL, PFD, WIN32_ERROR } from './constants.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, readPixelFormatDescriptor } from './pixelformat.js';
 import { createWgl } from './wgl.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A window DC and a second one onto the same window; a memory DC; a stale handle. */
 const WINDOW_DC = 0x10;
@@ -39,8 +40,7 @@ function fixture(extensions = EXTENSIONS){
         currentThread: ()=>thread,
         extensions,
         memory: {
-            readMemory: (address, length)=>storage.subarray(address, address + length),
-            writeMemory: (address, bytes)=>storage.set(bytes, address),
+            guest: portOver(storage),
         },
     });
 
@@ -197,10 +197,7 @@ test('describing a format writes it and still answers with the count', ()=>{
         WINDOW_DC, 4, PIXELFORMATDESCRIPTOR.SIZE, 0x100);
 
     assert.equal(count, PIXEL_FORMATS.length);
-    const written = readPixelFormatDescriptor({
-        readMemory: (address, length)=>f.storage.subarray(address, address + length),
-        writeMemory: ()=>{},
-    }, 0x100);
+    const written = readPixelFormatDescriptor(portOver(f.storage), 0x100);
     assert.equal(written.dwFlags, PIXEL_FORMATS[3].dwFlags);
     assert.equal(written.cDepthBits, PIXEL_FORMATS[3].cDepthBits);
 

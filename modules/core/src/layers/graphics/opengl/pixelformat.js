@@ -110,18 +110,12 @@ const DWORD_FIELDS = Object.freeze(['dwLayerMask', 'dwVisibleMask', 'dwDamageMas
  */
 
 /**
- * @typedef {Object} PixelFormatMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- */
-
-/**
- * @param {PixelFormatMemory} memory
+ * @param {import('../../../system/port.js').Port} guest
  * @param {number} address
  * @returns {PixelFormat}
  */
-export function readPixelFormatDescriptor(memory, address){
-    return decodePixelFormat(memory.readMemory(address, PIXELFORMATDESCRIPTOR.SIZE));
+export function readPixelFormatDescriptor(guest, address){
+    return decodePixelFormat(guest.view(address, PIXELFORMATDESCRIPTOR.SIZE));
 }
 
 /**
@@ -150,17 +144,17 @@ export function decodePixelFormat(bytes){
  * that passes a smaller size gets a truncated structure rather than a
  * corrupted stack, which is the whole reason DescribePixelFormat takes one.
  *
- * @param {PixelFormatMemory} memory
+ * @param {import('../../../system/port.js').Port} guest
  * @param {number} address
  * @param {PixelFormat} format
  * @param {number} bytesAvailable
  */
-export function writePixelFormatDescriptor(memory, address, format, bytesAvailable){
+export function writePixelFormatDescriptor(guest, address, format, bytesAvailable){
     const bytes = encodePixelFormat(format);
     const length = Math.min(bytesAvailable, PIXELFORMATDESCRIPTOR.SIZE);
     if (length > 0)
     {
-        memory.writeMemory(address, bytes.subarray(0, length));
+        guest.setBytes(address, bytes.subarray(0, length));
     }
 }
 

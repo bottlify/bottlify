@@ -25,6 +25,7 @@ import { GLSL_GEOMETRY_PASS_BINDING } from './glsl-wgsl.js';
 import { UNIFORM } from './wgsl.js';
 import { TEX } from './formats.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 function rig(){
     const gpu = createFakeDevice();
@@ -39,9 +40,7 @@ function rig(){
     });
     const bytes = new Uint8Array(0x10000);
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold,

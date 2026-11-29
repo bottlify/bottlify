@@ -61,7 +61,7 @@ async function run(seed, steps, recorded){
     const root = recorded
         ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), guest: guest.storage },
             playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
-                writeMemory: guest.store })))
+                writeBack: guest.store })))
         : createDirect3D10({ ...deviceRooms(), ...drawing, guest: guest.storage });
     const pick = random(seed);
     /** @type {any[]} */

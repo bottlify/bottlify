@@ -456,7 +456,8 @@ const pair = (processor, mode)=>{
             ...(mode === 'worker' ? {
                 remote: (/** @type {any} */ factory, /** @type {any} */ services)=>
                     recordedOpengl(factory, services, playedAtOnce(/** @type {any} */ (
-                        playedOpengl(factory, services)))),
+                        playedOpengl(factory,
+                            { ...services, writeBack: services.guest.setBytes })))),
             } : {}),
         });
         const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (

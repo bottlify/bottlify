@@ -263,16 +263,14 @@ function isTransformType(type){
  *     What a device that draws needs from outside itself. Absent, the device
  *     is the pure state model.
  * @property {any} [backend]         The rendering backend.
- * @property {(address: number, length: number)=>Uint8Array} [readMemory]
- * @property {(address: number, length: number)=>Uint8Array} [windowMemory]
+ * @property {import('../../../system/port.js').Port} [guest]
+ *     The program's memory: what a draw reads and a lock of a render target
+ *     brings the drawn pixels into.
  * @property {(address: number, length: number) => ({ take: (address: number, length: number)
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
  *     The same bytes without the copy, for a reader done with them at once.
- * @property {(address: number, bytes: Uint8Array)=>void} [writeMemory]
- *     How a lock of a render target brings the drawn pixels into the guest's
- *     bytes. Absent, the lock hands out the bytes as they are and says so.
  * @property {(descriptor: any)=>any} [createSampler]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Guest memory for a resource's bytes. A lock hands the program an address
@@ -454,7 +452,7 @@ const bufferTakes = (usage, pool)=>pool !== D3DPOOL.SCRATCH
  */
 export function createDirect3D8(options = {}){
     const {
-        backend, readMemory, windowMemory, writeMemory, createSampler, allocate: guestMemory,
+        backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         occlusionCounted, leftStorage,
@@ -466,16 +464,17 @@ export function createDirect3D8(options = {}){
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
     /** @type {DeviceServices} */
     const services = {
-        backend, readMemory, windowMemory, writeMemory, createSampler, allocate: guestMemory,
+        backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         occlusionCounted, leftStorage,
         whileStill, rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
         scratches, holds,
     };
-    if (backend && !readMemory)
+    if (backend && !guest)
     {
-        throw new Error('graphics/d3d8: a device that draws needs readMemory as well as a backend');
+        throw new Error('graphics/d3d8: a device that draws needs the guest\'s memory as well as a'
+            + ' backend');
     }
     const count = createReferenceCount();
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
@@ -862,9 +861,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
-            readMemory: /** @type {(address: number, length: number)=>Uint8Array} */ (
-                services.readMemory),
-            windowMemory: services.windowMemory,
+            guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
@@ -903,8 +900,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * @returns {import('../d3d9/resources.js').TargetPixels | undefined}
      */
     const targetPixels = ()=>{
-        const write = services.writeMemory;
-        if (!renderer?.readSurface || !write)
+        const { guest } = services;
+        if (!renderer?.readSurface || !guest)
         {
             return undefined;
         }
@@ -917,7 +914,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                     (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
                         if (pixels)
                         {
-                            writePixels(surface, pixels.data, write);
+                            writePixels(surface, pixels.data, guest);
                         }
                         readBacks[back ? 'backBufferMs' : 'otherMs'] += performance.now() - at;
                     });
@@ -2404,10 +2401,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // test_draw_primitive).
             if (services.drawsFrom && stream(0).buffer && indices)
             {
-                const read = services.windowMemory ?? services.readMemory;
+                const { guest } = services;
                 reportDynamicReads(services.drawsFrom, streams.values(), baseVertexIndex + minIndex,
                     numVertices, indices, startIndex, vertexCountOf(type, primitiveCount),
-                    read ? { read, base: baseVertexIndex, ranges: indexRanges } : undefined);
+                    guest ? { guest, base: baseVertexIndex, ranges: indexRanges } : undefined);
             }
             if (renderer && stream(0).buffer && indices)
             {
@@ -3291,8 +3288,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            const write = services.writeMemory;
-            if (!renderer?.readFront || !write)
+            const { guest } = services;
+            if (!renderer?.readFront || !guest)
             {
                 reportOnce('frontbuffer', 'GetFrontBuffer was refused: this build draws nothing'
                     + ' it can read back');
@@ -3305,7 +3302,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                     + ' desktop');
             }
             return renderer.readFront().then((/** @type {any} */ image)=>{
-                writeFrontBuffer(destination, image, write);
+                writeFrontBuffer(destination, image, guest);
                 renderer.markDirty(destination);
                 return D3D_OK;
             });
@@ -3563,7 +3560,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            if (processing.vertexShader !== 0 || !services.readMemory || !services.writeMemory)
+            if (processing.vertexShader !== 0 || !services.guest)
             {
                 reportOnce('process', processing.vertexShader !== 0
                     ? 'ProcessVertices through a vertex shader was refused: no shader runs on'
@@ -3576,7 +3573,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3DERR_INVALIDCALL;
             }
             return processStreams({
-                memory: { readMemory: services.readMemory, writeMemory: services.writeMemory },
+                guest: services.guest,
                 model,
                 attributes,
                 streamAt: index=>{

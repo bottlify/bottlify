@@ -20,13 +20,13 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, view: DataView }} */
 function fixture(){
     const bytes = new Uint8Array(0x10000);
     const gl = createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.slice(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     }, keepPrimitives: true });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
     return { gl, bytes, view: new DataView(bytes.buffer) };
@@ -164,8 +164,7 @@ test('a stippled draw on the device discards by the pattern its key carries', as
         createSampler: descriptor=>({ kind: 'sampler', descriptor }) });
     const bytes = new Uint8Array(0x1000);
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold, memory, gpu: renderer });

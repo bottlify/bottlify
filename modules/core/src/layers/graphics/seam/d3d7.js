@@ -840,7 +840,8 @@ export function createDirect3D7Seam(
             buffer.LockInPlace({});
             unseen.add(buffer);
         }
-        const hr = processVertices({ memory, vertexOp: op >>> 0, dest: buffer,
+        const hr = processVertices({ memory: { from: memory.guest, into: memory.guest },
+            vertexOp: op >>> 0, dest: buffer,
             destIndex: destIndex >>> 0, count: count >>> 0, source,
             state: owner.processingState(), flags: flags >>> 0 });
         if (locking)
@@ -1453,7 +1454,7 @@ export function createDirect3D7Seam(
          * @param {any} device @param {number[]} args
          */
         Load: (device, [dest, point, src, rect])=>loadTexture({
-            memory,
+            guest: memory.guest,
             dest: publisher.objectAt(dest),
             destPoint: (point >>> 0) === 0
                 ? null

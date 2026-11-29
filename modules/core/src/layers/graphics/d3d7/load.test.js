@@ -21,6 +21,7 @@ import {
     DDSCAPS_TEXTURE, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_MIPMAPCOUNT, DDSD_PIXELFORMAT,
     DDSD_WIDTH,
 } from '../ddraw/constants.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const XRGB32 = Object.freeze({
     size: 0x20, flags: DDPF_RGB, fourCC: 0, bitCount: 32,
@@ -45,12 +46,7 @@ function world(){
         },
     });
     root.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
-    const memory = {
-        /** @param {number} at @param {number} length */
-        readMemory: (at, length)=>ram.slice(at, at + length),
-        /** @param {number} at @param {Uint8Array} bytes */
-        writeMemory: (at, bytes)=>ram.set(bytes, at),
-    };
+    const guest = portOver(ram);
     const words = new DataView(ram.buffer);
     /**
      * @param {{ width: number, height: number, mip?: boolean, count?: number, caps?: number,
@@ -85,7 +81,7 @@ function world(){
     });
     /** @param {any} level @param {number} x @param {number} y */
     const texel = (level, x, y)=>words.getUint32(level.buffer + y * level.pitch + x * 4, true);
-    return { root, memory, ram, texture, levels, paint, texel };
+    return { root, guest, ram, texture, levels, paint, texel };
 }
 
 /** Wine's test_device_load table, the rows that need no cube map. */
@@ -117,7 +113,7 @@ test('Load copies the rectangle down both chains, from the source level the size
             : null;
         const destPoint = pointAt ? { x: pointAt[0], y: pointAt[1] } : null;
         const row = `${srcW}x${srcH} ${JSON.stringify(rectAt)} to ${dstW}x${dstH}`;
-        assert.equal(loadTexture({ memory: w.memory, dest, destPoint, src, srcRect }), hr, row);
+        assert.equal(loadTexture({ guest: w.guest, dest, destPoint, src, srcRect }), hr, row);
         if (hr !== D3D_OK)
         {
             assert.ok(w.levels(dest).every(level=>w.texel(level, 0, 0) === 0), 'nothing moved');
@@ -167,23 +163,23 @@ test('Load carries the source colour key, and takes the destination\'s away with
     const src = w.texture({ width: 128, height: 128, caps: DDSCAPS_SYSTEMMEMORY });
     const dest = w.texture({ width: 128, height: 128 });
 
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     assert.equal(dest.getColorKey(DDCKEY_SRCBLT).hr, DDERR_NOCOLORKEY);
 
     assert.equal(src.setColorKey(DDCKEY_SRCBLT, { low: 0xff00, high: 0xff00 }), D3D_OK);
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     assert.deepEqual(dest.getColorKey(DDCKEY_SRCBLT).key, { low: 0xff00, high: 0xff00 });
 
     assert.equal(dest.setColorKey(DDCKEY_SRCBLT, { low: 0xff, high: 0xff }), D3D_OK);
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     assert.deepEqual(dest.getColorKey(DDCKEY_SRCBLT).key, { low: 0xff00, high: 0xff00 },
         'the destination\'s is overwritten');
 
     assert.equal(src.setColorKey(DDCKEY_SRCBLT, null), D3D_OK);
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     assert.equal(dest.getColorKey(DDCKEY_SRCBLT).hr, DDERR_NOCOLORKEY);
 
@@ -203,12 +199,12 @@ test('Load copies palette entries into a palette the destination has, and sets n
         entry(3)).palette);
     assert.equal(src.setPalette(srcPalette), D3D_OK);
 
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     assert.equal(dest.getPalette().hr, DDERR_NOPALETTEATTACHED);
 
     assert.equal(dest.setPalette(destPalette), D3D_OK);
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     const held = dest.getPalette();
     assert.equal(held.palette, destPalette, 'the destination keeps its own palette');
@@ -216,7 +212,7 @@ test('Load copies palette entries into a palette the destination has, and sets n
     held.palette.release();
 
     assert.equal(src.setColorKey(DDCKEY_SRCBLT, { low: 32, high: 64 }), D3D_OK);
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     assert.deepEqual(dest.getColorKey(DDCKEY_SRCBLT).key, { low: 32, high: 32 });
 
@@ -231,7 +227,7 @@ test('Load marks every destination level it wrote as changed', ()=>{
     const src = w.texture({ width: 8, height: 8, mip: true });
     const dest = w.texture({ width: 8, height: 8, mip: true });
     const before = w.levels(dest).map(level=>level.uniquenessValue());
-    assert.equal(loadTexture({ memory: w.memory, dest, destPoint: null, src, srcRect: null }),
+    assert.equal(loadTexture({ guest: w.guest, dest, destPoint: null, src, srcRect: null }),
         D3D_OK);
     w.levels(dest).forEach((level, index)=>
         assert.notEqual(level.uniquenessValue(), before[index], `level ${index}`));

@@ -18,6 +18,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A context on the fake device, with guest memory. */
 function rig(){
@@ -33,9 +34,7 @@ function rig(){
     });
     const bytes = new Uint8Array(0x10000);
     const memory = {
-        read: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+        guest: portOver(bytes),
     };
     /** @type {any} */
     const gl = createGlContext({ holds: roomy.api.hold,
@@ -126,8 +125,7 @@ test('a swizzle is texture state: four sources, set apart or at once, refused el
 test('the processor reads a swizzled texel', ()=>{
     const bytes = new Uint8Array(0x100);
     const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, memory: {
-        read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-        write: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
+        guest: portOver(bytes),
     } }));
     gl.attach({ width: 4, height: 4, doubleBuffered: false });
     texel(gl);
@@ -235,8 +233,7 @@ test('the fixed stage reads a rectangle at texel coordinates, on the processor a
     async()=>{
         const bytes = new Uint8Array(0x100);
         const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, memory: {
-            read: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
+            guest: portOver(bytes),
         } }));
         gl.attach({ width: 4, height: 4, doubleBuffered: false });
         rectangle(gl);

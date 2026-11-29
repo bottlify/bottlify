@@ -20,6 +20,7 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {Uint32Array | null} order @param {number} size */
 const primitives = (order, size)=>{
@@ -59,8 +60,7 @@ test('a geometry shader\'s list turns its primitives round where the last vertex
 test('glProvokingVertex sets the convention, the last by default', ()=>{
     const bytes = new Uint8Array(0x100);
     /** @type {any} */
-    const gl = createGlContext({ memory: { read: (at, n)=>bytes.subarray(at, at + n),
-        write: (at, v)=>bytes.set(v, at) }, holds: roomy.api.hold });
+    const gl = createGlContext({ memory: { guest: portOver(bytes), }, holds: roomy.api.hold });
     assert.deepEqual(gl.glGetIntegerv(GL.PROVOKING_VERTEX), [GL.LAST_VERTEX_CONVENTION]);
     gl.glProvokingVertex(GL.FIRST_VERTEX_CONVENTION);
     assert.deepEqual(gl.glGetIntegerv(GL.PROVOKING_VERTEX), [GL.FIRST_VERTEX_CONVENTION]);
@@ -79,8 +79,8 @@ test('a draw is turned round only where it has a flat value and the last vertex 
             createSampler: descriptor=>({ kind: 'sampler', descriptor }) });
         const bytes = new Uint8Array(0x1000);
         /** @type {any} */
-        const gl = createGlContext({ memory: { read: (at, n)=>bytes.subarray(at, at + n),
-            write: (at, v)=>bytes.set(v, at) }, gpu: renderer, holds: roomy.api.hold });
+        const gl = createGlContext({ memory: { guest: portOver(bytes) }, gpu: renderer,
+            holds: roomy.api.hold });
         gl.attach({ width: 16, height: 16, doubleBuffered: true, depthBits: 24 });
         gl.glEnableClientState(GL.VERTEX_ARRAY);
         gl.glVertexPointer(2, GL.FLOAT, 8, 0x100);

@@ -1100,9 +1100,9 @@ export function packColour(format, colour){
  *
  * @param {Surface} surface
  * @param {Uint8Array} pixels
- * @param {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @param {import('../../../system/port.js').Port} guest
  */
-export function writePixels(surface, pixels, writeMemory){
+export function writePixels(surface, pixels, guest){
     /** @type {{ desc?: SurfaceDesc }} */
     const out = {};
     surface.GetDesc(out);
@@ -1124,20 +1124,21 @@ export function writePixels(surface, pixels, writeMemory){
             {
                 red[index] = halves.getUint16(index * 8, true);
             }
-            writeMemory(surface.base, pitchedRows(halvesToStored(wide.stored,
+            guest.setBytes(surface.base, pitchedRows(halvesToStored(wide.stored,
                 new Uint8Array(red.buffer), count), desc.Format, desc.Width, desc.Height));
             return;
         }
-        writeMemory(surface.base, pitchedRows(wide.stored === 'float' && pixels.length === count * 4
+        const stored = wide.stored === 'float' && pixels.length === count * 4
             ? pixels.subarray(0, count * 4)
-            : halvesToStored(wide.stored, pixels, count), desc.Format, desc.Width, desc.Height));
+            : halvesToStored(wide.stored, pixels, count);
+        guest.setBytes(surface.base, pitchedRows(stored, desc.Format, desc.Width, desc.Height));
         return;
     }
     // A four-byte surface is laid out exactly as the read-back is, rows at
     // the pitch and pixels blue first, so the read-back is written as it is.
     if (bytesPerPixel === 4 && pitch === desc.Width * 4)
     {
-        writeMemory(surface.base, pixels);
+        guest.setBytes(surface.base, pixels);
         return;
     }
     const row = new Uint8Array(pitch);
@@ -1153,7 +1154,7 @@ export function writePixels(surface, pixels, writeMemory){
                 row[x * bytesPerPixel + byte] = (bits >>> (byte * 8)) & 0xff;
             }
         }
-        writeMemory(surface.base + y * pitch, row);
+        guest.setBytes(surface.base + y * pitch, row);
     }
 }
 
@@ -1166,9 +1167,9 @@ export function writePixels(surface, pixels, writeMemory){
  *
  * @param {Surface} surface
  * @param {{ width: number, height: number, data: Uint8Array } | null} image
- * @param {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @param {import('../../../system/port.js').Port} guest
  */
-export function writeFrontBuffer(surface, image, writeMemory){
+export function writeFrontBuffer(surface, image, guest){
     /** @type {{ desc?: SurfaceDesc }} */
     const out = {};
     surface.GetDesc(out);
@@ -1187,7 +1188,7 @@ export function writeFrontBuffer(surface, image, writeMemory){
         {
             row[x * 4 + 3] = 0xff;
         }
-        writeMemory(surface.base + y * pitch, row);
+        guest.setBytes(surface.base + y * pitch, row);
     }
     surface.noteWritten(null);
 }

@@ -10,6 +10,7 @@ import { createDynamicVerify } from './verify-dynamic.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
@@ -22,8 +23,7 @@ const setup = ()=>{
     const gpu = { bytes: new Uint8Array(4096), descriptor: { label: 'vb#0' } };
     const wrapper = { gpu, bytes: (/** @type {number} */ at, /** @type {number} */ n)=>
         shadow.subarray(at, at + n), renames: 0 };
-    const verify = createDynamicVerify((address, length)=>
-        memory.subarray(address, address + length));
+    const verify = createDynamicVerify(portOver(memory));
     return { memory, source, shadow, gpu, wrapper, verify };
 };
 
@@ -132,8 +132,7 @@ test('a frame reads back no more than its budget, and a device with no read back
     const big = new Uint8Array(3 * 1024 * 1024);
     const real = { descriptor: { label: 'vb#4' } };
     const source = { base: 0, length: big.length, usage: DYNAMIC };
-    const verifyBig = createDynamicVerify((address, length)=>
-        big.subarray(address, address + length));
+    const verifyBig = createDynamicVerify(portOver(big));
     const wrapper = { gpu: real, bytes: (/** @type {number} */ at, /** @type {number} */ n)=>
         big.subarray(at, at + n), renames: 0 };
     verifyBig.draw(1, 0);
@@ -168,8 +167,7 @@ test('through a backend: what a frame binds is copied out after its draws and re
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
     const memory = new Uint8Array(0x3000);
-    const verify = createDynamicVerify((address, length)=>
-        memory.subarray(address, address + length));
+    const verify = createDynamicVerify(portOver(memory));
     const source = { base: 0x1000, length: 0x200, usage: DYNAMIC };
     const vertices = backend.createDynamicBuffer({ size: 0x200, usage: 0, label: 'vertices' });
     /** @param {number} fill @param {boolean} overwrite */
