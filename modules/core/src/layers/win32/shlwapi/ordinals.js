@@ -577,7 +577,7 @@ export function createOrdinalFunctions(host){
             handler: ([sink, riid, connect, unknown, cookie, pointOut])=>{
                 if (wholeAddress(pointOut) !== 0)
                 {
-                    guest.set32(pointOut, 0);
+                    guest.setPtr(pointOut, 0);
                 }
                 if (wholeAddress(unknown) === 0)
                 {
@@ -607,7 +607,7 @@ export function createOrdinalFunctions(host){
                     }
                     else
                     {
-                        guest.set32(pointOut, point);
+                        guest.setPtr(pointOut, point);
                     }
                     return status;
                 });
@@ -1410,7 +1410,7 @@ export function createOrdinalFunctions(host){
                             await kernel32('LocalFree', [block]);
                             return fromWin32(status);
                         }
-                        guest.set32(dataOut, block);
+                        guest.setPtr(dataOut, block);
                         if (wholeAddress(count) !== 0)
                         {
                             guest.set32(count, guest.u32(size));

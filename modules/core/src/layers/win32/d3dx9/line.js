@@ -283,7 +283,7 @@ export function createLines(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.set32s(out, [object.state.device]);
+                guest.setPtr(out, object.state.device);
                 // A reference the caller releases.
                 const thread = host.currentThread?.();
                 return Promise.resolve().then(()=>method(thread, object.state.device,

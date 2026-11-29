@@ -547,7 +547,7 @@ export function createDeviceEnumeration(host, store){
             if (filters.length === 0)
             {
                 // An empty category hands out no enumerator, as the documentation says.
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return S_FALSE;
             }
             guest.setPtr(out, enumerate(filters));

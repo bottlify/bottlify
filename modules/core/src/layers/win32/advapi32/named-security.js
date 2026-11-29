@@ -505,7 +505,7 @@ export function createNamedSecurityFunctions(host){
             }
             if ((descriptor >>> 0) !== 0)
             {
-                guest.set32(descriptor, block);
+                guest.setPtr(descriptor, block);
             }
             return ERROR_SUCCESS;
         },

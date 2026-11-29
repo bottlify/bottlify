@@ -3849,7 +3849,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const switched = threadState(host.currentThread()).callContext;
                 if (switched !== 0)
                 {
@@ -4230,7 +4230,7 @@ export function createOleFunctions(host){
                 const pointer = (context >>> 0) === MEMCTX_TASK
                     ? host.taskAllocator?.pointer() ?? 0
                     : 0;
-                guest.set32(out, pointer);
+                guest.setPtr(out, pointer);
                 if ((context >>> 0) !== MEMCTX_TASK)
                 {
                     return E_INVALIDARG;
@@ -4657,7 +4657,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return publishHostObject(CLSID_STD_MARSHAL_OBJECT,
                     standardMarshaler(wholeAddress(unknown)),
                     IID_IMARSHAL, wholeAddress(out));
@@ -4678,7 +4678,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return publishHostObject(CLSID_FREE_MARSHALER_OBJECT, freeThreadedMarshaler(),
                     IID_IUNKNOWN, wholeAddress(out));
             },
@@ -4794,7 +4794,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if ((reserved >>> 0) !== 0)
                 {
                     return E_UNEXPECTED;
@@ -4815,7 +4815,7 @@ export function createOleFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.set32(out, pointer);
+                guest.setPtr(out, pointer);
                 return S_OK;
             },
         },
@@ -4902,7 +4902,7 @@ export function createOleFunctions(host){
                 {
                     return E_POINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const thread = host.callerThread?.();
                 return (async()=>{
                     const context = await callExport('CreateBindCtx', slot=>[0, slot], thread);
@@ -5175,7 +5175,7 @@ export function createOleFunctions(host){
                     return E_INVALIDARG;
                 }
                 const state = threadState(host.currentThread());
-                guest.set32(old, state.callContext);
+                guest.setPtr(old, state.callContext);
                 state.callContext = wholeAddress(context);
                 return S_OK;
             },

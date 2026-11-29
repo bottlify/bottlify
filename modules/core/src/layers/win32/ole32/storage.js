@@ -2007,7 +2007,7 @@ export function createStorageFunctions(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const refused = checkCreateMode('StgCreateDocfileOnILockBytes', grfMode >>> 0);
                 if (refused !== S_OK)
                 {
@@ -2107,7 +2107,7 @@ export function createStorageFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(phglobal, lockBytes?.handle?.() ?? 0);
+                guest.setPtr(phglobal, lockBytes?.handle?.() ?? 0);
                 return lockBytes ? S_OK : E_INVALIDARG;
             },
         },
@@ -2356,7 +2356,7 @@ export function createStorageFunctions(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if ((stgfmt >>> 0) !== STGFMT_STORAGE && (stgfmt >>> 0) !== STGFMT_DOCFILE)
                 {
                     diverge('StgCreateStorageEx', `format ${stgfmt >>> 0} is not made; `
@@ -2394,7 +2394,7 @@ export function createStorageFunctions(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const format = wholeAddress(stgfmt);
                 if (format !== STGFMT_STORAGE && format !== STGFMT_DOCFILE
                     && format !== STGFMT_ANY)

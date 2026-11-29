@@ -496,10 +496,10 @@ export function createUiFunctions(host, { A, W }){
                 {
                     return 0;
                 }
-                const before = guest.u32(destination);
+                const before = guest.ptr(destination);
                 if (before === wholeAddress(compare))
                 {
-                    guest.set32(destination, wholeAddress(exchange));
+                    guest.setPtr(destination, wholeAddress(exchange));
                 }
                 return before;
             },

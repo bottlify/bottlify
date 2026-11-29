@@ -1269,7 +1269,7 @@ export function createEffects(host, helpers, options = {}){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.set32(out, wordsOf(p)[0]);
+                guest.setPtr(out, wordsOf(p)[0]);
                 return D3D_OK;
             } },
             /** HRESULT SetTexture(D3DXHANDLE, LPDIRECT3DBASETEXTURE9) */
@@ -3092,7 +3092,7 @@ export function createEffects(host, helpers, options = {}){
                 return D3DERR_INVALIDCALL;
             }
             const effect = stateOf(object);
-            guest.set32(out, effect.pool ? effect.poolPointer : 0);
+            guest.setPtr(out, effect.pool ? effect.poolPointer : 0);
             effect.pool?.addRef();
             return D3D_OK;
         } },
@@ -3262,7 +3262,7 @@ export function createEffects(host, helpers, options = {}){
                 return D3DERR_INVALIDCALL;
             }
             const device = stateOf(object).device;
-            guest.set32(out, device);
+            guest.setPtr(out, device);
             return addRefLater(host.currentThread?.(), device);
         } },
         /**
@@ -3304,7 +3304,7 @@ export function createEffects(host, helpers, options = {}){
                 return D3DERR_INVALIDCALL;
             }
             const manager = stateOf(object).manager;
-            guest.set32(out, manager);
+            guest.setPtr(out, manager);
             return addRefLater(host.currentThread?.(), manager);
         } },
         /** HRESULT BeginParameterBlock() */
@@ -3375,7 +3375,7 @@ export function createEffects(host, helpers, options = {}){
             const effect = stateOf(object);
             if ((out >>> 0) !== 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
             }
             if ((device >>> 0) === 0 || (out >>> 0) === 0 || (effect.flags & FX.NOT_CLONEABLE))
             {
@@ -3657,13 +3657,13 @@ export function createEffects(host, helpers, options = {}){
             { name: 'CompileEffect', argBytes: 16, invoke: (object, [flags, out, errors])=>{
                 if ((errors >>> 0) !== 0)
                 {
-                    guest.set32(errors, 0);
+                    guest.setPtr(errors, 0);
                 }
                 if ((out >>> 0) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const origin = stateOf(object).origin;
                 host.divergence?.('ID3DXEffectCompiler::CompileEffect', 'the compiled effect is '
                     + 'this layer\'s own container of the source, not fx_2_0 bytecode');
@@ -4543,7 +4543,7 @@ export function createEffects(host, helpers, options = {}){
                 return E_OUTOFMEMORY;
             }
             pools.set(holder.pointer, object);
-            guest.set32(out, holder.pointer);
+            guest.setPtr(out, holder.pointer);
             return D3D_OK;
         } },
         /**
@@ -4558,7 +4558,7 @@ export function createEffects(host, helpers, options = {}){
         D3DXDisassembleEffect: { argBytes: 12, handler: (/** @type {number[]} */ [, , out])=>{
             if (wholeAddress(out) !== 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
             }
             host.divergence?.('D3DXDisassembleEffect', 'answered E_NOTIMPL: there is no fx_2_0 '
                 + 'listing of an effect read from source');

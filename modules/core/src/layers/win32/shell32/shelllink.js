@@ -573,11 +573,11 @@ function createShellLink(host){
             const block = bytes ? host.allocate(bytes.length) : 0;
             if (!bytes || block === 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return bytes ? E_FAIL : S_FALSE;
             }
             guest.setBytes(block, bytes);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             return S_OK;
         },
 
@@ -823,7 +823,7 @@ function createShellLink(host){
             }
             if ((out >>> 0) !== 0)
             {
-                guest.set32(out, copy);
+                guest.setPtr(out, copy);
             }
             return found ? copy === 0 ? E_OUTOFMEMORY : S_OK : E_FAIL;
         },

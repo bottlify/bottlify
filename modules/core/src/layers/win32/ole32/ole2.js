@@ -2040,7 +2040,7 @@ export function createOle2Functions(env){
                     object.release();
                     return E_NOINTERFACE;
                 }
-                guest.set32(out, env.publish(object, caches.primary(object, iid)));
+                guest.setPtr(out, env.publish(object, caches.primary(object, iid)));
                 return S_OK;
             },
         },

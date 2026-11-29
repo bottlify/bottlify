@@ -553,8 +553,6 @@ const RASTER_FONTTYPE = 0x0001;
  * @property {(handle: number) => number} [lockGlobal]
  *     The address an HGLOBAL's bytes are at - a moveable handle's block, a
  *     fixed one itself - as GlobalLock answers it.
- * @property {number} [pointerSize]  8 in a 64-bit process, whose structures
- *     have their pointers, handles and message parameters eight bytes wide.
  * @property {import('../common/guest.js').Guest} guest
  * @property {{ open: (type: string, object: any) => number,
  *              close: (handle: number) => any }} handles
@@ -3748,7 +3746,7 @@ export function createGdiFunctions(host){
                 guest.fill(address, 0, bytes);
                 if (wholeAddress(bitsOut) !== 0)
                 {
-                    guest.set32s(bitsOut, [address]);
+                    guest.setPtr(bitsOut, address);
                 }
                 // An indexed section's colours are its own, read from the
                 // table behind the header and kept where SetDIBColorTable

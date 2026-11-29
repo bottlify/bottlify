@@ -182,11 +182,11 @@ export function createSprites(host){
         }
         await null;
         const heap = /** @type {NonNullable<SpriteHost['heap']>} */ (host.heap);
-        const out = heap.allocate(4);
-        guest.set32s(out, [0]);
+        const out = heap.allocate(guest.pointerSize);
+        guest.setPtr(out, 0);
         // D3DSBT_ALL.
         const answer = await method(thread, state.device, DEVICE.CreateStateBlock, [1, out]);
-        state.saved = answer === D3D_OK ? guest.u32(out) : 0;
+        state.saved = answer === D3D_OK ? guest.ptr(out) : 0;
         heap.free(out);
         return D3D_OK;
     };
@@ -223,7 +223,7 @@ export function createSprites(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.set32s(out, [object.state.device]);
+                guest.setPtr(out, object.state.device);
                 // A reference the caller releases.
                 const thread = host.currentThread?.();
                 return Promise.resolve().then(()=>method(thread, object.state.device, 1, []))

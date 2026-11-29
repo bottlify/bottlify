@@ -797,7 +797,7 @@ export function createMeshObjects(host, buffers){
             {
                 return D3DERR_INVALIDCALL;
             }
-            guest.set32s(out, [object.state.attributes]);
+            guest.setPtr(out, object.state.attributes);
             return D3D_OK;
         } },
         /** HRESULT UnlockAttributeBuffer() */
@@ -811,12 +811,12 @@ export function createMeshObjects(host, buffers){
         later('Optimize', 28, async(state, args, thread)=>{
             const [flags, adjacencyIn, adjacencyOut, faceRemap, vertexRemap, out] = args;
             const answer = await clone(state, flags & ~MESHOPT_BITS, state.elements, state.fvf,
-                state.device, out >>> 0, thread);
+                state.device, wholeAddress(out), thread);
             if (answer !== D3D_OK)
             {
                 return answer;
             }
-            const copy = byPointer.get(guest.u32(out)).state;
+            const copy = byPointer.get(guest.ptr(out)).state;
             const optimized = await optimize(copy, [flags, adjacencyIn, adjacencyOut, faceRemap,
                 vertexRemap], thread);
             if (optimized !== D3D_OK)

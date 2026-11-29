@@ -343,7 +343,7 @@ export function createCredFunctions(host){
                 {
                     return fail(ERROR_NOT_FOUND);
                 }
-                guest.set32(out, handOut(store[at]));
+                guest.setPtr(out, handOut(store[at]));
                 return 1;
             },
         },
@@ -397,7 +397,7 @@ export function createCredFunctions(host){
                     return fail(ERROR_NOT_FOUND);
                 }
                 guest.set32(count, found.length);
-                guest.set32(out, handOutAll(found));
+                guest.setPtr(out, handOutAll(found));
                 return 1;
             },
         },
@@ -423,7 +423,7 @@ export function createCredFunctions(host){
                     return fail(ERROR_INVALID_FLAGS);
                 }
                 guest.set32(count, 0);
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 // TargetName, NetbiosServerName, DnsServerName: the first three names.
                 const names = [0, 4, 8]
                     .map(slot=>guest.optionalText(guest.u32(info + slot), false, 0x8000))
@@ -436,7 +436,7 @@ export function createCredFunctions(host){
                     return fail(ERROR_NOT_FOUND);
                 }
                 guest.set32(count, found.length);
-                guest.set32(out, handOutAll(found));
+                guest.setPtr(out, handOutAll(found));
                 return 1;
             },
         },
@@ -520,7 +520,7 @@ export function createCredFunctions(host){
                 const text = ansi(`@@${ALPHABET[kind >>> 0]}${body}`);
                 const block = host.allocate(text.length);
                 guest.setBytes(block, text);
-                guest.set32(out, block);
+                guest.setPtr(out, block);
                 return 1;
             },
         },
@@ -543,7 +543,7 @@ export function createCredFunctions(host){
                 }
                 const read = unmarshal(guest.cstr(marshaled, 0x8000));
                 guest.set32(kindOut, read.kind);
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (read.cert)
                 {
                     const block = host.allocate(CERT_INFO_SIZE);
@@ -551,7 +551,7 @@ export function createCredFunctions(host){
                     bytes[0] = CERT_INFO_SIZE;
                     bytes.set(read.cert, 4);
                     guest.setBytes(block, bytes);
-                    guest.set32(out, block);
+                    guest.setPtr(out, block);
                     return 1;
                 }
                 if (read.user !== undefined)
@@ -562,7 +562,7 @@ export function createCredFunctions(host){
                     new DataView(bytes.buffer).setUint32(0, block + 4, true);
                     bytes.set(name, 4);
                     guest.setBytes(block, bytes);
-                    guest.set32(out, block);
+                    guest.setPtr(out, block);
                     return 1;
                 }
                 return fail(ERROR_INVALID_PARAMETER);

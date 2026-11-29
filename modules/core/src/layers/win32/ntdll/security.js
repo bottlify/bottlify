@@ -157,7 +157,7 @@ export function createSecurityFunctions(host){
             const value = guest.u32(descriptor + slot);
             const sid = (control & SE_SELF_RELATIVE) === 0 || value === 0 ? value
                 : (descriptor + value) >>> 0;
-            guest.set32(out, sid);
+            guest.setPtr(out, sid);
             guest.set8(wholeAddress(defaulted),
                 sid !== 0 && (control & defaultedBit) !== 0 ? 1 : 0);
             return STATUS_SUCCESS;
@@ -177,7 +177,7 @@ export function createSecurityFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([acl, out])=>{
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const revision = guest.u32(acl) & 0xff;
             if (revision < MIN_ACL_REVISION || revision > MAX_ACL_REVISION)
             {
@@ -196,7 +196,7 @@ export function createSecurityFunctions(host){
             }
             if (at < end)
             {
-                guest.set32(out, at);
+                guest.setPtr(out, at);
             }
             return 1;
         },

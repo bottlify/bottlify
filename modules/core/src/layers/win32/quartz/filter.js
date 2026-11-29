@@ -828,7 +828,7 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            guest.set32(out, pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT);
+            guest.setPtr(out, pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT);
             return S_OK;
         },
         /** HRESULT QueryId(LPWSTR *Id) */

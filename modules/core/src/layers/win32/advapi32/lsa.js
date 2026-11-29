@@ -441,7 +441,7 @@ export function createLsaFunctions(host){
                 view.setUint32(4, block + 8, true);
                 bytes.set(secret, 8);
                 guest.setBytes(block, bytes);
-                guest.set32(out, block);
+                guest.setPtr(out, block);
                 return STATUS_SUCCESS;
             },
         },
@@ -523,7 +523,7 @@ export function createLsaFunctions(host){
                     default:
                         return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32(out, block.write(host));
+                guest.setPtr(out, block.write(host));
                 return STATUS_SUCCESS;
             },
         },
@@ -547,7 +547,7 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32(rights, 0);
+                guest.setPtr(rights, 0);
                 guest.set32(count, 0);
                 return STATUS_OBJECT_NAME_NOT_FOUND;
             },
@@ -597,8 +597,8 @@ export function createLsaFunctions(host){
                     block.u32(entry + 12, list.index(found.domain,
                         domainSidOf(sidBytes(found.sid))));
                 }
-                guest.set32(namesOut, block.write(host));
-                guest.set32(domainsOut, list.write());
+                guest.setPtr(namesOut, block.write(host));
+                guest.setPtr(domainsOut, list.write());
                 return lookupStatus(mapped, count >>> 0);
             },
         },
@@ -624,12 +624,12 @@ export function createLsaFunctions(host){
                     ? [...PRIVILEGES].find(([, value])=>value === low)?.[0] : undefined;
                 if (name === undefined)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return STATUS_NO_SUCH_PRIVILEGE;
                 }
                 const block = new Block(8);
                 block.string(0, name);
-                guest.set32(out, block.write(host));
+                guest.setPtr(out, block.write(host));
                 return STATUS_SUCCESS;
             },
         },

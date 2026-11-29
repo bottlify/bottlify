@@ -143,10 +143,10 @@ export function createUnknownFunctions(host){
             /** @param {number[]} args */
             handler: async([slot])=>{
                 const object =
-                    wholeAddress(slot) === 0 ? 0 : guest.u32(slot);
+                    wholeAddress(slot) === 0 ? 0 : guest.ptr(slot);
                 if (object !== 0)
                 {
-                    guest.set32(slot, 0);
+                    guest.setPtr(slot, 0);
                     await callMethod(object, SLOT_RELEASE, [], host.callerThread());
                 }
                 return 0;
@@ -164,7 +164,7 @@ export function createUnknownFunctions(host){
             /** @param {number[]} args */
             handler: async([slot, object])=>{
                 const thread = host.callerThread();
-                const old = guest.u32(slot);
+                const old = guest.ptr(slot);
                 if (old === wholeAddress(object))
                 {
                     return 0;
@@ -173,7 +173,7 @@ export function createUnknownFunctions(host){
                 {
                     await callMethod(wholeAddress(object), SLOT_ADD_REF, [], thread);
                 }
-                guest.set32(slot, wholeAddress(object));
+                guest.setPtr(slot, wholeAddress(object));
                 if (old !== 0)
                 {
                     await callMethod(old, SLOT_RELEASE, [], thread);
@@ -197,13 +197,13 @@ export function createUnknownFunctions(host){
                 {
                     if (wholeAddress(out) !== 0)
                     {
-                        guest.set32(out, 0);
+                        guest.setPtr(out, 0);
                     }
                     return E_INVALIDARG;
                 }
                 if (!host.publish)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return E_OUTOFMEMORY;
                 }
                 guest.set32(count, 1);
@@ -231,7 +231,7 @@ export function createUnknownFunctions(host){
                     },
                 };
                 const pointer = host.publish(object, IID_IUNKNOWN);
-                guest.set32(out, pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },
         },
@@ -331,13 +331,13 @@ export function createUnknownFunctions(host){
                 {
                     return E_FAIL;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(object) === 0)
                 {
                     return E_FAIL;
                 }
                 const thread = host.callerThread();
-                const block = host.allocate(IID_ISERVICEPROVIDER.length + 4);
+                const block = host.allocate(IID_ISERVICEPROVIDER.length + guest.pointerSize);
                 if (block === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -346,10 +346,10 @@ export function createUnknownFunctions(host){
                 {
                     guest.setBytes(block, IID_ISERVICEPROVIDER);
                     const slot = block + IID_ISERVICEPROVIDER.length;
-                    guest.set32(slot, 0);
+                    guest.setPtr(slot, 0);
                     const asked = await callMethod(wholeAddress(object), SLOT_QUERY_INTERFACE,
                         [block, slot], thread);
-                    const provider = guest.u32(slot);
+                    const provider = guest.ptr(slot);
                     if (asked !== S_OK || provider === 0)
                     {
                         return asked;
@@ -592,7 +592,7 @@ export function createUnknownFunctions(host){
                 {
                     return E_POINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if ((iid >>> 0) === 0 || wholeAddress(entries) === 0)
                 {
                     return E_NOINTERFACE;
@@ -609,7 +609,7 @@ export function createUnknownFunctions(host){
                     if (isUnknown || sameBytes(guest.snapshot(entry, 16), wanted))
                     {
                         const found = (wholeAddress(base) + guest.u32(at + 4)) >>> 0;
-                        guest.set32(out, found);
+                        guest.setPtr(out, found);
                         await callMethod(found, SLOT_ADD_REF, [], host.callerThread());
                         return S_OK;
                     }
@@ -653,13 +653,13 @@ export function createUnknownFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: async([outer, slot])=>{
-                const held = wholeAddress(slot) === 0 ? 0 : guest.u32(slot);
+                const held = wholeAddress(slot) === 0 ? 0 : guest.ptr(slot);
                 if (held !== 0 && wholeAddress(outer) !== 0)
                 {
                     const thread = host.callerThread();
                     await callMethod(wholeAddress(outer), SLOT_ADD_REF, [], thread);
                     await callMethod(held, SLOT_RELEASE, [], thread);
-                    guest.set32(slot, 0);
+                    guest.setPtr(slot, 0);
                 }
                 return 0;
             },

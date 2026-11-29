@@ -1542,7 +1542,7 @@ export function createPropertySetFunctions(env){
                 {
                     return E_POINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(storage) === 0)
                 {
                     return E_INVALIDARG;
@@ -1579,7 +1579,7 @@ export function createPropertySetFunctions(env){
                     await release(held, thread);
                     return E_OUTOFMEMORY;
                 }
-                guest.set32(out, pointer);
+                guest.setPtr(out, pointer);
                 return S_OK;
             },
         },
@@ -1598,7 +1598,7 @@ export function createPropertySetFunctions(env){
                 {
                     return E_POINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(unknown) === 0 || (fmtid >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -1637,7 +1637,7 @@ export function createPropertySetFunctions(env){
                 {
                     return E_POINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(unknown) === 0 || (fmtid >>> 0) === 0)
                 {
                     return E_INVALIDARG;

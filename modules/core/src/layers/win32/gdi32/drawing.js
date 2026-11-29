@@ -4960,7 +4960,7 @@ export function createDrawingFunctions(
         const record = objects.get(handle);
         const shape = record
             ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, wide,
-                host.pointerSize === 8)
+                guest.pointerSize === 8)
             : null;
         if (!shape)
         {

@@ -43,12 +43,13 @@ const DIB_PAL_COLORS = 1;
 const SRCCOPY = 0x00cc0020;
 const FLOODFILLSURFACE = 1;
 
-function fakeMemory(size = 0x80000){
+/** @param {number} [size] @param {4 | 8} [pointerSize] */
+function fakeMemory(size = 0x80000, pointerSize = 4){
     const bytes = new Uint8Array(size);
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -254,8 +255,9 @@ function fakeDrawing(){
 }
 
 /** @param {any} [graphics] */
+/** @param {any} [graphics] @param {Record<string, any>} [more]  pointerSize the process's width */
 function setup(graphics, more = {}){
-    const memory = fakeMemory();
+    const memory = fakeMemory(undefined, more.pointerSize ?? 4);
     const fns = createGdiFunctions({
         ...more,
         guest: memory.guest,
@@ -747,8 +749,10 @@ test('a 64-bit process\'s GetObject has bmBits, dshSection and a brush\'s hatch 
         assert.equal(memory.u32(OUT + 4), 0x00112233);
 
         putInfo(memory, { width: 16, height: 8, bitCount: 32 });
+        memory.bytes.fill(0xff, OUT + 0x100, OUT + 0x108);
         const section = fns.CreateDIBSection.handler([hdc, STRUCT, 0, OUT + 0x100, 0, 0]);
         const pointer = memory.u32(OUT + 0x100);
+        assert.equal(memory.u32(OUT + 0x104), 0, 'the bits\' address written whole, its high half');
         assert.equal(fns.GetObjectA.handler([section, 0, 0]), 32, 'BITMAP');
         memory.bytes.fill(0xaa, OUT, OUT + 104);
         assert.equal(fns.GetObjectA.handler([section, 32, OUT]), 32);

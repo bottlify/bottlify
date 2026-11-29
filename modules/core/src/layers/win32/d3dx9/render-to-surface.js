@@ -204,7 +204,7 @@ export function createRenderToSurface(host, textures){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.set32s(out, [object.state.device]);
+                guest.setPtr(out, object.state.device);
                 const thread = host.currentThread?.();
                 return Promise.resolve().then(()=>method(thread, object.state.device,
                     UNKNOWN_ADDREF, [])).then(()=>D3D_OK);

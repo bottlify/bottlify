@@ -1579,7 +1579,7 @@ export function createTokenFunctions(host){
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const total = count >>> 0;
             if (total === 0 && (old >>> 0) === 0)
             {
@@ -1688,7 +1688,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(acl.length);
             guest.setBytes(block, acl);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             return ERROR_SUCCESS;
         },
     });
@@ -2547,7 +2547,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, wholeAddress(acl) + aces[index >>> 0].at);
+                guest.setPtr(out, wholeAddress(acl) + aces[index >>> 0].at);
                 return 1;
             },
         },
@@ -2628,7 +2628,7 @@ export function createTokenFunctions(host){
                     });
                 if (wholeAddress(descriptor) !== 0)
                 {
-                    guest.set32(descriptor, block);
+                    guest.setPtr(descriptor, block);
                 }
                 return ERROR_SUCCESS;
             },
