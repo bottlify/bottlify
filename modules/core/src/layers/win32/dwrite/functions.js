@@ -28,9 +28,7 @@ import { FONT_STYLE, SIMULATION, familiesOf, localized, matching, readFace } fro
 import { FontFormatError, analyzeFile, tagText } from './sfnt.js';
 import { GLYPH_COUNT, SYSTEM_FAMILIES, UNITS_PER_EM, createSystemFace } from './system.js';
 import { wholeAddress } from '../common/pointers.js';
-import { writeZeros } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
-import { readGuid } from '../../../system/guid.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -111,13 +109,10 @@ export function createDwriteFunctions(host){
     };
     /** @param {number} at @param {string} text */
     const putWide = (at, text)=>{
-        host.writeMemory(wholeAddress(at), utf16z(text));
+        guest.setBytes(at, utf16z(text));
     };
     /** @param {number} at @param {number} count */
-    const readU16s = (at, count)=>{
-        const bytes = host.readMemory(wholeAddress(at), count * 2);
-        return Array.from({ length: count }, (_, i)=>bytes[i * 2] | bytes[i * 2 + 1] << 8);
-    };
+    const readU16s = (at, count)=>Array.from({ length: count }, (_, i)=>guest.u16(at + i * 2));
 
     /**
      * An object of these interfaces, its first the class's name.
@@ -138,14 +133,14 @@ export function createDwriteFunctions(host){
         const pointer = host.vtables.publish(object, iid);
         if (pointer === 0)
         {
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             return E_NOINTERFACE;
         }
         if (!taken)
         {
             object.addRef();
         }
-        guest.set32s(out, [pointer]);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -159,7 +154,7 @@ export function createDwriteFunctions(host){
         {
             throw new Error('dwrite: the heap is full');
         }
-        host.writeMemory(at, new Uint8Array(Math.max(4, bytes)));
+        guest.fill(at, 0, Math.max(4, bytes));
         return at;
     };
 
@@ -170,12 +165,12 @@ export function createDwriteFunctions(host){
         let at = guestCopies.get(bytes);
         if (at === undefined)
         {
-            at = host.heap.allocate(Math.max(1, bytes.length)) >>> 0;
+            at = host.heap.allocate(Math.max(1, bytes.length));
             if (at === 0)
             {
                 throw new Error('dwrite: the heap is full');
             }
-            host.writeMemory(at, bytes);
+            guest.setBytes(at, bytes);
             guestCopies.set(bytes, at);
         }
         return at;
@@ -282,8 +277,8 @@ export function createDwriteFunctions(host){
             {
                 return null;
             }
-            const bytes = host.readMemory(guest.u32(out), size).slice();
-            await method(thread, stream, 4, [guest.u32(out + 8)]);
+            const bytes = guest.snapshot(guest.ptr(out), size);
+            await method(thread, stream, 4, [guest.ptr(out + 8)]);
             return bytes;
         }
         finally
@@ -320,12 +315,12 @@ export function createDwriteFunctions(host){
         else
         {
             const key = inGuest(file.key);
-            const out = scratch(4);
+            const out = scratch(guest.pointerSize);
             try
             {
                 // IDWriteFontFileLoader::CreateStreamFromKey(key, size, &stream).
                 const hr = await method(thread, file.loader, 3, [key, file.key.length, out]);
-                const stream = guest.u32(out);
+                const stream = guest.ptr(out);
                 if (hr === 0 && stream !== 0)
                 {
                     file.bytes = await readStream(stream, thread);
@@ -446,13 +441,13 @@ export function createDwriteFunctions(host){
     descriptors.numberSubstitution = { id: IID.NUMBER_SUBSTITUTION, methods: [] };
 
     /** A key a program passes, copied. @param {number} at @param {number} size */
-    const keyAt = (at, size)=>host.readMemory(wholeAddress(at), size >>> 0).slice();
+    const keyAt = (at, size)=>guest.snapshot(at, size >>> 0);
     const createStream = async(/** @type {Uint8Array} */ key, /** @type {number} */ out)=>{
         if ((out >>> 0) === 0)
         {
             return E_INVALIDARG;
         }
-        guest.set32s(out, [0]);
+        guest.setPtr(out, 0);
         const file = fileRef(0, key);
         const data = await bytesOf(file);
         if (!data)
@@ -522,15 +517,15 @@ export function createDwriteFunctions(host){
          */
         { name: 'ReadFileFragment', argBytes: bytes(6), quadwords: [2, 4], invoke: (o, args)=>{
             const [startAt, offsetLow, offsetHigh, sizeLow, sizeHigh, contextAt] = args;
-            guest.set32s(startAt, [0]);
-            guest.set32s(contextAt, [0]);
+            guest.setPtr(startAt, 0);
+            guest.setPtr(contextAt, 0);
             const offset = (offsetLow >>> 0) + (offsetHigh >>> 0) * 0x100000000;
             const size = (sizeLow >>> 0) + (sizeHigh >>> 0) * 0x100000000;
             if (offset > o.state.data.length || size > o.state.data.length - offset)
             {
                 return E_FAIL;
             }
-            guest.set32s(startAt, [inGuest(o.state.data) + offset]);
+            guest.setPtr(startAt, inGuest(o.state.data) + offset);
             return S_OK;
         } },
         /** void ReleaseFileFragment(void *context) */
@@ -559,8 +554,8 @@ export function createDwriteFunctions(host){
     descriptors.file = { id: IID.FONT_FILE, methods: [
         /** HRESULT GetReferenceKey(void const **key, UINT32 *size) */
         { name: 'GetReferenceKey', argBytes: bytes(2), invoke: (o, [keyOut, sizeOut])=>{
-            guest.set32s(keyOut, [o.state.key]);
-            guest.set32s(sizeOut, [o.state.file.key.length]);
+            guest.setPtr(keyOut, o.state.key);
+            guest.set32(sizeOut, o.state.file.key.length);
             return S_OK;
         } },
         /** HRESULT GetLoader(IDWriteFontFileLoader**) */
@@ -573,7 +568,7 @@ export function createDwriteFunctions(host){
             if (loader !== 0)
             {
                 await touch(loader, 1);
-                guest.set32s(out, [loader]);
+                guest.setPtr(out, loader);
                 return S_OK;
             }
             return give(out, localLoader, IID.FONT_FILE_LOADER, false);
@@ -660,7 +655,7 @@ export function createDwriteFunctions(host){
     };
     /** @param {number} pointer @returns {import('./fonts.js').Face | null} */
     const faceAt = pointer=>{
-        const object = (pointer >>> 0) === 0 ? null : host.objectAt(pointer >>> 0);
+        const object = (pointer >>> 0) === 0 ? null : host.objectAt(wholeAddress(pointer));
         return object?.state?.face ?? null;
     };
     /** DWRITE_FONT_METRICS, 20 bytes. @param {number} at @param {import('./fonts.js').Face} face */
@@ -672,7 +667,7 @@ export function createDwriteFunctions(host){
             m.underlinePosition, m.underlineThickness, m.strikethroughPosition,
             m.strikethroughThickness].forEach((value, i)=>view.setUint16(i * 2, value & 0xffff,
             true));
-        host.writeMemory(wholeAddress(at), bytesOut);
+        guest.setBytes(at, bytesOut);
     };
     /**
      * DWRITE_GLYPH_METRICS of each glyph, 28 bytes each; glyph numbers past the
@@ -699,7 +694,7 @@ export function createDwriteFunctions(host){
                 g.advanceHeight, g.bottomSideBearing, g.verticalOriginY].forEach((value, k)=>
                 view.setInt32(i * 28 + k * 4, value, true));
         });
-        host.writeMemory(wholeAddress(out), data);
+        guest.setBytes(out, data);
         return S_OK;
     };
     /** A half rounded away from zero, as C's round(). @param {number} value */
@@ -711,8 +706,8 @@ export function createDwriteFunctions(host){
      * @param {number} emSize @param {number} pixelsPerDip @param {number} transform
      */
     const pixelsPerEm = (emSize, pixelsPerDip, transform)=>{
-        const m22 = (transform >>> 0) === 0 ? 1 : f32(guest.u32(transform + 12));
-        const m21 = (transform >>> 0) === 0 ? 0 : f32(guest.u32(transform + 8));
+        const m22 = (transform >>> 0) === 0 ? 1 : guest.f32(transform + 12);
+        const m21 = (transform >>> 0) === 0 ? 0 : guest.f32(transform + 8);
         return emSize * pixelsPerDip * Math.hypot(m21, m22);
     };
     descriptors.face = { id: IID.FONT_FACE, methods: [
@@ -767,7 +762,7 @@ export function createDwriteFunctions(host){
             {
                 if ((out >>> 0) !== 0)
                 {
-                    writeZeros(host.writeMemory, wholeAddress(out), n * 2);
+                    guest.fill(out, 0, n * 2);
                 }
                 return E_INVALIDARG;
             }
@@ -775,7 +770,7 @@ export function createDwriteFunctions(host){
             {
                 return S_OK;
             }
-            const read = host.readMemory(wholeAddress(codes), n * 4);
+            const read = guest.snapshot(codes, n * 4);
             const view = new DataView(read.buffer, read.byteOffset, read.byteLength);
             const glyphs = new Uint8Array(n * 2);
             for (let i = 0; i < n; i++)
@@ -784,7 +779,7 @@ export function createDwriteFunctions(host){
                 glyphs[i * 2] = glyph & 0xff;
                 glyphs[i * 2 + 1] = glyph >> 8;
             }
-            host.writeMemory(wholeAddress(out), glyphs);
+            guest.setBytes(out, glyphs);
             return S_OK;
         } },
         /**
@@ -802,17 +797,17 @@ export function createDwriteFunctions(host){
             const table = face.tables.get(tagText(tag >>> 0));
             if (!table)
             {
-                guest.set32s(dataAt, [0]);
-                guest.set32s(sizeAt, [0]);
-                guest.set32s(contextAt, [0]);
+                guest.setPtr(dataAt, 0);
+                guest.set32(sizeAt, 0);
+                guest.setPtr(contextAt, 0);
                 guest.set32s(existsAt, [0]);
                 return S_OK;
             }
             const at = inGuest(face.bytes) + table.byteOffset - face.bytes.byteOffset;
-            guest.set32s(dataAt, [at]);
-            guest.set32s(sizeAt, [table.length]);
+            guest.setPtr(dataAt, at);
+            guest.set32(sizeAt, table.length);
             // The whole file stays in memory while the face lives: nothing to release.
-            guest.set32s(contextAt, [0]);
+            guest.setPtr(contextAt, 0);
             guest.set32s(existsAt, [1]);
             return S_OK;
         } },
@@ -840,8 +835,8 @@ export function createDwriteFunctions(host){
                     return E_INVALIDARG;
                 }
                 guest.set32s(out, [0]);
-                const values = (params >>> 0) === 0 ? null
-                    : host.objectAt(params >>> 0)?.state?.values;
+                const values = (wholeAddress(params)) === 0 ? null
+                    : host.objectAt(wholeAddress(params))?.state?.values;
                 if (!values || (measuring >>> 0) > 2)
                 {
                     return E_INVALIDARG;
@@ -872,7 +867,7 @@ export function createDwriteFunctions(host){
                 const ppem = pixelsPerEm(f32(em), f32(ppd), transform);
                 if (!(f32(em) > 0) || !(f32(ppd) > 0) || !(ppem > 0))
                 {
-                    host.writeMemory(wholeAddress(out), new Uint8Array(20));
+                    guest.fill(out, 0, 20);
                     return E_INVALIDARG;
                 }
                 const face = o.state.face;
@@ -1011,7 +1006,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             const font = o.state.fonts[index >>> 0];
             if (!font)
             {
@@ -1088,7 +1083,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             guest.set32s(existsAt, [0]);
             const nameId = INFORMATIONAL[id >>> 0];
             if (!nameId && (id >>> 0) !== 1)
@@ -1145,7 +1140,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             const family = o.state.families[index >>> 0];
             return family ? give(out, newFamily(o, family), IID.FONT_FAMILY) : E_FAIL;
         } },
@@ -1166,7 +1161,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             const face = faceAt(facePointer);
             if (!face)
             {
@@ -1193,7 +1188,7 @@ export function createDwriteFunctions(host){
 
     /** LOGFONTW: its weight, italic and face name. @param {number} at */
     const readLogFont = at=>{
-        const raw = host.readMemory(wholeAddress(at), 92);
+        const raw = guest.snapshot(at, 92);
         const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
         let name = '';
         for (let i = 0; i < 32; i++)
@@ -1227,7 +1222,7 @@ export function createDwriteFunctions(host){
         {
             view.setUint16(28 + i * 2, family.charCodeAt(i), true);
         }
-        host.writeMemory(wholeAddress(at), raw);
+        guest.setBytes(at, raw);
     };
     /**
      * The font a device context holds as GDI realized it: its LOGFONT's weight
@@ -1267,7 +1262,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             if ((logfont >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -1295,9 +1290,9 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            host.writeMemory(wholeAddress(out), new Uint8Array(92));
+            guest.fill(out, 0, 92);
             guest.set32s(systemAt, [0]);
-            const font = (fontPointer >>> 0) === 0 ? null : host.objectAt(fontPointer >>> 0);
+            const font = fontPointer === 0 ? null : host.objectAt(wholeAddress(fontPointer));
             if (!font?.state?.font)
             {
                 return E_INVALIDARG;
@@ -1314,7 +1309,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            host.writeMemory(wholeAddress(out), new Uint8Array(92));
+            guest.fill(out, 0, 92);
             const face = faceAt(facePointer);
             if (!face)
             {
@@ -1332,7 +1327,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             if ((hdc >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -1361,7 +1356,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             if (!renderTargets)
             {
                 say('IDWriteGdiInterop::CreateBitmapRenderTarget', 'refused: no GDI to make'
@@ -1392,20 +1387,18 @@ export function createDwriteFunctions(host){
 
     // ----- The factory -----
 
-    const analysis = createAnalysis({ host, method, u32: guest.u32, putU32s: guest.set32s, readU16s,
-        scratch, say,
-        f32, bitsOf, faceAt, designMetrics });
+    const analysis = createAnalysis({ host, method, readU16s, scratch, say, f32, bitsOf, faceAt,
+        designMetrics });
     const gdi = host.gdi;
-    const renderTargets = gdi ? createRenderTargets({ host, gdi, u32: guest.u32,
-        putU32s: guest.set32s, scratch, f32,
-        bitsOf, floatAnswer, glyphRun: analysis.glyphRun, coverageOf: analysis.coverageOf })
+    const renderTargets = gdi ? createRenderTargets({ host, gdi, scratch, f32, bitsOf,
+        floatAnswer, glyphRun: analysis.glyphRun, coverageOf: analysis.coverageOf })
         : null;
 
     /** @param {string} api @param {number} out */
     const notMade = (api, out)=>{
         if ((out >>> 0) !== 0)
         {
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
         }
         say(`IDWriteFactory::${api}`, 'refused: DirectWrite\'s text formats and layouts are'
             + ' not made here');
@@ -1418,25 +1411,25 @@ export function createDwriteFunctions(host){
      * @param {Set<number>} set @param {number} loader
      */
     const register = async(set, loader)=>{
-        if ((loader >>> 0) === 0)
+        if ((wholeAddress(loader)) === 0)
         {
             return E_INVALIDARG;
         }
-        if (set.has(loader >>> 0) || host.objectAt(loader >>> 0) === localLoader)
+        if (set.has(wholeAddress(loader)) || host.objectAt(wholeAddress(loader)) === localLoader)
         {
             return DWRITE_E_ALREADYREGISTERED;
         }
-        set.add(loader >>> 0);
-        await touch(loader >>> 0, 1);
+        set.add(wholeAddress(loader));
+        await touch(wholeAddress(loader), 1);
         return S_OK;
     };
     /** @param {Set<number>} set @param {number} loader */
     const unregister = async(set, loader)=>{
-        if ((loader >>> 0) === 0 || !set.delete(loader >>> 0))
+        if ((wholeAddress(loader)) === 0 || !set.delete(wholeAddress(loader)))
         {
             return E_INVALIDARG;
         }
-        await touch(loader >>> 0, 2);
+        await touch(wholeAddress(loader), 2);
         return S_OK;
     };
 
@@ -1458,26 +1451,28 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
-            if (!o.state.collectionLoaders.has(loader >>> 0))
+            guest.setPtr(out, 0);
+            if (!o.state.collectionLoaders.has(wholeAddress(loader)))
             {
                 return E_INVALIDARG;
             }
             const thread = host.currentThread();
             const factoryPointer = host.vtables.publish(o, IID.FACTORY);
-            const cell = scratch(8);
+            // MoveNext's BOOL, then GetCurrentFontFile's pointer.
+            const cell = scratch(2 * guest.pointerSize);
+            const current = cell + guest.pointerSize;
             /** @type {import('./fonts.js').Face[]} */
             const faces = [];
             try
             {
                 // IDWriteFontCollectionLoader::CreateEnumeratorFromKey(factory, key, size, &e).
-                let hr = await method(thread, loader >>> 0, 3, [factoryPointer, key >>> 0,
-                    size >>> 0, cell]);
+                let hr = await method(thread, wholeAddress(loader), 3, [factoryPointer,
+                    wholeAddress(key), size >>> 0, cell]);
                 if (hr !== 0)
                 {
                     return hr | 0;
                 }
-                const enumerator = guest.u32(cell);
+                const enumerator = guest.ptr(cell);
                 for (;;)
                 {
                     // IDWriteFontFileEnumerator: MoveNext 3, GetCurrentFontFile 4.
@@ -1486,8 +1481,8 @@ export function createDwriteFunctions(host){
                     {
                         break;
                     }
-                    hr = await method(thread, enumerator, 4, [cell + 4]);
-                    const filePointer = guest.u32(cell + 4);
+                    hr = await method(thread, enumerator, 4, [current]);
+                    const filePointer = guest.ptr(current);
                     if (hr !== 0 || filePointer === 0)
                     {
                         break;
@@ -1540,7 +1535,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             if ((pathAt >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -1566,17 +1561,17 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
-            if ((key >>> 0) === 0 || (loader >>> 0) === 0)
+            guest.setPtr(out, 0);
+            if ((key >>> 0) === 0 || (wholeAddress(loader)) === 0)
             {
                 return E_INVALIDARG;
             }
-            const local = host.objectAt(loader >>> 0) === localLoader;
-            if (!local && !o.state.fileLoaders.has(loader >>> 0))
+            const local = host.objectAt(wholeAddress(loader)) === localLoader;
+            if (!local && !o.state.fileLoaders.has(wholeAddress(loader)))
             {
                 return E_INVALIDARG;
             }
-            return give(out, newFile(fileRef(local ? 0 : loader >>> 0, keyAt(key, size))),
+            return give(out, newFile(fileRef(local ? 0 : wholeAddress(loader), keyAt(key, size))),
                 IID.FONT_FILE);
         } },
         /**
@@ -1589,7 +1584,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             // Type 1, vector and bitmap faces are not DirectWrite's; a bare CFF
             // table is a face type it names and does not make.
             if ((count >>> 0) !== 1 || (filesAt >>> 0) === 0 || (simulations >>> 0) > 3
@@ -1601,7 +1596,7 @@ export function createDwriteFunctions(host){
             {
                 return DWRITE_E_UNSUPPORTEDOPERATION;
             }
-            const file = host.objectAt(guest.u32(filesAt))?.state?.file;
+            const file = host.objectAt(guest.ptr(filesAt))?.state?.file;
             if (!file)
             {
                 return E_INVALIDARG;
@@ -1645,7 +1640,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             return (monitor >>> 0) === 0 ? E_INVALIDARG
                 : give(out, newParams([1.8, 0.5, 1, 1, 0]), IID.RENDERING_PARAMS);
         } },
@@ -1661,7 +1656,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32s(out, [0]);
+                guest.setPtr(out, 0);
                 const values = [f32(gamma), f32(contrast), f32(level), geometry >>> 0, mode >>> 0];
                 if (!(values[0] > 0) || !(values[1] >= 0) || !(values[2] >= 0) || values[3] > 2
                 || values[4] > 6)
@@ -1724,7 +1719,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
             const name = (locale >>> 0) === 0 ? null : guest.wstr(locale, 170);
             // DWRITE_NUMBER_SUBSTITUTION_METHOD_NONE is the one that reads no locale.
             if ((kind >>> 0) > 4 || (kind >>> 0) !== 2 && (name === null
@@ -1748,7 +1743,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32s(out, [0]);
+                guest.setPtr(out, 0);
                 const made = analysis.glyphRun(args);
                 return typeof made === 'number' ? made : give(out, made, IID.GLYPH_RUN_ANALYSIS);
             } },
@@ -1768,7 +1763,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32s(out, [0]);
+                guest.setPtr(out, 0);
                 if ((type >>> 0) !== SHARED && (type >>> 0) !== ISOLATED)
                 {
                     return E_INVALIDARG;
@@ -1797,7 +1792,7 @@ export function createDwriteFunctions(host){
 
     /** A GUID in guest memory, as the canonical text. @param {number} at */
     function guidAt(at){
-        return readGuid(host, wholeAddress(at));
+        return guest.guid(at);
     }
 }
 

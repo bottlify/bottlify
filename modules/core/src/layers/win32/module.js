@@ -5902,7 +5902,7 @@ export function createWin32Module(){
                 ]),
                 // DirectWrite's fonts are gdi32's faces, measured and drawn by
                 // the same engine GDI's text is.
-                'DWrite.dll': ()=>createDwriteFunctions({ guest, readMemory, writeMemory, heap,
+                'DWrite.dll': ()=>createDwriteFunctions({ guest, heap,
                     vtables: comVtables, objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),

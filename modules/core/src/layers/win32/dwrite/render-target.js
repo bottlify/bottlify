@@ -16,7 +16,6 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -32,8 +31,6 @@ const GDI_CLASSIC = 2;
  * @typedef {Object} TargetHost
  * @property {import('./host.js').DwriteHost} host
  * @property {(name: string, args: number[]) => number} gdi  a gdi32 export, called
- * @property {(at: number) => number} u32
- * @property {(at: number, values: number[]) => void} putU32s
  * @property {(bytes: number) => number} scratch
  * @property {(bits: number) => number} f32
  * @property {(value: number) => number} bitsOf
@@ -48,7 +45,8 @@ const GDI_CLASSIC = 2;
  * @param {TargetHost} t
  */
 export function createRenderTargets(t){
-    const { host, gdi, u32, putU32s, scratch, f32, bitsOf } = t;
+    const { host, gdi, scratch, f32, bitsOf } = t;
+    const { guest } = host;
 
     /**
      * A 32-bit top-down DIB section of a size, and where its pixels are.
@@ -56,12 +54,13 @@ export function createRenderTargets(t){
      * @param {number} hdc @param {number} width @param {number} height
      */
     const dib = (hdc, width, height)=>{
-        const info = scratch(44);
+        // BITMAPINFOHEADER, then the void* CreateDIBSection writes the pixels' address to.
+        const info = scratch(40 + guest.pointerSize);
         try
         {
-            putU32s(info, [40, width, -height >>> 0, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]);
+            guest.set32s(info, [40, width, -height >>> 0, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]);
             const bitmap = gdi('CreateDIBSection', [hdc, info, DIB_RGB_COLORS, info + 40, 0, 0]);
-            return { bitmap, bits: u32(info + 40) };
+            return { bitmap, bits: guest.ptr(info + 40) };
         }
         finally
         {
@@ -108,7 +107,7 @@ export function createRenderTargets(t){
             const transform = scratch(24);
             try
             {
-                putU32s(transform, state.transform.map(bitsOf));
+                guest.set32s(transform, state.transform.map(bitsOf));
                 const analysis = t.glyphRun([run, bitsOf(state.ppd), transform, GDI_CLASSIC,
                     measuring, bitsOf(f32(x) * state.ppd), bitsOf(f32(y) * state.ppd)]);
                 if (typeof analysis === 'number')
@@ -127,7 +126,7 @@ export function createRenderTargets(t){
                 // The run's own box, wherever it falls against the target's.
                 if ((boxOut >>> 0) !== 0)
                 {
-                    putU32s(boxOut, [b.left, b.top, b.right, b.bottom]);
+                    guest.set32s(boxOut, [b.left, b.top, b.right, b.bottom]);
                 }
                 return S_OK;
             }
@@ -157,13 +156,13 @@ export function createRenderTargets(t){
             {
                 return E_INVALIDARG;
             }
-            putU32s(out, o.state.transform.map(bitsOf));
+            guest.set32s(out, o.state.transform.map(bitsOf));
             return S_OK;
         } },
         /** HRESULT SetCurrentTransform(DWRITE_MATRIX const*): null for identity */
         { name: 'SetCurrentTransform', argBytes: 8, invoke: (o, [at])=>{
             o.state.transform = (at >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
-                : Array.from({ length: 6 }, (_, i)=>f32(u32(wholeAddress(at) + i * 4)));
+                : Array.from({ length: 6 }, (_, i)=>guest.f32(at + i * 4));
             return S_OK;
         } },
         /** HRESULT GetSize(SIZE*) */
@@ -172,7 +171,7 @@ export function createRenderTargets(t){
             {
                 return E_INVALIDARG;
             }
-            putU32s(out, [o.state.width, o.state.height]);
+            guest.set32s(out, [o.state.width, o.state.height]);
             return S_OK;
         } },
         /** HRESULT Resize(UINT32 width, UINT32 height) */
@@ -197,7 +196,7 @@ export function createRenderTargets(t){
         for (let row = box.top; row < box.bottom; row++)
         {
             const at = state.bits + (row * state.width + box.left) * 4;
-            const pixels = host.readMemory(at, width * 4).slice();
+            const pixels = guest.snapshot(at, width * 4);
             for (let column = 0; column < width; column++)
             {
                 const alpha = coverage[(row - box.top) * width + column];
@@ -207,7 +206,7 @@ export function createRenderTargets(t){
                     pixels[k] = Math.round(pixels[k] + (ink[channel] - pixels[k]) * alpha / 255);
                 }
             }
-            host.writeMemory(at, pixels);
+            guest.setBytes(at, pixels);
         }
     };
 

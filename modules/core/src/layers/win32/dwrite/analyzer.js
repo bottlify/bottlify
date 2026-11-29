@@ -25,12 +25,18 @@ import { outlinesOf, rasterize } from './outline.js';
 import {
     JUSTIFY, SCRIPT, bidiLevels, codePoints, itemize, justification, lineBreakpoints, mirrored,
 } from './text.js';
+import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_NOT_SUFFICIENT_BUFFER = 0x8007007a | 0;
 const DWRITE_E_UNSUPPORTEDOPERATION = 0x88985009 | 0;
+
+/** DWRITE_GLYPH_RUN: the face, its size, and the glyphs' arrays, at the process's width. */
+const GLYPH_RUN = struct([['fontFace', 'ptr'], ['fontEmSize', 'f32'], ['glyphCount', 'u32'],
+    ['glyphIndices', 'ptr'], ['glyphAdvances', 'ptr'], ['glyphOffsets', 'ptr'],
+    ['isSideways', 'i32'], ['bidiLevel', 'u32']]);
 
 const IID_TEXT_ANALYZER = '{B7E6163E-7F46-43B4-84B3-E4E6249C365D}';
 const IID_GLYPH_RUN_ANALYSIS = '{7D97DBF7-E085-42D4-81E3-6A883BDED118}';
@@ -55,8 +61,6 @@ const isZeroWidth = code=>code === 0x200b || code === 0x200c || code === 0x200d
  * @typedef {Object} AnalysisHost
  * @property {import('./host.js').DwriteHost} host
  * @property {(thread: any, object: number, slot: number, rest: number[]) => Promise<number>} method
- * @property {(at: number) => number} u32
- * @property {(at: number, values: number[]) => void} putU32s
  * @property {(at: number, count: number) => number[]} readU16s
  * @property {(bytes: number) => number} scratch
  * @property {(api: string, detail: string, kind?: 'loss') => void} say
@@ -110,7 +114,9 @@ const coverGlyph = (image, run)=>{
  * @param {AnalysisHost} a
  */
 export function createAnalysis(a){
-    const { host, method, u32, putU32s, readU16s, scratch, say, f32, bitsOf, faceAt } = a;
+    const { host, method, readU16s, scratch, say, f32, bitsOf, faceAt } = a;
+    const { guest } = host;
+    const pointer = guest.pointerSize;
 
     /** UTF-16 text in guest memory. @param {number} at @param {number} length */
     const textAt = (at, length)=>String.fromCharCode(...readU16s(at, length));
@@ -122,7 +128,7 @@ export function createAnalysis(a){
      * @param {any} thread @param {number} source @param {number} position @param {number} length
      */
     const sourceText = async(thread, source, position, length)=>{
-        const cell = scratch(8);
+        const cell = scratch(2 * pointer);
         let text = '';
         try
         {
@@ -130,13 +136,13 @@ export function createAnalysis(a){
             {
                 // IDWriteTextAnalysisSource::GetTextAtPosition(position, &text, &length).
                 const hr = await method(thread, source, 3, [position + text.length, cell,
-                    cell + 4]);
-                const got = Math.min(u32(cell + 4), length - text.length);
-                if (hr !== 0 || got === 0 || u32(cell) === 0)
+                    cell + pointer]);
+                const got = Math.min(guest.u32(cell + pointer), length - text.length);
+                if (hr !== 0 || got === 0 || guest.ptr(cell) === 0)
                 {
                     break;
                 }
-                text += textAt(u32(cell), got);
+                text += textAt(guest.ptr(cell), got);
             }
         }
         finally
@@ -165,7 +171,7 @@ export function createAnalysis(a){
                 {
                     for (const run of itemize(text))
                     {
-                        putU32s(cell, [run.script, run.shapes]);
+                        guest.set32s(cell, [run.script, run.shapes]);
                         // IDWriteTextAnalysisSink::SetScriptAnalysis(position, length, &sa).
                         const hr = await method(thread, sink, 3, [(position >>> 0) + run.at,
                             run.length, cell]);
@@ -220,24 +226,24 @@ export function createAnalysis(a){
                     return E_INVALIDARG;
                 }
                 const thread = host.currentThread();
-                const cell = scratch(8);
+                const cell = scratch(2 * pointer);
                 try
                 {
                     for (let at = 0; at < (length >>> 0);)
                     {
                         // GetNumberSubstitution(position, &length, &substitution).
                         let hr = await method(thread, source, 7, [(position >>> 0) + at, cell,
-                            cell + 4]);
-                        const span = Math.min(u32(cell), (length >>> 0) - at);
+                            cell + pointer]);
+                        const span = Math.min(guest.u32(cell), (length >>> 0) - at);
                         if (hr !== 0 || span === 0)
                         {
                             break;
                         }
-                        if (u32(cell + 4) !== 0)
+                        if (guest.ptr(cell + pointer) !== 0)
                         {
                             // SetNumberSubstitution(position, length, substitution).
                             hr = await method(thread, sink, 6, [(position >>> 0) + at, span,
-                                u32(cell + 4)]);
+                                guest.ptr(cell + pointer)]);
                             if (hr !== 0)
                             {
                                 return hr | 0;
@@ -269,7 +275,7 @@ export function createAnalysis(a){
                 const at = scratch(breaks.length);
                 try
                 {
-                    host.writeMemory(at, breaks);
+                    guest.setBytes(at, breaks);
                     // IDWriteTextAnalysisSink::SetLineBreakpoints(position, length, breakpoints).
                     const hr = await method(thread, sink, 4, [position >>> 0, breaks.length, at]);
                     return hr === 0 ? S_OK : hr | 0;
@@ -318,8 +324,8 @@ export function createAnalysis(a){
      * @param {number} emSize @param {number} pixelsPerDip @param {number} transform
      */
     const pixelsPerEm = (emSize, pixelsPerDip, transform)=>{
-        const m21 = (transform >>> 0) === 0 ? 0 : f32(u32(transform + 8));
-        const m22 = (transform >>> 0) === 0 ? 1 : f32(u32(transform + 12));
+        const m21 = (transform >>> 0) === 0 ? 0 : guest.f32(transform + 8);
+        const m22 = (transform >>> 0) === 0 ? 1 : guest.f32(transform + 12);
         return emSize * pixelsPerDip * Math.hypot(m21, m22);
     };
 
@@ -351,7 +357,7 @@ export function createAnalysis(a){
         noFeatures(featureRanges);
         const text = textAt(textAt_, n);
         const points = codePoints(text);
-        putU32s(countOut, [points.length]);
+        guest.set32s(countOut, [points.length]);
         if (points.length > (maxGlyphs >>> 0))
         {
             return E_NOT_SUFFICIENT_BUFFER;
@@ -360,7 +366,7 @@ export function createAnalysis(a){
         const glyphs = new Uint8Array(points.length * 2);
         const properties = new Uint8Array(points.length * 2);
         const classes = justification(points.map(point=>point.code),
-            (u32(analysisAt) & 0xffff) === SCRIPT.Arab);
+            (guest.u32(analysisAt) & 0xffff) === SCRIPT.Arab);
         points.forEach(({ code, at, units }, i)=>{
             const shown = isRtl !== 0 ? mirrored(code) : code;
             const glyph = face.cmap.lookup(shown) || face.cmap.lookup(code);
@@ -375,10 +381,10 @@ export function createAnalysis(a){
             properties[i * 2] = (classes[i] ?? JUSTIFY.NONE) | 0x10
                 | (isZeroWidth(code) ? 0x40 : 0);
         });
-        host.writeMemory(wholeAddress(clusterMap), clusters);
-        host.writeMemory(wholeAddress(textProperties), new Uint8Array(n * 2));
-        host.writeMemory(wholeAddress(glyphsOut), glyphs);
-        host.writeMemory(wholeAddress(glyphProperties), properties);
+        guest.setBytes(clusterMap, clusters);
+        guest.setBytes(textProperties, new Uint8Array(n * 2));
+        guest.setBytes(glyphsOut, glyphs);
+        guest.setBytes(glyphProperties, properties);
         return S_OK;
     };
 
@@ -417,8 +423,8 @@ export function createAnalysis(a){
             }
             view.setUint32(i * 4, bitsOf(advance), true);
         });
-        host.writeMemory(wholeAddress(advancesOut), advances);
-        host.writeMemory(wholeAddress(offsetsOut), new Uint8Array(n * 8));
+        guest.setBytes(advancesOut, advances);
+        guest.setBytes(offsetsOut, new Uint8Array(n * 8));
         return S_OK;
     };
 
@@ -437,23 +443,22 @@ export function createAnalysis(a){
         {
             return E_INVALIDARG;
         }
-        const run = host.readMemory(wholeAddress(runAt), 32);
-        const view = new DataView(run.buffer, run.byteOffset, 32);
-        const facePointer = view.getUint32(0, true);
+        const R = GLYPH_RUN.at(pointer);
+        const facePointer = guest.ptr(runAt + R.fontFace);
         const faceObject = facePointer === 0 ? null : host.objectAt(facePointer);
         const face = faceAt(facePointer);
         if (!face || !faceObject)
         {
             return E_INVALIDARG;
         }
-        const emSize = view.getFloat32(4, true);
-        const count = view.getUint32(8, true);
-        const glyphs = readU16s(view.getUint32(12, true), count);
-        const advancesAt = view.getUint32(16, true);
-        const offsetsAt = view.getUint32(20, true);
-        const rtl = (view.getUint32(28, true) & 1) === 1;
+        const emSize = guest.f32(runAt + R.fontEmSize);
+        const count = guest.u32(runAt + R.glyphCount);
+        const glyphs = readU16s(guest.ptr(runAt + R.glyphIndices), count);
+        const advancesAt = guest.ptr(runAt + R.glyphAdvances);
+        const offsetsAt = guest.ptr(runAt + R.glyphOffsets);
+        const rtl = (guest.u32(runAt + R.bidiLevel) & 1) === 1;
         const matrix = (transformAt >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
-            : Array.from({ length: 6 }, (_, i)=>f32(u32(wholeAddress(transformAt) + i * 4)));
+            : Array.from({ length: 6 }, (_, i)=>guest.f32(transformAt + i * 4));
         const units = face.metrics.designUnitsPerEm;
         const scale = emSize * ppd / units;
         // Each glyph's pen position along the baseline, in pixels before the transform.
@@ -461,10 +466,10 @@ export function createAnalysis(a){
         const placed = [];
         let pen = 0;
         glyphs.forEach((glyph, i)=>{
-            const advance = (advancesAt !== 0 ? f32(u32(advancesAt + i * 4)) * ppd
+            const advance = (advancesAt !== 0 ? guest.f32(advancesAt + i * 4) * ppd
                 : a.designMetrics(face, glyph).advanceWidth * scale);
-            const dx = offsetsAt !== 0 ? f32(u32(offsetsAt + i * 8)) * ppd : 0;
-            const dy = offsetsAt !== 0 ? f32(u32(offsetsAt + i * 8 + 4)) * ppd : 0;
+            const dx = offsetsAt !== 0 ? guest.f32(offsetsAt + i * 8) * ppd : 0;
+            const dy = offsetsAt !== 0 ? guest.f32(offsetsAt + i * 8 + 4) * ppd : 0;
             if (rtl)
             {
                 pen -= advance;
@@ -653,10 +658,8 @@ export function createAnalysis(a){
 
     /** RECT. @param {number} at */
     const readRect = at=>{
-        const raw = host.readMemory(wholeAddress(at), 16);
-        const view = new DataView(raw.buffer, raw.byteOffset, 16);
-        return { left: view.getInt32(0, true), top: view.getInt32(4, true),
-            right: view.getInt32(8, true), bottom: view.getInt32(12, true) };
+        return { left: guest.i32(at), top: guest.i32(at + 4), right: guest.i32(at + 8),
+            bottom: guest.i32(at + 12) };
     };
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
@@ -669,12 +672,12 @@ export function createAnalysis(a){
             }
             if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1)
             {
-                putU32s(out, [0, 0, 0, 0]);
+                guest.set32s(out, [0, 0, 0, 0]);
                 return E_INVALIDARG;
             }
             const b = (type >>> 0) === o.state.type ? o.state.bounds
                 : { left: 0, top: 0, right: 0, bottom: 0 };
-            putU32s(out, [b.left, b.top, b.right, b.bottom]);
+            guest.set32s(out, [b.left, b.top, b.right, b.bottom]);
             return S_OK;
         } },
         /** HRESULT CreateAlphaTexture(DWRITE_TEXTURE_TYPE, RECT const*, BYTE*, UINT32 size) */
@@ -715,7 +718,7 @@ export function createAnalysis(a){
                     }
                 }
             }
-            host.writeMemory(wholeAddress(buffer), out);
+            guest.setBytes(buffer, out);
             return S_OK;
         } },
         /**
@@ -724,8 +727,8 @@ export function createAnalysis(a){
          */
         { name: 'GetAlphaBlendParams', argBytes: 20, invoke: (o, args)=>{
             const [params, gammaAt, contrastAt, levelAt] = args;
-            const values = (params >>> 0) === 0 ? null
-                : host.objectAt(params >>> 0)?.state?.values;
+            const values = (wholeAddress(params)) === 0 ? null
+                : host.objectAt(wholeAddress(params))?.state?.values;
             if (!values)
             {
                 return E_INVALIDARG;
@@ -738,7 +741,7 @@ export function createAnalysis(a){
             {
                 if ((at >>> 0) !== 0)
                 {
-                    putU32s(at, [bitsOf(value)]);
+                    guest.set32s(at, [bitsOf(value)]);
                 }
             }
             return S_OK;

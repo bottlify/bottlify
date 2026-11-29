@@ -21,15 +21,18 @@ const IID_GLYPH_RUN_ANALYSIS = '{7D97DBF7-E085-42D4-81E3-6A883BDED118}';
 const IID_RENDERING_PARAMS = '{2F0DA53A-2ADD-47CD-82EE-D9EC34688E75}';
 
 /**
- * Guest memory, a heap, published interfaces as pointers, and a program's
- * own COM objects as tables of JS functions.
+ * Guest memory from `base`, a heap, published interfaces as pointers, and a
+ * program's own COM objects as tables of JS functions, at the process's width.
  *
- * @param {{ measure?: any, files?: Record<string, Uint8Array> }} [options]
+ * @param {{ measure?: any, files?: Record<string, Uint8Array>, pointerSize?: 4 | 8,
+ *     base?: number }} [options]
  */
 function harness(options = {}){
+    const { pointerSize = 4, base = 0 } = options;
     const memory = new Uint8Array(1 << 24);
     const view = new DataView(memory.buffer);
-    let next = 0x100000;
+    const guest = guestOver(memory, pointerSize, [], 0, base);
+    let next = base + 0x100000;
     /** @type {Map<number, { object: any, iid: string }>} */
     const pointers = new Map();
     /** @type {Map<any, Map<string, number>>} */
@@ -40,10 +43,7 @@ function harness(options = {}){
     const said = [];
     let result = 0;
     const host = {
-        guest: guestOver(memory),
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>memory.set(bytes, at),
+        guest,
         heap: {
             allocate: (/** @type {number} */ bytes)=>{
                 const at = next;
@@ -96,11 +96,12 @@ function harness(options = {}){
     };
     const fns = createDwriteFunctions(/** @type {any} */ (host));
     const alloc = (/** @type {number} */ bytes)=>host.heap.allocate(bytes);
-    const u32 = (/** @type {number} */ at)=>view.getUint32(at, true);
+    const u32 = (/** @type {number} */ at)=>guest.u32(at);
+    const ptr = (/** @type {number} */ at)=>guest.ptr(at);
     /** @param {string} text */
     const wide = text=>{
         const at = alloc((text.length + 1) * 2);
-        [...text].forEach((c, i)=>view.setUint16(at + i * 2, c.charCodeAt(0), true));
+        guest.writeWide(at, text);
         return at;
     };
     /**
@@ -118,37 +119,29 @@ function harness(options = {}){
     /** A program's COM object: a vtable of functions, IUnknown's first. @param {Function[]} methods */
     const guestObject = methods=>{
         const object = alloc(8);
-        const table = alloc(4 * (3 + methods.length));
-        view.setUint32(object, table, true);
+        const table = alloc(pointerSize * (3 + methods.length));
+        guest.setPtr(object, table);
         [()=>E_NOINTERFACE, ()=>2, ()=>1, ...methods].forEach((fn, slot)=>{
             const entry = 0x7000000 + entries.size;
             entries.set(entry, args=>fn(...args.slice(1)));
-            view.setUint32(table + slot * 4, entry, true);
+            guest.setPtr(table + slot * pointerSize, entry);
         });
         return object;
     };
     /** @param {string} iid */
     const guid = iid=>{
         const at = alloc(16);
-        const hex = iid.replace(/[{}-]/g, '');
-        view.setUint32(at, parseInt(hex.slice(0, 8), 16), true);
-        view.setUint16(at + 4, parseInt(hex.slice(8, 12), 16), true);
-        view.setUint16(at + 6, parseInt(hex.slice(12, 16), 16), true);
-        for (let i = 0; i < 8; i++)
-        {
-            memory[at + 8 + i] = parseInt(hex.slice(16 + i * 2, 18 + i * 2), 16);
-        }
+        guest.setGuid(at, iid);
         return at;
     };
     /** A LOGFONTW's face name. @param {number} logfont @param {string} name */
-    const faceName = (logfont, name)=>[...`${name}\0`].forEach((c, i)=>
-        view.setUint16(logfont + 28 + i * 2, c.charCodeAt(0), true));
+    const faceName = (logfont, name)=>guest.writeWide(logfont + 28, name);
     const factory = async(type = 0)=>{
-        const out = alloc(4);
+        const out = alloc(8);
         assert.equal(fns.DWriteCreateFactory.handler([type, guid(IID.FACTORY), out]) >>> 0, S_OK);
-        return u32(out);
+        return ptr(out);
     };
-    return { memory, view, host, fns, alloc, u32, wide, call, guestObject, guid, factory, said,
+    return { memory, view, host, fns, alloc, u32, ptr, wide, call, guestObject, guid, factory, said,
         faceName,
         result: ()=>result, pointers };
 }
@@ -278,123 +271,137 @@ test('a font file the program names: a local one, or not found', async()=>{
     assert.equal(await h.call(file, 'Analyze', out, out, out, out), DWRITE_E_FILENOTFOUND);
 });
 
-test('a program\'s loader streams a file it keys', async()=>{
-    const h = harness();
-    const factory = await h.factory(1);
-    const arial = h.alloc(4);
-    {
-        const out = h.alloc(4);
-        await h.call(factory, 'CreateFontFileReference', h.wide('C:\\WINDOWS\\Fonts\\arial.ttf'), 0,
-            out);
-        const face = h.alloc(4);
-        await h.call(factory, 'CreateFontFace', 1, 1, out, 0, 0, face);
-        const files = h.alloc(4);
-        const count = h.alloc(4);
-        h.view.setUint32(count, 1, true);
-        await h.call(h.u32(face), 'GetFiles', count, files);
-        const stream = h.alloc(4);
-        const loader = h.alloc(4);
-        await h.call(h.u32(files), 'GetLoader', loader);
-        const keyOut = h.alloc(8);
-        await h.call(h.u32(files), 'GetReferenceKey', keyOut, keyOut + 4);
-        assert.equal(await h.call(h.u32(loader), 'CreateStreamFromKey', h.u32(keyOut),
-            h.u32(keyOut + 4), stream), S_OK);
-        h.view.setUint32(arial, h.u32(stream), true);
-    }
-    // The program's stream hands back the system face's bytes as its own font.
-    const size = h.alloc(8);
-    await h.call(h.u32(arial), 'GetFileSize', size);
-    const fragment = h.alloc(8);
-    await h.call(h.u32(arial), 'ReadFileFragment', fragment, 0, 0, h.u32(size), 0, fragment + 4);
-    const data = h.u32(fragment);
-    const length = h.u32(size);
-    const stream = h.guestObject([
+for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 32]]))
+{
+    test(`a program's loader streams a file it keys (${pointerSize * 8}-bit)`, async()=>{
+        const h = harness({ pointerSize, base });
+        const P = pointerSize;
+        const factory = await h.factory(1);
+        const arial = h.alloc(8);
+        {
+            const out = h.alloc(8);
+            await h.call(factory, 'CreateFontFileReference',
+                h.wide('C:\\WINDOWS\\Fonts\\arial.ttf'), 0,
+                out);
+            const face = h.alloc(8);
+            await h.call(factory, 'CreateFontFace', 1, 1, out, 0, 0, face);
+            const files = h.alloc(8);
+            const count = h.alloc(8);
+            h.host.guest.set32(count, 1);
+            await h.call(h.ptr(face), 'GetFiles', count, files);
+            const stream = h.alloc(8);
+            const loader = h.alloc(8);
+            await h.call(h.ptr(files), 'GetLoader', loader);
+            const keyOut = h.alloc(8);
+            await h.call(h.ptr(files), 'GetReferenceKey', keyOut, keyOut + P);
+            assert.equal(await h.call(h.ptr(loader), 'CreateStreamFromKey', h.ptr(keyOut),
+                h.u32(keyOut + P), stream), S_OK);
+            h.host.guest.setPtr(arial, h.ptr(stream));
+        }
+        // The program's stream hands back the system face's bytes as its own font.
+        const size = h.alloc(8);
+        await h.call(h.ptr(arial), 'GetFileSize', size);
+        const fragment = h.alloc(16);
+        await h.call(h.ptr(arial), 'ReadFileFragment', fragment, 0, 0, h.u32(size), 0,
+            fragment + 8);
+        const data = h.ptr(fragment);
+        const length = h.u32(size);
+        const stream = h.guestObject([
         /** @param {number} start @param {number} offset @param {number} _high
          *  @param {number} bytes @param {number} _bytesHigh @param {number} context */
-        (start, offset, _high, bytes, _bytesHigh, context)=>
-        {
-            h.view.setUint32(start, data + offset, true);
-            h.view.setUint32(context, 0, true);
-            return offset + bytes <= length ? S_OK : 0x80004005;
-        },
-        ()=>0,
-        (/** @type {number} */ out)=>(h.view.setUint32(out, length, true), h.view.setUint32(out + 4,
-            0, true), S_OK),
-        ()=>0x80004001,
-    ]);
-    /** @type {number[]} */
-    const keys = [];
-    const loader = h.guestObject([
-        (/** @type {number} */ key, /** @type {number} */ bytes, /** @type {number} */ out)=>{
-            keys.push(...h.memory.subarray(key, key + bytes));
-            h.view.setUint32(out, stream, true);
-            return S_OK;
-        },
-    ]);
-    const out = h.alloc(4);
-    const key = h.alloc(4);
-    h.view.setUint32(key, 0x5a5a, true);
-    assert.equal(await h.call(factory, 'CreateCustomFontFileReference', key, 4, loader, out),
-        E_INVALIDARG, 'not registered');
-    assert.equal(await h.call(factory, 'RegisterFontFileLoader', loader), S_OK);
-    assert.equal(await h.call(factory, 'RegisterFontFileLoader', loader), 0x88985006);
-    assert.equal(await h.call(factory, 'CreateCustomFontFileReference', key, 4, loader, out), S_OK);
-    const kind = h.alloc(16);
-    assert.equal(await h.call(h.u32(out), 'Analyze', kind, kind + 4, kind + 8, kind + 12), S_OK);
-    assert.deepEqual([h.u32(kind), h.u32(kind + 4), h.u32(kind + 8), h.u32(kind + 12)],
-        [1, 2, 1, 1], 'a TrueType file of one face');
-    assert.deepEqual(keys, [0x5a, 0x5a, 0, 0], 'the loader was handed the key');
-    const face = h.alloc(4);
-    assert.equal(await h.call(factory, 'CreateFontFace', 0, 1, out, 0, 0, face), 0x88985000,
-        'a CFF face asked of a TrueType file');
-    assert.equal(await h.call(factory, 'CreateFontFace', 7, 1, out, 0, 0, face),
-        DWRITE_E_UNSUPPORTEDOPERATION);
-    assert.equal(await h.call(factory, 'CreateFontFace', 6, 1, out, 0, 0, face), S_OK,
-        'an unknown type takes the file\'s');
-    assert.equal(await h.call(h.u32(face), 'GetType'), 1);
-});
+            (start, offset, _high, bytes, _bytesHigh, context)=>
+            {
+                h.host.guest.setPtr(start, data + offset);
+                h.host.guest.setPtr(context, 0);
+                return offset + bytes <= length ? S_OK : 0x80004005;
+            },
+            ()=>0,
+            (/** @type {number} */ out)=>(h.host.guest.set32s(out, [length, 0]), S_OK),
+            ()=>0x80004001,
+        ]);
+        /** @type {number[]} */
+        const keys = [];
+        const loader = h.guestObject([
+            (/** @type {number} */ key, /** @type {number} */ bytes, /** @type {number} */ out)=>{
+                keys.push(...h.host.guest.snapshot(key, bytes));
+                h.host.guest.setPtr(out, stream);
+                return S_OK;
+            },
+        ]);
+        const out = h.alloc(8);
+        const key = h.alloc(8);
+        h.host.guest.set32(key, 0x5a5a);
+        assert.equal(await h.call(factory, 'CreateCustomFontFileReference', key, 4, loader, out),
+            E_INVALIDARG, 'not registered');
+        assert.equal(await h.call(factory, 'RegisterFontFileLoader', loader), S_OK);
+        assert.equal(await h.call(factory, 'RegisterFontFileLoader', loader), 0x88985006);
+        assert.equal(await h.call(factory, 'CreateCustomFontFileReference', key, 4, loader, out),
+            S_OK);
+        const kind = h.alloc(16);
+        assert.equal(await h.call(h.ptr(out), 'Analyze', kind, kind + 4, kind + 8, kind + 12),
+            S_OK);
+        assert.deepEqual([h.u32(kind), h.u32(kind + 4), h.u32(kind + 8), h.u32(kind + 12)],
+            [1, 2, 1, 1], 'a TrueType file of one face');
+        assert.deepEqual(keys, [0x5a, 0x5a, 0, 0], 'the loader was handed the key');
+        const face = h.alloc(8);
+        assert.equal(await h.call(factory, 'CreateFontFace', 0, 1, out, 0, 0, face), 0x88985000,
+            'a CFF face asked of a TrueType file');
+        assert.equal(await h.call(factory, 'CreateFontFace', 7, 1, out, 0, 0, face),
+            DWRITE_E_UNSUPPORTEDOPERATION);
+        assert.equal(await h.call(factory, 'CreateFontFace', 6, 1, out, 0, 0, face), S_OK,
+            'an unknown type takes the file\'s');
+        assert.equal(await h.call(h.ptr(face), 'GetType'), 1);
+    });
+}
 
-test('the analyzer reads the program\'s source and answers its sink', async()=>{
-    const h = harness();
-    const factory = await h.factory(1);
-    const out = h.alloc(4);
-    assert.equal(await h.call(factory, 'CreateTextAnalyzer', out), S_OK);
-    const analyzer = h.u32(out);
-    assert.equal(h.pointers.get(analyzer)?.iid, IID_TEXT_ANALYZER);
-    const text = 'ab \u0645\u0646';
-    const textAt = h.wide(text);
-    /** @type {number[][]} */
-    const runs = [];
-    /** @type {number[][]} */
-    const levels = [];
-    /** @type {number[]} */
-    let breaks = [];
-    const source = h.guestObject([
-        (/** @type {number} */ position, /** @type {number} */ to, /** @type {number} */ length)=>{
-            h.view.setUint32(to, position < text.length ? textAt + position * 2 : 0, true);
-            h.view.setUint32(length, Math.max(0, text.length - position), true);
-            return S_OK;
-        },
-        ()=>0x80004001, ()=>0, ()=>0x80004001, ()=>0x80004001,
-    ]);
-    const sink = h.guestObject([
-        (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ sa)=>
-            (runs.push([at, length, h.view.getUint16(sa, true), h.u32(sa + 4)]), S_OK),
-        (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ points)=>
-            (breaks = [...h.memory.subarray(points, points + length)], S_OK),
-        (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ explicit,
-            /** @type {number} */ resolved)=>(levels.push([at, length, explicit, resolved]), S_OK),
-        ()=>S_OK,
-    ]);
-    assert.equal(await h.call(analyzer, 'AnalyzeScript', source, 0, text.length, sink), S_OK);
-    assert.deepEqual(runs, [[0, 3, 49, 0], [3, 2, 3, 0]], 'Latin, then Arabic');
-    assert.equal(await h.call(analyzer, 'AnalyzeBidi', source, 0, text.length, sink), S_OK);
-    assert.deepEqual(levels, [[0, 3, 0, 0], [3, 2, 0, 1]]);
-    assert.equal(await h.call(analyzer, 'AnalyzeLineBreakpoints', source, 0, text.length, sink),
-        S_OK);
-    assert.equal(breaks.length, 5);
-    assert.equal(breaks[2] & 0x10, 0x10, 'the space is white space');
-});
+for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 32]]))
+{
+    test(`the analyzer reads the program's source and answers its sink (${pointerSize * 8}-bit)`,
+        async()=>{
+            const h = harness({ pointerSize, base });
+            const g = h.host.guest;
+            const factory = await h.factory(1);
+            const out = h.alloc(8);
+            assert.equal(await h.call(factory, 'CreateTextAnalyzer', out), S_OK);
+            const analyzer = h.ptr(out);
+            assert.equal(h.pointers.get(analyzer)?.iid, IID_TEXT_ANALYZER);
+            const text = 'ab \u0645\u0646';
+            const textAt = h.wide(text);
+            /** @type {number[][]} */
+            const runs = [];
+            /** @type {number[][]} */
+            const levels = [];
+            /** @type {number[]} */
+            let breaks = [];
+            const source = h.guestObject([
+                (/** @type {number} */ position, /** @type {number} */ to, /** @type {number} */ length)=>{
+                    g.setPtr(to, position < text.length ? textAt + position * 2 : 0);
+                    g.set32(length, Math.max(0, text.length - position));
+                    return S_OK;
+                },
+                ()=>0x80004001, ()=>0, ()=>0x80004001, ()=>0x80004001,
+            ]);
+            const sink = h.guestObject([
+                (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ sa)=>
+                    (runs.push([at, length, g.u16(sa), h.u32(sa + 4)]), S_OK),
+                (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ points)=>
+                    (breaks = [...g.snapshot(points, length)], S_OK),
+                (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ explicit,
+                    /** @type {number} */ resolved)=>(levels.push([at, length, explicit, resolved]), S_OK),
+                ()=>S_OK,
+            ]);
+            assert.equal(await h.call(analyzer, 'AnalyzeScript', source, 0, text.length, sink),
+                S_OK);
+            assert.deepEqual(runs, [[0, 3, 49, 0], [3, 2, 3, 0]], 'Latin, then Arabic');
+            assert.equal(await h.call(analyzer, 'AnalyzeBidi', source, 0, text.length, sink), S_OK);
+            assert.deepEqual(levels, [[0, 3, 0, 0], [3, 2, 0, 1]]);
+            assert.equal(await h.call(analyzer, 'AnalyzeLineBreakpoints', source, 0, text.length,
+                sink),
+            S_OK);
+            assert.equal(breaks.length, 5);
+            assert.equal(breaks[2] & 0x10, 0x10, 'the space is white space');
+        });
+}
 
 test('glyphs and placements: a glyph a character, advances at the size', async()=>{
     const h = harness();

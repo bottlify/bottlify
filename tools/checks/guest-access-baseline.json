@@ -244,11 +244,7 @@
   "win32/dwrite/functions.js": {
    "accessor f32": 1,
    "accessor readU16s": 1,
-   "copy readMemory().slice()": 2,
    "string putWide": 1
-  },
-  "win32/dwrite/render-target.js": {
-   "copy readMemory().slice()": 1
   },
   "win32/dwrite/sfnt.js": {
    "accessor u16": 1,
