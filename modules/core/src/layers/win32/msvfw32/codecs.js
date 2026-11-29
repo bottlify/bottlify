@@ -21,6 +21,8 @@ import { decodeRle, encodeRle8 } from './rle.js';
 import { decodeVideo1 } from './video1.js';
 import { decodeCinepak, newCinepakState } from './cinepak.js';
 import { wholeAddress } from '../common/pointers.js';
+import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
+import { ICCOMPRESS, ICDECOMPRESS, ICDECOMPRESSEX } from './structs.js';
 
 export const ICERR_OK = 0;
 export const ICERR_UNSUPPORTED = -1;
@@ -60,7 +62,7 @@ const AVIIF_KEYFRAME = 0x10;
 /** ICVERSION, the manager's version an ICINFO carries. */
 export const ICVERSION = 0x0104;
 /** sizeof(BITMAPINFOHEADER). */
-export const HEADER_SIZE = 40;
+export const HEADER_SIZE = B.SIZE;
 /** sizeof(ICINFO). */
 export const ICINFO_SIZE = 568;
 /** What a codec's ICINFO.dwFlags says it does (vfw.h VIDCF_*). */
@@ -82,11 +84,8 @@ export const fourcc = text=>(text.charCodeAt(0) | text.charCodeAt(1) << 8
  * @property {number} sizeImage @property {number} clrUsed
  */
 
-/**
- * @typedef {Object} CodecMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- */
+/** The guest's memory, at the process's width, as a codec reads and writes it. */
+/** @typedef {import('../common/guest.js').Guest} CodecMemory */
 
 /** The bytes a row of `width` pixels takes at `depth`, a whole number of DWORDs. */
 export const strideOf = (/** @type {number} */ width, /** @type {number} */ depth)=>
@@ -97,21 +96,21 @@ export const strideOf = (/** @type {number} */ width, /** @type {number} */ dept
  * @returns {Header | null}
  */
 export function readHeader(memory, at){
-    if ((at >>> 0) === 0)
+    if (at === 0)
     {
         return null;
     }
-    const view = new DataView(memory.readMemory(wholeAddress(at), HEADER_SIZE).slice().buffer);
+    const whole = wholeAddress(at);
     return {
-        at: at >>> 0,
-        size: view.getUint32(0, true),
-        width: view.getInt32(4, true),
-        height: view.getInt32(8, true),
-        planes: view.getUint16(12, true),
-        bitCount: view.getUint16(14, true),
-        compression: view.getUint32(16, true),
-        sizeImage: view.getUint32(20, true),
-        clrUsed: view.getUint32(32, true),
+        at: whole,
+        size: memory.u32(whole + B.biSize),
+        width: memory.i32(whole + B.biWidth),
+        height: memory.i32(whole + B.biHeight),
+        planes: memory.u16(whole + B.biPlanes),
+        bitCount: memory.u16(whole + B.biBitCount),
+        compression: memory.u32(whole + B.biCompression),
+        sizeImage: memory.u32(whole + B.biSizeImage),
+        clrUsed: memory.u32(whole + B.biClrUsed),
     };
 }
 
@@ -126,7 +125,7 @@ export const coloursOf = (/** @type {Header} */ header)=>(header.bitCount <= 8
  */
 function paletteOf(memory, header){
     const count = Math.min(coloursOf(header), 256);
-    return memory.readMemory(header.at + (header.size || HEADER_SIZE), count * 4).slice();
+    return memory.snapshot(header.at + (header.size || HEADER_SIZE), count * 4);
 }
 
 /**
@@ -139,23 +138,22 @@ function paletteOf(memory, header){
  * @param {Uint8Array} [palette]
  */
 function writeHeader(memory, at, like, change, palette){
-    const bytes = new Uint8Array(HEADER_SIZE);
-    const view = new DataView(bytes.buffer);
     const width = change.width ?? like.width;
     const height = change.height ?? like.height;
     const bitCount = change.bitCount ?? like.bitCount;
-    view.setUint32(0, HEADER_SIZE, true);
-    view.setInt32(4, width, true);
-    view.setInt32(8, height, true);
-    view.setUint16(12, 1, true);
-    view.setUint16(14, bitCount, true);
-    view.setUint32(16, change.compression ?? BI_RGB, true);
-    view.setUint32(20, change.sizeImage ?? strideOf(width, bitCount) * Math.abs(height), true);
-    view.setUint32(32, palette ? palette.length / 4 : 0, true);
-    memory.writeMemory(wholeAddress(at), bytes);
+    memory.fill(at, 0, HEADER_SIZE);
+    memory.set32(at + B.biSize, HEADER_SIZE);
+    memory.set32(at + B.biWidth, width);
+    memory.set32(at + B.biHeight, height);
+    memory.set16(at + B.biPlanes, 1);
+    memory.set16(at + B.biBitCount, bitCount);
+    memory.set32(at + B.biCompression, change.compression ?? BI_RGB);
+    memory.set32(at + B.biSizeImage,
+        change.sizeImage ?? strideOf(width, bitCount) * Math.abs(height));
+    memory.set32(at + B.biClrUsed, palette ? palette.length / 4 : 0);
     if (palette)
     {
-        memory.writeMemory(wholeAddress(at) + HEADER_SIZE, palette);
+        memory.setBytes(wholeAddress(at) + HEADER_SIZE, palette);
     }
 }
 
@@ -206,7 +204,7 @@ function writePixels(memory, out, bits, width, height, colour, index, left = 0, 
             row[x * bytes + 1] = rgb >> 8 & 255;
             row[x * bytes + 2] = rgb >> 16 & 255;
         }
-        memory.writeMemory(wholeAddress(bits) + at, row);
+        memory.setBytes(wholeAddress(bits) + at, row);
     }
 }
 
@@ -261,26 +259,23 @@ export function infoOf(codec){
     return bytes;
 }
 
-/** ICDECOMPRESS: dwFlags, lpbiInput, lpInput, lpbiOutput, lpOutput, ckid. */
+/** ICDECOMPRESS's flags and pointers. */
 const readDecompress = (/** @type {CodecMemory} */ memory, /** @type {number} */ at)=>{
-    const view = new DataView(memory.readMemory(wholeAddress(at), 20).slice().buffer);
-    return { flags: view.getUint32(0, true), inHeader: view.getUint32(4, true),
-        input: view.getUint32(8, true), outHeader: view.getUint32(12, true),
-        output: view.getUint32(16, true) };
+    const D = ICDECOMPRESS.at(memory.pointerSize);
+    return { flags: memory.u32(at + D.dwFlags), inHeader: memory.ptr(at + D.lpbiInput),
+        input: memory.ptr(at + D.lpInput), outHeader: memory.ptr(at + D.lpbiOutput),
+        output: memory.ptr(at + D.lpOutput) };
 };
 
-/**
- * ICDECOMPRESSEX: dwFlags, lpbiSrc, lpSrc, lpbiDst, lpDst, then the destination
- * rectangle and the source's, each x, y, dx, dy.
- */
+/** ICDECOMPRESSEX: ICDECOMPRESS's, then the destination rectangle and the source's. */
 const readDecompressEx = (/** @type {CodecMemory} */ memory, /** @type {number} */ at)=>{
-    const view = new DataView(memory.readMemory(wholeAddress(at), 52).slice().buffer);
-    const int = (/** @type {number} */ i)=>view.getInt32(i, true);
-    return { flags: view.getUint32(0, true), inHeader: view.getUint32(4, true),
-        input: view.getUint32(8, true), outHeader: view.getUint32(12, true),
-        output: view.getUint32(16, true),
-        xDst: int(20), yDst: int(24), dxDst: int(28), dyDst: int(32),
-        xSrc: int(36), ySrc: int(40), dxSrc: int(44), dySrc: int(48) };
+    const D = ICDECOMPRESSEX.at(memory.pointerSize);
+    const int = (/** @type {number} */ field)=>memory.i32(at + field);
+    return { flags: memory.u32(at + D.dwFlags), inHeader: memory.ptr(at + D.lpbiSrc),
+        input: memory.ptr(at + D.lpSrc), outHeader: memory.ptr(at + D.lpbiDst),
+        output: memory.ptr(at + D.lpDst),
+        xDst: int(D.xDst), yDst: int(D.yDst), dxDst: int(D.dxDst), dyDst: int(D.dyDst),
+        xSrc: int(D.xSrc), ySrc: int(D.ySrc), dxSrc: int(D.dxSrc), dySrc: int(D.dySrc) };
 };
 
 /**
@@ -328,7 +323,7 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 // program may hand a header alone, as for Video 1's 8-bit output.
                 const palette = codec.formatPalette && format.bitCount <= 8
                     ? paletteOf(memory, input) : undefined;
-                if ((second >>> 0) === 0)
+                if (second === 0)
                 {
                     return HEADER_SIZE + (palette?.length ?? 0);
                 }
@@ -342,11 +337,11 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                     return ICERR_BADFORMAT;
                 }
                 const palette = paletteOf(memory, input);
-                if ((second >>> 0) === 0)
+                if (second === 0)
                 {
                     return HEADER_SIZE + palette.length;
                 }
-                memory.writeMemory(wholeAddress(second) + HEADER_SIZE, palette);
+                memory.setBytes(wholeAddress(second) + HEADER_SIZE, palette);
                 return ICERR_OK;
             }
             case ICM_DECOMPRESS:
@@ -360,7 +355,7 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 }
                 const length = from.sizeImage || strideOf(from.width,
                     from.bitCount) * Math.abs(from.height);
-                codec.decode(from, memory.readMemory(wholeAddress(call.input), length).slice(),
+                codec.decode(from, memory.snapshot(call.input, length),
                     paletteOf(memory, from), to, call.output, 0, 0);
                 return ICERR_OK;
             }
@@ -401,7 +396,7 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                     const length = from.sizeImage || strideOf(from.width,
                         from.bitCount) * Math.abs(from.height);
                     // The rectangle's top-left corner, in rows from the picture's bottom.
-                    codec.decode(from, memory.readMemory(wholeAddress(call.input), length).slice(),
+                    codec.decode(from, memory.snapshot(call.input, length),
                         paletteOf(memory, from), to, call.output, call.xDst,
                         Math.abs(to.height) - call.yDst - call.dyDst);
                 }
@@ -480,7 +475,7 @@ const msrle = /** @type {Codec} */ ({
                         const at = Math.floor(i / width) * stride + ((i % width) >> 1);
                         image[at] |= (i % width) % 2 === 0 ? index << 4 : index;
                     });
-                    memory.writeMemory(wholeAddress(bits), image);
+                    memory.setBytes(bits, image);
                     return;
                 }
                 writePixels(memory, output, bits, width, height,
@@ -510,7 +505,7 @@ const msrle = /** @type {Codec} */ ({
                         return ICERR_BADFORMAT;
                     }
                     const palette = paletteOf(memory, input);
-                    if ((second >>> 0) === 0)
+                    if (second === 0)
                     {
                         return HEADER_SIZE + palette.length;
                     }
@@ -531,32 +526,28 @@ const msrle = /** @type {Codec} */ ({
                     return ICERR_OK;
                 case ICM_COMPRESS:
                 {
-                    const view = new DataView(memory.readMemory(wholeAddress(first),
-                        48).slice().buffer);
-                    const flags = view.getUint32(0, true);
-                    const outHeader = view.getUint32(4, true);
-                    const output = view.getUint32(8, true);
-                    const input = readHeader(memory, view.getUint32(12, true));
-                    const flagsOut = view.getUint32(24, true);
+                    const C = ICCOMPRESS.at(memory.pointerSize);
+                    const flags = memory.u32(first + C.dwFlags);
+                    const outHeader = memory.ptr(first + C.lpbiOutput);
+                    const output = memory.ptr(first + C.lpOutput);
+                    const input = readHeader(memory, memory.ptr(first + C.lpbiInput));
+                    const flagsOut = memory.ptr(first + C.lpdwFlags);
                     if (!input || input.compression !== BI_RGB || input.bitCount !== 8)
                     {
                         return ICERR_BADFORMAT;
                     }
                     const stride = strideOf(input.width, 8);
-                    const bits = memory.readMemory(view.getUint32(16, true),
-                        stride * Math.abs(input.height)).slice();
+                    const bits = memory.snapshot(memory.ptr(first + C.lpInput),
+                        stride * Math.abs(input.height));
                     const key = (flags & ICCOMPRESS_KEYFRAME) !== 0 || previous === null;
                     const encoded = encodeRle8(bits, input.width, Math.abs(input.height), stride,
                         key ? null : previous);
                     previous = bits;
-                    memory.writeMemory(output, encoded);
-                    const size = new Uint8Array(4);
-                    new DataView(size.buffer).setUint32(0, encoded.length, true);
-                    memory.writeMemory(wholeAddress(outHeader) + 20, size);
+                    memory.setBytes(output, encoded);
+                    memory.set32(outHeader + B.biSizeImage, encoded.length);
                     if (flagsOut !== 0)
                     {
-                        new DataView(size.buffer).setUint32(0, key ? AVIIF_KEYFRAME : 0, true);
-                        memory.writeMemory(flagsOut, size);
+                        memory.set32(flagsOut, key ? AVIIF_KEYFRAME : 0);
                     }
                     return ICERR_OK;
                 }
@@ -669,10 +660,9 @@ const iccvid = /** @type {Codec} */ ({
 
 /** Whether a 16-bit BI_BITFIELDS header's masks are 5-6-5, the one layout written. */
 function isFiveSixFive(/** @type {CodecMemory} */ memory, /** @type {Header} */ header){
-    const view = new DataView(memory.readMemory(header.at + (header.size || HEADER_SIZE),
-        12).slice().buffer);
-    return view.getUint32(0, true) === 0xf800 && view.getUint32(4, true) === 0x07e0
-        && view.getUint32(8, true) === 0x001f;
+    const masks = header.at + (header.size || HEADER_SIZE);
+    return memory.u32(masks) === 0xf800 && memory.u32(masks + 4) === 0x07e0
+        && memory.u32(masks + 8) === 0x001f;
 }
 
 /** The palette entry nearest a colour, for a decoder that gives colour to an 8-bit output. */

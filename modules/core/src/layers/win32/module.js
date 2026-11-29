@@ -5335,7 +5335,7 @@ export function createWin32Module(){
                 // Video for Windows: the compressor manager with the codecs
                 // Windows installs, DrawDib, and no MCI video device.
                 'MSVFW32.dll': ()=>createMsvfwFunctions({
-                    readMemory, writeMemory, readCString, readWideString,
+                    guest,
                     // The registry's list of codec drivers, its values strings.
                     drivers: {
                         values: path=>{

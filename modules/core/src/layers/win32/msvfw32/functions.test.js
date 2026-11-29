@@ -9,25 +9,28 @@ import assert from 'node:assert/strict';
 import { ICINFO_SIZE, createMsvfwFunctions } from './functions.js';
 import { DRIVERS32 } from './icm.js';
 import { fourcc } from './codecs.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const VIDC = fourcc('vidc');
 const ICERR_BADHANDLE = 0xfffffff8;
 const ICM_GETINFO = 0x5002;
 
-/** A machine of memory, a registry with the system's codecs and a heap that only grows. */
+/**
+ * A machine of memory from `base`, a registry with the system's codecs and a
+ * heap that only grows, at the process's width.
+ */
 const machine = ({ calls = /** @type {any[]} */ ([]),
-    answer = /** @type {(args: number[]) => number} */ (()=>1) } = {})=>{
+    answer = /** @type {(args: number[]) => number} */ (()=>1),
+    pointerSize = /** @type {4 | 8} */ (4), base = 0 } = {})=>{
     const memory = new Uint8Array(0x40000);
-    let top = 0x1000;
+    const guest = guestOver(memory, pointerSize, [], 0, base);
+    let top = base + 0x1000;
     /** @type {Map<string, string>} */
     const registry = new Map([['vidc.cvid', 'iccvid.dll'], ['vidc.mrle', 'msrle32.dll'],
         ['vidc.msvc', 'msvidc32.dll']]);
     const drawn = /** @type {number[][]} */ ([]);
     const fns = createMsvfwFunctions({
-        readMemory: (at, length)=>memory.subarray(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readCString: at=>String.fromCharCode(...memory.subarray(at, memory.indexOf(0, at))),
-        readWideString: ()=>'',
+        guest,
         drivers: {
             values: path=>(path === DRIVERS32 ? [...registry] : []),
             get: (_, name)=>registry.get(name) ?? null,
@@ -56,12 +59,12 @@ const machine = ({ calls = /** @type {any[]} */ ([]),
     const header = fields=>{
         const at = top;
         top += 40 + 1024;
-        view.setUint32(at, 40, true);
-        view.setInt32(at + 4, fields.width ?? 32, true);
-        view.setInt32(at + 8, fields.height ?? 8, true);
-        view.setUint16(at + 12, fields.planes ?? 1, true);
-        view.setUint16(at + 14, fields.bitCount ?? 8, true);
-        view.setUint32(at + 16, fields.compression ?? 0, true);
+        guest.set32(at, 40);
+        guest.set32(at + 4, fields.width ?? 32);
+        guest.set32(at + 8, fields.height ?? 8);
+        guest.set16(at + 12, fields.planes ?? 1);
+        guest.set16(at + 14, fields.bitCount ?? 8);
+        guest.set32(at + 16, fields.compression ?? 0);
         return at;
     };
     const alloc = (/** @type {number} */ bytes)=>{
@@ -69,7 +72,7 @@ const machine = ({ calls = /** @type {any[]} */ ([]),
         top += (bytes + 15) & ~15;
         return at;
     };
-    return { fns, memory, view, header, alloc, registry, drawn, calls };
+    return { fns, memory, view, guest, header, alloc, registry, drawn, calls };
 };
 
 test('ICInfo lists the system codecs by index and finds each by its FOURCC in any case', async()=>{
@@ -153,32 +156,55 @@ test('ICInstall of a driver file writes the registry\'s value, and ICRemove dele
     assert.equal(m.registry.has('wine.test'), false);
 });
 
-test('sequence compression through msrle32 hands back key frames as Windows writes them', async()=>{
-    const m = machine();
-    const hic = await m.fns.ICOpen.handler([VIDC, fourcc('mrle'), 1]);
-    const input = m.header({ width: 32, height: 1, bitCount: 8 });
-    const pc = m.alloc(64);
-    m.view.setUint32(pc, 64, true);
-    m.view.setUint32(pc + 4, 1, true);
-    m.view.setUint32(pc + 8, hic, true);
-    m.view.setUint32(pc + 40, 1, true);
-    const bits = m.alloc(32);
-    m.memory.set([1, 2, 3, 3, 3, 3, 2, 3, 1], bits);
-    assert.equal(await m.fns.ICSeqCompressFrameStart.handler([pc, input]), 1);
-    const key = m.alloc(4);
-    const size = m.alloc(4);
-    for (let frame = 0; frame < 3; frame++)
-    {
-        const out = await m.fns.ICSeqCompressFrame.handler([pc, 0, bits, key, size]);
-        assert.ok(out);
-        assert.deepEqual([...m.memory.subarray(out, out + m.view.getUint32(size, true))],
-            [1, 1, 1, 2, 4, 3, 0, 3, 2, 3, 1, 0, 23, 0, 0, 0, 0, 1]);
-        assert.equal(m.view.getUint32(key, true), 1);
-    }
-    await m.fns.ICSeqCompressFrameEnd.handler([pc]);
-    await m.fns.ICCompressorFree.handler([pc]);
-    assert.equal(await m.fns.ICClose.handler([hic]), ICERR_BADHANDLE, 'ICCompressorFree closed it');
-});
+for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 32]]))
+{
+    const width = `${pointerSize * 8}-bit`;
+    test(`sequence compression through msrle32 hands back key frames as Windows writes them (${
+        width})`, async()=>{
+        const m = machine({ pointerSize, base });
+        const g = m.guest;
+        const hic = await m.fns.ICOpen.handler([VIDC, fourcc('mrle'), 1]);
+        const input = m.header({ width: 32, height: 1, bitCount: 8 });
+        // COMPVARS (vfw.h): cbSize, dwFlags, HIC hic, ... LONG lKey after four pointers.
+        const pc = m.alloc(96);
+        g.set32(pc, pointerSize === 8 ? 96 : 64);
+        g.set32(pc + 4, 1);
+        g.setPtr(pc + 8, hic);
+        g.set32(pc + (pointerSize === 8 ? 60 : 40), 1);
+        const bits = m.alloc(32);
+        g.setBytes(bits, Uint8Array.of(1, 2, 3, 3, 3, 3, 2, 3, 1));
+        assert.equal(await m.fns.ICSeqCompressFrameStart.handler([pc, input]), 1);
+        const key = m.alloc(4);
+        const size = m.alloc(4);
+        for (let frame = 0; frame < 3; frame++)
+        {
+            const out = await m.fns.ICSeqCompressFrame.handler([pc, 0, bits, key, size]);
+            assert.ok(out > base);
+            assert.deepEqual([...g.snapshot(out, g.u32(size))],
+                [1, 1, 1, 2, 4, 3, 0, 3, 2, 3, 1, 0, 23, 0, 0, 0, 0, 1]);
+            assert.equal(g.u32(key), 1);
+        }
+        await m.fns.ICSeqCompressFrameEnd.handler([pc]);
+        await m.fns.ICCompressorFree.handler([pc]);
+        assert.equal(await m.fns.ICClose.handler([hic]), ICERR_BADHANDLE,
+            'ICCompressorFree closed it');
+    });
+
+    test(`a function driver is handed an ICOPEN and its messages' LPARAMs at the process's width (${
+        width})`, async()=>{
+        const calls = /** @type {any[]} */ ([]);
+        const m = machine({ calls, answer: args=>(args[2] === 3 ? 0x77 : 1), pointerSize, base });
+        const proc = base + 0x00401000;
+        assert.equal(m.fns.ICInstall.handler([VIDC, fourcc('test'), proc, 0, 1]), 1);
+        const hic = await m.fns.ICOpen.handler([VIDC, fourcc('TEST'), 2]);
+        const open = calls.find(call=>call[3] === 3);
+        assert.equal(open[0], proc, 'the DriverProc called whole');
+        assert.equal(m.guest.u32(open[5]), pointerSize === 8 ? 56 : 36, 'ICOPEN.dwSize');
+        const lparam = base + 0x5000;
+        await m.fns.ICSendMessage.handler([hic, 0x400b, lparam, lparam + 8]);
+        assert.deepEqual(calls.at(-1), [proc, 0x77, hic, 0x400b, lparam, lparam + 8]);
+    });
+}
 
 test('DrawDib draws a frame of a positive size, a destination of -1 the source\'s; not upside down',
     async()=>{

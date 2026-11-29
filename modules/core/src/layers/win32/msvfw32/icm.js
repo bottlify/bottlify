@@ -37,6 +37,9 @@ import {
     infoOf, readHeader, strideOf, coloursOf,
 } from './codecs.js';
 import { wholeAddress } from '../common/pointers.js';
+import { read, write } from '../../../system/layout.js';
+import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
+import { COMPVARS, ICCOMPRESS, ICOPEN } from './structs.js';
 
 /** Where the registry lists the drivers, its values `type.handler`. */
 export const DRIVERS32 = 'Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32';
@@ -60,13 +63,6 @@ const ICINSTALL_FUNCTION = 0x0001;
 const ICINSTALL_DRIVER = 0x0002;
 const ICINSTALL_UNICODE = 0x8000;
 
-/**
- * sizeof(ICOPEN): dwSize, fccType, fccHandler, dwVersion, dwFlags, dwError, two reserved,
- *     dnDevNode.
- */
-const ICOPEN_SIZE = 36;
-/** sizeof(ICCOMPRESS). */
-const ICCOMPRESS_SIZE = 48;
 const ICCOMPRESS_KEYFRAME = 1;
 const AVIIF_KEYFRAME = 0x10;
 /** The longest driver file name, in characters. */
@@ -95,10 +91,7 @@ const textOf = (/** @type {number} */ code)=>String.fromCharCode(code & 255, cod
 
 /**
  * @typedef {Object} IcmHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {{ values: (path: string) => [string, string][], get: (path: string, name: string) =>
  *     string | null,
  * set: (path: string, name: string, value: string) => void, remove: (path: string, name: string) =>
@@ -126,8 +119,9 @@ const textOf = (/** @type {number} */ code)=>String.fromCharCode(code & 255, cod
 
 /** @param {IcmHost} host */
 export function createIcm(host){
-    const { readMemory, writeMemory } = host;
-    const memory = { readMemory, writeMemory };
+    const { guest } = host;
+    const memory = guest;
+    const P = guest.pointerSize;
     /** @type {Driver[]} */
     const installed = [];
     /**
@@ -191,7 +185,7 @@ export function createIcm(host){
      */
     const callDriver = (driver, id, hic, message, first, second)=>
         host.call(/** @type {number} */ (driver.proc),
-            [id, hic, message, first >>> 0, second >>> 0], host.callerThread?.());
+            [id, hic, message, wholeAddress(first), wholeAddress(second)], host.callerThread?.());
 
     /**
      * Opens a driver: a system codec at once, a function or a library through
@@ -222,15 +216,14 @@ export function createIcm(host){
             driver.proc = proc;
         }
         nextHic += 4;
-        const icopen = host.allocate(ICOPEN_SIZE);
-        const bytes = new Uint8Array(ICOPEN_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, ICOPEN_SIZE, true);
-        view.setUint32(4, type, true);
-        view.setUint32(8, handler, true);
-        view.setUint32(12, ICVERSION, true);
-        view.setUint32(16, mode, true);
-        writeMemory(icopen, bytes);
+        const O = ICOPEN.at(P);
+        const icopen = host.allocate(O.SIZE);
+        guest.fill(icopen, 0, O.SIZE);
+        guest.set32(icopen + O.dwSize, O.SIZE);
+        guest.set32(icopen + O.fccType, type);
+        guest.set32(icopen + O.fccHandler, handler);
+        guest.set32(icopen + O.dwVersion, ICVERSION);
+        guest.set32(icopen + O.dwFlags, mode);
         await callDriver(driver, 0, hic, DRV_LOAD, 0, 0);
         await callDriver(driver, 0, hic, DRV_ENABLE, 0, 0);
         const id = await callDriver(driver, 0, hic, DRV_OPEN, 0, icopen) >>> 0;
@@ -259,7 +252,7 @@ export function createIcm(host){
         {
             return ICERR_BADHANDLE;
         }
-        return (await instance.send(message >>> 0, first >>> 0, second >>> 0)) | 0;
+        return (await instance.send(message >>> 0, wholeAddress(first), wholeAddress(second))) | 0;
     };
 
     /** @param {number} hic */
@@ -325,7 +318,7 @@ export function createIcm(host){
         {
             if (info >>> 0)
             {
-                writeMemory(wholeAddress(info), managerInfo(type, handler, ''));
+                guest.setBytes(info, managerInfo(type, handler, ''));
             }
             return 0;
         }
@@ -335,11 +328,11 @@ export function createIcm(host){
         }
         if (driver.kind === 'function')
         {
-            writeMemory(wholeAddress(info), managerInfo(0, 0, ''));
+            guest.setBytes(info, managerInfo(0, 0, ''));
             await callDriver(driver, 0, 0, ICM_GETINFO, info, ICINFO_SIZE);
             return 1;
         }
-        writeMemory(wholeAddress(info), managerInfo(driver.type, driver.handler,
+        guest.setBytes(info, managerInfo(driver.type, driver.handler,
             driver.file ?? ''));
         return 1;
     };
@@ -355,7 +348,7 @@ export function createIcm(host){
         {
             const bytes = infoOf(/** @type {import('./codecs.js').Codec} */ (instance.driver.codec))
                 .subarray(0, Math.min(size >>> 0, ICINFO_SIZE));
-            writeMemory(wholeAddress(info), bytes);
+            guest.setBytes(info, bytes);
             return bytes.length;
         }
         return send(hic, ICM_GETINFO, info, size);
@@ -452,26 +445,19 @@ export function createIcm(host){
             width = source.width;
             height = source.height;
         }
-        const base = readMemory(wholeAddress(input), HEADER_SIZE).slice();
+        const base = guest.snapshot(input, HEADER_SIZE);
         /** @param {number} w @param {number} h @param {number} bits @param {number} compression */
         const tryFormat = async(w, h, bits, compression)=>{
-            const bytes = base.slice();
-            const view = new DataView(bytes.buffer);
-            view.setUint32(0, HEADER_SIZE, true);
-            view.setInt32(4, w, true);
-            view.setInt32(8, h, true);
-            view.setUint16(14, bits, true);
-            view.setUint32(16, compression, true);
-            view.setUint32(20, strideOf(w, bits) * Math.abs(h), true);
-            writeMemory(wholeAddress(output), bytes);
+            guest.setBytes(output, base);
+            guest.set32(output + B.biSize, HEADER_SIZE);
+            guest.set32(output + B.biWidth, w);
+            guest.set32(output + B.biHeight, h);
+            guest.set16(output + B.biBitCount, bits);
+            guest.set32(output + B.biCompression, compression);
+            guest.set32(output + B.biSizeImage, strideOf(w, bits) * Math.abs(h));
             if (compression === BI_BITFIELDS)
             {
-                const masks = new Uint8Array(12);
-                const maskView = new DataView(masks.buffer);
-                maskView.setUint32(0, 0xf800, true);
-                maskView.setUint32(4, 0x07e0, true);
-                maskView.setUint32(8, 0x001f, true);
-                writeMemory(wholeAddress(output) + HEADER_SIZE, masks);
+                guest.set32s(wholeAddress(output) + HEADER_SIZE, [0xf800, 0x07e0, 0x001f]);
             }
             return await send(hic, ICM_DECOMPRESS_QUERY, input, output) === ICERR_OK;
         };
@@ -505,23 +491,11 @@ export function createIcm(host){
         return hic;
     };
 
-    /** @param {number} at @param {number} value */
-    const setU32 = (at, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        writeMemory(wholeAddress(at), bytes);
-    };
-    /** @param {number} at */
-    const getU32 = at=>new DataView(readMemory(wholeAddress(at), 4).slice().buffer).getUint32(0,
-        true);
-
-    /**
-     * COMPVARS: cbSize, dwFlags, hic, fccType, fccHandler, lpbiIn, lpbiOut,
-     * lpBitsOut, lpBitsPrev, lFrame, lKey, lDataRate, lQ, lKeyCount, lpState,
-     * cbState - 64 bytes.
-     */
-    const COMPVARS = { flags: 4, hic: 8, biIn: 20, biOut: 24, bitsOut: 28, bitsPrev: 32,
-        frame: 36, key: 40, quality: 48, keyCount: 52, state: 56 };
+    const V = COMPVARS.at(P);
+    /** A COMPVARS field, a pointer whole. @param {number} pc @param {string} name */
+    const field = (pc, name)=>Number(read(guest, pc, V, name));
+    /** @param {number} pc @param {string} name @param {number} value */
+    const setField = (pc, name, value)=>write(guest, pc, V, name, value);
     const ICMF_COMPVARS_VALID = 0x0001;
 
     /**
@@ -533,14 +507,14 @@ export function createIcm(host){
      */
     const seqStart = async(pc, info)=>{
         const header = readHeader(memory, info);
-        const hic = getU32(pc + COMPVARS.hic);
+        const hic = field(pc, 'hic');
         if (!header || !open.has(hic))
         {
             return 0;
         }
         const inSize = (header.size || HEADER_SIZE) + coloursOf(header) * 4;
         const biIn = host.allocate(inSize);
-        writeMemory(biIn, readMemory(wholeAddress(info), inSize).slice());
+        guest.setBytes(biIn, guest.snapshot(info, inSize));
         const outSize = await send(hic, ICM_COMPRESS_GET_FORMAT, biIn, 0);
         if (outSize <= 0)
         {
@@ -564,12 +538,12 @@ export function createIcm(host){
             [biIn, biOut, bitsOut, bitsPrev].forEach(host.free);
             return 0;
         }
-        setU32(pc + COMPVARS.biIn, biIn);
-        setU32(pc + COMPVARS.biOut, biOut);
-        setU32(pc + COMPVARS.bitsOut, bitsOut);
-        setU32(pc + COMPVARS.bitsPrev, bitsPrev);
-        setU32(pc + COMPVARS.frame, 0);
-        setU32(pc + COMPVARS.keyCount, getU32(pc + COMPVARS.key));
+        setField(pc, 'lpbiIn', biIn);
+        setField(pc, 'lpbiOut', biOut);
+        setField(pc, 'lpBitsOut', bitsOut);
+        setField(pc, 'lpBitsPrev', bitsPrev);
+        setField(pc, 'lFrame', 0);
+        setField(pc, 'lKeyCount', field(pc, 'lKey'));
         return 1;
     };
 
@@ -581,52 +555,53 @@ export function createIcm(host){
      * @param {number} pc @param {number} bits @param {number} keyOut @param {number} sizeOut
      */
     const seqFrame = async(pc, bits, keyOut, sizeOut)=>{
-        const hic = getU32(pc + COMPVARS.hic);
-        const biIn = getU32(pc + COMPVARS.biIn);
-        const biOut = getU32(pc + COMPVARS.biOut);
-        const bitsOut = getU32(pc + COMPVARS.bitsOut);
-        const bitsPrev = getU32(pc + COMPVARS.bitsPrev);
-        const frame = getU32(pc + COMPVARS.frame);
-        const every = getU32(pc + COMPVARS.key) | 0;
+        const hic = field(pc, 'hic');
+        const biIn = field(pc, 'lpbiIn');
+        const biOut = field(pc, 'lpbiOut');
+        const bitsOut = field(pc, 'lpBitsOut');
+        const bitsPrev = field(pc, 'lpBitsPrev');
+        const frame = field(pc, 'lFrame');
+        const every = field(pc, 'lKey');
         const header = readHeader(memory, biIn);
         if (!open.has(hic) || !header || !biOut)
         {
             return 0;
         }
         const key = frame === 0 || (every > 0 && frame % every === 0);
-        const call = host.allocate(ICCOMPRESS_SIZE + 8);
-        const bytes = new Uint8Array(ICCOMPRESS_SIZE + 8);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, key ? ICCOMPRESS_KEYFRAME : 0, true);
-        view.setUint32(4, biOut, true);
-        view.setUint32(8, bitsOut, true);
-        view.setUint32(12, biIn, true);
-        view.setUint32(16, bits >>> 0, true);
-        view.setUint32(20, call + ICCOMPRESS_SIZE, true);
-        view.setUint32(24, call + ICCOMPRESS_SIZE + 4, true);
-        view.setUint32(28, frame, true);
-        view.setUint32(32, (sizeOut >>> 0) ? getU32(sizeOut) : 0, true);
-        view.setUint32(36, getU32(pc + COMPVARS.quality), true);
-        view.setUint32(40, key ? 0 : biIn, true);
-        view.setUint32(44, key ? 0 : bitsPrev, true);
-        writeMemory(call, bytes);
-        const answer = await send(hic, ICM_COMPRESS, call, ICCOMPRESS_SIZE);
-        const flags = getU32(call + ICCOMPRESS_SIZE + 4);
+        // The record, then the ckid and the flags the codec answers in.
+        const C = ICCOMPRESS.at(P);
+        const call = host.allocate(C.SIZE + 8);
+        const ckid = call + C.SIZE;
+        guest.fill(call, 0, C.SIZE + 8);
+        guest.set32(call + C.dwFlags, key ? ICCOMPRESS_KEYFRAME : 0);
+        guest.setPtr(call + C.lpbiOutput, biOut);
+        guest.setPtr(call + C.lpOutput, bitsOut);
+        guest.setPtr(call + C.lpbiInput, biIn);
+        guest.setPtr(call + C.lpInput, wholeAddress(bits));
+        guest.setPtr(call + C.lpckid, ckid);
+        guest.setPtr(call + C.lpdwFlags, ckid + 4);
+        guest.set32(call + C.lFrameNum, frame);
+        guest.set32(call + C.dwFrameSize, sizeOut !== 0 ? guest.u32(sizeOut) : 0);
+        guest.set32(call + C.dwQuality, field(pc, 'lQ'));
+        guest.setPtr(call + C.lpbiPrev, key ? 0 : biIn);
+        guest.setPtr(call + C.lpPrev, key ? 0 : bitsPrev);
+        const answer = await send(hic, ICM_COMPRESS, call, C.SIZE);
+        const flags = guest.u32(ckid + 4);
         host.free(call);
         if (answer !== ICERR_OK)
         {
             return 0;
         }
         const length = strideOf(header.width, header.bitCount) * Math.abs(header.height);
-        writeMemory(bitsPrev, readMemory(wholeAddress(bits), length).slice());
-        setU32(pc + COMPVARS.frame, frame + 1);
-        if (keyOut >>> 0)
+        guest.setBytes(bitsPrev, guest.snapshot(bits, length));
+        setField(pc, 'lFrame', frame + 1);
+        if (keyOut !== 0)
         {
-            setU32(keyOut, (flags & AVIIF_KEYFRAME) !== 0 || key ? 1 : 0);
+            guest.set32(keyOut, (flags & AVIIF_KEYFRAME) !== 0 || key ? 1 : 0);
         }
-        if (sizeOut >>> 0)
+        if (sizeOut !== 0)
         {
-            setU32(sizeOut, readHeader(memory, biOut)?.sizeImage ?? 0);
+            guest.set32(sizeOut, readHeader(memory, biOut)?.sizeImage ?? 0);
         }
         return bitsOut;
     };
@@ -636,18 +611,18 @@ export function createIcm(host){
      *     pc
      */
     const seqEnd = async pc=>{
-        const hic = getU32(pc + COMPVARS.hic);
+        const hic = field(pc, 'hic');
         if (open.has(hic))
         {
             await send(hic, ICM_COMPRESS_END, 0, 0);
         }
-        for (const field of [COMPVARS.biIn, COMPVARS.bitsOut, COMPVARS.bitsPrev])
+        for (const name of ['lpbiIn', 'lpBitsOut', 'lpBitsPrev'])
         {
-            const at = getU32(pc + field);
+            const at = field(pc, name);
             if (at)
             {
                 host.free(at);
-                setU32(pc + field, 0);
+                setField(pc, name, 0);
             }
         }
     };
@@ -660,27 +635,26 @@ export function createIcm(host){
      * @param {number} pc
      */
     const compressorFree = async pc=>{
-        if (!(pc >>> 0) || (getU32(pc + COMPVARS.flags) & ICMF_COMPVARS_VALID) === 0)
+        if (pc === 0 || (field(pc, 'dwFlags') & ICMF_COMPVARS_VALID) === 0)
         {
             return;
         }
-        for (const field of [COMPVARS.biIn, COMPVARS.biOut, COMPVARS.bitsOut, COMPVARS.bitsPrev,
-            COMPVARS.state])
+        for (const name of ['lpbiIn', 'lpbiOut', 'lpBitsOut', 'lpBitsPrev', 'lpState'])
         {
-            const at = getU32(pc + field);
+            const at = field(pc, name);
             if (at)
             {
                 host.free(at);
-                setU32(pc + field, 0);
+                setField(pc, name, 0);
             }
         }
-        const hic = getU32(pc + COMPVARS.hic);
+        const hic = field(pc, 'hic');
         if (hic)
         {
             await close(hic);
-            setU32(pc + COMPVARS.hic, 0);
+            setField(pc, 'hic', 0);
         }
-        setU32(pc + COMPVARS.flags, 0);
+        setField(pc, 'dwFlags', 0);
     };
 
     /**
@@ -701,7 +675,7 @@ export function createIcm(host){
                 installed.splice(at, 1);
             }
             installed.push({ type: type >>> 0, handler: handler >>> 0, kind: 'function',
-                proc: param >>> 0 });
+                proc: wholeAddress(param) });
             return 1;
         }
         if (flags & ICINSTALL_DRIVER)
@@ -710,9 +684,8 @@ export function createIcm(host){
             {
                 return 0;
             }
-            const file = flags & ICINSTALL_UNICODE ? host.readWideString(wholeAddress(param),
-                MAX_PATH * 2)
-                : host.readCString(wholeAddress(param), MAX_PATH);
+            const wide = (flags & ICINSTALL_UNICODE) !== 0;
+            const file = guest.text(param, wide, wide ? MAX_PATH * 2 : MAX_PATH);
             host.drivers.set(DRIVERS32, `${textOf(type)}.${textOf(handler)}`, file);
             return 1;
         }

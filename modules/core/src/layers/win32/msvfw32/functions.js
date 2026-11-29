@@ -20,13 +20,12 @@ import { BI_RGB, BI_BITFIELDS, HEADER_SIZE, ICM_DECOMPRESS, ICM_DECOMPRESS_BEGIN
     readHeader, strideOf, ICERR_OK } from './codecs.js';
 import { ICMODE_DECOMPRESS } from './icm.js';
 import { wholeAddress } from '../common/pointers.js';
+import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
+import { ICCOMPRESS, ICDECOMPRESS } from './structs.js';
+import { fieldsOf } from '../../../system/layout.js';
 
 export { ICINFO_SIZE } from './codecs.js';
 
-/** ICDECOMPRESS: dwFlags, lpbiInput, lpInput, lpbiOutput, lpOutput, ckid. */
-const ICDECOMPRESS_SIZE = 24;
-/** ICCOMPRESS's size. */
-const ICCOMPRESS_SIZE = 48;
 const DIB_RGB_COLORS = 0;
 const SRCCOPY = 0x00cc0020;
 /** The first HDRAWDIB handed out. */
@@ -43,6 +42,28 @@ const FIRST_DRAWDIB = 0x3000;
  */
 export function createMsvfwFunctions(host){
     const icm = createIcm(host);
+    const { guest } = host;
+    const D = ICDECOMPRESS.at(guest.pointerSize);
+    const C = ICCOMPRESS.at(guest.pointerSize);
+
+    /**
+     * ICM_DECOMPRESS sent with its arguments as an ICDECOMPRESS.
+     *
+     * @param {number} hic @param {number[]} fields  dwFlags, lpbiInput, lpInput, lpbiOutput,
+     *     lpOutput
+     */
+    const decompress = async(hic, [flags, format, data, out, bits])=>{
+        const call = host.allocate(D.SIZE);
+        guest.fill(call, 0, D.SIZE);
+        guest.set32(call + D.dwFlags, flags);
+        guest.setPtr(call + D.lpbiInput, wholeAddress(format));
+        guest.setPtr(call + D.lpInput, wholeAddress(data));
+        guest.setPtr(call + D.lpbiOutput, wholeAddress(out));
+        guest.setPtr(call + D.lpOutput, wholeAddress(bits));
+        const answer = await icm.send(hic, ICM_DECOMPRESS, call, D.SIZE);
+        host.free(call);
+        return answer;
+    };
     /** @type {Map<number, { hic: number, format: number, bits: number, bitsSize: number }>} */
     const drawdibs = new Map();
     let nextDrawdib = FIRST_DRAWDIB;
@@ -62,15 +83,13 @@ export function createMsvfwFunctions(host){
         {
             state.format = host.allocate(HEADER_SIZE);
         }
-        const bytes = new Uint8Array(HEADER_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, HEADER_SIZE, true);
-        view.setInt32(4, header.width, true);
-        view.setInt32(8, Math.abs(header.height), true);
-        view.setUint16(12, 1, true);
-        view.setUint16(14, 32, true);
-        view.setUint32(20, size, true);
-        host.writeMemory(state.format, bytes);
+        guest.fill(state.format, 0, HEADER_SIZE);
+        guest.set32(state.format + B.biSize, HEADER_SIZE);
+        guest.set32(state.format + B.biWidth, header.width);
+        guest.set32(state.format + B.biHeight, Math.abs(header.height));
+        guest.set16(state.format + B.biPlanes, 1);
+        guest.set16(state.format + B.biBitCount, 32);
+        guest.set32(state.format + B.biSizeImage, size);
         if (state.bitsSize < size)
         {
             if (state.bits)
@@ -89,17 +108,7 @@ export function createMsvfwFunctions(host){
                 return false;
             }
         }
-        const call = host.allocate(ICDECOMPRESS_SIZE);
-        const record = new Uint8Array(ICDECOMPRESS_SIZE);
-        const fields = new DataView(record.buffer);
-        fields.setUint32(4, info >>> 0, true);
-        fields.setUint32(8, data >>> 0, true);
-        fields.setUint32(12, state.format, true);
-        fields.setUint32(16, state.bits, true);
-        host.writeMemory(call, record);
-        const answer = await icm.send(state.hic, ICM_DECOMPRESS, call, ICDECOMPRESS_SIZE);
-        host.free(call);
-        return answer === ICERR_OK;
+        return await decompress(state.hic, [0, info, data, state.format, state.bits]) === ICERR_OK;
     };
 
     return {
@@ -167,17 +176,8 @@ export function createMsvfwFunctions(host){
          * ICDECOMPRESS. A VFWAPIV function, cdecl.
          */
         ICDecompress: { convention: 'cdecl', argBytes: 24,
-            handler: async(/** @type {number[]} */ [hic, flags, format, data, out, bits])=>{
-                const call = host.allocate(ICDECOMPRESS_SIZE);
-                const record = new Uint8Array(ICDECOMPRESS_SIZE);
-                const fields = new DataView(record.buffer);
-                [flags, format, data, out, bits].forEach((value, i)=>fields.setUint32(i * 4,
-                    value >>> 0, true));
-                host.writeMemory(call, record);
-                const answer = await icm.send(hic, ICM_DECOMPRESS, call, ICDECOMPRESS_SIZE);
-                host.free(call);
-                return answer >>> 0;
-            } },
+            handler: async(/** @type {number[]} */ [hic, ...fields])=>
+                await decompress(hic, fields) >>> 0 },
 
         /**
          * DWORD ICCompress(HIC hic, DWORD dwFlags, BITMAPINFOHEADER *lpbiOutput, LPVOID lpData,
@@ -186,13 +186,14 @@ export function createMsvfwFunctions(host){
          *     LPVOID lpPrev): ICM_COMPRESS with its arguments as an ICCOMPRESS. cdecl.
          */
         ICCompress: { convention: 'cdecl', argBytes: 52,
-            handler: async(/** @type {number[]} */ args)=>{
-                const call = host.allocate(ICCOMPRESS_SIZE);
-                const record = new Uint8Array(ICCOMPRESS_SIZE);
-                const fields = new DataView(record.buffer);
-                args.slice(1, 13).forEach((value, i)=>fields.setUint32(i * 4, value >>> 0, true));
-                host.writeMemory(call, record);
-                const answer = await icm.send(args[0], ICM_COMPRESS, call, ICCOMPRESS_SIZE);
+            handler: async(/** @type {number[]} */ [hic, ...values])=>{
+                const call = host.allocate(C.SIZE);
+                guest.fill(call, 0, C.SIZE);
+                // The arguments in the record's order, each at its width.
+                fieldsOf(C).forEach(({ name, kind }, i)=>(kind === 'ptr'
+                    ? guest.setPtr(call + C[name], wholeAddress(values[i]))
+                    : guest.set32(call + C[name], values[i])));
+                const answer = await icm.send(hic, ICM_COMPRESS, call, C.SIZE);
                 host.free(call);
                 return answer >>> 0;
             } },
@@ -262,7 +263,7 @@ export function createMsvfwFunctions(host){
             const [handle, dc, xDst, yDst, dxDst, dyDst, info, data, xSrc, ySrc, dxSrc,
                 dySrc] = args;
             const state = drawdibs.get(handle >>> 0);
-            const header = readHeader(host, info);
+            const header = readHeader(guest, info);
             if (!state || !header || header.width <= 0 || header.height <= 0 || !host.stretchDIBits)
             {
                 return 0;

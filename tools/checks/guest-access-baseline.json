@@ -350,14 +350,6 @@
    "string ansi": 1,
    "string wide": 1
   },
-  "win32/msvfw32/codecs.js": {
-   "copy readMemory().slice()": 9
-  },
-  "win32/msvfw32/icm.js": {
-   "accessor getU32": 1,
-   "accessor setU32": 1,
-   "copy readMemory().slice()": 4
-  },
   "win32/msxml/dom.js": {
    "accessor writePtr": 1,
    "accessor writeU32": 1
