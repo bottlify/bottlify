@@ -57,7 +57,7 @@ export const LOGFONTW_SIZE = struct([...LOGFONT_HEAD, ['lfFaceName', 'u16', LF_F
     .sizeOf(4);
 
 /** BITMAPINFOHEADER. biPlanes and biBitCount are WORDs; everything else is 32 bits. */
-const BITMAPINFOHEADER_LAYOUT = struct([['biSize', 'u32'], ['biWidth', 'i32'],
+export const BITMAPINFOHEADER_LAYOUT = struct([['biSize', 'u32'], ['biWidth', 'i32'],
     ['biHeight', 'i32'], ['biPlanes', 'u16'], ['biBitCount', 'u16'], ['biCompression', 'u32'],
     ['biSizeImage', 'u32'], ['biXPelsPerMeter', 'i32'], ['biYPelsPerMeter', 'i32'],
     ['biClrUsed', 'u32'], ['biClrImportant', 'u32']]);

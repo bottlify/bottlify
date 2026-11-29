@@ -6,6 +6,14 @@
 
 import { after } from '../user32/controls.js';
 import { struct } from '../../../system/layout.js';
+import { BITMAPINFOHEADER_LAYOUT } from '../gdi32/structs.js';
+
+/**
+ * What BeginBufferedPaint hands CreateDIBSection: its header, a mono table's
+ * black and white, and the slot the bits' address is put in.
+ */
+const DIB_REQUEST = struct([['header', BITMAPINFOHEADER_LAYOUT], ['colors', 'u32', 2],
+    ['bits', 'ptr']]);
 
 /**
  * uxtheme — the visual-styles engine, on a desktop drawn in the classic style.
@@ -854,7 +862,8 @@ function win7Functions(host, gdi32, isWindow){
                         'prcExclude is copied to the target with the rest');
                 }
                 const mono = (format >>> 0) === BPBF_TOPDOWNMONODIB;
-                const info = host.allocate?.(48 + guest.pointerSize) ?? 0;
+                const request = DIB_REQUEST.at(guest.pointerSize);
+                const info = host.allocate?.(request.SIZE) ?? 0;
                 if (info === 0)
                 {
                     return 0;
@@ -868,7 +877,7 @@ function win7Functions(host, gdi32, isWindow){
                         (mono ? 1 : 32) << 16 | 1, 0, 0, 0, 0, 0, 0, 0, 0xffffff, 0]);
                     const dc = gdi32('CreateCompatibleDC', [target >>> 0]) >>> 0;
                     const bitmap = dc === 0 ? 0
-                        : gdi32('CreateDIBSection', [dc, info, 0, info + 48, 0]) >>> 0;
+                        : gdi32('CreateDIBSection', [dc, info, 0, info + request.bits, 0]) >>> 0;
                     if (bitmap === 0)
                     {
                         if (dc !== 0)
@@ -881,7 +890,7 @@ function win7Functions(host, gdi32, isWindow){
                     gdi32('SetViewportOrgEx', [dc, -left | 0, -top | 0, 0]);
                     const handle = nextBuffer++;
                     buffers.set(handle, { target: target >>> 0, rect: box, dc, bitmap, previous,
-                        bits: guest.ptr(info + 48), format: format >>> 0, blend });
+                        bits: guest.ptr(info + request.bits), format: format >>> 0, blend });
                     if (dcOut !== 0)
                     {
                         guest.setPtr(dcOut, dc);
