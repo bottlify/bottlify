@@ -17,7 +17,7 @@
  * @typedef {Object} ModuleDiagnostics
  * @property {string} name       Module name.
  * @property {string} version    Module version.
- * @property {"created"|"ready"|"stub"|"disposed"} status Current module state.
+ * @property {"created"|"ready"|"disposed"} status Current module state.
  * @property {Object<string, any>} [metrics] Arbitrary module metrics.
  * @property {string[]} [issues] Detected problems; empty means all good.
  */

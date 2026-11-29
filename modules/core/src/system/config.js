@@ -9,7 +9,7 @@
  *
  * Input shape: a map of `module name → value`:
  *   undefined / true  → enabled with defaults;
- *   false / null      → disabled (a stub is installed if a module requires it);
+ *   false / null      → disabled (an error if an enabled module requires it);
  *   object            → enabled with the passed configuration (module-validated);
  *   anything else     → configuration error.
  * An unknown module name is a configuration error.
