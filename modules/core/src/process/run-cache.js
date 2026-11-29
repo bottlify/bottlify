@@ -96,7 +96,7 @@ export async function openRunCache(opened = {}){
             hotBytes: number, placedBytes: number }>} */ ({}) };
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
-        account, segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        account, controlKind: 'engine', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         announce: message=>{
             for (const tell of told)
             {
