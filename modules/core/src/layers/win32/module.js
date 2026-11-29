@@ -6020,7 +6020,7 @@ export function createWin32Module(){
                 'dhcpcsvc.dll': ()=>createDhcpFunctions({ guest }),
 
                 'WININET.dll': ()=>createWininetFunctions({
-                    readMemory, writeMemory, readCString, setLastError: setError,
+                    guest, setLastError: setError,
                     request: config?.http ?? null,
                     // The guest's wall clock, which a cookie's expiry is read
                     // against: the host's would disagree with what the

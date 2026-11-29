@@ -523,12 +523,7 @@
    "accessor word": 1
   },
   "win32/wininet/functions.js": {
-   "accessor readDword": 1,
-   "accessor writeDword": 1,
-   "accessor writeWord": 1,
-   "string readWide": 1,
-   "string writeAnsi": 1,
-   "string writeWide": 1
+   "string readWide": 1
   },
   "win32/winmm/functions.js": {
    "accessor dword": 1,

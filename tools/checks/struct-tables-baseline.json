@@ -60,7 +60,6 @@
   "layers/win32/user32/controls.js": 1,
   "layers/win32/user32/dialogs.js": 4,
   "layers/win32/user32/objects.js": 1,
-  "layers/win32/wininet/functions.js": 1,
   "layers/win32/winmm/timers.js": 1,
   "layers/win32/wintrust/functions.js": 1,
   "layers/win32/wsock32/constants.js": 2

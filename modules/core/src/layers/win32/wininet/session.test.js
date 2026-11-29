@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createWininetFunctions } from './functions.js';
-import { decodeAnsi } from '../kernel32/locale.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -65,16 +65,7 @@ function setup({ transport = null, now } = {}){
     const said = [];
     const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
         createWininetFunctions({
-            readMemory: (address, length)=>bytes.slice(address, address + length),
-            writeMemory: (address, data)=>bytes.set(data, address),
-            readCString(address, maxLength){
-                let end = address;
-                while (end - address < maxLength && bytes[end] !== 0)
-                {
-                    end++;
-                }
-                return decodeAnsi(bytes.subarray(address, end));
-            },
+            guest: guestOver(bytes),
             setLastError: code=>errors.push(code),
             divergence: api=>said.push(api),
             request: transport,
@@ -742,4 +733,53 @@ test('InternetCheckConnection reaches a URL host only with a transport', ()=>{
     assert.equal(fx.call('InternetCheckConnectionA', [fx.ansi(B, 'not a url'), 0, 0]), 0);
     assert.equal(fx.last(), ERROR_NOT_CONNECTED);
     assert.equal(fx.fns.InternetCheckConnectionW.argBytes, 12);
+});
+
+test('past 4 GiB a 64-bit process gets the pointers in its structures whole', async()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const bytes = new Uint8Array(0x1000);
+    const guest = guestOver(bytes, 8, [], 0, origin);
+    const { sent, transport } = echo();
+    const fns = /** @type {Record<string, { handler: Function }>} */ (createWininetFunctions({
+        guest, setLastError: ()=>undefined, request: transport }));
+    /** @param {string} name @param {number[]} args */
+    const call = (name, args)=>fns[name].handler(args);
+    /** @param {number} offset @param {string} text */
+    const ansi = (offset, text)=>(guest.writeAnsi(origin + offset, text), origin + offset);
+    const [out, length, components, buffers] = [0x400, 0x500, 0x600, 0x700]
+        .map(offset=>origin + offset);
+
+    const session = call('InternetOpenA', [0, 3, ansi(0x100, 'proxy:8080'), 0, 0]);
+    guest.set32(length, 64);
+    assert.equal(call('InternetQueryOptionA', [session, 38, out, length]), 1, 'PROXY');
+    assert.equal(guest.u32(out), 3);
+    assert.equal(guest.ptr(out + 8), out + 24, 'INTERNET_PROXY_INFO at 8 bytes');
+    assert.equal(guest.cstr(guest.ptr(out + 8)), 'proxy:8080');
+    assert.equal(guest.u32(length), 24 + 11);
+
+    const url = ansi(0x140, 'http://example.com/a');
+    guest.fill(components, 0, 104);
+    guest.set32(components, 104);
+    guest.set32(components + 32, 1);
+    assert.equal(call('InternetCrackUrlA', [url, 0, 0, components]), 1);
+    assert.equal(guest.ptr(components + 24), url + 7, 'URL_COMPONENTS at 8 bytes');
+    assert.equal(guest.u32(components + 32), 11);
+    guest.set32(length, 64);
+    assert.equal(call('InternetCreateUrlA', [components, 0, out, length]), 1);
+    assert.equal(guest.cstr(out), 'http://example.com', 'the host read through its pointer');
+
+    const connection = call('InternetConnectA', [session, ansi(0x180, 'example.com'), 80, 0, 0,
+        INTERNET_SERVICE_HTTP, 0, 7]);
+    const request = call('HttpOpenRequestA', [connection, 0, ansi(0x1c0, '/path'), 0, 0, 0, 0,
+        9]);
+    guest.fill(buffers, 0, 56);
+    guest.set32(buffers, 56);
+    guest.setPtr(buffers + 16, ansi(0x200, 'Content-Type: text/plain'));
+    guest.set32(buffers + 24, 24);
+    guest.setPtr(buffers + 32, ansi(0x240, 'mode'));
+    guest.set32(buffers + 40, 4);
+    assert.equal(call('HttpSendRequestExA', [request, buffers, 0, 0, 0]), 1);
+    assert.equal(await call('HttpEndRequestA', [request, 0, 0, 0]), 1);
+    assert.equal(new TextDecoder().decode(sent[0].body), 'mode', 'INTERNET_BUFFERS at 8 bytes');
+    assert.equal(sent[0].headers['Content-Type'], 'text/plain');
 });
