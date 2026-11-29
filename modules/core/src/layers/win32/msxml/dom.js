@@ -30,7 +30,8 @@ import {
     decodeDocument, makeNode, NODE, NODE_TYPE_STRINGS, parseXml, serializeXml, textOf, XmlError,
 } from './xml.js';
 import { selectNodes, XPathError } from './xpath.js';
-import { wholeAddress } from '../common/pointers.js';
+import { VARIANT } from '../common/variant.js';
+import { safeArrayLayout } from '../common/safearray.js';
 import { utf8 } from '../../../system/text.js';
 
 /** @typedef {import('./xml.js').XmlNode} XmlNode */
@@ -61,6 +62,8 @@ const VT_VARIANT = 12;
 const VT_UNKNOWN = 13;
 const VT_UI1 = 17;
 const VT_ARRAY = 0x2000;
+/** The types whose value is a pointer, read whole by reference. */
+const POINTERS = new Set([VT_BSTR, VT_DISPATCH, VT_UNKNOWN, VT_ARRAY | VT_UI1]);
 const VT_BYREF = 0x4000;
 
 /** How far a string of the DOM is read. */
@@ -124,9 +127,7 @@ export const DOCUMENT_CLASSES = Object.freeze([
 
 /**
  * @typedef {Object} MsxmlHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => unknown }} heap
  *     the task heap BSTRs come from, as SysAllocString's
  * @property {import('../ole32/objects.js').ComRegistry} registry
@@ -246,54 +247,51 @@ export function registerMsxmlClasses(host){
         },
     }));
 
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        if ((address >>> 0) !== 0)
+    const { guest } = host;
+    const V = VARIANT.at(guest.pointerSize);
+    const SA = safeArrayLayout(guest.pointerSize);
+    /** A LONG, UINT or VARIANT_BOOL's out, nothing for NULL. @param {number} out @param {number} value */
+    const writeU32 = (out, value)=>{
+        if (out)
         {
-            const bytes = new Uint8Array(4);
-            new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-            host.writeMemory(wholeAddress(address), bytes);
+            guest.set32(out, value);
         }
     };
-    /** @param {number} address */
-    const readU32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address @param {boolean} value */
-    const writeBool = (address, value)=>{
-        if ((address >>> 0) !== 0)
+    /** An interface's or a BSTR's out, at the pointer's width. @param {number} out @param {number} pointer */
+    const writePtr = (out, pointer)=>{
+        if (out)
         {
-            host.writeMemory(wholeAddress(address), Uint8Array.of(value ? 0xff : 0,
-                value ? 0xff : 0));
+            guest.setPtr(out, pointer);
+        }
+    };
+    /** @param {number} out @param {boolean} value */
+    const writeBool = (out, value)=>{
+        if (out)
+        {
+            guest.set16(out, value ? 0xffff : 0);
         }
     };
     /** @param {number} bstr */
-    const readBstr = bstr=>((bstr >>> 0) === 0 ? ''
-        : host.readWideString(wholeAddress(bstr), MAX_TEXT * 2));
+    const readBstr = bstr=>(bstr ? guest.wstr(bstr, MAX_TEXT * 2) : '');
     /** @param {string} text @returns {number} a BSTR from the heap, or 0 */
     const allocateBstr = text=>{
-        const block = wholeAddress(host.heap.allocate(4 + text.length * 2 + 2));
-        if (block === 0)
+        const block = host.heap.allocate(4 + text.length * 2 + 2);
+        if (!block)
         {
             return 0;
         }
-        const bytes = new Uint8Array(4 + text.length * 2 + 2);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, text.length * 2, true);
-        for (let i = 0; i < text.length; i++)
-        {
-            view.setUint16(4 + i * 2, text.charCodeAt(i), true);
-        }
-        host.writeMemory(block, bytes);
+        guest.set32(block, text.length * 2);
+        guest.writeWide(block + 4, text, text.length * 2 + 2);
         return block + 4;
     };
     /** A string answered through a BSTR*. @param {number} out @param {string} text */
     const answerString = (out, text)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_INVALIDARG;
         }
         const bstr = allocateBstr(text);
-        writeU32(out, bstr);
+        writePtr(out, bstr);
         return bstr === 0 ? E_OUTOFMEMORY : S_OK;
     };
     /**
@@ -302,20 +300,19 @@ export function registerMsxmlClasses(host){
      * @param {number} out @param {string | number | null} value
      */
     const answerVariant = (out, value)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_INVALIDARG;
         }
-        const bytes = new Uint8Array(16);
-        const view = new DataView(bytes.buffer);
+        guest.fill(out, 0, V.SIZE);
         if (value === null)
         {
-            view.setUint16(0, VT_NULL, true);
+            guest.set16(out + V.vt, VT_NULL);
         }
         else if (typeof value === 'number')
         {
-            view.setUint16(0, VT_I4, true);
-            view.setInt32(8, value, true);
+            guest.set16(out + V.vt, VT_I4);
+            guest.set32(out + V.value, value);
         }
         else
         {
@@ -324,24 +321,15 @@ export function registerMsxmlClasses(host){
             {
                 return E_OUTOFMEMORY;
             }
-            view.setUint16(0, VT_BSTR, true);
-            view.setUint32(8, bstr, true);
+            guest.set16(out + V.vt, VT_BSTR);
+            guest.setPtr(out + V.value, bstr);
         }
-        host.writeMemory(wholeAddress(out), bytes);
         return S_OK;
     };
-    /**
-     * The bytes of a one-dimensional SAFEARRAY of VT_UI1: cDims at 0, the data
-     * pointer at 12, the bound's element count at 16.
-     *
-     * @param {number} array
-     */
-    const arrayBytes = array=>{
-        const header = new DataView(host.readMemory(array, 24).slice().buffer);
-        return header.getUint16(0, true) === 1
-            ? host.readMemory(header.getUint32(12, true), header.getUint32(16, true)).slice()
-            : new Uint8Array(0);
-    };
+    /** The bytes of a one-dimensional SAFEARRAY of VT_UI1. @param {number} array */
+    const arrayBytes = array=>(guest.u16(array) === 1
+        ? guest.snapshot(guest.ptr(array + SA.DATA), guest.u32(array + SA.BOUNDS))
+        : new Uint8Array(0));
     /**
      * A VARIANT passed by value, as its four words: a string, a number, an
      * interface pointer, an array of bytes, or null for empty.
@@ -360,11 +348,11 @@ export function registerMsxmlClasses(host){
             type &= ~VT_BYREF;
             if (type === VT_VARIANT)
             {
-                const inner = host.readMemory(pointed, 16).slice();
-                const view = new DataView(inner.buffer);
-                return readVariant([view.getUint32(0, true), 0, view.getUint32(8, true)]);
+                const inner = guest.u16(pointed + V.vt);
+                return readVariant([inner, 0, POINTERS.has(inner)
+                    ? guest.ptr(pointed + V.value) : guest.u32(pointed + V.value)]);
             }
-            low = readU32(pointed);
+            low = POINTERS.has(type) ? guest.ptr(pointed) : guest.u32(pointed);
         }
         switch (type)
         {
@@ -449,17 +437,17 @@ export function registerMsxmlClasses(host){
      * @param {number} out @param {XmlNode | null | undefined} node @param {string} [iid]
      */
     const answerNode = (out, node, iid = IID.NODE)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_INVALIDARG;
         }
         if (!node)
         {
-            writeU32(out, 0);
+            writePtr(out, 0);
             return S_FALSE;
         }
         const pointer = pointerOf(node, iid);
-        writeU32(out, pointer);
+        writePtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
     /**
@@ -593,12 +581,12 @@ export function registerMsxmlClasses(host){
     };
     /** @param {number} out @param {() => XmlNode[]} nodes */
     const answerList = (out, nodes)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_INVALIDARG;
         }
         const pointer = host.vtables.publish(makeList(nodes), IID.NODE_LIST);
-        writeU32(out, pointer);
+        writePtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -623,7 +611,7 @@ export function registerMsxmlClasses(host){
                 detach(node);
                 node.parent = element;
                 element.attributes.push(node);
-                return (out >>> 0) === 0 ? S_OK : answerNode(out, node);
+                return !out ? S_OK : answerNode(out, node);
             },
             removeNamedItem: (/** @type {number[]} */ [name, out])=>{
                 const node = named(readBstr(name));
@@ -631,7 +619,7 @@ export function registerMsxmlClasses(host){
                 {
                     detach(node);
                 }
-                return (out >>> 0) === 0 ? node ? S_OK : S_FALSE : answerNode(out, node);
+                return !out ? node ? S_OK : S_FALSE : answerNode(out, node);
             },
             get_item: (/** @type {number[]} */ [index, out])=>
                 answerNode(out, element.attributes[index | 0]),
@@ -709,11 +697,11 @@ export function registerMsxmlClasses(host){
             get_attributes: ([out])=>{
                 if (node.type !== NODE.ELEMENT)
                 {
-                    writeU32(out, 0);
+                    writePtr(out, 0);
                     return S_FALSE;
                 }
                 const pointer = host.vtables.publish(makeMap(node), IID.NAMED_NODE_MAP);
-                writeU32(out, pointer);
+                writePtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },
             insertBefore: ([child, ...rest])=>{
@@ -726,7 +714,7 @@ export function registerMsxmlClasses(host){
                     return E_INVALIDARG;
                 }
                 insert(node, made, before);
-                return (out >>> 0) === 0 ? S_OK : answerNode(out, made);
+                return !out ? S_OK : answerNode(out, made);
             },
             replaceChild: ([fresh, old, out])=>{
                 const made = nodeAt(fresh);
@@ -738,7 +726,7 @@ export function registerMsxmlClasses(host){
                 const next = node.children[node.children.indexOf(gone) + 1] ?? null;
                 detach(gone);
                 insert(node, made, next);
-                return (out >>> 0) === 0 ? S_OK : answerNode(out, gone);
+                return !out ? S_OK : answerNode(out, gone);
             },
             removeChild: ([child, out])=>{
                 const gone = nodeAt(child);
@@ -748,7 +736,7 @@ export function registerMsxmlClasses(host){
                 }
                 detach(gone);
                 /** @type {any} */ (gone).owner = rootOf(node);
-                return (out >>> 0) === 0 ? S_OK : answerNode(out, gone);
+                return !out ? S_OK : answerNode(out, gone);
             },
             appendChild: ([child, out])=>{
                 const made = nodeAt(child);
@@ -757,7 +745,7 @@ export function registerMsxmlClasses(host){
                     return made ? E_UNEXPECTED : E_INVALIDARG;
                 }
                 insert(node, made, null);
-                return (out >>> 0) === 0 ? S_OK : answerNode(out, made);
+                return !out ? S_OK : answerNode(out, made);
             },
             hasChildNodes: ([out])=>{
                 writeBool(out, node.children.length > 0);
@@ -766,7 +754,7 @@ export function registerMsxmlClasses(host){
             get_ownerDocument: ([out])=>{
                 if (node.type === NODE.DOCUMENT)
                 {
-                    writeU32(out, 0);
+                    writePtr(out, 0);
                     return S_FALSE;
                 }
                 const owner = ownerOf(node);
@@ -827,7 +815,7 @@ export function registerMsxmlClasses(host){
                         throw e;
                     }
                     diverge('IXMLDOMNode::selectNodes', e.message);
-                    writeU32(out, 0);
+                    writePtr(out, 0);
                     return E_FAIL;
                 }
             },
@@ -842,7 +830,7 @@ export function registerMsxmlClasses(host){
                         throw e;
                     }
                     diverge('IXMLDOMNode::selectSingleNode', e.message);
-                    writeU32(out, 0);
+                    writePtr(out, 0);
                     return E_FAIL;
                 }
             },
@@ -861,7 +849,7 @@ export function registerMsxmlClasses(host){
 
     /** @param {number} out @param {number} pointer */
     const answerPointer = (out, pointer)=>{
-        writeU32(out, pointer);
+        writePtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -918,7 +906,7 @@ export function registerMsxmlClasses(host){
                 detach(node);
                 node.parent = element;
                 element.attributes.push(node);
-                return (out >>> 0) === 0 ? S_OK : answerTyped(out, old);
+                return !out ? S_OK : answerTyped(out, old);
             },
             removeAttributeNode: (/** @type {number[]} */ [pointer, out])=>{
                 const node = nodeAt(pointer);
@@ -927,7 +915,7 @@ export function registerMsxmlClasses(host){
                     return E_INVALIDARG;
                 }
                 detach(node);
-                return (out >>> 0) === 0 ? S_OK : answerTyped(out, node);
+                return !out ? S_OK : answerTyped(out, node);
             },
             getElementsByTagName: (/** @type {number[]} */ [name, out])=>
                 answerTagged(out, element, readBstr(name)),
@@ -1233,7 +1221,7 @@ export function registerMsxmlClasses(host){
             get_url: (/** @type {number[]} */ [out])=>{
                 if (!state.url)
                 {
-                    writeU32(out, 0);
+                    writePtr(out, 0);
                     return S_FALSE;
                 }
                 return answerString(out, state.url);
@@ -1298,7 +1286,7 @@ export function registerMsxmlClasses(host){
                     + ' as valid');
                 const pointer = host.vtables.publish(makeParseError({ ...state, error: NO_ERROR }),
                     IID.PARSE_ERROR);
-                return (out >>> 0) === 0 ? S_OK : answerPointer(out, pointer);
+                return !out ? S_OK : answerPointer(out, pointer);
             },
             setProperty: (/** @type {number[]} */ [name, ...words])=>{
                 const value = readVariant(words);

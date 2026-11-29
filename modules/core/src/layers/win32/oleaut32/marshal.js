@@ -42,7 +42,8 @@ import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { safeArrayLayout } from '../common/safearray.js';
-import { struct, union } from '../../../system/layout.js';
+import { struct } from '../../../system/layout.js';
+import { VARIANT as VARIANT_LAYOUT } from '../common/variant.js';
 
 export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 export const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
@@ -273,12 +274,6 @@ const put32In = (bytes, at, value)=>bytes.set(le32(value), at);
  * @property {(value: number) => Uint8Array} bytes  A pointer as it is stored.
  */
 
-/**
- * VARIANT as oaidl.h declares it: the type and three reserved words, then the
- * value, whose largest member is a record's two pointers.
- */
-const VARIANT_LAYOUT = struct([['vt', 'u16'], [null, 'u16', 3],
-    ['value', union([['llVal', 'i64'], [['pvRecord', 'ptr'], ['pRecInfo', 'ptr']]])]]);
 /** DISPPARAMS as oaidl.h declares it. */
 const DISPPARAMS_LAYOUT = struct([['rgvarg', 'ptr'], ['rgdispidNamedArgs', 'ptr'],
     ['cArgs', 'u32'], ['cNamedArgs', 'u32']]);

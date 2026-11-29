@@ -17,19 +17,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
 import { DOCUMENT_CLASSES, IID, registerMsxmlClasses } from './dom.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const DOCUMENT30 = '{F5078F32-C551-11D3-89B9-0000F81FE221}';
 const VT_BSTR = 8;
 const VT_NULL = 1;
 
-function harness(){
+/**
+ * @param {{ pointerSize?: 4 | 8, base?: number }} [options]  `base`: where the
+ *     memory lies, past 4 GiB for a 64-bit process's
+ */
+function harness({ pointerSize = 4, base = 0 } = {}){
     const bytes = new Uint8Array(1 << 20);
     const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, pointerSize, [], 0, base);
     let next = 0x1000;
     const allocate = (/** @type {number} */ size)=>{
         const at = next;
         next += (size + 15) & ~15;
-        return at;
+        return base + at;
     };
     /** Each pointer published: its object and the interface it was asked as. */
     /** @type {Map<number, { object: any, iid: string }>} */
@@ -42,16 +48,7 @@ function harness(){
         setLastError: code=>{
             thread.lastError = code;
         },
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
-        readWideString: at=>{
-            let text = '';
-            for (let i = at; view.getUint16(i, true) !== 0; i += 2)
-            {
-                text += String.fromCharCode(view.getUint16(i, true));
-            }
-            return text;
-        },
+        guest,
         heap: { allocate, free: ()=>0 },
         registry,
         vtables: {
@@ -73,21 +70,12 @@ function harness(){
     /** @param {string} text */
     const bstr = text=>{
         const at = allocate(text.length * 2 + 6) + 4;
-        for (let i = 0; i < text.length; i++)
-        {
-            view.setUint16(at + i * 2, text.charCodeAt(i), true);
-        }
+        guest.set32(at - 4, text.length * 2);
+        guest.writeWide(at, text, text.length * 2 + 2);
         return at;
     };
     /** @param {number} at */
-    const readBstr = at=>{
-        let text = '';
-        for (let i = at; view.getUint16(i, true) !== 0; i += 2)
-        {
-            text += String.fromCharCode(view.getUint16(i, true));
-        }
-        return text;
-    };
+    const readBstr = at=>guest.wstr(at);
     /**
      * A method of the interface a pointer was handed out as, by name.
      *
@@ -108,7 +96,8 @@ function harness(){
     const documentPointer = allocate(16);
     pointers.set(documentPointer, { object: document, iid: IID.DOCUMENT2 });
     return { bytes, view, bstr, readBstr, call, out, document: documentPointer, pointers, thread,
-        u32: (/** @type {number} */ at)=>view.getUint32(at, true) };
+        u32: (/** @type {number} */ at)=>guest.u32(at), ptr: (/** @type {number} */ at)=>guest.ptr(at),
+        guest };
 }
 
 const XML = '<?xml version="1.0" encoding="utf-16"?>\r\n'
@@ -119,7 +108,8 @@ const XML = '<?xml version="1.0" encoding="utf-16"?>\r\n'
 
 test('every DOMDocument class makes a document', ()=>{
     const registry = createComRegistry();
-    registerMsxmlClasses(/** @type {any} */ ({ registry, vtables: { publish: ()=>1 } }));
+    registerMsxmlClasses(/** @type {any} */ ({ registry, vtables: { publish: ()=>1 },
+        guest: guestOver(new Uint8Array(16)) }));
     for (const { clsid } of DOCUMENT_CLASSES)
     {
         assert.ok(registry.create(clsid), clsid);
@@ -257,4 +247,26 @@ test('a call into the DOM leaves the thread\'s last error ERROR_SUCCESS, as MSXM
     h.thread.lastError = 120;
     h.call(h.document, 'loadXML', h.bstr('<a><b/></a>'), h.out());
     assert.equal(h.thread.lastError, 0);
+});
+
+test('past 4 GiB the DOM answers its interfaces, strings and VARIANTs whole', ()=>{
+    // Each out was a dword: an element at 2^33 + n was handed back as n, a
+    // VARIANT's BSTR read at 8 as half of one, and a list's pointer cut.
+    const h = harness({ pointerSize: 8, base: 2 ** 33 });
+    const ok = h.out();
+    assert.equal(h.call(h.document, 'loadXML', h.bstr(XML), ok), 0);
+    assert.equal(h.guest.i16(ok), -1, 'VARIANT_TRUE');
+    const element = h.out();
+    assert.equal(h.call(h.document, 'get_documentElement', element), 0);
+    assert.equal(h.pointers.get(h.ptr(element))?.iid, IID.ELEMENT, 'the element whole');
+    const value = h.out();
+    assert.equal(h.call(h.ptr(element), 'getAttribute', h.bstr('SetupVersion'), value), 0);
+    assert.equal(h.guest.u16(value), VT_BSTR);
+    assert.ok(h.ptr(value + 8) > 2 ** 32, 'the BSTR whole in the value');
+    assert.equal(h.readBstr(h.ptr(value + 8)), '1.0');
+    const list = h.out();
+    assert.equal(h.call(h.document, 'selectNodes', h.bstr('//BlockIf[@ID]'), list), 0);
+    const length = h.out();
+    h.call(h.ptr(list), 'get_length', length);
+    assert.equal(h.u32(length), 2);
 });

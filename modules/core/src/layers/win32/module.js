@@ -3000,7 +3000,7 @@ export function createWin32Module(){
                 }
             };
             registerMsxmlClasses({
-                registry: com, vtables: comVtables, heap, readMemory, writeMemory, readWideString,
+                registry: com, vtables: comVtables, heap, guest,
                 readFile: readVolumeFile, setLastError: setError,
                 divergence: config?.divergence,
             });

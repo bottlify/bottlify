@@ -19,7 +19,7 @@
  */
 
 import { parseGuid } from '../../../system/guid.js';
-import { struct, union } from '../../../system/layout.js';
+import { VARIANT } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 
 const S_OK = 0;
@@ -49,13 +49,8 @@ const RANGE = Object.freeze({
     I64: [-(1n << 63n), (1n << 63n) - 1n], U64: [0n, (1n << 64n) - 1n],
 });
 
-/**
- * PROPVARIANT as propidlbase.h declares it: the type and three reserved
- * words, then the value - a scalar, a pointer, or a counted vector (a BLOB,
- * a CA*) whose elements' pointer follows its count. A VARIANT is the same.
- */
-const PROPVARIANT = struct([['vt', 'u16'], [null, 'u16', 3],
-    [null, union([['value', 'u64'], [['cElems', 'u32'], ['pElems', 'ptr']]])]]);
+/** PROPVARIANT: a VARIANT, as propidlbase.h lays it out. */
+const PROPVARIANT = VARIANT;
 
 /**
  * A string read as a whole integer, as strtoll with base 0 reads one, or
