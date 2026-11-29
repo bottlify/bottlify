@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createProgramFunctions } from './functions.js';
 
 /**
@@ -71,8 +72,7 @@ function fakeHost(commandLine, libraries){
         free: (/** @type {number} */ at)=>{
             live.delete(at);
         },
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
-        readWideString: (/** @type {number} */ at)=>wideAt(at),
+        guest: guestOver(bytes),
         /** Who a library call answered for, at the time it ran. */
         current: ()=>answeringFor,
     };
@@ -122,4 +122,29 @@ test('a routine answers its program\'s exit code, and a missing export is an err
     await assert.rejects(createProgramFunctions(bare).regsvr32.handler(),
         /ole32\.dll!OleInitialize, which a system program calls, is not here/);
     assert.equal(bare.live.size, 0);
+});
+
+test('past 4 GiB a 64-bit routine takes the pointers its calls answer whole', async()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const guest = guestOver(new Uint8Array(0x4000), 8, [], 0, origin);
+    guest.writeWide(origin + 0x100, 'rundll32 x.dll,Entry');
+    let next = origin + 0x1000;
+    /** @type {string[]} */
+    const loaded = [];
+    const host = { ...fakeHost('', {
+        KERNEL32: {
+            GetCommandLineW: { handler: ()=>origin + 0x100 },
+            LoadLibraryW: { handler: (/** @type {number[]} */ [name])=>{
+                loaded.push(guest.wstr(name));
+                return 0;
+            } },
+        },
+        USER32: { MessageBoxW: { handler: ()=>1 } },
+    }), guest, allocate: (/** @type {number} */ size)=>{
+        const at = next;
+        next += size + 16;
+        return at;
+    } };
+    await createProgramFunctions(host).rundll32.handler();
+    assert.deepEqual(loaded, ['x.dll'], 'the command line read where GetCommandLineW put it');
 });

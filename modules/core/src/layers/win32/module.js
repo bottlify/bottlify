@@ -6828,9 +6828,7 @@ export function createWin32Module(){
                 allocate: bytes=>heap.allocate(bytes),
                 /** @param {number} address */
                 free: address=>heap.free(address),
-                writeMemory,
-                readWideString,
-                readMemory,
+                guest,
                 /** @param {string} layer */
                 need: layer=>config?.onLayerNeeded?.(layer),
                 // msiexec -Embedding: the installation that started it talks

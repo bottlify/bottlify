@@ -21,6 +21,7 @@ import { PROGRAMS_IN_PLACE, SYSTEM_PROGRAMS } from './table.js';
 import { runOnceAtLogon } from './runonce.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { utf16z } from '../common/utf16.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** The routine the first process's start calls for the logon's RunOnce pass. */
 export const RUN_ONCE_ROUTINE = 'runonce';
@@ -38,9 +39,7 @@ const MAX_COMMAND_LINE = 32768;
  * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(layer: string) => void} [need]  Asks the embedder for a layer the
  *     machine lacks (`layer-needed`).
  * @property {(thread: any) => Promise<number>} [serveCustomActions]  msi.dll's
@@ -53,6 +52,7 @@ const MAX_COMMAND_LINE = 32768;
  * @returns {Record<string, { argBytes: number, handler: () => Promise<number> }>}
  */
 export function createProgramFunctions(host){
+    const { guest } = host;
     /**
      * Runs `body` as a program on the calling thread, its context over this
      * process's exports, what it places in the guest freed when it is done.
@@ -71,7 +71,7 @@ export function createProgramFunctions(host){
         /** @param {Uint8Array} bytes */
         const place = bytes=>{
             const at = host.allocate(bytes.length);
-            host.writeMemory(at, bytes);
+            guest.setBytes(at, bytes);
             held.push(at);
             return at;
         };
@@ -82,7 +82,8 @@ export function createProgramFunctions(host){
             {
                 throw new Error(`${library}!${name}, which a system program calls, is not here`);
             }
-            return (await host.answering(thread, ()=>entry.handler(args))) >>> 0;
+            // Whole as the call answered it: a pointer past 4 GiB is no dword.
+            return wholeAddress(await host.answering(thread, ()=>entry.handler(args)));
         };
         /** @param {string} text */
         const wide = text=>place(utf16z(text));
@@ -95,8 +96,8 @@ export function createProgramFunctions(host){
             call,
             callGuest: (entry, args)=>host.callGuest(entry, args, thread),
             wide,
-            read: (at, length)=>host.readMemory?.(at, length).slice() ?? new Uint8Array(0),
-            write: (at, data)=>host.writeMemory(at, data),
+            read: (at, length)=>guest.snapshot(at, length),
+            write: (at, data)=>guest.setBytes(at, data),
             block: size=>place(new Uint8Array(size)),
             bytes: data=>place(data.slice()),
             ansi: text=>place(encodeAnsi(`${text}\0`)),
@@ -107,8 +108,8 @@ export function createProgramFunctions(host){
         });
         try
         {
-            const commandLine = host.readWideString(
-                await call('KERNEL32.dll', 'GetCommandLineW', []), MAX_COMMAND_LINE * 2);
+            const commandLine = guest.wstr(await call('KERNEL32.dll', 'GetCommandLineW', []),
+                MAX_COMMAND_LINE * 2);
             return (await body(contextFor(commandLine), contextFor)) >>> 0;
         }
         finally
