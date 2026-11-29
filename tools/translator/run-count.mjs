@@ -49,7 +49,7 @@
  * --no-wasm-bounds-checks` is V8 as it is on macOS arm64.
  */
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { between, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
@@ -118,7 +118,11 @@ const inner = async(root, name, bits, warm, iters, window)=>{
         : `${root}/modules/cork/bench/micro/images/${name}-x87.bin`);
     // As the stand's page runs it (`tools/bench/stand.js`): the guest's own clock, the
     // translation on this thread, the wasm interpreter from the first instruction.
-    const host = createCorkHost({ engine, memorySize: 16 << 20, trapPort: 0xb077,
+    // The tree's run account, which a tree from before it has none of.
+    const account = `${root}/modules/core/src/layers/cache/account.js`;
+    const budget = existsSync(account)
+        ? { memoryBudget: (await import(account)).createRunAccount() } : {};
+    const host = createCorkHost({ ...budget, engine, memorySize: 16 << 20, trapPort: 0xb077,
         entryVector: ENTRY_VECTOR, initialStack: 0x800000,
         cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 },
         ...bits === 64 ? { bits } : {},

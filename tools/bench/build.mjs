@@ -100,6 +100,8 @@ for (const spec of specs)
     const entry = join(tree.root, '.stand-arm.js');
     writeFileSync(entry, [
         `export { createCorkHost } from './modules/core/src/layers/cpu/internal/cork-host.js';`,
+        ...existsSync(join(tree.root, 'modules/core/src/layers/cache/account.js'))
+            ? [`export { createRunAccount } from './modules/core/src/layers/cache/account.js';`] : [],
         `export * as engine from './modules/cork/src/index.js';`, ''].join('\n'));
     await build({ ...COMMON, entryPoints: [entry], outfile: join(out, `arm-${name}.js`) });
     rmSync(entry);

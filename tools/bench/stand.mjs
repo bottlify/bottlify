@@ -19,7 +19,7 @@
  *   --window  virtual milliseconds of guest work a timed round runs (default 30)
  */
 
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { geomean, recordFor, runStand } from './stand.js';
@@ -41,7 +41,10 @@ async function armOf(root){
     const { createCorkHost } = await import(pathToFileURL(
         join(root, 'modules/core/src/layers/cpu/internal/cork-host.js')).href);
     const engine = await import(pathToFileURL(join(root, 'modules/cork/src/index.js')).href);
-    return { createCorkHost, engine, label: root };
+    const account = join(root, 'modules/core/src/layers/cache/account.js');
+    const createRunAccount = existsSync(account)
+        ? (await import(pathToFileURL(account).href)).createRunAccount : undefined;
+    return { createCorkHost, createRunAccount, engine, label: root };
 }
 
 /** The workloads of the first checkout, by width. @param {string} root */

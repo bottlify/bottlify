@@ -71,7 +71,8 @@ self.onmessage = async(/** @type {MessageEvent} */ event)=>{
         for (const arm of named)
         {
             const module = await import(here(arm.url).href);
-            arms.push({ createCorkHost: module.createCorkHost, engine: module.engine,
+            arms.push({ createCorkHost: module.createCorkHost,
+                createRunAccount: module.createRunAccount, engine: module.engine,
                 label: arm.name, tick: nudge === null ? undefined : nudge.poke,
                 cork: arm.callTargets === false ? { ...cork, callTargets: false } : cork,
                 window: arm.window, far: arm.far });

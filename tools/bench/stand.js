@@ -62,7 +62,10 @@ const letter = at=>String.fromCharCode(65 + at);
  * thread's nudge to collect). `window` is the GiB of a wide window its 64-bit
  * workloads run over (cork's memory64 layout), none for the 4 GiB layout; `far`
  * gives them the table of far chunks (reservations past 4 GiB).
- * @typedef {{ createCorkHost: (options: any) => any, engine: any, label?: string,
+ * `createRunAccount` is the tree's run account, which every host of a tree
+ * that has one is made in.
+ * @typedef {{ createCorkHost: (options: any) => any, createRunAccount?: (sizes?: any) => any,
+ *     engine: any, label?: string,
  *     cork?: Record<string, any>, tick?: () => void, window?: number, far?: boolean }} Arm
  * @typedef {{ name: string, bits: 32 | 64, image: Uint8Array }} Workload
  * @typedef {{ retired: number, eax: string, regions: number,
@@ -77,6 +80,7 @@ const letter = at=>String.fromCharCode(65 + at);
  */
 function hostOf(arm, workload, profile){
     const host = arm.createCorkHost({
+        ...arm.createRunAccount ? { memoryBudget: arm.createRunAccount() } : {},
         engine: arm.engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         initialStack: 0x800000, ...workload.bits === 64 ? { bits: 64 } : {},
         ...workload.bits === 64 && arm.window ? { window: arm.window * 2 ** 30 } : {},
