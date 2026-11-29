@@ -270,10 +270,6 @@
   "win32/ieframe/browser.js": {
    "string wideAt": 1
   },
-  "win32/iphlpapi/tables.js": {
-   "string readAnsi": 1,
-   "string readWide": 1
-  },
   "win32/kernel32/actctx.js": {
    "accessor pointer": 1
   },

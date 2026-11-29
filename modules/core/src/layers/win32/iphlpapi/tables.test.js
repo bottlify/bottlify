@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createIphlpapiFunctions } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const SIZE = 0x10;
 const TABLE = 0x100;
@@ -20,15 +20,27 @@ const OUT = 0x40;
  * @param {any[]} [sockets]
  */
 function machine(sockets = []){
+    return machineAt(4, sockets);
+}
+
+/**
+ * The same machine at a width; a 64-bit one's memory past 4 GiB, where an
+ * address cut to its low dword names another, so its view's offsets are
+ * from `base`.
+ *
+ * @param {4 | 8} pointerSize @param {any[]} [sockets]
+ */
+function machineAt(pointerSize, sockets = []){
+    const base = pointerSize === 8 ? 2 ** 32 : 0;
     const memory = new Uint8Array(0x10000);
     const view = new DataView(memory.buffer);
-    let next = 0x8000;
+    let next = base + 0x8000;
     let nextHandle = 0x40;
     /** @type {number[]} */
     const signalled = [];
     let lastError = 0xdeadbeef;
     const fns = /** @type {any} */ (createIphlpapiFunctions({
-        guest: guestOver(memory),
+        guest: guestOver(memory, pointerSize, [], 0, base),
         localAddress: ()=>0x0a560007,
         allocate: bytes=>{
             const at = next;
@@ -53,7 +65,10 @@ function machine(sockets = []){
         }
         return out;
     };
-    return { memory, view, fns, ansi, signalled, error: ()=>lastError };
+    /** A pointer at the width, whole, at an offset from `base`. @param {number} at */
+    const pointer = at=>(pointerSize === 8 ? Number(view.getBigUint64(at, true))
+        : view.getUint32(at, true));
+    return { base, memory, view, fns, ansi, pointer, signalled, error: ()=>lastError };
 }
 
 test('GetIfTable sizes itself, then lists the adapter and the loopback in index order', ()=>{
@@ -175,4 +190,93 @@ test('an echo is answered on this machine and times out beyond it', ()=>{
     assert.equal(fns.IcmpParseReplies.handler([REPLY, 64]), 1);
     assert.equal(fns.IcmpCloseHandle.handler([handle]), 1);
     assert.equal(fns.IcmpCloseHandle.handler([handle]), 0, 'only once');
+});
+
+testAtWidths('GetNetworkParams points its current DNS server at its own list, whole', pointerSize=>{
+    const { base, view, fns, ansi, pointer } = machineAt(pointerSize);
+    // FIXED_INFO: two names, the current server, the list, then NodeType.
+    const list = pointerSize === 8 ? 272 : 268;
+    const size = pointerSize === 8 ? 600 : 584;
+    view.setUint32(SIZE, 0, true);
+    assert.equal(fns.GetNetworkParams.handler([0, base + SIZE]), 111, 'ERROR_BUFFER_OVERFLOW');
+    assert.equal(view.getUint32(SIZE, true), size);
+    assert.equal(fns.GetNetworkParams.handler([base + TABLE, base + SIZE]), 0);
+    assert.equal(ansi(TABLE), 'BOTTLIFY');
+    assert.equal(pointer(TABLE + 264), base + TABLE + list, 'CurrentDnsServer');
+    assert.equal(pointer(TABLE + list), 0, 'the list ends at its one entry');
+    assert.equal(view.getUint32(TABLE + list + (pointerSize === 8 ? 48 : 40), true), 1,
+        'BROADCAST_NODETYPE, right after the list');
+    assert.equal(view.getUint8(TABLE + list + (pointerSize === 8 ? 52 : 44)), 0, 'no ScopeId');
+});
+
+testAtWidths('GetPerAdapterInfo sizes its record at the width', pointerSize=>{
+    const { base, view, fns, pointer } = machineAt(pointerSize);
+    const size = pointerSize === 8 ? 64 : 52;
+    view.setUint32(SIZE, 0, true);
+    assert.equal(fns.GetPerAdapterInfo.handler([1, base + TABLE, base + SIZE]), 111);
+    assert.equal(view.getUint32(SIZE, true), size);
+    assert.equal(fns.GetPerAdapterInfo.handler([1, base + TABLE, base + SIZE]), 0);
+    assert.equal(view.getUint32(TABLE, true), 1, 'autoconfiguration on');
+    assert.equal(pointer(TABLE + 8), 0, 'no DNS server');
+});
+
+testAtWidths('CreateSortedAddressPairs points each pair at its two addresses, whole', pointerSize=>{
+    const { base, view, fns, pointer } = machineAt(pointerSize);
+    const DESTINATIONS = 0x200;
+    // Two IPv4-mapped destinations: the loopback and a peer on the network.
+    for (const [i, address] of [[0, 0x7f000001], [1, 0x0a560009]])
+    {
+        view.setUint16(DESTINATIONS + i * 28, 23, true);
+        view.setUint32(DESTINATIONS + i * 28 + 16, 0xffff, false);
+        view.setUint32(DESTINATIONS + i * 28 + 20, address, false);
+    }
+    assert.equal(fns.CreateSortedAddressPairs.handler([0, 0, base + DESTINATIONS, 2, 0,
+        base + OUT, base + SIZE]), 0);
+    assert.equal(view.getUint32(SIZE, true), 2);
+    const list = pointer(OUT);
+    assert.ok(list > base, 'the list, whole');
+    const pair = pointerSize * 2;
+    for (let i = 0; i < 2; i++)
+    {
+        const source = pointer(list - base + i * pair);
+        const destination = pointer(list - base + i * pair + pointerSize);
+        assert.equal(source, list + 2 * pair + i * 56, 'the source after the pairs');
+        assert.equal(destination, source + 28);
+        assert.equal(view.getUint32(destination - base + 20, false), [0x7f000001, 0x0a560009][i]);
+        assert.equal(view.getUint32(source - base + 20, false), [0x7f000001, 0x0a560007][i],
+            'the source this machine sends from');
+    }
+});
+
+testAtWidths('an echo\'s reply points at its data, whole, past a reply of the width', pointerSize=>{
+    const { base, view, fns } = machineAt(pointerSize);
+    const handle = fns.IcmpCreateFile.handler([]);
+    const DATA = 0x500;
+    const REPLY = 0x600;
+    // ICMP_ECHO_REPLY: Data after the sizes, then IP_OPTION_INFORMATION.
+    const [data, options, size] = pointerSize === 8 ? [16, 24, 40] : [16, 20, 28];
+    view.setUint32(DATA, 0x61626364, true);
+    assert.equal(fns.IcmpSendEcho.handler([handle, 0x0100007f, base + DATA, 4, 0, base + REPLY,
+        64, 1000]), 1);
+    assert.equal(view.getUint32(REPLY, false), 0x7f000001, 'the address, network order');
+    assert.equal(view.getUint16(REPLY + 12, true), 4);
+    const at = pointerSize === 8 ? Number(view.getBigUint64(REPLY + data, true))
+        : view.getUint32(REPLY + data, true);
+    assert.equal(at, base + REPLY + size);
+    assert.equal(view.getUint8(REPLY + options), 128, 'the TTL');
+    assert.equal(view.getUint32(REPLY + size, true), 0x61626364, 'the data echoed');
+    assert.equal(fns.IcmpSendEcho.handler([handle, 0x0100007f, base + DATA, 4, 0, base + REPLY,
+        size - 1, 1000]), 0, 'a buffer short of one reply');
+});
+
+test('a 64-bit out-pointer whose low dword is zero is not NULL', ()=>{
+    // At 2^32: cut to its low dword it reads as NULL.
+    const { base, fns, pointer } = machineAt(8);
+    assert.equal(fns.NotifyIpInterfaceChange.handler([0, 0x1234, 0, 0, base]), 0);
+    assert.notEqual(pointer(0), 0, 'the handle written');
+    assert.equal(fns.GetIpStatistics.handler([base]), 0);
+    assert.equal(pointer(0) % 2 ** 32, 2, 'MIB_IPSTATS: forwarding off');
+    assert.equal(fns.GetUdpStatistics.handler([base]), 0);
+    assert.equal(fns.ConvertInterfaceIndexToLuid.handler([2, base + OUT]), 0);
+    assert.equal(fns.ConvertInterfaceLuidToNameW.handler([base + OUT, base, 64]), 0);
 });

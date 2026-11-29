@@ -33,9 +33,11 @@
  */
 
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
-import { createIphlpapiTables } from './tables.js';
+import { IP_ADDR_STRING, createIphlpapiTables, fromIpAddr } from './tables.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guidBytes } from '../../../system/guid.js';
+import { struct, union } from '../../../system/layout.js';
+import { bufferPort } from '../../../system/port.js';
 
 const NO_ERROR = 0;
 const ERROR_INVALID_PARAMETER = 87;
@@ -55,26 +57,33 @@ const AF_UNSPEC = 0;
 const AF_INET = 2;
 const AF_INET6 = 23;
 
-/**
- * IP_ADAPTER_ADDRESSES_LH as 32-bit Windows lays it out, eight-aligned for its
- * 64-bit fields; its Length is its size.
- */
-export const ADAPTER_ADDRESSES = Object.freeze({
-    SIZE: 376, LENGTH: 0, IF_INDEX: 4, NEXT: 8, ADAPTER_NAME: 12, FIRST_UNICAST: 16,
-    FIRST_ANYCAST: 20, FIRST_MULTICAST: 24, FIRST_DNS_SERVER: 28, DNS_SUFFIX: 32,
-    DESCRIPTION: 36, FRIENDLY_NAME: 40, PHYSICAL_ADDRESS: 44, PHYSICAL_ADDRESS_LENGTH: 52,
-    FLAGS: 56, MTU: 60, IF_TYPE: 64, OPER_STATUS: 68, IPV6_IF_INDEX: 72, FIRST_PREFIX: 140,
-    TRANSMIT_SPEED: 144, RECEIVE_SPEED: 152, FIRST_GATEWAY: 164, IPV4_METRIC: 168,
-    IPV6_METRIC: 172, LUID: 176, CONNECTION_TYPE: 212,
-});
-/** IP_ADAPTER_UNICAST_ADDRESS_LH: a length, flags, next, a SOCKET_ADDRESS, then its origins. */
-export const UNICAST = Object.freeze({
-    SIZE: 48, NEXT: 8, SOCKADDR: 12, SOCKADDR_LENGTH: 16, PREFIX_ORIGIN: 20,
-    SUFFIX_ORIGIN: 24, DAD_STATE: 28, VALID_LIFETIME: 32, PREFERRED_LIFETIME: 36,
-    LEASE_LIFETIME: 40, ON_LINK_PREFIX_LENGTH: 44,
-});
-/** IP_ADAPTER_PREFIX_XP: a length, flags, next, a SOCKET_ADDRESS and the prefix's length. */
-export const PREFIX = Object.freeze({ SIZE: 24, NEXT: 8, SOCKADDR: 12, PREFIX_LENGTH: 20 });
+/** ws2def.h's SOCKET_ADDRESS: a sockaddr's address and its length. */
+const SOCKET_ADDRESS = struct([['lpSockaddr', 'ptr'], ['iSockaddrLength', 'i32']]);
+/** The head of each of iptypes.h's list entries: 64 bits aligned, a length and a flags or an index. */
+const ENTRY_HEAD = (/** @type {string} */ second)=>union([['Alignment', 'u64'],
+    [['Length', 'u32'], [second, 'u32']]]);
+
+/** iptypes.h's IP_ADAPTER_ADDRESSES_LH; its Length is its size. */
+export const ADAPTER_ADDRESSES = struct([[null, ENTRY_HEAD('IfIndex')], ['Next', 'ptr'],
+    ['AdapterName', 'ptr'], ['FirstUnicastAddress', 'ptr'], ['FirstAnycastAddress', 'ptr'],
+    ['FirstMulticastAddress', 'ptr'], ['FirstDnsServerAddress', 'ptr'], ['DnsSuffix', 'ptr'],
+    ['Description', 'ptr'], ['FriendlyName', 'ptr'], ['PhysicalAddress', 'u8', 8],
+    ['PhysicalAddressLength', 'u32'], ['Flags', 'u32'], ['Mtu', 'u32'], ['IfType', 'u32'],
+    ['OperStatus', 'u32'], ['Ipv6IfIndex', 'u32'], ['ZoneIndices', 'u32', 16],
+    ['FirstPrefix', 'ptr'], ['TransmitLinkSpeed', 'u64'], ['ReceiveLinkSpeed', 'u64'],
+    ['FirstWinsServerAddress', 'ptr'], ['FirstGatewayAddress', 'ptr'], ['Ipv4Metric', 'u32'],
+    ['Ipv6Metric', 'u32'], ['Luid', 'u64'], ['Dhcpv4Server', SOCKET_ADDRESS],
+    ['CompartmentId', 'u32'], ['NetworkGuid', 'u8', 16], ['ConnectionType', 'u32'],
+    ['TunnelType', 'u32'], ['Dhcpv6Server', SOCKET_ADDRESS], ['Dhcpv6ClientDuid', 'u8', 130],
+    ['Dhcpv6ClientDuidLength', 'u32'], ['Dhcpv6Iaid', 'u32'], ['FirstDnsSuffix', 'ptr']]);
+/** IP_ADAPTER_UNICAST_ADDRESS_LH. */
+export const UNICAST = struct([[null, ENTRY_HEAD('Flags')], ['Next', 'ptr'],
+    ['Address', SOCKET_ADDRESS], ['PrefixOrigin', 'u32'], ['SuffixOrigin', 'u32'],
+    ['DadState', 'u32'], ['ValidLifetime', 'u32'], ['PreferredLifetime', 'u32'],
+    ['LeaseLifetime', 'u32'], ['OnLinkPrefixLength', 'u8']]);
+/** IP_ADAPTER_PREFIX_XP. */
+export const PREFIX = struct([[null, ENTRY_HEAD('Flags')], ['Next', 'ptr'],
+    ['Address', SOCKET_ADDRESS], ['PrefixLength', 'u32']]);
 const SOCKADDR_IN_SIZE = 16;
 /** GetAdaptersAddresses' flags this answer changes with. */
 const GAA_FLAG_SKIP_UNICAST = 0x1;
@@ -120,30 +129,17 @@ const ADAPTER_SPEED = 1000000000;
 const LOOPBACK_SPEED = 10000000;
 
 /**
- * IP_ADAPTER_INFO as 32-bit Windows writes it, its two time_t fields 32 bits
- * wide. IP_ADDR_STRING within it is Next, IpAddress[16], IpMask[16], Context.
+ * iptypes.h's IP_ADAPTER_INFO. Its two time_t fields are as wide as a
+ * pointer: 32 bits in the 32-bit DLL's records, 640 bytes long, 64 in the
+ * 64-bit one's.
  */
-export const ADAPTER_INFO = Object.freeze({
-    SIZE: 640,
-    NEXT: 0,
-    COMBO_INDEX: 4,
-    ADAPTER_NAME: 8,
-    DESCRIPTION: 268,
-    ADDRESS_LENGTH: 400,
-    ADDRESS: 404,
-    INDEX: 412,
-    TYPE: 416,
-    DHCP_ENABLED: 420,
-    CURRENT_IP_ADDRESS: 424,
-    IP_ADDRESS_LIST: 428,
-    GATEWAY_LIST: 468,
-    DHCP_SERVER: 508,
-    PRIMARY_WINS_SERVER: 552,
-    SECONDARY_WINS_SERVER: 592,
-});
-const IP_ADDRESS = 4;
-const IP_MASK = 20;
-
+export const ADAPTER_INFO = struct([['Next', 'ptr'], ['ComboIndex', 'u32'],
+    ['AdapterName', 'u8', 260], ['Description', 'u8', 132], ['AddressLength', 'u32'],
+    ['Address', 'u8', 8], ['Index', 'u32'], ['Type', 'u32'], ['DhcpEnabled', 'u32'],
+    ['CurrentIpAddress', 'ptr'], ['IpAddressList', IP_ADDR_STRING],
+    ['GatewayList', IP_ADDR_STRING], ['DhcpServer', IP_ADDR_STRING], ['HaveWins', 'u32'],
+    ['PrimaryWinsServer', IP_ADDR_STRING], ['SecondaryWinsServer', IP_ADDR_STRING],
+    ['LeaseObtained', 'ptr'], ['LeaseExpires', 'ptr']]);
 const MIB_IF_TYPE_ETHERNET = 6;
 const INDEX = 1;
 const NAME = '{6C1E5B3A-2F0D-4B8E-9A47-0B0771E5F001}';
@@ -169,26 +165,35 @@ export function createIphlpapiFunctions(host){
     const { guest } = host;
     const { u32: readU32, set32: writeU32 } = guest;
 
+    const { pointerSize } = guest;
+    const INFO = ADAPTER_INFO.at(pointerSize);
+    const { IpAddress: IP_ADDRESS, IpMask: IP_MASK } = IP_ADDR_STRING.at(pointerSize);
+    const ADDRESSES = ADAPTER_ADDRESSES.at(pointerSize);
+    const UNICAST_AT = UNICAST.at(pointerSize);
+    const PREFIX_AT = PREFIX.at(pointerSize);
+    const { lpSockaddr: SOCKADDR, iSockaddrLength: SOCKADDR_LENGTH } =
+        SOCKET_ADDRESS.at(pointerSize);
+
     /** The one adapter's record, laid out at `at`. @param {number} at */
     const adapter = at=>{
-        const record = new Uint8Array(ADAPTER_INFO.SIZE);
-        const view = new DataView(record.buffer);
-        record.set(ascii(NAME), ADAPTER_INFO.ADAPTER_NAME);
-        record.set(ascii(DESCRIPTION), ADAPTER_INFO.DESCRIPTION);
-        view.setUint32(ADAPTER_INFO.COMBO_INDEX, INDEX, true);
-        view.setUint32(ADAPTER_INFO.ADDRESS_LENGTH, HARDWARE_ADDRESS.length, true);
-        record.set(HARDWARE_ADDRESS, ADAPTER_INFO.ADDRESS);
-        view.setUint32(ADAPTER_INFO.INDEX, INDEX, true);
-        view.setUint32(ADAPTER_INFO.TYPE, MIB_IF_TYPE_ETHERNET, true);
-        view.setUint32(ADAPTER_INFO.DHCP_ENABLED, 1, true);
-        view.setUint32(ADAPTER_INFO.CURRENT_IP_ADDRESS, at + ADAPTER_INFO.IP_ADDRESS_LIST, true);
+        const record = new Uint8Array(INFO.SIZE);
+        const port = bufferPort(record, pointerSize);
+        record.set(ascii(NAME), INFO.AdapterName);
+        record.set(ascii(DESCRIPTION), INFO.Description);
+        port.set32(INFO.ComboIndex, INDEX);
+        port.set32(INFO.AddressLength, HARDWARE_ADDRESS.length);
+        record.set(HARDWARE_ADDRESS, INFO.Address);
+        port.set32(INFO.Index, INDEX);
+        port.set32(INFO.Type, MIB_IF_TYPE_ETHERNET);
+        port.set32(INFO.DhcpEnabled, 1);
+        port.setPtr(INFO.CurrentIpAddress, at + INFO.IpAddressList);
         const own = (host.localAddress?.() ?? 0) >>> 0;
         const online = own !== 0 && own >>> 24 !== LOOPBACK_NET;
-        const list = ADAPTER_INFO.IP_ADDRESS_LIST;
+        const list = INFO.IpAddressList;
         record.set(ascii(online ? dotted(own) : '0.0.0.0'), list + IP_ADDRESS);
         record.set(ascii(online ? '255.255.255.0' : '0.0.0.0'), list + IP_MASK);
-        for (const empty of [ADAPTER_INFO.GATEWAY_LIST, ADAPTER_INFO.DHCP_SERVER,
-            ADAPTER_INFO.PRIMARY_WINS_SERVER, ADAPTER_INFO.SECONDARY_WINS_SERVER])
+        for (const empty of [INFO.GatewayList, INFO.DhcpServer, INFO.PrimaryWinsServer,
+            INFO.SecondaryWinsServer])
         {
             record.set(ascii('0.0.0.0'), empty + IP_ADDRESS);
             record.set(ascii('0.0.0.0'), empty + IP_MASK);
@@ -265,8 +270,9 @@ export function createIphlpapiFunctions(host){
     const luidOf = one=>(BigInt(one.type) << 48n) | (BigInt(one.index) << 24n);
 
     /**
-     * A block laid out at offsets from its start, its pointers made absolute
-     * once the start is known.
+     * A block laid out at offsets from its start, each piece written through
+     * a port at the process's width, its pointers made absolute once the
+     * start is known.
      */
     const layout = ()=>{
         /** @type {{ at: number, bytes: Uint8Array }[]} */
@@ -287,10 +293,10 @@ export function createIphlpapiFunctions(host){
                 return at;
             },
             /** @param {number} at */
-            view(at){
+            port(at){
                 const piece = /** @type {{ at: number, bytes: Uint8Array }} */ (
                     pieces.find(one=>one.at === at));
-                return new DataView(piece.bytes.buffer);
+                return bufferPort(piece.bytes, pointerSize);
             },
             /** @param {number} field @param {number} target */
             point(field, target){
@@ -303,10 +309,10 @@ export function createIphlpapiFunctions(host){
                 {
                     out.set(piece.bytes, piece.at);
                 }
-                const view = new DataView(out.buffer);
+                const port = bufferPort(out, pointerSize);
                 for (const [field, target] of pointers)
                 {
-                    view.setUint32(field, base + target, true);
+                    port.setPtr(field, base + target);
                 }
                 return out;
             },
@@ -314,28 +320,28 @@ export function createIphlpapiFunctions(host){
     };
 
     /**
-     * A sockaddr_in for `address` laid into `block`, its SOCKET_ADDRESS at
-     * `field` pointing to it.
+     * A sockaddr_in for `address` laid into `block`, the SOCKET_ADDRESS at
+     * `field` of the entry at `owner` pointing to it.
      *
-     * @param {ReturnType<typeof layout>} block @param {number} field
-     * @param {number} owner @param {number} address
+     * @param {ReturnType<typeof layout>} block @param {number} owner @param {number} field
+     * @param {number} address
      */
     const socketAddress = (block, owner, field, address)=>{
         const at = block.reserve(SOCKADDR_IN_SIZE);
-        const view = block.view(at);
-        view.setUint16(0, AF_INET, true);
-        view.setUint32(4, address, false);
-        block.point(owner + field, at);
-        block.view(owner).setUint32(field + 4, SOCKADDR_IN_SIZE, true);
+        const port = block.port(at);
+        port.set16(0, AF_INET);
+        port.set32(4, fromIpAddr(address));
+        block.point(owner + field + SOCKADDR, at);
+        block.port(owner).set32(field + SOCKADDR_LENGTH, SOCKADDR_IN_SIZE);
     };
 
     /** A wide string with its terminator, laid into `block`. @param {ReturnType<typeof layout>} block @param {string} text */
     const wideIn = (block, text)=>{
         const at = block.reserve(text.length * 2 + 2, 2);
-        const view = block.view(at);
+        const port = block.port(at);
         for (let i = 0; i < text.length; i++)
         {
-            view.setUint16(i * 2, text.charCodeAt(i), true);
+            port.set16(i * 2, text.charCodeAt(i));
         }
         return at;
     };
@@ -347,88 +353,77 @@ export function createIphlpapiFunctions(host){
      */
     const adapterAddresses = flags=>{
         const block = layout();
+        const A = ADDRESSES;
         let previous = -1;
         for (const one of interfaces())
         {
-            const at = block.reserve(ADAPTER_ADDRESSES.SIZE, 8);
+            const at = block.reserve(A.SIZE, 8);
             if (previous >= 0)
             {
-                block.point(previous + ADAPTER_ADDRESSES.NEXT, at);
+                block.point(previous + A.Next, at);
             }
             previous = at;
-            const view = block.view(at);
-            view.setUint32(ADAPTER_ADDRESSES.LENGTH, ADAPTER_ADDRESSES.SIZE, true);
-            view.setUint32(ADAPTER_ADDRESSES.IF_INDEX, one.index, true);
+            const port = block.port(at);
+            port.set32(A.Length, A.SIZE);
+            port.set32(A.IfIndex, one.index);
             const name = block.reserve(one.guid.length + 1);
-            pieceText(block, name, one.guid);
-            block.point(at + ADAPTER_ADDRESSES.ADAPTER_NAME, name);
+            block.port(name).setBytes(0, ascii(one.guid));
+            block.point(at + A.AdapterName, name);
             if (one.address !== null && (flags & GAA_FLAG_SKIP_UNICAST) === 0)
             {
-                const unicast = block.reserve(UNICAST.SIZE, 8);
-                const entry = block.view(unicast);
-                entry.setUint32(0, UNICAST.SIZE, true);
-                socketAddress(block, unicast, UNICAST.SOCKADDR, one.address);
+                const U = UNICAST_AT;
+                const unicast = block.reserve(U.SIZE, 8);
+                const entry = block.port(unicast);
+                entry.set32(U.Length, U.SIZE);
+                socketAddress(block, unicast, U.Address, one.address);
                 // Manual and well known on the loopback; the adapter's lease is DHCP's.
-                entry.setUint32(UNICAST.PREFIX_ORIGIN, one.dhcp ? 3 : 2, true);
-                entry.setUint32(UNICAST.SUFFIX_ORIGIN, one.dhcp ? 3 : 2, true);
-                entry.setUint32(UNICAST.DAD_STATE, 4, true);
-                for (const field of [UNICAST.VALID_LIFETIME, UNICAST.PREFERRED_LIFETIME,
-                    UNICAST.LEASE_LIFETIME])
+                entry.set32(U.PrefixOrigin, one.dhcp ? 3 : 2);
+                entry.set32(U.SuffixOrigin, one.dhcp ? 3 : 2);
+                entry.set32(U.DadState, 4);
+                for (const field of [U.ValidLifetime, U.PreferredLifetime, U.LeaseLifetime])
                 {
-                    entry.setUint32(field, 0xffffffff, true);
+                    entry.set32(field, 0xffffffff);
                 }
-                entry.setUint8(UNICAST.ON_LINK_PREFIX_LENGTH, one.prefix);
-                block.point(at + ADAPTER_ADDRESSES.FIRST_UNICAST, unicast);
+                entry.set8(U.OnLinkPrefixLength, one.prefix);
+                block.point(at + A.FirstUnicastAddress, unicast);
             }
             if (one.address !== null && (flags & GAA_FLAG_INCLUDE_PREFIX) !== 0)
             {
                 // The on-link network, the address itself and the network's
                 // broadcast address, as Windows lists an IPv4 interface's.
+                const P = PREFIX_AT;
                 const mask = one.prefix === 0 ? 0 : (0xffffffff << (32 - one.prefix)) >>> 0;
                 const network = (one.address & mask) >>> 0;
                 let last = -1;
                 for (const [address, length] of [[network, one.prefix], [one.address, 32],
                     [(network | ~mask) >>> 0, 32]])
                 {
-                    const prefix = block.reserve(PREFIX.SIZE, 8);
-                    block.view(prefix).setUint32(0, PREFIX.SIZE, true);
-                    socketAddress(block, prefix, PREFIX.SOCKADDR, address);
-                    block.view(prefix).setUint32(PREFIX.PREFIX_LENGTH, length, true);
-                    block.point(last < 0 ? at + ADAPTER_ADDRESSES.FIRST_PREFIX
-                        : last + PREFIX.NEXT, prefix);
+                    const prefix = block.reserve(P.SIZE, 8);
+                    block.port(prefix).set32(P.Length, P.SIZE);
+                    socketAddress(block, prefix, P.Address, address);
+                    block.port(prefix).set32(P.PrefixLength, length);
+                    block.point(last < 0 ? at + A.FirstPrefix : last + P.Next, prefix);
                     last = prefix;
                 }
             }
-            block.point(at + ADAPTER_ADDRESSES.DNS_SUFFIX, wideIn(block, ''));
-            block.point(at + ADAPTER_ADDRESSES.DESCRIPTION, wideIn(block, one.description));
-            block.point(at + ADAPTER_ADDRESSES.FRIENDLY_NAME,
+            block.point(at + A.DnsSuffix, wideIn(block, ''));
+            block.point(at + A.Description, wideIn(block, one.description));
+            block.point(at + A.FriendlyName,
                 wideIn(block, (flags & GAA_FLAG_SKIP_FRIENDLY_NAME) === 0 ? one.alias : ''));
-            one.physical.forEach((byte, i)=>view.setUint8(ADAPTER_ADDRESSES.PHYSICAL_ADDRESS + i,
-                byte));
-            view.setUint32(ADAPTER_ADDRESSES.PHYSICAL_ADDRESS_LENGTH, one.physical.length, true);
-            view.setUint32(ADAPTER_ADDRESSES.FLAGS, one.flags, true);
-            view.setUint32(ADAPTER_ADDRESSES.MTU, one.mtu, true);
-            view.setUint32(ADAPTER_ADDRESSES.IF_TYPE, one.type, true);
-            view.setUint32(ADAPTER_ADDRESSES.OPER_STATUS,
-                one.up ? IF_OPER_STATUS_UP : IF_OPER_STATUS_DOWN, true);
-            view.setBigUint64(ADAPTER_ADDRESSES.TRANSMIT_SPEED, BigInt(one.speed), true);
-            view.setBigUint64(ADAPTER_ADDRESSES.RECEIVE_SPEED, BigInt(one.speed), true);
-            view.setUint32(ADAPTER_ADDRESSES.IPV4_METRIC, one.metric, true);
-            view.setBigUint64(ADAPTER_ADDRESSES.LUID, luidOf(one), true);
-            view.setUint32(ADAPTER_ADDRESSES.CONNECTION_TYPE, NET_IF_CONNECTION_DEDICATED, true);
+            port.setBytes(A.PhysicalAddress, Uint8Array.from(one.physical));
+            port.set32(A.PhysicalAddressLength, one.physical.length);
+            port.set32(A.Flags, one.flags);
+            port.set32(A.Mtu, one.mtu);
+            port.set32(A.IfType, one.type);
+            port.set32(A.OperStatus, one.up ? IF_OPER_STATUS_UP : IF_OPER_STATUS_DOWN);
+            port.set64(A.TransmitLinkSpeed, one.speed);
+            port.set64(A.ReceiveLinkSpeed, one.speed);
+            port.set32(A.Ipv4Metric, one.metric);
+            port.set64(A.Luid, luidOf(one));
+            port.set32(A.ConnectionType, NET_IF_CONNECTION_DEDICATED);
         }
         return block;
     };
-
-    /** ASCII text with its terminator into a piece already reserved. */
-    /** @param {ReturnType<typeof layout>} block @param {number} at @param {string} text */
-    function pieceText(block, at, text){
-        const view = block.view(at);
-        for (let i = 0; i < text.length; i++)
-        {
-            view.setUint8(i, text.charCodeAt(i) & 0x7f);
-        }
-    }
 
     /**
      * An interface's MIB_IF_ROW2.
@@ -554,9 +549,9 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (wholeAddress(info) === 0 || readU32(wholeAddress(size)) < ADAPTER_INFO.SIZE)
+                if (wholeAddress(info) === 0 || readU32(wholeAddress(size)) < INFO.SIZE)
                 {
-                    writeU32(wholeAddress(size), ADAPTER_INFO.SIZE);
+                    writeU32(wholeAddress(size), INFO.SIZE);
                     return ERROR_BUFFER_OVERFLOW;
                 }
                 guest.setBytes(wholeAddress(info), adapter(wholeAddress(info)));
@@ -782,9 +777,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                // IPAddr is the address as it sits in memory: the first octet low.
-                const address = (((destination & 0xff) << 24) | ((destination >>> 8 & 0xff) << 16)
-                    | ((destination >>> 16 & 0xff) << 8) | (destination >>> 24 & 0xff)) >>> 0;
+                const address = fromIpAddr(destination);
                 const own = (host.localAddress?.() ?? 0) >>> 0;
                 if (address >>> 24 === LOOPBACK_NET || (address === own && connected()))
                 {
@@ -882,7 +875,7 @@ export function createIphlpapiFunctions(host){
         IpRenewAddress: {
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([map])=>((map >>> 0) === 0 || readU32(wholeAddress(map)) !== INDEX
+            handler: ([map])=>(map === 0 || readU32(wholeAddress(map)) !== INDEX
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),
         },
     };
