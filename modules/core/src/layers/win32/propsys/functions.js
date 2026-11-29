@@ -18,9 +18,9 @@
  * capitals; a GUID as a string is its braced uppercase form.
  */
 
-import { formatGuid, parseGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
+import { parseGuid } from '../../../system/guid.js';
+import { struct, union } from '../../../system/layout.js';
+import { safeArrayLayout } from '../common/safearray.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -48,6 +48,14 @@ const RANGE = Object.freeze({
     I32: [-(1n << 31n), (1n << 31n) - 1n], U32: [0n, (1n << 32n) - 1n],
     I64: [-(1n << 63n), (1n << 63n) - 1n], U64: [0n, (1n << 64n) - 1n],
 });
+
+/**
+ * PROPVARIANT as propidlbase.h declares it: the type and three reserved
+ * words, then the value - a scalar, a pointer, or a counted vector (a BLOB,
+ * a CA*) whose elements' pointer follows its count. A VARIANT is the same.
+ */
+const PROPVARIANT = struct([['vt', 'u16'], [null, 'u16', 3],
+    [null, union([['value', 'u64'], [['cElems', 'u32'], ['pElems', 'ptr']]])]]);
 
 /**
  * A string read as a whole integer, as strtoll with base 0 reads one, or
@@ -86,8 +94,7 @@ function roundEven(value){
 
 /**
  * @typedef {Object} PropsysHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} heap
  *     The task allocator's heap: CoTaskMemFree and PropVariantClear free what is made in it.
  * @property {(text: string) => number | Promise<number>} [bstr]  a BSTR holding the text, or 0
@@ -102,62 +109,35 @@ function roundEven(value){
  * @param {PropsysHost} host
  */
 export function createPropsysFunctions(host){
-    /** @param {number} at */
-    const u16 = at=>{
-        const b = host.readMemory(wholeAddress(at), 2);
-        return b[0] | b[1] << 8;
-    };
-    /** @param {number} at */
-    const u32 = at=>{
-        const b = host.readMemory(wholeAddress(at), 4);
-        return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0;
-    };
-    /** @param {number} at */
-    const view = at=>{
-        const bytes = host.readMemory(wholeAddress(at), 8).slice();
-        return new DataView(bytes.buffer);
-    };
-    /** @param {number} at @param {Uint8Array} bytes */
-    const put = (at, bytes)=>host.writeMemory(wholeAddress(at), bytes);
-    /** @param {number} at @param {number[]} words */
-    const putU32s = (at, words)=>put(at,
-        new Uint8Array(Uint32Array.from(words.map(w=>w >>> 0)).buffer));
-    /** A NUL-ended string, narrow or wide. @param {number} at @param {boolean} wide */
-    const text = (at, wide)=>{
-        const width = wide ? 2 : 1;
-        let out = '';
-        for (let address = wholeAddress(at); out.length < 32768;)
-        {
-            const bytes = host.readMemory(address, 0x1000 - (address & 0xfff));
-            for (let i = 0; i + width <= bytes.length; i += width)
-            {
-                const unit = wide ? bytes[i] | bytes[i + 1] << 8 : bytes[i];
-                if (unit === 0)
-                {
-                    return out;
-                }
-                out += String.fromCharCode(unit);
-            }
-            address += bytes.length;
-        }
-        return out;
-    };
+    const { guest } = host;
+    const PV = PROPVARIANT.at(guest.pointerSize);
+    const { BOUNDS } = safeArrayLayout(guest.pointerSize);
     /** Task memory holding the bytes, or 0. @param {Uint8Array} bytes */
     const taskCopy = bytes=>{
-        const at = wholeAddress(host.heap.allocate(Math.max(bytes.length, 1)));
+        const at = host.heap.allocate(Math.max(bytes.length, 1));
         if (at !== 0 && bytes.length > 0)
         {
-            put(at, bytes);
+            guest.setBytes(at, bytes);
         }
         return at;
     };
-    /** A PROPVARIANT's (or VARIANT's) first 16 bytes. @param {number} vt @param {number[]} value */
-    const record = (vt, value)=>{
-        const bytes = new Uint8Array(16);
-        const v = new DataView(bytes.buffer);
-        v.setUint16(0, vt, true);
-        value.forEach((word, i)=>v.setUint32(8 + i * 4, word >>> 0, true));
-        return bytes;
+    /** A UTF-16 copy of the text in task memory, or 0. @param {string} text */
+    const taskText = text=>{
+        const at = host.heap.allocate((text.length + 1) * 2);
+        if (at !== 0)
+        {
+            guest.setText(at, text, true);
+        }
+        return at;
+    };
+    /**
+     * A record of a type, emptied, the value its caller writes then.
+     *
+     * @param {number} out @param {number} vt
+     */
+    const empty = (out, vt)=>{
+        guest.fill(out, 0, PV.SIZE);
+        guest.set16(out, vt);
     };
 
     /**
@@ -168,8 +148,8 @@ export function createPropsysFunctions(host){
      * @returns {{ integer: bigint } | { real: number } | { string: string | null } | null}
      */
     const valueOf = at=>{
-        const vt = u16(at);
-        const v = view(at + 8);
+        const vt = guest.u16(at);
+        const v = new DataView(guest.snapshot(at + PV.value, 8).buffer);
         switch (vt)
         {
             case VT.EMPTY:
@@ -198,14 +178,10 @@ export function createPropsysFunctions(host){
             case VT.R8:
                 return { real: v.getFloat64(0, true) };
             case VT.LPWSTR:
-            case VT.BSTR: {
-                const pointer = v.getUint32(0, true);
-                return { string: pointer === 0 ? null : text(pointer, true) };
-            }
-            case VT.LPSTR: {
-                const pointer = v.getUint32(0, true);
-                return { string: pointer === 0 ? null : text(pointer, false) };
-            }
+            case VT.BSTR:
+                return { string: guest.optionalText(guest.ptr(at + PV.value), true) };
+            case VT.LPSTR:
+                return { string: guest.optionalText(guest.ptr(at + PV.value), false) };
             default:
                 return null;
         }
@@ -258,28 +234,22 @@ export function createPropsysFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([pv, out])=>{
-            if ((pv >>> 0) === 0 || (out >>> 0) === 0)
+            if (!pv || !out)
             {
                 return E_INVALIDARG;
             }
             const { hr, value } = integerOf(pv, range);
             if (hr === S_OK)
             {
-                const word = new Uint8Array(bytes);
-                const v = new DataView(word.buffer);
                 if (bytes === 8)
                 {
-                    v.setBigUint64(0, BigInt.asUintN(64, value), true);
-                }
-                else if (bytes === 4)
-                {
-                    v.setUint32(0, Number(BigInt.asUintN(32, value)), true);
+                    guest.set64(out, BigInt.asUintN(64, value));
                 }
                 else
                 {
-                    v.setUint16(0, Number(BigInt.asUintN(16, value)), true);
+                    const word = Number(BigInt.asUintN(32, value));
+                    (bytes === 4 ? guest.set32 : guest.set16)(out, word);
                 }
-                put(out, word);
             }
             return hr;
         },
@@ -295,7 +265,7 @@ export function createPropsysFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([pv, fallback])=>{
-            if ((pv >>> 0) === 0)
+            if (!pv)
             {
                 return fallback;
             }
@@ -311,9 +281,9 @@ export function createPropsysFunctions(host){
      * @returns {{ hr: number, value: boolean }}
      */
     const booleanOf = at=>{
-        if (u16(at) === VT.BOOL)
+        if (guest.u16(at) === VT.BOOL)
         {
-            return { hr: S_OK, value: u16(at + 8) === VARIANT_TRUE };
+            return { hr: S_OK, value: guest.u16(at + PV.value) === VARIANT_TRUE };
         }
         const held = valueOf(at);
         if (held && 'integer' in held)
@@ -358,7 +328,7 @@ export function createPropsysFunctions(host){
         }
         if (held && 'integer' in held)
         {
-            return { hr: S_OK, value: u16(at) === VT.EMPTY ? '' : held.integer.toString() };
+            return { hr: S_OK, value: guest.u16(at) === VT.EMPTY ? '' : held.integer.toString() };
         }
         return { hr: DISP_E_TYPEMISMATCH, value: '' };
     };
@@ -368,16 +338,25 @@ export function createPropsysFunctions(host){
      * could not be.
      *
      * @param {number} out @param {number} vt @param {number | Promise<number>} made
-     * @param {(at: number) => number[]} [words]
+     * @param {number} [count]  a vector's: its count, then what was made as its elements
      */
-    const recordOf = (out, vt, made, words = at=>[at])=>{
+    const recordOf = (out, vt, made, count)=>{
         /** @param {number} at */
         const write = at=>{
-            if ((at >>> 0) === 0)
+            if (!at)
             {
                 return E_OUTOFMEMORY;
             }
-            put(out, record(vt, words(at)));
+            empty(out, vt);
+            if (count === undefined)
+            {
+                guest.setPtr(out + PV.value, at);
+            }
+            else
+            {
+                guest.set32(out + PV.cElems, count);
+                guest.setPtr(out + PV.pElems, at);
+            }
             return S_OK;
         };
         return typeof made === 'number' ? write(made) : made.then(write);
@@ -385,31 +364,31 @@ export function createPropsysFunctions(host){
 
     /** @param {number} at */
     const isEmpty = at=>{
-        const vt = u16(at);
+        const vt = guest.u16(at);
         if (vt === VT.EMPTY || vt === VT.NULL)
         {
             return true;
         }
         if (vt === VT.CLSID)
         {
-            return u32(at + 8) === 0;
+            return guest.ptr(at + PV.value) === 0;
         }
         if ((vt & VT.VECTOR) !== 0)
         {
-            return u32(at + 8) === 0;
+            return guest.u32(at + PV.cElems) === 0;
         }
         if ((vt & VT.ARRAY) !== 0)
         {
-            // SAFEARRAY: cDims, then rgsabound's element counts from 16 on.
-            const array = u32(at + 8);
+            const array = guest.ptr(at + PV.value);
             if (array === 0)
             {
                 return true;
             }
-            const dims = u16(array);
+            const dims = guest.u16(array);
             for (let i = 0; i < dims; i++)
             {
-                if (u32(array + 16 + i * 8) === 0)
+                // Each SAFEARRAYBOUND is a count and a lower bound, 8 bytes.
+                if (guest.u32(array + BOUNDS + i * 8) === 0)
                 {
                     return true;
                 }
@@ -451,7 +430,7 @@ export function createPropsysFunctions(host){
         {
             return emptyA && emptyB ? 0 : emptyA === greater ? 1 : -1;
         }
-        const vt = u16(a);
+        const vt = guest.u16(a);
         const range = RANGE_OF.get(vt);
         if (range)
         {
@@ -485,16 +464,19 @@ export function createPropsysFunctions(host){
         }
         if (vt === VT.CLSID)
         {
-            const left = host.readMemory(u32(a + 8), 16);
+            const left = guest.snapshot(guest.ptr(a + PV.value), 16);
             const held = valueOf(b);
-            const right = u16(b) === VT.CLSID ? host.readMemory(u32(b + 8), 16)
+            const right = guest.u16(b) === VT.CLSID ? guest.snapshot(guest.ptr(b + PV.value), 16)
                 : held && 'string' in held && held.string !== null ? parseGuid(held.string) : null;
             return right ? bytesOrder(left, right) : -1;
         }
-        if (vt === (VT.VECTOR | VT.UI1) && u16(b) === vt)
+        if (vt === (VT.VECTOR | VT.UI1) && guest.u16(b) === vt)
         {
-            const bytesAt = (/** @type {number} */ at)=>(u32(at + 8) === 0 ? new Uint8Array(0)
-                : host.readMemory(u32(at + 12), u32(at + 8)));
+            const bytesAt = (/** @type {number} */ at)=>{
+                const count = guest.u32(at + PV.cElems);
+                return count === 0 ? new Uint8Array(0)
+                    : guest.snapshot(guest.ptr(at + PV.pElems), count);
+            };
             return bytesOrder(bytesAt(a), bytesAt(b));
         }
         return -1;
@@ -506,7 +488,7 @@ export function createPropsysFunctions(host){
          *     PROPVAR_COMPARE_UNIT, PROPVAR_COMPARE_FLAGS)
          */
         PropVariantCompareEx: { argBytes: 16,
-            handler: (/** @type {number[]} */ [a, b, , flags])=>compare(wholeAddress(a), wholeAddress(b), flags) },
+            handler: (/** @type {number[]} */ [a, b, , flags])=>compare(a, b, flags) },
 
         PropVariantToInt16: toInteger(RANGE.I16, 2),
         PropVariantToUInt16: toInteger(RANGE.U16, 2),
@@ -519,7 +501,7 @@ export function createPropsysFunctions(host){
 
         /** HRESULT PropVariantToDouble(REFPROPVARIANT, DOUBLE *) */
         PropVariantToDouble: { argBytes: 8, handler: (/** @type {number[]} */ [pv, out])=>{
-            if ((pv >>> 0) === 0 || wholeAddress(out) === 0)
+            if (!pv || !out)
             {
                 return E_INVALIDARG;
             }
@@ -543,26 +525,24 @@ export function createPropsysFunctions(host){
             {
                 return DISP_E_TYPEMISMATCH;
             }
-            const bytes = new Uint8Array(8);
-            new DataView(bytes.buffer).setFloat64(0, value, true);
-            put(out, bytes);
+            guest.setF64(out, value);
             return S_OK;
         } },
 
         /** HRESULT PropVariantToBoolean(REFPROPVARIANT, BOOL *): FALSE on any failure. */
         PropVariantToBoolean: { argBytes: 8, handler: (/** @type {number[]} */ [pv, out])=>{
-            if ((pv >>> 0) === 0 || wholeAddress(out) === 0)
+            if (!pv || !out)
             {
                 return E_INVALIDARG;
             }
             const { hr, value } = booleanOf(pv);
-            putU32s(out, [value ? 1 : 0]);
+            guest.set32(out, value ? 1 : 0);
             return hr;
         } },
         /** BOOL PropVariantToBooleanWithDefault(REFPROPVARIANT, BOOL) */
         PropVariantToBooleanWithDefault: { argBytes: 8,
             handler: (/** @type {number[]} */ [pv, fallback])=>{
-                if ((pv >>> 0) === 0)
+                if (!pv)
                 {
                     return fallback;
                 }
@@ -576,74 +556,72 @@ export function createPropsysFunctions(host){
          * answered STRSAFE_E_INSUFFICIENT_BUFFER.
          */
         PropVariantToString: { argBytes: 12, handler: (/** @type {number[]} */ [pv, buffer, cch])=>{
-            if ((pv >>> 0) === 0 || wholeAddress(buffer) === 0 || (cch >>> 0) === 0)
+            if (!pv || !buffer || (cch >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
             const { hr, value } = stringOf(pv);
             if (hr !== S_OK)
             {
-                put(buffer, new Uint8Array(2));
+                guest.set16(buffer, 0);
                 return hr;
             }
-            const fits = value.length < (cch >>> 0);
-            put(buffer, utf16z(fits ? value : value.slice(0, (cch >>> 0) - 1)));
-            return fits ? S_OK : INSUFFICIENT_BUFFER;
+            guest.setText(buffer, value, true, cch >>> 0);
+            return value.length < (cch >>> 0) ? S_OK : INSUFFICIENT_BUFFER;
         } },
         /** HRESULT PropVariantToStringAlloc(REFPROPVARIANT, PWSTR *) */
         PropVariantToStringAlloc: { argBytes: 8, handler: (/** @type {number[]} */ [pv, out])=>{
-            if ((pv >>> 0) === 0 || wholeAddress(out) === 0)
+            if (!pv || !out)
             {
                 return E_INVALIDARG;
             }
             const { hr, value } = stringOf(pv);
             if (hr !== S_OK)
             {
-                putU32s(out, [0]);
+                guest.setPtr(out, 0);
                 return hr;
             }
-            const copy = taskCopy(utf16z(value));
-            putU32s(out, [copy]);
+            const copy = taskText(value);
+            guest.setPtr(out, copy);
             return copy === 0 ? E_OUTOFMEMORY : S_OK;
         } },
 
         /** HRESULT InitPropVariantFromGUIDAsString(REFGUID, PROPVARIANT *) */
         InitPropVariantFromGUIDAsString: { argBytes: 8,
             handler: (/** @type {number[]} */ [guid, out])=>{
-                if ((guid >>> 0) === 0)
+                if (!guid)
                 {
                     return E_FAIL;
                 }
-                return recordOf(out, VT.LPWSTR,
-                    taskCopy(utf16z(formatGuid(host.readMemory(wholeAddress(guid), 16)))));
+                return recordOf(out, VT.LPWSTR, taskText(guest.guid(guid)));
             } },
         /** HRESULT InitVariantFromGUIDAsString(REFGUID, VARIANT *) */
         InitVariantFromGUIDAsString: { argBytes: 8,
             handler: (/** @type {number[]} */ [guid, out])=>{
-                if ((guid >>> 0) === 0)
+                if (!guid)
                 {
                     return E_FAIL;
                 }
-                const made = host.bstr?.(formatGuid(host.readMemory(wholeAddress(guid), 16))) ?? 0;
+                const made = host.bstr?.(guest.guid(guid)) ?? 0;
                 return recordOf(out, VT.BSTR, made);
             } },
         /** HRESULT InitPropVariantFromBuffer(const void *, UINT, PROPVARIANT *) */
         InitPropVariantFromBuffer: { argBytes: 12,
             handler: (/** @type {number[]} */ [data, size, out])=>{
                 const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                    : host.readMemory(wholeAddress(data), size >>> 0).slice();
-                return recordOf(out, VT.VECTOR | VT.UI1, taskCopy(bytes), at=>[bytes.length, at]);
+                    : guest.snapshot(data, size >>> 0);
+                return recordOf(out, VT.VECTOR | VT.UI1, taskCopy(bytes), bytes.length);
             } },
         /** HRESULT InitVariantFromBuffer(const void *, UINT, VARIANT *) */
         InitVariantFromBuffer: { argBytes: 12,
             handler: (/** @type {number[]} */ [data, size, out])=>{
                 const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                    : host.readMemory(wholeAddress(data), size >>> 0).slice();
+                    : guest.snapshot(data, size >>> 0);
                 return recordOf(out, VT.ARRAY | VT.UI1, host.byteArray?.(bytes) ?? 0);
             } },
         /** HRESULT InitPropVariantFromCLSID(REFCLSID, PROPVARIANT *) */
         InitPropVariantFromCLSID: { argBytes: 8, handler: (/** @type {number[]} */ [clsid, out])=>
-            recordOf(out, VT.CLSID, taskCopy(host.readMemory(wholeAddress(clsid), 16).slice())) },
+            recordOf(out, VT.CLSID, taskCopy(guest.snapshot(clsid, 16))) },
         /**
          * HRESULT InitPropVariantFromStringVector(PCWSTR *strings, ULONG count, PROPVARIANT *):
          * each string copied, the vector a pointer even when it is empty.
@@ -651,7 +629,8 @@ export function createPropsysFunctions(host){
         InitPropVariantFromStringVector: { argBytes: 12,
             handler: (/** @type {number[]} */ [strings, count, out])=>{
                 const n = count >>> 0;
-                const vector = wholeAddress(host.heap.allocate(Math.max(n * 4, 1)));
+                const step = guest.pointerSize;
+                const vector = host.heap.allocate(Math.max(n * step, 1));
                 if (vector === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -660,8 +639,7 @@ export function createPropsysFunctions(host){
                 const copies = [];
                 for (let i = 0; i < n; i++)
                 {
-                    const copy = taskCopy(utf16z(text(u32(wholeAddress(strings) + i * 4),
-                        true)));
+                    const copy = taskText(guest.wstr(guest.ptr(strings + i * step)));
                     if (copy === 0)
                     {
                         copies.forEach(at=>host.heap.free(at));
@@ -670,12 +648,8 @@ export function createPropsysFunctions(host){
                     }
                     copies.push(copy);
                 }
-                if (n > 0)
-                {
-                    putU32s(vector, copies);
-                }
-                put(out, record(VT.VECTOR | VT.LPWSTR, [n, vector]));
-                return S_OK;
+                copies.forEach((copy, i)=>guest.setPtr(vector + i * step, copy));
+                return recordOf(out, VT.VECTOR | VT.LPWSTR, vector, n);
             } },
         /**
          * HRESULT InitVariantFromFileTime(const FILETIME *, VARIANT *): a
@@ -686,15 +660,14 @@ export function createPropsysFunctions(host){
             const write = date=>{
                 if (date === null)
                 {
-                    put(out, new Uint8Array(16));
+                    guest.fill(out, 0, PV.SIZE);
                     return E_INVALIDARG;
                 }
-                const bytes = record(VT.DATE, []);
-                new DataView(bytes.buffer).setFloat64(8, date, true);
-                put(out, bytes);
+                empty(out, VT.DATE);
+                guest.setF64(out + PV.value, date);
                 return S_OK;
             };
-            const date = host.fileTimeToDate?.(wholeAddress(time)) ?? null;
+            const date = host.fileTimeToDate?.(time) ?? null;
             return date !== null && typeof date === 'object' ? date.then(write) : write(date);
         } },
     };

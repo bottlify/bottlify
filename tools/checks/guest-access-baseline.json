@@ -430,12 +430,6 @@
    "accessor dword": 1,
    "accessor u32": 1
   },
-  "win32/propsys/functions.js": {
-   "accessor putU32s": 1,
-   "accessor u16": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 4
-  },
   "win32/quartz/mapper.js": {
    "accessor word": 1
   },

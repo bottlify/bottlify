@@ -5826,7 +5826,7 @@ export function createWin32Module(){
                 'mfplat.dll': ()=>mediaFoundation.table,
                 'mfreadwrite.dll': ()=>mfReadWrite.table,
                 'propsys.dll': ()=>createPropsysFunctions({
-                    readMemory, writeMemory, heap,
+                    guest, heap,
                     bstr: text=>{
                         const at = heap.allocate((text.length + 1) * 2);
                         guest.writeWide(at, text);
