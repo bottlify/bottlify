@@ -14,10 +14,11 @@
  * program releases to zero frees the structure.
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /** cef_base_ref_counted_t: size_t size and four calls. */
-export const BASE_SIZE = 20;
+export const CEF_BASE = struct([['size', 'ptr'], ['add_ref', 'ptr'], ['release', 'ptr'],
+    ['has_one_ref', 'ptr'], ['has_at_least_one_ref', 'ptr']]);
 
 /**
  * @typedef {Object} CefMethod
@@ -37,7 +38,7 @@ export const BASE_SIZE = 20;
  *     => number} register  A stdcall handler placed in guest code; its address.
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} [free]
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  */
 
 /**
@@ -47,20 +48,14 @@ export function createCefObjects(host){
     /** @type {Map<number, { state: any, refs: number, type: string }>} */
     const live = new Map();
 
-    /** @param {number} address @param {number[]} words */
-    const writeWords = (address, words)=>{
-        const bytes = new Uint8Array(words.length * 4);
-        const view = new DataView(bytes.buffer);
-        words.forEach((word, i)=>view.setUint32(i * 4, word >>> 0, true));
-        host.writeMemory(address, bytes);
-    };
+    const { guest } = host;
 
     /** The four reference calls every type shares. */
     let base = /** @type {number[] | null} */ (null);
     const baseCalls = ()=>{
         base ??= [
             host.register('cef_base.add_ref', { argBytes: 4, handler: ([self])=>{
-                const entry = live.get(self >>> 0);
+                const entry = live.get(self);
                 if (entry)
                 {
                     entry.refs++;
@@ -68,19 +63,19 @@ export function createCefObjects(host){
                 return 0;
             } }),
             host.register('cef_base.release', { argBytes: 4, handler: ([self])=>{
-                const entry = live.get(self >>> 0);
+                const entry = live.get(self);
                 if (!entry || --entry.refs > 0)
                 {
                     return 0;
                 }
-                live.delete(self >>> 0);
-                host.free?.(self >>> 0);
+                live.delete(self);
+                host.free?.(self);
                 return 1;
             } }),
             host.register('cef_base.has_one_ref', { argBytes: 4,
-                handler: ([self])=>(live.get(self >>> 0)?.refs === 1 ? 1 : 0) }),
+                handler: ([self])=>(live.get(self)?.refs === 1 ? 1 : 0) }),
             host.register('cef_base.has_at_least_one_ref', { argBytes: 4,
-                handler: ([self])=>((live.get(self >>> 0)?.refs ?? 0) >= 1 ? 1 : 0) }),
+                handler: ([self])=>((live.get(self)?.refs ?? 0) >= 1 ? 1 : 0) }),
         ];
         return base;
     };
@@ -105,7 +100,7 @@ export function createCefObjects(host){
 
                 ...method.structs ? { structs: method.structs } : {},
                 handler: args=>{
-                    const self = args[0] >>> 0;
+                    const self = args[0];
                     return method.handler(live.get(self)?.state, args.slice(1), self);
                 },
             })));
@@ -131,14 +126,17 @@ export function createCefObjects(host){
          */
         make(type, state){
             const methods = addressesOf(type);
-            const size = BASE_SIZE + methods.length * 4;
-            const at = wholeAddress(host.allocate(size));
-            writeWords(at, [size, ...baseCalls(), ...methods]);
+            // The base's five words and the type's calls after them, each a pointer.
+            const words = [0, ...baseCalls(), ...methods];
+            const size = words.length * guest.pointerSize;
+            words[0] = size;
+            const at = host.allocate(size);
+            words.forEach((word, i)=>guest.setPtr(at + i * guest.pointerSize, word));
             live.set(at, { state, refs: 1, type });
             return at;
         },
 
         /** @param {number} address */
-        stateOf: address=>live.get(address >>> 0)?.state,
+        stateOf: address=>live.get(address)?.state,
     };
 }

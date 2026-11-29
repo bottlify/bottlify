@@ -5962,7 +5962,7 @@ export function createWin32Module(){
                     divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
                 // Chromium's embedding API, answered by the host's own browser
                 // rather than by the framework a program ships (libcef/).
-                'libcef.dll': ()=>createLibcefFunctions({ readMemory, writeMemory,
+                'libcef.dll': ()=>createLibcefFunctions({ guest,
                     allocate: displayHost.allocate,
                     free: displayHost.free,
                     register: (name, fn)=>bridge.register(name, fn),

@@ -353,17 +353,6 @@
   "win32/kernel32/threading.js": {
    "accessor readU32": 1
   },
-  "win32/libcef/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 1
-  },
-  "win32/libcef/objects.js": {
-   "accessor writeWords": 1
-  },
-  "win32/libcef/strings.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 5
-  },
   "win32/module.js": {
    "string wide": 1
   },
