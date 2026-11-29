@@ -14,7 +14,9 @@ not settings to ship with.
 - `assembleModules(config)` (`src/core.js`) takes `{ layerName: true | false | config }`, orders the
   layers by `requires` and creates them. A disabled layer that another needs is an error before
   anything is created, naming the layer and the one that requires it; one nothing needs is left out.
-  A `create` that throws disposes the layers created before it, last first, and the caller gets that error; a `dispose` that throws does not stop the rest, and the teardown rejects with an `AggregateError` of every cause.
+  A `create` that throws disposes the layers created before it, last first, and the caller gets
+  that error; a `dispose` that throws does not stop the rest, and the teardown rejects with an
+  `AggregateError` of every cause.
 - An unknown name or a cycle is a configuration error before anything is created
   (`src/system/registry.js`).
 - `npm run check:boundaries` checks that a layer imports only what its `requires` names.
