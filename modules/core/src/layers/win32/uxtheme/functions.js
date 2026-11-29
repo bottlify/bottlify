@@ -5,7 +5,7 @@
  */
 
 import { after } from '../user32/controls.js';
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * uxtheme — the visual-styles engine, on a desktop drawn in the classic style.
@@ -96,8 +96,7 @@ const GA_PARENT = 1;
  *
  * @typedef {Object} ThemeHost
  * @property {(code: number) => void} [setLastError]
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
- * @property {(address: number, bytes: Uint8Array) => void} [writeMemory]
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  *           Guest memory for a structure user32 fills, freed with `release`.
  * @property {(address: number) => void} [release]
@@ -109,10 +108,26 @@ const GA_PARENT = 1;
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
+/** BP_PAINTPARAMS: its size, its flags, the rectangle left out and the blend. */
+const BP_PAINTPARAMS = struct([['cbSize', 'u32'], ['dwFlags', 'u32'], ['prcExclude', 'ptr'],
+    ['pBlendFunction', 'ptr']]);
+/** BP_ANIMATIONPARAMS: its size, its flags, the style and how long it lasts. */
+const BP_ANIMATIONPARAMS = struct([['cbSize', 'u32'], ['dwFlags', 'u32'], ['style', 'u32'],
+    ['dwDuration', 'u32']]);
+
+/**
+ * A RECT's left, top, right and bottom.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at
+ */
+const rectAt = (guest, at)=>[guest.i32(at), guest.i32(at + 4), guest.i32(at + 8),
+    guest.i32(at + 12)];
+
 /**
  * @param {ThemeHost} host
  */
 export function createThemeFunctions(host){
+    const { guest } = host;
     /**
      * What a process has said visual styles may touch. The answer is kept
      * even with none active, since it is the process's own setting and
@@ -155,12 +170,8 @@ export function createThemeFunctions(host){
      */
     const withScratch = (bytes, use)=>{
         const at = host.allocate?.(bytes) ?? 0;
-        if (at === 0 || !host.readMemory || !host.writeMemory)
+        if (at === 0)
         {
-            if (at !== 0)
-            {
-                host.release?.(at);
-            }
             return null;
         }
         try
@@ -173,13 +184,6 @@ export function createThemeFunctions(host){
         }
     };
 
-    /** @param {number} at @param {number} count @returns {number[]} signed */
-    const readInts = (at, count)=>{
-        const bytes = /** @type {NonNullable<ThemeHost['readMemory']>} */ (host.readMemory)(
-            at >>> 0, count * 4);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return Array.from({ length: count }, (_, index)=>view.getInt32(index * 4, true));
-    };
 
     /**
      * GetThemeSysFont with no theme: the font the system draws that part of
@@ -188,14 +192,14 @@ export function createThemeFunctions(host){
      * @param {number} fontId @param {number} out
      */
     const systemFont = (fontId, out)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_POINTER;
         }
         if ((fontId | 0) === TMT_ICONTITLEFONT)
         {
             return user32('SystemParametersInfoW',
-                [SPI_GETICONTITLELOGFONT, LOGFONTW_SIZE, out >>> 0, 0]) !== 0 ? S_OK : E_FAIL;
+                [SPI_GETICONTITLELOGFONT, LOGFONTW_SIZE, out, 0]) !== 0 ? S_OK : E_FAIL;
         }
         const offset = NONCLIENT_FONTS.get(fontId | 0);
         if (offset === undefined)
@@ -203,15 +207,13 @@ export function createThemeFunctions(host){
             return E_INVALIDARG;
         }
         return withScratch(NONCLIENTMETRICSW_SIZE, at=>{
-            const metrics = /** @type {NonNullable<ThemeHost['readMemory']>} */ (host.readMemory);
-            const write = /** @type {NonNullable<ThemeHost['writeMemory']>} */ (host.writeMemory);
-            write(at, new Uint8Array(new Uint32Array([NONCLIENTMETRICSW_SIZE]).buffer));
+            guest.set32(at, NONCLIENTMETRICSW_SIZE);
             if (user32('SystemParametersInfoW',
                 [SPI_GETNONCLIENTMETRICS, NONCLIENTMETRICSW_SIZE, at, 0]) === 0)
             {
                 return E_FAIL;
             }
-            write(out >>> 0, metrics(at + offset, LOGFONTW_SIZE).slice());
+            guest.copy(out, at + offset, LOGFONTW_SIZE);
             return S_OK;
         }) ?? E_OUTOFMEMORY;
     };
@@ -229,7 +231,7 @@ export function createThemeFunctions(host){
         }
         return withScratch(4, at=>(
             user32('SystemParametersInfoW', [SPI_GETFLATMENU, 0, at, 0]) !== 0
-                && readInts(at, 1)[0] !== 0 ? 1 : 0)) ?? 0;
+                && guest.i32(at) !== 0 ? 1 : 0)) ?? 0;
     };
 
     /**
@@ -253,15 +255,14 @@ export function createThemeFunctions(host){
             return S_OK;
         }
         const placed = withScratch(16, at=>{
-            /** @type {NonNullable<ThemeHost['writeMemory']>} */ (host.writeMemory)(
-                at, new Uint8Array(16));
+            guest.fill(at, 0, 16);
             user32('MapWindowPoints', [hwnd >>> 0, parent, at, 1]);
-            const [x, y] = readInts(at, 2);
-            if ((rect >>> 0) === 0)
+            const [x, y] = [guest.i32(at), guest.i32(at + 4)];
+            if (!rect)
             {
                 user32('GetClientRect', [hwnd >>> 0, at]);
             }
-            const [left, top, right, bottom] = readInts((rect >>> 0) || at, 4);
+            const [left, top, right, bottom] = rectAt(guest, rect || at);
             return { x, y, area: [left, top, right, bottom] };
         });
         if (placed === null)
@@ -323,7 +324,7 @@ export function createThemeFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, classList])=>{
-                host.setLastError?.(wholeAddress(classList) === 0 ? E_POINTER
+                host.setLastError?.(classList === 0 ? E_POINTER
                     : E_PROP_ID_UNSUPPORTED);
                 return 0;
             },
@@ -778,15 +779,8 @@ function win7Functions(host, gdi32, isWindow){
     /** @type {Map<number, PaintBuffer>} */
     const buffers = new Map();
     let nextBuffer = 0x5000;
-    /** @param {number} at @param {number} count @returns {number[]} signed */
-    const read = (at, count)=>{
-        const bytes = host.readMemory?.(at >>> 0, count * 4) ?? new Uint8Array(count * 4);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return Array.from({ length: count }, (_, index)=>view.getInt32(index * 4, true));
-    };
-    /** @param {number} at @param {number[]} values */
-    const write = (at, values)=>
-        host.writeMemory?.(at >>> 0, new Uint8Array(new Int32Array(values).buffer));
+    const { guest } = host;
+    const PARAMS = BP_PAINTPARAMS.at(guest.pointerSize);
     /** @param {number} handle */
     const bufferOf = handle=>buffers.get(handle >>> 0);
 
@@ -797,12 +791,12 @@ function win7Functions(host, gdi32, isWindow){
      * @param {PaintBuffer} buffer @param {number} rect @param {(argb: number) => number} change
      */
     const eachPixel = (buffer, rect, change)=>{
-        if (buffer.format === BPBF_TOPDOWNMONODIB || !host.readMemory || !host.writeMemory)
+        if (buffer.format === BPBF_TOPDOWNMONODIB)
         {
             return E_FAIL;
         }
         const [left, top, right, bottom] = buffer.rect;
-        const [x0, y0, x1, y1] = (rect >>> 0) === 0 ? buffer.rect : read(rect, 4);
+        const [x0, y0, x1, y1] = rect ? rectAt(guest, rect) : buffer.rect;
         const from = Math.max(x0, left) - left;
         const count = Math.min(x1, right) - left - from;
         const last = count > 0 ? Math.min(y1, bottom) - top : 0;
@@ -811,12 +805,12 @@ function win7Functions(host, gdi32, isWindow){
             // Only a top-down buffer keeps its top row first.
             const row = buffer.format === BPBF_TOPDOWNDIB ? y : bottom - top - 1 - y;
             const at = buffer.bits + (row * (right - left) + from) * 4;
-            const bytes = host.readMemory(at, count * 4).slice();
+            const bytes = guest.snapshot(at, count * 4);
             const pixels = new Uint32Array(bytes.buffer);
             pixels.forEach((argb, index)=>{
                 pixels[index] = change(argb) >>> 0;
             });
-            host.writeMemory(at, bytes);
+            guest.setBytes(at, bytes);
         }
         return S_OK;
     };
@@ -841,27 +835,26 @@ function win7Functions(host, gdi32, isWindow){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([target, rect, format, params, dcOut])=>{
-                if ((target >>> 0) === 0 || wholeAddress(rect) === 0
+                if ((target >>> 0) === 0 || !rect
                     || (format >>> 0) > BPBF_TOPDOWNMONODIB)
                 {
                     return 0;
                 }
-                const box = read(rect, 4);
+                const box = rectAt(guest, rect);
                 const [left, top, right, bottom] = box;
                 if (right <= left || bottom <= top)
                 {
                     return 0;
                 }
-                // BP_PAINTPARAMS: cbSize, dwFlags, prcExclude, pBlendFunction.
-                const [, , exclude = 0, blend = 0] = wholeAddress(params) === 0 ? [] : read(params,
-                    4);
+                const exclude = params ? guest.ptr(params + PARAMS.prcExclude) : 0;
+                const blend = params ? guest.ptr(params + PARAMS.pBlendFunction) : 0;
                 if (exclude !== 0)
                 {
                     host.divergence?.('BeginBufferedPaint',
                         'prcExclude is copied to the target with the rest');
                 }
                 const mono = (format >>> 0) === BPBF_TOPDOWNMONODIB;
-                const info = host.allocate?.(52) ?? 0;
+                const info = host.allocate?.(48 + guest.pointerSize) ?? 0;
                 if (info === 0)
                 {
                     return 0;
@@ -870,7 +863,7 @@ function win7Functions(host, gdi32, isWindow){
                 {
                     // BITMAPINFOHEADER, a mono table's black and white, and
                     // where CreateDIBSection puts the bits' address.
-                    write(info, [40, right - left,
+                    guest.set32s(info, [40, right - left,
                         (format >>> 0) === BPBF_TOPDOWNDIB || mono ? top - bottom : bottom - top,
                         (mono ? 1 : 32) << 16 | 1, 0, 0, 0, 0, 0, 0, 0, 0xffffff, 0]);
                     const dc = gdi32('CreateCompatibleDC', [target >>> 0]) >>> 0;
@@ -888,11 +881,10 @@ function win7Functions(host, gdi32, isWindow){
                     gdi32('SetViewportOrgEx', [dc, -left | 0, -top | 0, 0]);
                     const handle = nextBuffer++;
                     buffers.set(handle, { target: target >>> 0, rect: box, dc, bitmap, previous,
-                        bits: read(info + 48, 1)[0] >>> 0, format: format >>> 0,
-                        blend: blend >>> 0 });
-                    if (wholeAddress(dcOut) !== 0)
+                        bits: guest.ptr(info + 48), format: format >>> 0, blend });
+                    if (dcOut !== 0)
                     {
-                        write(dcOut, [dc]);
+                        guest.setPtr(dcOut, dc);
                     }
                     return handle;
                 }
@@ -935,7 +927,7 @@ function win7Functions(host, gdi32, isWindow){
                     ? gdi32('BitBlt', [buffer.target, left, top, width, height,
                         buffer.dc, left, top, SRCCOPY])
                     : gdi32('GdiAlphaBlend', [buffer.target, left, top, width, height,
-                        buffer.dc, left, top, width, height, read(buffer.blend, 1)[0] >>> 0]),
+                        buffer.dc, left, top, width, height, guest.u32(buffer.blend)]),
                 free);
             },
         },
@@ -960,11 +952,11 @@ function win7Functions(host, gdi32, isWindow){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const buffer = bufferOf(handle);
-                if (!buffer || wholeAddress(out) === 0)
+                if (!buffer || !out)
                 {
                     return E_INVALIDARG;
                 }
-                write(out, buffer.rect);
+                guest.set32s(out, buffer.rect);
                 return S_OK;
             },
         },
@@ -981,7 +973,7 @@ function win7Functions(host, gdi32, isWindow){
             /** @param {number[]} args */
             handler: ([handle, bitsOut, rowOut])=>{
                 const buffer = bufferOf(handle);
-                if (!buffer || wholeAddress(bitsOut) === 0 || wholeAddress(rowOut) === 0)
+                if (!buffer || !bitsOut || !rowOut)
                 {
                     return E_INVALIDARG;
                 }
@@ -989,8 +981,8 @@ function win7Functions(host, gdi32, isWindow){
                 {
                     return E_FAIL;
                 }
-                write(bitsOut, [buffer.bits]);
-                write(rowOut, [buffer.rect[2] - buffer.rect[0]]);
+                guest.setPtr(bitsOut, buffer.bits);
+                guest.set32(rowOut, buffer.rect[2] - buffer.rect[0]);
                 return S_OK;
             },
         },
@@ -1032,13 +1024,13 @@ function win7Functions(host, gdi32, isWindow){
             argBytes: 32,
             /** @param {number[]} args */
             handler: ([hwnd, target, rect, format, params, animation, fromOut, toOut])=>{
-                if (!isWindow(hwnd) || wholeAddress(toOut) === 0)
+                if (!isWindow(hwnd) || !toOut)
                 {
                     return 0;
                 }
-                // BP_ANIMATIONPARAMS: cbSize, dwFlags, style, dwDuration.
-                const [, , style = 0, duration = 0] = wholeAddress(animation) === 0 ? []
-                    : read(animation, 4);
+                const A = BP_ANIMATIONPARAMS.at(guest.pointerSize);
+                const style = animation ? guest.u32(animation + A.style) : 0;
+                const duration = animation ? guest.u32(animation + A.dwDuration) : 0;
                 if (style !== BPAS_NONE && duration !== 0)
                 {
                     host.divergence?.('BeginBufferedAnimation',
@@ -1046,9 +1038,9 @@ function win7Functions(host, gdi32, isWindow){
                 }
                 const handle = paint.BeginBufferedPaint.handler([target, rect, format, params,
                     toOut]);
-                if (wholeAddress(fromOut) !== 0)
+                if (fromOut !== 0)
                 {
-                    write(fromOut, [0]);
+                    guest.setPtr(fromOut, 0);
                 }
                 return handle;
             },

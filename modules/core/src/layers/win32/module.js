@@ -5985,7 +5985,7 @@ export function createWin32Module(){
                     setLastError: setError }),
 
                 'UXTHEME.dll': ()=>createThemeFunctions({
-                    setLastError: setError, readMemory, writeMemory,
+                    setLastError: setError, guest,
                     // A null theme means the system's own value, which user32
                     // answers; read when called, as the tables are still being
                     // built here.

@@ -502,10 +502,6 @@
    "accessor u16": 1,
    "accessor u32": 1
   },
-  "win32/uxtheme/functions.js": {
-   "accessor readInts": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/version/functions.js": {
    "accessor u16": 1,
    "string wide": 1
