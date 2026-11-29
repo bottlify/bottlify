@@ -460,15 +460,17 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
  *     settled: () => Promise<void> | null,
- *     wrote: (address: number, bytes: Uint8Array) => void,
- *     read: (address: number, bytes: Uint8Array) => void, outward: (value: any) => any,
+ *     wrote: (address: number, length: number) => void,
+ *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
  *     claim: (address: number, length: number) => void,
  *     still: <T>(work: () => T) => T,
  *     adopt: (object: object) => void }}
  *     `allocated` and `freed` are told every allocation the recorded device
  *     makes and gives back, `writing` every write it is about to make into guest
- *     memory and `wrote` every one it made; `settled` is when every answer
+ *     memory and `wrote` every one it made, by address and length (the
+ *     recording reads the bytes itself, so an access through a port it
+ *     observes makes nothing); `settled` is when every answer
  *     asked for so far has come, null when none is outstanding;
  *     and `read` -- by a device that reads the program's memory at the call
  *     rather than through its locks -- every read, whose bytes the played
@@ -570,7 +572,12 @@ export function createRecording(options){
     let allocs = null;
     /** What the current call wrote into guest memory. @type {{ address: number, bytes: Uint8Array }[] | null} */
     let writes = null;
-    /** What the current call read of guest memory. @type {{ address: number, bytes: Uint8Array }[] | null} */
+    /**
+     * What the current call read of guest memory, an address and a length
+     * each, the bytes taken when the record is finished.
+     *
+     * @type {number[] | null}
+     */
     let reads = null;
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
     let depth = 0;
@@ -1702,14 +1709,21 @@ export function createRecording(options){
                 // What the call set, which the checker cannot follow into it.
                 const made = /** @type {number[] | null} */ (allocs);
                 const wrote = /** @type {{ address: number, bytes: Uint8Array }[] | null} */ (writes);
-                const read = /** @type {{ address: number, bytes: Uint8Array }[] | null} */ (reads);
+                const readRanges = /** @type {number[] | null} */ (reads);
                 const drew = /** @type {{ address: number, bytes: Uint8Array }[] | null} */ (drawn);
                 allocs = null;
                 writes = null;
                 reads = null;
                 drawn = null;
-                if (read)
+                if (readRanges)
                 {
+                    /** @type {{ address: number, bytes: Uint8Array }[]} */
+                    const read = [];
+                    for (let at = 0; at < readRanges.length; at += 2)
+                    {
+                        read.push({ address: readRanges[at],
+                            bytes: windowMemory(readRanges[at], readRanges[at + 1]) });
+                    }
                     shippedAs('reads', read);
                     shipped = shipped ? [...shipped, ...read] : read;
                 }
@@ -2168,12 +2182,13 @@ export function createRecording(options){
             return unanswered.size === 0 ? null
                 : Promise.allSettled([...unanswered]).then(()=>{});
         },
-        wrote(address, bytes){
+        wrote(address, length){
             if (depth > 0)
             {
-                (writes ??= []).push({ address, bytes: bytes.slice() });
+                (writes ??= []).push({ address, bytes: readMemory(address, length) });
                 return;
             }
+            const bytes = windowMemory(address, length);
             writer.u8(OP.WROTE);
             writer.u32(1);
             writer.memory(address, bytes);
@@ -2241,15 +2256,16 @@ export function createRecording(options){
                     watched: sent.watch !== null, still, dirty: sent.dirty.size });
             }
         },
-        read(address, bytes){
+        read(address, length){
             // Written into the record when the call is finished, before the
-            // program runs again: a window the read handed out still holds
-            // the bytes it read, since no call writes what it read.
+            // program runs again: the memory still holds the bytes it read,
+            // since no call writes what it read.
             if (depth > 0)
             {
-                (reads ??= []).push({ address, bytes });
+                (reads ??= []).push(address, length);
                 return;
             }
+            const bytes = windowMemory(address, length);
             writer.u8(OP.WROTE);
             writer.u32(1);
             writer.memory(address, bytes);

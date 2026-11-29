@@ -109,11 +109,11 @@ export function recordedDirect3D10(factory, options, transport){
             writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 recording?.writing(address, bytes.length);
                 guest.writeMemory(address, bytes);
-                recording?.wrote(address, bytes);
+                recording?.wrote(address, bytes.length);
             },
             readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>{
                 const bytes = guest.readMemory(address, length);
-                recording?.read(address, bytes);
+                recording?.read(address, length);
                 return bytes;
             },
         },

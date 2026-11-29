@@ -124,7 +124,11 @@ the translator; an unaligned access answers as its bytes do, as x86
 does; `ptr` and `setPtr` are as wide as the process's pointers, and an address past 4 GiB is
 reached. The gate is [`memory/port.itest.js`](../../modules/core/src/layers/memory/port.itest.js):
 seeded accesses of every kind through the port and through a plain model of memory, answers,
-faults, bytes and the write path told compared. A handler has it as `host.guest`
+faults, bytes and the write path told compared. A port made over another one `observed`
+(`observed(port, { read, writing, wrote })`) is told each access by address and length, a write
+before and after it is made: a graphics recording sends the played side what its device read
+and wrote that way, taking the bytes itself only where it needs them; the gate runs half its
+seeds through such a port. A handler has it as `host.guest`
 ([`common/guest.js`](../../modules/core/src/layers/win32/common/guest.js)), with the process's
 text beside it, which the win32 layer builds once per process and hands to each library, and to
 the sound and input layers through its api. Its text is one reader and one writer, the width

@@ -276,6 +276,97 @@ export function createPort(memory, pointerSize = 4){
 }
 
 /**
+ * What `observed` tells of each access, by its address and length: a read
+ * before it answers, a write before it is made and once it is.
+ *
+ * @typedef {Object} Observer
+ * @property {(address: number, length: number) => void} [read]
+ * @property {(address: number, length: number) => void} [writing]
+ * @property {(address: number, length: number) => void} [wrote]  not told of a write that
+ *     faulted
+ */
+
+/** @returns {void} */
+const unseen = ()=>{};
+
+/**
+ * Accessors over a port that tell `observer` of each access, for a port made
+ * over them (`createPort`): a recording of a device's calls sends the played
+ * side what the device read of the program's memory and what it wrote there.
+ * It is told an address and a length and takes the bytes itself only where
+ * it needs them, so a dword read through such a port makes nothing. Not a
+ * second port: the accesses are the port's own, each told once.
+ *
+ * @param {Port} port @param {Observer} observer
+ * @returns {PortMemory}
+ */
+export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
+    return {
+        readU8: address=>{
+            read(address, 1);
+            return port.u8(address);
+        },
+        readU16: address=>{
+            read(address, 2);
+            return port.u16(address);
+        },
+        readU32: address=>{
+            read(address, 4);
+            return port.u32(address);
+        },
+        writeU8: (address, value)=>{
+            writing(address, 1);
+            port.set8(address, value);
+            wrote(address, 1);
+        },
+        writeU16: (address, value)=>{
+            writing(address, 2);
+            port.set16(address, value);
+            wrote(address, 2);
+        },
+        writeU32: (address, value)=>{
+            writing(address, 4);
+            port.set32(address, value);
+            wrote(address, 4);
+        },
+        readBytes: (address, length)=>{
+            read(address, length);
+            return port.snapshot(address, length);
+        },
+        window: (address, length)=>{
+            read(address, length);
+            return port.view(address, length);
+        },
+        writeBytes: (address, bytes)=>{
+            writing(address, bytes.length);
+            port.setBytes(address, bytes);
+            wrote(address, bytes.length);
+        },
+        fillBytes: (address, value, length)=>{
+            writing(address, length);
+            port.fill(address, value, length);
+            wrote(address, length);
+        },
+        readF32sInto: (address, count, into)=>{
+            read(address, count * 4);
+            port.f32s(address, count, into);
+        },
+        loadU32: address=>{
+            read(address, 4);
+            return port.load32(address);
+        },
+        // Told as a write whether it swapped or not: the dword is as it is after either way.
+        compareExchangeU32: (address, expected, value)=>{
+            read(address, 4);
+            writing(address, 4);
+            const was = port.compareExchange32(address, expected, value);
+            wrote(address, 4);
+            return was;
+        },
+    };
+}
+
+/**
  * A port over a host buffer, its offsets the addresses: for a structure put
  * together before it is written whole (`system/layout.js`), read and written
  * by the same calls as the guest's memory.

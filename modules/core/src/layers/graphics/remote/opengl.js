@@ -40,7 +40,7 @@ export function recordedOpengl(factory, services, transport){
     /** @param {(address: number, length: number) => Uint8Array} read */
     const tapped = read=>(/** @type {number} */ address, /** @type {number} */ length)=>{
         const bytes = read(address, length);
-        recording?.read(address, bytes);
+        recording?.read(address, length);
         return bytes;
     };
     const root = factory({
@@ -59,7 +59,7 @@ export function recordedOpengl(factory, services, transport){
         writeMemory: writeMemory && ((/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
         {
             writeMemory(address, bytes);
-            recording?.wrote(address, bytes);
+            recording?.wrote(address, bytes.length);
         }),
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // A refusal too: the played context is given the same answer.

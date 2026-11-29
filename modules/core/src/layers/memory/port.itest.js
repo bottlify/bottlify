@@ -13,7 +13,10 @@
  * through the model; every answer, every fault (and that a faulting access
  * changed nothing), every byte of memory after, and which writes the machine
  * was told of (a write over code goes by the path the translator hears, any
- * other by the data path) must agree.
+ * other by the data path) must agree. Every other seed runs through a port
+ * made over the port observed (`observed`), which must answer the same and be
+ * told of the access: what it read or wrote first at the address it was
+ * given, and each write it was told was coming told done unless it faulted.
  */
 
 import { test } from 'node:test';
@@ -21,6 +24,7 @@ import assert from 'node:assert/strict';
 import { memoryModule } from './module.js';
 import { cpuForMemory } from './cpu.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
+import { createPort, observed } from '../../system/port.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -307,7 +311,13 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                 provide: ()=>{},
             }));
             REGIONS.forEach(region=>memory.register(region));
-            const port = memory.port(width);
+            /** @type {string[]} */
+            const told = [];
+            const port = seed % 2 === 0 ? createPort(observed(memory.port(width), {
+                read: (address, length)=>told.push(`read ${address} ${length}`),
+                writing: (address, length)=>told.push(`writing ${address} ${length}`),
+                wrote: (address, length)=>told.push(`wrote ${address} ${length}`),
+            }), width) : memory.port(width);
             const reference = model();
             /** @type {Record<string, any>} */
             const ref = { ...reference, ptr: reference.ptr(width),
@@ -334,10 +344,27 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                                                 : op === 'f32s' ? [at, 1 + length % 16, []]
                                                     : writing ? [at, value] : [at];
                 m.told.length = 0;
+                told.length = 0;
                 const got = answer(()=>/** @type {any} */ (port)[op](...args));
                 const want = answer(()=>ref[op](...args));
                 const label = `seed ${seed} step ${step}: ${op}(${args.map(String).join(', ')})`;
                 assert.deepEqual(got, want, label);
+                if (seed % 2 === 0)
+                {
+                    const first = op === 'copy' ? args[1] : at;
+                    assert.equal(told[0]?.split(' ')[1], String(first), `${label}: told ${told}`);
+                    const writes = told.filter(one=>!one.startsWith('read'));
+                    for (let index = 0; index < writes.length; index += 2)
+                    {
+                        const [kind, where] = [writes[index], writes[index + 1]];
+                        assert.ok(kind.startsWith('writing'), `${label}: told ${told}`);
+                        if (where !== undefined || typeof got !== 'string')
+                        {
+                            assert.equal(where, kind.replace('writing', 'wrote'),
+                                `${label}: told ${told}`);
+                        }
+                    }
+                }
                 // What a write left, a faulting one most of all: nothing of it, as the processor.
                 for (let byte = at; byte < (writing ? at + 32 : at); byte++)
                 {

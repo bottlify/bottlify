@@ -136,7 +136,7 @@ export function recordedDirect3D(factory, services, transport){
         writeMemory: write && ((/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
             recording?.writing(address, bytes.length);
             write(address, bytes);
-            recording?.wrote(address, bytes);
+            recording?.wrote(address, bytes.length);
         }),
         // The display is told which device owns the ramp: the one the
         // program holds.
