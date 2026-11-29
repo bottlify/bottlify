@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../ole32/objects.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { createSecurityManager, securityId, zoneOfUrl, URLZONE_INTERNET,
     URLZONE_LOCAL_MACHINE } from './security.js';
 
@@ -37,16 +38,7 @@ test('CoInternetCreateSecurityManager makes a manager the program calls through 
         view.setUint16(at + text.length * 2, 0, true);
     };
     const manager = createSecurityManager({
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
-        readWideString: at=>{
-            let text = '';
-            for (let i = at; view.getUint16(i, true) !== 0; i += 2)
-            {
-                text += String.fromCharCode(view.getUint16(i, true));
-            }
-            return text;
-        },
+        guest: guestOver(bytes),
         vtables: { publish: (object, iid)=>{
             published = object.interfaceFor(iid);
             return 0x5000;
@@ -72,4 +64,25 @@ test('CoInternetCreateSecurityManager makes a manager the program calls through 
 
     assert.equal(call('ProcessUrlAction', [0x200, 0x1001, 0x308, 4, 0, 0, 0, 0]), 0);
     assert.equal(view.getUint32(0x308, true), 0, 'URLPOLICY_ALLOW');
+});
+
+test('a 64-bit CoInternetCreateSecurityManager and GetSecuritySite hand pointers whole', ()=>{
+    const base = 2 ** 32;
+    const guest = guestOver(new Uint8Array(0x1000), 8, [], 0, base);
+    /** @type {any} */
+    let published = null;
+    const manager = createSecurityManager({ guest, makeObject: createComObject,
+        vtables: { publish: (object, iid)=>{
+            published = object.interfaceFor(iid);
+            return base + 0x500;
+        } } });
+    guest.fill(base, 0xff, 0x40);
+    assert.equal(manager.CoInternetCreateSecurityManager.handler([0, base + 0x10, 0]), 0);
+    assert.equal(guest.ptr(base + 0x10), base + 0x500);
+    /** @param {string} name @param {number[]} args */
+    const call = (name, args)=>published.methods.find((/** @type {any} */ m)=>m.name === name)
+        .invoke(null, args);
+    assert.equal(call('SetSecuritySite', [base + 0x700]), 0);
+    assert.equal(call('GetSecuritySite', [base + 0x20]), 0);
+    assert.equal(guest.ptr(base + 0x20), base + 0x700);
 });

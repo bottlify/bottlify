@@ -7,15 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { USER_AGENTS, createUrlmonFunctions, sniffMime, urlExtension } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {string} windows */
 function harness(windows){
     const ram = new Uint8Array(256);
     const view = new DataView(ram.buffer);
-    const { ObtainUserAgentString } = createUrlmonFunctions({ windows,
-        readU32: address=>view.getUint32(address, true),
-        writeU32: (address, value)=>view.setUint32(address, value, true),
-        writeMemory: (address, bytes)=>ram.set(bytes, address) });
+    const { ObtainUserAgentString } = createUrlmonFunctions({ windows, guest: guestOver(ram) });
     return { ram, view, call: ObtainUserAgentString };
 }
 
@@ -46,19 +44,7 @@ function mime(){
     const ram = new Uint8Array(0x1000);
     const view = new DataView(ram.buffer);
     let next = 0x800;
-    const { FindMimeFromData } = createUrlmonFunctions({ windows: 'win7',
-        readU32: address=>view.getUint32(address, true),
-        writeU32: (address, value)=>view.setUint32(address, value, true),
-        writeMemory: (address, bytes)=>ram.set(bytes, address),
-        readMemory: (address, length)=>ram.slice(address, address + length),
-        readWideString: address=>{
-            let text = '';
-            for (let at = address; view.getUint16(at, true) !== 0; at += 2)
-            {
-                text += String.fromCharCode(view.getUint16(at, true));
-            }
-            return text;
-        },
+    const { FindMimeFromData } = createUrlmonFunctions({ windows: 'win7', guest: guestOver(ram),
         allocate: bytes=>{
             const at = next;
             next += bytes + 8;
@@ -124,8 +110,8 @@ test('CoInternetSetFeatureEnabled turns a feature on or off; IsFeatureEnabled an
     + ' S_FALSE', ()=>{
     /** @type {string[]} */
     const said = [];
-    const fns = createUrlmonFunctions({ windows: 'win7', readU32: ()=>0, writeU32: ()=>{},
-        writeMemory: ()=>{}, divergence: (api, detail)=>said.push(detail) });
+    const fns = createUrlmonFunctions({ windows: 'win7', guest: guestOver(new Uint8Array(16)),
+        divergence: (api, detail)=>said.push(detail) });
     const FEATURE_WEBOC_POPUPMANAGEMENT = 5;
     assert.equal(fns.CoInternetIsFeatureEnabled.handler([0, 2]), 0, 'object caching starts on');
     assert.equal(fns.CoInternetIsFeatureEnabled.handler([FEATURE_WEBOC_POPUPMANAGEMENT, 2]), 1);
@@ -137,4 +123,16 @@ test('CoInternetSetFeatureEnabled turns a feature on or off; IsFeatureEnabled an
     assert.equal(said.length, 0);
     fns.CoInternetSetFeatureEnabled.handler([1, 1, 1]);
     assert.match(said.join(), /thread/);
+});
+
+test('a 64-bit FindMimeFromData writes the type\'s pointer whole', ()=>{
+    const base = 2 ** 32;
+    const guest = guestOver(new Uint8Array(0x1000), 8, [], 0, base);
+    const { FindMimeFromData } = createUrlmonFunctions({ windows: 'win7', guest,
+        allocate: ()=>base + 0x800 });
+    guest.setBytes(base + 0x400, Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 0x1a, 10));
+    guest.fill(base + 0x10, 0xff, 8);
+    assert.equal(FindMimeFromData.handler([0, 0, base + 0x400, 8, 0, 0, base + 0x10, 0]), 0);
+    assert.equal(guest.ptr(base + 0x10), base + 0x800);
+    assert.equal(guest.wstr(base + 0x800), 'image/x-png');
 });

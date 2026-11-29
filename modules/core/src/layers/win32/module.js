@@ -5272,11 +5272,7 @@ export function createWin32Module(){
                 'urlmon.dll': ()=>({
                     ...createUrlmonFunctions({ windows: windows.name,
                         divergence: config?.divergence,
-                        readU32: address=>memory.readU32(address),
-                        writeU32: (address, value)=>memory.writeU32(address, value),
-                        writeMemory, readMemory,
-                        // INTERNET_MAX_URL_LENGTH characters, in bytes.
-                        readWideString: address=>readWideString(address, 2084 * 2),
+                        guest,
                         allocate: bytes=>heap.allocate(bytes),
                         contentType: extension=>{
                             const key = hive.open(hive.root(HKEY_CLASSES_ROOT), extension);
@@ -5310,7 +5306,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     // The zone a URL is in: the .NET runtime asks it of each assembly.
-                    ...createSecurityManager({ readMemory, writeMemory, readWideString,
+                    ...createSecurityManager({ guest,
                         vtables: comVtables, makeObject: createComObject,
                         divergence: config?.divergence }),
                 }),

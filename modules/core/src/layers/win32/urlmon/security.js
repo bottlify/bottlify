@@ -60,23 +60,13 @@ export function securityId(url){
 }
 
 /**
- * @param {Pick<import('./monikers.js').UrlmonHost, 'readMemory' | 'writeMemory'
- *     | 'readWideString' | 'vtables' | 'makeObject' | 'divergence'>} host
+ * @param {{ guest: import('../common/guest.js').Guest } & Pick<import('./monikers.js').UrlmonHost,
+ *     'vtables' | 'makeObject' | 'divergence'>} host
  */
 export function createSecurityManager(host){
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        if ((address >>> 0) !== 0)
-        {
-            host.writeMemory(wholeAddress(address),
-                new Uint8Array(new Uint32Array([value >>> 0]).buffer));
-        }
-    };
+    const { guest } = host;
     /** @param {number} address */
-    const readU32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address */
-    const urlAt = address=>host.readWideString(wholeAddress(address), 0x8000);
+    const urlAt = address=>guest.wstr(address, 0x8000);
     const said = new Set();
     /** @param {string} api @param {string} what */
     const sayOnce = (api, what)=>{
@@ -92,43 +82,43 @@ export function createSecurityManager(host){
         const object = host.makeObject(CLSID_INTERNET_SECURITY_MANAGER, {
             interfaces: [{ id: IID_IINTERNETSECURITYMANAGER, methods: [
                 { name: 'SetSecuritySite', argBytes: 8, invoke: (_, [given])=>{
-                    site = given >>> 0;
+                    site = wholeAddress(given);
                     return S_OK;
                 } },
                 { name: 'GetSecuritySite', argBytes: 8, invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    writeU32(out, site);
+                    guest.setPtr(out, site);
                     return S_OK;
                 } },
                 { name: 'MapUrlToZone', argBytes: 16, invoke: (_, [url, out])=>{
-                    if ((url >>> 0) === 0 || (out >>> 0) === 0)
+                    if (url === 0 || out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    writeU32(out, zoneOfUrl(urlAt(url)));
+                    guest.set32(out, zoneOfUrl(urlAt(url)));
                     return S_OK;
                 } },
                 { name: 'GetSecurityId', argBytes: 20, invoke: (_, [url, out, size])=>{
-                    if ((url >>> 0) === 0 || (out >>> 0) === 0 || (size >>> 0) === 0)
+                    if (url === 0 || out === 0 || size === 0)
                     {
                         return E_INVALIDARG;
                     }
                     const id = securityId(urlAt(url));
-                    const room = readU32(size);
-                    writeU32(size, id.length);
+                    const room = guest.u32(size);
+                    guest.set32(size, id.length);
                     if (room < id.length)
                     {
                         return E_NOT_SUFFICIENT_BUFFER;
                     }
-                    host.writeMemory(wholeAddress(out), id);
+                    guest.setBytes(out, id);
                     return S_OK;
                 } },
                 { name: 'ProcessUrlAction', argBytes: 36,
                     invoke: (_, [url, , policy, policySize])=>{
-                        if ((url >>> 0) === 0)
+                        if (url === 0)
                         {
                             return E_INVALIDARG;
                         }
@@ -138,9 +128,9 @@ export function createSecurityManager(host){
                             sayOnce('IInternetSecurityManager::ProcessUrlAction',
                                 'an action outside the local machine zone is refused');
                         }
-                        if ((policy >>> 0) !== 0 && (policySize >>> 0) >= 4)
+                        if (policy !== 0 && (policySize >>> 0) >= 4)
                         {
-                            writeU32(policy, local ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW);
+                            guest.set32(policy, local ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW);
                         }
                         return local ? S_OK : S_FALSE;
                     } },
@@ -151,7 +141,10 @@ export function createSecurityManager(host){
                     return E_NOTIMPL;
                 } },
                 { name: 'GetZoneMappings', argBytes: 16, invoke: (_, [, out])=>{
-                    writeU32(out, 0);
+                    if (out !== 0)
+                    {
+                        guest.setPtr(out, 0);
+                    }
                     sayOnce('IInternetSecurityManager::GetZoneMappings', 'no zone has mappings');
                     return E_NOTIMPL;
                 } },
@@ -174,7 +167,7 @@ export function createSecurityManager(host){
                     return E_INVALIDARG;
                 }
                 const pointer = make();
-                writeU32(out, pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? 0x8007000e | 0 : S_OK;
             },
         },

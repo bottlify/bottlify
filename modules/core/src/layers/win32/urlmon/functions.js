@@ -33,6 +33,8 @@ const E_INVALIDARG = 0x80070057;
 const E_OUTOFMEMORY = 0x8007000e;
 
 /** How many bytes of the data FindMimeFromData looks at, as urlmon does. */
+/** INTERNET_MAX_URL_LENGTH characters, in bytes. */
+const URL_BYTES = 2084 * 2;
 const SNIFFED = 256;
 
 /**
@@ -109,32 +111,24 @@ export const USER_AGENTS = Object.freeze({
 /**
  * @param {Object} host
  * @param {string} host.windows  the Windows being run, by name (`versions.js`)
- * @param {(address: number) => number} host.readU32
- * @param {(address: number, value: number) => void} host.writeU32
- * @param {(address: number, bytes: Uint8Array) => void} host.writeMemory
- * @param {(address: number, length: number) => Uint8Array} [host.readMemory]
- * @param {(address: number) => string} [host.readWideString]
+ * @param {import('../common/guest.js').Guest} host.guest
  * @param {(bytes: number) => number} [host.allocate]  CoTaskMemAlloc's
  * @param {(extension: string) => string | null} [host.contentType]  the
  *     `Content Type` of HKEY_CLASSES_ROOT's key for an extension
  * @param {(api: string, detail: string) => void} [host.divergence]
  */
 export function createUrlmonFunctions(host){
-    const { windows, readU32, writeU32, writeMemory, readMemory, readWideString, allocate,
-        contentType } = host;
+    const { windows, guest, allocate, contentType } = host;
     const agent = USER_AGENTS[windows] ?? USER_AGENTS.winxp;
 
     /** A string the caller frees with CoTaskMemFree, or 0. @param {string} text */
     const taskString = text=>{
-        const at = allocate?.((text.length + 1) * 2) ?? 0;
+        const at = wholeAddress(allocate?.((text.length + 1) * 2) ?? 0);
         if (at !== 0)
         {
-            const bytes = new Uint8Array((text.length + 1) * 2);
-            const view = new DataView(bytes.buffer);
-            [...text].forEach((char, index)=>view.setUint16(index * 2, char.charCodeAt(0), true));
-            writeMemory(at, bytes);
+            guest.writeWide(at, text);
         }
-        return wholeAddress(at);
+        return at;
     };
 
     /** The Internet features as this process set them; the defaults until then. */
@@ -222,13 +216,11 @@ export function createUrlmonFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeU32(out, 0);
-                const data = wholeAddress(buffer) !== 0 && (size >>> 0) !== 0 && readMemory
-                    ? readMemory(wholeAddress(buffer), Math.min(size >>> 0, SNIFFED)) : null;
-                const offered = wholeAddress(proposed) !== 0 && readWideString
-                    ? readWideString(wholeAddress(proposed)) : '';
-                const extension = wholeAddress(url) !== 0 && readWideString
-                    ? urlExtension(readWideString(wholeAddress(url))) : '';
+                guest.setPtr(out, 0);
+                const data = buffer !== 0 && (size >>> 0) !== 0
+                    ? guest.snapshot(buffer, Math.min(size >>> 0, SNIFFED)) : null;
+                const offered = proposed !== 0 ? guest.wstr(proposed, URL_BYTES) : '';
+                const extension = url !== 0 ? urlExtension(guest.wstr(url, URL_BYTES)) : '';
                 const registered = extension ? contentType?.(extension) ?? null : null;
                 const found = (data && sniffMime(data)) || offered || registered
                     || (data ? textOrBinary(data) : null);
@@ -241,7 +233,7 @@ export function createUrlmonFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                writeU32(out, answer);
+                guest.setPtr(out, answer);
                 return S_OK;
             },
         },
@@ -261,18 +253,13 @@ export function createUrlmonFunctions(host){
                     return E_INVALIDARG;
                 }
                 const needed = agent.length + 1;
-                const room = readU32(size);
-                writeU32(size, needed);
+                const room = guest.u32(size);
+                guest.set32(size, needed);
                 if (room < needed)
                 {
                     return E_OUTOFMEMORY;
                 }
-                const bytes = new Uint8Array(needed);
-                for (let i = 0; i < agent.length; i++)
-                {
-                    bytes[i] = agent.charCodeAt(i);
-                }
-                writeMemory(out, bytes);
+                guest.writeAnsi(out, agent, needed);
                 return S_OK;
             },
         },
