@@ -110,7 +110,7 @@ export function zonesTable(tables){
         metrics: {
             limit, total,
             account: account === null ? NOT_MEASURED
-                : { used: account.used, peak: account.peak, refused: account.refused,
+                : { used: account.used, usedPeak: account.usedPeak, refused: account.refused,
                     roomAsked: account.roomAsked, roomMade: account.roomMade,
                     kinds: Object.fromEntries(Object.entries(account.kinds ?? {})
                         .map(([kind, one])=>[kind, /** @type {any} */ (one).bytes])) },

@@ -118,7 +118,7 @@ for (const wide of [false, true])
             right(lines);
             assert.equal(code, 0);
             assert.ok(machine && machine.limit === MACHINE, JSON.stringify(machine));
-            assert.ok(machine.peak <= machine.limit, JSON.stringify(machine));
+            assert.ok(machine.usedPeak <= machine.limit, JSON.stringify(machine));
             assert.ok(machine.refused > 0, 'the machine refused an ask');
             assert.ok((pages + heap) * STEP < MACHINE, `${pages} + ${heap} blocks`);
             // The program had most of the machine: nothing refused it early.

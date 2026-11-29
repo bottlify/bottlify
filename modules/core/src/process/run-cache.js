@@ -264,8 +264,8 @@ export async function openRunCache(opened = {}){
             peak.spaces = weighSpaces();
         }
         return { ...figures, budget: figures.account.kinds.cache.ceiling,
-            peakPlacedBytes: peak.placedBytes, peakRoundingBytes: peak.roundingBytes,
-            peakSpaces: peak.spaces, owners, ownerTails: { ...tails },
+            placedBytesPeak: peak.placedBytes, roundingBytesPeak: peak.roundingBytes,
+            spacesPeak: peak.spaces, owners, ownerTails: { ...tails },
             // Threads joined but this one's own reader, and owners' channels open.
             joined: told.size - 1, served: served.size, diskLost };
     };
@@ -423,7 +423,7 @@ export async function openRunCache(opened = {}){
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
          * memory and the blocks they take; and as the cache stood when it had
-         * the most placed (`peakSpaces`, `peakRoundingBytes`).
+         * the most placed (`spacesPeak`, `roundingBytesPeak`).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
             // What each owner whose names are out but not a channel's holds:

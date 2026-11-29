@@ -27,17 +27,17 @@ export function describeRunCache(figures){
     }
     return `run cache: budget ${mib(figures.budget)} MiB,`
         + ` segments ${figures.segments} (${mib(figures.segmentBytes)} MiB,`
-        + ` at most ${mib(figures.peakSegmentBytes)}),`
-        + ` placed ${mib(figures.placedBytes)} MiB (at most ${mib(figures.peakPlacedBytes)}),`
+        + ` at most ${mib(figures.segmentBytesPeak)}),`
+        + ` placed ${mib(figures.placedBytes)} MiB (at most ${mib(figures.placedBytesPeak)}),`
         + ` hot ${figures.hot} (${mib(figures.hotBytes)} MiB), cold ${figures.cold}`
         + ` (${mib(figures.coldBytes)} MiB), written ${figures.written}`
         + ` (${mib(figures.writtenBytes)} MiB), cooled ${figures.cooled ?? 0},`
         + ` raised ${figures.raised ?? 0}, gone ${figures.gone},`
         + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0}`
         + describeSpaces(figures.spaces)
-        + (figures.peakRoundingBytes === undefined ? '; at the most placed: not measured'
-            : `; at the most placed (${mib(figures.peakPlacedBytes)} MiB), rounding`
-                + ` ${mib(figures.peakRoundingBytes)} MiB${describeSpaces(figures.peakSpaces)}`);
+        + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
+            : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`
+                + ` ${mib(figures.roundingBytesPeak)} MiB${describeSpaces(figures.spacesPeak)}`);
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */

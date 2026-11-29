@@ -93,15 +93,15 @@ test('the figures weigh each space on its own: its bodies, those in memory, the 
             };
             const figures = run.figures();
             assert.deepEqual(figures.spaces, standing);
-            assert.deepEqual(figures.peakSpaces, standing, 'the most placed is now');
-            assert.equal(figures.peakRoundingBytes,
+            assert.deepEqual(figures.spacesPeak, standing, 'the most placed is now');
+            assert.equal(figures.roundingBytesPeak,
                 grainsOf(256) + grainsOf(4096) + grainsOf(5000) - 4352 - 5000);
             // Let go of: the spaces are empty now, the peak keeps them as they stood.
             run.reader.drop('reads/a');
             run.reader.drop('reads/b');
             const after = run.figures();
             assert.equal(after.spaces.reads.placedBytes, 0);
-            assert.deepEqual(after.peakSpaces, standing);
+            assert.deepEqual(after.spacesPeak, standing);
         }
         finally
         {
@@ -188,22 +188,22 @@ test('the run\'s figures carry its budget and the most it held at once, after bo
         {
             const before = run.figures();
             assert.equal(before.budget, 48 * MIB);
-            assert.equal(before.peakPlacedBytes, 0, 'nothing placed yet');
+            assert.equal(before.placedBytesPeak, 0, 'nothing placed yet');
             for (const name of ['a', 'b', 'c'])
             {
                 assert.ok(run.reader.put(name, new Uint8Array(10 * MIB)));
             }
             const full = run.figures();
             assert.ok(full.placedBytes >= 30 * MIB, `placed ${full.placedBytes}`);
-            assert.equal(full.peakSegmentBytes, full.segmentBytes, 'segments counted as made');
+            assert.equal(full.segmentBytesPeak, full.segmentBytes, 'segments counted as made');
             for (const name of ['a', 'b', 'c'])
             {
                 run.reader.drop(name);
             }
             const after = run.figures();
             assert.ok(after.placedBytes < full.placedBytes, `placed after ${after.placedBytes}`);
-            assert.equal(after.peakPlacedBytes, full.placedBytes, 'the most placed stays');
-            assert.ok(after.peakSegmentBytes >= full.segmentBytes);
+            assert.equal(after.placedBytesPeak, full.placedBytes, 'the most placed stays');
+            assert.ok(after.segmentBytesPeak >= full.segmentBytes);
         }
         finally
         {

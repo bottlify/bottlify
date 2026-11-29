@@ -167,14 +167,14 @@ for (const { guestCharge, cores, concurrency } of CASES)
     { timeout: 600_000 }, async()=>{
         const budget = createRunAccount({ machineMemory: 1280 * MiB });
         const { codes } = await runParent({ budget, cores, concurrency, guestCharge });
-        const report = openAccount(budget).report();
+        const report = openAccount(budget).figures();
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.every(told), `codes ${codes}`);
         assert.ok(codes.includes(0), 'a child had its block');
         const limit = /** @type {number} */ (report.limit);
-        assert.ok(report.peak <= limit, `peak ${report.peak / MiB} MiB of ${limit / MiB}`);
-        assert.ok(report.peak > (guestCharge === 'length' ? 512 : 400) * MiB,
-            `the budget counted the guests: ${report.peak / MiB} MiB`);
+        assert.ok(report.usedPeak <= limit, `peak ${report.usedPeak / MiB} MiB of ${limit / MiB}`);
+        assert.ok(report.usedPeak > (guestCharge === 'length' ? 512 : 400) * MiB,
+            `the budget counted the guests: ${report.usedPeak / MiB} MiB`);
         // The run's cache's segments are its keeper's, kept with the run.
         assert.equal(report.used, report.kinds.cache.bytes,
             `the processes gave back all they held: ${JSON.stringify(report.kinds)}`);
@@ -216,7 +216,7 @@ for (const guestCharge of CHARGES)
         const cpu = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
         const machine = cpu?.metrics?.machineMemory;
         assert.ok(machine && machine.limit === limit, JSON.stringify(machine));
-        assert.ok(machine.peak <= machine.limit);
+        assert.ok(machine.usedPeak <= machine.limit);
         // A bound on the machine's memory nudges no collector V8 runs: it sizes
         // its young generation by what it allocates, and an untouched buffer of
         // a quarter of the guest's memory every 20 ms only forces full

@@ -237,7 +237,7 @@ export async function serveProcess(start){
     };
     /** The machine's tables, and what it waited on the system for. */
     const tables = ()=>[...app.diagnostics(),
-        { name: 'link', status: 'ready', metrics: link.diagnostics() },
+        { name: 'link', status: 'ready', metrics: link.figures() },
         { name: 'heap', status: 'ready', metrics: heapNow() }];
     /** The tables as data, or a table that says why they could not be read: a
      * report that loses them unsaid looks like a process that had none. */
@@ -266,7 +266,7 @@ export async function serveProcess(start){
             // Its own process's tables, not the facade's: the facade speaks for
             // the child started last.
             const ownTables = plainOf(()=>[...own.diagnostics,
-                { name: 'link', status: 'ready', metrics: link.diagnostics() },
+                { name: 'link', status: 'ready', metrics: link.figures() },
                 { name: 'heap', status: 'ready', metrics: heapNow() }],
             message=>[{ name: 'diagnostics', status: 'error', metrics: { error: message } }]);
             return [{ image: own.image, diagnostics: ownTables, ...lines(own) },

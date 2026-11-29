@@ -12,7 +12,7 @@ const MIB = 1024 * 1024;
 
 test('the run cache line carries the budget, what the keeper holds now and at most', ()=>{
     const line = describeRunCache({ budget: 160 * MIB, segments: 2, segmentBytes: 32 * MIB,
-        peakSegmentBytes: 48 * MIB, placedBytes: 20 * MIB, peakPlacedBytes: 40 * MIB,
+        segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
         writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0 });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
@@ -24,7 +24,7 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
 
 test('the run cache line weighs each space: its bodies, their blocks, what rounding costs', ()=>{
     const figures = { budget: 160 * MIB, segments: 1, segmentBytes: 32 * MIB,
-        peakSegmentBytes: 32 * MIB, placedBytes: 12288, peakPlacedBytes: 12288, hot: 3,
+        segmentBytesPeak: 32 * MIB, placedBytes: 12288, placedBytesPeak: 12288, hot: 3,
         hotBytes: 5000, cold: 0, coldBytes: 0, written: 0, writtenBytes: 0, gone: 0 };
     const line = describeRunCache({ ...figures, spaces: {
         reads: { bodies: 2, bytes: 1000, hotBytes: 1000, placedBytes: 8192 },
@@ -35,8 +35,8 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(line.includes('rounding 0 %'), line);
     assert.ok(describeRunCache(figures)
         .endsWith('; spaces not measured; at the most placed: not measured'));
-    const peaked = describeRunCache({ ...figures, spaces: {}, peakPlacedBytes: 2 * MIB,
-        peakRoundingBytes: MIB, peakSpaces: { texels: { bodies: 9, bytes: MIB, hotBytes: MIB,
+    const peaked = describeRunCache({ ...figures, spaces: {}, placedBytesPeak: 2 * MIB,
+        roundingBytesPeak: MIB, spacesPeak: { texels: { bodies: 9, bytes: MIB, hotBytes: MIB,
             placedBytes: 2 * MIB } } });
     assert.ok(peaked.includes('; at the most placed (2.0 MiB), rounding 1.0 MiB; texels: 9 bodies'),
         peaked);

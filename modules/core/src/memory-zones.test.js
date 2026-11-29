@@ -19,7 +19,7 @@ const accountOf = (kinds, machineMemory = 1024 * MIB)=>{
     {
         assert.equal(account.take(bytes, kind), true);
     }
-    return { ...account.report(), refusedGrows: 0 };
+    return { ...account.figures(), refusedGrows: 0 };
 };
 
 test('the account is the sum, each accounted zone\'s pools beside it; what no account counts is '

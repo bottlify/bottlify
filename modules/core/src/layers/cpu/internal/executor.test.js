@@ -684,7 +684,7 @@ async function runFull(memoryBudget, account, fill){
     const remote = await createRemoteExecutor({ account, host: process, index: 1,
         engineUrl: ENGINE_URL, config });
     fill();
-    const translated = ()=>openAccount(memoryBudget).report().kinds.translation.bytes > 0;
+    const translated = ()=>openAccount(memoryBudget).figures().kinds.translation.bytes > 0;
     try
     {
         const next = random(0xacc0);
@@ -726,7 +726,7 @@ test('an executor\'s take that does not fit asks the process across its link: a 
         }, ()=>{
             /** All the account has left taken: none of it room. */
             const fill = ()=>{
-                const { used, limit } = guest.report();
+                const { used, limit } = guest.figures();
                 assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true);
             };
             // The cache's spare segment holds nothing: what room is made
@@ -735,7 +735,7 @@ test('an executor\'s take that does not fit asks the process across its link: a 
         });
         assert.ok(asked.length >= 1, 'the executor asked the process for room');
         assert.equal(run.reader.look('cold/1'), null, 'the cold body went for it');
-        assert.equal(guest.report().overdrawn, 0, 'within the account');
+        assert.equal(guest.figures().overdrawn, 0, 'within the account');
     }
     finally
     {
@@ -757,11 +757,11 @@ test('an executor\'s take no room can be made for is taken past the account, and
         },
         refused: memoryRefused,
     }, ()=>{
-        const { used, limit } = guest.report();
+        const { used, limit } = guest.figures();
         assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true);
     });
     assert.ok(asked >= 1, 'room was asked first');
-    assert.ok(guest.report().overdrawn >= 1, 'the code it runs taken past the account, counted');
+    assert.ok(guest.figures().overdrawn >= 1, 'the code it runs taken past the account, counted');
     const said = log.recent(64).filter((/** @type {any} */ record)=>
         /the translator holds \d+ bytes past the machine's memory/.test(JSON.stringify(record)));
     assert.ok(said.length >= 1, 'said in the process\'s journal');

@@ -450,7 +450,7 @@ function bind(listen, send){
             send({ type: 'diagnostics', id: data.id,
                 value: running === null ? null : { ...running.cork().diagnostics(),
                     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-                        waits: waits?.diagnostics() ?? null },
+                        waits: waits?.figures() ?? null },
                     storeRecords: { ...storeRelay?.counts } } });
         }
     });

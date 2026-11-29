@@ -140,8 +140,8 @@ export function processMemories(deps){
             // A spare holds its whole length of the machine's memory: past three
             // quarters of it, the oldest go, so a process that needs a memory of
             // its own still finds room (one made anew starts at its floor).
-            const limit = machineMemory.report().limit ?? Infinity;
-            while (spareMemories.length > 0 && machineMemory.report().used > limit * 3 / 4)
+            const limit = machineMemory.figures().limit ?? Infinity;
+            while (spareMemories.length > 0 && machineMemory.figures().used > limit * 3 / 4)
             {
                 dropSpare(spareMemories.shift());
             }

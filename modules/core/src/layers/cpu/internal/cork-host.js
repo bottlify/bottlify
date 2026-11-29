@@ -578,8 +578,8 @@ export function createCorkHost(config){
         if (!machineBudget.take(pages * 65536))
         {
             throw Object.assign(new Error(`cpu: the machine's memory has no room for a process`
-                + ` (${pages * 65536} bytes wanted, ${machineBudget.report().used} of`
-                + ` ${machineBudget.report().limit} held)`), { code: 'MACHINE_MEMORY' });
+                + ` (${pages * 65536} bytes wanted, ${machineBudget.figures().used} of`
+                + ` ${machineBudget.figures().limit} held)`), { code: 'MACHINE_MEMORY' });
         }
     }
     const memory = given ?? taken
@@ -2538,7 +2538,7 @@ export function createCorkHost(config){
          * The machine's memory as the run holds it now (bytes) and the grows it
          * refused this process.
          */
-        machineMemory: ()=>({ ...machineBudget.report(), refusedGrows }),
+        machineMemory: ()=>({ ...machineBudget.figures(), refusedGrows }),
         /**
          * What a process taking this memory next is told of the engine's pages
          * (`CorkHostConfig.reused`'s `engine`): where they lie, and the ranges of
