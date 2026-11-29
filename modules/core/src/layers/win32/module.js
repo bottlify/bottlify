@@ -3100,7 +3100,7 @@ export function createWin32Module(){
             // through COM as often as through dplayx's exports.
             /** @type {import('./dplayx/session.js').SessionHost} */
             const dplayHost = {
-                writeMemory, readMemory,
+                guest,
                 allocate: bytes=>heap.allocate(bytes),
                 callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),

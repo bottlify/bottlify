@@ -23,7 +23,6 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { sessionDefinition } from './session.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** dplay.h: MAKE_HRESULT(1, _FACDP = 0x877, code). */
 const dpError = (/** @type {number} */ code)=>(0x88770000 | code) >>> 0;
@@ -151,8 +150,7 @@ export function registerDplayClasses(registry, host){
 
 /**
  * @typedef {Object} DplayHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  * @property {() => any} [callerThread]
@@ -164,12 +162,8 @@ export function registerDplayClasses(registry, host){
  * @param {DplayHost} host
  */
 export function createDplayFunctions(host){
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    /** An interface pointer out. */
+    const setOut = host.guest.setPtr;
 
     /**
      * HRESULT DirectPlayLobbyCreateA(LPGUID lpGUIDDSP, LPDIRECTPLAYLOBBYA *lplpDPL,
@@ -183,18 +177,18 @@ export function createDplayFunctions(host){
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([, out, outer])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return DPERR_INVALIDPARAMS;
             }
-            writeU32(out, 0);
-            if ((outer >>> 0) !== 0)
+            setOut(out, 0);
+            if (outer)
             {
                 return DPERR_INVALIDPARAMS;
             }
             const object = createComObject(CLSID_DIRECTPLAY_LOBBY, lobbyDefinition());
             const pointer = host.vtables.publish(object, LOBBY_INTERFACES[wide ? 0 : 1]);
-            writeU32(out, pointer);
+            setOut(out, pointer);
             return pointer === 0 ? 0x8007000e : DP_OK;
         },
     });
@@ -207,7 +201,7 @@ export function createDplayFunctions(host){
     const enumerate = {
         argBytes: 8,
         /** @param {number[]} args */
-        handler: ([callback])=>((callback >>> 0) === 0 ? DPERR_INVALIDPARAMS : DP_OK),
+        handler: ([callback])=>(!callback ? DPERR_INVALIDPARAMS : DP_OK),
     };
 
     return {
@@ -222,22 +216,22 @@ export function createDplayFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([guid, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out)
                 {
-                    writeU32(out, 0);
+                    setOut(out, 0);
                 }
-                if (wholeAddress(guid) === 0 || wholeAddress(out) === 0)
+                if (!guid || !out)
                 {
                     return DPERR_INVALIDPARAMS;
                 }
-                if (host.readMemory(wholeAddress(guid), 16).some(byte=>byte !== 0))
+                if (host.guest.view(guid, 16).some(byte=>byte !== 0))
                 {
                     return DPERR_UNAVAILABLE;
                 }
                 const object = createComObject(CLSID_DIRECTPLAY,
                     sessionDefinition(host, PLAY_INTERFACES));
                 const pointer = host.vtables.publish(object, PLAY_INTERFACES[0].id);
-                writeU32(out, pointer);
+                setOut(out, pointer);
                 return pointer === 0 ? 0x8007000e : DP_OK;
             },
         },

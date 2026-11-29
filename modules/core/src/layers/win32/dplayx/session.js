@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { bufferPort } from '../../../system/port.js';
+import { struct } from '../../../system/layout.js';
 import { guidBytes } from '../../../system/guid.js';
 
 /**
@@ -41,14 +42,19 @@ const DPID_ALLPLAYERS = 0;
 const DPPLAYERTYPE_PLAYER = 1;
 const DPENUMPLAYERS_LOCAL = 8;
 const DPCAPS_ISHOST = 0x80;
-const DPSESSIONDESC2_SIZE = 80;
 const DPCAPS_SIZE = 40;
-const DPNAME_SIZE = 16;
+/** DPNAME and DPSESSIONDESC2 as dplay.h declares them; a string's union is one pointer. */
+const DPNAME = struct([['dwSize', 'u32'], ['dwFlags', 'u32'], ['lpszShortName', 'ptr'],
+    ['lpszLongName', 'ptr']]);
+const DPSESSIONDESC2 = struct([['dwSize', 'u32'], ['dwFlags', 'u32'],
+    ['guidInstance', 'u8', 16], ['guidApplication', 'u8', 16], ['dwMaxPlayers', 'u32'],
+    ['dwCurrentPlayers', 'u32'], ['lpszSessionName', 'ptr'], ['lpszPassword', 'ptr'],
+    ['dwReserved1', 'ptr'], ['dwReserved2', 'ptr'], ['dwUser1', 'u32'], ['dwUser2', 'u32'],
+    ['dwUser3', 'u32'], ['dwUser4', 'u32']]);
 
 /**
  * @typedef {Object} SessionHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  * @property {() => any} [callerThread]
@@ -84,20 +90,22 @@ const stringBytes = (text, wide)=>{
 
 /**
  * A DPNAME followed by its strings, laid out for the address it will be
- * written at.
+ * written at in a process of `pointerSize`.
  *
  * @param {number} at @param {string | null} short @param {string | null} long
- * @param {boolean} wide
+ * @param {boolean} wide @param {4 | 8} pointerSize
  */
-const nameBytes = (at, short, long, wide)=>{
+const nameBytes = (at, short, long, wide, pointerSize)=>{
+    const NAME = DPNAME.at(pointerSize);
     const parts = [short, long].map(text=>(text === null ? null : stringBytes(text, wide)));
-    const block = new Uint8Array(DPNAME_SIZE + parts.reduce((n, p)=>n + (p?.length ?? 0), 0));
-    view(block).setUint32(0, DPNAME_SIZE, true);
-    let tail = DPNAME_SIZE;
+    const block = new Uint8Array(NAME.SIZE + parts.reduce((n, p)=>n + (p?.length ?? 0), 0));
+    const port = bufferPort(block, pointerSize);
+    port.set32(NAME.dwSize, NAME.SIZE);
+    let tail = NAME.SIZE;
     parts.forEach((part, index)=>{
         if (part)
         {
-            view(block).setUint32(8 + 4 * index, at + tail, true);
+            port.setPtr(index === 0 ? NAME.lpszShortName : NAME.lpszLongName, at + tail);
             block.set(part, tail);
             tail += part.length;
         }
@@ -111,32 +119,14 @@ const nameBytes = (at, short, long, wide)=>{
  * @returns {import('../ole32/objects.js').ComClassDefinition}
  */
 export function sessionDefinition(host, revisions){
-    const u32 = (/** @type {number} */ at)=>view(host.readMemory(wholeAddress(at), 4)).getUint32(0, true);
-    /** @param {number} at @param {number} value */
-    const put32 = (at, value)=>{
-        const bytes = new Uint8Array(4);
-        view(bytes).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(at), bytes);
-    };
+    const { guest } = host;
+    const { pointerSize } = guest;
+    const NAME = DPNAME.at(pointerSize);
+    const DESC = DPSESSIONDESC2.at(pointerSize);
+    const u32 = guest.u32;
+    const put32 = guest.set32;
     /** @param {number} at @param {boolean} wide */
-    const readString = (at, wide)=>{
-        if ((at >>> 0) === 0)
-        {
-            return null;
-        }
-        let text = '';
-        for (let i = 0; i < 512; i++)
-        {
-            const code = wide ? view(host.readMemory(at + 2 * i, 2)).getUint16(0, true)
-                : host.readMemory(at + i, 1)[0];
-            if (code === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(code);
-        }
-        return text;
-    };
+    const readString = (at, wide)=>guest.optionalText(at, wide, 512 * (wide ? 2 : 1));
     /**
      * A DPNAME the caller is given for the length of a callback; 0 when there
      * is no memory.
@@ -144,11 +134,11 @@ export function sessionDefinition(host, revisions){
      * @param {string | null} short @param {string | null} long @param {boolean} wide
      */
     const lentName = (short, long, wide)=>{
-        const size = nameBytes(0, short, long, wide).length;
+        const size = nameBytes(0, short, long, wide, pointerSize).length;
         const at = host.allocate?.(size) ?? 0;
         if (at !== 0)
         {
-            host.writeMemory(at, nameBytes(at, short, long, wide));
+            guest.setBytes(at, nameBytes(at, short, long, wide, pointerSize));
         }
         return at;
     };
@@ -159,18 +149,18 @@ export function sessionDefinition(host, revisions){
      * @param {number} data @param {number} sizeAt @param {(at: number) => Uint8Array} make
      */
     const sized = (data, sizeAt, make)=>{
-        if ((sizeAt >>> 0) === 0)
+        if (!sizeAt)
         {
             return DPERR_INVALIDPARAMS;
         }
-        const bytes = make(data >>> 0);
+        const bytes = make(data);
         const room = u32(sizeAt);
         put32(sizeAt, bytes.length);
-        if ((data >>> 0) === 0 || room < bytes.length)
+        if (!data || room < bytes.length)
         {
             return DPERR_BUFFERTOOSMALL;
         }
-        host.writeMemory(wholeAddress(data), bytes);
+        guest.setBytes(data, bytes);
         return DP_OK;
     };
     /** Runs a guest callback per item, stopping when it answers FALSE. */
@@ -184,7 +174,7 @@ export function sessionDefinition(host, revisions){
         return (async()=>{
             for (const args of calls)
             {
-                if ((await run(callback >>> 0, args, thread)) === 0)
+                if ((await run(callback, args, thread)) === 0)
                 {
                     break;
                 }
@@ -206,7 +196,7 @@ export function sessionDefinition(host, revisions){
 
     /** @param {number} at a DPCAPS to fill */
     const writeCaps = at=>{
-        if ((at >>> 0) === 0 || u32(at) < DPCAPS_SIZE)
+        if (!at || u32(at) < DPCAPS_SIZE)
         {
             return DPERR_INVALIDPARAMS;
         }
@@ -218,20 +208,19 @@ export function sessionDefinition(host, revisions){
         v.setUint32(16, 0x10, true);
         v.setUint32(28, 0x10, true);
         v.setUint32(36, 5000, true);
-        host.writeMemory(wholeAddress(at), caps);
+        guest.setBytes(at, caps);
         return DP_OK;
     };
     /** @param {number} name a DPNAME, or 0 @param {boolean} wide */
     const readName = (name, wide)=>({
-        short: name ? readString(u32(name + 8), wide) : null,
-        long: name ? readString(u32(name + 12), wide) : null,
+        short: name ? readString(guest.ptr(name + NAME.lpszShortName), wide) : null,
+        long: name ? readString(guest.ptr(name + NAME.lpszLongName), wide) : null,
     });
     /** A session description as kept: its strings dropped, its name aside. */
     const keepSession = (/** @type {number} */ desc, /** @type {boolean} */ wide)=>{
-        const kept = host.readMemory(wholeAddress(desc), DPSESSIONDESC2_SIZE).slice();
-        sessionName = readString(view(kept).getUint32(48, true), wide);
-        view(kept).setUint32(48, 0, true);
-        view(kept).setUint32(52, 0, true);
+        const kept = guest.snapshot(desc, DESC.SIZE);
+        sessionName = readString(guest.ptr(desc + DESC.lpszSessionName), wide);
+        kept.fill(0, DESC.lpszSessionName, DESC.lpszPassword + pointerSize);
         return kept;
     };
 
@@ -246,7 +235,7 @@ export function sessionDefinition(host, revisions){
         // Open(DPSESSIONDESC2 *, flags): only DPOPEN_CREATE has a session to
         // open; there is none elsewhere to join.
         Open: ([desc, flags], wide)=>{
-            if ((desc >>> 0) === 0)
+            if (!desc)
             {
                 return DPERR_INVALIDPARAMS;
             }
@@ -255,19 +244,19 @@ export function sessionDefinition(host, revisions){
                 return DPERR_NOSESSIONS;
             }
             session = keepSession(desc, wide);
-            crypto.getRandomValues(session.subarray(8, 24));
+            crypto.getRandomValues(session.subarray(DESC.guidInstance, DESC.guidApplication));
             return DP_OK;
         },
         // CreatePlayer(id *, name, event, data, size, flags)
         CreatePlayer: ([out, name, , data, size], wide)=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return DPERR_INVALIDPARAMS;
             }
             const id = nextPlayer++;
             players.set(id, {
                 ...readName(name, wide),
-                data: data && size ? host.readMemory(wholeAddress(data), size >>> 0).slice()
+                data: data && size ? guest.snapshot(data, size >>> 0)
                     : new Uint8Array(0),
             });
             put32(out, id);
@@ -279,12 +268,12 @@ export function sessionDefinition(host, revisions){
         },
         // EnumPlayers(session GUID *, callback, context, flags)
         EnumPlayers: ([, callback, context], wide)=>{
-            if ((callback >>> 0) === 0)
+            if (!callback)
             {
                 return DPERR_INVALIDPARAMS;
             }
             return each(callback, [...players].map(([id, player])=>[id, DPPLAYERTYPE_PLAYER,
-                lentName(player.short, player.long, wide), DPENUMPLAYERS_LOCAL, context >>> 0]));
+                lentName(player.short, player.long, wide), DPENUMPLAYERS_LOCAL, context]));
         },
         EnumGroups: ()=>DP_OK,
         EnumGroupPlayers: ()=>DP_OK,
@@ -293,7 +282,7 @@ export function sessionDefinition(host, revisions){
         GetPlayerCaps: ([id, caps])=>(players.has(id >>> 0) ? writeCaps(caps)
             : DPERR_INVALIDPLAYER),
         GetMessageCount: ([id, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return DPERR_INVALIDPARAMS;
             }
@@ -310,13 +299,14 @@ export function sessionDefinition(host, revisions){
             {
                 return DPERR_INVALIDPLAYER;
             }
-            player.data = data && size ? host.readMemory(wholeAddress(data), size >>> 0).slice()
+            player.data = data && size ? guest.snapshot(data, size >>> 0)
                 : new Uint8Array(0);
             return DP_OK;
         },
         GetPlayerName: ([id, data, sizeAt], wide)=>{
             const player = players.get(id >>> 0);
-            return player ? sized(data, sizeAt, at=>nameBytes(at, player.short, player.long, wide))
+            return player ? sized(data, sizeAt,
+                at=>nameBytes(at, player.short, player.long, wide, pointerSize))
                 : DPERR_INVALIDPLAYER;
         },
         SetPlayerName: ([id, name], wide)=>{
@@ -336,25 +326,26 @@ export function sessionDefinition(host, revisions){
             }
             return sized(data, sizeAt, at=>{
                 const name = sessionName === null ? null : stringBytes(sessionName, wide);
-                const block = new Uint8Array(DPSESSIONDESC2_SIZE + (name?.length ?? 0));
+                const block = new Uint8Array(DESC.SIZE + (name?.length ?? 0));
+                const port = bufferPort(block, pointerSize);
                 block.set(kept);
-                view(block).setUint32(44, players.size, true);
+                port.set32(DESC.dwCurrentPlayers, players.size);
                 if (name)
                 {
-                    view(block).setUint32(48, at + DPSESSIONDESC2_SIZE, true);
-                    block.set(name, DPSESSIONDESC2_SIZE);
+                    port.setPtr(DESC.lpszSessionName, at + DESC.SIZE);
+                    block.set(name, DESC.SIZE);
                 }
                 return block;
             });
         },
         SetSessionDesc: ([desc], wide)=>{
             const kept = session;
-            if (!kept || (desc >>> 0) === 0)
+            if (!kept || !desc)
             {
                 return DPERR_NOSESSIONS;
             }
             session = keepSession(desc, wide);
-            session.set(kept.subarray(8, 24), 8);
+            session.set(kept.subarray(DESC.guidInstance, DESC.guidApplication), DESC.guidInstance);
             return DP_OK;
         },
         // Send(from, to, flags, data, size): to every other player here, or
@@ -364,7 +355,7 @@ export function sessionDefinition(host, revisions){
             {
                 return DPERR_INVALIDPLAYER;
             }
-            const bytes = host.readMemory(wholeAddress(data), size >>> 0).slice();
+            const bytes = guest.snapshot(data, size >>> 0);
             const targets = to === DPID_ALLPLAYERS
                 ? [...players.keys()].filter(id=>id !== (from >>> 0)) : [to >>> 0];
             for (const target of targets)
@@ -375,7 +366,7 @@ export function sessionDefinition(host, revisions){
         },
         // Receive(from *, to *, flags, data, size *)
         Receive: ([fromAt, toAt, flags, data, sizeAt])=>{
-            if ((sizeAt >>> 0) === 0)
+            if (!sizeAt)
             {
                 return DPERR_INVALIDPARAMS;
             }
@@ -417,7 +408,7 @@ export function sessionDefinition(host, revisions){
      * @param {number[]} args @param {boolean} wide
      */
     const enumConnections = ([, callback, context], wide)=>{
-        if ((callback >>> 0) === 0)
+        if (!callback)
         {
             return DPERR_INVALIDPARAMS;
         }
@@ -431,9 +422,9 @@ export function sessionDefinition(host, revisions){
         view(block).setUint32(16, 16, true);
         block.set(guidBytes(DPSPGUID_TCPIP), 20);
         block.set(guidBytes(DPSPGUID_TCPIP), 36);
-        host.writeMemory(address, block);
+        guest.setBytes(address, block);
         return each(callback, [[address + 36, address, 36,
-            lentName(TCPIP_NAME, null, wide), 0, context >>> 0]]);
+            lentName(TCPIP_NAME, null, wide), 0, context]]);
     };
 
     /** @param {string} name @param {boolean} wide */
