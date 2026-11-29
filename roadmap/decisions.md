@@ -2785,13 +2785,13 @@ cheaper in memory, in speed and in code; the price is an embedding page that ser
 headers (`credentialless` lets other origins' resources load). The engine's modules still load
 where there is no `SharedArrayBuffer`, so the refusal can be said. *2026-11-25.*
 
-**A291. Cellar is a dependency from npm, not a release fetched into the tree.** `@bottlify/core`
-depends on `@bottlify/cellar` (`~1.0.0`) and imports it by its name; the script that fetched a
-GitHub release into `vendor/cellar/` as a lock file pinned it, and the install hook that ran it,
-are gone. Cellar is the project's own, published from its repository's CI only once its checks
-pass there, arm64 among them, with provenance: npm and the lock file give the same pin and the
-same checked bytes the fetch did, without a mechanism of our own to keep. Core's dependencies are
-two packages of this project, `@bottlify/cork` (loaded by URL, never imported) and Cellar (a
+**A291. Cellar is a dependency from npm, not a release fetched into the tree.** `@bottlify/core` and
+`@bottlify/cork` depend on `@bottlify/cellar` (`~1.1.0`) and import it by its name; the script that
+fetched a GitHub release into `vendor/cellar/` as a lock file pinned it, and the install hook that
+ran it, are gone. Cellar is the project's own, published from its repository's CI only once its
+checks pass there, arm64 among them, with provenance: npm and the lock file give the same pin and
+the same checked bytes the fetch did, without a mechanism of our own to keep. Core's dependencies
+are two packages of this project, `@bottlify/cork` (loaded by URL, never imported) and Cellar (a
 library, bundled into core's build); `check:boundaries` lets a file import a package only by the
 name of a library among them. *2026-11-26.*
 
@@ -2813,11 +2813,3 @@ charged to the machine's memory as the engine's, are bodies of the run's cache (
 under its budget beside the rest of it, and shared by every process of the run rather than one
 process's executors. The run cache's budget is not yet inside the machine's (board U6); until it is,
 the machine's memory no longer counts those functions. *2026-11-26.*
-
-**A293. Core and cork take Cellar from a commit of its `dev` branch (temporary).** Until Cellar's
-next release, both depend on `github:bottlify/cellar#<commit>` rather than the npm range of A291:
-the owner gathers Cellar's work into one release, and what Bottlify needs meanwhile - memory held
-in the cache (`Reader.hold`, the sound output's table), waits and channel calls that make no
-garbage - lives on `dev`. The commit is pinned, so an install is the same bytes everywhere; Cellar
-builds its `dist` on install (`prepare`). The next Cellar release puts both back on the npm range
-and removes this entry. *2026-11-27.*
