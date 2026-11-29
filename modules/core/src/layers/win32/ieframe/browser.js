@@ -22,7 +22,7 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { canonicalGuid, parseGuid, readGuid } from '../../../system/guid.js';
+import { canonicalGuid } from '../../../system/guid.js';
 import { IID_ITYPEINFO, createClassInfo } from './classinfo.js';
 import {
     CLIENT_SITE, CLSID_WEB_BROWSER, CLSID_WEB_BROWSER_V1, CONNECTION_POINT, CONTROL_SITE,
@@ -30,7 +30,8 @@ import {
     IID_IOLE_COMMAND_TARGET, IID_IOLE_CONTROL_SITE, IID_IOLE_IN_PLACE_SITE, IID_IOLE_WINDOW,
     IID_IPROPERTY_NOTIFY_SINK, INTERFACES, IN_PLACE_FRAME, IN_PLACE_SITE,
 } from './layout.js';
-import { wholeAddress } from '../common/pointers.js';
+import { DISPPARAMS, VARIANT } from '../common/variant.js';
+import { GUID, RECT, struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -77,7 +78,19 @@ const VT_DISPATCH = 9;
 const VT_BOOL = 11;
 const VT_VARIANT = 12;
 const VT_BYREF = 0x4000;
-const VARIANT_SIZE = 16;
+/** OLEINPLACEFRAMEINFO as oleidl.h declares it. */
+const OLEINPLACEFRAMEINFO = struct([['cb', 'u32'], ['fMDIApp', 'u32'], ['hwndFrame', 'handle'],
+    ['haccel', 'handle'], ['cAccelEntries', 'u32']]);
+/** OLEVERB as oleidl.h declares it. */
+const OLEVERB = struct([['lVerb', 'i32'], ['lpszVerbName', 'ptr'], ['fuFlags', 'u32'],
+    ['grfAttribs', 'u32']]);
+/** What GetWindowContext is handed to answer in: its two interfaces, two rectangles, the frame's info. */
+const WINDOW_CONTEXT = struct([['frame', 'ptr'], ['document', 'ptr'], ['pos', RECT], ['clip', RECT],
+    ['info', OLEINPLACEFRAMEINFO]]);
+/** What an Invoke is handed: its DISPPARAMS, IID_NULL, and the result's VARIANT. */
+const INVOKE = struct([['params', DISPPARAMS], ['iid', GUID], ['result', VARIANT]]);
+/** What a QueryInterface is handed: the interface's out, then its IID. */
+const QUERY = struct([['out', 'ptr'], ['iid', GUID]]);
 const VARIANT_TRUE = 0xffff;
 
 /** CSC_*: the commands CommandStateChange names. */
@@ -125,8 +138,7 @@ export const BROWSER_CLASSES = Object.freeze(['Shell Embedding', 'Shell DocObjec
 
 /**
  * @typedef {Object} BrowserHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} heap
  * @property {{ publish: (object: any, iid: string) => number }} vtables
  * @property {(call: { entry: number, args: number[], thread?: unknown }) => Promise<number>}
@@ -141,55 +153,35 @@ export const BROWSER_CLASSES = Object.freeze(['Shell Embedding', 'Shell DocObjec
  * @param {BrowserHost} host
  */
 export function createBrowsers(host){
-    /** @param {number} at */
-    const u32 = at=>new DataView(host.readMemory(wholeAddress(at), 4).slice().buffer).getUint32(0,
-        true);
-    /** @param {number} at @param {number[]} values */
-    const putU32s = (at, values)=>host.writeMemory(wholeAddress(at),
-        new Uint8Array(new Uint32Array(values.map(value=>value >>> 0)).buffer));
-    /** @param {number} at @param {number} value */
-    const putU16 = (at, value)=>host.writeMemory(wholeAddress(at),
-        new Uint8Array(new Uint16Array([value & 0xffff]).buffer));
+    const { guest } = host;
+    const V = VARIANT.at(guest.pointerSize);
+    const POINTER = guest.pointerSize;
     /** @param {number} bytes */
     const allocate = bytes=>{
-        const at = wholeAddress(host.heap.allocate(bytes));
-        if (at !== 0)
+        const at = host.heap.allocate(bytes);
+        if (at)
         {
-            host.writeMemory(at, new Uint8Array(bytes));
+            guest.fill(at, 0, bytes);
         }
         return at;
     };
     /** A wide string up to its terminator, or ''. @param {number} at */
-    const wideAt = at=>{
-        if ((at >>> 0) === 0)
-        {
-            return '';
-        }
-        let text = '';
-        for (let p = wholeAddress(at); text.length < 0x10000; p += 2)
-        {
-            const unit = new DataView(host.readMemory(p, 2).slice().buffer).getUint16(0, true);
-            if (unit === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(unit);
-        }
-        return text;
-    };
+    const wideAt = at=>(at ? guest.wstr(at, 0x20000) : '');
     /** A string written as a guest wide string, kept for good. @param {string} text */
     const keptWide = text=>{
         const at = allocate((text.length + 1) * 2);
-        [...text].forEach((char, index)=>putU16(at + index * 2, char.charCodeAt(0)));
+        if (at)
+        {
+            guest.writeWide(at, text, (text.length + 1) * 2);
+        }
         return at;
     };
     /** A BSTR the receiver frees with SysFreeString, or 0. @param {string} text */
     const bstr = text=>{
-        const at = Number(host.system('OLEAUT32.dll', 'SysAllocStringLen', [0, text.length]) ?? 0)
-            >>> 0;
+        const at = Number(host.system('OLEAUT32.dll', 'SysAllocStringLen', [0, text.length]) ?? 0);
         if (at !== 0)
         {
-            [...text].forEach((char, index)=>putU16(at + index * 2, char.charCodeAt(0)));
+            guest.writeWide(at, text, (text.length + 1) * 2);
         }
         return at;
     };
@@ -207,7 +199,7 @@ export function createBrowsers(host){
      * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
      */
     const method = (thread, pointer, slot, args)=>host.callGuest({
-        entry: u32(u32(pointer) + slot * 4), args: [pointer >>> 0, ...args.map(arg=>arg >>> 0)],
+        entry: guest.method(pointer, slot), args: [pointer, ...args],
         ...(thread === undefined ? {} : { thread }) }).then(hr=>hr >>> 0);
 
     /**
@@ -216,14 +208,15 @@ export function createBrowsers(host){
      * @param {unknown} thread @param {number} pointer @param {string} iid
      */
     const query = async(thread, pointer, iid)=>{
-        const block = allocate(20);
+        const Q = QUERY.at(POINTER);
+        const block = allocate(Q.SIZE);
         if (block === 0)
         {
             return 0;
         }
-        host.writeMemory(block + 4, /** @type {Uint8Array} */ (parseGuid(iid)));
-        const hr = await method(thread, pointer, SLOT_QUERY, [block + 4, block]);
-        const out = hr === S_OK ? u32(block) : 0;
+        guest.setGuid(block + Q.iid, iid);
+        const hr = await method(thread, pointer, SLOT_QUERY, [block + Q.iid, block + Q.out]);
+        const out = hr === S_OK ? guest.ptr(block + Q.out) : 0;
         host.heap.free(block);
         return out;
     };
@@ -239,7 +232,7 @@ export function createBrowsers(host){
         }
     };
 
-    const classInfo = createClassInfo({ writeMemory: host.writeMemory, heap: host.heap, bstr,
+    const classInfo = createClassInfo({ guest, heap: host.heap, bstr,
         sayOnce });
 
     /** Browser sessions open in the process: one for each control with a site. */
@@ -282,20 +275,22 @@ export function createBrowsers(host){
             return values;
         }
         // DISPPARAMS, IID_NULL, then the arguments' VARIANTs.
+        const I = INVOKE.at(POINTER);
+        const D = DISPPARAMS.at(POINTER);
         const count = args.length;
-        const block = allocate(16 + 16 + count * VARIANT_SIZE);
+        const block = allocate(I.result + count * V.SIZE);
         if (block === 0)
         {
             return values;
         }
-        const rgvarg = count === 0 ? 0 : block + 32;
+        const rgvarg = count === 0 ? 0 : block + I.result;
         /** @type {number[]} */
         const strings = [];
         /** @type {number[]} */
         const cells = [];
         /** @param {number} at @param {EventArg} arg @returns {number} the by-reference cell */
         const putVariant = (at, arg)=>{
-            putU16(at, arg.vt);
+            guest.set16(at + V.vt, arg.vt);
             if (arg.vt === VT_BSTR)
             {
                 const made = arg.text === null || arg.text === undefined ? 0 : bstr(arg.text);
@@ -303,15 +298,15 @@ export function createBrowsers(host){
                 {
                     strings.push(made);
                 }
-                putU32s(at + 8, [made]);
+                guest.setPtr(at + V.value, made);
                 return 0;
             }
             if ((arg.vt & VT_BYREF) === 0)
             {
-                putU32s(at + 8, [arg.value ?? 0]);
+                guest.set32(at + V.value, arg.value ?? 0);
                 return 0;
             }
-            const cell = allocate(VARIANT_SIZE);
+            const cell = allocate(V.SIZE);
             cells.push(cell);
             if (arg.vt === (VT_BYREF | VT_VARIANT) && arg.inner)
             {
@@ -319,19 +314,20 @@ export function createBrowsers(host){
             }
             else
             {
-                putU32s(cell, [arg.value ?? 0]);
+                guest.set32(cell, arg.value ?? 0);
             }
-            putU32s(at + 8, [cell]);
+            guest.setPtr(at + V.value, cell);
             return cell;
         };
         // The last argument first.
         const byReference = args.map((arg, index)=>putVariant(
-            rgvarg + (count - 1 - index) * VARIANT_SIZE, arg));
-        putU32s(block, [rgvarg, 0, count, 0]);
+            rgvarg + (count - 1 - index) * V.SIZE, arg));
+        guest.setPtr(block + I.params + D.rgvarg, rgvarg);
+        guest.set32(block + I.params + D.cArgs, count);
         for (const sink of sinks)
         {
-            const hr = await method(thread, sink, SLOT_INVOKE, [dispid, block + 16, 0,
-                DISPATCH_METHOD, block, 0, 0, 0]);
+            const hr = await method(thread, sink, SLOT_INVOKE, [dispid, block + I.iid, 0,
+                DISPATCH_METHOD, block + I.params, 0, 0, 0]);
             if (hr !== S_OK && hr !== S_FALSE)
             {
                 sayOnce('DWebBrowserEvents2', `a sink's Invoke of ${dispid} answered`
@@ -339,7 +335,7 @@ export function createBrowsers(host){
             }
         }
         const after = args.map((arg, index)=>(byReference[index] !== 0
-            && arg.vt !== (VT_BYREF | VT_VARIANT) ? u32(byReference[index]) & 0xffff
+            && arg.vt !== (VT_BYREF | VT_VARIANT) ? guest.u16(byReference[index])
             : values[index]));
         strings.forEach(freeBstr);
         cells.forEach(cell=>host.heap.free(cell));
@@ -433,13 +429,13 @@ export function createBrowsers(host){
      */
     const downloadState = async(object, downloading, thread)=>{
         const target = object.state.commandTarget;
-        const variant = target === 0 ? 0 : allocate(VARIANT_SIZE);
+        const variant = target === 0 ? 0 : allocate(V.SIZE);
         if (variant === 0)
         {
             return false;
         }
-        putU16(variant, VT_I4);
-        putU32s(variant + 8, [downloading]);
+        guest.set16(variant + V.vt, VT_I4);
+        guest.set32(variant + V.value, downloading);
         await method(thread, target, SLOT_EXEC, [0, OLECMDID_SETDOWNLOADSTATE, 0, variant, 0]);
         host.heap.free(variant);
         return true;
@@ -549,20 +545,20 @@ export function createBrowsers(host){
 
     /** The URL a Navigate2 VARIANT carries: a BSTR, by value or by reference. @param {number} at */
     const urlOfVariant = at=>{
-        if ((at >>> 0) === 0)
+        if (!at)
         {
             return null;
         }
-        let vt = u32(at) & 0xffff;
-        let value = u32(at + 8);
+        let vt = guest.u16(at + V.vt);
+        let value = guest.ptr(at + V.value);
         if (vt === (VT_BYREF | VT_VARIANT))
         {
-            vt = u32(value) & 0xffff;
-            value = u32(value + 8);
+            vt = guest.u16(value + V.vt);
+            value = guest.ptr(value + V.value);
         }
         if (vt === (VT_BYREF | VT_BSTR))
         {
-            return wideAt(u32(value));
+            return wideAt(guest.ptr(value));
         }
         return vt === VT_BSTR ? wideAt(value) : null;
     };
@@ -648,13 +644,13 @@ export function createBrowsers(host){
      * @param {boolean} release
      */
     const askOut = async(thread, pointer, slot, release)=>{
-        const cell = pointer === 0 ? 0 : allocate(4);
+        const cell = pointer === 0 ? 0 : allocate(POINTER);
         if (cell === 0)
         {
             return 0;
         }
         const hr = await method(thread, pointer, slot, [cell]);
-        const out = hr === S_OK ? u32(cell) : 0;
+        const out = hr === S_OK ? guest.ptr(cell) : 0;
         host.heap.free(cell);
         if (release && out !== 0)
         {
@@ -671,15 +667,16 @@ export function createBrowsers(host){
      */
     const ambientFlag = async(thread, dispatch, dispid)=>{
         // DISPPARAMS with no arguments, IID_NULL, then the result VARIANT, empty.
-        const block = allocate(16 + 16 + VARIANT_SIZE);
+        const I = INVOKE.at(POINTER);
+        const block = allocate(I.SIZE);
         if (block === 0)
         {
             return null;
         }
-        const hr = await method(thread, dispatch, SLOT_INVOKE, [dispid, block + 16, 0,
-            DISPATCH_PROPERTYGET, block, block + 32, 0, 0]);
-        const vt = u32(block + 32) & 0xffff;
-        const value = u32(block + 40) & 0xffff;
+        const hr = await method(thread, dispatch, SLOT_INVOKE, [dispid, block + I.iid, 0,
+            DISPATCH_PROPERTYGET, block + I.params, block + I.result, 0, 0]);
+        const vt = guest.u16(block + I.result + V.vt);
+        const value = guest.u16(block + I.result + V.value);
         host.heap.free(block);
         return hr === S_OK && vt === VT_BOOL ? value !== 0 : null;
     };
@@ -778,22 +775,24 @@ export function createBrowsers(host){
             state.inPlaceSite = inPlace;
             const parent = await askOut(thread, inPlace, IN_PLACE_SITE.GetWindow, false);
             await method(thread, inPlace, IN_PLACE_SITE.OnInPlaceActivate, []);
-            const block = allocate(4 + 4 + 16 + 16 + 20);
+            const W = WINDOW_CONTEXT.at(POINTER);
+            const block = allocate(W.SIZE);
             if (block === 0)
             {
                 return E_OUTOFMEMORY;
             }
             // OLEINPLACEFRAMEINFO's cb is the caller's to fill.
-            putU32s(block + 40, [20]);
-            await method(thread, inPlace, IN_PLACE_SITE.GetWindowContext, [block, block + 4,
-                block + 8, block + 24, block + 40]);
-            state.frame = u32(block);
-            state.document = u32(block + 4);
+            guest.set32(block + W.info, OLEINPLACEFRAMEINFO.sizeOf(POINTER));
+            await method(thread, inPlace, IN_PLACE_SITE.GetWindowContext, [block + W.frame,
+                block + W.document, block + W.pos, block + W.clip, block + W.info]);
+            state.frame = guest.ptr(block + W.frame);
+            state.document = guest.ptr(block + W.document);
+            /** A RECT's four. @param {number} at */
+            const rectAt = at=>[0, 4, 8, 12].map(offset=>guest.i32(at + offset));
             // The site's own position rectangle, as IE places itself; the verb's
             // when the site leaves it empty.
-            const pos = [8, 12, 16, 20].map(offset=>u32(block + offset) | 0);
-            const rect = pos[2] > pos[0] || pos[3] > pos[1] || (rectGiven >>> 0) === 0 ? pos
-                : [0, 4, 8, 12].map(offset=>u32(rectGiven + offset) | 0);
+            const pos = rectAt(block + W.pos);
+            const rect = pos[2] > pos[0] || pos[3] > pos[1] || !rectGiven ? pos : rectAt(rectGiven);
             host.heap.free(block);
             if (state.hwnd === 0)
             {
@@ -909,19 +908,21 @@ export function createBrowsers(host){
         let index = 0;
         /** @param {any} _ @param {number[]} args */
         const next = (_, [, verbs, fetched])=>{
-            if ((fetched >>> 0) !== 0)
+            if (fetched)
             {
-                putU32s(fetched, [0]);
+                guest.set32(fetched, 0);
             }
             if (index >= VERBS.length)
             {
                 return S_FALSE;
             }
-            if ((verbs >>> 0) === 0)
+            if (!verbs)
             {
                 return E_POINTER;
             }
-            putU32s(verbs, [VERBS[index++], 0, 0, 0]);
+            const O = OLEVERB.at(POINTER);
+            guest.fill(verbs, 0, O.SIZE);
+            guest.set32(verbs + O.lVerb, VERBS[index++]);
             return S_OK;
         };
         return createComObject(IID_IENUM_OLEVERB, { interfaces: [{
@@ -938,18 +939,27 @@ export function createBrowsers(host){
         }] });
     };
 
-    /** @param {number} out @param {number} value */
+    /** A LONG's, a UINT's or a VARIANT_BOOL's out. @param {number} out @param {number} value */
     const answer = (out, value)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_POINTER;
         }
-        putU32s(out, [value]);
+        guest.set32(out, value);
+        return S_OK;
+    };
+    /** An interface's out, at the pointer's width. @param {number} out @param {number} pointer */
+    const answerInterface = (out, pointer)=>{
+        if (!out)
+        {
+            return E_POINTER;
+        }
+        guest.setPtr(out, pointer);
         return S_OK;
     };
     /** @param {number} out @param {string} text  S_FALSE with an empty string, as IE answers. */
     const answerText = (out, text)=>{
-        if ((out >>> 0) === 0)
+        if (!out)
         {
             return E_POINTER;
         }
@@ -958,17 +968,17 @@ export function createBrowsers(host){
         {
             return E_OUTOFMEMORY;
         }
-        putU32s(out, [made]);
+        guest.setPtr(out, made);
         return text === '' ? S_FALSE : S_OK;
     };
     /** A VARIANT_BOOL property: kept as given, -1 or 0 read back. */
     const flagProperty = (/** @type {string} */ key, /** @type {number} */ dispid = 0)=>({
         [`get_${key}`]: (/** @type {any} */ object, /** @type {number[]} */ [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_POINTER;
             }
-            putU16(out, object.state.flags[key] ? VARIANT_TRUE : 0);
+            guest.set16(out, object.state.flags[key] ? VARIANT_TRUE : 0);
             return S_OK;
         },
         [`put_${key}`]: async(/** @type {any} */ object, /** @type {number[]} */ [value])=>{
@@ -1009,7 +1019,7 @@ export function createBrowsers(host){
             },
             GoHome: object=>navigate(object, 'about:blank', host.callerThread()),
             GoSearch: object=>navigate(object, 'about:blank', host.callerThread()),
-            Navigate: (object, [url])=>((url >>> 0) === 0 ? S_FALSE
+            Navigate: (object, [url])=>(!url ? S_FALSE
                 : navigate(object, wideAt(url), host.callerThread())),
             Navigate2: (object, [url])=>{
                 const text = urlOfVariant(url);
@@ -1024,19 +1034,21 @@ export function createBrowsers(host){
                 object.state.busy = false;
                 return S_OK;
             },
-            get_Application: (object, [out])=>answer(out, (object.addRef(), selfDispatch(object))),
-            get_Parent: (object, [out])=>answer(out, (object.addRef(), selfDispatch(object))),
-            get_Container: (_, [out])=>answer(out, 0),
+            get_Application: (object, [out])=>answerInterface(out,
+                (object.addRef(), selfDispatch(object))),
+            get_Parent: (object, [out])=>answerInterface(out,
+                (object.addRef(), selfDispatch(object))),
+            get_Container: (_, [out])=>answerInterface(out, 0),
             get_Document: (object, [out])=>{
                 if (object.state.location !== '')
                 {
                     sayOnce('IWebBrowser2::get_Document', 'the page has no document: there is no'
                         + ' HTML engine', 'loss');
                 }
-                return answer(out, 0);
+                return answerInterface(out, 0);
             },
-            get_TopLevelContainer: (_, [out])=>((out >>> 0) === 0 ? E_POINTER
-                : (putU16(out, VARIANT_TRUE), S_OK)),
+            get_TopLevelContainer: (_, [out])=>(!out ? E_POINTER
+                : (guest.set16(out, VARIANT_TRUE), S_OK)),
             get_Type: (_, [out])=>answerText(out, ''),
             get_Left: (object, [out])=>answer(out, object.state.bounds[0]),
             put_Left: (object, [value])=>((object.state.bounds[0] = value | 0), S_OK),
@@ -1049,7 +1061,7 @@ export function createBrowsers(host){
             get_LocationName: (object, [out])=>answerText(out, object.state.title),
             get_LocationURL: (object, [out])=>answerText(out, object.state.location),
             get_Busy: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_POINTER;
                 }
@@ -1057,15 +1069,15 @@ export function createBrowsers(host){
                 {
                     return E_FAIL;
                 }
-                putU16(out, object.state.busy ? VARIANT_TRUE : 0);
+                guest.set16(out, object.state.busy ? VARIANT_TRUE : 0);
                 return S_OK;
             },
             Quit: ()=>E_FAIL,
             get_Name: (_, [out])=>answerText(out, 'Microsoft Web Browser Control'),
             get_HWND: (_, [out])=>{
-                if ((out >>> 0) !== 0)
+                if (out)
                 {
-                    putU32s(out, [0]);
+                    guest.setIptr(out, 0);
                 }
                 return E_FAIL;
             },
@@ -1105,7 +1117,7 @@ export function createBrowsers(host){
                     await deactivate(object, thread);
                     sessions = Math.max(0, sessions - 1);
                 }
-                if ((site >>> 0) === 0)
+                if (!site)
                 {
                     await destroyWindows(object, thread);
                 }
@@ -1130,7 +1142,7 @@ export function createBrowsers(host){
                 return S_OK;
             },
             GetClientSite: async(object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
@@ -1138,7 +1150,7 @@ export function createBrowsers(host){
                 {
                     await method(host.callerThread(), object.state.clientSite, SLOT_ADDREF, []);
                 }
-                putU32s(out, [object.state.clientSite]);
+                guest.setPtr(out, object.state.clientSite);
                 return S_OK;
             },
             SetHostNames: ()=>S_OK,
@@ -1172,53 +1184,53 @@ export function createBrowsers(host){
                 }
             },
             EnumVerbs: (_, [out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_POINTER;
                 }
-                putU32s(out, [host.vtables.publish(verbList(), IID_IENUM_OLEVERB)]);
+                guest.setPtr(out, host.vtables.publish(verbList(), IID_IENUM_OLEVERB));
                 return S_OK;
             },
             Update: ()=>S_OK,
             IsUpToDate: ()=>S_OK,
             GetUserClassID: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(object.state.v1
-                    ? CLSID_WEB_BROWSER_V1 : CLSID_WEB_BROWSER)));
+                guest.setGuid(out, (object.state.v1
+                    ? CLSID_WEB_BROWSER_V1 : CLSID_WEB_BROWSER));
                 return S_OK;
             },
             SetExtent: (object, [, size])=>{
-                if ((size >>> 0) === 0)
+                if (!size)
                 {
                     return E_INVALIDARG;
                 }
-                object.state.extent = [u32(size) | 0, u32(size + 4) | 0];
+                object.state.extent = [guest.i32(size), guest.i32(size + 4)];
                 return S_OK;
             },
             GetExtent: (object, [, out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                putU32s(out, object.state.extent);
+                guest.set32s(out, object.state.extent);
                 return S_OK;
             },
             Advise: async(object, [sink, cookie])=>{
-                if ((sink >>> 0) === 0 || (cookie >>> 0) === 0)
+                if (!sink || !cookie)
                 {
-                    if ((cookie >>> 0) !== 0)
+                    if (cookie)
                     {
-                        putU32s(cookie, [0]);
+                        guest.set32(cookie, 0);
                     }
                     return E_INVALIDARG;
                 }
                 await method(host.callerThread(), sink, SLOT_ADDREF, []);
                 const id = ++object.state.nextCookie;
                 object.state.adviseSinks.set(id, sink >>> 0);
-                putU32s(cookie, [id]);
+                guest.set32(cookie, id);
                 return S_OK;
             },
             Unadvise: async(object, [cookie])=>{
@@ -1232,14 +1244,14 @@ export function createBrowsers(host){
                 return S_OK;
             },
             // IE keeps no list of its advise sinks to enumerate.
-            EnumAdvise: (_, [out])=>((out >>> 0) === 0 ? E_INVALIDARG
-                : (putU32s(out, [0]), E_NOTIMPL)),
+            EnumAdvise: (_, [out])=>(!out ? E_INVALIDARG
+                : (guest.setPtr(out, 0), E_NOTIMPL)),
             GetMiscStatus: (_, [, out])=>answer(out, MISC_STATUS),
             SetColorScheme: ()=>E_NOTIMPL,
         },
         IOleInPlaceObject: {
-            GetWindow: (object, [out])=>((out >>> 0) === 0 ? E_INVALIDARG
-                : (putU32s(out, [object.state.hwnd]), S_OK)),
+            GetWindow: (object, [out])=>(!out ? E_INVALIDARG
+                : (guest.setIptr(out, object.state.hwnd), S_OK)),
             ContextSensitiveHelp: ()=>E_NOTIMPL,
             InPlaceDeactivate: object=>deactivate(object, host.callerThread()),
             UIDeactivate: async object=>{
@@ -1247,19 +1259,19 @@ export function createBrowsers(host){
                 return S_OK;
             },
             SetObjectRects: async(object, [pos])=>{
-                if ((pos >>> 0) === 0)
+                if (!pos)
                 {
                     return E_INVALIDARG;
                 }
-                await placeWindows(object, [0, 4, 8, 12].map(offset=>u32(pos + offset) | 0),
+                await placeWindows(object, [0, 4, 8, 12].map(offset=>guest.i32(pos + offset)),
                     host.callerThread());
                 return S_OK;
             },
             ReactivateAndUndo: ()=>E_NOTIMPL,
         },
         IOleInPlaceActiveObject: {
-            GetWindow: (object, [out])=>((out >>> 0) === 0 ? E_INVALIDARG
-                : (putU32s(out, [object.state.hwnd]), S_OK)),
+            GetWindow: (object, [out])=>(!out ? E_INVALIDARG
+                : (guest.setIptr(out, object.state.hwnd), S_OK)),
             ContextSensitiveHelp: ()=>E_NOTIMPL,
             TranslateAccelerator: ()=>S_FALSE,
             OnFrameWindowActivate: ()=>S_OK,
@@ -1281,12 +1293,17 @@ export function createBrowsers(host){
         IViewObject2: {
             SetAdvise: (object, [, , sink])=>((object.state.viewAdvise = sink >>> 0), S_OK),
             GetAdvise: (object, [aspects, flags, out])=>{
-                for (const [at, value] of [[aspects, 0], [flags, 0], [out, 0]])
+                // DWORD *pAspects, DWORD *pAdvf, IAdviseSink **ppAdvSink: none.
+                for (const at of [aspects, flags])
                 {
-                    if ((at >>> 0) !== 0)
+                    if (at)
                     {
-                        putU32s(at, [value]);
+                        guest.set32(at, 0);
                     }
+                }
+                if (out)
+                {
+                    guest.setPtr(out, 0);
                 }
                 return S_OK;
             },
@@ -1307,38 +1324,38 @@ export function createBrowsers(host){
         },
         IProvideClassInfo2: {
             GetClassInfo: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_POINTER;
                 }
                 const info = object.state.v1
                     ? classInfo(CLSID_WEB_BROWSER_V1, 'WebBrowser_V1', 'WebBrowser Control')
                     : classInfo(CLSID_WEB_BROWSER, 'WebBrowser', 'WebBrowser Control');
-                putU32s(out, [host.vtables.publish(info, IID_ITYPEINFO)]);
+                guest.setPtr(out, host.vtables.publish(info, IID_ITYPEINFO));
                 return S_OK;
             },
             GetGUID: (object, [kind, out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_POINTER;
                 }
                 if ((kind >>> 0) !== GUIDKIND_DEFAULT_SOURCE_DISP_IID)
                 {
-                    host.writeMemory(wholeAddress(out), new Uint8Array(16));
+                    guest.fill(out, 0, 16);
                     return E_FAIL;
                 }
-                host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(object.state.v1
-                    ? DIID_DWEB_BROWSER_EVENTS : DIID_DWEB_BROWSER_EVENTS2)));
+                guest.setGuid(out, (object.state.v1
+                    ? DIID_DWEB_BROWSER_EVENTS : DIID_DWEB_BROWSER_EVENTS2));
                 return S_OK;
             },
         },
         IConnectionPointContainer: {
             FindConnectionPoint: (object, [iid, out])=>{
-                if ((out >>> 0) === 0)
+                if (!out)
                 {
                     return E_POINTER;
                 }
-                putU32s(out, [0]);
+                guest.setPtr(out, 0);
                 const key = canonicalGuid(formatAt(iid));
                 const point = key === null ? undefined : pointOf(object, key);
                 if (!point)
@@ -1347,15 +1364,15 @@ export function createBrowsers(host){
                 }
                 const pointer = host.vtables.publish(point, CONNECTION_POINT.iid);
                 point.addRef();
-                putU32s(out, [pointer]);
+                guest.setPtr(out, pointer);
                 return S_OK;
             },
         },
         IServiceProvider: {
             QueryService: (_, [, , out])=>{
-                if ((out >>> 0) !== 0)
+                if (out)
                 {
-                    putU32s(out, [0]);
+                    guest.setPtr(out, 0);
                 }
                 return E_NOINTERFACE;
             },
@@ -1368,7 +1385,7 @@ export function createBrowsers(host){
     };
 
     /** A GUID in guest memory as text. @param {number} at */
-    const formatAt = at=>readGuid(host, wholeAddress(at)).toLowerCase();
+    const formatAt = at=>guest.guid(at).toLowerCase();
 
     /**
      * An interface's methods as the bridge takes them: each one's own
@@ -1410,25 +1427,25 @@ export function createBrowsers(host){
         const point = createComObject(CONNECTION_POINT.iid, {
             interfaces: [descriptor('IConnectionPoint', CONNECTION_POINT, {
                 GetConnectionInterface: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (!out)
                     {
                         return E_POINTER;
                     }
-                    host.writeMemory(wholeAddress(out), /** @type {Uint8Array} */ (parseGuid(iid)));
+                    guest.setGuid(out, iid);
                     return S_OK;
                 },
                 GetConnectionPointContainer: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (!out)
                     {
                         return E_POINTER;
                     }
                     control.addRef();
-                    putU32s(out, [host.vtables.publish(control,
-                        INTERFACES.IConnectionPointContainer.iid)]);
+                    guest.setPtr(out, host.vtables.publish(control,
+                        INTERFACES.IConnectionPointContainer.iid));
                     return S_OK;
                 },
                 Advise: async(_, [sink, cookie])=>{
-                    if ((sink >>> 0) === 0 || (cookie >>> 0) === 0)
+                    if (!sink || !cookie)
                     {
                         return E_POINTER;
                     }
@@ -1442,7 +1459,7 @@ export function createBrowsers(host){
                     }
                     const id = ++cookies;
                     sinks.set(id, held);
-                    putU32s(cookie, [id]);
+                    guest.set32(cookie, id);
                     return S_OK;
                 },
                 Unadvise: async(_, [cookie])=>{

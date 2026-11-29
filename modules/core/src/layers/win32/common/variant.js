@@ -17,3 +17,7 @@ import { struct, union } from '../../../system/layout.js';
 export const VARIANT = struct([['vt', 'u16'], [null, 'u16', 3],
     [null, union([['value', 'u64'], [['cElems', 'u32'], ['pElems', 'ptr']],
         [['pvRecord', 'ptr'], ['pRecInfo', 'ptr']]])]]);
+
+/** DISPPARAMS as oaidl.h declares it: the arguments' VARIANTs, last first, and the named ones. */
+export const DISPPARAMS = struct([['rgvarg', 'ptr'], ['rgdispidNamedArgs', 'ptr'],
+    ['cArgs', 'u32'], ['cNamedArgs', 'u32']]);

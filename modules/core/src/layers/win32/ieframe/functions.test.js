@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createIeframe } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { WM_BROWSER_NAVIGATED } from './browser.js';
 import {
     CLSID_WEB_BROWSER, CLSID_WEB_BROWSER_V1, DIID_DWEB_BROWSER_EVENTS,
@@ -242,9 +243,7 @@ function setup(options = {}){
             },
         },
         heap: { allocate, free: ()=>{} },
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
+        guest: guestOver(bytes),
         callGuest: async(/** @type {{ entry: number, args: number[] }} */ call)=>{
             const fn = entries.get(call.entry);
             assert.ok(fn, `a call to ${call.entry.toString(16)}, which is no program object's`);

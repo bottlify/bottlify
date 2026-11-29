@@ -3109,7 +3109,7 @@ export function createWin32Module(){
             // Forms' WebBrowser embed (ieframe/): made, sited, activated and
             // navigated, with no HTML engine to draw the page.
             const ieframe = createIeframe({
-                registry: com, vtables: comVtables, heap, readMemory, writeMemory,
+                registry: com, vtables: comVtables, heap, guest,
                 callGuest: call=>bridge.callGuest(call),
                 callerThread: ()=>kernel.currentThread(),
                 system: (library, name, args, thread)=>{

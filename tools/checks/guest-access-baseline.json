@@ -288,14 +288,7 @@
    "string wide": 1
   },
   "win32/ieframe/browser.js": {
-   "accessor putU16": 1,
-   "accessor putU32s": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 2,
    "string wideAt": 1
-  },
-  "win32/ieframe/classinfo.js": {
-   "accessor putU32": 1
   },
   "win32/iphlpapi/functions.js": {
    "accessor readU32": 1,

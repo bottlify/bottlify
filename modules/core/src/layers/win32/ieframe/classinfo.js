@@ -13,8 +13,7 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { parseGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
+import { GUID, struct, union } from '../../../system/layout.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001;
@@ -24,8 +23,17 @@ const TYPE_E_ELEMENTNOTFOUND = 0x8002802b;
 
 export const IID_ITYPEINFO = '{00020401-0000-0000-C000-000000000046}';
 
-/** TYPEATTR's size and the offsets written; the rest stays zero. */
-const TYPEATTR_SIZE = 76;
+/** TYPEDESC: a pointer or a reference's number, then the type. */
+const TYPEDESC = struct([[null, union([['lptdesc', 'ptr'], ['hreftype', 'u32']])], ['vt', 'u16']]);
+/** IDLDESC: a reserved ULONG_PTR, then the flags. */
+const IDLDESC = struct([['dwReserved', 'ptr'], ['wIDLFlags', 'u16']]);
+/** TYPEATTR as oaidl.h declares it; the fields not written stay zero. */
+const TYPEATTR = struct([['guid', GUID], ['lcid', 'u32'], ['dwReserved', 'u32'],
+    ['memidConstructor', 'i32'], ['memidDestructor', 'i32'], ['lpstrSchema', 'ptr'],
+    ['cbSizeInstance', 'u32'], ['typekind', 'u32'], ['cFuncs', 'u16'], ['cVars', 'u16'],
+    ['cImplTypes', 'u16'], ['cbSizeVft', 'u16'], ['cbAlignment', 'u16'], ['wTypeFlags', 'u16'],
+    ['wMajorVerNum', 'u16'], ['wMinorVerNum', 'u16'], ['tdescAlias', TYPEDESC],
+    ['idldescType', IDLDESC]]);
 const TKIND_COCLASS = 5;
 /** TYPEFLAG_FCANCREATE | TYPEFLAG_FCONTROL: a control a container makes. */
 const COCLASS_FLAGS = 0x2 | 0x20;
@@ -45,7 +53,7 @@ const METHODS = /** @type {[string, number][]} */ ([['GetTypeAttr', 8], ['GetTyp
 
 /**
  * @typedef {Object} ClassInfoHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} heap
  * @property {(text: string) => number} bstr  a BSTR the caller frees, or 0
  * @property {(api: string, detail: string) => void} sayOnce
@@ -55,46 +63,43 @@ const METHODS = /** @type {[string, number][]} */ ([['GetTypeAttr', 8], ['GetTyp
  * @param {ClassInfoHost} host
  */
 export function createClassInfo(host){
-    /** @param {number} at @param {number} value */
-    const putU32 = (at, value)=>host.writeMemory(wholeAddress(at),
-        new Uint8Array(new Uint32Array([value >>> 0]).buffer));
+    const { guest } = host;
+    const T = TYPEATTR.at(guest.pointerSize);
 
     /** @type {Record<string, (object: any, args: number[]) => number>} */
     const IMPL = {
         GetTypeAttr: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_INVALIDARG;
             }
-            const at = wholeAddress(host.heap.allocate(TYPEATTR_SIZE));
-            if (at === 0)
+            const at = host.heap.allocate(T.SIZE);
+            if (!at)
             {
                 return E_OUTOFMEMORY;
             }
-            const bytes = new Uint8Array(TYPEATTR_SIZE);
-            const view = new DataView(bytes.buffer);
-            bytes.set(/** @type {Uint8Array} */ (parseGuid(object.state.clsid)), 0);
-            view.setInt32(24, MEMBERID_NIL, true);
-            view.setInt32(28, MEMBERID_NIL, true);
-            view.setUint32(40, TKIND_COCLASS, true);
-            view.setUint16(48, 2, true);
-            view.setUint16(52, 4, true);
-            view.setUint16(54, COCLASS_FLAGS, true);
-            view.setUint16(56, 1, true);
-            view.setUint16(58, 1, true);
-            host.writeMemory(at, bytes);
-            putU32(out, at);
+            guest.fill(at, 0, T.SIZE);
+            guest.setGuid(at + T.guid, object.state.clsid);
+            guest.set32(at + T.memidConstructor, MEMBERID_NIL);
+            guest.set32(at + T.memidDestructor, MEMBERID_NIL);
+            guest.set32(at + T.typekind, TKIND_COCLASS);
+            guest.set16(at + T.cImplTypes, 2);
+            guest.set16(at + T.cbAlignment, 4);
+            guest.set16(at + T.wTypeFlags, COCLASS_FLAGS);
+            guest.set16(at + T.wMajorVerNum, 1);
+            guest.set16(at + T.wMinorVerNum, 1);
+            guest.setPtr(out, at);
             return S_OK;
         },
         ReleaseTypeAttr: (_, [attr])=>{
-            if ((attr >>> 0) !== 0)
+            if (attr)
             {
-                host.heap.free(attr >>> 0);
+                host.heap.free(attr);
             }
             return S_OK;
         },
         GetImplTypeFlags: (_, [index, out])=>{
-            if ((out >>> 0) === 0)
+            if (!out)
             {
                 return E_INVALIDARG;
             }
@@ -102,24 +107,26 @@ export function createClassInfo(host){
             {
                 return TYPE_E_ELEMENTNOTFOUND;
             }
-            putU32(out, index === 0 ? IMPL_DEFAULT : IMPL_DEFAULT | IMPL_SOURCE);
+            guest.set32(out, index === 0 ? IMPL_DEFAULT : IMPL_DEFAULT | IMPL_SOURCE);
             return S_OK;
         },
         GetDocumentation: (object, [, name, doc, context, file])=>{
             for (const [at, text] of /** @type {[number, string][]} */ ([[name, object.state.name],
                 [doc, object.state.doc]]))
             {
-                if ((at >>> 0) !== 0)
+                if (at)
                 {
-                    putU32(at, host.bstr(text));
+                    guest.setPtr(at, host.bstr(text));
                 }
             }
-            for (const at of [context, file])
+            // DWORD *pdwHelpContext, BSTR *pBstrHelpFile: none.
+            if (context)
             {
-                if ((at >>> 0) !== 0)
-                {
-                    putU32(at, 0);
-                }
+                guest.set32(context, 0);
+            }
+            if (file)
+            {
+                guest.setPtr(file, 0);
             }
             return S_OK;
         },
