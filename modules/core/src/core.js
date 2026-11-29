@@ -18,21 +18,55 @@ import { defaultModules } from './layers/index.js';
  *
  * @param {Record<string, unknown>} [config] Map `module name → boolean | object`.
  *        See system/config.js.
+ * @param {import("./system/contract.js").BottlifyModule[]} [modules] The layers to plan from;
+ *        the build's own unless a test brings stubs.
  * @returns {Promise<import("./system/contract.js").CoreInstance>}
  */
-export async function assembleModules(config = {}){
-    const registry = new ModuleRegistry(defaultModules());
+export async function assembleModules(config = {}, modules = defaultModules()){
+    const registry = new ModuleRegistry(modules);
     const plan = registry.resolve(config);
 
     /** @type {Map<string, import("./system/contract.js").ModuleApi>} */
     const apis = new Map();
 
+    /**
+     * Disposes the given entries last-first, each one even when another throws.
+     *
+     * @param {typeof plan} entries
+     * @returns {Promise<unknown[]>} Every cause, in the order they happened.
+     */
+    async function disposeReverse(entries){
+        const causes = [];
+        for (const entry of [...entries].reverse())
+        {
+            try
+            {
+                await entry.module.dispose();
+            }
+            catch (e){
+                causes.push(e);
+            }
+        }
+        return causes;
+    }
+
+    /** @type {typeof plan} */
+    const created = [];
     for (const entry of plan)
     {
-        const allowedNames = new Set([entry.name, ...entry.module.requires]);
-        const host = makeScopedHost(entry.name, allowedNames, apis);
-        const api = await entry.module.create(entry.config, host);
-        host.provide(entry.name, api);
+        try
+        {
+            const allowedNames = new Set([entry.name, ...entry.module.requires]);
+            const host = makeScopedHost(entry.name, allowedNames, apis);
+            const api = await entry.module.create(entry.config, host);
+            host.provide(entry.name, api);
+            created.push(entry);
+        }
+        catch (e){
+            // The creation error is the caller's; a rollback failure must not replace it.
+            await disposeReverse(created);
+            throw e;
+        }
     }
 
     /**
@@ -62,9 +96,10 @@ export async function assembleModules(config = {}){
         },
         dispose(){
             disposing ??= (async()=>{
-                for (const entry of [...plan].reverse())
+                const causes = await disposeReverse(created);
+                if (causes.length > 0)
                 {
-                    await entry.module.dispose();
+                    throw new AggregateError(causes, `${causes.length} modules failed to dispose`);
                 }
             })();
             return disposing;
