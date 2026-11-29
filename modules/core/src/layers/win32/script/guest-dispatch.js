@@ -23,13 +23,14 @@
  * the HRESULT, or the EXCEPINFO's code and description for DISP_E_EXCEPTION.
  */
 
-import { GUID_SIZE, parseGuid } from '../../../system/guid.js';
+import { GUID_SIZE } from '../../../system/guid.js';
 import { VT_BYREF, VT_DISPATCH, VT_UNKNOWN, VT_VARIANT } from '../oleaut32/vartypes.js';
 import {
     DISP_E_EXCEPTION, DISP_E_UNKNOWNNAME, ExternalError, ExternalObject,
 } from './external.js';
 import { ForeignValue, unknownValue } from './values.js';
-import { VARIANT_SIZE, createVariantCodec } from './variant.js';
+import { createVariantCodec, variantSize } from './variant.js';
+import { DISPPARAMS, EXCEPINFO } from '../common/variant.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -70,7 +71,6 @@ const ENUM_RESET = 5;
 
 const S_OK = 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
-const EXCEPINFO_SIZE = 32;
 /** fdexEnumAll: GetNextDispID's every member, not only the enumerable ones. */
 const FDEX_ENUM_DEFAULT = 1;
 /** The locale a call is made in when the embedder names none: English (US). */
@@ -105,8 +105,8 @@ export function createGuestBridge(com, hooks){
      * @returns {Promise<number>} the HRESULT, signed
      */
     const callMethod = async(object, slot, args)=>{
-        const entry = memory.u32(memory.u32(object) + slot * 4);
-        return (await com.call(entry, [object >>> 0, ...args], bridge.thread)) | 0;
+        const entry = memory.method(object, slot);
+        return (await com.call(entry, [wholeAddress(object), ...args], bridge.thread)) | 0;
     };
     /** @param {number} pointer */
     const addRef = pointer=>callMethod(pointer, ADD_REF, []);
@@ -141,11 +141,12 @@ export function createGuestBridge(com, hooks){
      *
      * @param {number} pointer @param {string} iid @returns {Promise<number>}
      */
-    const queryInterface = (pointer, iid)=>withBlock(4 + GUID_SIZE, async block=>{
-        memory.writeU32(block, 0);
-        com.writeMemory(block + 4, /** @type {Uint8Array} */ (parseGuid(iid)));
-        const hr = await callMethod(pointer, QUERY_INTERFACE, [block + 4, block]);
-        const found = memory.u32(block);
+    const queryInterface = (pointer, iid)=>withBlock(memory.pointerSize + GUID_SIZE, async block=>{
+        const riid = block + memory.pointerSize;
+        memory.setPtr(block, 0);
+        memory.setGuid(riid, iid);
+        const hr = await callMethod(pointer, QUERY_INTERFACE, [riid, block]);
+        const found = memory.ptr(block);
         return hr < 0 ? 0 : found;
     });
 
@@ -225,28 +226,31 @@ export function createGuestBridge(com, hooks){
         adopt: hooks.adopt,
     });
     const memory = codec.memory;
+    const E = EXCEPINFO.at(memory.pointerSize);
+    const P = DISPPARAMS.at(memory.pointerSize);
+    const VARIANT_SIZE = variantSize(memory.pointerSize);
 
     /**
      * GetIDsOfNames for one name.
      *
      * @param {number} pointer @param {string} name @returns {Promise<number>}
      */
-    const dispIdOf = (pointer, name)=>withBlock(GUID_SIZE + 8 + name.length * 2 + 2,
-        async block=>{
-            const names = block + GUID_SIZE;
-            const out = names + 4;
-            const text = out + 4;
-            memory.zero(block, GUID_SIZE);
-            memory.writeWide(text, name, true);
-            memory.writeU32(names, text);
-            memory.writeU32(out, DISPID_UNKNOWN >>> 0);
-            const hr = await callMethod(pointer, GET_IDS_OF_NAMES, [block, names, 1, lcid, out]);
-            if (hr < 0)
-            {
-                throw new ExternalError(hr);
-            }
-            return memory.i32(out);
-        });
+    const dispIdOf = (pointer, name)=>withBlock(GUID_SIZE + memory.pointerSize + 4
+        + name.length * 2 + 2, async block=>{
+        const names = block + GUID_SIZE;
+        const out = names + memory.pointerSize;
+        const text = out + 4;
+        memory.fill(block, 0, GUID_SIZE);
+        memory.writeWide(text, name);
+        memory.setPtr(names, text);
+        memory.set32(out, DISPID_UNKNOWN);
+        const hr = await callMethod(pointer, GET_IDS_OF_NAMES, [block, names, 1, lcid, out]);
+        if (hr < 0)
+        {
+            throw new ExternalError(hr);
+        }
+        return memory.i32(out);
+    });
 
     /**
      * Invoke: the arguments first first, a put's value as the named
@@ -263,18 +267,18 @@ export function createGuestBridge(com, hooks){
         const count = args.length + (put ? 1 : 0);
         const byRef = args.map((_arg, i)=>refs?.[i] === true);
         const referents = byRef.filter(Boolean).length;
-        const size = 16 + VARIANT_SIZE * (count + referents) + 4 + VARIANT_SIZE + EXCEPINFO_SIZE
-            + 4 + GUID_SIZE;
+        // The pointer-aligned parts first, the dwords and the IID after them.
+        const size = P.SIZE + VARIANT_SIZE * (count + referents + 1) + E.SIZE + 8 + GUID_SIZE;
         return withBlock(size, async block=>{
             const params = block;
-            const variants = params + 16;
+            const variants = params + P.SIZE;
             const referred = variants + VARIANT_SIZE * count;
-            const named = referred + VARIANT_SIZE * referents;
-            const result = named + 4;
+            const result = referred + VARIANT_SIZE * referents;
             const excepinfo = result + VARIANT_SIZE;
-            const argErr = excepinfo + EXCEPINFO_SIZE;
+            const named = excepinfo + E.SIZE;
+            const argErr = named + 4;
             const iidNull = argErr + 4;
-            memory.zero(block, size);
+            memory.fill(block, 0, size);
             // DISPPARAMS lists its arguments last first, the named one before
             // all of them.
             let slot = 0;
@@ -298,18 +302,18 @@ export function createGuestBridge(com, hooks){
                         const target = referred + VARIANT_SIZE * referentOf.size;
                         await codec.write(target, args[i]);
                         referentOf.set(i, target);
-                        memory.writeU16(at, VT_BYREF | VT_VARIANT);
-                        memory.writeU32(at + 8, target);
+                        memory.set16(at, VT_BYREF | VT_VARIANT);
+                        memory.setPtr(at + 8, target);
                         continue;
                     }
                     await codec.write(at, args[i]);
                     written.push(at);
                 }
-                memory.writeU32(params, count > 0 ? variants : 0);
-                memory.writeU32(params + 4, put ? named : 0);
-                memory.writeU32(params + 8, count);
-                memory.writeU32(params + 12, put ? 1 : 0);
-                memory.writeU32(named, DISPID_PROPERTYPUT >>> 0);
+                memory.setPtr(params + P.rgvarg, count > 0 ? variants : 0);
+                memory.setPtr(params + P.rgdispidNamedArgs, put ? named : 0);
+                memory.set32(params + P.cArgs, count);
+                memory.set32(params + P.cNamedArgs, put ? 1 : 0);
+                memory.set32(named, DISPID_PROPERTYPUT);
                 const hr = await callMethod(pointer, INVOKE, [dispid >>> 0, iidNull, lcid, flags,
                     params, put ? 0 : result, excepinfo, argErr]);
                 if (hr === DISP_E_EXCEPTION)
@@ -344,16 +348,16 @@ export function createGuestBridge(com, hooks){
      * @param {number} excepinfo @returns {Promise<ExternalError>}
      */
     const exception = async excepinfo=>{
-        const deferred = memory.u32(excepinfo + 24);
+        const deferred = memory.ptr(excepinfo + E.pfnDeferredFillIn);
         if (deferred !== 0)
         {
             await com.call(deferred, [excepinfo], bridge.thread);
         }
-        const code = memory.u16(excepinfo);
-        const scode = memory.i32(excepinfo + 28);
-        const source = memory.u32(excepinfo + 4);
-        const description = memory.u32(excepinfo + 8);
-        const help = memory.u32(excepinfo + 12);
+        const code = memory.u16(excepinfo + E.wCode);
+        const scode = memory.i32(excepinfo + E.scode);
+        const source = memory.ptr(excepinfo + E.bstrSource);
+        const description = memory.ptr(excepinfo + E.bstrDescription);
+        const help = memory.ptr(excepinfo + E.bstrHelpFile);
         const failure = new ExternalError(scode !== 0 ? scode : (0x800a0000 | code) | 0,
             codec.readBstr(description), codec.readBstr(source));
         for (const bstr of [source, description, help])
@@ -379,12 +383,14 @@ export function createGuestBridge(com, hooks){
         }
         try
         {
-            return await withBlock(8, async block=>{
+            // The DISPID, and the BSTR out a pointer's distance on.
+            const name = memory.pointerSize;
+            return await withBlock(name * 2, async block=>{
                 const names = [];
                 let id = DISPID_STARTENUM;
                 for (;;)
                 {
-                    memory.writeU32(block, DISPID_UNKNOWN >>> 0);
+                    memory.set32(block, DISPID_UNKNOWN);
                     const hr = await callMethod(ex, GET_NEXT_DISP_ID, [FDEX_ENUM_DEFAULT,
                         id >>> 0, block]);
                     if (hr !== S_OK)
@@ -392,10 +398,10 @@ export function createGuestBridge(com, hooks){
                         return names;
                     }
                     id = memory.i32(block);
-                    memory.writeU32(block + 4, 0);
-                    if ((await callMethod(ex, GET_MEMBER_NAME, [id >>> 0, block + 4])) >= 0)
+                    memory.setPtr(block + name, 0);
+                    if ((await callMethod(ex, GET_MEMBER_NAME, [id >>> 0, block + name])) >= 0)
                     {
-                        const bstr = memory.u32(block + 4);
+                        const bstr = memory.ptr(block + name);
                         names.push(codec.readBstr(bstr));
                         if (bstr !== 0)
                         {
@@ -418,13 +424,13 @@ export function createGuestBridge(com, hooks){
      * @returns {Promise<import('./external.js').ExternalEnumerator>}
      */
     const enumerate = async pointer=>{
-        const size = VARIANT_SIZE + EXCEPINFO_SIZE + 16 + GUID_SIZE;
+        const size = VARIANT_SIZE + E.SIZE + P.SIZE + GUID_SIZE;
         const source = await withBlock(size, async block=>{
             const result = block;
             const excepinfo = result + VARIANT_SIZE;
-            const params = excepinfo + EXCEPINFO_SIZE;
-            const iidNull = params + 16;
-            memory.zero(block, size);
+            const params = excepinfo + E.SIZE;
+            const iidNull = params + P.SIZE;
+            memory.fill(block, 0, size);
             const hr = await callMethod(pointer, INVOKE, [DISPID_NEWENUM >>> 0, iidNull, lcid,
                 DISPATCH_METHOD | DISPATCH_PROPERTYGET, params, result, excepinfo, 0]);
             if (hr === DISP_E_EXCEPTION)
@@ -436,7 +442,7 @@ export function createGuestBridge(com, hooks){
                 throw new ExternalError(hr);
             }
             const vt = memory.u16(result);
-            const unknown = vt === VT_UNKNOWN || vt === VT_DISPATCH ? memory.u32(result + 8) : 0;
+            const unknown = vt === VT_UNKNOWN || vt === VT_DISPATCH ? memory.ptr(result + 8) : 0;
             const enumerator = unknown === 0 ? 0 : await queryInterface(unknown, IID_IENUMVARIANT);
             await com.oleaut32('VariantClear', [result]);
             if (enumerator === 0)
@@ -448,7 +454,7 @@ export function createGuestBridge(com, hooks){
         held.push(source);
         return {
             next: ()=>withBlock(VARIANT_SIZE + 4, async block=>{
-                memory.zero(block, VARIANT_SIZE + 4);
+                memory.fill(block, 0, VARIANT_SIZE + 4);
                 const hr = await callMethod(source, ENUM_NEXT, [1, block, block + VARIANT_SIZE]);
                 if (hr !== S_OK || memory.u32(block + VARIANT_SIZE) !== 1)
                 {

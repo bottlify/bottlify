@@ -4,24 +4,28 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFakeGuest } from './guest.fixture.js';
+import { createFakeGuest, testAtWidths } from './guest.fixture.js';
 import {
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, GuestDispatch, createGuestBridge,
 } from './guest-dispatch.js';
 import { DISP_E_UNKNOWNNAME, ExternalError } from './external.js';
+import { ForeignValue } from './values.js';
 
-/** A bridge over a fake guest; script objects export as a fixed pointer. */
-function setup(){
-    const guest = createFakeGuest();
+/**
+ * A bridge over a fake guest; script objects export as a fixed pointer.
+ *
+ * @param {4 | 8} pointerSize
+ */
+function setup(pointerSize){
+    const guest = createFakeGuest(undefined, pointerSize);
     const bridge = createGuestBridge(guest.com, { exportObject: ()=>0 });
     return { guest, bridge };
 }
 
-test('get, put and call go through GetIDsOfNames and Invoke with IDispatch\'s flags',
-    async()=>{
-        const { guest, bridge } = setup();
+testAtWidths('get, put and call go through GetIDsOfNames and Invoke with IDispatch\'s flags',
+    async pointerSize=>{
+        const { guest, bridge } = setup(pointerSize);
         /** @type {Map<string, any>} */
         const store = new Map();
         const object = guest.dispatchObject({
@@ -49,8 +53,9 @@ test('get, put and call go through GetIDsOfNames and Invoke with IDispatch\'s fl
             && e.number === DISP_E_UNKNOWNNAME);
     });
 
-test('an exception the object describes comes back with its description', async()=>{
-    const { guest, bridge } = setup();
+testAtWidths('an exception the object describes comes back with its description',
+    async pointerSize=>{
+    const { guest, bridge } = setup(pointerSize);
     const object = guest.dispatchObject({ Fail: { call: ()=>{
         throw new Error('broken');
     } } });
@@ -61,8 +66,9 @@ test('an exception the object describes comes back with its description', async(
     assert.equal(guest.live.size, before, 'the arguments and the EXCEPINFO strings are freed');
 });
 
-test('one proxy per pointer, holding one reference until the engine lets go', async()=>{
-    const { guest, bridge } = setup();
+testAtWidths('one proxy per pointer, holding one reference until the engine lets go',
+    async pointerSize=>{
+    const { guest, bridge } = setup(pointerSize);
     const object = guest.dispatchObject({ Me: { get: ()=>({ pointer: object.pointer }) } });
     const first = await bridge.importInterface(object.pointer, 'dispatch', false);
     assert.equal(object.refs, 2);
@@ -73,8 +79,9 @@ test('one proxy per pointer, holding one reference until the engine lets go', as
     assert.equal(object.refs, 1);
 });
 
-test('an object passed as an argument carries a reference for the callee', async()=>{
-    const { guest, bridge } = setup();
+testAtWidths('an object passed as an argument carries a reference for the callee',
+    async pointerSize=>{
+    const { guest, bridge } = setup(pointerSize);
     /** @type {any} */
     let received;
     const target = guest.dispatchObject({ Take: { call: ([value])=>{
@@ -89,8 +96,8 @@ test('an object passed as an argument carries a reference for the callee', async
     assert.equal(argument.refs, 2, 'the call\'s reference was released after it');
 });
 
-test('a collection is walked through DISPID_NEWENUM\'s IEnumVARIANT', async()=>{
-    const { guest, bridge } = setup();
+testAtWidths('a collection is walked through DISPID_NEWENUM\'s IEnumVARIANT', async pointerSize=>{
+    const { guest, bridge } = setup(pointerSize);
     const object = guest.dispatchObject({}, { items: ['a', 2, 'c'] });
     const proxy = await bridge.importInterface(object.pointer, 'dispatch', false);
     const enumerator = await proxy.enumerate();
@@ -104,23 +111,23 @@ test('a collection is walked through DISPID_NEWENUM\'s IEnumVARIANT', async()=>{
     assert.deepEqual(await enumerator.next(), { done: false, value: 'a' });
 });
 
-test('the default member is DISPID_VALUE', async()=>{
-    const { guest, bridge } = setup();
+testAtWidths('the default member is DISPID_VALUE', async pointerSize=>{
+    const { guest, bridge } = setup(pointerSize);
     const object = guest.dispatchObject({}, { value: ()=>'default' });
     const proxy = await bridge.importInterface(object.pointer, 'dispatch', false);
     assert.equal(await proxy.get(null, []), 'default');
 });
 
-test('arguments passed by reference go as VT_BYREF and come back changed; Set is PUTREF',
-    async()=>{
-        const { guest, bridge } = setup();
+testAtWidths('arguments passed by reference go as VT_BYREF and come back changed; Set is PUTREF',
+    async pointerSize=>{
+        const { guest, bridge } = setup(pointerSize);
         const { memory } = guest;
         /** @type {number[]} */
         const flags = [];
         // An object whose one method doubles its by-reference argument.
         const object = guest.guestObject([
             ([self, , out])=>{
-                memory.setU32(out, self);
+                guest.guest.setPtr(out, self);
                 return 0;
             },
             ()=>1,
@@ -133,14 +140,14 @@ test('arguments passed by reference go as VT_BYREF and come back changed; Set is
             },
             async([, , , , flag, params])=>{
                 flags.push(flag);
-                const variants = memory.u32(params);
-                const count = memory.u32(params + 8);
+                const variants = guest.guest.ptr(params);
+                const count = memory.u32(params + 2 * pointerSize);
                 for (let i = 0; i < count; i++)
                 {
-                    const at = variants + i * 16;
+                    const at = variants + i * guest.variantBytes;
                     if (memory.u16(at) === (0x4000 | 12))
                     {
-                        const target = memory.u32(at + 8);
+                        const target = guest.guest.ptr(at + 8);
                         const was = guest.readVariant(target);
                         await guest.com.oleaut32('VariantClear', [target]);
                         await guest.writeVariant(target, `${was}${was}`);
@@ -160,3 +167,21 @@ test('arguments passed by reference go as VT_BYREF and come back changed; Set is
         await proxy.put('Partner', 'x', []);
         assert.deepEqual(flags, [DISPATCH_METHOD | DISPATCH_PROPERTYGET, 8, DISPATCH_PROPERTYPUT]);
     });
+
+testAtWidths('an IUnknown with no IDispatch is held as its pointer, whole', async pointerSize=>{
+    const { guest, bridge } = setup(pointerSize);
+    let refs = 1;
+    const object = guest.guestObject([
+        ([, , out])=>{
+            guest.guest.setPtr(out, 0);
+            return 0x80004002 | 0;
+        },
+        ()=>++refs,
+        ()=>--refs,
+    ]);
+    const value = /** @type {ForeignValue} */ (await bridge.importInterface(object,
+        'unknown', false));
+    assert.ok(value instanceof ForeignValue);
+    assert.equal(value.value, object);
+    assert.equal(refs, 2, 'the value holds a reference of its own');
+});

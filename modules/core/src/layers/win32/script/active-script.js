@@ -35,7 +35,8 @@ import { createComObject } from '../ole32/objects.js';
 import { ScriptAbort, ScriptError } from './engine.js';
 import { DISP_E_UNKNOWNNAME, ExternalError, deferredExternal } from './external.js';
 import { IID_IDISPATCH } from './guest-dispatch.js';
-import { wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../../../system/address.js';
+import { EXCEPINFO } from '../common/variant.js';
 
 /**
  * @typedef {import('./values.js').Value} Value
@@ -45,6 +46,7 @@ import { wholeAddress } from '../common/pointers.js';
 
 export const IID_IACTIVESCRIPT = '{BB1A2AE1-A4F9-11CF-8F20-00805F2CD064}';
 export const IID_IACTIVESCRIPTPARSE32 = '{BB1A2AE2-A4F9-11CF-8F20-00805F2CD064}';
+export const IID_IACTIVESCRIPTPARSE64 = '{C7EF7658-E1EE-480E-97EA-D52CB4D76D17}';
 export const IID_IACTIVESCRIPTSITE = '{DB01A1E3-A42B-11CF-8F20-00805F2CD064}';
 const IID_IACTIVESCRIPTERROR = '{EAE1BA61-A4ED-11CF-8F20-00805F2CD064}';
 export const IID_IOBJECTSAFETY = '{CB5BDC81-93C1-11CF-8F20-00805F2CD064}';
@@ -212,7 +214,7 @@ export function activeScript(host, language){
         let text = '';
         for (let at = wholeAddress(address); ; at += TEXT_PIECE * 2)
         {
-            const piece = memory.readWideString(at, TEXT_PIECE);
+            const piece = memory.wstr(at, TEXT_PIECE * 2);
             text += piece;
             if (piece.length < TEXT_PIECE)
             {
@@ -265,17 +267,17 @@ export function activeScript(host, language){
             return item.value;
         }
         const name = item.name;
-        const value = await lend(name.length * 2 + 6, async block=>{
+        const value = await lend(name.length * 2 + 2 + memory.pointerSize, async block=>{
             const out = block;
-            const text = block + 4;
-            memory.writeU32(out, 0);
-            memory.writeWide(text, name, true);
+            const text = block + memory.pointerSize;
+            memory.setPtr(out, 0);
+            memory.writeWide(text, name);
             const hr = await callSite(SITE_GET_ITEM_INFO, [text, SCRIPTINFO_IUNKNOWN, out, 0]);
             if (hr < 0)
             {
                 throw new ExternalError(hr);
             }
-            const pointer = memory.u32(out);
+            const pointer = memory.ptr(out);
             return pointer === 0 ? null : bridge.importInterface(pointer, 'unknown', true);
         });
         item.value = value;
@@ -297,10 +299,10 @@ export function activeScript(host, language){
         const clsid = block;
         const iid = clsid + GUID_SIZE;
         const out = iid + GUID_SIZE;
-        const name = out + 4;
-        memory.writeWide(name, progId, true);
-        host.com.writeMemory(iid, /** @type {Uint8Array} */ (parseGuid(IID_IDISPATCH)));
-        memory.writeU32(out, 0);
+        const name = out + memory.pointerSize;
+        memory.writeWide(name, progId);
+        memory.setBytes(iid, /** @type {Uint8Array} */ (parseGuid(IID_IDISPATCH)));
+        memory.setPtr(out, 0);
         const found = (await system('ole32.dll', 'CLSIDFromProgID', [name, clsid],
             bridge.thread)) ?? REGDB_E_CLASSNOTREG;
         if ((found | 0) < 0)
@@ -314,7 +316,7 @@ export function activeScript(host, language){
         {
             throw new ExternalError(made | 0);
         }
-        return bridge.importInterface(memory.u32(out), 'dispatch', true);
+        return bridge.importInterface(memory.ptr(out), 'dispatch', true);
     });
 
     /** @param {number} next */
@@ -333,11 +335,11 @@ export function activeScript(host, language){
             /** HRESULT GetExceptionInfo(EXCEPINFO *pexcepinfo) */
             { name: 'GetExceptionInfo', argBytes: 8,
                 invoke: async(object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    await fillExcepinfo(out >>> 0, object.state);
+                    await fillExcepinfo(wholeAddress(out), object.state);
                     return S_OK;
                 } },
             /**
@@ -351,9 +353,9 @@ export function activeScript(host, language){
                     for (const [out, value] of [[context, failure.context],
                         [line, failure.line], [column, failure.column]])
                     {
-                        if ((out >>> 0) !== 0)
+                        if (out !== 0)
                         {
-                            memory.writeU32(wholeAddress(out), value);
+                            memory.set32(wholeAddress(out), value);
                         }
                     }
                     return S_OK;
@@ -361,11 +363,11 @@ export function activeScript(host, language){
             /** HRESULT GetSourceLineText(BSTR *pbstrSourceLine) */
             { name: 'GetSourceLineText', argBytes: 8,
                 invoke: async(object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(out),
+                    memory.setPtr(wholeAddress(out),
                         await bridge.codec.allocateBstr(object.state.lineText));
                     return S_OK;
                 } },
@@ -374,10 +376,12 @@ export function activeScript(host, language){
 
     /** @param {number} excepinfo @param {ScriptError} failure */
     const fillExcepinfo = async(excepinfo, failure)=>{
-        memory.zero(excepinfo, 32);
-        memory.writeU32(excepinfo + 4, await bridge.codec.allocateBstr(failure.source));
-        memory.writeU32(excepinfo + 8, await bridge.codec.allocateBstr(failure.description));
-        memory.writeU32(excepinfo + 28, failure.scode);
+        const E = EXCEPINFO.at(memory.pointerSize);
+        memory.fill(excepinfo, 0, E.SIZE);
+        memory.setPtr(excepinfo + E.bstrSource, await bridge.codec.allocateBstr(failure.source));
+        memory.setPtr(excepinfo + E.bstrDescription,
+            await bridge.codec.allocateBstr(failure.description));
+        memory.set32(excepinfo + E.scode, failure.scode);
     };
 
     /**
@@ -407,9 +411,9 @@ export function activeScript(host, language){
             error.release();
             return SCRIPT_E_REPORTED;
         }
-        if ((excepinfo >>> 0) !== 0)
+        if (excepinfo !== 0)
         {
-            await fillExcepinfo(excepinfo >>> 0, failure);
+            await fillExcepinfo(wholeAddress(excepinfo), failure);
         }
         return DISP_E_EXCEPTION;
     };
@@ -477,8 +481,8 @@ export function activeScript(host, language){
     /**
      * @param {number} pointer @returns {string | null} the GUID a REFIID points at
      */
-    const guidAt = pointer=>((pointer >>> 0) === 0
-        ? null : formatGuid(host.com.readMemory(wholeAddress(pointer), GUID_SIZE).slice()));
+    const guidAt = pointer=>(pointer === 0
+        ? null : formatGuid(memory.snapshot(pointer, GUID_SIZE)));
 
     /** @type {ComInterfaceDescriptor} */
     const activeScriptInterface = {
@@ -488,7 +492,7 @@ export function activeScript(host, language){
             { name: 'SetScriptSite', argBytes: 8,
                 invoke: async(_object, [pass])=>{
                     bridge.enter();
-                    if ((pass >>> 0) === 0)
+                    if (pass === 0)
                     {
                         return E_POINTER;
                     }
@@ -496,7 +500,7 @@ export function activeScript(host, language){
                     {
                         return E_UNEXPECTED;
                     }
-                    site = pass >>> 0;
+                    site = wholeAddress(pass);
                     await bridge.callMethod(site, ADD_REF, []);
                     if (initialized && state === SCRIPTSTATE_UNINITIALIZED)
                     {
@@ -508,11 +512,11 @@ export function activeScript(host, language){
             { name: 'GetScriptSite', argBytes: 12,
                 invoke: async(_object, [riid, out])=>{
                     bridge.enter();
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(out), 0);
+                    memory.setPtr(wholeAddress(out), 0);
                     const iid = guidAt(riid);
                     if (site === 0)
                     {
@@ -523,7 +527,7 @@ export function activeScript(host, language){
                         return E_INVALIDARG;
                     }
                     const pointer = await bridge.queryInterface(site, iid);
-                    memory.writeU32(wholeAddress(out), pointer);
+                    memory.setPtr(wholeAddress(out), pointer);
                     return pointer === 0 ? E_NOINTERFACE : S_OK;
                 } },
             /** HRESULT SetScriptState(SCRIPTSTATE ss) */
@@ -566,11 +570,11 @@ export function activeScript(host, language){
             /** HRESULT GetScriptState(SCRIPTSTATE *pssState) */
             { name: 'GetScriptState', argBytes: 8,
                 invoke: (_object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(out), state);
+                    memory.set32(wholeAddress(out), state);
                     return S_OK;
                 } },
             /** HRESULT Close(void) */
@@ -583,7 +587,7 @@ export function activeScript(host, language){
             /** HRESULT AddNamedItem(LPCOLESTR pstrName, DWORD dwFlags) */
             { name: 'AddNamedItem', argBytes: 12,
                 invoke: (_object, [pstrName, flags])=>{
-                    if ((pstrName >>> 0) === 0)
+                    if (pstrName === 0)
                     {
                         return E_POINTER;
                     }
@@ -591,7 +595,7 @@ export function activeScript(host, language){
                     {
                         return E_UNEXPECTED;
                     }
-                    const name = memory.readWideString(wholeAddress(pstrName), MAX_NAME);
+                    const name = memory.wstr(wholeAddress(pstrName), MAX_NAME * 2);
                     items.set(keyOf(name), { name, flags: flags >>> 0, value: undefined });
                     if ((flags & SCRIPTITEM_GLOBALMEMBERS) !== 0)
                     {
@@ -609,53 +613,53 @@ export function activeScript(host, language){
             /** HRESULT GetScriptDispatch(LPCOLESTR pstrItemName, IDispatch **ppdisp) */
             { name: 'GetScriptDispatch', argBytes: 12,
                 invoke: (_object, [pstrItemName, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     if (!initialized || closed)
                     {
-                        memory.writeU32(wholeAddress(out), 0);
+                        memory.setPtr(wholeAddress(out), 0);
                         return E_UNEXPECTED;
                     }
-                    if ((pstrItemName >>> 0) !== 0)
+                    if (pstrItemName !== 0)
                     {
                         host.divergence?.('IActiveScript::GetScriptDispatch',
-                            `item "${memory.readWideString(wholeAddress(pstrItemName), MAX_NAME)}":`
+                            `item "${memory.wstr(wholeAddress(pstrItemName), MAX_NAME * 2)}":`
                             + ' answered with the global object');
                     }
                     const pointer = language.exportGlobal(engine, crossing);
-                    memory.writeU32(wholeAddress(out), pointer);
+                    memory.setPtr(wholeAddress(out), pointer);
                     return pointer === 0 ? E_OUTOFMEMORY : S_OK;
                 } },
             /** HRESULT GetCurrentScriptThreadID(SCRIPTTHREADID *pstidThread) */
             { name: 'GetCurrentScriptThreadID', argBytes: 8,
                 invoke: (_object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(out), host.threadId?.() ?? 0);
+                    memory.set32(wholeAddress(out), host.threadId?.() ?? 0);
                     return S_OK;
                 } },
             /** HRESULT GetScriptThreadID(DWORD dwWin32ThreadId, SCRIPTTHREADID *pstidThread) */
             { name: 'GetScriptThreadID', argBytes: 12,
                 invoke: (_object, [threadId, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(out), threadId >>> 0);
+                    memory.set32(wholeAddress(out), threadId >>> 0);
                     return S_OK;
                 } },
             /** HRESULT GetScriptThreadState(SCRIPTTHREADID, SCRIPTTHREADSTATE *) */
             { name: 'GetScriptThreadState', argBytes: 12,
                 invoke: (_object, [, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(out), running > 0
+                    memory.set32(wholeAddress(out), running > 0
                         ? SCRIPTTHREADSTATE_RUNNING : SCRIPTTHREADSTATE_NOTINSCRIPT);
                     return S_OK;
                 } },
@@ -671,9 +675,9 @@ export function activeScript(host, language){
             /** HRESULT Clone(IActiveScript **ppscript) */
             { name: 'Clone', argBytes: 8,
                 invoke: (_object, [out])=>{
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
-                        memory.writeU32(wholeAddress(out), 0);
+                        memory.setPtr(wholeAddress(out), 0);
                     }
                     return E_NOTIMPL;
                 } },
@@ -682,7 +686,9 @@ export function activeScript(host, language){
 
     /** @type {ComInterfaceDescriptor} */
     const parseInterface = {
-        id: IID_IACTIVESCRIPTPARSE32,
+        // activscp.h's IActiveScriptParse: the 64-bit one in a 64-bit
+        // process, its source cookie a DWORD_PTR there; one slot either way.
+        id: memory.pointerSize === 8 ? IID_IACTIVESCRIPTPARSE64 : IID_IACTIVESCRIPTPARSE32,
         methods: [
             /** HRESULT InitNew(void) */
             { name: 'InitNew', argBytes: 4,
@@ -705,10 +711,10 @@ export function activeScript(host, language){
              */
             { name: 'AddScriptlet', argBytes: 48,
                 invoke: (_object, args)=>{
-                    const out = args[9] >>> 0;
+                    const out = wholeAddress(args[9]);
                     if (out !== 0)
                     {
-                        memory.writeU32(out, 0);
+                        memory.setPtr(out, 0);
                     }
                     host.divergence?.('IActiveScriptParse::AddScriptlet', 'not implemented');
                     return E_NOTIMPL;
@@ -726,14 +732,14 @@ export function activeScript(host, language){
                     {
                         return E_UNEXPECTED;
                     }
-                    if ((item >>> 0) !== 0)
+                    if (item !== 0)
                     {
                         host.divergence?.('IActiveScriptParse::ParseScriptText',
-                            `code for item "${memory.readWideString(wholeAddress(item), MAX_NAME)}"`
+                            `code for item "${memory.wstr(wholeAddress(item), MAX_NAME * 2)}"`
                             + ' runs in the global context');
                     }
                     const expression = (flags & SCRIPTTEXT_ISEXPRESSION) !== 0;
-                    const text = (code >>> 0) === 0 ? '' : readText(wholeAddress(code));
+                    const text = code === 0 ? '' : readText(wholeAddress(code));
                     let program;
                     try
                     {
@@ -751,9 +757,9 @@ export function activeScript(host, language){
                     try
                     {
                         const value = await execute(program);
-                        if (expression && (result >>> 0) !== 0)
+                        if (expression && result !== 0)
                         {
-                            await bridge.codec.write(result >>> 0, value);
+                            await bridge.codec.write(wholeAddress(result), value);
                         }
                         return S_OK;
                     }
@@ -771,12 +777,12 @@ export function activeScript(host, language){
             /** HRESULT GetInterfaceSafetyOptions(REFIID, DWORD *pdwSupported, DWORD *pdwEnabled) */
             { name: 'GetInterfaceSafetyOptions', argBytes: 16,
                 invoke: (_object, [, supported, enabled])=>{
-                    if ((supported >>> 0) === 0 || (enabled >>> 0) === 0)
+                    if (supported === 0 || enabled === 0)
                     {
                         return E_POINTER;
                     }
-                    memory.writeU32(wholeAddress(supported), INTERFACESAFE_SUPPORTED);
-                    memory.writeU32(wholeAddress(enabled), safetyEnabled);
+                    memory.set32(wholeAddress(supported), INTERFACESAFE_SUPPORTED);
+                    memory.set32(wholeAddress(enabled), safetyEnabled);
                     return S_OK;
                 } },
             /** HRESULT SetInterfaceSafetyOptions(REFIID, DWORD dwOptionSetMask, DWORD dwEnabledOptions) */

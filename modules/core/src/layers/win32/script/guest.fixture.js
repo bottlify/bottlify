@@ -11,10 +11,13 @@
  * bridge publishes them, the OLEAUT32 exports the runtime calls, and a
  * guest-side IDispatch written against the ABI with its own small VARIANT
  * reading -- not the runtime's, so a test of the runtime's is not the
- * runtime agreeing with itself.
+ * runtime agreeing with itself. Its structures are laid out by hand from
+ * the ABI at either width: a 64-bit guest's pointers are eight bytes, and
+ * its memory starts past 4 GiB, so a pointer cut to a dword misses it.
  */
 
-import { formatGuid } from '../../../system/guid.js';
+import { test } from 'node:test';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const E_NOINTERFACE = 0x80004002 | 0;
@@ -27,15 +30,31 @@ const IID_IENUMVARIANT = '{00020404-0000-0000-C000-000000000046}';
 const DISPID_PROPERTYPUT = -3;
 const DISPID_NEWENUM = -4;
 
-/** Bytes of one element, by VARTYPE, as SafeArrayCreate sizes them. */
-const ELEMENT_BYTES = new Map([[2, 2], [3, 4], [4, 4], [5, 8], [7, 8], [8, 4], [9, 4],
-    [11, 2], [12, 16], [13, 4], [17, 1]]);
+/**
+ * Bytes of one element, by VARTYPE, as SafeArrayCreate sizes them: a BSTR's
+ * and an interface's a pointer, a VARIANT's 8 and two of them.
+ *
+ * @param {number} P
+ */
+const elementBytesOf = P=>new Map([[2, 2], [3, 4], [4, 4], [5, 8], [7, 8], [8, P], [9, P],
+    [11, 2], [12, 8 + 2 * P], [13, P], [17, 1]]);
 
-/** @param {number} [size] */
-export function createFakeGuest(size = 1 << 22){
+/** @param {number} [size] @param {4 | 8} [pointerSize] */
+export function createFakeGuest(size = 1 << 22, pointerSize = 4){
     const bytes = new Uint8Array(size);
     const view = new DataView(bytes.buffer);
-    let top = 0x10000;
+    const P = pointerSize;
+    const base = P === 8 ? 2 ** 32 : 0;
+    const guest = guestOver(bytes, P, [], 0, base);
+    /** A VARIANT: the type, three reserved words, the value at 8, as big as a record's two pointers. */
+    const VARIANT = 8 + 2 * P;
+    /** DISPPARAMS: rgvarg, rgdispidNamedArgs, cArgs, cNamedArgs. */
+    const PARAMS = { named: P, count: 2 * P, namedCount: 2 * P + 4 };
+    /** EXCEPINFO: two words, then a pointer each, scode last. */
+    const EXCEPINFO = { source: P, description: 2 * P, scode: 7 * P, size: 8 * P };
+    /** SAFEARRAY: cDims, fFeatures, cbElements, cLocks, pvData, the bounds. */
+    const ARRAY = { data: P === 8 ? 16 : 12, bounds: P === 8 ? 24 : 16 };
+    let top = base + 0x10000;
     /** @type {Map<number, number>} */
     const live = new Map();
     /** @type {Map<number, (args: number[]) => number | Promise<number>>} */
@@ -43,71 +62,40 @@ export function createFakeGuest(size = 1 << 22){
     let nextEntry = 0x7f000000;
 
     const memory = {
-        /** @param {number} a */
-        u16: a=>view.getUint16(a, true),
-        /** @param {number} a */
-        u32: a=>view.getUint32(a, true),
-        /** @param {number} a */
-        i32: a=>view.getInt32(a, true),
-        /** @param {number} a */
-        f64: a=>view.getFloat64(a, true),
+        ...guest,
         /** @param {number} a @param {number} v */
-        setU16: (a, v)=>view.setUint16(a, v, true),
+        setU16: (a, v)=>guest.set16(a, v),
         /** @param {number} a @param {number} v */
-        setU32: (a, v)=>view.setUint32(a, v >>> 0, true),
-        /** @param {number} a @param {number} v */
-        setF64: (a, v)=>view.setFloat64(a, v, true),
+        setU32: (a, v)=>guest.set32(a, v),
         /** @param {number} a @param {number} units */
-        wide: (a, units)=>{
-            let text = '';
-            for (let i = 0; i < units; i++)
-            {
-                text += String.fromCharCode(view.getUint16(a + i * 2, true));
-            }
-            return text;
-        },
+        wide: (a, units)=>guest.text(a, true, units * 2, true),
         /** @param {number} a */
-        wideString: a=>{
-            let text = '';
-            for (let at = a; view.getUint16(at, true) !== 0; at += 2)
-            {
-                text += String.fromCharCode(view.getUint16(at, true));
-            }
-            return text;
-        },
+        wideString: a=>guest.wstr(a),
         /** @param {number} a @param {string} text */
-        setWide: (a, text)=>{
-            for (let i = 0; i < text.length; i++)
-            {
-                view.setUint16(a + i * 2, text.charCodeAt(i), true);
-            }
-            view.setUint16(a + text.length * 2, 0, true);
-        },
-        /** @param {number} a */
-        guid: a=>formatGuid(bytes.subarray(a, a + 16)),
+        setWide: (a, text)=>guest.writeWide(a, text),
     };
 
     /** @param {number} count @returns {number} */
     const allocate = count=>{
         const at = top;
         top += (Math.max(count, 1) + 15) & ~15;
-        if (top > size)
+        if (top > base + size)
         {
             return 0;
         }
-        bytes.fill(0xcd, at, at + count);
+        guest.fill(at, 0xcd, count);
         live.set(at, count);
         return at;
     };
     /** @param {number} at */
     const free = at=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return;
         }
-        if (!live.delete(at >>> 0))
+        if (!live.delete(at))
         {
-            throw new Error(`free of 0x${(at >>> 0).toString(16)}, which is not allocated`);
+            throw new Error(`free of 0x${at.toString(16)}, which is not allocated`);
         }
     };
 
@@ -132,8 +120,7 @@ export function createFakeGuest(size = 1 << 22){
      *
      * @param {number} object @param {number} slot @param {number[]} args
      */
-    const callMethod = (object, slot, args)=>call(memory.u32(memory.u32(object) + slot * 4),
-        [object, ...args]);
+    const callMethod = (object, slot, args)=>call(guest.method(object, slot), [object, ...args]);
 
     /**
      * An object whose methods are these functions, `this` first in each
@@ -142,10 +129,10 @@ export function createFakeGuest(size = 1 << 22){
      * @param {((args: number[]) => number | Promise<number>)[]} methods @returns {number}
      */
     const guestObject = methods=>{
-        const vtable = allocate(methods.length * 4);
-        methods.forEach((method, slot)=>memory.setU32(vtable + slot * 4, entry(method)));
-        const object = allocate(4);
-        memory.setU32(object, vtable);
+        const vtable = allocate(methods.length * P);
+        methods.forEach((method, slot)=>guest.setPtr(vtable + slot * P, entry(method)));
+        const object = allocate(P);
+        guest.setPtr(object, vtable);
         return object;
     };
 
@@ -178,7 +165,7 @@ export function createFakeGuest(size = 1 << 22){
                 case 'queryInterface':
                     handler = ([, riid, out])=>{
                         const found = object.queryInterface(memory.guid(riid));
-                        memory.setU32(out, found ? publish(object, found.id) : 0);
+                        guest.setPtr(out, found ? publish(object, found.id) : 0);
                         return found ? S_OK : E_NOINTERFACE;
                     };
                     break;
@@ -216,29 +203,29 @@ export function createFakeGuest(size = 1 << 22){
         {
             if ((vt & 0x2000) !== 0)
             {
-                await safeArrayDestroy(memory.u32(variant + 8));
+                await safeArrayDestroy(guest.ptr(variant + 8));
             }
             else if (vt === 8)
             {
-                free(memory.u32(variant + 8) - 4);
+                free(guest.ptr(variant + 8) - 4);
             }
-            else if ((vt === 9 || vt === 13) && memory.u32(variant + 8) !== 0)
+            else if ((vt === 9 || vt === 13) && guest.ptr(variant + 8) !== 0)
             {
-                await callMethod(memory.u32(variant + 8), 2, []);
+                await callMethod(guest.ptr(variant + 8), 2, []);
             }
         }
-        bytes.fill(0, variant, variant + 16);
+        guest.fill(variant, 0, VARIANT);
     };
     /** @param {number} array */
     const safeArrayDestroy = async array=>{
         const dims = memory.u16(array);
         const elementBytes = memory.u32(array + 4);
-        const data = memory.u32(array + 12);
+        const data = guest.ptr(array + ARRAY.data);
         const type = memory.u32(array - 4);
         let count = 1;
         for (let d = 0; d < dims; d++)
         {
-            count *= memory.u32(array + 16 + d * 8);
+            count *= memory.u32(array + ARRAY.bounds + d * 8);
         }
         for (let i = 0; i < count; i++)
         {
@@ -247,13 +234,13 @@ export function createFakeGuest(size = 1 << 22){
             {
                 await variantClear(at);
             }
-            else if (type === 8 && memory.u32(at) !== 0)
+            else if (type === 8 && guest.ptr(at) !== 0)
             {
-                free(memory.u32(at) - 4);
+                free(guest.ptr(at) - 4);
             }
         }
         free(data);
-        free(array - 4);
+        free(array - P);
     };
 
     /** @type {Record<string, (args: number[]) => number | Promise<number>>} */
@@ -262,7 +249,7 @@ export function createFakeGuest(size = 1 << 22){
             const bstr = sysAllocString('\0'.repeat(length));
             if (source !== 0)
             {
-                bytes.copyWithin(bstr, source, source + length * 2);
+                guest.setBytes(bstr, guest.snapshot(source, length * 2));
             }
             return bstr;
         },
@@ -280,26 +267,25 @@ export function createFakeGuest(size = 1 << 22){
         // The VARTYPE is kept in the four bytes before the descriptor, as
         // FADF_HAVEVARTYPE arrays keep it.
         SafeArrayCreate: ([vt, dims, bounds])=>{
-            const elementBytes = ELEMENT_BYTES.get(vt) ?? 0;
+            const elementBytes = elementBytesOf(P).get(vt) ?? 0;
             let count = 1;
             for (let d = 0; d < dims; d++)
             {
                 count *= memory.u32(bounds + d * 8);
             }
-            const block = allocate(4 + 16 + dims * 8);
-            const array = block + 4;
+            const block = allocate(P + ARRAY.bounds + dims * 8);
+            const array = block + P;
             const data = allocate(count * elementBytes);
-            bytes.fill(0, data, data + count * elementBytes);
-            memory.setU32(block, vt);
+            guest.fill(data, 0, count * elementBytes);
+            guest.fill(block, 0, P + ARRAY.bounds);
+            memory.setU32(array - 4, vt);
             memory.setU16(array, dims);
-            memory.setU16(array + 2, 0);
             memory.setU32(array + 4, elementBytes);
-            memory.setU32(array + 8, 0);
-            memory.setU32(array + 12, data);
+            guest.setPtr(array + ARRAY.data, data);
             for (let d = 0; d < dims; d++)
             {
-                bytes.copyWithin(array + 16 + (dims - 1 - d) * 8, bounds + d * 8,
-                    bounds + d * 8 + 8);
+                guest.setBytes(array + ARRAY.bounds + (dims - 1 - d) * 8,
+                    guest.snapshot(bounds + d * 8, 8));
             }
             return array;
         },
@@ -312,8 +298,7 @@ export function createFakeGuest(size = 1 << 22){
     /** @type {import('./variant.js').GuestCom} */
     const com = {
         call: (at, args)=>call(at, args),
-        readMemory: (address, length)=>bytes.subarray(address, address + length),
-        writeMemory: (address, data)=>bytes.set(data, address),
+        guest,
         allocate,
         free,
         oleaut32: (name, args)=>{
@@ -336,15 +321,15 @@ export function createFakeGuest(size = 1 << 22){
         switch (vt)
         {
             // An argument passed by reference, as VBScript passes a variable.
-            case 0x400c: return readVariant(memory.u32(variant + 8));
+            case 0x400c: return readVariant(guest.ptr(variant + 8));
             case 0: return undefined;
             case 1: return null;
-            case 2: return view.getInt16(variant + 8, true);
+            case 2: return guest.i16(variant + 8);
             case 3: return memory.i32(variant + 8);
             case 5: return memory.f64(variant + 8);
             case 7: return { date: memory.f64(variant + 8) };
-            case 8: return readBstr(memory.u32(variant + 8));
-            case 9: case 13: return { pointer: memory.u32(variant + 8) };
+            case 8: return readBstr(guest.ptr(variant + 8));
+            case 9: case 13: return { pointer: guest.ptr(variant + 8) };
             case 11: return memory.u16(variant + 8) !== 0;
             default: return { vt };
         }
@@ -357,7 +342,7 @@ export function createFakeGuest(size = 1 << 22){
      * @param {number} variant @param {any} value
      */
     const writeVariant = async(variant, value)=>{
-        bytes.fill(0, variant, variant + 16);
+        guest.fill(variant, 0, VARIANT);
         if (value === undefined)
         {
             return;
@@ -374,7 +359,7 @@ export function createFakeGuest(size = 1 << 22){
         else if (typeof value === 'number' && Number.isInteger(value))
         {
             memory.setU16(variant, 3);
-            view.setInt32(variant + 8, value, true);
+            guest.set32(variant + 8, value);
         }
         else if (typeof value === 'number')
         {
@@ -384,12 +369,12 @@ export function createFakeGuest(size = 1 << 22){
         else if (typeof value === 'string')
         {
             memory.setU16(variant, 8);
-            memory.setU32(variant + 8, sysAllocString(value));
+            guest.setPtr(variant + 8, sysAllocString(value));
         }
         else if (typeof value.pointer === 'number')
         {
             memory.setU16(variant, 9);
-            memory.setU32(variant + 8, value.pointer);
+            guest.setPtr(variant + 8, value.pointer);
             await callMethod(value.pointer, 1, []);
         }
     };
@@ -416,10 +401,10 @@ export function createFakeGuest(size = 1 << 22){
             if (iid === IID_IUNKNOWN || iid === IID_IDISPATCH)
             {
                 state.refs++;
-                memory.setU32(out, self);
+                guest.setPtr(out, self);
                 return S_OK;
             }
-            memory.setU32(out, 0);
+            guest.setPtr(out, 0);
             return E_NOINTERFACE;
         };
         state.pointer = guestObject([
@@ -432,7 +417,7 @@ export function createFakeGuest(size = 1 << 22){
             },
             ()=>0x8002000b | 0,
             ([, , namesAt, count, , out])=>{
-                const name = memory.wideString(memory.u32(namesAt)).toLowerCase();
+                const name = memory.wideString(guest.ptr(namesAt)).toLowerCase();
                 const index = names.findIndex(known=>known.toLowerCase() === name);
                 for (let i = 0; i < count; i++)
                 {
@@ -441,23 +426,23 @@ export function createFakeGuest(size = 1 << 22){
                 return index >= 0 ? S_OK : DISP_E_UNKNOWNNAME;
             },
             async([, id, , , flags, params, result, excepinfo])=>{
-                const variants = memory.u32(params);
-                const count = memory.u32(params + 8);
-                const named = memory.u32(params + 12);
+                const variants = guest.ptr(params);
+                const count = memory.u32(params + PARAMS.count);
+                const named = memory.u32(params + PARAMS.namedCount);
                 /** @type {any[]} */
                 const args = [];
                 for (let i = count - 1; i >= named; i--)
                 {
-                    args.push(readVariant(variants + i * 16));
+                    args.push(readVariant(variants + i * VARIANT));
                 }
                 const putting = named > 0
-                    && memory.i32(memory.u32(params + 4)) === DISPID_PROPERTYPUT;
+                    && memory.i32(guest.ptr(params + PARAMS.named)) === DISPID_PROPERTYPUT;
                 const putValue = putting ? readVariant(variants) : undefined;
                 if ((id | 0) === DISPID_NEWENUM)
                 {
                     const enumerator = itemsEnumerator(extra.items ?? []);
                     memory.setU16(result, 13);
-                    memory.setU32(result + 8, enumerator);
+                    guest.setPtr(result + 8, enumerator);
                     return S_OK;
                 }
                 const name = (id | 0) === 0 ? '' : names[id - 1];
@@ -494,11 +479,11 @@ export function createFakeGuest(size = 1 << 22){
                     return S_OK;
                 }
                 catch (e){
-                    bytes.fill(0, excepinfo, excepinfo + 32);
-                    memory.setU32(excepinfo + 4, sysAllocString('Fixture'));
-                    memory.setU32(excepinfo + 8, sysAllocString(e instanceof Error
-                        ? e.message : String(e)));
-                    memory.setU32(excepinfo + 28, 0x800a0001);
+                    guest.fill(excepinfo, 0, EXCEPINFO.size);
+                    guest.setPtr(excepinfo + EXCEPINFO.source, sysAllocString('Fixture'));
+                    guest.setPtr(excepinfo + EXCEPINFO.description,
+                        sysAllocString(e instanceof Error ? e.message : String(e)));
+                    memory.setU32(excepinfo + EXCEPINFO.scode, 0x800a0001);
                     return DISP_E_EXCEPTION;
                 }
             },
@@ -517,7 +502,7 @@ export function createFakeGuest(size = 1 << 22){
             ([self, riid, out])=>{
                 const iid = memory.guid(riid);
                 const known = iid === IID_IUNKNOWN || iid === IID_IENUMVARIANT;
-                memory.setU32(out, known ? self : 0);
+                guest.setPtr(out, known ? self : 0);
                 return known ? S_OK : E_NOINTERFACE;
             },
             ()=>1,
@@ -526,7 +511,7 @@ export function createFakeGuest(size = 1 << 22){
                 let n = 0;
                 while (n < count && at < items.length)
                 {
-                    await writeVariant(variants + n * 16, items[at++]);
+                    await writeVariant(variants + n * VARIANT, items[at++]);
                     n++;
                 }
                 if (fetched !== 0)
@@ -547,10 +532,24 @@ export function createFakeGuest(size = 1 << 22){
     };
 
     return {
-        bytes, view, memory, com, allocate, free, live, entry, call, callMethod, guestObject,
+        bytes, view, memory, guest, base, pointerSize, variantBytes: VARIANT, com, allocate,
+        free, live, entry, call, callMethod, guestObject,
         publish, publishedObjects, readBstr, sysAllocString, readVariant, writeVariant,
         dispatchObject,
     };
 }
 
 /** @typedef {ReturnType<typeof createFakeGuest>} FakeGuest */
+
+/**
+ * A test run at both widths, named with its width: the same body given a
+ * 32-bit guest's pointer size, then a 64-bit one's.
+ *
+ * @param {string} name @param {(pointerSize: 4 | 8) => Promise<void>} body
+ */
+export function testAtWidths(name, body){
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        test(`${name}, ${pointerSize * 8}-bit`, ()=>body(pointerSize));
+    }
+}

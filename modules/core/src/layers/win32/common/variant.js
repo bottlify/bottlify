@@ -18,6 +18,11 @@ export const VARIANT = struct([['vt', 'u16'], [null, 'u16', 3],
     [null, union([['value', 'u64'], [['cElems', 'u32'], ['pElems', 'ptr']],
         [['pvRecord', 'ptr'], ['pRecInfo', 'ptr']]])]]);
 
+/** EXCEPINFO as oaidl.h declares it: its three BSTRs and two pointers at the process's width. */
+export const EXCEPINFO = struct([['wCode', 'u16'], ['wReserved', 'u16'], ['bstrSource', 'ptr'],
+    ['bstrDescription', 'ptr'], ['bstrHelpFile', 'ptr'], ['dwHelpContext', 'u32'],
+    ['pvReserved', 'ptr'], ['pfnDeferredFillIn', 'ptr'], ['scode', 'i32']]);
+
 /** DISPPARAMS as oaidl.h declares it: the arguments' VARIANTs, last first, and the named ones. */
 export const DISPPARAMS = struct([['rgvarg', 'ptr'], ['rgdispidNamedArgs', 'ptr'],
     ['cArgs', 'u32'], ['cNamedArgs', 'u32']]);

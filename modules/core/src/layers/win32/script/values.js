@@ -29,6 +29,7 @@ import {
     VT_ARRAY, VT_CY, VT_DATE, VT_DECIMAL, VT_ERROR, VT_I1, VT_I2, VT_I4, VT_INT, VT_R4, VT_R8,
     VT_TYPEMASK, VT_UI1, VT_UI2, VT_UI4, VT_UINT, VT_UNKNOWN, VT_VARIANT,
 } from '../oleaut32/vartypes.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * A SAFEARRAY's contents, read out of guest memory: the bounds of each
@@ -112,7 +113,7 @@ export const variantArray = items=>arrayValue({
 });
 
 /** @param {number} pointer @returns {ForeignValue} */
-export const unknownValue = pointer=>new ForeignValue(VT_UNKNOWN, pointer >>> 0);
+export const unknownValue = pointer=>new ForeignValue(VT_UNKNOWN, wholeAddress(pointer));
 
 const DAY = 86400000;
 /** Days from 30 December 1899, where an automation date counts from, to 1970. */

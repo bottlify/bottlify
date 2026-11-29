@@ -31,9 +31,12 @@ import {
 } from '../oleaut32/vartypes.js';
 import { ExternalError } from './external.js';
 import { ForeignValue, NOTHING, arrayValue, dateValue, errorValue } from './values.js';
-import { wholeAddress } from '../common/pointers.js';
+import { VARIANT } from '../common/variant.js';
+import { safeArrayLayout } from '../common/safearray.js';
+import { wholeAddress } from '../../../system/address.js';
 
-export const VARIANT_SIZE = 16;
+/** A VARIANT's size in a process whose pointers are `pointerSize` bytes: 16, or 24. */
+export const variantSize = (/** @type {number} */ pointerSize)=>VARIANT.at(pointerSize).SIZE;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 const VARIANT_TRUE = 0xffff;
 
@@ -47,8 +50,7 @@ const VARIANT_TRUE = 0xffff;
  *     first.
  * @property {() => unknown} [callerThread]  The thread whose call into the
  *     engine is being answered, read when the call arrives.
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(bytes: number) => number} allocate  Scratch memory the guest can
  *     read and write; 0 when there is none.
  * @property {(address: number) => void} free
@@ -76,95 +78,7 @@ const VARIANT_TRUE = 0xffff;
  *     array, nor of an interface that points at something.
  */
 
-/** Little-endian reads and writes of guest memory. @param {GuestCom} com */
-function guestMemory(com){
-    /** @param {number} address @param {number} length */
-    const view = (address, length)=>new DataView(com.readMemory(wholeAddress(address),
-        length).slice()
-        .buffer);
-    /** @param {number} address @param {number} bytes @param {(v: DataView) => void} fill */
-    const put = (address, bytes, fill)=>{
-        const buffer = new Uint8Array(bytes);
-        fill(new DataView(buffer.buffer));
-        com.writeMemory(wholeAddress(address), buffer);
-    };
-    return {
-        /** @param {number} a */
-        u8: a=>view(a, 1).getUint8(0),
-        /** @param {number} a */
-        i8: a=>view(a, 1).getInt8(0),
-        /** @param {number} a */
-        u16: a=>view(a, 2).getUint16(0, true),
-        /** @param {number} a */
-        i16: a=>view(a, 2).getInt16(0, true),
-        /** @param {number} a */
-        u32: a=>view(a, 4).getUint32(0, true),
-        /** @param {number} a */
-        i32: a=>view(a, 4).getInt32(0, true),
-        /** @param {number} a */
-        f32: a=>view(a, 4).getFloat32(0, true),
-        /** @param {number} a */
-        f64: a=>view(a, 8).getFloat64(0, true),
-        /** @param {number} a */
-        i64: a=>view(a, 8).getBigInt64(0, true),
-        /** @param {number} a */
-        u64: a=>view(a, 8).getBigUint64(0, true),
-        /** @param {number} a @param {number} v */
-        writeU16: (a, v)=>put(a, 2, d=>d.setUint16(0, v, true)),
-        /** @param {number} a @param {number} v */
-        writeU32: (a, v)=>put(a, 4, d=>d.setUint32(0, v >>> 0, true)),
-        /** @param {number} a @param {number} v */
-        writeF64: (a, v)=>put(a, 8, d=>d.setFloat64(0, v, true)),
-        /** @param {number} a @param {number} bytes */
-        zero: (a, bytes)=>com.writeMemory(wholeAddress(a), new Uint8Array(bytes)),
-        /**
-         * UTF-16 text, `units` code units long.
-         *
-         * @param {number} a @param {number} units @returns {string}
-         */
-        readWide: (a, units)=>{
-            const bytes = com.readMemory(wholeAddress(a), units * 2);
-            let text = '';
-            for (let i = 0; i + 1 < bytes.length; i += 2)
-            {
-                text += String.fromCharCode(bytes[i] | (bytes[i + 1] << 8));
-            }
-            return text;
-        },
-        /**
-         * UTF-16 text up to its terminator, as far as `max` units.
-         *
-         * @param {number} a @param {number} max @returns {string}
-         */
-        readWideString: (a, max)=>{
-            const bytes = com.readMemory(wholeAddress(a), max * 2);
-            let text = '';
-            for (let i = 0; i + 1 < bytes.length; i += 2)
-            {
-                const unit = bytes[i] | (bytes[i + 1] << 8);
-                if (unit === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(unit);
-            }
-            return text;
-        },
-        /** @param {number} a @param {string} text @param {boolean} terminate */
-        writeWide: (a, text, terminate)=>{
-            const bytes = new Uint8Array(text.length * 2 + (terminate ? 2 : 0));
-            for (let i = 0; i < text.length; i++)
-            {
-                const unit = text.charCodeAt(i);
-                bytes[i * 2] = unit & 0xff;
-                bytes[i * 2 + 1] = unit >> 8;
-            }
-            com.writeMemory(wholeAddress(a), bytes);
-        },
-    };
-}
-
-/** @typedef {ReturnType<typeof guestMemory>} GuestMemory */
+/** @typedef {import('../common/guest.js').Guest} GuestMemory */
 
 /**
  * A DECIMAL's value (wReserved, scale, sign, Hi32, Lo64) as a number.
@@ -181,19 +95,22 @@ function readDecimal(memory, at){
 
 /** @param {GuestCom} com @param {InterfaceCodec} interfaces */
 export function createVariantCodec(com, interfaces){
-    const memory = guestMemory(com);
+    const memory = com.guest;
+    const VARIANT_SIZE = variantSize(memory.pointerSize);
+    const ARRAY = safeArrayLayout(memory.pointerSize);
 
     /** @param {number} bstr @returns {string} */
-    const readBstr = bstr=>(bstr === 0 ? '' : memory.readWide(bstr, memory.u32(bstr - 4) >>> 1));
+    const readBstr = bstr=>(bstr === 0 ? ''
+        : memory.text(bstr, true, memory.u32(bstr - 4) & ~1, true));
 
     /** @param {string} text @returns {Promise<number>} a new BSTR */
     const allocateBstr = async text=>{
-        const bstr = (await com.oleaut32('SysAllocStringLen', [0, text.length])) >>> 0;
+        const bstr = wholeAddress(await com.oleaut32('SysAllocStringLen', [0, text.length]));
         if (bstr === 0)
         {
             throw new ExternalError(E_OUTOFMEMORY);
         }
-        memory.writeWide(bstr, text, true);
+        memory.writeWide(bstr, text);
         return bstr;
     };
 
@@ -207,7 +124,7 @@ export function createVariantCodec(com, interfaces){
     const readTyped = async(vt, at, variant, owned)=>{
         const adopt = interfaces.adopt;
         if (adopt && (vt & VT_ARRAY) === 0
-            && ((vt !== VT_DISPATCH && vt !== VT_UNKNOWN) || memory.u32(at) === 0))
+            && ((vt !== VT_DISPATCH && vt !== VT_UNKNOWN) || memory.ptr(at) === 0))
         {
             return adopt(vt, await readScalar(vt, at, variant, owned));
         }
@@ -221,7 +138,7 @@ export function createVariantCodec(com, interfaces){
     const readScalar = async(vt, at, variant, owned)=>{
         if ((vt & VT_ARRAY) !== 0)
         {
-            const array = memory.u32(at);
+            const array = memory.ptr(at);
             if (array === 0)
             {
                 return null;
@@ -254,7 +171,7 @@ export function createVariantCodec(com, interfaces){
             case VT_UI8: return new ForeignValue(VT_UI8, Number(memory.u64(at)));
             case VT_BSTR:
             {
-                const bstr = memory.u32(at);
+                const bstr = memory.ptr(at);
                 const text = readBstr(bstr);
                 if (owned && bstr !== 0)
                 {
@@ -265,7 +182,7 @@ export function createVariantCodec(com, interfaces){
             case VT_DISPATCH:
             case VT_UNKNOWN:
             {
-                const pointer = memory.u32(at);
+                const pointer = memory.ptr(at);
                 if (pointer === 0)
                 {
                     return null;
@@ -286,13 +203,13 @@ export function createVariantCodec(com, interfaces){
      */
     const readSafeArray = async(array, elementType)=>{
         const dims = memory.u16(array);
-        const elementBytes = memory.u32(array + 4);
-        const data = memory.u32(array + 12);
+        const elementBytes = memory.u32(array + ARRAY.ELEMENT_BYTES);
+        const data = memory.ptr(array + ARRAY.DATA);
         const bounds = [];
         let total = dims > 0 ? 1 : 0;
         for (let d = 0; d < dims; d++)
         {
-            const entry = array + 16 + (dims - 1 - d) * 8;
+            const entry = array + ARRAY.BOUNDS + (dims - 1 - d) * 8;
             const count = memory.u32(entry);
             bounds.push({ lower: memory.i32(entry + 4), count });
             total *= count;
@@ -317,7 +234,7 @@ export function createVariantCodec(com, interfaces){
         const vt = memory.u16(address);
         if ((vt & VT_BYREF) !== 0)
         {
-            const target = memory.u32(address + 8);
+            const target = memory.ptr(address + 8);
             const type = vt & ~VT_BYREF;
             if (target === 0)
             {
@@ -341,25 +258,25 @@ export function createVariantCodec(com, interfaces){
                 await write(at, value);
                 return;
             case VT_BSTR:
-                memory.writeU32(at, await allocateBstr(String(value ?? '')));
+                memory.setPtr(at, await allocateBstr(String(value ?? '')));
                 return;
             case VT_I4: case VT_INT: case VT_UI4: case VT_UINT: case VT_ERROR:
-                memory.writeU32(at, Number(value) | 0);
+                memory.set32(at, Number(value) | 0);
                 return;
             case VT_I2: case VT_UI2:
-                memory.writeU16(at, Number(value) & 0xffff);
+                memory.set16(at, Number(value) & 0xffff);
                 return;
             case VT_BOOL:
-                memory.writeU16(at, value ? VARIANT_TRUE : 0);
+                memory.set16(at, value ? VARIANT_TRUE : 0);
                 return;
             case VT_UI1: case VT_I1:
-                com.writeMemory(at, Uint8Array.of(Number(value) & 0xff));
+                memory.setBytes(at, Uint8Array.of(Number(value) & 0xff));
                 return;
             case VT_R8: case VT_DATE:
-                memory.writeF64(at, value instanceof ForeignValue ? value.value : Number(value));
+                memory.setF64(at, value instanceof ForeignValue ? value.value : Number(value));
                 return;
             case VT_DISPATCH: case VT_UNKNOWN:
-                memory.writeU32(at, value === null || value === undefined
+                memory.setPtr(at, value === null || value === undefined
                     ? 0 : await interfaces.export(value));
                 return;
             default:
@@ -379,11 +296,11 @@ export function createVariantCodec(com, interfaces){
         try
         {
             contents.bounds.forEach(({ lower, count }, d)=>{
-                memory.writeU32(bounds + d * 8, count);
-                memory.writeU32(bounds + d * 8 + 4, lower);
+                memory.set32(bounds + d * 8, count);
+                memory.set32(bounds + d * 8 + 4, lower);
             });
-            array = (await com.oleaut32('SafeArrayCreate', [contents.elementType, dims,
-                bounds])) >>> 0;
+            array = wholeAddress(await com.oleaut32('SafeArrayCreate', [contents.elementType, dims,
+                bounds]));
         }
         finally
         {
@@ -393,8 +310,8 @@ export function createVariantCodec(com, interfaces){
         {
             throw new ExternalError(E_OUTOFMEMORY);
         }
-        const elementBytes = memory.u32(array + 4);
-        const data = memory.u32(array + 12);
+        const elementBytes = memory.u32(array + ARRAY.ELEMENT_BYTES);
+        const data = memory.ptr(array + ARRAY.DATA);
         for (let i = 0; i < contents.items.length; i++)
         {
             await writeElement(contents.elementType, data + i * elementBytes, contents.items[i]);
@@ -410,31 +327,31 @@ export function createVariantCodec(com, interfaces){
      */
     const write = async(address, given)=>{
         const value = interfaces.prepare ? interfaces.prepare(given) : given;
-        memory.zero(address, VARIANT_SIZE);
+        memory.fill(address, 0, VARIANT_SIZE);
         /** @param {number} vt */
-        const type = vt=>memory.writeU16(address, vt);
+        const type = vt=>memory.set16(address, vt);
         switch (typeof value)
         {
             case 'undefined':
                 return;
             case 'boolean':
                 type(VT_BOOL);
-                memory.writeU16(address + 8, value ? VARIANT_TRUE : 0);
+                memory.set16(address + 8, value ? VARIANT_TRUE : 0);
                 return;
             case 'number':
                 if ((value | 0) === value && !Object.is(value, -0))
                 {
                     type(VT_I4);
-                    memory.writeU32(address + 8, value);
+                    memory.set32(address + 8, value);
                 }
                 else
                 {
                     type(VT_R8);
-                    memory.writeF64(address + 8, value);
+                    memory.setF64(address + 8, value);
                 }
                 return;
             case 'string':
-                memory.writeU32(address + 8, await allocateBstr(value));
+                memory.setPtr(address + 8, await allocateBstr(value));
                 type(VT_BSTR);
                 return;
             default:
@@ -454,46 +371,46 @@ export function createVariantCodec(com, interfaces){
         {
             if (value.isArray)
             {
-                memory.writeU32(address + 8, await writeSafeArray(value.value));
+                memory.setPtr(address + 8, await writeSafeArray(value.value));
                 type(value.vt);
                 return;
             }
             switch (value.vt)
             {
                 case VT_DATE:
-                    memory.writeF64(address + 8, value.value);
+                    memory.setF64(address + 8, value.value);
                     break;
                 case VT_ERROR:
-                    memory.writeU32(address + 8, value.value);
+                    memory.set32(address + 8, value.value);
                     break;
                 case VT_I8: case VT_UI8:
-                    memory.writeF64(address + 8, value.value);
+                    memory.setF64(address + 8, value.value);
                     type(VT_R8);
                     return;
                 // A number held with its subtype is written as that type.
                 case VT_I1: case VT_UI1:
-                    com.writeMemory(address + 8, Uint8Array.of(value.value & 0xff));
+                    memory.setBytes(address + 8, Uint8Array.of(value.value & 0xff));
                     break;
                 case VT_I2: case VT_UI2:
-                    memory.writeU16(address + 8, value.value & 0xffff);
+                    memory.set16(address + 8, value.value & 0xffff);
                     break;
                 case VT_I4: case VT_UI4: case VT_INT: case VT_UINT:
-                    memory.writeU32(address + 8, value.value);
+                    memory.set32(address + 8, value.value);
                     break;
                 case VT_R4:
-                    writeF32(address + 8, value.value);
+                    memory.setF32(address + 8, value.value);
                     break;
                 case VT_R8:
-                    memory.writeF64(address + 8, value.value);
+                    memory.setF64(address + 8, value.value);
                     break;
                 case VT_CY:
-                    writeI64(address + 8, BigInt(Math.round(value.value * 10000)));
+                    memory.set64(address + 8, BigInt(Math.round(value.value * 10000)));
                     break;
                 case VT_DECIMAL:
                     writeDecimal(address, value.value);
                     return;
                 case VT_UNKNOWN:
-                    memory.writeU32(address + 8, await interfaces.export(value));
+                    memory.setPtr(address + 8, await interfaces.export(value));
                     break;
                 default:
                     return;
@@ -502,23 +419,10 @@ export function createVariantCodec(com, interfaces){
             return;
         }
         const pointer = await interfaces.export(value);
-        memory.writeU32(address + 8, pointer);
+        memory.setPtr(address + 8, pointer);
         type(VT_DISPATCH);
     };
 
-    /** @param {number} at @param {number} number */
-    const writeF32 = (at, number)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setFloat32(0, number, true);
-        com.writeMemory(at, bytes);
-    };
-
-    /** @param {number} at @param {bigint} whole */
-    const writeI64 = (at, whole)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigInt64(0, whole, true);
-        com.writeMemory(at, bytes);
-    };
 
     /**
      * A number as the DECIMAL filling the VARIANT at `variant`, its vt
@@ -542,14 +446,15 @@ export function createVariantCodec(com, interfaces){
             scale--;
         }
         const magnitude = BigInt(digits || '0');
-        const bytes = new Uint8Array(VARIANT_SIZE);
+        // A DECIMAL is the VARIANT's first sixteen bytes, its vt in wReserved's place.
+        const bytes = new Uint8Array(16);
         const view = new DataView(bytes.buffer);
         view.setUint16(0, VT_DECIMAL, true);
         view.setUint8(2, Math.min(scale, 28));
         view.setUint8(3, number < 0 ? 0x80 : 0);
         view.setUint32(4, Number((magnitude >> 64n) & 0xffffffffn), true);
         view.setBigUint64(8, magnitude & 0xffffffffffffffffn, true);
-        com.writeMemory(variant, bytes);
+        memory.setBytes(variant, bytes);
     };
 
     return { read, write, readBstr, allocateBstr, memory };

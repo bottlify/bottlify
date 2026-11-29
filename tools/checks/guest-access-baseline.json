@@ -392,14 +392,6 @@
   "win32/rpcrt4/runtime.js": {
    "accessor u32": 1
   },
-  "win32/script/active-script.js": {
-   "copy readMemory().slice()": 1
-  },
-  "win32/script/variant.js": {
-   "accessor writeF32": 1,
-   "accessor writeI64": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/setupapi/devices.js": {
    "accessor dword": 1
   },

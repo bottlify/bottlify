@@ -27,8 +27,9 @@ import {
     DISPATCH_PROPERTYPUTREF, DISPID_PROPERTYPUT, DISPID_STARTENUM, DISPID_THIS, DISPID_UNKNOWN,
     DISPID_VALUE, IID_IDISPATCH, IID_IDISPATCHEX,
 } from './guest-dispatch.js';
-import { VARIANT_SIZE } from './variant.js';
-import { wholeAddress } from '../common/pointers.js';
+import { variantSize } from './variant.js';
+import { DISPPARAMS, EXCEPINFO } from '../common/variant.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * @typedef {import('./values.js').Value} Value
@@ -42,7 +43,6 @@ const E_INVALIDARG = 0x80070057 | 0;
 const E_POINTER = 0x80004003 | 0;
 const DISP_E_BADINDEX = 0x8002000b | 0;
 const DISP_E_NONAMEDARGS = 0x80020007 | 0;
-const EXCEPINFO_SIZE = 32;
 /** grfdex bits GetDispID reads. */
 const FDEX_NAME_ENSURE = 0x2;
 const FDEX_NAME_CASE_INSENSITIVE = 0x8;
@@ -83,6 +83,9 @@ export function createDispatchServer(host){
     const { bridge } = host;
     const { codec } = bridge;
     const memory = codec.memory;
+    const E = EXCEPINFO.at(memory.pointerSize);
+    const P = DISPPARAMS.at(memory.pointerSize);
+    const VARIANT_SIZE = variantSize(memory.pointerSize);
     /** @type {WeakMap<object, ComObject>} the live COM object of each script object */
     const live = new WeakMap();
     /** @type {Map<number, object>} each published pointer's script object */
@@ -92,14 +95,24 @@ export function createDispatchServer(host){
     const targetOf = object=>object.state.target;
 
     /**
-     * @param {number} out @param {number} value @returns {boolean} whether it was written
+     * A DWORD out, or a pointer out cleared (`pointer`): eight bytes in a 64-bit process.
+     *
+     * @param {number} out @param {number} value @param {boolean} [pointer]
+     * @returns {boolean} whether it was written
      */
-    const writeOut = (out, value)=>{
-        if ((out >>> 0) === 0)
+    const writeOut = (out, value, pointer = false)=>{
+        if (out === 0)
         {
             return false;
         }
-        memory.writeU32(wholeAddress(out), value);
+        if (pointer)
+        {
+            memory.setPtr(out, value);
+        }
+        else
+        {
+            memory.set32(out, value);
+        }
         return true;
     };
 
@@ -109,14 +122,14 @@ export function createDispatchServer(host){
      * @param {number} excepinfo @param {ExternalError} failure
      */
     const describe = async(excepinfo, failure)=>{
-        if ((excepinfo >>> 0) === 0)
+        if (excepinfo === 0)
         {
             return;
         }
-        memory.zero(excepinfo, EXCEPINFO_SIZE);
-        memory.writeU32(excepinfo + 4, await codec.allocateBstr(failure.source));
-        memory.writeU32(excepinfo + 8, await codec.allocateBstr(failure.description));
-        memory.writeU32(excepinfo + 28, failure.number);
+        memory.fill(excepinfo, 0, E.SIZE);
+        memory.setPtr(excepinfo + E.bstrSource, await codec.allocateBstr(failure.source));
+        memory.setPtr(excepinfo + E.bstrDescription, await codec.allocateBstr(failure.description));
+        memory.set32(excepinfo + E.scode, failure.number);
     };
 
     /**
@@ -129,14 +142,14 @@ export function createDispatchServer(host){
     const invoke = async(target, dispid, flags, params, result, excepinfo)=>{
         // What the script does next calls the guest back on the caller's thread.
         bridge.enter();
-        if ((params >>> 0) === 0)
+        if (params === 0)
         {
             return E_INVALIDARG;
         }
-        const variants = memory.u32(params);
-        const namedIds = memory.u32(params + 4);
-        const count = memory.u32(params + 8);
-        const namedCount = memory.u32(params + 12);
+        const variants = memory.ptr(params + P.rgvarg);
+        const namedIds = memory.ptr(params + P.rgdispidNamedArgs);
+        const count = memory.u32(params + P.cArgs);
+        const namedCount = memory.u32(params + P.cNamedArgs);
         /** @type {Value} */
         let thisValue;
         /** @type {{ value: Value } | null} */
@@ -171,9 +184,9 @@ export function createDispatchServer(host){
         try
         {
             const answer = await target.invoke(dispid, flags, args, thisValue);
-            if ((result >>> 0) !== 0 && !putting)
+            if (result !== 0 && !putting)
             {
-                await codec.write(result >>> 0, answer);
+                await codec.write(wholeAddress(result), answer);
             }
             return S_OK;
         }
@@ -186,7 +199,7 @@ export function createDispatchServer(host){
             {
                 return e.number;
             }
-            await describe(excepinfo >>> 0, e);
+            await describe(wholeAddress(excepinfo), e);
             return DISP_E_EXCEPTION;
         }
     };
@@ -201,7 +214,7 @@ export function createDispatchServer(host){
             /** HRESULT GetTypeInfo(UINT, LCID, ITypeInfo **) -- a script object has none. */
             { name: 'GetTypeInfo', argBytes: 16,
                 invoke: (_object, [, , out])=>{
-                    writeOut(out, 0);
+                    writeOut(out, 0, true);
                     return DISP_E_BADINDEX;
                 } },
             /**
@@ -213,18 +226,18 @@ export function createDispatchServer(host){
              */
             { name: 'GetIDsOfNames', argBytes: 24,
                 invoke: (object, [, names, count, , out])=>{
-                    if ((names >>> 0) === 0 || (out >>> 0) === 0)
+                    if (names === 0 || out === 0)
                     {
                         return E_INVALIDARG;
                     }
                     let hr = S_OK;
                     for (let i = 0; i < (count >>> 0); i++)
                     {
-                        const name = memory.readWideString(memory.u32((names >>> 0) + i * 4),
-                            MAX_NAME);
+                        const name = memory.wstr(memory.ptr(names + i * memory.pointerSize),
+                            MAX_NAME * 2);
                         const id = i === 0
                             ? targetOf(object).dispId(name, false, false) : DISPID_UNKNOWN;
-                        memory.writeU32(wholeAddress(out) + i * 4, id >>> 0);
+                        memory.set32(out + i * 4, id);
                         if (id === DISPID_UNKNOWN)
                         {
                             hr = DISP_E_UNKNOWNNAME;
@@ -250,14 +263,14 @@ export function createDispatchServer(host){
             /** HRESULT GetDispID(BSTR bstrName, DWORD grfdex, DISPID *pid) */
             { name: 'GetDispID', argBytes: 16,
                 invoke: (object, [name, grfdex, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    const id = targetOf(object).dispId(codec.readBstr(name >>> 0),
+                    const id = targetOf(object).dispId(codec.readBstr(wholeAddress(name)),
                         (grfdex & FDEX_NAME_CASE_INSENSITIVE) !== 0,
                         (grfdex & FDEX_NAME_ENSURE) !== 0);
-                    memory.writeU32(wholeAddress(out), id >>> 0);
+                    memory.set32(out, id);
                     return id === DISPID_UNKNOWN ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
             /**
@@ -271,7 +284,7 @@ export function createDispatchServer(host){
             { name: 'DeleteMemberByName', argBytes: 12,
                 invoke: (object, [name, grfdex])=>{
                     const target = targetOf(object);
-                    const id = target.dispId(codec.readBstr(name >>> 0),
+                    const id = target.dispId(codec.readBstr(wholeAddress(name)),
                         (grfdex & FDEX_NAME_CASE_INSENSITIVE) !== 0, false);
                     return id !== DISPID_UNKNOWN && target.remove(id) ? S_OK : S_FALSE;
                 } },
@@ -287,30 +300,29 @@ export function createDispatchServer(host){
             /** HRESULT GetMemberName(DISPID, BSTR *) */
             { name: 'GetMemberName', argBytes: 12,
                 invoke: async(object, [id, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     const name = targetOf(object).nameOf(id | 0);
-                    memory.writeU32(wholeAddress(out),
-                        name === null ? 0 : await codec.allocateBstr(name));
+                    memory.setPtr(out, name === null ? 0 : await codec.allocateBstr(name));
                     return name === null ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
             /** HRESULT GetNextDispID(DWORD grfdex, DISPID id, DISPID *pid) */
             { name: 'GetNextDispID', argBytes: 16,
                 invoke: (object, [, id, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     const next = targetOf(object).next(id | 0);
-                    memory.writeU32(wholeAddress(out), next >>> 0);
+                    memory.set32(out, next);
                     return next === DISPID_UNKNOWN ? S_FALSE : S_OK;
                 } },
             /** HRESULT GetNameSpaceParent(IUnknown **) */
             { name: 'GetNameSpaceParent', argBytes: 8,
                 invoke: (_object, [out])=>{
-                    writeOut(out, 0);
+                    writeOut(out, 0, true);
                     return E_NOTIMPL;
                 } },
         ],
@@ -370,7 +382,7 @@ export function createDispatchServer(host){
          * @param {number} pointer @returns {object | undefined}
          */
         find(pointer){
-            return published.get(pointer >>> 0);
+            return published.get(wholeAddress(pointer));
         },
     };
 }

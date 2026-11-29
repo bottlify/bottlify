@@ -4,9 +4,8 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFakeGuest } from './guest.fixture.js';
+import { createFakeGuest, testAtWidths } from './guest.fixture.js';
 import { createDispatchServer, externalTarget } from './dispatch-server.js';
 import {
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPID_PROPERTYPUT,
@@ -24,9 +23,16 @@ const GET_DISP_ID = 7;
 const GET_MEMBER_NAME = 12;
 const GET_NEXT_DISP_ID = 13;
 
-/** A server over a fake guest, and helpers to call it as the guest would. */
-function setup(){
-    const guest = createFakeGuest();
+/**
+ * A server over a fake guest, and helpers to call it as the guest would.
+ *
+ * @param {4 | 8} pointerSize
+ */
+function setup(pointerSize){
+    const guest = createFakeGuest(undefined, pointerSize);
+    const P = pointerSize;
+    const V = guest.variantBytes;
+    const port = guest.guest;
     /** @type {import('./dispatch-server.js').DispatchServer} */
     let server;
     const bridge = createGuestBridge(guest.com, {
@@ -41,11 +47,11 @@ function setup(){
     const idOf = async(pointer, name)=>{
         const text = guest.allocate(name.length * 2 + 2);
         memory.setWide(text, name);
-        const names = guest.allocate(8);
-        memory.setU32(names, text);
+        const names = guest.allocate(P + 4);
+        port.setPtr(names, text);
         const hr = await guest.callMethod(pointer, GET_IDS_OF_NAMES, [0, names, 1, 0x409,
-            names + 4]);
-        return [hr, memory.i32(names + 4)];
+            names + P]);
+        return [hr, memory.i32(names + P)];
     };
     /**
      * Invoke as a guest makes it: the arguments last first.
@@ -56,7 +62,7 @@ function setup(){
     const invoke = async(pointer, id, flags, args, options = {})=>{
         const putting = 'put' in options;
         const count = args.length + (putting ? 1 : 0);
-        const variants = guest.allocate(16 * Math.max(count, 1));
+        const variants = guest.allocate(V * Math.max(count, 1));
         let slot = 0;
         if (putting)
         {
@@ -65,32 +71,34 @@ function setup(){
         }
         for (let i = args.length - 1; i >= 0; i--)
         {
-            await guest.writeVariant(variants + 16 * slot++, args[i]);
+            await guest.writeVariant(variants + V * slot++, args[i]);
         }
-        const params = guest.allocate(20);
-        memory.setU32(params, variants);
-        memory.setU32(params + 4, params + 16);
-        memory.setU32(params + 8, count);
-        memory.setU32(params + 12, putting ? 1 : 0);
-        memory.setU32(params + 16, DISPID_PROPERTYPUT);
-        const result = guest.allocate(16);
-        guest.bytes.fill(0, result, result + 16);
-        const excepinfo = guest.allocate(32);
-        guest.bytes.fill(0, excepinfo, excepinfo + 32);
+        // DISPPARAMS: two pointers, two counts; the named DISPID after it.
+        const params = guest.allocate(2 * P + 12);
+        port.setPtr(params, variants);
+        port.setPtr(params + P, params + 2 * P + 8);
+        memory.setU32(params + 2 * P, count);
+        memory.setU32(params + 2 * P + 4, putting ? 1 : 0);
+        memory.setU32(params + 2 * P + 8, DISPID_PROPERTYPUT);
+        const result = guest.allocate(V);
+        port.fill(result, 0, V);
+        // EXCEPINFO: two words, a pointer each, scode last.
+        const excepinfo = guest.allocate(8 * P);
+        port.fill(excepinfo, 0, 8 * P);
         const hr = await guest.callMethod(pointer, INVOKE, [id, 0, 0x409, flags, params, result,
             excepinfo, 0]);
         return {
             hr,
             value: guest.readVariant(result),
-            description: guest.readBstr(memory.u32(excepinfo + 8)),
-            scode: memory.i32(excepinfo + 28),
+            description: guest.readBstr(port.ptr(excepinfo + 2 * P)),
+            scode: memory.i32(excepinfo + 7 * P),
         };
     };
     return { guest, bridge, server, idOf, invoke };
 }
 
-test('a host object handed to the guest answers IDispatch by name', async()=>{
-    const { guest, server, idOf, invoke } = setup();
+testAtWidths('a host object handed to the guest answers IDispatch by name', async pointerSize=>{
+    const { guest, server, idOf, invoke } = setup(pointerSize);
     /** @type {Map<string, any>} */
     const values = new Map();
     const host = hostObject({ members: {
@@ -120,8 +128,8 @@ test('a host object handed to the guest answers IDispatch by name', async()=>{
     void guest;
 });
 
-test('one COM object per script object while the guest holds it', async()=>{
-    const { guest, server } = setup();
+testAtWidths('one COM object per script object while the guest holds it', async pointerSize=>{
+    const { guest, server } = setup(pointerSize);
     const key = hostObject({ members: {} });
     const first = server.export(key, ()=>externalTarget(key));
     const second = server.export(key, ()=>externalTarget(key));
@@ -138,8 +146,9 @@ test('one COM object per script object while the guest holds it', async()=>{
         'a new object after the last release');
 });
 
-test('IDispatchEx: names by GetDispID, members walked by GetNextDispID', async()=>{
-    const { guest, server } = setup();
+testAtWidths('IDispatchEx: names by GetDispID, members walked by GetNextDispID',
+    async pointerSize=>{
+    const { guest, server } = setup(pointerSize);
     const { memory } = guest;
     /** @type {Map<string, any>} */
     const fields = new Map([['a', 1], ['b', 2]]);
@@ -152,7 +161,7 @@ test('IDispatchEx: names by GetDispID, members walked by GetNextDispID', async()
         remove: ()=>false,
     }), IID_IDISPATCHEX);
     const name = guest.sysAllocString('b');
-    const out = guest.allocate(8);
+    const out = guest.allocate(16);
     assert.equal(await guest.callMethod(pointer, GET_DISP_ID, [name, 0, out]), S_OK);
     assert.equal(memory.i32(out), 2);
     const names = [];
@@ -160,8 +169,8 @@ test('IDispatchEx: names by GetDispID, members walked by GetNextDispID', async()
     while (await guest.callMethod(pointer, GET_NEXT_DISP_ID, [1, id, out]) === S_OK)
     {
         id = memory.i32(out);
-        await guest.callMethod(pointer, GET_MEMBER_NAME, [id, out + 4]);
-        names.push(guest.readBstr(memory.u32(out + 4)));
+        await guest.callMethod(pointer, GET_MEMBER_NAME, [id, out + 8]);
+        names.push(guest.readBstr(guest.guest.ptr(out + 8)));
     }
     assert.deepEqual(names, ['a', 'b']);
     assert.equal(await guest.callMethod(pointer, GET_NEXT_DISP_ID, [1, 2, out]), S_FALSE);

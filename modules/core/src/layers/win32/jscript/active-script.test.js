@@ -4,13 +4,12 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
-import { parseGuid } from '../../../system/guid.js';
-import { createFakeGuest } from '../script/guest.fixture.js';
+import { createFakeGuest, testAtWidths } from '../script/guest.fixture.js';
 import {
-    CLSID_JSCRIPT, IID_IACTIVESCRIPT, IID_IACTIVESCRIPTPARSE32, IID_IOBJECTSAFETY,
+    CLSID_JSCRIPT, IID_IACTIVESCRIPT, IID_IACTIVESCRIPTPARSE32, IID_IACTIVESCRIPTPARSE64,
+    IID_IOBJECTSAFETY,
     SCRIPTITEM_GLOBALMEMBERS, SCRIPTITEM_ISVISIBLE, SCRIPTSTATE_CLOSED, SCRIPTSTATE_INITIALIZED,
     SCRIPTSTATE_STARTED, SCRIPTTEXT_ISEXPRESSION, SCRIPT_E_REPORTED, registerJScriptClass,
 } from './active-script.js';
@@ -39,10 +38,17 @@ const INVOKE = 6;
 /**
  * A program hosting the engine: the guest, its site and named items, and
  * the engine created through the class registry as CoCreateInstance would.
+ * Its structures are laid out at the width by hand: a pointer `P` bytes, a
+ * VARIANT `V`.
+ *
+ * @param {4 | 8} pointerSize
  */
-function setup(){
-    const guest = createFakeGuest();
-    const { memory } = guest;
+function setup(pointerSize){
+    const guest = createFakeGuest(undefined, pointerSize);
+    const { memory, guest: port } = guest;
+    const P = pointerSize;
+    const V = guest.variantBytes;
+    const parseIid = P === 8 ? IID_IACTIVESCRIPTPARSE64 : IID_IACTIVESCRIPTPARSE32;
     const registry = createComRegistry();
     /** @type {string[]} */
     const echoed = [];
@@ -73,14 +79,14 @@ function setup(){
                 {
                     return 0x800401f3 | 0;
                 }
-                guest.bytes.set(/** @type {Uint8Array} */ (parseGuid(TEST_CLSID)), args[1]);
+                port.setGuid(args[1], TEST_CLSID);
                 return S_OK;
             }
             assert.equal(name, 'CoCreateInstance');
             assert.equal(memory.guid(args[0]), TEST_CLSID);
             assert.equal(memory.guid(args[3]), IID_IDISPATCH);
             made.refs++;
-            memory.setU32(args[4], made.pointer);
+            port.setPtr(args[4], made.pointer);
             return S_OK;
         },
     });
@@ -108,7 +114,7 @@ function setup(){
                 return 0x80020006 | 0;
             }
             object.refs++;
-            memory.setU32(out, object.pointer);
+            port.setPtr(out, object.pointer);
             return S_OK;
         },
         ()=>0x80004001 | 0,
@@ -118,20 +124,21 @@ function setup(){
             return S_OK;
         },
         async([, error])=>{
-            const excepinfo = guest.allocate(32);
+            // EXCEPINFO: two words, a pointer each, scode last.
+            const excepinfo = guest.allocate(8 * P);
             await guest.callMethod(error, 3, [excepinfo]);
             const position = guest.allocate(12);
             await guest.callMethod(error, 4, [position, position + 4, position + 8]);
-            const lineText = guest.allocate(4);
+            const lineText = guest.allocate(P);
             await guest.callMethod(error, 5, [lineText]);
             errors.push({
-                source: guest.readBstr(memory.u32(excepinfo + 4)),
-                description: guest.readBstr(memory.u32(excepinfo + 8)),
-                scode: memory.i32(excepinfo + 28),
+                source: guest.readBstr(port.ptr(excepinfo + P)),
+                description: guest.readBstr(port.ptr(excepinfo + 2 * P)),
+                scode: memory.i32(excepinfo + 7 * P),
                 context: memory.u32(position),
                 line: memory.u32(position + 4),
                 column: memory.i32(position + 8),
-                lineText: guest.readBstr(memory.u32(lineText)),
+                lineText: guest.readBstr(port.ptr(lineText)),
             });
             return S_OK;
         },
@@ -150,10 +157,10 @@ function setup(){
 
     /** @param {number} pointer @param {string} iid */
     const query = async(pointer, iid)=>{
-        const block = guest.allocate(20);
-        guest.bytes.set(/** @type {Uint8Array} */ (parseGuid(iid)), block);
+        const block = guest.allocate(16 + P);
+        port.setGuid(block, iid);
         const hr = await guest.callMethod(pointer, 0, [block, block + 16]);
-        return hr === S_OK ? memory.u32(block + 16) : 0;
+        return hr === S_OK ? port.ptr(block + 16) : 0;
     };
     /** @param {string} text */
     const wide = text=>{
@@ -166,23 +173,25 @@ function setup(){
      * @param {{ flags?: number, line?: number, cookie?: number, excepinfo?: number }} [options]
      */
     const parseText = async(parse, code, options = {})=>{
-        const result = guest.allocate(16);
-        guest.bytes.fill(0, result, result + 16);
+        const result = guest.allocate(V);
+        port.fill(result, 0, V);
         const hr = await guest.callMethod(parse, PARSE_SCRIPT_TEXT, [wide(code), 0, 0, 0,
             options.cookie ?? 0, options.line ?? 0, options.flags ?? 0, result,
             options.excepinfo ?? 0]);
         return { hr, value: guest.readVariant(result) };
     };
     return {
-        guest, memory, registry, engineObject, script, site, host, globals, made, states, errors,
+        guest, memory, port, P, V, parseIid, registry, engineObject, script, site, host, globals,
+        made, states, errors,
         echoed, kept: ()=>kept, query, wide, parseText,
     };
 }
 
-test('a hosted script: initialized, parsed before it starts, run when it does', async()=>{
-    const t = setup();
+testAtWidths('a hosted script: initialized, parsed before it starts, run when it does',
+    async pointerSize=>{
+    const t = setup(pointerSize);
     const { guest, memory, script, site, states } = t;
-    const parse = await t.query(script, IID_IACTIVESCRIPTPARSE32);
+    const parse = await t.query(script, t.parseIid);
     assert.notEqual(parse, 0);
     assert.notEqual(await t.query(script, IID_IOBJECTSAFETY), 0);
     assert.equal(await t.query(parse, IID_IUNKNOWN), await t.query(script, IID_IUNKNOWN));
@@ -223,22 +232,24 @@ test('a hosted script: initialized, parsed before it starts, run when it does', 
         { flags: SCRIPTTEXT_ISEXPRESSION }), { hr: S_OK, value: 'made by CoCreateInstance' });
 
     // The program reaches the script's own functions and variables.
-    const out = guest.allocate(4);
+    const { port, P, V } = t;
+    const out = guest.allocate(P);
     assert.equal(await guest.callMethod(script, GET_SCRIPT_DISPATCH, [0, out]), S_OK);
-    const global = memory.u32(out);
-    const names = guest.allocate(8);
-    memory.setU32(names, t.wide('twice'));
+    const global = port.ptr(out);
+    const names = guest.allocate(P + 4);
+    port.setPtr(names, t.wide('twice'));
     assert.equal(await guest.callMethod(global, GET_IDS_OF_NAMES, [0, names, 1, 0x409,
-        names + 4]), S_OK);
-    const id = memory.i32(names + 4);
-    const params = guest.allocate(16);
-    const arg = guest.allocate(16);
+        names + P]), S_OK);
+    const id = memory.i32(names + P);
+    // DISPPARAMS: two pointers, two counts.
+    const params = guest.allocate(2 * P + 8);
+    const arg = guest.allocate(V);
     await guest.writeVariant(arg, 5);
-    memory.setU32(params, arg);
-    memory.setU32(params + 4, 0);
-    memory.setU32(params + 8, 1);
-    memory.setU32(params + 12, 0);
-    const result = guest.allocate(16);
+    port.setPtr(params, arg);
+    port.setPtr(params + P, 0);
+    memory.setU32(params + 2 * P, 1);
+    memory.setU32(params + 2 * P + 4, 0);
+    const result = guest.allocate(V);
     assert.equal(await guest.callMethod(global, INVOKE, [id, 0, 0x409, 1, params, result, 0, 0]),
         S_OK);
     assert.equal(guest.readVariant(result), 10);
@@ -246,11 +257,11 @@ test('a hosted script: initialized, parsed before it starts, run when it does', 
     // A script function handed to the program is called through DISPID_VALUE.
     await t.parseText(parse, 'host.Keep(function (a, b) { return a + "-" + b; })');
     const callback = t.kept().pointer;
-    const two = guest.allocate(32);
+    const two = guest.allocate(2 * V);
     await guest.writeVariant(two, 'y');
-    await guest.writeVariant(two + 16, 'x');
-    memory.setU32(params, two);
-    memory.setU32(params + 8, 2);
+    await guest.writeVariant(two + V, 'x');
+    port.setPtr(params, two);
+    memory.setU32(params + 2 * P, 2);
     assert.equal(await guest.callMethod(callback, INVOKE, [0, 0, 0x409, 1, params, result, 0, 0]),
         S_OK);
     assert.equal(guest.readVariant(result), 'x-y');
@@ -266,10 +277,11 @@ test('a hosted script: initialized, parsed before it starts, run when it does', 
         0, 0, 0]), E_UNEXPECTED);
 });
 
-test('a script error goes to the site\'s OnScriptError, with its position', async()=>{
-    const t = setup();
+testAtWidths('a script error goes to the site\'s OnScriptError, with its position',
+    async pointerSize=>{
+    const t = setup(pointerSize);
     const { guest, script, site } = t;
-    const parse = await t.query(script, IID_IACTIVESCRIPTPARSE32);
+    const parse = await t.query(script, t.parseIid);
     await guest.callMethod(parse, INIT_NEW, []);
     await guest.callMethod(script, SET_SCRIPT_SITE, [site.pointer]);
     await guest.callMethod(script, SET_SCRIPT_STATE, [SCRIPTSTATE_STARTED]);
@@ -289,21 +301,21 @@ test('a script error goes to the site\'s OnScriptError, with its position', asyn
     assert.equal(t.errors[1].description, 'Expected identifier');
 });
 
-test('with no site, the caller\'s EXCEPINFO is filled', async()=>{
-    const t = setup();
-    const { guest, memory, script } = t;
-    const parse = await t.query(script, IID_IACTIVESCRIPTPARSE32);
+testAtWidths('with no site, the caller\'s EXCEPINFO is filled', async pointerSize=>{
+    const t = setup(pointerSize);
+    const { guest, memory, port, P, script } = t;
+    const parse = await t.query(script, t.parseIid);
     await guest.callMethod(parse, INIT_NEW, []);
-    const excepinfo = guest.allocate(32);
+    const excepinfo = guest.allocate(8 * P);
     // A statement is not an expression: a compilation error, described.
     const syntax = await t.parseText(parse, 'throw 1', { flags: SCRIPTTEXT_ISEXPRESSION,
         excepinfo });
     assert.equal(syntax.hr, DISP_E_EXCEPTION);
-    assert.equal(memory.i32(excepinfo + 28), 0x800a03f2 | 0);
-    assert.equal(guest.readBstr(memory.u32(excepinfo + 4)), 'Microsoft JScript compilation error');
+    assert.equal(memory.i32(excepinfo + 7 * P), 0x800a03f2 | 0);
+    assert.equal(guest.readBstr(port.ptr(excepinfo + P)), 'Microsoft JScript compilation error');
     const thrown = await t.parseText(parse, '(function(){ throw new Error(7, "seven") })()',
         { flags: SCRIPTTEXT_ISEXPRESSION, excepinfo });
     assert.equal(thrown.hr, DISP_E_EXCEPTION);
-    assert.equal(memory.i32(excepinfo + 28), 7);
-    assert.equal(guest.readBstr(memory.u32(excepinfo + 8)), 'seven');
+    assert.equal(memory.i32(excepinfo + 7 * P), 7);
+    assert.equal(guest.readBstr(port.ptr(excepinfo + 2 * P)), 'seven');
 });

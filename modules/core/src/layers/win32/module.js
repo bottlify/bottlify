@@ -3252,7 +3252,7 @@ export function createWin32Module(){
                 com: {
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
-                    readMemory, writeMemory,
+                    guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
                     /** @param {number} address */
