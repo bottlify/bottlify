@@ -20,6 +20,7 @@ import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const MSIDBOPEN_READONLY = 0;
 const MSIDBOPEN_CREATE = 3;
@@ -33,12 +34,7 @@ async function setup(){
     const files = /** @type {any} */ (createVolume(await filesystemModule.create({ pageFile: await testPageFile() }, await logHost()), null, { kept: freshSpace('reads') }));
     files.mkdir('C:\\work');
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>memory.subarray(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, at),
-        readCString: (/** @type {number} */ at)=>decodeAnsi(memory.subarray(at,
-            memory.indexOf(0, at))),
-        readWideString: ()=>'',
+        guest: guestOver(memory),
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += size + 16;

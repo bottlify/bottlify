@@ -14,11 +14,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMsiFunctions } from './functions.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { encodeAnsi } from '../kernel32/locale.js';
 import { databaseBytes } from './database-writer.js';
 import { EXECUTE_SEQUENCE, MACHINE, machine, packageDatabase } from './install.fixture.js';
 import { readFile } from './actions.js';
 import { INSTALLSTATE } from './session.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const PRODUCT = '{6D7A2B10-1111-4222-8333-944455556666}';
 const INSTALLSTATE_ABSENT = 2;
@@ -67,12 +68,7 @@ test('installed from a package, kept by the machine, removed after its source is
         const memory = new Uint8Array(0x40000);
         let next = 0x20000;
         const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
-            readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>
-                memory.subarray(at, at + n),
-            writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-                memory.set(data, at),
-            readCString: (/** @type {number} */ at)=>decodeAnsi(memory.subarray(at,
-                memory.indexOf(0, at))),
+            guest: guestOver(memory),
             allocate: (/** @type {number} */ size)=>{
                 const at = next;
                 next += size + 16;

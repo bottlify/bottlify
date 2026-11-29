@@ -18,6 +18,7 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { databaseBytes } from './database-writer.js';
 import { EXECUTE_SEQUENCE, MACHINE, machine, packageDatabase, typed } from './install.fixture.js';
 import { readFile } from './actions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const PRODUCT = '{6D7A2B10-1111-4222-8333-944455556677}';
 const INSTALLLOGMODE_INFO = 0x10;
@@ -57,11 +58,7 @@ test('an installation is logged as MsiEnableLog asked, afresh or added to', asyn
     const memory = new Uint8Array(0x40000);
     let next = 0x20000;
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>memory.subarray(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-            memory.set(data, at),
-        readCString: (/** @type {number} */ at)=>decodeAnsi(memory.subarray(at,
-            memory.indexOf(0, at))),
+        guest: guestOver(memory),
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += size + 16;

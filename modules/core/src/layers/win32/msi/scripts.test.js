@@ -14,10 +14,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMsiFunctions } from './functions.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { encodeAnsi } from '../kernel32/locale.js';
 import { HKEY_LOCAL_MACHINE } from '../advapi32/registry.js';
 import { databaseBytes } from './database-writer.js';
 import { MACHINE, machine, packageDatabase, registryText, typed } from './install.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const PRODUCT = '{6D7A2B10-1111-4222-8333-944455556666}';
 
@@ -103,11 +104,7 @@ async function install(/** @type {Parameters<typeof tables>[0]} */ actions, bina
     /** @type {string[]} */
     const said = [];
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>memory.subarray(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-            memory.set(data, at),
-        readCString: (/** @type {number} */ at)=>decodeAnsi(memory.subarray(at,
-            memory.indexOf(0, at))),
+        guest: guestOver(memory),
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += size + 16;

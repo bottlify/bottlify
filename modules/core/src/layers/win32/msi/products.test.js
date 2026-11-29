@@ -19,6 +19,7 @@ import { createProductFunctions, decomposeDescriptor, unpackGuid } from './produ
 import { descriptor, packGuid } from './system.js';
 import { readFile } from './actions.js';
 import { INSTALLSTATE } from './session.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const PRODUCT = '{6D7A2B10-1111-4222-8333-944455556666}';
 const CORE = '{11111111-1111-1111-1111-111111111111}';
@@ -78,7 +79,7 @@ async function installed(){
             putFixed: (wide, text, buffer)=>memory.set(encodeAnsi(`${text}\0`), buffer),
             readU32: address=>view.getUint32(address, true),
             writeU32: (address, value)=>view.setUint32(address, value >>> 0, true),
-            writeMemory: (address, bytes)=>memory.set(bytes, address),
+            guest: guestOver(memory),
             get: ()=>null,
             readFile: path=>readFile(host.files, path),
             statPath: path=>(path === '' ? null : host.files.stat(path)),

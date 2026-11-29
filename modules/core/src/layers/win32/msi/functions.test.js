@@ -9,10 +9,12 @@ import assert from 'node:assert/strict';
 import { createMsiFunctions } from './functions.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createHive } from '../advapi32/registry.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** The msi table over a flat memory, with nothing installed and no package open. */
-function setup(){
+function setup(/** @type {4 | 8} */ pointerSize = 4){
     const memory = new Uint8Array(0x100000);
+    const guest = guestOver(memory, pointerSize);
     let next = 0x80000;
     /** @param {number} address @param {number} max */
     const readCString = (address, max)=>{
@@ -24,11 +26,7 @@ function setup(){
         return decodeAnsi(memory.subarray(address, end));
     };
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>memory.subarray(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, at),
-        readCString,
-        readWideString: ()=>'',
+        guest,
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += size + 16;
@@ -57,7 +55,7 @@ function setup(){
     const u32 = (/** @type {number} */ at)=>view.getUint32(at, true);
     /** @param {number} at @param {number} value */
     const setU32 = (at, value)=>view.setUint32(at, value, true);
-    return { fns, put, u32, setU32, readCString };
+    return { fns, put, u32, setU32, readCString, guest };
 }
 
 test('a record holds a string of any length, as Windows bounds none', ()=>{
@@ -108,4 +106,16 @@ test('an empty package path is a package that is not there, not a failure of the
     assert.equal(await fns.MsiOpenPackageA.handler([EMPTY, 0x40]),
         ERROR_INSTALL_PACKAGE_OPEN_FAILED);
     assert.equal(await fns.MsiOpenDatabaseA.handler([EMPTY, 0, 0x40]), ERROR_OPEN_FAILED);
+});
+
+test('in a 64-bit process the external UI handler and its context are kept whole', ()=>{
+    // Kept as their low dword, the handler a program set past 4 GiB came back
+    // cut as the previous one, and the installer would call through it.
+    const { fns, guest } = setup(8);
+    const handler = 2 ** 32 + 0x12340;
+    assert.equal(fns.MsiSetExternalUIRecord.handler([handler, 0x7, 2 ** 33 + 0x10, 0]), 0);
+    assert.equal(fns.MsiSetExternalUIRecord.handler([0, 0, 0, 0x100]), 0);
+    assert.equal(guest.ptr(0x100), handler, 'the previous handler, whole');
+    assert.equal(fns.MsiSetExternalUIW.handler([handler, 0x7, 2 ** 33 + 0x10]), 0);
+    assert.equal(fns.MsiSetExternalUIW.handler([0, 0, 0]), handler, 'and returned whole');
 });

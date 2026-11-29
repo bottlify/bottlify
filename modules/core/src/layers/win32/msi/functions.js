@@ -59,7 +59,6 @@ import {
     ERROR_BAD_PATHNAME, exportTable, importTable, mergeDatabases, streamFolder,
 } from './archive.js';
 import { parseGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 
 const ERROR_SUCCESS = 0;
@@ -180,10 +179,7 @@ const IDOK = 1;
 
 /**
  * @typedef {Object} MsiHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {any} files
@@ -254,19 +250,15 @@ export function createMsiFunctions(host){
 
     const registration = createRegistration(host.hive);
 
-    /** @param {number} address */
-    const readU32 = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Uint32Array.of(value >>> 0).buffer));
+    const { guest } = host;
+    // A DWORD's, an MSIHANDLE's (unsigned long at either width) or a size's.
+    const { u32: readU32, set32: writeU32 } = guest;
     /** @param {number} address @param {number} value */
     const writeI32 = (address, value)=>writeU32(address, value | 0);
 
     /** @param {boolean} wide @returns {(address: number) => string | null} */
-    const reader = wide=>address=>((address >>> 0) === 0 ? null : wide
-        ? host.readWideString(wholeAddress(address), MAX_TEXT * 2)
-        : host.readCString(wholeAddress(address), MAX_TEXT));
+    const reader = wide=>address=>(!address ? null : wide
+        ? guest.wstr(address, MAX_TEXT * 2) : guest.cstr(address, MAX_TEXT));
 
     /**
      * A string out, the installer's way.
@@ -274,11 +266,11 @@ export function createMsiFunctions(host){
      * @param {boolean} wide @param {string} text @param {number} buffer @param {number} size
      */
     const putString = (wide, text, buffer, size)=>{
-        if ((buffer >>> 0) !== 0 && (size >>> 0) === 0)
+        if (buffer && !size)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        if ((size >>> 0) === 0)
+        if (!size)
         {
             return ERROR_SUCCESS;
         }
@@ -286,15 +278,15 @@ export function createMsiFunctions(host){
         const units = wide ? utf16(text) : encodeAnsi(text);
         const width = wide ? 2 : 1;
         const length = units.length / width;
-        if ((buffer >>> 0) !== 0 && room > 0)
+        if (buffer && room > 0)
         {
             const fits = Math.min(length, room - 1);
             const out = new Uint8Array((fits + 1) * width);
             out.set(units.subarray(0, fits * width));
-            host.writeMemory(wholeAddress(buffer), out);
+            guest.setBytes(buffer, out);
         }
         writeU32(size, length);
-        return (buffer >>> 0) !== 0 && length >= room ? ERROR_MORE_DATA : ERROR_SUCCESS;
+        return buffer && length >= room ? ERROR_MORE_DATA : ERROR_SUCCESS;
     };
 
     /**
@@ -481,7 +473,7 @@ export function createMsiFunctions(host){
         {
             const bytes = externalUi.wide ? utf16z(text) : encodeAnsi(`${text}\0`);
             const block = host.allocate(bytes.length);
-            host.writeMemory(block, bytes);
+            guest.setBytes(block, bytes);
             try
             {
                 const answer = await host.call(externalUi.handler,
@@ -742,7 +734,7 @@ export function createMsiFunctions(host){
     const withString = async(text, use)=>{
         const bytes = encodeAnsi(`${text}\0`);
         const block = host.allocate(bytes.length);
-        host.writeMemory(block, bytes);
+        guest.setBytes(block, bytes);
         try
         {
             return await use(block);
@@ -1593,7 +1585,7 @@ export function createMsiFunctions(host){
             return null;
         }
         const block = host.allocate(data.length);
-        host.writeMemory(block, data);
+        guest.setBytes(block, data);
         try
         {
             const address = await withString(entry,
@@ -1603,7 +1595,7 @@ export function createMsiFunctions(host){
                 return null;
             }
             const answer = (await host.call(address >>> 0, args(block), thread)) >>> 0;
-            return { answer, block: host.readMemory(block, data.length).slice() };
+            return { answer, block: guest.snapshot(block, data.length) };
         }
         finally
         {
@@ -1640,8 +1632,7 @@ export function createMsiFunctions(host){
         }
         finally
         {
-            const table = readU32(library);
-            await host.call(readU32(table + 8), [library], thread);
+            await host.call(guest.method(library, 2), [library], thread);
         }
     };
 
@@ -1746,7 +1737,7 @@ export function createMsiFunctions(host){
      * @param {boolean} wide @param {string} text @param {number} buffer
      */
     const putFixed = (wide, text, buffer)=>{
-        host.writeMemory(wholeAddress(buffer), wide ? utf16z(text) : encodeAnsi(`${text}\0`));
+        guest.setBytes(buffer, wide ? utf16z(text) : encodeAnsi(`${text}\0`));
     };
 
     /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
@@ -1754,7 +1745,7 @@ export function createMsiFunctions(host){
         ...createProductFunctions({
             registration, hive: host.hive, files: host.files, fullPath: host.fullPath, reader,
             statPath, readPath, putString, putFixed, readU32, writeU32, get,
-            writeMemory: (address, bytes)=>host.writeMemory(address, bytes),
+            guest,
             readFile: path=>readFile(host.files, path),
             openPackage: async path=>{
                 const db = await loadDatabase(path);
@@ -1933,7 +1924,7 @@ export function createMsiFunctions(host){
                 const want = Math.min(readU32(size), value.stream.size - value.position);
                 const bytes = want > 0 ? await value.stream.read(value.position, want)
                     : new Uint8Array(0);
-                host.writeMemory(wholeAddress(buffer), bytes);
+                guest.setBytes(buffer, bytes);
                 value.position += bytes.length;
                 writeU32(size, bytes.length);
                 return ERROR_SUCCESS;
@@ -2306,7 +2297,7 @@ export function createMsiFunctions(host){
                 {
                     if ((filetime >>> 0) !== 0)
                     {
-                        host.writeMemory(wholeAddress(filetime), new Uint8Array(
+                        guest.setBytes(filetime, new Uint8Array(
                             BigUint64Array.of(BigInt(entry.value)).buffer));
                     }
                     return ERROR_SUCCESS;
@@ -2340,7 +2331,7 @@ export function createMsiFunctions(host){
                 return ERROR_INVALID_PARAMETER;
             }
             const value = wanted === VT.LPSTR ? reader(wide)(text) ?? ''
-                : wanted === VT.FILETIME ? new DataView(host.readMemory(wholeAddress(filetime), 8)
+                : wanted === VT.FILETIME ? new DataView(guest.snapshot(filetime, 8)
                     .slice().buffer).getBigUint64(0, true) : integer | 0;
             summary.set(property >>> 0, { type: wanted, value });
             const owner = summaries.get(summary);
@@ -2774,19 +2765,18 @@ export function createMsiFunctions(host){
         },
         ...both('MsiSetExternalUI', 12, wide=>([handler, filter, context])=>{
             const previous = externalUi?.handler ?? 0;
-            externalUi = (handler >>> 0) === 0 ? null
-                : { handler: handler >>> 0, filter: filter >>> 0, context: context >>> 0, wide };
+            externalUi = !handler ? null : { handler, filter: filter >>> 0, context, wide };
             return previous;
         }),
         MsiSetExternalUIRecord: {
             argBytes: 16,
             handler: ([handler, filter, context, previous])=>{
-                if ((previous >>> 0) !== 0)
+                // PINSTALLUI_HANDLER_RECORD: the previous handler, a function's pointer.
+                if (previous)
                 {
-                    writeU32(previous, recordUi?.handler ?? 0);
+                    guest.setPtr(previous, recordUi?.handler ?? 0);
                 }
-                recordUi = (handler >>> 0) === 0 ? null
-                    : { handler: handler >>> 0, filter: filter >>> 0, context: context >>> 0 };
+                recordUi = !handler ? null : { handler, filter: filter >>> 0, context };
                 return ERROR_SUCCESS;
             },
         },
@@ -3006,7 +2996,7 @@ export function createMsiFunctions(host){
                 return ERROR_NO_MORE_ITEMS;
             }
             const text = `${products[index >>> 0]}\0`;
-            host.writeMemory(wholeAddress(buffer), wide ? utf16(text) : encodeAnsi(text));
+            guest.setBytes(buffer, wide ? utf16(text) : encodeAnsi(text));
             return ERROR_SUCCESS;
         }),
         ...both('MsiGetComponentPath', 16, wide=>([product, component, buffer, size])=>{
@@ -3069,7 +3059,7 @@ export function createMsiFunctions(host){
         DllGetVersion: {
             argBytes: 4,
             handler: ([info])=>{
-                if (wholeAddress(info) === 0)
+                if (!info)
                 {
                     return 0x80070057 | 0;
                 }

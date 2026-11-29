@@ -25,6 +25,7 @@ import { buildCabinet } from '../cabinet/cabinet.fixture.js';
 import { PID } from './summary.js';
 import { VT } from './summary.js';
 import { buildPatch, storedStream } from '../mspatcha/pa19.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const PRODUCT = '{6D7A2B10-1111-4222-8333-944455556666}';
 const PATCH = '{9A9A9A9A-1111-4222-8333-944455556666}';
@@ -134,11 +135,7 @@ async function patchedAndRemoved(delta, added = false){
     const memory = new Uint8Array(0x40000);
     let next = 0x20000;
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>memory.subarray(at, at + n),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-            memory.set(data, at),
-        readCString: (/** @type {number} */ at)=>decodeAnsi(memory.subarray(at,
-            memory.indexOf(0, at))),
+        guest: guestOver(memory),
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += size + 16;

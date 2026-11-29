@@ -5588,10 +5588,7 @@ export function createWin32Module(){
                 // The Windows Installer: packages read where they lie and
                 // installed from their own tables, in this process.
                 'MSI.dll': ()=>createMsiFunctions({
-                    readMemory,
-                    writeMemory,
-                    readCString,
-                    readWideString,
+                    guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
                     /** @param {number} address */

@@ -27,7 +27,6 @@ import { formatGuid } from '../../../system/guid.js';
 import { REG_EXPAND_SZ, REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { BASE85 } from './system.js';
-import { wholeAddress } from '../common/pointers.js';
 import { windows1252 } from '../../../system/text.js';
 
 const ERROR_SUCCESS = 0;
@@ -169,7 +168,7 @@ export function decomposeDescriptor(descriptor){
  *     A string into a buffer of fixed size the caller provides.
  * @property {(address: number) => number} readU32
  * @property {(address: number, value: number) => void} writeU32
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {(handle: number, kind: string) => any} get
  * @property {(path: string) => Promise<Uint8Array | null>} readFile
  * @property {(path: string) => Promise<{ compound: any } | null>} openPackage
@@ -574,7 +573,7 @@ export function createProductFunctions(context){
             }
             if ((date >>> 0) !== 0)
             {
-                context.writeMemory(wholeAddress(date), new Uint8Array(2));
+                context.guest.fill(date, 0, 2);
             }
             return ERROR_SUCCESS;
         }),
@@ -787,7 +786,7 @@ export function createProductFunctions(context){
             }
             const md5 = createMd5();
             md5.update(bytes);
-            context.writeMemory(wholeAddress(hash) + 4, md5.digest());
+            context.guest.setBytes(hash + 4, md5.digest());
             return ERROR_SUCCESS;
         }),
         ...both('MsiGetFileSignatureInformation', 20, wide=>([path, flags, certificate])=>{
@@ -1608,7 +1607,7 @@ export function createProductFunctions(context){
             // msi.dll's own string table: none of its strings is carried here.
             if ((buffer >>> 0) !== 0 && (room | 0) > 0)
             {
-                context.writeMemory(wholeAddress(buffer), new Uint8Array(2));
+                context.guest.fill(buffer, 0, 2);
             }
             return 0;
         }),

@@ -345,10 +345,7 @@
    "accessor word": 1
   },
   "win32/msi/functions.js": {
-   "accessor readU32": 1,
    "accessor writeI32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 3,
    "string putString": 1
   },
   "win32/msi/record.js": {
