@@ -15,7 +15,7 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 | --- | --- |
 | Engine thread | The interpreters, region forming, store lookups, publishing and running translated code, traps into the bridge |
 | Translation threads | The emitter and the encoder: a batch of regions becomes a wasm module, and the module a compiled `WebAssembly.Module`. Several may work for one process, each with a batch of its own |
-| OPFS | The translation store, `cork/<id>.v3/` |
+| OPFS | The translation store, `cork/<id>.v4/` |
 | Server | The code of cork and its worker (`/engine/cork/`). A bundle may bring translations ready-made |
 
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
