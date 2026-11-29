@@ -179,7 +179,7 @@ export async function createBlockCache(options){
     let reader = null;
     /** @param {Disk | null} disk */
     const open = disk=>openKeeper({
-        account, kind, segmentBytes: segmentFor(blockSize, budget), disk,
+        account, kind, controlKind: 'engine', segmentBytes: segmentFor(blockSize, budget), disk,
         coldAfterMs: disk === null ? NEVER_MS : IDLE_MS,
         announce: message=>reader?.adopt(message),
         ...now ? { now } : {},

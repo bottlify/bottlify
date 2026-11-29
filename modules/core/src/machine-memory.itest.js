@@ -175,9 +175,12 @@ for (const { guestCharge, cores, concurrency } of CASES)
         assert.ok(report.usedPeak <= limit, `peak ${report.usedPeak / MiB} MiB of ${limit / MiB}`);
         assert.ok(report.usedPeak > (guestCharge === 'length' ? 512 : 400) * MiB,
             `the budget counted the guests: ${report.usedPeak / MiB} MiB`);
-        // The run's cache's segments are its keeper's, kept with the run.
-        assert.equal(report.used, report.kinds.cache.bytes,
+        // What is kept with the run is its keepers': the cache's segments and,
+        // as the engine's, their own records and index beside them.
+        assert.deepEqual(report.holders, {},
             `the processes gave back all they held: ${JSON.stringify(report.kinds)}`);
+        assert.deepEqual([report.kinds.guest.bytes, report.kinds.translation.bytes], [0, 0]);
+        assert.equal(report.used, report.kinds.cache.bytes + report.kinds.engine.bytes);
     });
 }
 

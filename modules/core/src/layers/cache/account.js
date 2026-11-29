@@ -34,7 +34,8 @@ export const BLOCK_CACHE_BYTES = 64 * MIB;
 /**
  * The run's account (Cellar's): the machine's memory, `machineMemory` bytes
  * (none: no limit), and what it is held for, by kind - the guests' memories,
- * the engine's own parts, the translator's modules, the run's cache's
+ * the engine's own parts (a keeper's own memory beside its segments among
+ * them: `controlKind`), the translator's modules, the run's cache's
  * segments (at most `cacheBytes`) and the bundles' blocks (at most
  * `BLOCK_CACHE_BYTES`). Every process of the run is handed it and takes from
  * it on its own holder (`roadmap/decisions.md` A243).

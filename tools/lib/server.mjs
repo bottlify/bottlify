@@ -42,7 +42,9 @@ const SERVED_PACKAGES = ['core', 'cork'];
  * library's own files, which import one another relatively, from its route.
  * A worker takes no import map, so the name is replaced in the text.
  *
- * @returns {{ prefix: string, root: string, name: string, entry: string }[]}
+ * @returns {{ prefix: string, root: string, name: string, entry: string,
+ *     entries: { name: string, entry: string }[] }[]}  one route a library, and
+ *     each name a source imports it by, its main entry first
  */
 export function libraries(){
     const names = new Set(SERVED_PACKAGES.flatMap(one=>Object.keys(JSON.parse(readFileSync(
@@ -61,8 +63,16 @@ export function libraries(){
             root = dirname(root);
         }
         const prefix = `/packages/${name}/`;
-        const path = relative(root, entry).split('\\').join('/');
-        return [{ prefix, root, name, entry: prefix + path }];
+        // Every entry the library declares (`exports`: its `.` and subpaths such
+        // as `./advanced`), each a name a source may import.
+        const declared = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).exports;
+        const subpaths = declared && typeof declared === 'object' && !Array.isArray(declared)
+            ? Object.keys(declared).filter(key=>key.startsWith('./') && !key.includes('*'))
+            : [];
+        const entries = [name, ...subpaths.map(subpath=>`${name}${subpath.slice(1)}`)]
+            .map(full=>({ name: full, entry: prefix + relative(root,
+                fileURLToPath(import.meta.resolve(full))).split('\\').join('/') }));
+        return [{ prefix, root, name, entry: entries[0].entry, entries }];
     });
 }
 
@@ -74,7 +84,7 @@ export function libraries(){
  */
 function pointedAtLibraries(code, served){
     let out = code;
-    for (const { name, entry } of served)
+    for (const { name, entry } of served.flatMap(library=>library.entries))
     {
         if (out.includes(name))
         {

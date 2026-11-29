@@ -63,15 +63,20 @@ const SWEEP_MS = 1000;
  * @param {{ account?: import('@bottlify/cellar').AccountMemory, budget?: number,
  *     runFolder?: import('../layers/filesystem/internal/run-folder.js').RunFolder | null,
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
- *     onLoss?: (detail: string) => void }} [opened]
+ *     onLoss?: (detail: string) => void, sweepMs?: number }} [opened]
  *     `account`: the run's (`createRunAccount`), by default one with no limit
  *     and the cache's segments at most `budget`;
  *     `runFolder`: where the cache's disk is made; none, a cache in memory alone;
  *     `onTail`: an owner that went left bodies under its names past what it held;
- *     `onLoss`: the disk in the run's folder did not open, said once
+ *     `onLoss`: the disk in the run's folder did not open, said once;
+ *     `sweepMs`: how often the keeper sweeps, `SWEEP_MS` by default; Infinity,
+ *     never on a timer - what a run holds then follows its calls alone, as two
+ *     runs compared call by call need: a sweep between two calls changes which
+ *     body leaves for room next, both answers a cache may give
  */
 export async function openRunCache(opened = {}){
-    const { budget, runFolder = null, onTail = ()=>{}, onLoss = ()=>{} } = opened;
+    const { budget, runFolder = null, onTail = ()=>{}, onLoss = ()=>{}, sweepMs = SWEEP_MS }
+        = opened;
     const account = opened.account ?? createRunAccount({ cacheBytes: budget });
     /** What each thread reading is told of a segment made or let go. @type {Set<(message: any) => void>} */
     const told = new Set();
@@ -91,7 +96,7 @@ export async function openRunCache(opened = {}){
             hotBytes: number, placedBytes: number }>} */ ({}) };
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
-        account, segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        account, controlKind: 'engine', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         announce: message=>{
             for (const tell of told)
             {
@@ -269,13 +274,13 @@ export async function openRunCache(opened = {}){
             // Threads joined but this one's own reader, and owners' channels open.
             joined: told.size - 1, served: served.size, diskLost };
     };
-    const sweeping = setInterval(()=>{
+    const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         look();
         keeper.sweep();
-    }, SWEEP_MS);
+    }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
-    /** @type {any} */ (sweeping).unref?.();
+    /** @type {any} */ (sweeping)?.unref?.();
 
     return {
         reader,

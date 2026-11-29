@@ -164,7 +164,9 @@ for (const seed of [1, 2, 3, 0x5eed])
             // One segment: bodies leave for room, and the owners' only copies fill it.
             const budget = 16 << 20;
 
-            const reference = await openRunCache({ budget });
+            // No sweep on a timer in either: one between two ops, in the slower run
+            // alone, would choose which body leaves for room next differently.
+            const reference = await openRunCache({ budget, sweepMs: Infinity });
             let expected;
             try
             {
@@ -178,7 +180,7 @@ for (const seed of [1, 2, 3, 0x5eed])
                 reference.close();
             }
 
-            const remote = await openRunCache({ budget });
+            const remote = await openRunCache({ budget, sweepMs: Infinity });
             const across = remote.across();
             const { a, b } = createLinkMemory(CACHE_CALLS);
             const system = openLink(a, {}, { words: across.words });
