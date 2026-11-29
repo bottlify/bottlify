@@ -13,28 +13,30 @@ import { D3DX11_PROFILE } from '../d3dx11/functions.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 /**
- * Guest memory, a bump heap, and a device whose vtable's slot N holds N, so
- * that a call's entry says which method was called.
+ * Guest memory from `base`, a bump heap, and a device whose vtable's slot N
+ * holds N, so that a call's entry says which method was called. A create
+ * reads its D3D10_SUBRESOURCE_DATA records as d3d10.h lays them out: pSysMem,
+ * then the two pitches, at the process's width.
+ *
+ * @param {4 | 8} [pointerSize] @param {number} [base]
  */
-function machine(){
+function machine(pointerSize = 4, base = 0){
     const memory = new Uint8Array(1 << 20);
     const view = new DataView(memory.buffer);
-    let next = 0x10000;
-    const vtable = 0x100;
-    const device = 0x80;
+    const guest = guestOver(memory, pointerSize, [], 0, base);
+    let next = base + 0x10000;
+    const vtable = base + 0x100;
+    const device = base + 0x80;
     for (let slot = 0; slot < 100; slot++)
     {
-        view.setUint32(vtable + slot * 4, slot, true);
+        guest.setPtr(vtable + slot * pointerSize, slot);
     }
-    view.setUint32(device, vtable, true);
+    guest.setPtr(device, vtable);
+    const record = pointerSize === 8 ? 16 : 12;
     /** @type {{ slot: number, args: number[], desc: number[], data: number[][] }[]} */
     const calls = [];
     const host = {
-        guest: guestOver(memory),
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, at),
+        guest,
         heap: {
             allocate: (/** @type {number} */ bytes)=>{
                 const at = next;
@@ -46,12 +48,13 @@ function machine(){
         divergence: ()=>{},
         callGuest: async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
             const [, desc, data, out] = args;
-            const words = Array.from({ length: 11 }, (_, i)=>view.getUint32(desc + i * 4, true));
+            const words = Array.from({ length: 11 }, (_, i)=>guest.u32(desc + i * 4));
             const levels = words[2] * words[3];
             calls.push({ slot: entry, args, desc: words,
-                data: Array.from({ length: levels }, (_, i)=>[0, 1, 2].map(k=>
-                    view.getUint32(data + i * 12 + k * 4, true))) });
-            view.setUint32(out, 0xabc0, true);
+                data: Array.from({ length: levels }, (_, i)=>[guest.ptr(data + i * record),
+                    guest.u32(data + i * record + pointerSize),
+                    guest.u32(data + i * record + pointerSize + 4)]) });
+            guest.setPtr(out, base + 0xabc0);
             return 0;
         },
     };
@@ -97,6 +100,38 @@ test('D3DX10CreateTextureFromMemory makes a 2D texture with the full chain throu
     assert.deepEqual(calls[0].data.map(([, pitch])=>pitch), [16, 8, 4]);
     // Each level's texels after the one before's: 4x2, then the halved 2x1 and 1x1.
     assert.deepEqual(calls[0].data.map(([at])=>at - calls[0].data[0][0]), [0, 32, 40]);
+});
+
+test('64-bit D3DX10CreateTextureFromMemory hands its levels and texture over whole', async()=>{
+    const base = 2 ** 32;
+    const { host, device, calls } = machine(8, base);
+    const fns = createD3dx10Functions(host, 34);
+    const file = dds(4, 2);
+    host.guest.setBytes(base + 0x8000, file);
+    const hr = await fns.D3DX10CreateTextureFromMemory.handler([device, base + 0x8000,
+        file.length, 0, 0, base + 0x200, base + 0x208]);
+    assert.equal(hr, 0);
+    assert.equal(host.guest.ptr(base + 0x200), base + 0xabc0);
+    assert.deepEqual(calls[0].data.map(([, pitch, slice])=>[pitch, slice]),
+        [[16, 32], [8, 8], [4, 4]]);
+    assert.ok(calls[0].data.every(([at])=>at > base), 'each pSysMem whole');
+    assert.equal(calls[0].args[2] % 8, 0, 'the records at a pointer\'s alignment');
+    assert.deepEqual(calls[0].data.map(([at])=>at - calls[0].data[0][0]), [0, 32, 40]);
+});
+
+test('a 64-bit compile with no compiler writes its error blob\'s pointer whole', async()=>{
+    const base = 2 ** 32;
+    const published = new Map();
+    const { host } = machine(8, base);
+    const fns = createD3dx10Functions({ ...host, vtables: { publish: (/** @type {any} */ object)=>{
+        published.set(base + 0x9000, object);
+        return base + 0x9000;
+    } } }, 34);
+    host.guest.fill(base + 0x300, 0xff, 16);
+    assert.equal(await fns.D3DX10CompileFromMemory.handler([0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        base + 0x300, base + 0x308, 0]), 0x80004005);
+    assert.equal(host.guest.ptr(base + 0x300), 0, 'no shader');
+    assert.equal(host.guest.ptr(base + 0x308), base + 0x9000);
 });
 
 test('D3DX10CreateTextureFromResource takes a name past 2 GiB as a name, not a number', async()=>{

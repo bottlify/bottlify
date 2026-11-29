@@ -51,8 +51,6 @@ function setup(){
     const threadsMade = [];
     const pumps = createThreadPumps({
         guest: guestOver(bytes),
-        readMemory: (at, length)=>bytes.slice(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
         heap: { allocate: size=>{
             const at = top;
             top += (size + 15) & ~15;

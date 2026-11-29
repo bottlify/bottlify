@@ -24,6 +24,7 @@ import { DIMENSION } from './dds10.js';
 import { createComObject } from '../ole32/objects.js';
 import { createDataLoaders, publishBare } from './loaders.js';
 import { createThreadPumps } from './pump.js';
+import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
@@ -78,6 +79,17 @@ const UNKNOWN_RELEASE = 2;
 /** RT_RCDATA: where D3DX looks for a resource it is named. */
 const RT_RCDATA = 10;
 
+/** D3DX10_IMAGE_LOAD_INFO: twelve UINTs, then where the file's information goes. */
+const IMAGE_LOAD_INFO = struct([['Width', 'u32'], ['Height', 'u32'], ['Depth', 'u32'],
+    ['FirstMipLevel', 'u32'], ['MipLevels', 'u32'], ['Usage', 'u32'], ['BindFlags', 'u32'],
+    ['CpuAccessFlags', 'u32'], ['MiscFlags', 'u32'], ['Format', 'u32'], ['Filter', 'u32'],
+    ['MipFilter', 'u32'], ['pSrcInfo', 'ptr']]);
+/** D3D10_SUBRESOURCE_DATA: a level's bytes and their pitches. */
+const SUBRESOURCE_DATA = struct([['pSysMem', 'ptr'], ['SysMemPitch', 'u32'],
+    ['SysMemSlicePitch', 'u32']]);
+/** The largest texture description, D3D10_TEXTURE2D_DESC's eleven UINTs. */
+const DESC_BYTES = 0x2c;
+
 /** D3D10_RESOURCE_MISC_TEXTURECUBE. */
 const MISC_TEXTURECUBE = 0x4;
 /** "DDS ", and the bytes of its headers with the DX10 one. */
@@ -86,8 +98,6 @@ const DDS_HEADERS = 148;
 /**
  * @typedef {Object} D3dx10Host
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {{ publish: (object: any, interfaceId: string) => number,
  *     unpublish?: (object: any, interfaceId: string) => boolean }} [vtables]
@@ -166,7 +176,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return E_OUTOFMEMORY;
         }
-        host.writeMemory(data, bytes);
+        guest.setBytes(data, bytes);
         const object = createComObject(IID_ID3D10BLOB, { interfaces: [blob],
             state: { data, size: bytes.length }, destroy: ()=>heap.free(data) });
         const pointer = host.vtables.publish(object, IID_ID3D10BLOB);
@@ -175,15 +185,15 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32s(out, [pointer]);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
     /** @param {number} at @param {number} hr */
     const answer = (at, hr)=>{
-        if ((at >>> 0) !== 0)
+        if (at !== 0)
         {
-            guest.set32s(at, [hr >>> 0]);
+            guest.set32(at, hr);
         }
         return hr;
     };
@@ -196,7 +206,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * @returns {{ info: import('./load.js').LoadInfo, srcInfo: number }}
      */
     const loadInfoAt = at=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return { info: { width: D3DX10_DEFAULT, height: D3DX10_DEFAULT,
                 depth: D3DX10_DEFAULT, firstMip: D3DX10_DEFAULT, mips: D3DX10_DEFAULT,
@@ -204,10 +214,14 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 misc: D3DX10_DEFAULT, format: D3DX10_DEFAULT, filter: D3DX10_DEFAULT,
                 mipFilter: D3DX10_DEFAULT }, srcInfo: 0 };
         }
-        const [width, height, depth, firstMip, mips, usage, bind, cpu, misc, format, filter,
-            mipFilter, srcInfo] = Array.from({ length: 13 }, (_, i)=>guest.u32(at + i * 4));
-        return { info: { width, height, depth, firstMip, mips, usage, bind, cpu, misc, format,
-            filter, mipFilter }, srcInfo };
+        const L = IMAGE_LOAD_INFO.at(guest.pointerSize);
+        /** @param {number} field */
+        const u32 = field=>guest.u32(at + field);
+        return { info: { width: u32(L.Width), height: u32(L.Height), depth: u32(L.Depth),
+            firstMip: u32(L.FirstMipLevel), mips: u32(L.MipLevels), usage: u32(L.Usage),
+            bind: u32(L.BindFlags), cpu: u32(L.CpuAccessFlags), misc: u32(L.MiscFlags),
+            format: u32(L.Format), filter: u32(L.Filter), mipFilter: u32(L.MipFilter) },
+        srcInfo: guest.ptr(at + L.pSrcInfo) };
     };
 
     /**
@@ -248,9 +262,10 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
         const { subresources } = plan;
         const total = subresources.reduce((sum, { data })=>sum + data.length, 0);
-        const descBytes = 0x2c;
-        const dataBytes = subresources.length * 12;
-        const block = heap.allocate(descBytes + dataBytes + total);
+        const D = SUBRESOURCE_DATA.at(guest.pointerSize);
+        // The records after the description, at a pointer's alignment.
+        const descBytes = Math.ceil(DESC_BYTES / guest.pointerSize) * guest.pointerSize;
+        const block = heap.allocate(descBytes + subresources.length * D.SIZE + total);
         if (block === 0)
         {
             return E_OUTOFMEMORY;
@@ -263,16 +278,17 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 : plan.dimension === DIMENSION.TEXTURE1D
                     ? [width, mips, arraySize, format, usage, bind, cpu, misc]
                     : [width, height, mips, arraySize, format, 1, 0, usage, bind, cpu, misc]);
-            let at = block + descBytes + dataBytes;
-            /** @type {number[]} */
-            const records = [];
+            let record = block + descBytes;
+            let at = record + subresources.length * D.SIZE;
             for (const { data, pitch, slice } of subresources)
             {
-                host.writeMemory(at, data);
-                records.push(at, pitch, slice);
+                guest.setBytes(at, data);
+                guest.setPtr(record + D.pSysMem, at);
+                guest.set32(record + D.SysMemPitch, pitch);
+                guest.set32(record + D.SysMemSlicePitch, slice);
+                record += D.SIZE;
                 at += data.length;
             }
-            guest.set32s(block + descBytes, records);
             return await method(thread, device,
                 plan.dimension === DIMENSION.TEXTURE3D ? profile.device.CreateTexture3D
                     : plan.dimension === DIMENSION.TEXTURE1D ? profile.device.CreateTexture1D
@@ -322,9 +338,9 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         }
         if (size < 4 || guest.u32(data) !== DDS_MAGIC)
         {
-            return { bytes: host.readMemory(data, size).slice() };
+            return { bytes: guest.snapshot(data, size) };
         }
-        const headers = host.readMemory(data, Math.min(size, DDS_HEADERS)).slice();
+        const headers = guest.snapshot(data, Math.min(size, DDS_HEADERS));
         if (headerOnly)
         {
             return { bytes: headers };
@@ -343,7 +359,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 throw e;
             }
         }
-        return { bytes: host.readMemory(data, extent).slice() };
+        return { bytes: guest.snapshot(data, extent) };
     };
 
     /** @param {number} at @param {boolean} wide @returns {Promise<Found>} */
@@ -398,7 +414,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      */
     const pumped = async(thread, pump, source, makeProcessor, hr, out)=>{
         const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
-        const pair = heap.allocate(8);
+        const pair = heap.allocate(2 * guest.pointerSize);
         if (pair === 0)
         {
             return E_OUTOFMEMORY;
@@ -412,13 +428,14 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             {
                 return made;
             }
-            const processor = makeProcessor(pair + 4) | 0;
+            const processor = makeProcessor(pair + guest.pointerSize) | 0;
             if (processor !== S_OK)
             {
                 return processor;
             }
             // ID3DX10ThreadPump::AddWorkItem(loader, processor, pHResult, ppDeviceObject).
-            return await method(thread, pump, 3, [guest.u32(pair), guest.u32(pair + 4), hr, out]);
+            return await method(thread, pump, 3, [guest.ptr(pair),
+                guest.ptr(pair + guest.pointerSize), hr, out]);
         }
         finally
         {
@@ -440,17 +457,17 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         const pointer = publishBare(host, PROCESSOR_ID, [
             /** HRESULT Process(void *pData, SIZE_T cBytes) */
             { name: 'Process', argBytes: 12, invoke: (_self, [data, size])=>
-                ((data >>> 0) === 0 || (size >>> 0) === 0 ? E_FAIL
-                    : process(host.readMemory(wholeAddress(data), size >>> 0).slice())) },
+                (data === 0 || size === 0 ? E_FAIL
+                    : process(guest.snapshot(wholeAddress(data), size >>> 0))) },
             /** HRESULT CreateDeviceObject(void **ppDataObject) */
             { name: 'CreateDeviceObject', argBytes: 8, invoke: (_self, [object])=>
-                makeObject(object >>> 0, host.currentThread?.()) },
+                makeObject(wholeAddress(object), host.currentThread?.()) },
         ], ()=>{});
         if (pointer === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.set32s(out, [pointer]);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -477,7 +494,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      */
     const planned = async(device, view, plan, out, thread)=>{
         const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
-        const held = view ? heap.allocate(4) : out;
+        const held = view ? heap.allocate(guest.pointerSize) : out;
         if (held === 0)
         {
             return E_OUTOFMEMORY;
@@ -487,7 +504,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             let result = await create(device, plan, held, thread);
             if (view && result === S_OK)
             {
-                const texture = guest.u32(held);
+                const texture = guest.ptr(held);
                 result = await method(thread, device, profile.device.CreateShaderResourceView,
                     [texture, 0, out]);
                 await method(thread, texture, UNKNOWN_RELEASE, []);
@@ -657,7 +674,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
          * @param {number[]} args
          */
         const open = async(_self, [, nameAt, , dataOut, bytesOut])=>{
-            const file = guest.cstr(nameAt >>> 0, 260);
+            const file = guest.cstr(wholeAddress(nameAt), 260);
             const path = /^([A-Za-z]:)?\\/.test(file) ? file : `${directory}${file}`;
             const bytes = host.readFile ? await host.readFile(path) : null;
             if (!bytes)
@@ -669,10 +686,10 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             {
                 return E_OUTOFMEMORY;
             }
-            host.writeMemory(at, bytes);
+            guest.setBytes(at, bytes);
             held.add(at);
-            guest.set32s(dataOut >>> 0, [at]);
-            guest.set32s(bytesOut >>> 0, [bytes.length]);
+            guest.setPtr(dataOut, at);
+            guest.set32(bytesOut, bytes.length);
             return S_OK;
         };
         /**
@@ -680,9 +697,9 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
          * @param {number[]} args
          */
         const close = (_self, [data])=>{
-            if (held.delete(data >>> 0))
+            if (held.delete(wholeAddress(data)))
             {
-                heap.free(data >>> 0);
+                heap.free(wholeAddress(data));
             }
             return S_OK;
         };
@@ -755,11 +772,11 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             + ' model 4 compiler');
         if (shaderOut !== 0)
         {
-            guest.set32s(shaderOut, [0]);
+            guest.setPtr(shaderOut, 0);
         }
         if (errorsOut !== 0)
         {
-            guest.set32s(errorsOut, [0]);
+            guest.setPtr(errorsOut, 0);
             giveBlob(errorsOut, Uint8Array.from([...reason, '\0'], c=>c.charCodeAt(0) & 0xff));
         }
         return answer(hrAt, E_FAIL);
@@ -816,8 +833,9 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([data, size, pump, infoAt, hr])=>imageInfo(
-                `${prefix}GetImageInfoFromMemory`, { kind: 'Memory', args: [wholeAddress(data),
-                    size >>> 0] }, wholeAddress(pump), wholeAddress(infoAt), wholeAddress(hr)),
+                `${prefix}GetImageInfoFromMemory`,
+                { kind: 'Memory', args: [wholeAddress(data), size >>> 0] }, wholeAddress(pump),
+                wholeAddress(infoAt), wholeAddress(hr)),
         },
         /**
          * HRESULT D3DX10GetImageInfoFromFile(LPCTSTR pSrcFile, ID3DX10ThreadPump*,
@@ -826,8 +844,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         ...Object.fromEntries([false, true].map(wide=>{
             const api = `${prefix}GetImageInfoFromFile${wide ? 'W' : 'A'}`;
             return [api, { argBytes: 16, handler: (/** @type {number[]} */ [file, pump,
-                infoAt, hr])=>imageInfo(api, { kind: 'File', wide, args: [file >>> 0] },
-                pump >>> 0, infoAt >>> 0, hr >>> 0) }];
+                infoAt, hr])=>imageInfo(api, { kind: 'File', wide, args: [wholeAddress(file)] },
+                wholeAddress(pump), wholeAddress(infoAt), wholeAddress(hr)) }];
         })),
         /**
          * HRESULT D3DX10GetImageInfoFromResource(HMODULE, LPCTSTR pSrcResource,
@@ -835,9 +853,11 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
          */
         ...Object.fromEntries([false, true].map(wide=>{
             const api = `${prefix}GetImageInfoFromResource${wide ? 'W' : 'A'}`;
-            return [api, { argBytes: 20, handler: (/** @type {number[]} */ [module, name, pump,
-                infoAt, hr])=>imageInfo(api, { kind: 'Resource', wide, args: [module >>> 0,
-                name >>> 0] }, pump >>> 0, infoAt >>> 0, hr >>> 0) }];
+            return [api, { argBytes: 20, handler: (/** @type {number[]} */ args)=>{
+                const [module, name, pump, infoAt, hr] = args.map(wholeAddress);
+                return imageInfo(api, { kind: 'Resource', wide, args: [module, name] }, pump,
+                    infoAt, hr);
+            } }];
         })),
         /**
          * HRESULT D3DX10CreateAsyncTextureInfoProcessor(D3DX10_IMAGE_INFO*,
@@ -846,7 +866,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         [`${prefix}CreateAsyncTextureInfoProcessor`]: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([infoAt, out])=>((out >>> 0) === 0 ? E_INVALIDARG
+            handler: ([infoAt, out])=>(out === 0 ? E_INVALIDARG
                 : infoProcessor(`${prefix}CreateAsyncTextureInfoProcessor`, wholeAddress(infoAt),
                     wholeAddress(out))),
         },
@@ -857,10 +877,9 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         ...Object.fromEntries([false, true].map(view=>{
             const api = `${prefix}CreateAsync${view ? 'ShaderResourceView' : 'Texture'}Processor`;
             return [api, { argBytes: 12, handler: (/** @type {number[]} */ [device, info, out])=>
-                ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.heap ? E_INVALIDARG
+                (device === 0 || out === 0 || !host.heap ? E_INVALIDARG
                     : textureProcessor(api, wholeAddress(device), view,
-                        loadInfoAt(wholeAddress(info)),
-                        wholeAddress(out))) }];
+                        loadInfoAt(wholeAddress(info)), wholeAddress(out))) }];
         })),
         [`${prefix}CompileFromMemory`]: { argBytes: 52, handler: compile },
         /**
@@ -880,11 +899,11 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     errorsOut, hrAt] = args.map(wholeAddress);
                 if (shaderOut !== 0)
                 {
-                    guest.set32s(shaderOut, [0]);
+                    guest.setPtr(shaderOut, 0);
                 }
                 if (errorsOut !== 0)
                 {
-                    guest.set32s(errorsOut, [0]);
+                    guest.setPtr(errorsOut, 0);
                 }
                 const path = file === 0 ? '' : guest.text(file, wide, wide ? 260 * 2 : 260);
                 const bytes = file === 0 || !host.readFile ? null : await host.readFile(path);
@@ -894,7 +913,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 }
                 const heap = host.heap;
                 const source = heap?.allocate(bytes.length + 1) ?? 0;
-                const name = heap?.allocate(path.length + 1) ?? 0;
+                const name = heap?.allocate(path.length * 2 + 1) ?? 0;
                 if (!heap || source === 0 || name === 0)
                 {
                     return answer(hrAt, E_OUTOFMEMORY);
@@ -902,9 +921,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 const files = include === 0 ? fileInclude(path) : null;
                 try
                 {
-                    host.writeMemory(source, bytes);
-                    host.writeMemory(name, Uint8Array.from([...path, '\0'],
-                        c=>c.charCodeAt(0) & 0xff));
+                    guest.setBytes(source, bytes);
+                    guest.writeAnsi(name, path, path.length * 2 + 1);
                     return await compile([source, bytes.length, name, defines,
                         files ? files.pointer : include, entry, target, flags1, flags2, pump,
                         shaderOut, errorsOut, hrAt]);
@@ -932,20 +950,22 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             argBytes: 4,
             /** @param {number[]} args */
             handler: async([device])=>{
-                if ((device >>> 0) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.currentThread?.();
-                const nulls = host.heap.allocate(RESOURCE_SLOTS * 4 + STREAM_OUTPUT_SLOTS * 4);
+                // Null pointers enough for the longest list, and stream output's
+                // offsets after them: -1, append, as a target unbound reads.
+                const nullBytes = RESOURCE_SLOTS * guest.pointerSize;
+                const nulls = host.heap.allocate(nullBytes + STREAM_OUTPUT_SLOTS * 4);
                 if (nulls === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                host.writeMemory(nulls, new Uint8Array(RESOURCE_SLOTS * 4));
-                // Stream output's offsets: -1, append, as a target unbound reads.
-                const appended = nulls + RESOURCE_SLOTS * 4;
-                host.writeMemory(appended, new Uint8Array(STREAM_OUTPUT_SLOTS * 4).fill(0xff));
+                guest.fill(nulls, 0, nullBytes);
+                const appended = nulls + nullBytes;
+                guest.fill(appended, 0xff, STREAM_OUTPUT_SLOTS * 4);
                 /** @param {number} slot @param {number[]} rest */
                 const call = (slot, ...rest)=>method(thread, device, slot, rest);
                 try
@@ -987,7 +1007,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([texture])=>{
-                if ((texture >>> 0) === 0)
+                if (texture === 0)
                 {
                     return E_INVALIDARG;
                 }

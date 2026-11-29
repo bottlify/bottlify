@@ -233,10 +233,7 @@
    "string readString": 1
   },
   "win32/d3dx10/functions.js": {
-   "copy readMemory().slice()": 4
-  },
-  "win32/d3dx10/loaders.js": {
-   "accessor writeU32": 1
+   "accessor u32": 1
   },
   "win32/display/functions.js": {
    "accessor dword": 1

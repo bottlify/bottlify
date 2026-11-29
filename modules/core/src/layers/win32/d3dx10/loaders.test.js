@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDataLoaders } from './loaders.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -30,8 +31,7 @@ function machine(){
     /** @type {Map<string, Uint8Array>} */
     const files = new Map();
     const fns = createDataLoaders({
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
+        guest: guestOver(bytes),
         heap: { allocate: size=>{
             const at = next;
             next += (size + 15) & ~15;
@@ -127,4 +127,24 @@ test('a resource loader is refused for a resource the module does not have', asy
         out]), INVALID_DATA);
     assert.equal(await m.fns.D3DX11CreateAsyncResourceLoaderA.handler([0, m.ansi('present'),
         out]), S_OK);
+});
+
+test('a 64-bit loader writes its pointer, the data\'s and the SIZE_T whole', ()=>{
+    const base = 2 ** 32;
+    const guest = guestOver(new Uint8Array(0x1000), 8, [], 0, base);
+    /** @type {Map<number, any>} */
+    const pointers = new Map();
+    const fns = createDataLoaders({ guest, vtables: { publish: (object, id)=>{
+        pointers.set(base + 0x800, object.interfaceFor(id));
+        return base + 0x800;
+    } } }, { prefix: 'D3DX11', fileNotFound: NOT_FOUND, string: ()=>'' });
+    const [out, where, size] = [base + 0x100, base + 0x200, base + 0x210];
+    guest.fill(base, 0xff, 0x400);
+    assert.equal(fns.D3DX11CreateAsyncMemoryLoader.handler([base + 0x500, 4, out]), S_OK);
+    assert.equal(guest.ptr(out), base + 0x800);
+    const decompress = pointers.get(base + 0x800).methods
+        .find((/** @type {any} */ m)=>m.name === 'Decompress');
+    assert.equal(decompress.invoke(null, [where, size]), S_OK);
+    assert.equal(guest.ptr(where), base + 0x500);
+    assert.equal(guest.ptr(size), 4, 'all eight bytes of the SIZE_T');
 });

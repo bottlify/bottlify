@@ -29,8 +29,7 @@ const RT_RCDATA = 10;
 
 /**
  * @typedef {Object} LoaderHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
  * @property {{ publish: (object: any, interfaceId: string) => number,
  *     unpublish?: (object: any, interfaceId: string) => boolean }} [vtables]
@@ -78,9 +77,7 @@ export function publishBare(host, id, methods, end){
  */
 export function createDataLoaders(host, how){
     const { prefix, fileNotFound, string } = how;
-    /** @param {number} at @param {number} value */
-    const writeU32 = (at, value)=>host.writeMemory(wholeAddress(at),
-        new Uint8Array(new Uint32Array([value >>> 0]).buffer));
+    const { guest } = host;
 
     /**
      * A loader published, its three methods over `state`: `load` makes its
@@ -101,13 +98,14 @@ export function createDataLoaders(host, how){
             {
                 return E_FAIL;
             }
-            if (dataAt >>> 0)
+            if (dataAt !== 0)
             {
-                writeU32(dataAt, data.at);
+                guest.setPtr(dataAt, data.at);
             }
-            if (sizeAt >>> 0)
+            // SIZE_T: pointer-sized, unsigned.
+            if (sizeAt !== 0)
             {
-                writeU32(sizeAt, data.size);
+                guest.setPtr(sizeAt, data.size);
             }
             return S_OK;
         };
@@ -122,7 +120,7 @@ export function createDataLoaders(host, how){
             state.end?.();
             return E_FAIL;
         }
-        writeU32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -136,7 +134,7 @@ export function createDataLoaders(host, how){
         const at = host.heap?.allocate(Math.max(1, bytes.length)) ?? 0;
         if (at)
         {
-            host.writeMemory(at, bytes);
+            guest.setBytes(at, bytes);
         }
         return at;
     };
@@ -150,11 +148,11 @@ export function createDataLoaders(host, how){
     const fileLoader = wide=>({
         argBytes: 8,
         handler: (/** @type {number[]} */ [nameAt, out])=>{
-            if ((nameAt >>> 0) === 0 || (out >>> 0) === 0)
+            if (nameAt === 0 || out === 0)
             {
                 return E_FAIL;
             }
-            const path = string(nameAt >>> 0, wide, 260);
+            const path = string(wholeAddress(nameAt), wide, 260);
             /** @type {{ at: number, size: number } | null} */
             let data = null;
             const drop = ()=>{
@@ -182,7 +180,7 @@ export function createDataLoaders(host, how){
                 },
                 data: ()=>data,
                 end: drop,
-            }, out >>> 0);
+            }, wholeAddress(out));
         },
     });
 
@@ -195,14 +193,15 @@ export function createDataLoaders(host, how){
     const resourceLoader = wide=>({
         argBytes: 12,
         handler: async(/** @type {number[]} */ [module, nameAt, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_FAIL;
             }
-            const name = (nameAt >>> 0) === 0 ? null : (nameAt >>> 0) < 0x10000 ? nameAt >>> 0
-                : string(nameAt >>> 0, wide, 256);
+            // MAKEINTRESOURCE: a number below 0x10000 in the pointer's place.
+            const named = wholeAddress(nameAt);
+            const name = named === 0 ? null : named < 0x10000 ? named : string(named, wide, 256);
             const bytes = name === null ? null
-                : await host.resource?.(module >>> 0, name, RT_RCDATA) ?? null;
+                : await host.resource?.(wholeAddress(module), name, RT_RCDATA) ?? null;
             if (!bytes)
             {
                 return D3DX_ERR_INVALID_DATA;
@@ -213,7 +212,7 @@ export function createDataLoaders(host, how){
                 return E_FAIL;
             }
             return publishLoader({ load: ()=>S_OK, data: ()=>({ at, size: bytes.length }),
-                end: ()=>host.heap?.free(at) }, out >>> 0);
+                end: ()=>host.heap?.free(at) }, wholeAddress(out));
         },
     });
 
@@ -227,12 +226,12 @@ export function createDataLoaders(host, how){
         [`${prefix}CreateAsyncMemoryLoader`]: {
             argBytes: 12,
             handler: (/** @type {number[]} */ [data, size, out])=>{
-                if ((data >>> 0) === 0 || (out >>> 0) === 0)
+                if (data === 0 || out === 0)
                 {
                     return E_FAIL;
                 }
                 return publishLoader({ load: ()=>S_OK,
-                    data: ()=>({ at: data >>> 0, size: size >>> 0 }) }, out >>> 0);
+                    data: ()=>({ at: wholeAddress(data), size: size >>> 0 }) }, wholeAddress(out));
             },
         },
         [`${prefix}CreateAsyncFileLoaderA`]: fileLoader(false),

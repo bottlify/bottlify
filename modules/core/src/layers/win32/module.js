@@ -5718,7 +5718,7 @@ export function createWin32Module(){
                 ...lazily((()=>{
                     /** @type {import('./d3dx9/functions.js').D3dxHost
                      *     & import('./d3dx10/functions.js').D3dx10Host} */
-                    const d3dxHost = { guest, readMemory, writeMemory,
+                    const d3dxHost = { guest,
                         divergence: config?.divergence, vtables: comVtables, heap,
                         shaderCompiled: config?.shaderCompiled,
                         // Compiles done, for every process of the run to answer again.

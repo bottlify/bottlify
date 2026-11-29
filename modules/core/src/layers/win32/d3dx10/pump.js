@@ -47,8 +47,6 @@ const PROCESSOR = { Process: 0, CreateDeviceObject: 1, Destroy: 2 };
 /**
  * @typedef {Object} PumpHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
@@ -164,7 +162,8 @@ export function createThreadPumps(host, prefix){
                     return;
                 }
                 const heap = /** @type {NonNullable<PumpHost['heap']>} */ (host.heap);
-                const out = heap.allocate(8);
+                // Decompress's void* and SIZE_T, side by side.
+                const out = heap.allocate(2 * guest.pointerSize);
                 if (out === 0)
                 {
                     await finish(item, E_OUTOFMEMORY, thread);
@@ -173,12 +172,13 @@ export function createThreadPumps(host, prefix){
                 let hr;
                 try
                 {
-                    guest.set32s(out, [0, 0]);
-                    hr = await method(thread, item.loader, LOADER.Decompress, [out, out + 4]) | 0;
+                    const size = out + guest.pointerSize;
+                    guest.fill(out, 0, 2 * guest.pointerSize);
+                    hr = await method(thread, item.loader, LOADER.Decompress, [out, size]) | 0;
                     if (hr >= 0 && !item.purged)
                     {
                         hr = await method(thread, item.processor, PROCESSOR.Process,
-                            [guest.u32(out), guest.u32(out + 4)]) | 0;
+                            [guest.ptr(out), guest.ptr(size)]) | 0;
                     }
                 }
                 finally
@@ -234,7 +234,7 @@ export function createThreadPumps(host, prefix){
                 // A work given nowhere for its object still has the processor
                 // make one, somewhere it can write.
                 const heap = /** @type {NonNullable<PumpHost['heap']>} */ (host.heap);
-                const spare = item.object === 0 ? heap.allocate(4) : 0;
+                const spare = item.object === 0 ? heap.allocate(guest.pointerSize) : 0;
                 try
                 {
                     const hr = await method(thread, item.processor, PROCESSOR.CreateDeviceObject,
@@ -284,17 +284,17 @@ export function createThreadPumps(host, prefix){
                 { name: 'AddWorkItem', argBytes: 20, invoke: (self, args)=>{
                     void self;
                     const [loader, processor, result, object] = args;
-                    if ((loader >>> 0) === 0 || (processor >>> 0) === 0)
+                    if (loader === 0 || processor === 0)
                     {
                         return E_POINTER;
                     }
-                    if ((object >>> 0) !== 0)
+                    if (object !== 0)
                     {
-                        guest.set32s(object >>> 0, [0]);
+                        guest.setPtr(object, 0);
                     }
                     /** @type {WorkItem} */
-                    const item = { loader: loader >>> 0, processor: processor >>> 0,
-                        result: result >>> 0, object: object >>> 0, purged: false };
+                    const item = { loader: wholeAddress(loader), processor: wholeAddress(processor),
+                        result: wholeAddress(result), object: wholeAddress(object), purged: false };
                     items.add(item);
                     loading.push(item);
                     startLoading();
@@ -335,9 +335,9 @@ export function createThreadPumps(host, prefix){
                     for (const [at, count] of [[io, loading.length],
                         [process, processing.length], [made, device.length]])
                     {
-                        if ((at >>> 0) !== 0)
+                        if (at !== 0)
                         {
-                            guest.set32s(at >>> 0, [count]);
+                            guest.set32(at, count);
                         }
                     }
                     return S_OK;
@@ -368,7 +368,7 @@ export function createThreadPumps(host, prefix){
                 {
                     return E_FAIL;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -378,7 +378,7 @@ export function createThreadPumps(host, prefix){
                 }
                 const pointer = make((ioThreads >>> 0) || 1,
                     (processThreads >>> 0) || DEFAULT_PROCESS_THREADS);
-                guest.set32s(wholeAddress(out), [pointer]);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },
         },
