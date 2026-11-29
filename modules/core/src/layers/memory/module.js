@@ -9,6 +9,7 @@ import { createAccessors } from './internal/accessors.js';
 import { DwordReader } from './internal/reader.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, WRITER_ROWS, createWriterAccount } from './internal/writers.js';
 import { createPort } from '../../system/port.js';
+import { wholeAddress } from '../../system/address.js';
 
 /** @typedef {import('../../system/port.js').Port} Port */
 
@@ -41,13 +42,6 @@ export const MEMORY_COUNTERS = ['frameWriter', 'frameWriterBytes'];
 /** The empty answer `readBytes`/`window` give once this instance is disposed. */
 const EMPTY = new Uint8Array(0);
 
-/**
- * A number some bitwise operator made a signed dword, as the address or value it
- * names: no guest address is negative.
- *
- * @param {number} value
- */
-const unsigned = value=>(value < 0 ? value >>> 0 : value);
 
 /**
  * Whether a pointer is a quadword: 8 bytes in a 64-bit process, 4 in a 32-bit
@@ -70,7 +64,7 @@ const pointerWide = bytes=>{
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
-const within = (view, address, bytes)=>unsigned(address) + bytes <= view.byteLength;
+const within = (view, address, bytes)=>wholeAddress(address) + bytes <= view.byteLength;
 
 /** Where a quadword pointer is put together before it is written in one store. */
 const pointerBytes = new Uint8Array(8);
@@ -515,7 +509,7 @@ export function createMemoryModule(){
                  */
                 wordsOver: (address, length)=>{
                     const shared = live() ? sharedWords() : null;
-                    const at = unsigned(address);
+                    const at = wholeAddress(address);
                     if (shared === null || (at & 3) !== 0 || at + length > shared.byteLength)
                     {
                         return null;
@@ -541,7 +535,7 @@ export function createMemoryModule(){
                     const shared = sharedWords();
                     if (shared !== null && (address & 3) === 0 && within(shared, address, 4))
                     {
-                        return Atomics.load(shared, unsigned(address) / 4) >>> 0;
+                        return Atomics.load(shared, wholeAddress(address) / 4) >>> 0;
                     }
                     return state.accessors.readU32(address);
                 },
@@ -563,7 +557,7 @@ export function createMemoryModule(){
                     const shared = sharedWords();
                     if (shared !== null && (address & 3) === 0 && within(shared, address, 4))
                     {
-                        const was = Atomics.compareExchange(shared, unsigned(address) / 4,
+                        const was = Atomics.compareExchange(shared, wholeAddress(address) / 4,
                             expected | 0, value | 0) >>> 0;
                         if (was === expected >>> 0)
                         {
@@ -597,7 +591,7 @@ export function createMemoryModule(){
                     if (shared !== null && (address & 7) === 0 && within(shared, address, 8))
                     {
                         const was = BigInt.asUintN(64, Atomics.compareExchange(shared,
-                            unsigned(address) / 8, BigInt.asIntN(64, expected),
+                            wholeAddress(address) / 8, BigInt.asIntN(64, expected),
                             BigInt.asIntN(64, value)));
                         if (was === BigInt.asUintN(64, expected))
                         {
@@ -631,13 +625,13 @@ export function createMemoryModule(){
                     }
                     const low = state.accessors.readU32(address);
                     return pointerWide(bytes)
-                        ? low + state.accessors.readU32(unsigned(address) + 4) * 2 ** 32 : low;
+                        ? low + state.accessors.readU32(wholeAddress(address) + 4) * 2 ** 32 : low;
                 },
                 /**
                  * A pointer of `bytes` bytes written whole: its upper dword is
                  * the value's own, zero for an address below 4 GiB, never left
                  * as it was. A negative value is a dword some bitwise operator
-                 * made signed and names the same address (`unsigned`).
+                 * made signed and names the same address (`wholeAddress`).
                  *
                  * @param {number} address @param {number} value @param {4 | 8} bytes
                  */
@@ -646,7 +640,7 @@ export function createMemoryModule(){
                     {
                         return;
                     }
-                    const whole = unsigned(value);
+                    const whole = wholeAddress(value);
                     if (!pointerWide(bytes))
                     {
                         state.accessors.writeU32(address, whole);
