@@ -10,8 +10,10 @@ import { createDpiState } from '../user32/dpi.js';
 import { createDwmapiFunctions, createSessionInformationFunctions, createShcoreFunctions,
     DWMAPI_ORDINALS }
     from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
-function setup(){
+/** @param {4 | 8} [pointerSize] */
+function setup(pointerSize = 4){
     const memory = new Uint8Array(0x10000);
     const view = new DataView(memory.buffer);
     /** @type {number[]} */
@@ -20,8 +22,7 @@ function setup(){
     const freed = [];
     /** @type {import('./functions.js').DisplayHost} */
     const host = {
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory, pointerSize),
         setLastError: code=>errors.push(code),
         windowRect: (hwnd, out)=>{
             if (hwnd !== 0x10010)
@@ -137,8 +138,8 @@ test('the composition timing: 60 Hz, the last vertical blank on the counter cloc
 test('a 64-bit caller is handed whole pointers and WTS_SESSION_INFO in its 24-byte layout', ()=>{
     // .NET's 64-bit mscorsvw read the upper half of ppSessionInfo as the stack's
     // leftovers and faulted on the pointer it made.
-    const { memory, view, host } = setup();
-    const fns = createSessionInformationFunctions({ ...host, pointerSize: 8 });
+    const { memory, view, host } = setup(8);
+    const fns = createSessionInformationFunctions(host);
     const garbage = 0x0050004d00000000n;
     view.setBigUint64(0x100, garbage, true);
     assert.equal(fns.WTSEnumerateSessionsW.handler([0, 0, 1, 0x100, 0x108]), 1);

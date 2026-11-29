@@ -248,8 +248,7 @@
    "accessor writeU32": 1
   },
   "win32/display/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 2
+   "accessor dword": 1
   },
   "win32/dplayx/session.js": {
    "string readString": 1

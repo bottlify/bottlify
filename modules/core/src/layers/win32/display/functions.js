@@ -16,7 +16,8 @@
  */
 
 import { processAwareness, setProcessAwareness } from '../user32/dpi.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
+import { encodeAnsi } from '../kernel32/locale.js';
 
 const S_OK = 0;
 
@@ -30,14 +31,19 @@ const STANDARD_DPI = 96;
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 const DWMWA_CLOAKED = 14;
 const DWMWA_LAST = 38;
+/** UNSIGNED_RATIO. */
+const RATIO = struct([['uiNumerator', 'u32'], ['uiDenominator', 'u32']]);
 /**
- * DWM_TIMING_INFO, packed to a byte: its size, and where the fields answered
- * are - rateRefresh, qpcRefreshPeriod, rateCompose, qpcVBlank, cRefresh,
- * qpcCompose, cFrame.
+ * DWM_TIMING_INFO as dwmapi.h declares it, packed to a byte: the fields
+ * answered, then the rest of its 292 bytes, which are 0.
  */
-const DWM_TIMING_INFO_SIZE = 292;
-const TIMING = { RATE_REFRESH: 4, REFRESH_PERIOD: 12, RATE_COMPOSE: 20, VBLANK: 28,
-    REFRESH: 36, COMPOSE: 48, FRAME: 56 };
+const DWM_TIMING_INFO = struct([['cbSize', 'u32'], ['rateRefresh', RATIO],
+    ['qpcRefreshPeriod', 'u64'], ['rateCompose', RATIO], ['qpcVBlank', 'u64'], ['cRefresh', 'u64'],
+    ['cDXRefresh', 'u32'],
+    ['qpcCompose', 'u64'], ['cFrame', 'u64'], [null, 'u8', 228]], { pack: 1 });
+/** WTS_SESSION_INFO in either width: its name is a pointer to the text's. */
+const WTS_SESSION_INFO = struct([['SessionId', 'u32'], ['pWinStationName', 'ptr'],
+    ['State', 'u32']]);
 
 /** WTS_INFO_CLASS's classes answered, and WTS_CONNECTSTATE_CLASS's WTSActive. */
 const WTS_SESSION_ID = 4;
@@ -54,8 +60,7 @@ const ERROR_INVALID_PARAMETER = 87;
 
 /**
  * @typedef {Object} DisplayHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {(code: number) => void} setLastError
  * @property {(hwnd: number, out: number) => number} windowRect  GetWindowRect
  * @property {(bytes: number) => number} allocate  memory WTSFreeMemory gives back
@@ -66,8 +71,6 @@ const ERROR_INVALID_PARAMETER = 87;
  * @property {number} refresh  the display's rate, Hz
  * @property {() => number} now  QueryPerformanceCounter's clock, milliseconds
  * @property {number} performanceFrequency  QueryPerformanceFrequency's answer
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose out-pointers and
- *           WTS_SESSION_INFO's name are quadwords
  */
 
 /** @param {number} value */
@@ -79,17 +82,18 @@ const dword = value=>{
 
 /** @param {DisplayHost} host */
 export function createShcoreFunctions(host){
+    const { guest } = host;
     return {
         /** HRESULT SetProcessDpiAwareness(PROCESS_DPI_AWARENESS value): once a process. */
         SetProcessDpiAwareness: {
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([value])=>{
-                if (wholeAddress(value) > PROCESS_PER_MONITOR_DPI_AWARE)
+                if ((value >>> 0) > PROCESS_PER_MONITOR_DPI_AWARE)
                 {
                     return E_INVALIDARG;
                 }
-                return setProcessAwareness(host.dpi, wholeAddress(value)) ? S_OK : E_ACCESSDENIED;
+                return setProcessAwareness(host.dpi, value >>> 0) ? S_OK : E_ACCESSDENIED;
             },
         },
 
@@ -98,11 +102,11 @@ export function createShcoreFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), dword(processAwareness(host.dpi)));
+                guest.set32(out, processAwareness(host.dpi));
                 return S_OK;
             },
         },
@@ -115,12 +119,12 @@ export function createShcoreFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([, type, x, y])=>{
-                if ((type >>> 0) > 2 || wholeAddress(x) === 0 || wholeAddress(y) === 0)
+                if ((type >>> 0) > 2 || !x || !y)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(x), dword(STANDARD_DPI));
-                host.writeMemory(wholeAddress(y), dword(STANDARD_DPI));
+                guest.set32(x, STANDARD_DPI);
+                guest.set32(y, STANDARD_DPI);
                 return S_OK;
             },
         },
@@ -130,11 +134,11 @@ export function createShcoreFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), dword(100));
+                guest.set32(out, 100);
                 return S_OK;
             },
         },
@@ -151,6 +155,7 @@ export const DWMAPI_ORDINALS = { 102: 'DwmEnableComposition' };
 
 /** @param {DisplayHost} host */
 export function createDwmapiFunctions(host){
+    const { guest } = host;
     /** What a program set, by window and attribute, read back as it was. @type {Map<string, Uint8Array>} */
     const set = new Map();
     return {
@@ -159,11 +164,11 @@ export function createDwmapiFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), dword(1));
+                guest.set32(out, 1);
                 return S_OK;
             },
         },
@@ -179,8 +184,8 @@ export function createDwmapiFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([hwnd, attribute, out, size])=>{
-                const which = wholeAddress(attribute);
-                if (wholeAddress(out) === 0 || which === 0 || which > DWMWA_LAST)
+                const which = attribute >>> 0;
+                if (!out || which === 0 || which > DWMWA_LAST)
                 {
                     return E_INVALIDARG;
                 }
@@ -190,7 +195,7 @@ export function createDwmapiFunctions(host){
                     {
                         return E_INVALIDARG;
                     }
-                    return host.windowRect(hwnd >>> 0, wholeAddress(out)) ? S_OK : E_INVALIDARG;
+                    return host.windowRect(hwnd >>> 0, out) ? S_OK : E_INVALIDARG;
                 }
                 const kept = set.get(`${hwnd >>> 0}:${which}`)
                     ?? (which === DWMWA_CLOAKED ? dword(0) : null);
@@ -198,7 +203,7 @@ export function createDwmapiFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                host.writeMemory(wholeAddress(out), kept);
+                guest.setBytes(out, kept);
                 return S_OK;
             },
         },
@@ -208,13 +213,13 @@ export function createDwmapiFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([hwnd, attribute, value, size])=>{
-                if (wholeAddress(value) === 0 || (attribute >>> 0) === 0
+                if (!value || (attribute >>> 0) === 0
                     || (attribute >>> 0) > DWMWA_LAST)
                 {
                     return E_INVALIDARG;
                 }
                 set.set(`${hwnd >>> 0}:${attribute >>> 0}`,
-                    host.readMemory(wholeAddress(value), Math.min(size >>> 0, 64)).slice());
+                    guest.snapshot(value, Math.min(size >>> 0, 64)));
                 return S_OK;
             },
         },
@@ -223,7 +228,7 @@ export function createDwmapiFunctions(host){
         DwmExtendFrameIntoClientArea: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([, margins])=>(wholeAddress(margins) === 0 ? E_INVALIDARG : S_OK),
+            handler: ([, margins])=>(!margins ? E_INVALIDARG : S_OK),
         },
 
         /** BOOL DwmDefWindowProc(HWND, UINT, WPARAM, LPARAM, LRESULT *): nothing is its to handle. */
@@ -246,9 +251,8 @@ export function createDwmapiFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([hwnd, info])=>{
-                if ((hwnd >>> 0) !== 0 || wholeAddress(info) === 0
-                    || new DataView(host.readMemory(wholeAddress(info), 4).slice().buffer)
-                        .getUint32(0, true) !== DWM_TIMING_INFO_SIZE)
+                const T = DWM_TIMING_INFO.at(guest.pointerSize);
+                if ((hwnd >>> 0) !== 0 || !info || guest.u32(info + T.cbSize) !== T.SIZE)
                 {
                     return E_INVALIDARG;
                 }
@@ -256,20 +260,18 @@ export function createDwmapiFunctions(host){
                 const period = BigInt(Math.round(host.performanceFrequency / host.refresh));
                 const refreshes = ticks / period;
                 const vblank = refreshes * period;
-                const bytes = new Uint8Array(DWM_TIMING_INFO_SIZE);
-                const view = new DataView(bytes.buffer);
-                view.setUint32(0, DWM_TIMING_INFO_SIZE, true);
-                for (const at of [TIMING.RATE_REFRESH, TIMING.RATE_COMPOSE])
+                guest.fill(info, 0, T.SIZE);
+                guest.set32(info + T.cbSize, T.SIZE);
+                for (const at of [T.rateRefresh, T.rateCompose])
                 {
-                    view.setUint32(at, host.refresh, true);
-                    view.setUint32(at + 4, 1, true);
+                    guest.set32(at + info, host.refresh);
+                    guest.set32(at + info + 4, 1);
                 }
-                view.setBigUint64(TIMING.REFRESH_PERIOD, period, true);
-                view.setBigUint64(TIMING.VBLANK, vblank, true);
-                view.setBigUint64(TIMING.REFRESH, refreshes, true);
-                view.setBigUint64(TIMING.COMPOSE, vblank, true);
-                view.setBigUint64(TIMING.FRAME, refreshes, true);
-                host.writeMemory(wholeAddress(info), bytes);
+                guest.set64(info + T.qpcRefreshPeriod, period);
+                guest.set64(info + T.qpcVBlank, vblank);
+                guest.set64(info + T.cRefresh, refreshes);
+                guest.set64(info + T.qpcCompose, vblank);
+                guest.set64(info + T.cFrame, refreshes);
                 return S_OK;
             },
         },
@@ -302,28 +304,28 @@ export function createDwmapiFunctions(host){
  *     `userToken` writes the one user's token into `out` (OpenProcessToken's).
  */
 export function createSessionInformationFunctions(host){
-    const pointer = pointerWidth(host.pointerSize);
+    const { guest } = host;
+    const SESSION = WTS_SESSION_INFO.at(guest.pointerSize);
     /**
-     * WTS_SESSION_INFO: SessionId, then pWinStationName at its alignment, then
-     * State, the whole padded to a pointer.
+     * A text's bytes and terminator in the width asked, ANSI in the code page.
+     *
+     * @param {string} text @param {boolean} wide
      */
-    const SESSION = pointer.size === 8 ? { name: 8, state: 16, size: 24 }
-        : { name: 4, state: 8, size: 12 };
-    /** @param {string} text @param {boolean} wide */
     const textBytes = (text, wide)=>{
-        const data = new Uint8Array((text.length + 1) * (wide ? 2 : 1));
-        [...text].forEach((ch, i)=>{
-            if (wide)
-            {
-                data[i * 2] = ch.charCodeAt(0) & 0xff;
-                data[i * 2 + 1] = ch.charCodeAt(0) >>> 8;
-            }
-            else
-            {
-                data[i] = ch.charCodeAt(0) & 0xff;
-            }
-        });
-        return data;
+        if (!wide)
+        {
+            const ansi = encodeAnsi(text);
+            const out = new Uint8Array(ansi.length + 1);
+            out.set(ansi);
+            return out;
+        }
+        const out = new Uint8Array((text.length + 1) * 2);
+        const view = new DataView(out.buffer);
+        for (let i = 0; i < text.length; i++)
+        {
+            view.setUint16(i * 2, text.charCodeAt(i), true);
+        }
+        return out;
     };
 
     /**
@@ -335,7 +337,7 @@ export function createSessionInformationFunctions(host){
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([, session, kind, out, returned])=>{
-            if ((out >>> 0) === 0 || (returned >>> 0) === 0
+            if (!out || !returned
                 || ((session >>> 0) !== WTS_CURRENT_SESSION && (session >>> 0) !== 1))
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
@@ -360,9 +362,9 @@ export function createSessionInformationFunctions(host){
             {
                 return 0;
             }
-            host.writeMemory(block, bytes);
-            host.writeMemory(wholeAddress(out), pointer.bytes(block));
-            host.writeMemory(wholeAddress(returned), dword(bytes.length));
+            guest.setBytes(block, bytes);
+            guest.setPtr(out, block);
+            guest.set32(returned, bytes.length);
             return 1;
         },
     });
@@ -378,8 +380,7 @@ export function createSessionInformationFunctions(host){
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([, reserved, version, out, count])=>{
-            if ((reserved >>> 0) !== 0 || (version >>> 0) !== 1 || (out >>> 0) === 0
-                || (count >>> 0) === 0)
+            if ((reserved >>> 0) !== 0 || (version >>> 0) !== 1 || !out || !count)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -387,24 +388,24 @@ export function createSessionInformationFunctions(host){
             const sessions = [{ id: 0, name: 'Services', state: WTS_DISCONNECTED },
                 { id: 1, name: 'Console', state: WTS_ACTIVE }];
             const names = sessions.map(one=>textBytes(one.name, wide));
-            const size = sessions.length * SESSION.size
+            const size = sessions.length * SESSION.SIZE
                 + names.reduce((sum, one)=>sum + one.length, 0);
             const block = host.allocate(size);
             if (block === 0)
             {
                 return 0;
             }
-            let text = block + sessions.length * SESSION.size;
+            let text = block + sessions.length * SESSION.SIZE;
             sessions.forEach((one, at)=>{
-                const entry = block + at * SESSION.size;
-                host.writeMemory(entry, dword(one.id));
-                host.writeMemory(entry + SESSION.name, pointer.bytes(text));
-                host.writeMemory(entry + SESSION.state, dword(one.state));
-                host.writeMemory(text, names[at]);
+                const entry = block + at * SESSION.SIZE;
+                guest.set32(entry + SESSION.SessionId, one.id);
+                guest.setPtr(entry + SESSION.pWinStationName, text);
+                guest.set32(entry + SESSION.State, one.state);
+                guest.setBytes(text, names[at]);
                 text += names[at].length;
             });
-            host.writeMemory(wholeAddress(out), pointer.bytes(block));
-            host.writeMemory(wholeAddress(count), dword(sessions.length));
+            guest.setPtr(out, block);
+            guest.set32(count, sessions.length);
             return 1;
         },
     });
@@ -439,7 +440,7 @@ export function createSessionInformationFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([session, out])=>{
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -449,7 +450,7 @@ export function createSessionInformationFunctions(host){
                     host.setLastError(ERROR_NO_TOKEN);
                     return 0;
                 }
-                return host.userToken(wholeAddress(out)) ? 1 : 0;
+                return host.userToken(out) ? 1 : 0;
             },
         },
 
@@ -458,9 +459,9 @@ export function createSessionInformationFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([address])=>{
-                if (wholeAddress(address) !== 0)
+                if (address)
                 {
-                    host.free(wholeAddress(address));
+                    host.free(address);
                 }
                 return 0;
             },

@@ -667,6 +667,12 @@ export function createWin32Module(){
 
             const memory = host.requireApi('memory');
             /**
+             * The guest's memory as every handler reads and writes it, in place
+             * and at this process's pointer width (`common/guest.js`).
+             */
+            const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
+                /** @type {unknown} */ (memory)), pointerSize);
+            /**
              * Whether a region holds the address: what an exception's dispatch
              * asks before it reads a frame or calls a handler. `find` answers
              * undefined for a gap, never null.
@@ -890,9 +896,7 @@ export function createWin32Module(){
             const dpi = createDpiState();
             /** @type {import('./display/functions.js').DisplayHost} */
             const displayHost = {
-                readMemory: (address, length)=>readMemory(address, length),
-                writeMemory: (address, bytes)=>writeMemory(address, bytes),
-                pointerSize: pointerSize === 8 ? 8 : 4,
+                guest,
                 setLastError: code=>setError(code),
                 windowRect: (hwnd, out)=>libraries['USER32.dll'].GetWindowRect
                     .handler([hwnd, out]) >>> 0,
@@ -1188,12 +1192,6 @@ export function createWin32Module(){
                 memory.readBytes(address, length);
             const writeMemory = (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
                 memory.writeBytes(address, bytes);
-            /**
-             * The guest's memory as every handler reads and writes it, in place
-             * and at this process's pointer width (`common/guest.js`).
-             */
-            const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
-                /** @type {unknown} */ (memory)), pointerSize);
             const readCString = guest.cstr;
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */
             const kernel32Export = name=>modules.find('kernel32.dll')?.addressOf?.(name) ?? 0;
