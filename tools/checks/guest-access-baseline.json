@@ -274,14 +274,7 @@
   "win32/ieframe/browser.js": {
    "string wideAt": 1
   },
-  "win32/iphlpapi/functions.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1
-  },
   "win32/iphlpapi/tables.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 8,
    "string readAnsi": 1,
    "string readWide": 1
   },
@@ -375,22 +368,6 @@
   },
   "win32/quartz/stream.js": {
    "string wide": 1
-  },
-  "win32/rpcrt4/functions.js": {
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 1
-  },
-  "win32/rpcrt4/midl.js": {
-   "accessor u16": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 2
-  },
-  "win32/rpcrt4/proxyfile.js": {
-   "accessor u16": 1,
-   "accessor u32": 1
-  },
-  "win32/rpcrt4/runtime.js": {
-   "accessor u32": 1
   },
   "win32/setupapi/devices.js": {
    "accessor dword": 1

@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { createFakeGuest, testAtWidths } from './guest.fixture.js';
+import { createFakeGuest } from './guest.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
 import {
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, GuestDispatch, createGuestBridge,
 } from './guest-dispatch.js';
@@ -55,46 +56,46 @@ testAtWidths('get, put and call go through GetIDsOfNames and Invoke with IDispat
 
 testAtWidths('an exception the object describes comes back with its description',
     async pointerSize=>{
-    const { guest, bridge } = setup(pointerSize);
-    const object = guest.dispatchObject({ Fail: { call: ()=>{
-        throw new Error('broken');
-    } } });
-    const proxy = await bridge.importInterface(object.pointer, 'dispatch', false);
-    const before = guest.live.size;
-    await assert.rejects(proxy.call('Fail', ['arg']), e=>e instanceof ExternalError
+        const { guest, bridge } = setup(pointerSize);
+        const object = guest.dispatchObject({ Fail: { call: ()=>{
+            throw new Error('broken');
+        } } });
+        const proxy = await bridge.importInterface(object.pointer, 'dispatch', false);
+        const before = guest.live.size;
+        await assert.rejects(proxy.call('Fail', ['arg']), e=>e instanceof ExternalError
         && e.number === (0x800a0001 | 0) && e.description === 'broken' && e.source === 'Fixture');
-    assert.equal(guest.live.size, before, 'the arguments and the EXCEPINFO strings are freed');
-});
+        assert.equal(guest.live.size, before, 'the arguments and the EXCEPINFO strings are freed');
+    });
 
 testAtWidths('one proxy per pointer, holding one reference until the engine lets go',
     async pointerSize=>{
-    const { guest, bridge } = setup(pointerSize);
-    const object = guest.dispatchObject({ Me: { get: ()=>({ pointer: object.pointer }) } });
-    const first = await bridge.importInterface(object.pointer, 'dispatch', false);
-    assert.equal(object.refs, 2);
-    const again = await first.get('Me', []);
-    assert.equal(again, first, 'the same pointer is the same object');
-    assert.equal(object.refs, 2, 'the answer\'s reference was given back');
-    await bridge.releaseAll();
-    assert.equal(object.refs, 1);
-});
+        const { guest, bridge } = setup(pointerSize);
+        const object = guest.dispatchObject({ Me: { get: ()=>({ pointer: object.pointer }) } });
+        const first = await bridge.importInterface(object.pointer, 'dispatch', false);
+        assert.equal(object.refs, 2);
+        const again = await first.get('Me', []);
+        assert.equal(again, first, 'the same pointer is the same object');
+        assert.equal(object.refs, 2, 'the answer\'s reference was given back');
+        await bridge.releaseAll();
+        assert.equal(object.refs, 1);
+    });
 
 testAtWidths('an object passed as an argument carries a reference for the callee',
     async pointerSize=>{
-    const { guest, bridge } = setup(pointerSize);
-    /** @type {any} */
-    let received;
-    const target = guest.dispatchObject({ Take: { call: ([value])=>{
-        received = value;
-        return 0;
-    } } });
-    const argument = guest.dispatchObject({});
-    const proxy = await bridge.importInterface(target.pointer, 'dispatch', false);
-    const passed = await bridge.importInterface(argument.pointer, 'dispatch', false);
-    await proxy.call('Take', [passed]);
-    assert.deepEqual(received, { pointer: argument.pointer });
-    assert.equal(argument.refs, 2, 'the call\'s reference was released after it');
-});
+        const { guest, bridge } = setup(pointerSize);
+        /** @type {any} */
+        let received;
+        const target = guest.dispatchObject({ Take: { call: ([value])=>{
+            received = value;
+            return 0;
+        } } });
+        const argument = guest.dispatchObject({});
+        const proxy = await bridge.importInterface(target.pointer, 'dispatch', false);
+        const passed = await bridge.importInterface(argument.pointer, 'dispatch', false);
+        await proxy.call('Take', [passed]);
+        assert.deepEqual(received, { pointer: argument.pointer });
+        assert.equal(argument.refs, 2, 'the call\'s reference was released after it');
+    });
 
 testAtWidths('a collection is walked through DISPID_NEWENUM\'s IEnumVARIANT', async pointerSize=>{
     const { guest, bridge } = setup(pointerSize);

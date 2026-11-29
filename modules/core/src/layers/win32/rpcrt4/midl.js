@@ -223,10 +223,7 @@ const keyOf = (protseq, endpoint)=>`${protseq.toLowerCase()}:${endpoint.toLowerC
 
 /**
  * @typedef {Object} MidlHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
- * @property {(address: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Memory the guest frees through RpcStringFree
  *           or the stub through NdrFreeBuffer; 0 when nothing fits.
  * @property {(address: number) => void} free
@@ -264,21 +261,8 @@ const keyOf = (protseq, endpoint)=>`${protseq.toLowerCase()}:${endpoint.toLowerC
 export function createMidl(host){
     const report = (/** @type {string} */ detail)=>host.divergence?.(detail);
 
-    /** @param {number} at */
-    const u32 = at=>{
-        const bytes = host.readMemory(wholeAddress(at), 4);
-        return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-    };
-    /** @param {number} at */
-    const u16 = at=>{
-        const bytes = host.readMemory(wholeAddress(at), 2);
-        return bytes[0] | (bytes[1] << 8);
-    };
-    /** @param {number} at @param {number} value */
-    const w32 = (at, value)=>host.writeMemory(wholeAddress(at), Uint8Array.of(
-        value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff));
-    /** @param {number} at */
-    const guidAt = at=>formatGuid(host.readMemory(wholeAddress(at), GUID_SIZE));
+    const { guest } = host;
+    const { u32, u16, set32: w32, guid: guidAt } = guest;
 
     /** Buffers the runtime made, which are its to free. @type {Set<number>} */
     const owned = new Set();
@@ -428,8 +412,8 @@ export function createMidl(host){
             answer(job, { status: RPC_S_OUT_OF_MEMORY });
             return;
         }
-        host.writeMemory(message, new Uint8Array(RPC_MESSAGE.SIZE));
-        host.writeMemory(buffer, job.request);
+        guest.fill(message, 0, RPC_MESSAGE.SIZE);
+        guest.setBytes(buffer, job.request);
         w32(message + RPC_MESSAGE.DATA_REPRESENTATION, NDR_LOCAL_DATA_REPRESENTATION);
         w32(message + RPC_MESSAGE.BUFFER, buffer);
         w32(message + RPC_MESSAGE.BUFFER_LENGTH, job.request.length);
@@ -453,7 +437,7 @@ export function createMidl(host){
         const length = u32(message + RPC_MESSAGE.BUFFER_LENGTH);
         const result = faulted
             ? { status: RPC_S_CALL_FAILED }
-            : { status: RPC_S_OK, reply: host.readMemory(reply, length).slice() };
+            : { status: RPC_S_OK, reply: guest.snapshot(reply, length) };
         freeBuffer(buffer);
         if (reply !== buffer)
         {
@@ -495,9 +479,8 @@ export function createMidl(host){
     };
 
     /** @param {number} text @param {boolean} wide */
-    const textAt = (text, wide)=>(text >>> 0) === 0 ? null
-        : wide ? host.readWideString(wholeAddress(text)) : host.readCString(wholeAddress(text),
-            1024);
+    const textAt = (text, wide)=>(text === 0 ? null
+        : guest.text(text, wide, 1024 * (wide ? 2 : 1)));
 
     /**
      * @param {number} protseq @param {number} calls @param {number} endpointText
@@ -603,7 +586,7 @@ export function createMidl(host){
             return RPC_S_SERVER_UNAVAILABLE;
         }
         const length = u32(message + RPC_MESSAGE.BUFFER_LENGTH);
-        const request = host.readMemory(u32(message + RPC_MESSAGE.BUFFER), length).slice();
+        const request = guest.snapshot(u32(message + RPC_MESSAGE.BUFFER), length);
         /** @type {{ status?: number, reply?: Uint8Array, hr?: number }} */
         const answered = await target.deliver({ kind: 'rpc', uuid: guidAt(id),
             major: u16(id + GUID_SIZE), minor: u16(id + GUID_SIZE + 2), object: binding.object,
@@ -622,7 +605,7 @@ export function createMidl(host){
         {
             return RPC_S_OUT_OF_MEMORY;
         }
-        host.writeMemory(reply, answered.reply);
+        guest.setBytes(reply, answered.reply);
         freeBuffer(u32(message + RPC_MESSAGE.BUFFER));
         w32(message + RPC_MESSAGE.BUFFER, reply);
         w32(message + RPC_MESSAGE.BUFFER_LENGTH, answered.reply.length);
@@ -648,7 +631,7 @@ export function createMidl(host){
      * @param {boolean} client
      */
     const initialize = (rpc, message, descriptor, client)=>{
-        host.writeMemory(message, new Uint8Array(STUB_MESSAGE.SIZE));
+        guest.fill(message, 0, STUB_MESSAGE.SIZE);
         w32(message + STUB_MESSAGE.RPC_MESSAGE, rpc);
         w32(message + STUB_MESSAGE.IS_CLIENT, client ? 1 : 0);
         w32(message + STUB_MESSAGE.STUB_DESC, descriptor);
@@ -679,7 +662,7 @@ export function createMidl(host){
         const address = host.allocate(bytes.length);
         if (address !== 0)
         {
-            host.writeMemory(address, bytes);
+            guest.setBytes(address, bytes);
         }
         return address;
     };
@@ -985,7 +968,7 @@ export function createMidl(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor, procedure])=>{
-                host.writeMemory(wholeAddress(rpc), new Uint8Array(RPC_MESSAGE.SIZE));
+                guest.fill(rpc, 0, RPC_MESSAGE.SIZE);
                 w32(wholeAddress(rpc) + RPC_MESSAGE.DATA_REPRESENTATION,
                     NDR_LOCAL_DATA_REPRESENTATION);
                 w32(wholeAddress(rpc) + RPC_MESSAGE.PROC_NUM, procedure);

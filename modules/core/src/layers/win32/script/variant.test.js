@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { createFakeGuest, testAtWidths } from './guest.fixture.js';
+import { createFakeGuest } from './guest.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
 import { createVariantCodec } from './variant.js';
 import {
     ForeignValue, NOTHING, arrayValue, dateValue, errorValue, variantArray,
@@ -56,25 +57,25 @@ testAtWidths('values are written as the VARIANTs JScript passes', async pointerS
 
 testAtWidths('a VARIANT the guest hands over is read and what it held is freed',
     async pointerSize=>{
-    const { guest, codec, variant, imported } = setup(pointerSize);
-    const before = guest.live.size;
-    await guest.writeVariant(variant, 'owned text');
-    assert.equal(guest.live.size, before + 1);
-    assert.equal(await codec.read(variant, true), 'owned text');
-    assert.equal(guest.live.size, before, 'the BSTR was freed');
-    await guest.writeVariant(variant, 'lent text');
-    assert.equal(await codec.read(variant, false), 'lent text');
-    assert.equal(guest.live.size, before + 1, 'a lent BSTR is left to its owner');
+        const { guest, codec, variant, imported } = setup(pointerSize);
+        const before = guest.live.size;
+        await guest.writeVariant(variant, 'owned text');
+        assert.equal(guest.live.size, before + 1);
+        assert.equal(await codec.read(variant, true), 'owned text');
+        assert.equal(guest.live.size, before, 'the BSTR was freed');
+        await guest.writeVariant(variant, 'lent text');
+        assert.equal(await codec.read(variant, false), 'lent text');
+        assert.equal(guest.live.size, before + 1, 'a lent BSTR is left to its owner');
 
-    // An interface past 4 GiB in a 64-bit process, whole.
-    const object = guest.base + 0x4444;
-    guest.memory.setU16(variant, 9);
-    guest.guest.setPtr(variant + 8, object);
-    assert.deepEqual(await codec.read(variant, true), { imported: object });
-    assert.deepEqual(imported.at(-1), { pointer: object, kind: 'dispatch', owned: true });
-    guest.guest.setPtr(variant + 8, 0);
-    assert.equal(await codec.read(variant, true), null);
-});
+        // An interface past 4 GiB in a 64-bit process, whole.
+        const object = guest.base + 0x4444;
+        guest.memory.setU16(variant, 9);
+        guest.guest.setPtr(variant + 8, object);
+        assert.deepEqual(await codec.read(variant, true), { imported: object });
+        assert.deepEqual(imported.at(-1), { pointer: object, kind: 'dispatch', owned: true });
+        guest.guest.setPtr(variant + 8, 0);
+        assert.equal(await codec.read(variant, true), null);
+    });
 
 testAtWidths('the numeric VARTYPEs, BYREF and DECIMAL', async pointerSize=>{
     const { guest, codec, variant } = setup(pointerSize);
@@ -190,25 +191,25 @@ testAtWidths('a number held with its subtype is written as that VARTYPE, Nothing
 
 testAtWidths('adopt says what a scalar read out of a VARIANT is to the language',
     async pointerSize=>{
-    const guest = createFakeGuest(undefined, pointerSize);
-    /** @type {[number, any][]} */
-    const adopted = [];
-    const codec = createVariantCodec(guest.com, {
-        import: pointer=>({ imported: pointer }),
-        export: ()=>0,
-        adopt: (vt, value)=>{
-            adopted.push([vt, value]);
-            return { vt, value };
-        },
+        const guest = createFakeGuest(undefined, pointerSize);
+        /** @type {[number, any][]} */
+        const adopted = [];
+        const codec = createVariantCodec(guest.com, {
+            import: pointer=>({ imported: pointer }),
+            export: ()=>0,
+            adopt: (vt, value)=>{
+                adopted.push([vt, value]);
+                return { vt, value };
+            },
+        });
+        const variant = guest.allocate(guest.variantBytes);
+        await guest.writeVariant(variant, 7);
+        assert.deepEqual(await codec.read(variant, false), { vt: 3, value: 7 });
+        guest.memory.setU16(variant, 9);
+        guest.guest.setPtr(variant + 8, 0);
+        assert.deepEqual(await codec.read(variant, false), { vt: 9, value: null });
+        guest.guest.setPtr(variant + 8, guest.base + 0x4444);
+        assert.deepEqual(await codec.read(variant, false), { imported: guest.base + 0x4444 },
+            'an interface that points at something is the interface codec\'s');
+        assert.deepEqual(adopted, [[3, 7], [9, null]]);
     });
-    const variant = guest.allocate(guest.variantBytes);
-    await guest.writeVariant(variant, 7);
-    assert.deepEqual(await codec.read(variant, false), { vt: 3, value: 7 });
-    guest.memory.setU16(variant, 9);
-    guest.guest.setPtr(variant + 8, 0);
-    assert.deepEqual(await codec.read(variant, false), { vt: 9, value: null });
-    guest.guest.setPtr(variant + 8, guest.base + 0x4444);
-    assert.deepEqual(await codec.read(variant, false), { imported: guest.base + 0x4444 },
-        'an interface that points at something is the interface codec\'s');
-    assert.deepEqual(adopted, [[3, 7], [9, null]]);
-});

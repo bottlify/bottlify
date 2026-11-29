@@ -103,8 +103,6 @@ const STUBLESS_ENTRY = 0xffffffff;
 /**
  * @typedef {Object} RuntimeHost
  * @property {import('../common/guest.js').Guest} guest
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
  * @property {(bytes: number) => number} allocate  Task memory, as CoTaskMemAlloc.
  * @property {(address: number) => void} free
  * @property {(entry: number, args: number[], thread: unknown) => Promise<number>} call
@@ -130,16 +128,8 @@ const STUBLESS_ENTRY = 0xffffffff;
 export function createRuntime(host){
     const report = (/** @type {string} */ detail)=>host.divergence?.(detail);
 
-    /** @param {number} at */
-    const u32 = at=>{
-        const bytes = host.readMemory(wholeAddress(at), 4);
-        return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-    };
-    /** @param {number} at @param {number} value */
-    const w32 = (at, value)=>host.writeMemory(wholeAddress(at), Uint8Array.of(
-        value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff));
-    /** @param {number} at */
-    const guidAt = at=>formatGuid(host.readMemory(wholeAddress(at), 16));
+    const { guest } = host;
+    const { u32, set32: w32, guid: guidAt } = guest;
 
     /**
      * A method of a guest object, whoever implements it.
@@ -147,7 +137,7 @@ export function createRuntime(host){
      * @param {number} pointer @param {number} slot @param {number[]} args @param {unknown} thread
      */
     const callSlot = (pointer, slot, args, thread)=>
-        host.call(u32(u32(pointer) + slot * 4), [pointer >>> 0, ...args], thread);
+        host.call(guest.method(pointer, slot), [wholeAddress(pointer), ...args], thread);
 
     /**
      * QueryInterface on a guest object for an IID the guest already holds,
@@ -326,7 +316,7 @@ export function createRuntime(host){
      */
     const describedBy = (factory, riid)=>{
         const iid = guidAt(riid);
-        return readProxyFiles(host, u32(factory + FACTORY.FILES))
+        return readProxyFiles(guest, u32(factory + FACTORY.FILES))
             .find(entry=>entry.iid === iid) ?? null;
     };
 
@@ -492,7 +482,7 @@ export function createRuntime(host){
                     return E_OUTOFMEMORY;
                 }
                 const pointer = buffer - PROXY.BUFFER;
-                host.writeMemory(buffer, new Uint8Array(PROXY.SIZE));
+                guest.fill(buffer, 0, PROXY.SIZE);
                 w32(buffer, vtable);
                 w32(pointer + PROXY.VTABLE, entry.proxyVtbl);
                 w32(pointer + PROXY.REFS, 1);
@@ -533,7 +523,7 @@ export function createRuntime(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                host.writeMemory(stub, new Uint8Array(STUB.SIZE));
+                guest.fill(stub, 0, STUB.SIZE);
                 w32(stub + STUB.VTABLE, entry.stubVtbl + STUB_VTBL.VTABLE);
                 w32(stub + STUB.REFS, 1);
                 w32(stub + STUB.FACTORY, factory);
@@ -651,7 +641,7 @@ export function createRuntime(host){
      * @param {boolean} client
      */
     const initialize = (message, rpc, descriptor, client)=>{
-        host.writeMemory(message, new Uint8Array(STUB_MESSAGE.SIZE));
+        guest.fill(message, 0, STUB_MESSAGE.SIZE);
         w32(message + STUB_MESSAGE.RPC_MESSAGE, rpc);
         w32(message + STUB_MESSAGE.IS_CLIENT, client ? 1 : 0);
         w32(message + STUB_MESSAGE.STUB_DESC, descriptor);
@@ -671,7 +661,7 @@ export function createRuntime(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([proxy, rpc, message, descriptor, procedure])=>{
-                host.writeMemory(wholeAddress(rpc), new Uint8Array(RPC_MESSAGE.SIZE));
+                guest.fill(rpc, 0, RPC_MESSAGE.SIZE);
                 w32(rpc + RPC_MESSAGE.DATA_REPRESENTATION, NDR_LOCAL_DATA_REPRESENTATION);
                 w32(rpc + RPC_MESSAGE.PROC_NUM, procedure);
                 w32(rpc + RPC_MESSAGE.INTERFACE_INFORMATION,
@@ -1189,8 +1179,8 @@ export function createRuntime(host){
                     return E_POINTER;
                 }
                 w32(out, 0);
-                const interfaces = readProxyFiles(host, wholeAddress(list));
-                const clsid = factoryClass(host, interfaces, wholeAddress(pclsid));
+                const interfaces = readProxyFiles(guest, wholeAddress(list));
+                const clsid = factoryClass(guest, interfaces, wholeAddress(pclsid));
                 const asked = guidAt(rclsid);
                 if (clsid === null
                     || (asked !== clsid && !interfaces.some(entry=>entry.iid === asked)))
@@ -1237,8 +1227,8 @@ export function createRuntime(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([module, list, pclsid])=>{
-                const interfaces = readProxyFiles(host, wholeAddress(list));
-                const clsid = factoryClass(host, interfaces, wholeAddress(pclsid));
+                const interfaces = readProxyFiles(guest, wholeAddress(list));
+                const clsid = factoryClass(guest, interfaces, wholeAddress(pclsid));
                 const path = host.modulePath?.(wholeAddress(module)) ?? null;
                 if (!host.hive || clsid === null || path === null)
                 {
@@ -1253,8 +1243,8 @@ export function createRuntime(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([, list, pclsid])=>{
-                const interfaces = readProxyFiles(host, wholeAddress(list));
-                const clsid = factoryClass(host, interfaces, wholeAddress(pclsid));
+                const interfaces = readProxyFiles(guest, wholeAddress(list));
+                const clsid = factoryClass(guest, interfaces, wholeAddress(pclsid));
                 if (!host.hive || clsid === null)
                 {
                     return E_FAIL;

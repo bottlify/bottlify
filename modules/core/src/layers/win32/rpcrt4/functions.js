@@ -13,7 +13,6 @@
 import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import { createMidl } from './midl.js';
 import { createRuntime } from './runtime.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** The RPC statuses. */
 const RPC_S_OK = 0;
@@ -25,41 +24,30 @@ const UUID_STRING_LENGTH = 36;
 
 /**
  * @typedef {Object} RpcHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} [readCString]
+ * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {((api: string, detail: string) => void) | undefined} [divergence]
- * @property {(address: number, length: number) => Uint8Array} [readMemory]
- * @property {import('../common/guest.js').Guest} [guest]  What the proxy/stub runtime
- *           reads and writes guest memory through.
- * @property {(bytes: number) => number} [allocate]
+ * @property {(bytes: number) => number} allocate
  *           Where a string the library hands out lives, freed by RpcStringFree.
- * @property {(address: number) => void} [free]
- * @property {Omit<import('./runtime.js').RuntimeHost,
- *     'guest' | 'readMemory' | 'writeMemory' | 'allocate' | 'free' | 'divergence'>} [runtime]
+ * @property {(address: number) => void} free
+ * @property {Omit<import('./runtime.js').RuntimeHost, 'guest' | 'allocate' | 'free'
+ *     | 'divergence'>} [runtime]
  *           What the proxy/stub runtime needs besides memory: calls into the
  *           guest, raising on the calling thread, the registry and ole32's
  *           marshaler. Absent, a proxy/stub DLL's entry points are not bound.
- * @property {Omit<import('./midl.js').MidlHost, 'readMemory' | 'writeMemory' | 'readCString'
- *     | 'readWideString' | 'allocate' | 'free' | 'divergence'>} [midl]
+ * @property {Omit<import('./midl.js').MidlHost, 'guest' | 'allocate' | 'free'
+ *     | 'divergence'>} [midl]
  *           What serving and calling an interface of MIDL's generated stubs
  *           needs besides memory: the run's table to find a server by its
  *           endpoint in, calls into the guest and raising on the calling
  *           thread. Absent, those entry points are not bound.
- * @property {(address: number) => string} [readWideString]
  */
 
 /**
  * @param {RpcHost} host
  */
 export function createRpcFunctions(host){
+    const { guest } = host;
     const report = host.divergence ?? (()=>{});
-
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, bytes);
-    };
 
     /**
      * UuidFromString once the string is read; NULL is the nil UUID.
@@ -68,7 +56,7 @@ export function createRpcFunctions(host){
     const uuidFromString = (spelled, out)=>{
         if (spelled === null)
         {
-            host.writeMemory(wholeAddress(out), new Uint8Array(GUID_SIZE));
+            guest.fill(out, 0, GUID_SIZE);
             return RPC_S_OK;
         }
         const bytes = spelled.length === UUID_STRING_LENGTH ? parseGuid(`{${spelled}}`) : null;
@@ -76,74 +64,80 @@ export function createRpcFunctions(host){
         {
             return RPC_S_INVALID_STRING_UUID;
         }
-        host.writeMemory(wholeAddress(out), bytes);
+        guest.setBytes(out, bytes);
         return RPC_S_OK;
     };
 
     /**
-     * UuidToString's work in either width.
+     * UuidFromString in either width: read no further than a UUID reaches,
+     * so a longer one (COM's, braces and all) is not one.
+     * @param {number} text @param {number} out @param {boolean} wide
+     */
+    const uuidFromText = (text, out, wide)=>{
+        if (text === 0)
+        {
+            return uuidFromString(null, out);
+        }
+        let spelled;
+        try
+        {
+            spelled = guest.text(text, wide, (UUID_STRING_LENGTH + 1) * (wide ? 2 : 1));
+        }
+        catch {
+            return RPC_S_INVALID_STRING_UUID;
+        }
+        return uuidFromString(spelled, out);
+    };
+
+    /**
+     * UuidToString's work in either width; the string's pointer is written
+     * whole into the RPC_CSTR or RPC_WSTR out.
      * @param {number} uuid @param {number} out @param {boolean} wide
      */
     const uuidToString = (uuid, out, wide)=>{
-        const bytes = (uuid >>> 0) === 0 || !host.readMemory
-            ? new Uint8Array(GUID_SIZE)
-            : host.readMemory(wholeAddress(uuid), GUID_SIZE);
-        const codes = [...formatGuid(bytes).slice(1, -1).toLowerCase(), '\0']
-            .map(c=>c.charCodeAt(0));
-        const encoded = wide ? new Uint8Array(Uint16Array.from(codes).buffer)
-            : Uint8Array.from(codes);
-        const at = host.allocate?.(encoded.length) ?? 0;
+        const spelled = uuid === 0 ? formatGuid(new Uint8Array(GUID_SIZE)) : guest.guid(uuid);
+        const text = spelled.slice(1, -1).toLowerCase();
+        const at = host.allocate((text.length + 1) * (wide ? 2 : 1));
         if (at === 0)
         {
             return RPC_S_OUT_OF_MEMORY;
         }
-        host.writeMemory(at, encoded);
-        writeU32(wholeAddress(out), at);
+        guest.setText(at, text, wide);
+        guest.setPtr(out, at);
         return RPC_S_OK;
     };
 
     /** @param {number} pointer */
     const stringFree = pointer=>{
-        if ((pointer >>> 0) === 0 || !host.readMemory)
+        if (pointer === 0)
         {
             return RPC_S_OK;
         }
-        const held = new DataView(host.readMemory(wholeAddress(pointer), 4).slice().buffer)
-            .getUint32(0, true);
+        const held = guest.ptr(pointer);
         if (held !== 0)
         {
-            host.free?.(held);
+            host.free(held);
         }
-        writeU32(wholeAddress(pointer), 0);
+        guest.setPtr(pointer, 0);
         return RPC_S_OK;
     };
 
+    // The proxy/stub runtime and MIDL's stubs lay a stub message, an RPC
+    // message and a proxy out as a 32-bit process does, and read a stub's
+    // arguments off a 32-bit stack; in a 64-bit process their entry points
+    // are not bound, a missing import the loader names, until they are laid
+    // out at the width.
+    const narrow = guest.pointerSize === 4;
     /** @type {Partial<ReturnType<typeof createRuntime>>} */
-    const runtime = host.runtime && host.guest && host.readMemory && host.allocate && host.free
-        ? createRuntime({
-            ...host.runtime,
-            guest: host.guest,
-            readMemory: host.readMemory,
-            writeMemory: host.writeMemory,
-            allocate: host.allocate,
-            free: host.free,
-            divergence: detail=>report('rpcrt4', detail),
-        })
+    const runtime = narrow && host.runtime
+        ? createRuntime({ ...host.runtime, guest, allocate: host.allocate, free: host.free,
+            divergence: detail=>report('rpcrt4', detail) })
         : {};
 
     /** @type {Partial<ReturnType<typeof createMidl>>} */
-    const midl = host.midl && host.readMemory && host.allocate && host.free && host.readCString
-        && host.readWideString
-        ? createMidl({
-            ...host.midl,
-            readMemory: host.readMemory,
-            writeMemory: host.writeMemory,
-            readCString: host.readCString,
-            readWideString: host.readWideString,
-            allocate: host.allocate,
-            free: host.free,
-            divergence: detail=>report('rpcrt4', detail),
-        })
+    const midl = narrow && host.midl
+        ? createMidl({ ...host.midl, guest, allocate: host.allocate, free: host.free,
+            divergence: detail=>report('rpcrt4', detail) })
         : {};
 
     /** The time fields of the last sequential UUID, in 100 ns ticks. */
@@ -170,7 +164,7 @@ export function createRpcFunctions(host){
                 crypto.getRandomValues(bytes);
                 bytes[7] = (bytes[7] & 0x0f) | 0x40;
                 bytes[8] = (bytes[8] & 0x3f) | 0x80;
-                host.writeMemory(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return RPC_S_OK;
             },
         },
@@ -201,7 +195,7 @@ export function createRpcFunctions(host){
                 view.setUint16(6, Number((ticks >> 48n) & 0x0fffn) | 0x1000, true);
                 bytes[8] = (bytes[8] & 0x3f) | 0x80;
                 bytes[10] |= 0x01;
-                host.writeMemory(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return RPC_S_OK;
             },
         },
@@ -217,29 +211,14 @@ export function createRpcFunctions(host){
         UuidFromStringA: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([text, out])=>{
-                if ((text >>> 0) === 0)
-                {
-                    return uuidFromString(null, out);
-                }
-                let spelled;
-                try
-                {
-                    spelled = host.readCString?.(text >>> 0, UUID_STRING_LENGTH + 1) ?? '';
-                }
-                catch {
-                    return RPC_S_INVALID_STRING_UUID;
-                }
-                return uuidFromString(spelled, out);
-            },
+            handler: ([text, out])=>uuidFromText(text, out, false),
         },
 
         /** RPC_STATUS UuidFromStringW(RPC_WSTR StringUuid, UUID *Uuid) -- in UTF-16. */
         UuidFromStringW: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([text, out])=>uuidFromString((text >>> 0) === 0 ? null
-                : host.readWideString?.(text >>> 0) ?? '', out),
+            handler: ([text, out])=>uuidFromText(text, out, true),
         },
 
         /**

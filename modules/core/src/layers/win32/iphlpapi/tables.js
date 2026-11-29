@@ -18,7 +18,6 @@
  * the relay gives carrying no ICMP.
  */
 
-import { readToTerminator } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
 import { formatGuid } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
@@ -128,8 +127,7 @@ const TYPE_NAMES = { 6: 'ethernet', 24: 'loopback', 71: 'wireless', 131: 'tunnel
 
 /**
  * @typedef {Object} TablesHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(bytes: number) => number} [allocate]
  * @property {() => any[]} [sockets]  The socket layer's sockets, for the TCP and UDP tables.
  * @property {() => string} [hostName]
@@ -151,39 +149,13 @@ const TYPE_NAMES = { 6: 'ethernet', 24: 'loopback', 71: 'wireless', 131: 'tunnel
 export function createIphlpapiTables(host, model){
     const { interfaces, luidOf, interfaceRow, ifRow2, guidBytes } = model;
 
-    /** @param {number} address */
-    const readU32 = address=>new DataView(host.readMemory(address, 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(address, bytes);
-    };
-    /** @param {number} address */
-    const readLuid = address=>new DataView(host.readMemory(address, 8).slice().buffer)
-        .getBigUint64(0, true);
-    /** @param {number} address @param {bigint} luid */
-    const writeLuid = (address, luid)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigUint64(0, luid, true);
-        host.writeMemory(address, bytes);
-    };
+    const { guest } = host;
+    const { u32: readU32, set32: writeU32, u64: readLuid, set64: writeLuid } = guest;
 
     /** @param {number} address @param {number} limit characters */
-    const readAnsi = (address, limit = 512)=>String.fromCharCode(
-        ...readToTerminator(host, address, 1, limit).bytes);
+    const readAnsi = (address, limit = 512)=>guest.cstr(address, limit);
     /** @param {number} address @param {number} limit characters */
-    const readWide = (address, limit = 512)=>{
-        const bytes = readToTerminator(host, address, 2, limit).bytes.slice();
-        const view = new DataView(bytes.buffer);
-        let text = '';
-        for (let at = 0; at + 1 < bytes.length; at += 2)
-        {
-            text += String.fromCharCode(view.getUint16(at, true));
-        }
-        return text;
-    };
+    const readWide = (address, limit = 512)=>guest.wstr(address, limit * 2);
     /** @param {string} text */
     const ansiBytes = text=>Uint8Array.from([...text, '\0'], char=>char.charCodeAt(0) & 0xff);
 
@@ -270,7 +242,7 @@ export function createIphlpapiTables(host, model){
             writeU32(wholeAddress(size), bytes.length);
             return ERROR_INSUFFICIENT_BUFFER;
         }
-        host.writeMemory(wholeAddress(table), bytes);
+        guest.setBytes(wholeAddress(table), bytes);
         return NO_ERROR;
     };
 
@@ -285,8 +257,8 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
-        host.writeMemory(wholeAddress(at), bytes);
-        writeU32(wholeAddress(out), at);
+        guest.setBytes(at, bytes);
+        guest.setPtr(out, at);
         return NO_ERROR;
     };
 
@@ -532,7 +504,7 @@ export function createIphlpapiTables(host, model){
                 }
                 const opened = host.handles?.open('mib-change', { api }) ?? 0;
                 notifications.add(opened);
-                writeU32(wholeAddress(handle), opened);
+                guest.setIptr(handle, opened);
                 if ((initial & 0xff) !== 0 && !initialRefused)
                 {
                     initialRefused = true;
@@ -582,7 +554,7 @@ export function createIphlpapiTables(host, model){
             const view = new DataView(timedOut.buffer);
             view.setUint32(0, destination, false);
             view.setUint32(4, IP_REQ_TIMED_OUT, true);
-            host.writeMemory(wholeAddress(reply), timedOut);
+            guest.setBytes(wholeAddress(reply), timedOut);
             return { replies: 0, error: IP_REQ_TIMED_OUT };
         }
         const bytes = new Uint8Array(ECHO_REPLY);
@@ -592,10 +564,10 @@ export function createIphlpapiTables(host, model){
         view.setUint16(12, size, true);
         view.setUint32(16, (reply >>> 0) + ECHO_REPLY, true);
         view.setUint8(20, 128);
-        host.writeMemory(wholeAddress(reply), bytes);
+        guest.setBytes(wholeAddress(reply), bytes);
         if (size > 0 && (data >>> 0) !== 0)
         {
-            host.writeMemory(wholeAddress(reply) + ECHO_REPLY, host.readMemory(wholeAddress(data),
+            guest.setBytes(wholeAddress(reply) + ECHO_REPLY, guest.snapshot(wholeAddress(data),
                 size).slice());
         }
         return { replies: 1, error: 0 };
@@ -801,7 +773,7 @@ export function createIphlpapiTables(host, model){
                 }
                 for (let i = 0; i < n; i++)
                 {
-                    const wanted = host.readMemory(wholeAddress(destinations) + i * SOCKADDR_IN6,
+                    const wanted = guest.snapshot(wholeAddress(destinations) + i * SOCKADDR_IN6,
                         SOCKADDR_IN6).slice();
                     const sourceAt = pairs + i * 2 * SOCKADDR_IN6;
                     const destinationAt = sourceAt + SOCKADDR_IN6;
@@ -821,9 +793,9 @@ export function createIphlpapiTables(host, model){
                     view.setUint32(i * 8, at + sourceAt, true);
                     view.setUint32(i * 8 + 4, at + destinationAt, true);
                 }
-                host.writeMemory(wholeAddress(at), bytes);
-                writeU32(wholeAddress(out), at);
-                writeU32(wholeAddress(outCount), n);
+                guest.setBytes(at, bytes);
+                guest.setPtr(out, at);
+                writeU32(outCount, n);
                 return NO_ERROR;
             },
         },
@@ -978,7 +950,7 @@ export function createIphlpapiTables(host, model){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>((out >>> 0) === 0 ? ERROR_INVALID_PARAMETER
-                : (host.writeMemory(wholeAddress(out), ipStats()), NO_ERROR)),
+                : (guest.setBytes(wholeAddress(out), ipStats()), NO_ERROR)),
         },
         GetIpStatisticsEx: {
             argBytes: 8,
@@ -989,7 +961,7 @@ export function createIphlpapiTables(host, model){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>((out >>> 0) === 0 ? ERROR_INVALID_PARAMETER
-                : (host.writeMemory(wholeAddress(out), tcpStats()), NO_ERROR)),
+                : (guest.setBytes(wholeAddress(out), tcpStats()), NO_ERROR)),
         },
         GetTcpStatisticsEx: {
             argBytes: 8,
@@ -1000,7 +972,7 @@ export function createIphlpapiTables(host, model){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>((out >>> 0) === 0 ? ERROR_INVALID_PARAMETER
-                : (host.writeMemory(wholeAddress(out), udpStats()), NO_ERROR)),
+                : (guest.setBytes(wholeAddress(out), udpStats()), NO_ERROR)),
         },
         GetUdpStatisticsEx: {
             argBytes: 8,
@@ -1012,7 +984,7 @@ export function createIphlpapiTables(host, model){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>((out >>> 0) === 0 ? ERROR_INVALID_PARAMETER
-                : (host.writeMemory(wholeAddress(out), new Uint8Array(2 * 13 * 4)), NO_ERROR)),
+                : (guest.setBytes(wholeAddress(out), new Uint8Array(2 * 13 * 4)), NO_ERROR)),
         },
         /** MIB_ICMP_EX: messages, errors and 256 type counts, in then out. */
         GetIcmpStatisticsEx: {
@@ -1047,7 +1019,7 @@ export function createIphlpapiTables(host, model){
                     return 111;
                 }
                 view.setUint32(264, wholeAddress(out) + 268, true);
-                host.writeMemory(wholeAddress(out), bytes);
+                guest.setBytes(wholeAddress(out), bytes);
                 return NO_ERROR;
             },
         },
@@ -1078,7 +1050,7 @@ export function createIphlpapiTables(host, model){
                     writeU32(wholeAddress(size), bytes.length);
                     return 111;
                 }
-                host.writeMemory(wholeAddress(out), bytes);
+                guest.setBytes(wholeAddress(out), bytes);
                 return NO_ERROR;
             },
         },
@@ -1117,7 +1089,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
-                host.writeMemory(wholeAddress(out), forwardRow(route));
+                guest.setBytes(wholeAddress(out), forwardRow(route));
                 return NO_ERROR;
             },
         },
@@ -1131,7 +1103,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const sockaddr = new DataView(host.readMemory(wholeAddress(address),
+                const sockaddr = new DataView(guest.snapshot(wholeAddress(address),
                     8).slice().buffer);
                 if (sockaddr.getUint16(0, true) !== AF_INET)
                 {
@@ -1163,7 +1135,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const sockaddr = new DataView(host.readMemory(wholeAddress(destination),
+                const sockaddr = new DataView(guest.snapshot(wholeAddress(destination),
                     8).slice().buffer);
                 if (sockaddr.getUint16(0, true) !== AF_INET)
                 {
@@ -1176,11 +1148,11 @@ export function createIphlpapiTables(host, model){
                 }
                 const row = new Uint8Array(FORWARD_ROW2.SIZE);
                 forwardRow2(new DataView(row.buffer), 0, route);
-                host.writeMemory(wholeAddress(out), row);
+                guest.setBytes(wholeAddress(out), row);
                 const best = new Uint8Array(SOCKADDR_INET);
                 sockaddrInet(new DataView(best.buffer), 0,
                     /** @type {InterfaceModel} */ (byIndex(route.index)).address ?? 0);
-                host.writeMemory(wholeAddress(source), best);
+                guest.setBytes(wholeAddress(source), best);
                 return NO_ERROR;
             },
         },
@@ -1205,7 +1177,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_NOT_FOUND;
                 }
-                host.writeMemory(wholeAddress(row), ipInterfaceRow(one));
+                guest.setBytes(wholeAddress(row), ipInterfaceRow(one));
                 return NO_ERROR;
             },
         },
@@ -1219,7 +1191,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const sockaddr = new DataView(host.readMemory(wholeAddress(row), 8).slice().buffer);
+                const sockaddr = new DataView(guest.snapshot(wholeAddress(row), 8).slice().buffer);
                 const family = sockaddr.getUint16(0, true);
                 if (family !== AF_INET && family !== AF_INET6)
                 {
@@ -1236,7 +1208,7 @@ export function createIphlpapiTables(host, model){
                 }
                 const bytes = new Uint8Array(UNICAST_ROW.SIZE);
                 unicastRow(new DataView(bytes.buffer), 0, one);
-                host.writeMemory(wholeAddress(row), bytes);
+                guest.setBytes(wholeAddress(row), bytes);
                 return NO_ERROR;
             },
         },
@@ -1296,7 +1268,7 @@ export function createIphlpapiTables(host, model){
                     return ERROR_INVALID_PARAMETER;
                 }
                 const one = byLuid(readLuid(wholeAddress(luid)));
-                host.writeMemory(wholeAddress(guid),
+                guest.setBytes(wholeAddress(guid),
                     one ? guidBytes(one.guid) : new Uint8Array(16));
                 return one ? NO_ERROR : ERROR_FILE_NOT_FOUND;
             },
@@ -1359,7 +1331,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return 0;
                 }
-                host.writeMemory(wholeAddress(name), ansiBytes(nameOf(one)));
+                guest.setBytes(wholeAddress(name), ansiBytes(nameOf(one)));
                 return wholeAddress(name);
             },
         },
@@ -1379,7 +1351,7 @@ export function createIphlpapiTables(host, model){
                 }
                 const bytes = new Uint8Array(4);
                 new DataView(bytes.buffer).setUint32(0, maskOf(length >>> 0), false);
-                host.writeMemory(wholeAddress(mask), bytes);
+                guest.setBytes(wholeAddress(mask), bytes);
                 return NO_ERROR;
             },
         },
@@ -1406,7 +1378,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                host.writeMemory(wholeAddress(guid), guidBytes(value));
+                guest.setBytes(wholeAddress(guid), guidBytes(value));
                 return NO_ERROR;
             },
         },
@@ -1553,7 +1525,7 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_NOT_SUPPORTED;
         }
-        host.writeMemory(wholeAddress(out), make());
+        guest.setBytes(wholeAddress(out), make());
         return NO_ERROR;
     }
 
@@ -1580,7 +1552,7 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
-        host.writeMemory(wholeAddress(out), wide ? utf16z(text) : ansiBytes(text));
+        guest.setBytes(wholeAddress(out), wide ? utf16z(text) : ansiBytes(text));
         return NO_ERROR;
     }
 
@@ -1612,12 +1584,12 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        const text = formatGuid(host.readMemory(wholeAddress(guid), 16).slice());
+        const text = formatGuid(guest.snapshot(wholeAddress(guid), 16).slice());
         if ((length >>> 0) < text.length + 1)
         {
             return ERROR_INSUFFICIENT_BUFFER;
         }
-        host.writeMemory(wholeAddress(out), wide ? utf16z(text) : ansiBytes(text));
+        guest.setBytes(wholeAddress(out), wide ? utf16z(text) : ansiBytes(text));
         return NO_ERROR;
     }
 }

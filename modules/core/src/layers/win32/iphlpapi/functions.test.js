@@ -10,14 +10,14 @@ import {
     ADAPTER_ADDRESSES, ADAPTER_INFO, HARDWARE_ADDRESS, IFROW, IF_ROW2, PREFIX, UNICAST,
     createIphlpapiFunctions,
 } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {number} [localAddress] */
 function machine(localAddress){
     const memory = new Uint8Array(0x1000);
     const view = new DataView(memory.buffer);
     const fns = createIphlpapiFunctions({
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         ...(localAddress === undefined ? {} : { localAddress: ()=>localAddress }),
     });
     /** @param {number} address */
@@ -107,8 +107,7 @@ function wide(/** @type {number} */ localAddress){
     const freed = [];
     let next = 0x8000;
     const fns = createIphlpapiFunctions({
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         localAddress: ()=>localAddress,
         allocate: bytes=>{
             const at = next;
@@ -299,9 +298,7 @@ test('a 64-bit process\'s address-change request is cancelled through its wider 
     /** @type {number[]} */
     const signalled = [];
     const fns = createIphlpapiFunctions({
-        pointerSize: 8,
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory, 8),
         openEvent: ()=>0x44,
         signalEvent: handle=>signalled.push(handle),
     });

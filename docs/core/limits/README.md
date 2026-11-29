@@ -12,7 +12,8 @@ event, an error. Neither stops the program.
   vcruntime140 go, structured and C++ exceptions, floating-point arguments and results, and a window program's classes,
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
-  64 bits (`roadmap/x64.md`). A message's WPARAM and LPARAM keep 32 bits there. A run whose
+  64 bits (`roadmap/x64.md`), nor rpcrt4's runtime for a MIDL proxy/stub DLL and RPC stubs (its
+  `Ndr` entry points are not exported, so such a DLL fails to load). A message's WPARAM and LPARAM keep 32 bits there. A run whose
   first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64 without
   the file system's and the registry's redirection.
   A 64-bit image linked past 4 GiB with no relocations needs a 64-bit WebAssembly memory

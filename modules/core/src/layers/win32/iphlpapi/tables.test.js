@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createIphlpapiFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const SIZE = 0x10;
 const TABLE = 0x100;
@@ -27,8 +28,7 @@ function machine(sockets = []){
     const signalled = [];
     let lastError = 0xdeadbeef;
     const fns = /** @type {any} */ (createIphlpapiFunctions({
-        readMemory: (address, length)=>memory.slice(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         localAddress: ()=>0x0a560007,
         allocate: bytes=>{
             const at = next;

@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
-import { createFakeGuest, testAtWidths } from '../script/guest.fixture.js';
+import { createFakeGuest } from '../script/guest.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
 import {
     CLSID_JSCRIPT, IID_IACTIVESCRIPT, IID_IACTIVESCRIPTPARSE32, IID_IACTIVESCRIPTPARSE64,
     IID_IOBJECTSAFETY,
@@ -189,117 +190,120 @@ function setup(pointerSize){
 
 testAtWidths('a hosted script: initialized, parsed before it starts, run when it does',
     async pointerSize=>{
-    const t = setup(pointerSize);
-    const { guest, memory, script, site, states } = t;
-    const parse = await t.query(script, t.parseIid);
-    assert.notEqual(parse, 0);
-    assert.notEqual(await t.query(script, IID_IOBJECTSAFETY), 0);
-    assert.equal(await t.query(parse, IID_IUNKNOWN), await t.query(script, IID_IUNKNOWN));
+        const t = setup(pointerSize);
+        const { guest, memory, script, site, states } = t;
+        const parse = await t.query(script, t.parseIid);
+        assert.notEqual(parse, 0);
+        assert.notEqual(await t.query(script, IID_IOBJECTSAFETY), 0);
+        assert.equal(await t.query(parse, IID_IUNKNOWN), await t.query(script, IID_IUNKNOWN));
 
-    assert.equal(await guest.callMethod(parse, INIT_NEW, []), S_OK);
-    assert.equal(await guest.callMethod(parse, INIT_NEW, []), E_UNEXPECTED);
-    assert.equal(await guest.callMethod(script, SET_SCRIPT_SITE, [site.pointer]), S_OK);
-    assert.equal(site.refs, 2);
-    assert.deepEqual(states, [SCRIPTSTATE_INITIALIZED]);
-    assert.equal(await guest.callMethod(script, ADD_NAMED_ITEM, [t.wide('host'),
-        SCRIPTITEM_ISVISIBLE]), S_OK);
-    assert.equal(await guest.callMethod(script, ADD_NAMED_ITEM, [t.wide('globals'),
-        SCRIPTITEM_ISVISIBLE | SCRIPTITEM_GLOBALMEMBERS]), S_OK);
+        assert.equal(await guest.callMethod(parse, INIT_NEW, []), S_OK);
+        assert.equal(await guest.callMethod(parse, INIT_NEW, []), E_UNEXPECTED);
+        assert.equal(await guest.callMethod(script, SET_SCRIPT_SITE, [site.pointer]), S_OK);
+        assert.equal(site.refs, 2);
+        assert.deepEqual(states, [SCRIPTSTATE_INITIALIZED]);
+        assert.equal(await guest.callMethod(script, ADD_NAMED_ITEM, [t.wide('host'),
+            SCRIPTITEM_ISVISIBLE]), S_OK);
+        assert.equal(await guest.callMethod(script, ADD_NAMED_ITEM, [t.wide('globals'),
+            SCRIPTITEM_ISVISIBLE | SCRIPTITEM_GLOBALMEMBERS]), S_OK);
 
-    const queued = await t.parseText(parse,
-        'var count = 1;\nhost.Echo("hello " + count);\nfunction twice(n) { return n * 2; }');
-    assert.equal(queued.hr, S_OK);
-    assert.deepEqual(t.echoed, [], 'nothing runs before the script is started');
+        const queued = await t.parseText(parse,
+            'var count = 1;\nhost.Echo("hello " + count);\nfunction twice(n) { return n * 2; }');
+        assert.equal(queued.hr, S_OK);
+        assert.deepEqual(t.echoed, [], 'nothing runs before the script is started');
 
-    assert.equal(await guest.callMethod(script, SET_SCRIPT_STATE, [SCRIPTSTATE_STARTED]), S_OK);
-    assert.deepEqual(t.echoed, ['hello 1']);
-    assert.deepEqual(states, [SCRIPTSTATE_INITIALIZED, SCRIPTSTATE_STARTED]);
-    assert.ok(site.entered > 0 && site.entered === site.left);
-    const stateOut = guest.allocate(4);
-    await guest.callMethod(script, GET_SCRIPT_STATE, [stateOut]);
-    assert.equal(memory.u32(stateOut), SCRIPTSTATE_STARTED);
+        assert.equal(await guest.callMethod(script, SET_SCRIPT_STATE, [SCRIPTSTATE_STARTED]), S_OK);
+        assert.deepEqual(t.echoed, ['hello 1']);
+        assert.deepEqual(states, [SCRIPTSTATE_INITIALIZED, SCRIPTSTATE_STARTED]);
+        assert.ok(site.entered > 0 && site.entered === site.left);
+        const stateOut = guest.allocate(4);
+        await guest.callMethod(script, GET_SCRIPT_STATE, [stateOut]);
+        assert.equal(memory.u32(stateOut), SCRIPTSTATE_STARTED);
 
-    const value = await t.parseText(parse, 'twice(21)', { flags: SCRIPTTEXT_ISEXPRESSION });
-    assert.deepEqual(value, { hr: S_OK, value: 42 });
-    assert.deepEqual(await t.parseText(parse, 'Shout("hey")', { flags: SCRIPTTEXT_ISEXPRESSION }),
+        const value = await t.parseText(parse, 'twice(21)', { flags: SCRIPTTEXT_ISEXPRESSION });
+        assert.deepEqual(value, { hr: S_OK, value: 42 });
+        assert.deepEqual(await t.parseText(parse, 'Shout("hey")',
+            { flags: SCRIPTTEXT_ISEXPRESSION }),
         { hr: S_OK, value: 'hey!' });
-    // An item that is not visible lends its members but not its name.
-    assert.equal(await guest.callMethod(script, ADD_NAMED_ITEM, [t.wide('quiet'),
-        SCRIPTITEM_GLOBALMEMBERS]), S_OK);
-    assert.deepEqual(await t.parseText(parse, 'typeof quiet + typeof globals',
-        { flags: SCRIPTTEXT_ISEXPRESSION }), { hr: S_OK, value: 'undefinedobject' });
-    assert.deepEqual(await t.parseText(parse, 'new ActiveXObject("Test.Object").Name',
-        { flags: SCRIPTTEXT_ISEXPRESSION }), { hr: S_OK, value: 'made by CoCreateInstance' });
+        // An item that is not visible lends its members but not its name.
+        assert.equal(await guest.callMethod(script, ADD_NAMED_ITEM, [t.wide('quiet'),
+            SCRIPTITEM_GLOBALMEMBERS]), S_OK);
+        assert.deepEqual(await t.parseText(parse, 'typeof quiet + typeof globals',
+            { flags: SCRIPTTEXT_ISEXPRESSION }), { hr: S_OK, value: 'undefinedobject' });
+        assert.deepEqual(await t.parseText(parse, 'new ActiveXObject("Test.Object").Name',
+            { flags: SCRIPTTEXT_ISEXPRESSION }), { hr: S_OK, value: 'made by CoCreateInstance' });
 
-    // The program reaches the script's own functions and variables.
-    const { port, P, V } = t;
-    const out = guest.allocate(P);
-    assert.equal(await guest.callMethod(script, GET_SCRIPT_DISPATCH, [0, out]), S_OK);
-    const global = port.ptr(out);
-    const names = guest.allocate(P + 4);
-    port.setPtr(names, t.wide('twice'));
-    assert.equal(await guest.callMethod(global, GET_IDS_OF_NAMES, [0, names, 1, 0x409,
-        names + P]), S_OK);
-    const id = memory.i32(names + P);
-    // DISPPARAMS: two pointers, two counts.
-    const params = guest.allocate(2 * P + 8);
-    const arg = guest.allocate(V);
-    await guest.writeVariant(arg, 5);
-    port.setPtr(params, arg);
-    port.setPtr(params + P, 0);
-    memory.setU32(params + 2 * P, 1);
-    memory.setU32(params + 2 * P + 4, 0);
-    const result = guest.allocate(V);
-    assert.equal(await guest.callMethod(global, INVOKE, [id, 0, 0x409, 1, params, result, 0, 0]),
+        // The program reaches the script's own functions and variables.
+        const { port, P, V } = t;
+        const out = guest.allocate(P);
+        assert.equal(await guest.callMethod(script, GET_SCRIPT_DISPATCH, [0, out]), S_OK);
+        const global = port.ptr(out);
+        const names = guest.allocate(P + 4);
+        port.setPtr(names, t.wide('twice'));
+        assert.equal(await guest.callMethod(global, GET_IDS_OF_NAMES, [0, names, 1, 0x409,
+            names + P]), S_OK);
+        const id = memory.i32(names + P);
+        // DISPPARAMS: two pointers, two counts.
+        const params = guest.allocate(2 * P + 8);
+        const arg = guest.allocate(V);
+        await guest.writeVariant(arg, 5);
+        port.setPtr(params, arg);
+        port.setPtr(params + P, 0);
+        memory.setU32(params + 2 * P, 1);
+        memory.setU32(params + 2 * P + 4, 0);
+        const result = guest.allocate(V);
+        assert.equal(await guest.callMethod(global, INVOKE,
+            [id, 0, 0x409, 1, params, result, 0, 0]),
         S_OK);
-    assert.equal(guest.readVariant(result), 10);
+        assert.equal(guest.readVariant(result), 10);
 
-    // A script function handed to the program is called through DISPID_VALUE.
-    await t.parseText(parse, 'host.Keep(function (a, b) { return a + "-" + b; })');
-    const callback = t.kept().pointer;
-    const two = guest.allocate(2 * V);
-    await guest.writeVariant(two, 'y');
-    await guest.writeVariant(two + V, 'x');
-    port.setPtr(params, two);
-    memory.setU32(params + 2 * P, 2);
-    assert.equal(await guest.callMethod(callback, INVOKE, [0, 0, 0x409, 1, params, result, 0, 0]),
+        // A script function handed to the program is called through DISPID_VALUE.
+        await t.parseText(parse, 'host.Keep(function (a, b) { return a + "-" + b; })');
+        const callback = t.kept().pointer;
+        const two = guest.allocate(2 * V);
+        await guest.writeVariant(two, 'y');
+        await guest.writeVariant(two + V, 'x');
+        port.setPtr(params, two);
+        memory.setU32(params + 2 * P, 2);
+        assert.equal(await guest.callMethod(callback, INVOKE,
+            [0, 0, 0x409, 1, params, result, 0, 0]),
         S_OK);
-    assert.equal(guest.readVariant(result), 'x-y');
+        assert.equal(guest.readVariant(result), 'x-y');
 
-    // Closing lets every guest object go.
-    assert.equal(await guest.callMethod(script, CLOSE, []), S_OK);
-    assert.equal(site.refs, 1);
-    assert.equal(t.host.refs, 1);
-    assert.equal(t.globals.refs, 1);
-    assert.equal(t.made.refs, 1);
-    assert.deepEqual(states.at(-1), SCRIPTSTATE_CLOSED);
-    assert.equal(await guest.callMethod(parse, PARSE_SCRIPT_TEXT, [t.wide('1'), 0, 0, 0, 0, 0,
-        0, 0, 0]), E_UNEXPECTED);
-});
+        // Closing lets every guest object go.
+        assert.equal(await guest.callMethod(script, CLOSE, []), S_OK);
+        assert.equal(site.refs, 1);
+        assert.equal(t.host.refs, 1);
+        assert.equal(t.globals.refs, 1);
+        assert.equal(t.made.refs, 1);
+        assert.deepEqual(states.at(-1), SCRIPTSTATE_CLOSED);
+        assert.equal(await guest.callMethod(parse, PARSE_SCRIPT_TEXT, [t.wide('1'), 0, 0, 0, 0, 0,
+            0, 0, 0]), E_UNEXPECTED);
+    });
 
 testAtWidths('a script error goes to the site\'s OnScriptError, with its position',
     async pointerSize=>{
-    const t = setup(pointerSize);
-    const { guest, script, site } = t;
-    const parse = await t.query(script, t.parseIid);
-    await guest.callMethod(parse, INIT_NEW, []);
-    await guest.callMethod(script, SET_SCRIPT_SITE, [site.pointer]);
-    await guest.callMethod(script, SET_SCRIPT_STATE, [SCRIPTSTATE_STARTED]);
+        const t = setup(pointerSize);
+        const { guest, script, site } = t;
+        const parse = await t.query(script, t.parseIid);
+        await guest.callMethod(parse, INIT_NEW, []);
+        await guest.callMethod(script, SET_SCRIPT_SITE, [site.pointer]);
+        await guest.callMethod(script, SET_SCRIPT_STATE, [SCRIPTSTATE_STARTED]);
 
-    const runtime = await t.parseText(parse, 'var a = 1;\n  null.member;', { line: 10,
-        cookie: 77 });
-    assert.equal(runtime.hr, SCRIPT_E_REPORTED);
-    assert.deepEqual(t.errors[0], {
-        source: 'Microsoft JScript runtime error', description: 'Object expected',
-        scode: 0x800a138f | 0, context: 77, line: 11, column: 2, lineText: '  null.member;',
+        const runtime = await t.parseText(parse, 'var a = 1;\n  null.member;', { line: 10,
+            cookie: 77 });
+        assert.equal(runtime.hr, SCRIPT_E_REPORTED);
+        assert.deepEqual(t.errors[0], {
+            source: 'Microsoft JScript runtime error', description: 'Object expected',
+            scode: 0x800a138f | 0, context: 77, line: 11, column: 2, lineText: '  null.member;',
+        });
+
+        const syntax = await t.parseText(parse, 'var = 1;');
+        assert.equal(syntax.hr, SCRIPT_E_REPORTED);
+        assert.equal(t.errors[1].source, 'Microsoft JScript compilation error');
+        assert.equal(t.errors[1].scode, 0x800a03f2 | 0);
+        assert.equal(t.errors[1].description, 'Expected identifier');
     });
-
-    const syntax = await t.parseText(parse, 'var = 1;');
-    assert.equal(syntax.hr, SCRIPT_E_REPORTED);
-    assert.equal(t.errors[1].source, 'Microsoft JScript compilation error');
-    assert.equal(t.errors[1].scode, 0x800a03f2 | 0);
-    assert.equal(t.errors[1].description, 'Expected identifier');
-});
 
 testAtWidths('with no site, the caller\'s EXCEPINFO is filled', async pointerSize=>{
     const t = setup(pointerSize);

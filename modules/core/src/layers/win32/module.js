@@ -1186,11 +1186,6 @@ export function createWin32Module(){
                 NvAPI_Unload: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
             });
 
-            const readMemory = (/** @type {number} */ address, /** @type {number} */ length)=>
-                memory.readBytes(address, length);
-            const writeMemory = (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-                memory.writeBytes(address, bytes);
-            const readCString = guest.cstr;
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */
             const kernel32Export = name=>modules.find('kernel32.dll')?.addressOf?.(name) ?? 0;
             /** The C runtime image the program loaded (`CRT_IMAGES`), or null before it has one. */
@@ -1251,7 +1246,6 @@ export function createWin32Module(){
                     cpuRegisters.write(name, value >>> 0);
                 }
             };
-            const readWideString = guest.wstr;
 
             // The run's class table, which is also where RPC endpoints are
             // found: COM and RPC between processes meet in the one table, and
@@ -4838,8 +4832,7 @@ export function createWin32Module(){
 
                 // The adapters behind the sockets: one, on the network they reach.
                 'IPHLPAPI.dll': ()=>createIphlpapiFunctions({
-                    pointerSize,
-                    readMemory, writeMemory, localAddress: ()=>sockets.localAddress(),
+                    guest, localAddress: ()=>sockets.localAddress(),
                     // MIB tables the caller frees with FreeMibTable.
                     allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
                         .handler([0x40, bytes])),
@@ -6698,8 +6691,7 @@ export function createWin32Module(){
                 }),
 
                 'RPCRT4.dll': ()=>createRpcFunctions({
-                    guest, writeMemory, readCString, readMemory,
-                    readWideString: address=>readWideString(address, 1024 * 2),
+                    guest,
                     divergence: config?.divergence,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),

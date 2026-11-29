@@ -16,7 +16,6 @@
  * its memory starts past 4 GiB, so a pointer cut to a dword misses it.
  */
 
-import { test } from 'node:test';
 import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
@@ -541,15 +540,3 @@ export function createFakeGuest(size = 1 << 22, pointerSize = 4){
 
 /** @typedef {ReturnType<typeof createFakeGuest>} FakeGuest */
 
-/**
- * A test run at both widths, named with its width: the same body given a
- * 32-bit guest's pointer size, then a 64-bit one's.
- *
- * @param {string} name @param {(pointerSize: 4 | 8) => Promise<void>} body
- */
-export function testAtWidths(name, body){
-    for (const pointerSize of /** @type {const} */ ([4, 8]))
-    {
-        test(`${name}, ${pointerSize * 8}-bit`, ()=>body(pointerSize));
-    }
-}

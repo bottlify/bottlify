@@ -13,6 +13,7 @@
  * end.
  */
 
+import { test } from 'node:test';
 import { createAccessors } from '../../memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../../memory/internal/regions.js';
 import { createGuest } from './guest.js';
@@ -27,6 +28,19 @@ import { createGuest } from './guest.js';
  */
 export function guestOver(bytes, pointerSize = 4, ends = [], from = 0, at = 0){
     return createGuest(accessorsOver(bytes, ends, from, at), pointerSize);
+}
+
+/**
+ * A test run at both widths, named with its width: the same body given a
+ * 32-bit guest's pointer size, then a 64-bit one's.
+ *
+ * @param {string} name @param {(pointerSize: 4 | 8) => Promise<void> | void} body
+ */
+export function testAtWidths(name, body){
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        test(`${name}, ${pointerSize * 8}-bit`, ()=>body(pointerSize));
+    }
 }
 
 /**

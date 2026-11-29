@@ -27,10 +27,8 @@
  * a proxy of the interface points at, which is the DLL's own code.
  */
 
-import { formatGuid } from '../../../system/guid.js';
 import { HKEY_CLASSES_ROOT } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** CInterfaceStubVtbl: its header, then the IRpcStubBuffer vtable. */
 export const STUB_VTBL = Object.freeze({
@@ -61,42 +59,16 @@ const REG_SZ = 1;
  */
 
 /**
- * @typedef {Object} ProxyFileMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- */
-
-/**
  * Every interface a ProxyFileInfo list describes, in its order.
  *
- * @param {ProxyFileMemory} memory
+ * @param {import('../common/guest.js').Guest} guest
  * @param {number} list  The ProxyFileInfo ** a dlldata.c passes.
  * @returns {ProxiedInterface[]}
  */
-export function readProxyFiles(memory, list){
+export function readProxyFiles(guest, list){
+    const { u32, u16 } = guest;
     /** @param {number} at */
-    const u32 = at=>{
-        const bytes = memory.readMemory(wholeAddress(at), 4);
-        return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-    };
-    /** @param {number} at */
-    const u16 = at=>{
-        const bytes = memory.readMemory(wholeAddress(at), 2);
-        return bytes[0] | (bytes[1] << 8);
-    };
-    /** @param {number} at */
-    const cString = at=>{
-        let text = '';
-        for (let cursor = at; cursor !== 0 && text.length < 256; cursor++)
-        {
-            const byte = memory.readMemory(cursor, 1)[0];
-            if (byte === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(byte);
-        }
-        return text;
-    };
+    const cString = at=>(at === 0 ? '' : guest.cstr(at, 256));
 
     /** @type {ProxiedInterface[]} */
     const found = [];
@@ -118,7 +90,7 @@ export function readProxyFiles(memory, list){
             const stubVtbl = u32(stubs + entry * 4);
             const iidAt = u32(stubVtbl + STUB_VTBL.IID);
             found.push({
-                iid: formatGuid(memory.readMemory(iidAt, 16)),
+                iid: guest.guid(iidAt),
                 iidAt,
                 name: names === 0 ? '' : cString(u32(names + entry * 4)),
                 methods: u32(stubVtbl + STUB_VTBL.DISPATCH_TABLE_COUNT),
@@ -138,13 +110,13 @@ export function readProxyFiles(memory, list){
  * first interface's IID, which is what MIDL's dlldata.c registers when it is
  * built without a PROXY_CLSID.
  *
- * @param {ProxyFileMemory} memory @param {ProxiedInterface[]} interfaces
+ * @param {import('../common/guest.js').Guest} guest @param {ProxiedInterface[]} interfaces
  * @param {number} pclsid
  */
-export function factoryClass(memory, interfaces, pclsid){
+export function factoryClass(guest, interfaces, pclsid){
     if (pclsid !== 0)
     {
-        return formatGuid(memory.readMemory(pclsid, 16));
+        return guest.guid(pclsid);
     }
     return interfaces[0]?.iid ?? null;
 }

@@ -12,12 +12,9 @@
  * address, as a card is with no cable.
  *
  * @typedef {Object} IphlpapiHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {() => number} [localAddress]  The machine's IPv4 address, the
  *           first octet in the high byte; the loopback when it has no network.
- * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED and
- *           handles are laid out wider; absent, 4.
  * @property {(bytes: number) => number} [allocate]  Memory the caller frees
  *           with FreeMibTable (GetIfTable2's table); 0 when there is none.
  * @property {(address: number) => void} [free]
@@ -169,14 +166,8 @@ const ascii = text=>Uint8Array.from(text, char=>char.charCodeAt(0) & 0x7f);
 
 /** @param {IphlpapiHost} host */
 export function createIphlpapiFunctions(host){
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = host.readMemory(address, 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>host.writeMemory(address,
-        Uint8Array.of(value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff));
+    const { guest } = host;
+    const { u32: readU32, set32: writeU32 } = guest;
 
     /** The one adapter's record, laid out at `at`. @param {number} at */
     const adapter = at=>{
@@ -482,7 +473,7 @@ export function createIphlpapiFunctions(host){
         return row;
     };
 
-    const asynchronous = overlappedLayout(host.pointerSize);
+    const asynchronous = overlappedLayout(guest.pointerSize);
     /** The overlapped structures NotifyAddrChange left pending, for CancelIPChangeNotify. */
     /** @type {Map<number, number>} */
     const pendingChanges = new Map();
@@ -510,7 +501,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_DATA;
                 }
-                host.writeMemory(wholeAddress(row), filled);
+                guest.setBytes(wholeAddress(row), filled);
                 return NO_ERROR;
             },
         },
@@ -544,7 +535,7 @@ export function createIphlpapiFunctions(host){
                 {
                     view.setUint16(INTERFACE_INFO.NAME + at * 2, name.charCodeAt(at), true);
                 }
-                host.writeMemory(wholeAddress(table), record);
+                guest.setBytes(wholeAddress(table), record);
                 return NO_ERROR;
             },
         },
@@ -568,7 +559,7 @@ export function createIphlpapiFunctions(host){
                     writeU32(wholeAddress(size), ADAPTER_INFO.SIZE);
                     return ERROR_BUFFER_OVERFLOW;
                 }
-                host.writeMemory(wholeAddress(info), adapter(wholeAddress(info)));
+                guest.setBytes(wholeAddress(info), adapter(wholeAddress(info)));
                 return NO_ERROR;
             },
         },
@@ -620,7 +611,7 @@ export function createIphlpapiFunctions(host){
                     view.setUint32(base + 16, 0xffff, true);
                     view.setUint16(base + 22, MIB_IPADDR_PRIMARY, true);
                 });
-                host.writeMemory(wholeAddress(table), bytes);
+                guest.setBytes(wholeAddress(table), bytes);
                 return NO_ERROR;
             },
         },
@@ -673,7 +664,7 @@ export function createIphlpapiFunctions(host){
                     writeU32(wholeAddress(size), block.size);
                     return ERROR_BUFFER_OVERFLOW;
                 }
-                host.writeMemory(wholeAddress(addresses), block.build(wholeAddress(addresses)));
+                guest.setBytes(wholeAddress(addresses), block.build(wholeAddress(addresses)));
                 return NO_ERROR;
             },
         },
@@ -693,7 +684,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const named = host.readMemory(wholeAddress(row), 12);
+                const named = guest.snapshot(wholeAddress(row), 12);
                 const view = new DataView(named.buffer, named.byteOffset, 12);
                 const luid = view.getBigUint64(0, true);
                 const index = view.getUint32(8, true);
@@ -703,7 +694,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                host.writeMemory(wholeAddress(row), ifRow2(one));
+                guest.setBytes(wholeAddress(row), ifRow2(one));
                 return NO_ERROR;
             },
         },
@@ -731,8 +722,8 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
-                host.writeMemory(wholeAddress(at), bytes);
-                writeU32(wholeAddress(out), at);
+                guest.setBytes(at, bytes);
+                guest.setPtr(out, at);
                 return NO_ERROR;
             },
         },
@@ -762,7 +753,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const wanted = host.readMemory(wholeAddress(guid), 16);
+                const wanted = guest.snapshot(wholeAddress(guid), 16);
                 const one = interfaces().find(each=>guidBytes(each.guid)
                     .every((byte, i)=>byte === wanted[i]));
                 if (!one)
@@ -771,7 +762,7 @@ export function createIphlpapiFunctions(host){
                 }
                 const out = new Uint8Array(8);
                 new DataView(out.buffer).setBigUint64(0, luidOf(one), true);
-                host.writeMemory(wholeAddress(luid), out);
+                guest.setBytes(wholeAddress(luid), out);
                 return NO_ERROR;
             },
         },
@@ -831,11 +822,7 @@ export function createIphlpapiFunctions(host){
                 const opened = host.openEvent?.('ip-change') ?? 0;
                 if (wholeAddress(handle) !== 0)
                 {
-                    writeU32(wholeAddress(handle), opened);
-                    if (asynchronous.word === 8)
-                    {
-                        writeU32(wholeAddress(handle) + 4, 0);
-                    }
+                    guest.setIptr(handle, opened);
                 }
                 pendingChanges.set(wholeAddress(overlapped), opened);
                 // Pending as an overlapped call is: STATUS_PENDING in Internal,

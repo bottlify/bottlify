@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGuid } from '../../../system/guid.js';
 import { createClassTable } from '../ole32/remote.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { composeStringBinding, createMidl, parseStringBinding } from './midl.js';
 
 const IF_UUID = '{6B2F0C1E-3D4A-4E8B-9A51-2C7D10E348B6}';
@@ -47,20 +48,7 @@ function process(table, name){
         return String.fromCharCode(...memory.subarray(at, end));
     };
     const host = {
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            memory.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
-            memory.set(bytes, at);
-        },
-        readCString: text,
-        readWideString: (/** @type {number} */ at)=>{
-            let out = '';
-            for (let index = at; view.getUint16(index, true) !== 0; index += 2)
-            {
-                out += String.fromCharCode(view.getUint16(index, true));
-            }
-            return out;
-        },
+        guest: guestOver(memory),
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;
@@ -239,7 +227,7 @@ test('RpcStringBindingCompose and RpcBindingFromStringBinding make a binding, in
 
     assert.equal(where.call('RpcStringBindingComposeW', [0, where.putWide('ncalrpc'), 0,
         where.putWide('wide'), 0, out]), 0);
-    assert.equal(where.host.readWideString(where.view.getUint32(out, true)), 'ncalrpc:[wide]');
+    assert.equal(where.host.guest.wstr(where.view.getUint32(out, true)), 'ncalrpc:[wide]');
 
     const slot = where.host.allocate(4);
     assert.equal(where.call('RpcBindingFromStringBindingW', [where.putWide('ncalrpc:[wide]'),

@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { createFakeGuest, testAtWidths } from './guest.fixture.js';
+import { createFakeGuest } from './guest.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
 import { createDispatchServer, externalTarget } from './dispatch-server.js';
 import {
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPID_PROPERTYPUT,
@@ -148,30 +149,30 @@ testAtWidths('one COM object per script object while the guest holds it', async 
 
 testAtWidths('IDispatchEx: names by GetDispID, members walked by GetNextDispID',
     async pointerSize=>{
-    const { guest, server } = setup(pointerSize);
-    const { memory } = guest;
-    /** @type {Map<string, any>} */
-    const fields = new Map([['a', 1], ['b', 2]]);
-    let next = 0;
-    const pointer = server.export(fields, ()=>({
-        dispId: name=>(fields.has(name) ? [...fields.keys()].indexOf(name) + 1 : -1),
-        nameOf: id=>[...fields.keys()][id - 1] ?? null,
-        invoke: ()=>next++,
-        next: id=>(id === DISPID_STARTENUM ? 1 : id < fields.size ? id + 1 : -1),
-        remove: ()=>false,
-    }), IID_IDISPATCHEX);
-    const name = guest.sysAllocString('b');
-    const out = guest.allocate(16);
-    assert.equal(await guest.callMethod(pointer, GET_DISP_ID, [name, 0, out]), S_OK);
-    assert.equal(memory.i32(out), 2);
-    const names = [];
-    let id = DISPID_STARTENUM;
-    while (await guest.callMethod(pointer, GET_NEXT_DISP_ID, [1, id, out]) === S_OK)
-    {
-        id = memory.i32(out);
-        await guest.callMethod(pointer, GET_MEMBER_NAME, [id, out + 8]);
-        names.push(guest.readBstr(guest.guest.ptr(out + 8)));
-    }
-    assert.deepEqual(names, ['a', 'b']);
-    assert.equal(await guest.callMethod(pointer, GET_NEXT_DISP_ID, [1, 2, out]), S_FALSE);
-});
+        const { guest, server } = setup(pointerSize);
+        const { memory } = guest;
+        /** @type {Map<string, any>} */
+        const fields = new Map([['a', 1], ['b', 2]]);
+        let next = 0;
+        const pointer = server.export(fields, ()=>({
+            dispId: name=>(fields.has(name) ? [...fields.keys()].indexOf(name) + 1 : -1),
+            nameOf: id=>[...fields.keys()][id - 1] ?? null,
+            invoke: ()=>next++,
+            next: id=>(id === DISPID_STARTENUM ? 1 : id < fields.size ? id + 1 : -1),
+            remove: ()=>false,
+        }), IID_IDISPATCHEX);
+        const name = guest.sysAllocString('b');
+        const out = guest.allocate(16);
+        assert.equal(await guest.callMethod(pointer, GET_DISP_ID, [name, 0, out]), S_OK);
+        assert.equal(memory.i32(out), 2);
+        const names = [];
+        let id = DISPID_STARTENUM;
+        while (await guest.callMethod(pointer, GET_NEXT_DISP_ID, [1, id, out]) === S_OK)
+        {
+            id = memory.i32(out);
+            await guest.callMethod(pointer, GET_MEMBER_NAME, [id, out + 8]);
+            names.push(guest.readBstr(guest.guest.ptr(out + 8)));
+        }
+        assert.deepEqual(names, ['a', 'b']);
+        assert.equal(await guest.callMethod(pointer, GET_NEXT_DISP_ID, [1, 2, out]), S_FALSE);
+    });

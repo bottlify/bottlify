@@ -58,8 +58,6 @@ function guest(){
     const hive = createHive();
     const runtime = createRuntime({
         guest: guestOver(memory),
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
         allocate,
         free: address=>{
             freed.push(address);
