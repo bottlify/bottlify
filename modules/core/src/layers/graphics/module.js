@@ -659,6 +659,7 @@ export function createGraphicsModule(){
                     presentTo: device?.presentTo,
                     framePlayed: config?.framePlayed,
                     writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
+                    pointerSize: config?.pointerSize === 8 ? 8 : 4,
                     // Where the memory is shared the worker writes what it reads
                     // back in place, and says only where.
                     sharedMemory: ()=>memory.shared() ?? null,

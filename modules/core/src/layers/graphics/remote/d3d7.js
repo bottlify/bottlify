@@ -591,8 +591,9 @@ export function recordedDirect3D7(ddraw, services, transport){
  * The Direct3D 7 object that draws, over stand-ins of the program's surfaces
  * and a guest memory of only the bytes it was sent.
  *
- * @param {import('../d3d7/device.js').RenderServices} services  what the device
- *     is given but for memory: `writeMemory` is where pixels read back go
+ * @param {import('../d3d7/device.js').RenderServices & { pointerSize?: 4 | 8 }} services
+ *     what the device is given but for memory: `writeMemory` is where pixels read back go;
+ *     `pointerSize`, the process's (`connect.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number)
@@ -613,5 +614,5 @@ export function playedDirect3D7(services){
         watchWrites: memory.watch,
         writeMemory: memory.write,
         presenter: undefined,
-    }, createStandIns(memory)), { write: services.writeMemory });
+    }, createStandIns(memory)), { write: services.writeMemory, pointerSize: services.pointerSize });
 }

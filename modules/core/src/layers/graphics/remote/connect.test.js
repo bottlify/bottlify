@@ -288,7 +288,8 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
     assert.ok(message.rings.calls.data instanceof SharedArrayBuffer
         && message.rings.replies.data instanceof SharedArrayBuffer);
     assert.deepEqual(message.options, { vertexShaderVersion: { major: 2, minor: 0 },
-        gamma: true }, 'what crosses is the plain part, and whether the ramp shows');
+        gamma: true, pointerSize: 4 },
+    'what crosses is the plain part, whether the ramp shows and the process\'s width');
     end.dispose();
 });
 

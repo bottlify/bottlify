@@ -302,7 +302,8 @@ export function playedDirect3D(factory, services){
         // The ramp reaches the display through the recorded device, which
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
-    }), { write: services.writeMemory, borrow: services.borrow });
+    }), { write: services.writeMemory, borrow: services.borrow,
+        pointerSize: services.pointerSize });
     const { root } = played;
     return {
         ...played,

@@ -27,6 +27,7 @@ import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite } from './wire
 import { changedSpans, createCompared, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
+import { createPort, writeMade } from '../../../system/port.js';
 
 /**
  * The calls whose answer the played device holds back while it has too many
@@ -2745,6 +2746,8 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  * reads, watches, writes, and holds what it allocates (`createMirror`).
  *
  * @typedef {Object} PlayedMemory
+ * @property {import('../../../system/port.js').Port} guest  the mirror through the
+ *     guest memory port, at the process's width
  * @property {(address: number, length: number) => Uint8Array} read
  * @property {(address: number, length: number) => Uint8Array} window
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
@@ -2768,36 +2771,38 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  * @template {Record<string, any>} R
  * @param {(memory: PlayedMemory) => R} make
  * @param {{ write?: (address: number, bytes: Uint8Array) => void,
- *     borrow?: ReturnType<typeof import('./lending.js').createBorrower> }} [options]
+ *     borrow?: ReturnType<typeof import('./lending.js').createBorrower>,
+ *     pointerSize?: 4 | 8 }} [options]
  *     `write`, where what the device writes outside a call goes; `borrow`, where
- *     guest memory is shared, reads what the recording lent
+ *     guest memory is shared, reads what the recording lent; `pointerSize`, the
+ *     program's process's
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number) => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
  *     counts: () => OcclusionCount[] }}
  */
-export function playedOverMirror(make, { write, borrow } = {}){
-    const mirror = createMirror();
+export function playedOverMirror(make, { write, borrow, pointerSize = 4 } = {}){
+    /** Whether a call is being played: what it writes, the recorded one wrote too. */
+    let playing = false;
+    const mirror = createMirror({ forward: (address, bytes)=>{
+        if (!playing)
+        {
+            write?.(address, bytes);
+        }
+    } });
     /** The bytes of each allocation the device holds, by its address. @type {Map<number, number>} */
     const allocations = new Map();
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
-    /** Whether a call is being played: what it writes, the recorded one wrote too. */
-    let playing = false;
     const root = make({
-        read: mirror.read,
-        window: (address, length)=>mirror.window(address, length),
-        // Only what is sent writes the mirror, so it says what was written:
-        // the renderer uploads that, and compares nothing.
+        guest: createPort(mirror, pointerSize),
+        read: mirror.readBytes,
+        window: mirror.window,
+        // Only what is sent or the device writes is in the mirror, so it says
+        // what was written: the renderer uploads that, and compares nothing.
         watch: mirror.watch,
-        write: (address, bytes)=>{
-            mirror.write(address, bytes);
-            if (!playing)
-            {
-                write?.(address, bytes);
-            }
-        },
+        write: mirror.writeBytes,
         allocate: bytes=>{
             const address = /** @type {ReturnType<typeof createPlayer>} */ (player).allocate();
             if (address !== 0)
@@ -2818,7 +2823,7 @@ export function playedOverMirror(make, { write, borrow } = {}){
         hold: mirror.hold,
         release: mirror.release,
     });
-    const live = createPlayer({ root, ship: mirror.write, read: mirror.read, borrow });
+    const live = createPlayer({ root, ship: mirror.receive, read: mirror.readBytes, borrow });
     player = live;
     return {
         root,
@@ -2867,8 +2872,16 @@ export function playedOverMirror(make, { write, borrow } = {}){
  * its bytes from would stay, and every resource it let go of at an address it
  * never uses again. A page let go is made again, zeroed, from the few kept
  * for it.
+ *
+ * It is guest memory to the port (`system/port.js` PortMemory): a byte not
+ * sent, or let go of, reads as zero. Its writes are of two kinds: the bytes
+ * sent from the recording (`receive`), which the program's memory holds
+ * already, and the played device's own (`writeBytes` and the rest), which
+ * are also handed to `forward`, bytes the mirror reuses once it returns.
+ *
+ * @param {{ forward?: (address: number, bytes: Uint8Array) => void }} [options]
  */
-export function createMirror(){
+export function createMirror({ forward } = {}){
     const SIZE = 0x10000;
     /** Pages let go, kept to be made again rather than allocated: at most this many. */
     const SPARE = 64;
@@ -2932,46 +2945,125 @@ export function createMirror(){
         }
         return bytes;
     };
-    return {
-        /** @param {number} address @param {Uint8Array} bytes */
-        write(address, bytes){
-            if (bytes.length > 0)
+    /**
+     * A byte where it lies: 0 on a page never sent or let go of.
+     *
+     * @param {number} address
+     */
+    const byteAt = address=>{
+        const offset = address % SIZE;
+        return pages.get((address - offset) / SIZE)?.[offset] ?? 0;
+    };
+    /**
+     * The bytes copied out, zeros where no page holds them.
+     *
+     * @param {number} address @param {number} length @returns {Uint8Array}
+     */
+    const copyOf = (address, length)=>{
+        const out = new Uint8Array(length);
+        let done = 0;
+        while (done < length)
+        {
+            const at = address + done;
+            const offset = at % SIZE;
+            const take = Math.min(SIZE - offset, length - done);
+            const page = pages.get((at - offset) / SIZE);
+            if (page)
             {
-                stamp++;
-                const first = Math.floor(address / 0x1000);
-                const last = Math.floor((address + bytes.length - 1) / 0x1000);
-                const lastMiB = Math.floor(last / 256);
-                for (let mib = Math.floor(first / 256); mib <= lastMiB; mib++)
+                out.set(page.subarray(offset, offset + take), done);
+            }
+            done += take;
+        }
+        return out;
+    };
+    /**
+     * Bytes sent from the recording: the program's memory holds them already.
+     *
+     * @param {number} address @param {Uint8Array} bytes
+     */
+    const receive = (address, bytes)=>{
+        if (bytes.length > 0)
+        {
+            stamp++;
+            const first = Math.floor(address / 0x1000);
+            const last = Math.floor((address + bytes.length - 1) / 0x1000);
+            const lastMiB = Math.floor(last / 256);
+            for (let mib = Math.floor(first / 256); mib <= lastMiB; mib++)
+            {
+                let own = stamps.get(mib);
+                if (!own)
                 {
-                    let own = stamps.get(mib);
-                    if (!own)
-                    {
-                        own = new Uint32Array(LATEST + 16);
-                        stamps.set(mib, own);
-                    }
-                    const base = mib * 256;
-                    const low = Math.max(first, base) - base;
-                    const high = Math.min(last, base + 255) - base;
-                    own.fill(stamp, low, high + 1);
-                    for (let large = low >>> 4; large <= high >>> 4; large++)
-                    {
-                        reached += own[LATEST + large] === 0 ? 1 : 0;
-                        own[LATEST + large] = stamp;
-                    }
+                    own = new Uint32Array(LATEST + 16);
+                    stamps.set(mib, own);
+                }
+                const base = mib * 256;
+                const low = Math.max(first, base) - base;
+                const high = Math.min(last, base + 255) - base;
+                own.fill(stamp, low, high + 1);
+                for (let large = low >>> 4; large <= high >>> 4; large++)
+                {
+                    reached += own[LATEST + large] === 0 ? 1 : 0;
+                    own[LATEST + large] = stamp;
                 }
             }
-            let done = 0;
-            while (done < bytes.length)
-            {
-                const at = address + done;
-                const offset = at % SIZE;
-                const take = Math.min(SIZE - offset, bytes.length - done);
-                // Most writes lie in one page: set whole, no view of a part.
-                pageOf((at - offset) / SIZE).set(take === bytes.length ? bytes
-                    : bytes.subarray(done, done + take), offset);
-                done += take;
-            }
+        }
+        let done = 0;
+        while (done < bytes.length)
+        {
+            const at = address + done;
+            const offset = at % SIZE;
+            const take = Math.min(SIZE - offset, bytes.length - done);
+            // Most writes lie in one page: set whole, no view of a part.
+            pageOf((at - offset) / SIZE).set(take === bytes.length ? bytes
+                : bytes.subarray(done, done + take), offset);
+            done += take;
+        }
+    };
+    /** A scalar's bytes on their way to `ownWrite`, by its length. */
+    const scalar = new Uint8Array(4);
+    const scalars = [scalar, scalar.subarray(0, 1), scalar.subarray(0, 2), scalar, scalar];
+    /** The device's own bytes, handed on. @param {number} address @param {Uint8Array} bytes */
+    const ownWrite = (address, bytes)=>{
+        receive(address, bytes);
+        forward?.(address, bytes);
+    };
+    /** @param {number} address @param {number} value @param {1 | 2 | 4} length */
+    const writeScalar = (address, value, length)=>{
+        for (let at = 0; at < length; at++)
+        {
+            scalar[at] = value >>> at * 8;
+        }
+        ownWrite(address, scalars[length]);
+    };
+    return {
+        receive,
+        readU8: byteAt,
+        /** @param {number} address */
+        readU16: address=>{
+            const offset = address % SIZE;
+            const page = offset < SIZE - 1 ? pages.get((address - offset) / SIZE) : undefined;
+            return page ? page[offset] | page[offset + 1] << 8
+                : byteAt(address) | byteAt(address + 1) << 8;
         },
+        /** @param {number} address */
+        readU32: address=>{
+            const offset = address % SIZE;
+            const page = offset < SIZE - 3 ? pages.get((address - offset) / SIZE) : undefined;
+            return (page ? page[offset] | page[offset + 1] << 8 | page[offset + 2] << 16
+                | page[offset + 3] << 24 : byteAt(address) | byteAt(address + 1) << 8
+                | byteAt(address + 2) << 16 | byteAt(address + 3) << 24) >>> 0;
+        },
+        readBytes: copyOf,
+        writeBytes: ownWrite,
+        /** @param {number} address @param {number} value */
+        writeU8: (address, value)=>writeScalar(address, value, 1),
+        /** @param {number} address @param {number} value */
+        writeU16: (address, value)=>writeScalar(address, value, 2),
+        /** @param {number} address @param {number} value */
+        writeU32: (address, value)=>writeScalar(address, value, 4),
+        /** @param {number} address @param {number} value @param {number} length */
+        fillBytes: (address, value, length)=>writeMade(ownWrite, address, length,
+            chunk=>void chunk.fill(value)),
         /**
          * A watch over a range, as the engine's (`watchWrites`): its `take`
          * answers the pages written since its own last look at them, every
@@ -3089,24 +3181,6 @@ export function createMirror(){
         },
         /** The bytes of every 64 KiB page ever written: what it would hold if it let go of none. */
         reached: ()=>reached * SIZE,
-        /** @param {number} address @param {number} length @returns {Uint8Array} */
-        read(address, length){
-            const out = new Uint8Array(length);
-            let done = 0;
-            while (done < length)
-            {
-                const at = address + done;
-                const offset = at % SIZE;
-                const take = Math.min(SIZE - offset, length - done);
-                const page = pages.get((at - offset) / SIZE);
-                if (page)
-                {
-                    out.set(page.subarray(offset, offset + take), done);
-                }
-                done += take;
-            }
-            return out;
-        },
         /**
          * The bytes in place when they lie in one page that holds them, a
          * copy otherwise: a window, which its reader copies from before the
@@ -3114,10 +3188,10 @@ export function createMirror(){
          *
          * @param {number} address @param {number} length @returns {Uint8Array}
          */
-        window(address, length){
+        window: (address, length)=>{
             const offset = address % SIZE;
             const page = offset + length <= SIZE ? pages.get((address - offset) / SIZE) : undefined;
-            return page ? page.subarray(offset, offset + length) : this.read(address, length);
+            return page ? page.subarray(offset, offset + length) : copyOf(address, length);
         },
     };
 }

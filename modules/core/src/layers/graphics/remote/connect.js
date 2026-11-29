@@ -397,6 +397,8 @@ function join(worker, connection){
  * @param {() => void} [options.framePlayed]  where this thread shows no frames (no
  *     `presentTo`): told each time the worker has played one of its presents, where
  *     its frame ends for the journal
+ * @param {4 | 8} [options.pointerSize]  the process's, which its roots' twins read its
+ *     memory at
  * @param {number} [options.source]  the process this connection's roots draw for: its
  *     frames say so, for the screen composed of every process's picture
  * @param {(address: number, bytes: Uint8Array) => void} [options.writeMemory]
@@ -419,7 +421,7 @@ function join(worker, connection){
 export function connectGraphicsWorker(options){
     const { worker, device, presentTo, framePlayed, writeMemory, sharedMemory, memoryGrown,
         adoptMemory, divergence, lost,
-        failed, source, maxFrameLatency } = options;
+        failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
     let mayBlock = /** @type {boolean | null} */ (null);
     /** @type {{ texture: any, view: any, width: number, height: number, format: string } | null} */
@@ -596,7 +598,8 @@ export function connectGraphicsWorker(options){
             // graphics worker of a run with 512 MB of guest memory held as
             // much garbage again, and a phone's page was killed for it. A root
             // that does not lend has its read-backs written here, as bytes.
-            worker.postMessage({ type: 'root', id, api, options: plainOf(services), rings,
+            const plain = { ...plainOf(services), pointerSize };
+            worker.postMessage({ type: 'root', id, api, options: plain, rings,
                 memory: lending ? memory : null, lending, source, frameLatency: maxFrameLatency,
                 cache: joined && served
                     ? { shared: joined.shared, segments: joined.segments, ...served } : null });

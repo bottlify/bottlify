@@ -47,15 +47,17 @@ flowchart TB
 - **What the graphics thread keeps of the program's memory.** Each twin reads the bytes it was
   sent out of a mirror of guest memory in 64 KiB pages (`remote/replay.js` `createMirror`),
   addressed whole as the wire sends an address (a 64-bit process's memory past 4 GiB is its
-  own, not the low dword's page), which keeps a page only while memory the twin holds lies on it - a resource's storage it
-  allocated, a DirectDraw surface Direct3D 7 described to it - or while a write reached it in the
-  last two batches; every other page is let go between batches. A resource's bytes are read at a
-  later batch than the one that sent them (a buffer unlocked at load and drawn from later, a target
-  the program wrote, uploaded at its next draw); everything else is read with the call it came
-  with. So what the mirror holds is the twin's live resources, not everything the program ever
-  sent: a resource let go of, or a surface DirectDraw gave back, takes its pages with it. Every
-  twin is made over the mirror the same way (`playedOverMirror`), and the memory report counts it
-  as `heaps.mirror`.
+  own, not the low dword's page) and read by the twin through the guest memory port at the
+  process's width; what the twin writes there itself is handed on to the program outside a call
+  (pixels read back), what the recording sent is not. It keeps a page only while memory the twin
+  holds lies on it - a resource's storage it allocated, a DirectDraw surface Direct3D 7 described
+  to it - or while a write reached it in the last two batches; every other page is let go between
+  batches. A resource's bytes are read at a later batch than the one that sent them (a buffer
+  unlocked at load and drawn from later, a target the program wrote, uploaded at its next draw);
+  everything else is read with the call it came with. So what the mirror holds is the twin's live
+  resources, not everything the program ever sent: a resource let go of, or a surface DirectDraw
+  gave back, takes its pages with it. Every twin is made over the mirror the same way
+  (`playedOverMirror`), and the memory report counts it as `heaps.mirror`.
 - **Texels a device keeps.** Every device keeps the texels it holds past the call that made them
   in one texel store (`internal/texel-store.js`): a body handed over is readable at once, in
   place, and moves into the run's cache (Cellar) under the root's own names once the cache grants

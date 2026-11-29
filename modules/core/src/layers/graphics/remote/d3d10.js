@@ -135,9 +135,10 @@ export function recordedDirect3D10(factory, options, transport){
  *
  * @param {(options: import('../d3d10/device.js').DeviceOptions) => any} factory
  * @param {import('../d3d10/device.js').DeviceOptions & { writeMemory?: (address: number,
- *     bytes: Uint8Array) => void }} options  what the factory is given but for guest memory,
- *     which is the mirror's: `writeMemory` is where what the played device writes outside a
- *     call goes -- a staging resource read back, which the program waits for
+ *     bytes: Uint8Array) => void, pointerSize?: 4 | 8 }} options  what the factory is given
+ *     but for guest memory, which is the mirror's: `writeMemory` is where what the played
+ *     device writes outside a call goes -- a staging resource read back, which the program
+ *     waits for; `pointerSize`, the process's (`connect.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     counts: () => import('./replay.js').OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -165,5 +166,5 @@ export function playedDirect3D10(factory, options){
             writeMemory: memory.write,
             watchWrites: memory.watch,
         },
-    }), { write: options.writeMemory });
+    }), { write: options.writeMemory, pointerSize: options.pointerSize });
 }

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { loopbackDirect3D } from './loopback.js';
 import { SWEEP_SLICE, createMirror, createPlayer, withMirrored } from './replay.js';
+import { createPort } from '../../../system/port.js';
 import { OP, SECTION, WAIT, createWriter } from './wire.js';
 import { answeredByRenderer, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
@@ -681,9 +682,9 @@ test('a structure that held another device\'s object reads as holding none', ()=
 test('the mirror keeps what is written to it across its pages, and zero elsewhere', ()=>{
     const mirror = createMirror();
     const bytes = Uint8Array.from({ length: 300 }, (_, index)=>index & 0xff);
-    mirror.write(0x1ff80, bytes);
-    assert.deepEqual([...mirror.read(0x1ff80, 300)], [...bytes]);
-    assert.deepEqual([...mirror.read(0x1ff70, 0x10)], new Array(0x10).fill(0));
+    mirror.receive(0x1ff80, bytes);
+    assert.deepEqual([...mirror.readBytes(0x1ff80, 300)], [...bytes]);
+    assert.deepEqual([...mirror.readBytes(0x1ff70, 0x10)], new Array(0x10).fill(0));
     assert.equal(mirror.bytes(), 2 * 0x10000, 'the two 64 KiB pages the write reached');
 });
 
@@ -697,58 +698,93 @@ test('the mirror holds and watches a 64-bit process\'s memory past 4 GiB apart f
     const high = 2 ** 32 + low;
     const lowWatch = mirror.watch(low, 0x200);
     const highWatch = mirror.watch(high, 0x200);
-    mirror.write(low, Uint8Array.of(1, 2, 3));
+    mirror.receive(low, Uint8Array.of(1, 2, 3));
     assert.deepEqual(highWatch.take(high, 0x200), [], 'a write below 4 GiB is not one above');
     assert.deepEqual(lowWatch.take(low, 0x200), [low >>> 12]);
-    mirror.write(high + 0x7e, Uint8Array.of(4, 5, 6, 7));
+    mirror.receive(high + 0x7e, Uint8Array.of(4, 5, 6, 7));
     assert.deepEqual(highWatch.take(high, 0x200),
         [Math.floor(high / 4096), Math.floor(high / 4096) + 1],
         'the two pages past 4 GiB the write reached, by their whole numbers');
     assert.deepEqual(lowWatch.take(low, 0x200), []);
-    assert.deepEqual([...mirror.read(low, 3)], [1, 2, 3]);
-    assert.deepEqual([...mirror.read(high, 3)], [0, 0, 0]);
+    assert.deepEqual([...mirror.readBytes(low, 3)], [1, 2, 3]);
+    assert.deepEqual([...mirror.readBytes(high, 3)], [0, 0, 0]);
     assert.deepEqual([...mirror.window(high + 0x7e, 4)], [4, 5, 6, 7]);
-    assert.deepEqual([...mirror.read(high + 0x7c, 8)], [0, 0, 4, 5, 6, 7, 0, 0],
+    assert.deepEqual([...mirror.readBytes(high + 0x7c, 8)], [0, 0, 4, 5, 6, 7, 0, 0],
         'read across the page edge past 4 GiB');
     mirror.hold(high, 0x200);
     mirror.settle();
     mirror.settle();
     mirror.settle();
-    assert.deepEqual([...mirror.read(high + 0x7e, 4)], [4, 5, 6, 7], 'held past 4 GiB');
-    assert.deepEqual([...mirror.read(low, 3)], [0, 0, 0], 'the page below, not held, let go');
+    assert.deepEqual([...mirror.readBytes(high + 0x7e, 4)], [4, 5, 6, 7], 'held past 4 GiB');
+    assert.deepEqual([...mirror.readBytes(low, 3)], [0, 0, 0], 'the page below, not held, let go');
+});
+
+test('the mirror is guest memory to the port: every width read and written where it lies and'
+    + ' across a page\'s edge, the device\'s own writes forwarded, the bytes sent not', ()=>{
+    /** @type {[number, number[]][]} */
+    const forwarded = [];
+    const mirror = createMirror({ forward: (address, bytes)=>{
+        forwarded.push([address, [...bytes]]);
+    } });
+    const port = createPort(mirror, 8);
+    const edge = 2 ** 32 + 0x1fffe;
+    mirror.receive(edge - 2, Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8));
+    assert.equal(port.u8(edge), 3);
+    assert.equal(port.u16(edge), 0x0403, 'across the edge');
+    assert.equal(port.u32(edge - 2), 0x04030201);
+    assert.equal(port.u32(edge), 0x06050403, 'across the edge');
+    assert.equal(port.u64(edge - 2), 0x0807060504030201n);
+    assert.equal(port.u32(0x5000), 0, 'never sent: zero');
+    assert.deepEqual(forwarded, [], 'what was sent is the program\'s already');
+    const watch = mirror.watch(edge - 2, 16);
+    watch.take(edge - 2, 16);
+    port.set32(edge, 0xaabbccdd);
+    port.set16(edge - 2, 0x1122);
+    port.set8(edge + 4, 0x33);
+    port.setPtr(edge + 8, 2 ** 40 + 5);
+    port.fill(edge + 16, 0x44, 3);
+    assert.deepEqual([...port.view(edge - 2, 21)], [0x22, 0x11, 0xdd, 0xcc, 0xbb, 0xaa, 0x33, 8,
+        0, 0, 5, 0, 0, 0, 0, 1, 0, 0, 0x44, 0x44, 0x44]);
+    assert.equal(port.ptr(edge + 8), 2 ** 40 + 5);
+    assert.deepEqual(forwarded, [[edge, [0xdd, 0xcc, 0xbb, 0xaa]], [edge - 2, [0x22, 0x11]],
+        [edge + 4, [0x33]], [edge + 8, [5, 0, 0, 0, 0, 1, 0, 0]], [edge + 16, [0x44, 0x44, 0x44]]],
+    'the device\'s own writes, each as it was made');
+    const page = Math.floor(edge / 4096);
+    assert.deepEqual(watch.take(edge - 2, 16), [page, page + 1], 'and watched');
 });
 
 test('the mirror lets go of a page no hold lies on and no write reached since the settle before'
     + ' the last, and keeps one a hold lies on however long ago it was written', ()=>{
     const mirror = createMirror();
-    mirror.write(0x10000, Uint8Array.of(1, 2, 3));
-    mirror.write(0x30000, Uint8Array.of(4));
-    mirror.write(0x90000, Uint8Array.of(8));
+    mirror.receive(0x10000, Uint8Array.of(1, 2, 3));
+    mirror.receive(0x30000, Uint8Array.of(4));
+    mirror.receive(0x90000, Uint8Array.of(8));
     // Held twice over one page and across two: let go of once, still held.
     mirror.hold(0x9fff0, 0x20);
     mirror.hold(0x90000, 1);
     mirror.settle();
-    mirror.write(0x30000, Uint8Array.of(5));
+    mirror.receive(0x30000, Uint8Array.of(5));
     mirror.settle();
-    assert.deepEqual([...mirror.read(0x10000, 3)], [1, 2, 3],
+    assert.deepEqual([...mirror.readBytes(0x10000, 3)], [1, 2, 3],
         'a page written in the batch before the last is still held');
-    mirror.write(0x50000, Uint8Array.of(6));
+    mirror.receive(0x50000, Uint8Array.of(6));
     mirror.release(0x90000, 1);
     mirror.settle();
-    assert.deepEqual([...mirror.read(0x10000, 3)], [0, 0, 0], 'let go: it reads as never sent');
-    assert.deepEqual([...mirror.read(0x30000, 1)], [5]);
-    assert.deepEqual([...mirror.read(0x50000, 1)], [6]);
-    assert.deepEqual([...mirror.read(0x90000, 1)], [8], 'a page a hold lies on is kept');
+    assert.deepEqual([...mirror.readBytes(0x10000, 3)], [0, 0, 0],
+        'let go: it reads as never sent');
+    assert.deepEqual([...mirror.readBytes(0x30000, 1)], [5]);
+    assert.deepEqual([...mirror.readBytes(0x50000, 1)], [6]);
+    assert.deepEqual([...mirror.readBytes(0x90000, 1)], [8], 'a page a hold lies on is kept');
     assert.equal(mirror.bytes(), 3 * 0x10000);
     assert.equal(mirror.reached(), 4 * 0x10000, 'every page ever written');
     mirror.release(0x9fff0, 0x20);
     mirror.settle();
     mirror.settle();
-    assert.deepEqual([...mirror.read(0x90000, 1)], [0], 'let go of once nothing holds it');
+    assert.deepEqual([...mirror.readBytes(0x90000, 1)], [0], 'let go of once nothing holds it');
     assert.equal(mirror.bytes(), 0);
     // A page made again from one let go starts as zeros.
-    mirror.write(0x70002, Uint8Array.of(7));
-    assert.deepEqual([...mirror.read(0x70000, 4)], [0, 0, 7, 0]);
+    mirror.receive(0x70002, Uint8Array.of(7));
+    assert.deepEqual([...mirror.readBytes(0x70000, 4)], [0, 0, 7, 0]);
 });
 
 /**
@@ -824,7 +860,7 @@ test('the mirror\'s watches take what watches asking each page take, over seeded
             {
                 const address = below(1 << 12) * 4096 + below(4096);
                 const length = 1 + below(below(3) === 0 ? 1 << 18 : 300);
-                mirror.write(address, new Uint8Array(length));
+                mirror.receive(address, new Uint8Array(length));
                 reference.write(address, length);
             }
             else
@@ -1552,17 +1588,17 @@ test('a mirror says what it holds of the heap: its pages, the pages kept to be m
     const mirror = createMirror();
     assert.deepEqual(mirror.figures(), { held: 0, pages: 0, spare: 0, stampBytes: 0, reached: 0 },
         'nothing written: nothing held');
-    mirror.write(0x1fff0, new Uint8Array(0x20));
-    mirror.write(0x50000, Uint8Array.of(1));
+    mirror.receive(0x1fff0, new Uint8Array(0x20));
+    mirror.receive(0x50000, Uint8Array.of(1));
     // Each MiB written has its 256 4 KiB pages' stamps and its sixteen 64 KiB pages' latest,
     // 4 bytes each.
     const stampBytes = (256 + 16) * 4;
     assert.deepEqual(mirror.figures(), { held: 3 * 0x10000 + stampBytes, pages: 3, spare: 0,
         stampBytes, reached: 3 * 0x10000 });
     mirror.settle();
-    mirror.write(0x50000, Uint8Array.of(2));
+    mirror.receive(0x50000, Uint8Array.of(2));
     mirror.settle();
-    mirror.write(0x50000, Uint8Array.of(3));
+    mirror.receive(0x50000, Uint8Array.of(3));
     mirror.settle();
     // The two pages of the first write were let go and kept to be made again: still held.
     assert.deepEqual(mirror.figures(), { held: 3 * 0x10000 + stampBytes, pages: 1, spare: 2,

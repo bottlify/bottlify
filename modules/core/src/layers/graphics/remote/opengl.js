@@ -83,9 +83,10 @@ export function recordedOpengl(factory, services, transport){
  * The root that draws, over a guest memory of only the bytes it was sent.
  *
  * @param {(services: import('../opengl/root.js').OpenglRootServices) => any} factory
- * @param {import('../opengl/root.js').OpenglRootServices} services  what the factory
- *     is given but for memory, which is the mirror's: `writeMemory` is where what the
- *     played contexts write outside a call goes, and nothing does today
+ * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8 }} services
+ *     what the factory is given but for memory, which is the mirror's: `writeMemory` is where
+ *     what the played contexts write outside a call goes, and nothing does today;
+ *     `pointerSize`, the process's (`connect.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number)
@@ -101,5 +102,5 @@ export function playedOpengl(factory, services){
         writeMemory: memory.write,
         allocate: memory.allocate,
         free: memory.free,
-    }), { write: services.writeMemory });
+    }), { write: services.writeMemory, pointerSize: services.pointerSize });
 }
