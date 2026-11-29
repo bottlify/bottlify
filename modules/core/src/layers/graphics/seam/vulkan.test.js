@@ -34,7 +34,7 @@ function harness(){
     const f = createFixture();
     const seam = createVulkanSeam({
         graphics: { create: ()=>f.vulkan },
-        memory: f.memory,
+        guest: f.guest,
         divergence: (api, detail)=>f.divergences.push(`${api}: ${detail}`),
     });
     const builder = createBuilder();
@@ -102,14 +102,14 @@ test('vkGetDeviceProcAddr answers device-level names only', ()=>{
     const out = f.out();
     seam.library.vkCreateInstance.handler([f.put(VkInstanceCreateInfo, {}), 0, out]);
     const count = f.out();
-    f.memory.writeMemory(count, new Uint8Array([1, 0, 0, 0]));
+    f.guest.setBytes(count, new Uint8Array([1, 0, 0, 0]));
     seam.library.vkEnumeratePhysicalDevices.handler([f.u32(out), count, out]);
     const physical = f.u32(out);
     const queue = f.alloc(24);
-    f.memory.writeMemory(queue + 16, new Uint8Array([1, 0, 0, 0]));
+    f.guest.setBytes(queue + 16, new Uint8Array([1, 0, 0, 0]));
     const info = f.alloc(40);
-    f.memory.writeMemory(info + 12, new Uint8Array([1, 0, 0, 0]));
-    f.memory.writeMemory(info + 16, new Uint8Array([
+    f.guest.setBytes(info + 12, new Uint8Array([1, 0, 0, 0]));
+    f.guest.setBytes(info + 16, new Uint8Array([
         queue & 0xff, (queue >>> 8) & 0xff, (queue >>> 16) & 0xff, queue >>> 24]));
     assert.equal(seam.library.vkCreateDevice.handler([physical, info, 0, out]), VkResult.SUCCESS);
     const device = f.u32(out);
@@ -128,7 +128,7 @@ test('the runtime is built on the first call, and the diagnostics say what was a
                 return f.vulkan;
             },
         },
-        memory: f.memory,
+        guest: f.guest,
     });
     assert.equal(created, 0);
     assert.deepEqual(seam.diagnostics(), { placed: 0, objects: {}, unimplemented: {} });

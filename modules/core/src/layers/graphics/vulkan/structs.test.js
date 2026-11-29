@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from './structs.js';
 import { layoutOf } from '../../../system/layout.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @typedef {{ size: number, align: number }} Shape */
 
@@ -422,86 +423,69 @@ test('the same declarations in a 64-bit process: pointers and size_t are eight b
 
 // --- the readers and writers ---
 
-/** @param {number} [size] */
-function createMemory(size = 0x1000){
-    const bytes = new Uint8Array(size);
-    return {
-        bytes,
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>bytes.subarray(address, address + length),
-        /** @param {number} address @param {Uint8Array} source */
-        writeMemory: (address, source)=>bytes.set(source, address),
-    };
+/**
+ * The port over a test's bytes; `window` replaced where a test watches the reads.
+ *
+ * @param {import('../../memory/pointers.fixture.js').Access} [overrides]
+ */
+function createMemory(overrides = {}){
+    const bytes = new Uint8Array(0x1000);
+    return { bytes, guest: portOver(bytes, overrides) };
 }
 
-test('a 64-bit value is written low word first and read back whole', ()=>{
-    const memory = createMemory();
-    S.writeU64(memory, 0x10, 0x1_2345_6789);
-    assert.deepEqual([...memory.bytes.subarray(0x10, 0x18)],
-        [0x89, 0x67, 0x45, 0x23, 0x01, 0, 0, 0]);
-    assert.equal(S.readU64(memory, 0x10), 0x1_2345_6789);
+test('two stack words are one 64-bit value, the low word\'s high bit not its sign', ()=>{
     assert.equal(S.joinU64(0x2345_6789, 1), 0x1_2345_6789);
-    // The high bit of the low word must not sign-extend into the high word.
-    S.writeU64(memory, 0x20, 0xffff_ffff);
-    assert.equal(S.readU64(memory, 0x20), 0xffff_ffff);
-    assert.equal(S.readU32(memory, 0x24), 0);
-});
-
-test('a float shares its four bytes with a dword', ()=>{
-    const memory = createMemory();
-    S.writeF32(memory, 0x40, 1.5);
-    assert.equal(S.readU32(memory, 0x40), 0x3fc00000);
-    assert.equal(S.readF32(memory, 0x40), 1.5);
-    assert.equal(S.readI32(memory, 0x40), 0x3fc00000);
-    S.writeU32(memory, 0x44, 0xffffffff);
-    assert.equal(S.readI32(memory, 0x44), -1);
+    assert.equal(S.joinU64(0xffff_ffff, 0), 0xffff_ffff);
 });
 
 test('strings: a fixed field is NUL-padded, and a pointer array reads each name', ()=>{
-    const memory = createMemory();
-    memory.bytes.fill(0xaa, 0x100, 0x200);
-    S.writeFixedString(memory, 0x100, 'VK_KHR_surface', 256);
-    assert.equal(S.readCString(memory, 0x100), 'VK_KHR_surface');
-    assert.equal(memory.bytes[0x100 + 14], 0);
-    assert.equal(memory.bytes[0x1ff], 0, 'the whole field was written');
+    const { bytes, guest } = createMemory();
+    bytes.fill(0xaa, 0x100, 0x200);
+    S.writeFixedString(guest, 0x100, 'VK_KHR_surface', 256);
+    assert.equal(S.readCString(guest, 0x100), 'VK_KHR_surface');
+    assert.equal(bytes[0x100 + 14], 0);
+    assert.equal(bytes[0x1ff], 0, 'the whole field was written');
     // Longer than the field: truncated, and still terminated.
-    S.writeFixedString(memory, 0x300, 'abcdefgh', 4);
-    assert.equal(S.readCString(memory, 0x300), 'abc');
+    S.writeFixedString(guest, 0x300, 'abcdefgh', 4);
+    assert.equal(S.readCString(guest, 0x300), 'abc');
 
-    memory.bytes.set(new TextEncoder().encode('one\0two\0'), 0x400);
-    S.writeU32(memory, 0x500, 0x400);
-    S.writeU32(memory, 0x504, 0x404);
-    assert.deepEqual(S.readStringArray(memory, 2, 0x500), ['one', 'two']);
-    assert.equal(S.readCString(memory, 0), '', 'a null pointer is the empty string');
+    bytes.set(new TextEncoder().encode('one\0two\0'), 0x400);
+    guest.set32(0x500, 0x400);
+    guest.set32(0x504, 0x404);
+    assert.deepEqual(S.readStringArray(guest, 2, 0x500), ['one', 'two']);
+    assert.equal(S.readCString(guest, 0), '', 'a null pointer is the empty string');
 });
 
 test('a name ending just short of the end of its memory is read without reading past it', ()=>{
     // Past the end lies another allocation, or nothing: memory refuses a read
     // that runs into it, as the memory layer refuses one past a region's end.
-    const memory = createMemory();
-    const end = memory.bytes.length;
-    const read = memory.readMemory;
-    memory.readMemory = (address, length)=>{
-        assert.ok(address + length <= end, `read of ${length} bytes at 0x${address.toString(16)}`
-            + ' runs past the end of memory');
-        return read(address, length);
-    };
+    const end = 0x1000;
+    /** @type {Uint8Array} */
+    let held = new Uint8Array(0);
+    const { bytes, guest } = createMemory({
+        window: (address, length)=>{
+            assert.ok(address + length <= end, `read of ${length} bytes at `
+                + `0x${address.toString(16)} runs past the end of memory`);
+            return held.subarray(address, address + length);
+        },
+    });
+    held = bytes;
     const name = new TextEncoder().encode('VK_KHR_win32_surface\0');
     const at = end - 8 - name.length;
-    memory.bytes.set(name, at);
-    assert.equal(S.readCString(memory, at), 'VK_KHR_win32_surface');
+    bytes.set(name, at);
+    assert.equal(S.readCString(guest, at), 'VK_KHR_win32_surface');
 });
 
 test('a rectangle and an extent go through their nested offsets', ()=>{
-    const memory = createMemory();
-    S.writeU32(memory, 0x10, -3 >>> 0);
-    S.writeU32(memory, 0x14, 7);
-    S.writeExtent2D(memory, 0x18, { width: 640, height: 480 });
-    assert.deepEqual(S.readRect2D(memory, 0x10), { x: -3, y: 7, width: 640, height: 480 });
-    assert.deepEqual(S.readU32Array(memory, 0x18, 2), [640, 480]);
-    S.writeU64(memory, 0x20, 5);
-    S.writeU64(memory, 0x28, 6);
-    assert.deepEqual(S.readU64Array(memory, 0x20, 2), [5, 6]);
-    S.writeF32(memory, 0x30, 0.25);
-    assert.deepEqual(S.readF32Array(memory, 0x30, 1), [0.25]);
+    const { guest } = createMemory();
+    guest.set32(0x10, -3 >>> 0);
+    guest.set32(0x14, 7);
+    S.writeExtent2D(guest, 0x18, { width: 640, height: 480 });
+    assert.deepEqual(S.readRect2D(guest, 0x10), { x: -3, y: 7, width: 640, height: 480 });
+    assert.deepEqual(S.readU32Array(guest, 0x18, 2), [640, 480]);
+    guest.set64(0x20, 5);
+    guest.set64(0x28, 6);
+    assert.deepEqual(S.readU64Array(guest, 0x20, 2), [5, 6]);
+    guest.setF32(0x30, 0.25);
+    assert.deepEqual(S.readF32Array(guest, 0x30, 1), [0.25]);
 });

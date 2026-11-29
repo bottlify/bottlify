@@ -19,8 +19,8 @@
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createVulkan } from './runtime.js';
-import { readU32, readU64, writeF32, writeU32, writeU64 } from './structs.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** Where the fixture's memory starts: a program never hands out address zero. */
 const RAM_BASE = 0x00100000;
@@ -39,13 +39,7 @@ export const f32 = value=>({ f32: value });
  */
 export function createFixture(options = {}){
     const ram = new Uint8Array(RAM_SIZE);
-    const memory = {
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>ram.subarray(address - RAM_BASE,
-            address - RAM_BASE + length),
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>ram.set(bytes, address - RAM_BASE),
-    };
+    const guest = portOver(ram, {}, 4, RAM_BASE);
     let next = RAM_BASE + 0x1000;
 
     const gpu = createFakeDevice();
@@ -59,7 +53,7 @@ export function createFixture(options = {}){
     const resolutions = [];
 
     const vulkan = createVulkan({
-        ...memory,
+        guest,
         backend: ()=>{
             backend ??= createBackend({
                 scratches: testScratch,
@@ -103,15 +97,15 @@ export function createFixture(options = {}){
             }
             if (typeof value === 'number')
             {
-                writeU32(memory, at + offset, value);
+                guest.set32(at + offset, value);
             }
             else if ('u64' in value)
             {
-                writeU64(memory, at + offset, value.u64);
+                guest.set64(at + offset, value.u64);
             }
             else
             {
-                writeF32(memory, at + offset, value.f32);
+                guest.setF32(at + offset, value.f32);
             }
         }
         return at;
@@ -127,14 +121,14 @@ export function createFixture(options = {}){
     /** @param {readonly number[]} values @returns {number} an array of dwords */
     const u32s = values=>{
         const at = alloc(Math.max(4, values.length * 4));
-        values.forEach((value, index)=>writeU32(memory, at + index * 4, value));
+        values.forEach((value, index)=>guest.set32(at + index * 4, value));
         return at;
     };
 
     /** @param {readonly number[]} values @returns {number} an array of qwords */
     const u64s = values=>{
         const at = alloc(Math.max(8, values.length * 8));
-        values.forEach((value, index)=>writeU64(memory, at + index * 8, value));
+        values.forEach((value, index)=>guest.set64(at + index * 8, value));
         return at;
     };
 
@@ -142,7 +136,7 @@ export function createFixture(options = {}){
     const str = value=>{
         const encoded = new TextEncoder().encode(`${value}\0`);
         const at = alloc(encoded.length);
-        memory.writeMemory(at, encoded);
+        guest.setBytes(at, encoded);
         return at;
     };
 
@@ -181,7 +175,7 @@ export function createFixture(options = {}){
         presented,
         divergences,
         resolutions,
-        memory,
+        guest,
         alloc,
         put,
         putAt,
@@ -191,9 +185,9 @@ export function createFixture(options = {}){
         strs,
         call,
         /** @param {number} address */
-        u32: address=>readU32(memory, address),
+        u32: address=>guest.u32(address),
         /** @param {number} address */
-        u64: address=>readU64(memory, address),
+        u64: address=>Number(guest.u64(address)),
         /** An out-parameter slot. */
         out: ()=>alloc(8),
     };

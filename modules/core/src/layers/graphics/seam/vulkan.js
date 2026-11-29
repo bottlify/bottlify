@@ -27,11 +27,12 @@
 
 import { COMMANDS } from '../vulkan/commands.js';
 import { readCString } from '../vulkan/structs.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * @typedef {Object} VulkanSeamOptions
  * @property {{ create: (name: string, options?: unknown) => VulkanRuntime }} graphics
- * @property {import('../vulkan/structs.js').GuestMemory} memory
+ * @property {import('../../../system/port.js').Port} guest  the guest's memory
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {(width: number, height: number) => void} [resolution]
  */
@@ -57,7 +58,7 @@ import { readCString } from '../vulkan/structs.js';
 /**
  * @param {VulkanSeamOptions} options
  */
-export function createVulkanSeam({ graphics, memory, divergence, resolution }){
+export function createVulkanSeam({ graphics, guest, divergence, resolution }){
     /** @type {VulkanRuntime | null} */
     let runtime = null;
     const vulkan = ()=>{
@@ -78,7 +79,7 @@ export function createVulkanSeam({ graphics, memory, divergence, resolution }){
     const addressOf = name=>traps.get(name) ?? 0;
 
     /** @param {number} pName @returns {string} */
-    const nameAt = pName=>((pName >>> 0) === 0 ? '' : readCString(memory, pName >>> 0, 256));
+    const nameAt = pName=>readCString(guest, wholeAddress(pName), 256);
 
     /**
      * The two commands that answer with addresses. They are the seam's own,

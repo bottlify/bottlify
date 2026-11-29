@@ -162,13 +162,6 @@
    "accessor u64": 1
   },
   "graphics/vulkan/structs.js": {
-   "accessor readF32": 1,
-   "accessor readI32": 1,
-   "accessor readU32": 1,
-   "accessor readU64": 1,
-   "accessor writeF32": 1,
-   "accessor writeU32": 1,
-   "accessor writeU64": 1,
    "string readCString": 1
   },
   "input/dinput/seam.js": {

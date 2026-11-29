@@ -22,7 +22,7 @@ import {
     VkMemoryHeapFlagBits, VkMemoryPropertyFlagBits, VkPresentModeKHR, VkQueueFlagBits, VkResult,
     GPU_FORMAT,
 } from './constants.js';
-import { VkPhysicalDeviceLimits, readU32, writeF32, writeU32, writeU64 } from './structs.js';
+import { VkPhysicalDeviceLimits } from './structs.js';
 
 /**
  * The part of the rendering backend the device level uses.
@@ -63,7 +63,7 @@ import { VkPhysicalDeviceLimits, readU32, writeF32, writeU32, writeU64 } from '.
  * Everything a command handler needs from outside the API.
  *
  * @typedef {Object} VulkanContext
- * @property {import('./structs.js').GuestMemory} memory
+ * @property {import('../../../system/port.js').Port} guest
  * @property {ReturnType<import('./handles.js').createHandles>} handles
  * @property {(detail: string) => void} diverge
  *           Where behaviour differs from the specification, said once per
@@ -90,7 +90,7 @@ import { VkPhysicalDeviceLimits, readU32, writeF32, writeU32, writeU64 } from '.
  * @returns {number} VkResult
  */
 export function enumerate(context, pCount, pArray, items, stride, write){
-    const { memory } = context;
+    const { guest } = context;
     if (pCount === 0)
     {
         context.diverge('an enumeration was asked to write its count through a null pointer');
@@ -98,16 +98,16 @@ export function enumerate(context, pCount, pArray, items, stride, write){
     }
     if (pArray === 0)
     {
-        writeU32(memory, pCount, items.length);
+        guest.set32(pCount, items.length);
         return VkResult.SUCCESS;
     }
-    const room = readU32(memory, pCount);
+    const room = guest.u32(pCount);
     const count = Math.min(room, items.length);
     for (let index = 0; index < count; index++)
     {
         write(pArray + index * stride, items[index]);
     }
-    writeU32(memory, pCount, count);
+    guest.set32(pCount, count);
     return count < items.length ? VkResult.INCOMPLETE : VkResult.SUCCESS;
 }
 
@@ -247,9 +247,9 @@ const LIMITS_F32 = new Set([
 /**
  * The limits, written where a program asked for them.
  *
- * @param {import('./structs.js').GuestMemory} memory @param {number} address
+ * @param {import('../../../system/port.js').Port} guest @param {number} address
  */
-export function writeLimits(memory, address){
+export function writeLimits(guest, address){
     for (const [name, offset] of Object.entries(VkPhysicalDeviceLimits))
     {
         if (name === 'SIZE')
@@ -261,15 +261,15 @@ export function writeLimits(memory, address){
         values.forEach((each, index)=>{
             if (LIMITS_U64.has(name))
             {
-                writeU64(memory, address + offset + index * 8, each);
+                guest.set64(address + offset + index * 8, each);
             }
             else if (LIMITS_F32.has(name))
             {
-                writeF32(memory, address + offset + index * 4, each);
+                guest.setF32(address + offset + index * 4, each);
             }
             else
             {
-                writeU32(memory, address + offset + index * 4, each);
+                guest.set32(address + offset + index * 4, each);
             }
         });
     }

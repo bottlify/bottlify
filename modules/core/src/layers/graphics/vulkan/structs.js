@@ -32,6 +32,7 @@
 
 import { layoutOf, struct, union } from '../../../system/layout.js';
 import { readToTerminator } from '../../win32/common/scan-windows.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /** @typedef {import('../../../system/layout.js').Declared} Declared */
 
@@ -412,66 +413,11 @@ export const VkGraphicsPipelineCreateInfo = at4([...HEAD, ['flags', 'u32'],
 
 // --- reading and writing ----------------------------------------------------
 
-/**
- * @typedef {Object} GuestMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- */
-
-const scratch = new DataView(new ArrayBuffer(8));
-
-/** @param {GuestMemory} memory @param {number} address @returns {number} */
-export function readU32(memory, address){
-    const bytes = memory.readMemory(address >>> 0, 4);
-    return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-}
-
-/** @param {GuestMemory} memory @param {number} address @returns {number} */
-export function readI32(memory, address){
-    return readU32(memory, address) | 0;
-}
-
-/** @param {GuestMemory} memory @param {number} address @returns {number} */
-export function readF32(memory, address){
-    scratch.setUint32(0, readU32(memory, address), true);
-    return scratch.getFloat32(0, true);
-}
-
-/**
- * A 64-bit value as a number. Handles and sizes this loader hands out are far
- * below 2^53, and a value above it is one the program did not get from here,
- * so it is read exactly rather than truncated and the caller's lookup fails
- * honestly.
- *
- * @param {GuestMemory} memory @param {number} address @returns {number}
- */
-export function readU64(memory, address){
-    return readU32(memory, address) + readU32(memory, address + 4) * 0x100000000;
-}
+/** @typedef {import('../../../system/port.js').Port} Port */
 
 /** @param {number} low @param {number} high @returns {number} two stack words as one */
 export function joinU64(low, high){
     return (low >>> 0) + (high >>> 0) * 0x100000000;
-}
-
-/** @param {GuestMemory} memory @param {number} address @param {number} value */
-export function writeU32(memory, address, value){
-    const word = value >>> 0;
-    memory.writeMemory(address >>> 0, new Uint8Array([
-        word & 0xff, (word >>> 8) & 0xff, (word >>> 16) & 0xff, (word >>> 24) & 0xff,
-    ]));
-}
-
-/** @param {GuestMemory} memory @param {number} address @param {number} value */
-export function writeF32(memory, address, value){
-    scratch.setFloat32(0, value, true);
-    writeU32(memory, address, scratch.getUint32(0, true));
-}
-
-/** @param {GuestMemory} memory @param {number} address @param {number} value */
-export function writeU64(memory, address, value){
-    writeU32(memory, address, value >>> 0);
-    writeU32(memory, address + 4, Math.floor(value / 0x100000000));
 }
 
 /**
@@ -479,80 +425,79 @@ export function writeU64(memory, address, value){
  * at the end of what the program allocated is not read past. Vulkan strings
  * are UTF-8; the names that matter here are ASCII.
  *
- * @param {GuestMemory} memory @param {number} address @param {number} [max]
+ * @param {Port} guest @param {number} address @param {number} [max]
  * @returns {string}
  */
-export function readCString(memory, address, max = 256){
-    if ((address >>> 0) === 0)
+export function readCString(guest, address, max = 256){
+    if (address === 0)
     {
         return '';
     }
-    return new TextDecoder().decode(readToTerminator({ view: memory.readMemory }, address, 1,
-        max).bytes);
+    return new TextDecoder().decode(readToTerminator(guest, address, 1, max).bytes);
 }
 
 /**
  * A string into a fixed field, NUL-padded to the field's width so that a
  * program reading the whole field finds nothing stale after the terminator.
  *
- * @param {GuestMemory} memory @param {number} address @param {string} value
+ * @param {Port} guest @param {number} address @param {string} value
  * @param {number} width
  */
-export function writeFixedString(memory, address, value, width){
+export function writeFixedString(guest, address, value, width){
     const field = new Uint8Array(width);
     field.set(new TextEncoder().encode(value).subarray(0, width - 1));
-    memory.writeMemory(address >>> 0, field);
+    guest.setBytes(wholeAddress(address), field);
 }
 
 /**
  * The array of string pointers behind an `enabled*Count`/`ppEnabled*Names`
  * pair.
  *
- * @param {GuestMemory} memory @param {number} count @param {number} array
+ * @param {Port} guest @param {number} count @param {number} array
  * @returns {string[]}
  */
-export function readStringArray(memory, count, array){
+export function readStringArray(guest, count, array){
     const names = [];
     for (let index = 0; index < count; index++)
     {
-        names.push(readCString(memory, readU32(memory, array + index * 4)));
+        names.push(readCString(guest, guest.ptr(array + index * guest.pointerSize)));
     }
     return names;
 }
 
-/** @param {GuestMemory} memory @param {number} address @param {number} count */
-export function readU32Array(memory, address, count){
-    return Array.from({ length: count }, (unused, index)=>readU32(memory, address + index * 4));
+/** @param {Port} guest @param {number} address @param {number} count */
+export function readU32Array(guest, address, count){
+    return Array.from({ length: count }, (unused, index)=>guest.u32(address + index * 4));
 }
 
-/** @param {GuestMemory} memory @param {number} address @param {number} count */
-export function readU64Array(memory, address, count){
-    return Array.from({ length: count }, (unused, index)=>readU64(memory, address + index * 8));
+/** @param {Port} guest @param {number} address @param {number} count */
+export function readU64Array(guest, address, count){
+    return Array.from({ length: count }, (unused, index)=>Number(guest.u64(address + index * 8)));
 }
 
-/** @param {GuestMemory} memory @param {number} address @param {number} count */
-export function readF32Array(memory, address, count){
-    return Array.from({ length: count }, (unused, index)=>readF32(memory, address + index * 4));
+/** @param {Port} guest @param {number} address @param {number} count */
+export function readF32Array(guest, address, count){
+    return guest.f32s(address, count, /** @type {number[]} */ (new Array(count)));
 }
 
 /**
- * @param {GuestMemory} memory @param {number} address
+ * @param {Port} guest @param {number} address
  * @returns {{ x: number, y: number, width: number, height: number }}
  */
-export function readRect2D(memory, address){
+export function readRect2D(guest, address){
     return {
-        x: readI32(memory, address + VkRect2D.offset + VkOffset2D.x),
-        y: readI32(memory, address + VkRect2D.offset + VkOffset2D.y),
-        width: readU32(memory, address + VkRect2D.extent + VkExtent2D.width),
-        height: readU32(memory, address + VkRect2D.extent + VkExtent2D.height),
+        x: guest.i32(address + VkRect2D.offset + VkOffset2D.x),
+        y: guest.i32(address + VkRect2D.offset + VkOffset2D.y),
+        width: guest.u32(address + VkRect2D.extent + VkExtent2D.width),
+        height: guest.u32(address + VkRect2D.extent + VkExtent2D.height),
     };
 }
 
 /**
- * @param {GuestMemory} memory @param {number} address
+ * @param {Port} guest @param {number} address
  * @param {{ width: number, height: number }} extent
  */
-export function writeExtent2D(memory, address, extent){
-    writeU32(memory, address + VkExtent2D.width, extent.width);
-    writeU32(memory, address + VkExtent2D.height, extent.height);
+export function writeExtent2D(guest, address, extent){
+    guest.set32(address + VkExtent2D.width, extent.width);
+    guest.set32(address + VkExtent2D.height, extent.height);
 }

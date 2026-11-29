@@ -1085,8 +1085,7 @@ export function createGraphicsModule(){
                 }),
                 /** @returns {any} */
                 vulkan: (/** @type {any} */ options)=>createVulkan({
-                    readMemory: services.readMemory,
-                    writeMemory: services.writeMemory,
+                    guest: services.guest,
                     backend: ()=>api.backend(),
                     screen: ()=>services.screen,
                     compressedTextures,

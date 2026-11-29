@@ -469,7 +469,7 @@ export function createGraphicsLibraries(
         factoryOptions: { windowClientSize: window=>windowClientSize?.(window) ?? screen() },
     }));
     const vulkan = built('vulkan-1.dll',
-        ()=>createVulkanSeam({ graphics, memory, divergence, resolution }));
+        ()=>createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution }));
     const d3d7 = built('DDRAW.dll', ()=>createDirect3D7Seam({
         publisher, memory, render, callGuest, currentThread, scratch, divergence,
         allocate: guestAllocate, allocateCode: guestAllocateCode, traps: new Set(guestTraps),

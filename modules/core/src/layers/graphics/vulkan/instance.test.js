@@ -22,7 +22,7 @@ import {
     VkExtensionProperties, VkFormatProperties, VkInstanceCreateInfo, VkMemoryHeap, VkMemoryType,
     VkPhysicalDeviceFeatures, VkPhysicalDeviceLimits, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceProperties, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
-    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, readCString, readF32,
+    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, readCString,
 } from './structs.js';
 import { createFixture, u64 } from './fixture.js';
 
@@ -49,7 +49,7 @@ function createInstance(f, extensions = [], apiVersion = VK_API_VERSION_1_0){
     const devices = f.out();
     if (result === VkResult.SUCCESS)
     {
-        f.memory.writeMemory(count, new Uint8Array([1, 0, 0, 0]));
+        f.guest.setBytes(count, new Uint8Array([1, 0, 0, 0]));
         assert.equal(f.call('vkEnumeratePhysicalDevices', instance, count, devices),
             VkResult.SUCCESS);
     }
@@ -66,20 +66,20 @@ test('extension enumeration: the count, then the array, then VK_INCOMPLETE when 
     // Room for one of the two: one is written, the count says one, and the
     // result says there were more.
     const one = f.alloc(VkExtensionProperties.SIZE);
-    f.memory.writeMemory(count, new Uint8Array([1, 0, 0, 0]));
+    f.guest.setBytes(count, new Uint8Array([1, 0, 0, 0]));
     assert.equal(f.call('vkEnumerateInstanceExtensionProperties', 0, count, one),
         VkResult.INCOMPLETE);
     assert.equal(f.u32(count), 1);
-    assert.equal(readCString(f.memory, one + VkExtensionProperties.extensionName),
+    assert.equal(readCString(f.guest, one + VkExtensionProperties.extensionName),
         'VK_KHR_surface');
     assert.equal(f.u32(one + VkExtensionProperties.specVersion), 25);
 
     const two = f.alloc(VkExtensionProperties.SIZE * 2);
-    f.memory.writeMemory(count, new Uint8Array([8, 0, 0, 0]));
+    f.guest.setBytes(count, new Uint8Array([8, 0, 0, 0]));
     assert.equal(f.call('vkEnumerateInstanceExtensionProperties', 0, count, two),
         VkResult.SUCCESS);
     assert.equal(f.u32(count), 2);
-    assert.equal(readCString(f.memory,
+    assert.equal(readCString(f.guest,
         two + VkExtensionProperties.SIZE + VkExtensionProperties.extensionName),
     'VK_KHR_win32_surface');
 
@@ -88,7 +88,7 @@ test('extension enumeration: the count, then the array, then VK_INCOMPLETE when 
         VkResult.ERROR_LAYER_NOT_PRESENT);
 
     // Zero room with a non-null array is INCOMPLETE too, with nothing written.
-    f.memory.writeMemory(count, new Uint8Array([0, 0, 0, 0]));
+    f.guest.setBytes(count, new Uint8Array([0, 0, 0, 0]));
     assert.equal(f.call('vkEnumerateInstanceExtensionProperties', 0, count, one),
         VkResult.INCOMPLETE);
     assert.equal(f.u32(count), 0);
@@ -138,7 +138,7 @@ test('one physical device, and the count protocol applies to it', ()=>{
     const count = f.out();
     assert.equal(f.call('vkEnumeratePhysicalDevices', instance, count, 0), VkResult.SUCCESS);
     assert.equal(f.u32(count), 1);
-    f.memory.writeMemory(count, new Uint8Array([0, 0, 0, 0]));
+    f.guest.setBytes(count, new Uint8Array([0, 0, 0, 0]));
     assert.equal(f.call('vkEnumeratePhysicalDevices', instance, count, f.out()),
         VkResult.INCOMPLETE);
     // Destroying the instance takes its device with it.
@@ -153,12 +153,12 @@ test('the physical device properties land at their 32-bit offsets', ()=>{
     const { physicalDevice } = createInstance(f);
     const at = f.alloc(VkPhysicalDeviceProperties.SIZE + 16);
     // A sentinel past the end, to show the write stops at SIZE.
-    f.memory.writeMemory(at + VkPhysicalDeviceProperties.SIZE, new Uint8Array([0xaa, 0xaa]));
+    f.guest.setBytes(at + VkPhysicalDeviceProperties.SIZE, new Uint8Array([0xaa, 0xaa]));
     f.call('vkGetPhysicalDeviceProperties', physicalDevice, at);
 
     const P = VkPhysicalDeviceProperties;
     assert.equal(f.u32(at + P.apiVersion), VK_API_VERSION_1_0);
-    assert.equal(readCString(f.memory, at + P.deviceName), 'the recording device');
+    assert.equal(readCString(f.guest, at + P.deviceName), 'the recording device');
     const limits = at + P.limits;
     const L = VkPhysicalDeviceLimits;
     assert.equal(f.u32(limits + L.maxImageDimension2D), 8192);
@@ -167,14 +167,14 @@ test('the physical device properties land at their 32-bit offsets', ()=>{
     assert.equal(f.u32(limits + L.minUniformBufferOffsetAlignment + 4), 0);
     assert.equal(f.u64(limits + L.nonCoherentAtomSize), 256);
     // A float, as a float.
-    assert.equal(readF32(f.memory, limits + L.maxSamplerAnisotropy), 16);
-    assert.equal(readF32(f.memory, limits + L.viewportBoundsRange + 4), 16383);
+    assert.equal(f.guest.f32(limits + L.maxSamplerAnisotropy), 16);
+    assert.equal(f.guest.f32(limits + L.viewportBoundsRange + 4), 16383);
     // An array of three.
     assert.equal(f.u32(limits + L.maxComputeWorkGroupSize + 8), 64);
     assert.equal(f.u32(limits + L.maxPushConstantsSize), 128);
     assert.equal(f.u32(limits + L.maxGeometryShaderInvocations), 0);
     assert.equal(f.u32(limits + L.standardSampleLocations), VK_TRUE);
-    assert.equal(f.memory.readMemory(at + P.SIZE, 2)[0], 0xaa, 'nothing past SIZE');
+    assert.equal(f.guest.view(at + P.SIZE, 2)[0], 0xaa, 'nothing past SIZE');
 });
 
 test('the features are honest: what WebGPU has is true and the rest is false', ()=>{
@@ -263,7 +263,7 @@ function createDevice(f, physicalDevice, options = {}){
         features = f.alloc(VkPhysicalDeviceFeatures.SIZE);
         for (const name of options.features)
         {
-            f.memory.writeMemory(features + VkPhysicalDeviceFeatures[name],
+            f.guest.setBytes(features + VkPhysicalDeviceFeatures[name],
                 new Uint8Array([1, 0, 0, 0]));
         }
     }
@@ -323,7 +323,7 @@ test('device extensions and layers enumerate like the instance ones', ()=>{
     const one = f.alloc(VkExtensionProperties.SIZE);
     assert.equal(f.call('vkEnumerateDeviceExtensionProperties', physicalDevice, 0, count, one),
         VkResult.SUCCESS);
-    assert.equal(readCString(f.memory, one), 'VK_KHR_swapchain');
+    assert.equal(readCString(f.guest, one), 'VK_KHR_swapchain');
     assert.equal(f.u32(one + VkExtensionProperties.specVersion), 70);
     assert.equal(f.call('vkEnumerateDeviceExtensionProperties', physicalDevice, f.str('L'),
         count, 0), VkResult.ERROR_LAYER_NOT_PRESENT);

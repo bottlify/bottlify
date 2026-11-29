@@ -20,12 +20,11 @@ import {
 } from './constants.js';
 import {
     PHYSICAL_DEVICE_FEATURES, VkApplicationInfo, VkDeviceCreateInfo, VkDeviceQueueCreateInfo,
-    VkExtensionProperties, VkExtent3D, VkFormatProperties, VkInstanceCreateInfo,
-    VkLayerProperties, VkMemoryHeap, VkMemoryType,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
+    VkExtensionProperties, VkExtent3D, VkFormatProperties, VkInstanceCreateInfo, VkLayerProperties,
+    VkMemoryHeap, VkMemoryType, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
     VkPhysicalDeviceSparseProperties, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
-    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, readStringArray, readU32, joinU64,
-    writeExtent2D, writeFixedString, writeU32, writeU64,
+    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, readStringArray, joinU64, writeExtent2D,
+    writeFixedString,
 } from './structs.js';
 import { COMMANDS } from './commands.js';
 import { createDevice } from './device.js';
@@ -59,7 +58,7 @@ import {
  * @param {import('./physical.js').VulkanContext} context
  */
 export function createInstanceCommands(context){
-    const { memory, handles } = context;
+    const { guest, handles } = context;
     const features = supportedFeatures(context.compressedTextures);
 
     /**
@@ -103,9 +102,9 @@ export function createInstanceCommands(context){
 
     /** @param {number} address @param {{ name: string, version: number }} extension */
     const writeExtension = (address, extension)=>{
-        writeFixedString(memory, address + VkExtensionProperties.extensionName, extension.name,
+        writeFixedString(guest, address + VkExtensionProperties.extensionName, extension.name,
             256);
-        writeU32(memory, address + VkExtensionProperties.specVersion, extension.version);
+        guest.set32(address + VkExtensionProperties.specVersion, extension.version);
     };
 
     /** @param {Readonly<Record<string, number>>} table */
@@ -121,7 +120,7 @@ export function createInstanceCommands(context){
     const missingFeatures = address=>((address === 0)
         ? []
         : PHYSICAL_DEVICE_FEATURES.filter((name, index)=>
-            readU32(memory, address + index * 4) !== 0 && !features.has(name)));
+            guest.u32(address + index * 4) !== 0 && !features.has(name)));
 
     const commands = {
         /**
@@ -130,28 +129,28 @@ export function createInstanceCommands(context){
          */
         vkCreateInstance: (/** @type {number[]} */ [pCreateInfo, , pInstance])=>{
             const info = pCreateInfo >>> 0;
-            const layers = readStringArray(memory,
-                readU32(memory, info + VkInstanceCreateInfo.enabledLayerCount),
-                readU32(memory, info + VkInstanceCreateInfo.ppEnabledLayerNames));
+            const layers = readStringArray(guest,
+                guest.u32(info + VkInstanceCreateInfo.enabledLayerCount),
+                guest.u32(info + VkInstanceCreateInfo.ppEnabledLayerNames));
             if (layers.length > 0)
             {
                 return VkResult.ERROR_LAYER_NOT_PRESENT;
             }
-            const extensions = readStringArray(memory,
-                readU32(memory, info + VkInstanceCreateInfo.enabledExtensionCount),
-                readU32(memory, info + VkInstanceCreateInfo.ppEnabledExtensionNames));
+            const extensions = readStringArray(guest,
+                guest.u32(info + VkInstanceCreateInfo.enabledExtensionCount),
+                guest.u32(info + VkInstanceCreateInfo.ppEnabledExtensionNames));
             if (extensions.some(name=>!(name in INSTANCE_EXTENSIONS)))
             {
                 return VkResult.ERROR_EXTENSION_NOT_PRESENT;
             }
-            const application = readU32(memory, info + VkInstanceCreateInfo.pApplicationInfo);
+            const application = guest.u32(info + VkInstanceCreateInfo.pApplicationInfo);
             let applicationName = '';
             if (application !== 0)
             {
                 // A 1.0 loader refuses a program built for a newer version:
                 // that is the specification's rule for 1.0, and the honest
                 // answer, since nothing above 1.0 is implemented here.
-                const apiVersion = readU32(memory, application + VkApplicationInfo.apiVersion);
+                const apiVersion = guest.u32(application + VkApplicationInfo.apiVersion);
                 if (apiVersion !== 0 && (versionMajor(apiVersion) > 1
                     || (versionMajor(apiVersion) === 1 && versionMinor(apiVersion) > 0)))
                 {
@@ -160,7 +159,7 @@ export function createInstanceCommands(context){
                         + ' implements 1.0 only');
                     return VkResult.ERROR_INCOMPATIBLE_DRIVER;
                 }
-                applicationName = readStringArray(memory, 1,
+                applicationName = readStringArray(guest, 1,
                     application + VkApplicationInfo.pApplicationName)[0];
             }
             /** @type {Instance} */
@@ -171,7 +170,7 @@ export function createInstanceCommands(context){
             const handle = handles.mintDispatchable(instance);
             instance.physicalDevice = handles.mintDispatchable(
                 /** @type {PhysicalDevice} */ ({ kind: 'physicalDevice', instance: handle }));
-            writeU32(memory, pInstance >>> 0, handle);
+            guest.set32(pInstance >>> 0, handle);
             return VkResult.SUCCESS;
         },
 
@@ -216,7 +215,7 @@ export function createInstanceCommands(context){
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
             return enumerate(context, pCount >>> 0, pDevices >>> 0, [instance.physicalDevice], 4,
-                (address, device)=>writeU32(memory, address, device));
+                (address, device)=>guest.set32(address, device));
         },
 
         /** void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*) */
@@ -227,19 +226,19 @@ export function createInstanceCommands(context){
             }
             const at = pProperties >>> 0;
             const P = VkPhysicalDeviceProperties;
-            writeU32(memory, at + P.apiVersion, VK_API_VERSION_1_0);
-            writeU32(memory, at + P.driverVersion, 1);
-            writeU32(memory, at + P.vendorID, 0);
-            writeU32(memory, at + P.deviceID, 0);
+            guest.set32(at + P.apiVersion, VK_API_VERSION_1_0);
+            guest.set32(at + P.driverVersion, 1);
+            guest.set32(at + P.vendorID, 0);
+            guest.set32(at + P.deviceID, 0);
             // There is one device, so how a program ranks it changes nothing;
             // discrete is the type nothing deprioritises.
-            writeU32(memory, at + P.deviceType, VkPhysicalDeviceType.DISCRETE_GPU);
+            guest.set32(at + P.deviceType, VkPhysicalDeviceType.DISCRETE_GPU);
             const adapter = context.adapter();
-            writeFixedString(memory, at + P.deviceName,
+            writeFixedString(guest, at + P.deviceName,
                 adapter?.description || adapter?.vendor || 'WebGPU', 256);
-            memory.writeMemory(at + P.pipelineCacheUUID, new Uint8Array(16));
-            writeLimits(memory, at + P.limits);
-            memory.writeMemory(at + P.sparseProperties,
+            guest.setBytes(at + P.pipelineCacheUUID, new Uint8Array(16));
+            writeLimits(guest, at + P.limits);
+            guest.setBytes(at + P.sparseProperties,
                 new Uint8Array(VkPhysicalDeviceSparseProperties.SIZE));
             return 0;
         },
@@ -250,7 +249,7 @@ export function createInstanceCommands(context){
             {
                 return 0;
             }
-            PHYSICAL_DEVICE_FEATURES.forEach((name, index)=>writeU32(memory,
+            PHYSICAL_DEVICE_FEATURES.forEach((name, index)=>guest.set32(
                 (pFeatures >>> 0) + index * 4, features.has(name) ? VK_TRUE : VK_FALSE));
             return 0;
         },
@@ -270,15 +269,15 @@ export function createInstanceCommands(context){
             enumerate(context, pCount >>> 0, pProperties >>> 0, [QUEUE_FAMILY],
                 VkQueueFamilyProperties.SIZE, (address, family)=>{
                     const Q = VkQueueFamilyProperties;
-                    writeU32(memory, address + Q.queueFlags, family.queueFlags);
-                    writeU32(memory, address + Q.queueCount, family.queueCount);
-                    writeU32(memory, address + Q.timestampValidBits, family.timestampValidBits);
+                    guest.set32(address + Q.queueFlags, family.queueFlags);
+                    guest.set32(address + Q.queueCount, family.queueCount);
+                    guest.set32(address + Q.timestampValidBits, family.timestampValidBits);
                     const granularity = address + Q.minImageTransferGranularity;
-                    writeU32(memory, granularity + VkExtent3D.width,
+                    guest.set32(granularity + VkExtent3D.width,
                         family.minImageTransferGranularity.width);
-                    writeU32(memory, granularity + VkExtent3D.height,
+                    guest.set32(granularity + VkExtent3D.height,
                         family.minImageTransferGranularity.height);
-                    writeU32(memory, granularity + VkExtent3D.depth,
+                    guest.set32(granularity + VkExtent3D.depth,
                         family.minImageTransferGranularity.depth);
                 });
             return 0;
@@ -295,18 +294,18 @@ export function createInstanceCommands(context){
             }
             const at = pProperties >>> 0;
             const M = VkPhysicalDeviceMemoryProperties;
-            memory.writeMemory(at, new Uint8Array(M.SIZE));
-            writeU32(memory, at + M.memoryTypeCount, MEMORY.types.length);
+            guest.setBytes(at, new Uint8Array(M.SIZE));
+            guest.set32(at + M.memoryTypeCount, MEMORY.types.length);
             MEMORY.types.forEach((type, index)=>{
                 const entry = at + M.memoryTypes + index * VkMemoryType.SIZE;
-                writeU32(memory, entry + VkMemoryType.propertyFlags, type.propertyFlags);
-                writeU32(memory, entry + VkMemoryType.heapIndex, type.heapIndex);
+                guest.set32(entry + VkMemoryType.propertyFlags, type.propertyFlags);
+                guest.set32(entry + VkMemoryType.heapIndex, type.heapIndex);
             });
-            writeU32(memory, at + M.memoryHeapCount, MEMORY.heaps.length);
+            guest.set32(at + M.memoryHeapCount, MEMORY.heaps.length);
             MEMORY.heaps.forEach((heap, index)=>{
                 const entry = at + M.memoryHeaps + index * VkMemoryHeap.SIZE;
-                writeU64(memory, entry + VkMemoryHeap.size, heap.size);
-                writeU32(memory, entry + VkMemoryHeap.flags, heap.flags);
+                guest.set64(entry + VkMemoryHeap.size, heap.size);
+                guest.set32(entry + VkMemoryHeap.flags, heap.flags);
             });
             return 0;
         },
@@ -320,9 +319,9 @@ export function createInstanceCommands(context){
             }
             const found = formatFeatures(format >>> 0);
             const at = pProperties >>> 0;
-            writeU32(memory, at + VkFormatProperties.linearTilingFeatures, found.linear);
-            writeU32(memory, at + VkFormatProperties.optimalTilingFeatures, found.optimal);
-            writeU32(memory, at + VkFormatProperties.bufferFeatures, found.buffer);
+            guest.set32(at + VkFormatProperties.linearTilingFeatures, found.linear);
+            guest.set32(at + VkFormatProperties.optimalTilingFeatures, found.optimal);
+            guest.set32(at + VkFormatProperties.bufferFeatures, found.buffer);
             return 0;
         },
 
@@ -367,33 +366,33 @@ export function createInstanceCommands(context){
             }
             const info = pCreateInfo >>> 0;
             const D = VkDeviceCreateInfo;
-            const layers = readStringArray(memory, readU32(memory, info + D.enabledLayerCount),
-                readU32(memory, info + D.ppEnabledLayerNames));
+            const layers = readStringArray(guest, guest.u32(info + D.enabledLayerCount),
+                guest.u32(info + D.ppEnabledLayerNames));
             if (layers.length > 0)
             {
                 return VkResult.ERROR_LAYER_NOT_PRESENT;
             }
-            const extensions = readStringArray(memory,
-                readU32(memory, info + D.enabledExtensionCount),
-                readU32(memory, info + D.ppEnabledExtensionNames));
+            const extensions = readStringArray(guest,
+                guest.u32(info + D.enabledExtensionCount),
+                guest.u32(info + D.ppEnabledExtensionNames));
             if (extensions.some(name=>!(name in DEVICE_EXTENSIONS)))
             {
                 return VkResult.ERROR_EXTENSION_NOT_PRESENT;
             }
-            const missing = missingFeatures(readU32(memory, info + D.pEnabledFeatures));
+            const missing = missingFeatures(guest.u32(info + D.pEnabledFeatures));
             if (missing.length > 0)
             {
                 context.diverge(`vkCreateDevice refused features this device lacks: `
                     + missing.join(', '));
                 return VkResult.ERROR_FEATURE_NOT_PRESENT;
             }
-            const queueCount = readU32(memory, info + D.queueCreateInfoCount);
-            const queueInfos = readU32(memory, info + D.pQueueCreateInfos);
+            const queueCount = guest.u32(info + D.queueCreateInfoCount);
+            const queueInfos = guest.u32(info + D.pQueueCreateInfos);
             for (let index = 0; index < queueCount; index++)
             {
                 const each = queueInfos + index * VkDeviceQueueCreateInfo.SIZE;
-                const family = readU32(memory, each + VkDeviceQueueCreateInfo.queueFamilyIndex);
-                const count = readU32(memory, each + VkDeviceQueueCreateInfo.queueCount);
+                const family = guest.u32(each + VkDeviceQueueCreateInfo.queueFamilyIndex);
+                const count = guest.u32(each + VkDeviceQueueCreateInfo.queueCount);
                 if (family !== 0 || count !== 1)
                 {
                     context.diverge(`vkCreateDevice asked for ${count} queue(s) of family `
@@ -405,7 +404,7 @@ export function createInstanceCommands(context){
                 physicalDevice: handle >>> 0,
                 extensions: new Set(extensions),
             });
-            writeU32(memory, pDevice >>> 0, device.handle);
+            guest.set32(pDevice >>> 0, device.handle);
             return VkResult.SUCCESS;
         },
 
@@ -429,9 +428,9 @@ export function createInstanceCommands(context){
             const surface = handles.mint(/** @type {Surface} */ ({
                 kind: 'surface',
                 instance: handle >>> 0,
-                hwnd: readU32(memory, (pCreateInfo >>> 0) + VkWin32SurfaceCreateInfoKHR.hwnd),
+                hwnd: guest.u32((pCreateInfo >>> 0) + VkWin32SurfaceCreateInfoKHR.hwnd),
             }));
-            writeU64(memory, pSurface >>> 0, surface);
+            guest.set64(pSurface >>> 0, surface);
             return VkResult.SUCCESS;
         },
 
@@ -463,7 +462,7 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_SURFACE_LOST_KHR;
             }
-            writeU32(memory, pSupported >>> 0, family === 0 ? VK_TRUE : VK_FALSE);
+            guest.set32(pSupported >>> 0, family === 0 ? VK_TRUE : VK_FALSE);
             return VkResult.SUCCESS;
         },
 
@@ -485,19 +484,19 @@ export function createInstanceCommands(context){
             const at = pCapabilities >>> 0;
             const C = VkSurfaceCapabilitiesKHR;
             const screen = context.screen();
-            writeU32(memory, at + C.minImageCount, 2);
-            writeU32(memory, at + C.maxImageCount, 0);
-            writeExtent2D(memory, at + C.currentExtent, screen);
-            writeExtent2D(memory, at + C.minImageExtent, screen);
-            writeExtent2D(memory, at + C.maxImageExtent, screen);
-            writeU32(memory, at + C.maxImageArrayLayers, 1);
-            writeU32(memory, at + C.supportedTransforms,
+            guest.set32(at + C.minImageCount, 2);
+            guest.set32(at + C.maxImageCount, 0);
+            writeExtent2D(guest, at + C.currentExtent, screen);
+            writeExtent2D(guest, at + C.minImageExtent, screen);
+            writeExtent2D(guest, at + C.maxImageExtent, screen);
+            guest.set32(at + C.maxImageArrayLayers, 1);
+            guest.set32(at + C.supportedTransforms,
                 VkSurfaceTransformFlagBitsKHR.IDENTITY_BIT_KHR);
-            writeU32(memory, at + C.currentTransform,
+            guest.set32(at + C.currentTransform,
                 VkSurfaceTransformFlagBitsKHR.IDENTITY_BIT_KHR);
-            writeU32(memory, at + C.supportedCompositeAlpha,
+            guest.set32(at + C.supportedCompositeAlpha,
                 VkCompositeAlphaFlagBitsKHR.OPAQUE_BIT_KHR);
-            writeU32(memory, at + C.supportedUsageFlags, SURFACE_USAGE);
+            guest.set32(at + C.supportedUsageFlags, SURFACE_USAGE);
             return VkResult.SUCCESS;
         },
 
@@ -514,8 +513,8 @@ export function createInstanceCommands(context){
             }
             return enumerate(context, pCount >>> 0, pFormats >>> 0, SURFACE_FORMATS,
                 VkSurfaceFormatKHR.SIZE, (address, each)=>{
-                    writeU32(memory, address + VkSurfaceFormatKHR.format, each.format);
-                    writeU32(memory, address + VkSurfaceFormatKHR.colorSpace, each.colorSpace);
+                    guest.set32(address + VkSurfaceFormatKHR.format, each.format);
+                    guest.set32(address + VkSurfaceFormatKHR.colorSpace, each.colorSpace);
                 });
         },
 
@@ -531,7 +530,7 @@ export function createInstanceCommands(context){
                 return VkResult.ERROR_SURFACE_LOST_KHR;
             }
             return enumerate(context, pCount >>> 0, pModes >>> 0, PRESENT_MODES, 4,
-                (address, mode)=>writeU32(memory, address, mode));
+                (address, mode)=>guest.set32(address, mode));
         },
     };
 

@@ -33,8 +33,7 @@ import {
     VkMemoryAllocateInfo, VkMemoryRequirements, VkPresentInfoKHR, VkRect2D,
     VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkSemaphoreCreateInfo,
     VkShaderModuleCreateInfo, VkSubmitInfo,
-    VkSubpassDescription, VkSwapchainCreateInfoKHR, VkWin32SurfaceCreateInfoKHR, writeF32,
-    writeU32,
+    VkSubpassDescription, VkSwapchainCreateInfoKHR, VkWin32SurfaceCreateInfoKHR,
 } from './structs.js';
 import { createFixture, f32, u64 } from './fixture.js';
 import { Op, SPIRV_MAGIC } from './spirv.js';
@@ -61,7 +60,7 @@ function bootstrap(options = {}){
     assert.equal(f.call('vkCreateInstance', instanceInfo, 0, out), VkResult.SUCCESS);
     const instance = f.u32(out);
     const count = f.out();
-    writeU32(f.memory, count, 1);
+    f.guest.set32(count, 1);
     assert.equal(f.call('vkEnumeratePhysicalDevices', instance, count, out), VkResult.SUCCESS);
     const physicalDevice = f.u32(out);
 
@@ -93,7 +92,7 @@ function bootstrap(options = {}){
         imageUsage: VkImageUsageFlagBits.COLOR_ATTACHMENT,
         clipped: 1,
     });
-    writeU32(f.memory, swapchainInfo + VkSwapchainCreateInfoKHR.imageExtent + 4, height);
+    f.guest.set32(swapchainInfo + VkSwapchainCreateInfoKHR.imageExtent + 4, height);
     assert.equal(f.call('vkCreateSwapchainKHR', device, swapchainInfo, 0, out),
         VkResult.SUCCESS);
     const swapchain = f.u64(out);
@@ -111,8 +110,8 @@ function bootstrap(options = {}){
         const info = f.put(VkImageViewCreateInfo, {
             image: u64(image), viewType: 1, format: viewFormat, subresourceRange: 1,
         });
-        writeU32(f.memory, info + VkImageViewCreateInfo.subresourceRange + 8, 1);
-        writeU32(f.memory, info + VkImageViewCreateInfo.subresourceRange + 16, 1);
+        f.guest.set32(info + VkImageViewCreateInfo.subresourceRange + 8, 1);
+        f.guest.set32(info + VkImageViewCreateInfo.subresourceRange + 16, 1);
         assert.equal(f.call('vkCreateImageView', device, info, 0, out), VkResult.SUCCESS);
         return f.u64(out);
     };
@@ -161,9 +160,9 @@ function bootstrap(options = {}){
         for (let index = 0; index < subpassCount; index++)
         {
             const at = subpasses + index * VkSubpassDescription.SIZE;
-            writeU32(f.memory, at + VkSubpassDescription.colorAttachmentCount, 1);
-            writeU32(f.memory, at + VkSubpassDescription.pColorAttachments, colorRef);
-            writeU32(f.memory, at + VkSubpassDescription.pDepthStencilAttachment, depthRef);
+            f.guest.set32(at + VkSubpassDescription.colorAttachmentCount, 1);
+            f.guest.set32(at + VkSubpassDescription.pColorAttachments, colorRef);
+            f.guest.set32(at + VkSubpassDescription.pDepthStencilAttachment, depthRef);
         }
         const info = f.put(VkRenderPassCreateInfo, {
             attachmentCount: pass.depthFormat === undefined ? 1 : 2,
@@ -215,9 +214,9 @@ function bootstrap(options = {}){
             f.put(VkCommandBufferBeginInfo, { flags: 1 })), VkResult.SUCCESS);
         const values = f.alloc(VkClearValue.SIZE * 2);
         const color = what.color ?? [0, 0, 0, 1];
-        color.forEach((channel, index)=>writeF32(f.memory, values + index * 4, channel));
-        writeF32(f.memory, values + VkClearValue.SIZE, what.depth ?? 1);
-        writeU32(f.memory, values + VkClearValue.SIZE + 4, what.stencil ?? 0);
+        color.forEach((channel, index)=>f.guest.setF32(values + index * 4, channel));
+        f.guest.setF32(values + VkClearValue.SIZE, what.depth ?? 1);
+        f.guest.set32(values + VkClearValue.SIZE + 4, what.stencil ?? 0);
         const [x, y, w, h] = what.area ?? [0, 0, width, height];
         const begin = f.put(VkRenderPassBeginInfo, {
             renderPass: u64(what.pass),
@@ -226,9 +225,9 @@ function bootstrap(options = {}){
             clearValueCount: 2,
             pClearValues: values,
         });
-        writeU32(f.memory, begin + VkRenderPassBeginInfo.renderArea + 4, y);
-        writeU32(f.memory, begin + VkRenderPassBeginInfo.renderArea + VkRect2D.extent, w);
-        writeU32(f.memory, begin + VkRenderPassBeginInfo.renderArea + VkRect2D.extent + 4, h);
+        f.guest.set32(begin + VkRenderPassBeginInfo.renderArea + 4, y);
+        f.guest.set32(begin + VkRenderPassBeginInfo.renderArea + VkRect2D.extent, w);
+        f.guest.set32(begin + VkRenderPassBeginInfo.renderArea + VkRect2D.extent + 4, h);
         f.call('vkCmdBeginRenderPass', buffer, begin, VkSubpassContents.INLINE);
         f.call('vkCmdEndRenderPass', buffer);
         if (what.end !== false)
@@ -429,8 +428,8 @@ test('a depth attachment reaches the GPU with its own load ops, stencil only whe
             samples: VkSampleCountFlagBits.COUNT_1,
             usage: VkImageUsageFlagBits.DEPTH_STENCIL_ATTACHMENT,
         });
-        writeU32(b.f.memory, info + VkImageCreateInfo.extent + VkExtent3D.height, b.height);
-        writeU32(b.f.memory, info + VkImageCreateInfo.extent + VkExtent3D.depth, 1);
+        b.f.guest.set32(info + VkImageCreateInfo.extent + VkExtent3D.height, b.height);
+        b.f.guest.set32(info + VkImageCreateInfo.extent + VkExtent3D.depth, 1);
         assert.equal(b.f.call('vkCreateImage', b.device, info, 0, out), VkResult.SUCCESS);
         const image = b.f.u64(out);
         // The memory dance, as a program does it before it may use the image.
@@ -581,8 +580,8 @@ test('what the first cut refuses is said by name, and never drawn as nothing', (
     assert.equal(b.f.call('vkCreateImage', b.device, info, 0, out),
         VkResult.ERROR_FEATURE_NOT_PRESENT);
     assert.ok(b.f.divergences.some(each=>each.includes('more than one mip level')));
-    writeU32(b.f.memory, info + VkImageCreateInfo.mipLevels, 1);
-    writeU32(b.f.memory, info + VkImageCreateInfo.format, 9999);
+    b.f.guest.set32(info + VkImageCreateInfo.mipLevels, 1);
+    b.f.guest.set32(info + VkImageCreateInfo.format, 9999);
     assert.equal(b.f.call('vkCreateImage', b.device, info, 0, out),
         VkResult.ERROR_FEATURE_NOT_PRESENT);
     assert.ok(b.f.divergences.some(each=>each.includes('format 9999')));
@@ -604,7 +603,7 @@ test('a swapchain replaced through oldSwapchain is out of date, and its images a
         surface: u64(b.surface), minImageCount: 2, imageFormat: b.format, imageExtent: 4,
         imageArrayLayers: 1, oldSwapchain: u64(b.swapchain),
     });
-    writeU32(b.f.memory, info + VkSwapchainCreateInfoKHR.imageExtent + 4, 4);
+    b.f.guest.set32(info + VkSwapchainCreateInfoKHR.imageExtent + 4, 4);
     assert.equal(b.f.call('vkCreateSwapchainKHR', b.device, info, 0, out), VkResult.SUCCESS);
     const replacement = b.f.u64(out);
     const index = b.f.out();
@@ -653,7 +652,7 @@ test('a shader module is decoded at creation, and what it declares is said there
     const module = body=>{
         const all = [SPIRV_MAGIC, 0x00010000, 0, 8, 0, ...body];
         const at = b.f.alloc(all.length * 4);
-        all.forEach((word, index)=>writeU32(b.f.memory, at + index * 4, word));
+        all.forEach((word, index)=>b.f.guest.set32(at + index * 4, word));
         return b.f.put(VkShaderModuleCreateInfo, { codeSize: all.length * 4, pCode: at });
     };
     const capability = (/** @type {number} */ which)=>[(2 << 16) | Op.Capability, which];

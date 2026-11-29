@@ -29,8 +29,7 @@ import { createDeviceCommands } from './device.js';
 
 /**
  * @typedef {Object} VulkanServices
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../../../system/port.js').Port} guest  the guest's memory
  * @property {() => import('./physical.js').Backend} backend
  *           The GPU, reached when a program first needs one.
  * @property {() => { width: number, height: number }} screen
@@ -52,7 +51,7 @@ export function createVulkan(services){
 
     /** @type {import('./physical.js').VulkanContext} */
     const context = {
-        memory: { readMemory: services.readMemory, writeMemory: services.writeMemory },
+        guest: services.guest,
         handles,
         diverge: detail=>{
             if (said.has(detail))
