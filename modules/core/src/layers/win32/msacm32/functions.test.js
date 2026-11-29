@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createAcmFunctions } from './functions.js';
 
 /** A flat guest and a callback that records what the manager hands it. */
@@ -15,8 +16,7 @@ function fixture(){
     /** @type {number[][]} */
     const calls = [];
     const fns = createAcmFunctions({
-        readMemory: (address, length)=>bytes.subarray(address, address + length),
-        writeMemory: (address, data)=>bytes.set(data, address),
+        guest: guestOver(bytes),
         callGuest: (entry, args)=>{
             calls.push([entry, ...args]);
             return Promise.resolve(1);
@@ -220,8 +220,7 @@ test('a codec another layer installs is a driver like Windows\' own', async()=>{
         }),
     };
     const fns = createAcmFunctions({
-        readMemory: (address, length)=>bytes.subarray(address, address + length),
-        writeMemory: (address, data)=>bytes.set(data, address),
+        guest: guestOver(bytes),
         callGuest: (entry, args)=>{
             calls.push([entry, ...args]);
             return Promise.resolve(1);
@@ -371,4 +370,60 @@ test('the PCM converter adds two channels into one, saturated, and holds a frame
     const out = [0, 1, 2].map(frame=>f.view.getInt16(0x3200 + frame * 2, true));
     assert.deepEqual(out, [1001, 4001, 32767], 'the last one saturated');
     assert.equal(f.view.getUint32(0x3000 + 36, true), 6, 'three frames');
+});
+
+test('past 4 GiB a 64-bit caller gets its handles, details and stream header whole', async()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const bytes = new Uint8Array(0x4000);
+    const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, 8, [], 0, origin);
+    /** @type {number[][]} */
+    const calls = [];
+    const fns = createAcmFunctions({ guest, currentThread: ()=>'t', callGuest: (entry, args)=>{
+        calls.push([entry, ...args]);
+        return Promise.resolve(1);
+    } });
+    /** @param {string} name @param {number[]} args */
+    const call = (name, args)=>fns[name].handler(args);
+    const at = (/** @type {number} */ offset)=>origin + offset;
+    bytes.fill(0xaa);
+    assert.equal(call('acmDriverOpen', [at(0x100), 0x41c00002, 0]), 0);
+    const opened = guest.ptr(at(0x100));
+    assert.ok(opened < 2 ** 32, 'HACMDRIVER written whole');
+    assert.equal(call('acmDriverID', [opened, at(0x108), 0]), 0);
+    assert.equal(guest.ptr(at(0x108)), 0x41c00002, 'HACMDRIVERID written whole');
+
+    // ACMFORMATDETAILSA at 8 bytes: pwfx at 16, cbwfx at 24, szFormat at 28.
+    const details = at(0x200);
+    const format = at(0x400);
+    guest.fill(details, 0, 160);
+    guest.set32(details, 160);
+    guest.setPtr(details + 16, format);
+    guest.set32(details + 24, 50);
+    guest.set16(format, 0x11);
+    assert.equal(await call('acmFormatEnumA', [opened, details, at(0x3800), at(0x900), 0x10000]),
+        0);
+    assert.deepEqual([calls[0][0], ...calls[0].slice(2, 4)], [at(0x3800), details, at(0x900)],
+        'the callback called and given them whole');
+    assert.equal(guest.u32(format + 4), 44100);
+    assert.equal(guest.cstr(details + 28).length > 0, true, 'the name after cbwfx');
+
+    writeFormat(view, 0x1000, { tag: 1, channels: 1, rate: 8000, blockAlign: 2, bits: 16 });
+    writeFormat(view, 0x1100, { tag: 1, channels: 1, rate: 8000, blockAlign: 2, bits: 16 });
+    assert.equal(call('acmStreamOpen', [at(0x1200), 0, at(0x1000), at(0x1100), 0, 0, 0, 0]), 0);
+    const stream = guest.ptr(at(0x1200));
+    assert.ok(stream < 2 ** 32, 'HACMSTREAM written whole');
+    // ACMSTREAMHEADER at 8 bytes: 128 of them, the buffers' pointers at 16 and 40.
+    const header = at(0x2000);
+    guest.fill(header, 0, 128);
+    guest.set32(header, 128);
+    guest.setPtr(header + 16, at(0x2100));
+    guest.set32(header + 24, 4);
+    guest.set32s(at(0x2100), [0x00640000]);
+    guest.setPtr(header + 40, at(0x2200));
+    guest.set32(header + 48, 0x100);
+    assert.equal(call('acmStreamPrepareHeader', [stream, header, 0]), 0);
+    assert.equal(call('acmStreamConvert', [stream, header, 0]), 0);
+    assert.equal(guest.u32(header + 52), 4, 'cbDstLengthUsed');
+    assert.equal(guest.u32(at(0x2200)), 0x00640000);
 });

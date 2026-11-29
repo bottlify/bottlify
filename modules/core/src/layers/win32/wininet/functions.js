@@ -26,16 +26,15 @@
  * a real one to the program, and far harder to explain later.
  */
 
-import { URL_COMPONENTS, buildUrl, crackUrl, createUrl, defaultPort, schemeNumber }
-    from './url.js';
+import { URL_COMPONENTS as URL_COMPONENTS_LAYOUT, buildUrl, crackUrl, createUrl, defaultPort,
+    schemeNumber } from './url.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createCookieJar } from './cookies.js';
 import { parseInternetTime } from './time.js';
 import { createCacheFunctions } from './cache.js';
 import { createFtpFunctions } from './ftp.js';
 import { createRefusals } from '../common/refusal.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
+import { struct } from '../../../system/layout.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -204,20 +203,17 @@ const HTTP_QUERY_RAW_HEADERS = 21;
 const HTTP_QUERY_RAW_HEADERS_CRLF = 22;
 
 /**
- * INTERNET_BUFFERSA, in bytes. Every member is four wide, so these follow from
- * the declaration directly; `Next` at 4 is a pointer to another one of these,
- * which this surface reads but never follows -- a chained read is a single read
- * as far as a client can tell.
+ * INTERNET_BUFFERS as wininet.h declares it (A and W alike). `Next` points at
+ * another one, which this surface never follows: a chained read is a single
+ * read as far as a client can tell.
  */
-const INTERNET_BUFFERS = Object.freeze({
-    dwStructSize: 0,
-    lpcszHeader: 8,
-    dwHeadersLength: 12,
-    lpvBuffer: 20,
-    dwBufferLength: 24,
-    dwBufferTotal: 28,
-    SIZE: 40,
-});
+const INTERNET_BUFFERS = struct([['dwStructSize', 'u32'], ['Next', 'ptr'], ['lpcszHeader', 'ptr'],
+    ['dwHeadersLength', 'u32'], ['dwHeadersTotal', 'u32'], ['lpvBuffer', 'ptr'],
+    ['dwBufferLength', 'u32'], ['dwBufferTotal', 'u32'], ['dwOffsetLow', 'u32'],
+    ['dwOffsetHigh', 'u32']]);
+/** INTERNET_PROXY_INFO as wininet.h declares it; its strings follow it in the same buffer. */
+const INTERNET_PROXY_INFO = struct([['dwAccessType', 'u32'], ['lpszProxy', 'ptr'],
+    ['lpszProxyBypass', 'ptr']]);
 
 /** HttpAddRequestHeaders' modifiers. COALESCE is COALESCE_WITH_COMMA. */
 const HTTP_ADDREQ_FLAG_ADD_IF_NEW = 0x10000000;
@@ -343,8 +339,6 @@ const ERROR_DIALOG_ANSWERS = new Map([
 const COOKIE_STATE_UNKNOWN = 0;
 const COOKIE_STATE_REJECT = 5;
 
-/** SYSTEMTIME is eight WORDs. */
-const SYSTEMTIME_SIZE = 16;
 
 /** Handles are multiples of four and start above zero, which means failure. */
 const HANDLE_STRIDE = 4;
@@ -365,9 +359,7 @@ const FALSE = 0;
 
 /**
  * @typedef {Object} WininetHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {((api: string, detail: string) => void) | undefined} [divergence]
  *           Told, once per kind, when a call is answered differently from
@@ -417,6 +409,10 @@ function parseHeaders(text){
  * @param {WininetHost} host
  */
 export function createWininetFunctions(host){
+    const { guest } = host;
+    const URL_COMPONENTS = URL_COMPONENTS_LAYOUT.at(guest.pointerSize);
+    const BUFFERS = INTERNET_BUFFERS.at(guest.pointerSize);
+    const PROXY_INFO = INTERNET_PROXY_INFO.at(guest.pointerSize);
     /**
      * @typedef {Object} WininetHandle
      * @property {'session' | 'connect' | 'request'} kind
@@ -502,50 +498,20 @@ export function createWininetFunctions(host){
         return found.kind === 'request' ? found : ERROR_INTERNET_INCORRECT_HANDLE_TYPE;
     };
 
-    /** @param {number} address */
-    const readDword = address=>{
-        const bytes = host.readMemory(address, 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-
-    /** @param {number} address @param {number} value */
-    const writeDword = (address, value)=>{
-        host.writeMemory(address, new Uint8Array([
-            value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-        ]));
-    };
-
     /** @param {number} address @param {number} value */
     const writeDwordIf = (address, value)=>{
         if (address !== 0)
         {
-            writeDword(address, value);
+            guest.set32(address, value);
         }
-    };
-
-    /** @param {number} address @param {number} value */
-    const writeWord = (address, value)=>{
-        host.writeMemory(address, new Uint8Array([value & 0xff, value >>> 8 & 0xff]));
     };
 
     /** @param {number} pointer @param {number} [limit] */
-    const readText = (pointer, limit = MAX_TEXT)=>
-        pointer === 0 ? '' : host.readCString(wholeAddress(pointer), limit);
+    const readText = (pointer, limit = MAX_TEXT)=>(pointer === 0 ? '' : guest.cstr(pointer, limit));
 
     /** readText for the wide entry points. @param {number} pointer @param {number} [limit] */
-    const readWide = (pointer, limit = MAX_TEXT)=>{
-        let text = '';
-        for (let at = wholeAddress(pointer); at !== 0 && text.length < limit; at += 2)
-        {
-            const [low, high] = host.readMemory(at, 2);
-            if ((low | high) === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(low | high << 8);
-        }
-        return text;
-    };
+    const readWide = (pointer, limit = MAX_TEXT)=>(pointer === 0 ? ''
+        : guest.wstr(pointer, limit * 2));
 
     /** @param {boolean} wide */
     const reader = wide=>(wide ? readWide : readText);
@@ -560,7 +526,7 @@ export function createWininetFunctions(host){
      * @returns {string | null}
      */
     const readCounted = (pointer, count, wide)=>{
-        if ((pointer >>> 0) === 0)
+        if (!pointer)
         {
             return '';
         }
@@ -573,15 +539,14 @@ export function createWininetFunctions(host){
         {
             return null;
         }
-        return wide ? readWide(pointer, length)
-            : decodeAnsi(host.readMemory(wholeAddress(pointer), length));
+        return wide ? readWide(pointer, length) : guest.text(pointer, false, length, true);
     };
 
     /**
      * Writes a string and its terminator. Latin-1 rather than UTF-8, because
      * what goes back has to be the same number of bytes the length reported.
      * What goes through here is what the transport answered; the program's
-     * own text, a URL, goes back through writeAnsi.
+     * own text, a URL, goes back through `writer`.
      *
      * @param {number} pointer @param {string} text
      */
@@ -591,26 +556,17 @@ export function createWininetFunctions(host){
         {
             bytes[at] = text.charCodeAt(at) & 0xff;
         }
-        host.writeMemory(wholeAddress(pointer), bytes);
+        guest.setBytes(pointer, bytes);
     };
 
     /**
-     * Writes text read from the program, a URL or a piece of one, and its
-     * terminator, in the ANSI page it was read in.
+     * Text read from the program, a URL or a piece of one, written back with
+     * its terminator in the width it was read in.
      *
-     * @param {number} pointer @param {string} text
+     * @param {boolean} wide
      */
-    const writeAnsi = (pointer, text)=>{
-        host.writeMemory(wholeAddress(pointer), encodeAnsi(`${text}\0`));
-    };
-
-    /** Writes UTF-16 and its terminator. @param {number} pointer @param {string} text */
-    const writeWide = (pointer, text)=>{
-        host.writeMemory(wholeAddress(pointer), utf16z(text));
-    };
-
-    /** @param {boolean} wide */
-    const writer = wide=>(wide ? writeWide : writeAnsi);
+    const writer = wide=>(/** @type {number} */ pointer, /** @type {string} */ text)=>
+        void guest.setText(pointer, text, wide);
 
     /**
      * The buffer protocol this API uses everywhere: a caller offers a buffer and
@@ -625,14 +581,14 @@ export function createWininetFunctions(host){
      * @returns {number} TRUE or FALSE
      */
     const answerText = (buffer, lengthPointer, text)=>{
-        const capacity = lengthPointer === 0 ? 0 : readDword(wholeAddress(lengthPointer));
+        const capacity = lengthPointer === 0 ? 0 : guest.u32(lengthPointer);
         if (buffer === 0 || capacity < text.length + 1)
         {
-            writeDwordIf(lengthPointer >>> 0, text.length + 1);
+            writeDwordIf(lengthPointer, text.length + 1);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
         writeText(buffer, text);
-        writeDwordIf(lengthPointer >>> 0, text.length);
+        writeDwordIf(lengthPointer, text.length);
         return TRUE;
     };
 
@@ -644,14 +600,14 @@ export function createWininetFunctions(host){
      * @returns {number} TRUE or FALSE
      */
     const answerWide = (buffer, lengthPointer, text)=>{
-        const capacity = lengthPointer === 0 ? 0 : readDword(wholeAddress(lengthPointer));
+        const capacity = lengthPointer === 0 ? 0 : guest.u32(lengthPointer);
         if (buffer === 0 || capacity < (text.length + 1) * 2)
         {
-            writeDwordIf(lengthPointer >>> 0, (text.length + 1) * 2);
+            writeDwordIf(lengthPointer, (text.length + 1) * 2);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        writeWide(buffer, text);
-        writeDwordIf(lengthPointer >>> 0, text.length * 2);
+        writer(true)(buffer, text);
+        writeDwordIf(lengthPointer, text.length * 2);
         return TRUE;
     };
 
@@ -665,25 +621,25 @@ export function createWininetFunctions(host){
      */
     const answerUrl = (buffer, lengthPointer, text, wide, roomInBytes = false)=>{
         const needed = (wide ? text.length : encodeAnsi(text).length) + 1;
-        if (buffer === 0 || readDword(lengthPointer) < needed)
+        if (buffer === 0 || guest.u32(lengthPointer) < needed)
         {
-            writeDword(lengthPointer, roomInBytes ? needed * 2 : needed);
+            guest.set32(lengthPointer, roomInBytes ? needed * 2 : needed);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
         writer(wide)(buffer, text);
-        writeDword(lengthPointer, needed - 1);
+        guest.set32(lengthPointer, needed - 1);
         return TRUE;
     };
 
     /** A DWORD option's answer. @param {number} buffer @param {number} lengthPointer @param {number} value */
     const answerDword = (buffer, lengthPointer, value)=>{
-        if (buffer === 0 || readDword(lengthPointer) < 4)
+        if (buffer === 0 || guest.u32(lengthPointer) < 4)
         {
-            writeDword(lengthPointer, 4);
+            guest.set32(lengthPointer, 4);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        writeDword(buffer, value >>> 0);
-        writeDword(lengthPointer, 4);
+        guest.set32(buffer, value >>> 0);
+        guest.set32(lengthPointer, 4);
         return TRUE;
     };
 
@@ -705,22 +661,22 @@ export function createWininetFunctions(host){
      * @param {boolean} wide
      */
     const writeComponent = (base, pointerAt, lengthAt, urlAddress, value, wide)=>{
-        const pointer = readDword(base + pointerAt);
-        const length = readDword(base + lengthAt);
+        const pointer = guest.ptr(base + pointerAt);
+        const length = guest.u32(base + lengthAt);
         if (pointer === 0)
         {
             if (length === 0)
             {
                 return;
             }
-            writeDword(base + pointerAt,
+            guest.setPtr(base + pointerAt,
                 value.text.length === 0 ? 0 : urlAddress + value.at * (wide ? 2 : 1));
-            writeDword(base + lengthAt, value.text.length);
+            guest.set32(base + lengthAt, value.text.length);
             return;
         }
         const room = Math.max(0, length - 1);
         writer(wide)(pointer, value.text.slice(0, room));
-        writeDword(base + lengthAt, Math.min(value.text.length, room));
+        guest.set32(base + lengthAt, Math.min(value.text.length, room));
     };
 
     /**
@@ -762,7 +718,7 @@ export function createWininetFunctions(host){
         const taken = Math.max(0, Math.min(capacity, response.body.length - from));
         if (taken > 0 && buffer !== 0)
         {
-            host.writeMemory(buffer, response.body.subarray(from, from + taken));
+            guest.setBytes(buffer, response.body.subarray(from, from + taken));
             request.state.readOffset = from + taken;
         }
         return taken;
@@ -880,11 +836,11 @@ export function createWininetFunctions(host){
         {
             return failHandle(ERROR_INTERNET_UNRECOGNIZED_SCHEME);
         }
-        const count = wholeAddress(headersLength);
-        const headerText = (headers >>> 0) === 0 ? ''
+        const count = headersLength >>> 0;
+        const headerText = !headers ? ''
             : count === 0xffffffff ? read(headers)
                 : wide ? readWide(headers, count)
-                    : decodeAnsi(host.readMemory(wholeAddress(headers), count));
+                    : guest.text(headers, false, count, true);
         const connection = allocate('connect', session >>> 0, {
             host: cracked.host.text,
             port: cracked.port,
@@ -941,7 +897,7 @@ export function createWininetFunctions(host){
         {
             return failHandle(ERROR_INVALID_PARAMETER);
         }
-        const kind = wholeAddress(service);
+        const kind = service >>> 0;
         if (kind === INTERNET_SERVICE_FTP || kind === INTERNET_SERVICE_GOPHER)
         {
             // A password with no user to go with it is refused before
@@ -1035,9 +991,9 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const bodyLength = wholeAddress(optionalLength);
+        const bodyLength = optionalLength >>> 0;
         const body = optional !== 0 && bodyLength > 0
-            ? host.readMemory(wholeAddress(optional), bodyLength)
+            ? guest.snapshot(optional, bodyLength)
             : null;
         return send(handle, request, text, body);
     };
@@ -1057,32 +1013,32 @@ export function createWininetFunctions(host){
         {
             return fail(request);
         }
-        if ((buffersOut >>> 0) !== 0)
+        if (buffersOut !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
         let headerText = '';
         /** @type {Uint8Array[]} */
         const chunks = [];
-        const base = wholeAddress(buffersIn);
+        const base = buffersIn;
         if (base !== 0)
         {
-            if (readDword(base + INTERNET_BUFFERS.dwStructSize) !== INTERNET_BUFFERS.SIZE)
+            if (guest.u32(base + BUFFERS.dwStructSize) !== BUFFERS.SIZE)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const text = readCounted(readDword(base + INTERNET_BUFFERS.lpcszHeader),
-                readDword(base + INTERNET_BUFFERS.dwHeadersLength), wide);
+            const text = readCounted(guest.ptr(base + BUFFERS.lpcszHeader),
+                guest.u32(base + BUFFERS.dwHeadersLength), wide);
             if (text === null)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
             headerText = text;
-            const first = readDword(base + INTERNET_BUFFERS.lpvBuffer);
-            const firstLength = readDword(base + INTERNET_BUFFERS.dwBufferLength);
+            const first = guest.ptr(base + BUFFERS.lpvBuffer);
+            const firstLength = guest.u32(base + BUFFERS.dwBufferLength);
             if (first !== 0 && firstLength > 0)
             {
-                chunks.push(host.readMemory(first, firstLength));
+                chunks.push(guest.snapshot(first, firstLength));
             }
         }
         if (!online())
@@ -1107,7 +1063,7 @@ export function createWininetFunctions(host){
         {
             return fail(request);
         }
-        if ((buffersOut >>> 0) !== 0)
+        if (buffersOut !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -1147,13 +1103,13 @@ export function createWininetFunctions(host){
             return fail(request);
         }
         const count = (headersLength >>> 0) === 0 ? 0xffffffff : headersLength;
-        const text = (headers >>> 0) === 0 ? null : readCounted(headers, count, wide);
+        const text = !headers ? null : readCounted(headers, count, wide);
         const lines = (text ?? '').split(/[\r\n]+/).filter(line=>line.trim() !== '');
         if (lines.length === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const flags = wholeAddress(modifiers);
+        const flags = modifiers >>> 0;
         /** @type {[string, string][]} */
         const list = request.state.headers;
         for (const line of lines)
@@ -1219,12 +1175,12 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        const level = wholeAddress(infoLevel);
+        const level = infoLevel >>> 0;
         const query = level & 0xffff;
         /** The name a level asks for: its own, or the caller's for CUSTOM. */
         const nameOf = ()=>(query === HTTP_QUERY_CUSTOM
             ? reader(wide)(buffer).toLowerCase() : QUERY_HEADERS.get(query));
-        const index = (indexPointer >>> 0) === 0 ? 0 : readDword(wholeAddress(indexPointer));
+        const index = !indexPointer ? 0 : guest.u32(indexPointer);
 
         // Every branch below either assigns this or returns, so it is a
         // string by the time anything reads it.
@@ -1308,15 +1264,15 @@ export function createWininetFunctions(host){
             {
                 return fail(ERROR_HTTP_HEADER_NOT_FOUND);
             }
-            answered = answerDword(buffer >>> 0, lengthPointer >>> 0, value);
+            answered = answerDword(buffer, lengthPointer, value);
         }
         else
         {
-            answered = (wide ? answerWide : answerText)(buffer >>> 0, lengthPointer >>> 0, text);
+            answered = (wide ? answerWide : answerText)(buffer, lengthPointer, text);
         }
-        if (answered === TRUE && (indexPointer >>> 0) !== 0)
+        if (answered === TRUE && indexPointer !== 0)
         {
-            writeDword(wholeAddress(indexPointer), index + 1);
+            guest.set32(indexPointer, index + 1);
         }
         return answered;
     };
@@ -1334,8 +1290,8 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const base = wholeAddress(components);
-        if (readDword(base + URL_COMPONENTS.dwStructSize) !== URL_COMPONENTS.SIZE)
+        const base = components;
+        if (guest.u32(base + URL_COMPONENTS.dwStructSize) !== URL_COMPONENTS.SIZE)
         {
             // A caller that did not set dwStructSize is a caller built against
             // a different structure, and writing into it by our offsets would
@@ -1343,8 +1299,8 @@ export function createWininetFunctions(host){
             return fail(ERROR_INVALID_PARAMETER);
         }
 
-        const length = wholeAddress(urlLength);
-        const address = wholeAddress(url);
+        const length = urlLength >>> 0;
+        const address = url;
         // Zero means the string is null-terminated; anything else is an
         // explicit length, and the string need not be terminated at all.
         const text = length === 0 ? reader(wide)(address, MAX_TEXT)
@@ -1358,8 +1314,8 @@ export function createWininetFunctions(host){
                 : ERROR_INTERNET_INVALID_URL);
         }
 
-        writeDword(base + URL_COMPONENTS.nScheme, schemeNumber(cracked.scheme.text));
-        writeWord(base + URL_COMPONENTS.nPort, cracked.port);
+        guest.set32(base + URL_COMPONENTS.nScheme, schemeNumber(cracked.scheme.text));
+        guest.set16(base + URL_COMPONENTS.nPort, cracked.port);
         writeComponent(base, URL_COMPONENTS.lpszScheme,
             URL_COMPONENTS.dwSchemeLength, address, cracked.scheme, wide);
         writeComponent(base, URL_COMPONENTS.lpszHostName,
@@ -1388,23 +1344,22 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const base = wholeAddress(components);
-        if (readDword(base + URL_COMPONENTS.dwStructSize) !== URL_COMPONENTS.SIZE)
+        const base = components;
+        if (guest.u32(base + URL_COMPONENTS.dwStructSize) !== URL_COMPONENTS.SIZE)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
         /** @param {number} pointerAt @param {number} lengthAt */
         const part = (pointerAt, lengthAt)=>{
-            const pointer = readDword(base + pointerAt);
+            const pointer = guest.ptr(base + pointerAt);
             return pointer === 0 ? null
-                : readCounted(pointer, readDword(base + lengthAt) || 0xffffffff, wide);
+                : readCounted(pointer, guest.u32(base + lengthAt) || 0xffffffff, wide);
         };
         const built = createUrl({
             scheme: part(URL_COMPONENTS.lpszScheme, URL_COMPONENTS.dwSchemeLength),
-            nScheme: readDword(base + URL_COMPONENTS.nScheme) | 0,
+            nScheme: guest.u32(base + URL_COMPONENTS.nScheme) | 0,
             host: part(URL_COMPONENTS.lpszHostName, URL_COMPONENTS.dwHostNameLength),
-            port: host.readMemory(base + URL_COMPONENTS.nPort, 2)[0]
-                | host.readMemory(base + URL_COMPONENTS.nPort, 2)[1] << 8,
+            port: guest.u16(base + URL_COMPONENTS.nPort),
             user: part(URL_COMPONENTS.lpszUserName, URL_COMPONENTS.dwUserNameLength),
             password: part(URL_COMPONENTS.lpszPassword, URL_COMPONENTS.dwPasswordLength),
             path: part(URL_COMPONENTS.lpszUrlPath, URL_COMPONENTS.dwUrlPathLength),
@@ -1415,7 +1370,7 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        return answerUrl(url >>> 0, lengthPointer >>> 0, built, wide, wide);
+        return answerUrl(url, lengthPointer, built, wide, wide);
     };
 
     /**
@@ -1440,7 +1395,7 @@ export function createWininetFunctions(host){
                 'InternetCanonicalizeUrl: ICU_BROWSER_MODE is not honoured');
         }
         const canonical = canonicalizeUrl(reader(wide)(url), flags >>> 0);
-        return answerUrl(buffer >>> 0, length >>> 0, canonical, wide);
+        return answerUrl(buffer, length, canonical, wide);
     };
 
     /**
@@ -1452,7 +1407,7 @@ export function createWininetFunctions(host){
      */
     const queryOption = wide=>(/** @type {number[]} */ args)=>{
         const [handle, option, buffer, lengthPointer] = args;
-        if ((lengthPointer >>> 0) === 0)
+        if (!lengthPointer)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -1461,8 +1416,8 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        const out = wholeAddress(buffer);
-        const length = wholeAddress(lengthPointer);
+        const out = buffer;
+        const length = lengthPointer;
         const text = wide ? answerWide : answerText;
         switch (option >>> 0)
         {
@@ -1492,7 +1447,7 @@ export function createWininetFunctions(host){
                 {
                     if (!target)
                     {
-                        writeDword(length, 0);
+                        guest.set32(length, 0);
                     }
                     return fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
                 }
@@ -1523,14 +1478,14 @@ export function createWininetFunctions(host){
             {
                 // INTERNET_VERSION_INFO: 1.2, the version WinINet has
                 // answered since it was first versioned.
-                if (out === 0 || readDword(length) < 8)
+                if (out === 0 || guest.u32(length) < 8)
                 {
-                    writeDword(length, 8);
+                    guest.set32(length, 8);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                writeDword(out, 1);
-                writeDword(out + 4, 2);
-                writeDword(length, 8);
+                guest.set32(out, 1);
+                guest.set32(out + 4, 2);
+                guest.set32(length, 8);
                 return TRUE;
             }
             case Option.CONNECTED_STATE:
@@ -1566,24 +1521,25 @@ export function createWininetFunctions(host){
         /** @param {string} text */
         const size = text=>(text === '' ? 0
             : wide ? (text.length + 1) * 2 : encodeAnsi(text).length + 1);
-        const needed = 12 + size(proxy) + size(bypass);
-        if (out === 0 || readDword(length) < needed)
+        const needed = PROXY_INFO.SIZE + size(proxy) + size(bypass);
+        if (out === 0 || guest.u32(length) < needed)
         {
-            writeDword(length, needed);
+            guest.set32(length, needed);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        writeDword(out, accessType);
-        let at = out + 12;
-        for (const [slot, text] of /** @type {[number, string][]} */ ([[4, proxy], [8, bypass]]))
+        guest.set32(out + PROXY_INFO.dwAccessType, accessType);
+        let at = out + PROXY_INFO.SIZE;
+        for (const [slot, text] of /** @type {[number, string][]} */ ([
+            [PROXY_INFO.lpszProxy, proxy], [PROXY_INFO.lpszProxyBypass, bypass]]))
         {
-            writeDword(out + slot, text === '' ? 0 : at);
+            guest.setPtr(out + slot, text === '' ? 0 : at);
             if (text !== '')
             {
                 writer(wide)(at, text);
                 at += size(text);
             }
         }
-        writeDword(length, needed);
+        guest.set32(length, needed);
         return TRUE;
     };
 
@@ -1606,8 +1562,8 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        const value = ()=>((buffer >>> 0) === 0 ? 0 : readDword(wholeAddress(buffer)));
-        const read = ()=>reader(wide)(buffer >>> 0);
+        const value = ()=>(!buffer ? 0 : guest.u32(buffer));
+        const read = ()=>reader(wide)(buffer);
         switch (option >>> 0)
         {
             case Option.CONNECT_TIMEOUT:
@@ -1728,9 +1684,9 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        writeDwordIf(flagsPointer >>> 0, connectedFlags());
-        const room = wholeAddress(nameLength);
-        if ((name >>> 0) !== 0 && room > 0)
+        writeDwordIf(flagsPointer, connectedFlags());
+        const room = nameLength >>> 0;
+        if (name !== 0 && room > 0)
         {
             writer(wide)(name, (online() ? LAN_CONNECTION_NAME : '').slice(0, room - 1));
         }
@@ -1741,7 +1697,7 @@ export function createWininetFunctions(host){
     /** What InternetGetConnectedState reports: RAS is always there, a LAN only online. */
     /** @param {boolean} wide */
     const checkConnection = wide=>(/** @type {number[]} */ [url])=>{
-        const cracked = (url >>> 0) === 0 ? null : crackUrl(reader(wide)(wholeAddress(url),
+        const cracked = !url ? null : crackUrl(reader(wide)(url,
             MAX_TEXT));
         // ponytail: a transport is taken to reach every host; FLAG_ICC_FORCE_CONNECTION
         // could ask the server itself once a title needs the difference.
@@ -1765,16 +1721,16 @@ export function createWininetFunctions(host){
      */
     const lastResponseInfo = wide=>(/** @type {number[]} */ args)=>{
         const [errorPointer, buffer, lengthPointer] = args;
-        if ((errorPointer >>> 0) === 0 || (lengthPointer >>> 0) === 0)
+        if (!errorPointer || !lengthPointer)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        writeDword(wholeAddress(errorPointer), 0);
-        if ((buffer >>> 0) !== 0 && readDword(wholeAddress(lengthPointer)) > 0)
+        guest.set32(errorPointer, 0);
+        if (buffer !== 0 && guest.u32(lengthPointer) > 0)
         {
             writer(wide)(buffer, '');
         }
-        writeDword(wholeAddress(lengthPointer), 0);
+        guest.set32(lengthPointer, 0);
         return TRUE;
     };
 
@@ -1785,16 +1741,13 @@ export function createWininetFunctions(host){
      */
     const timeToSystemTime = wide=>(/** @type {number[]} */ args)=>{
         const [text, out] = args;
-        if ((text >>> 0) === 0 || (out >>> 0) === 0)
+        if (!text || !out)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
         const time = parseInternetTime(reader(wide)(text));
-        const bytes = new Uint8Array(SYSTEMTIME_SIZE);
-        const view = new DataView(bytes.buffer);
         [time.year, time.month, time.dayOfWeek, time.day, time.hour, time.minute, time.second, 0]
-            .forEach((value, slot)=>view.setUint16(slot * 2, value & 0xffff, true));
-        host.writeMemory(wholeAddress(out), bytes);
+            .forEach((value, slot)=>guest.set16(out + slot * 2, value));
         return TRUE;
     };
 
@@ -1811,7 +1764,7 @@ export function createWininetFunctions(host){
      */
     const getCookie = wide=>(/** @type {number[]} */ args)=>{
         const [url, , data, sizePointer] = args;
-        if ((url >>> 0) === 0 || (sizePointer >>> 0) === 0)
+        if (!url || !sizePointer)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -1820,24 +1773,24 @@ export function createWininetFunctions(host){
         {
             if (found.error === ERROR_NO_MORE_ITEMS)
             {
-                writeDword(wholeAddress(sizePointer), 0);
+                guest.set32(sizePointer, 0);
             }
             return fail(found.error);
         }
         const needed = (wide ? found.text.length : encodeAnsi(found.text).length) + 1;
         const room = wide ? needed * 2 : needed;
-        if ((data >>> 0) === 0)
+        if (!data)
         {
-            writeDword(wholeAddress(sizePointer), room);
+            guest.set32(sizePointer, room);
             return TRUE;
         }
-        if (readDword(wholeAddress(sizePointer)) < needed)
+        if (guest.u32(sizePointer) < needed)
         {
-            writeDword(wholeAddress(sizePointer), room);
+            guest.set32(sizePointer, room);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
         writer(wide)(data, found.text);
-        writeDword(wholeAddress(sizePointer), needed);
+        guest.set32(sizePointer, needed);
         return TRUE;
     };
 
@@ -1848,12 +1801,12 @@ export function createWininetFunctions(host){
      */
     const setCookie = wide=>(/** @type {number[]} */ args)=>{
         const [url, name, data] = args;
-        if ((url >>> 0) === 0 || (data >>> 0) === 0)
+        if (!url || !data)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
         const read = reader(wide);
-        const refused = cookies.set(read(url), (name >>> 0) === 0 ? null : read(name), read(data));
+        const refused = cookies.set(read(url), !name ? null : read(name), read(data));
         return refused ? fail(refused.error) : TRUE;
     };
 
@@ -2004,8 +1957,8 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const taken = readBody(request, wholeAddress(buffer), wanted >>> 0);
-                writeDwordIf(wholeAddress(readPointer), taken);
+                const taken = readBody(request, buffer, wanted >>> 0);
+                writeDwordIf(readPointer, taken);
                 return TRUE;
             },
         },
@@ -2032,13 +1985,13 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const base = wholeAddress(buffers);
-                const buffer = readDword(base + INTERNET_BUFFERS.lpvBuffer);
-                const capacity = readDword(base + INTERNET_BUFFERS.dwBufferLength);
+                const base = buffers;
+                const buffer = guest.ptr(base + BUFFERS.lpvBuffer);
+                const capacity = guest.u32(base + BUFFERS.dwBufferLength);
                 const taken = readBody(request, buffer, capacity);
-                writeDword(base + INTERNET_BUFFERS.dwBufferLength, taken);
+                guest.set32(base + BUFFERS.dwBufferLength, taken);
                 const response = request.state.response;
-                writeDword(base + INTERNET_BUFFERS.dwBufferTotal,
+                guest.set32(base + BUFFERS.dwBufferTotal,
                     response ? response.body.length - request.state.readOffset : 0);
                 return TRUE;
             },
@@ -2066,11 +2019,11 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INTERNET_INCORRECT_HANDLE_STATE);
                 }
-                if (wholeAddress(available) === 0)
+                if (available === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                writeDword(wholeAddress(available),
+                guest.set32(available,
                     response.body.length - request.state.readOffset);
                 return TRUE;
             },
@@ -2120,7 +2073,7 @@ export function createWininetFunctions(host){
                 }
                 request.state.readOffset = position;
                 host.setLastError(ERROR_SUCCESS);
-                return wholeAddress(position);
+                return position >>> 0;
             },
         },
 
@@ -2148,10 +2101,9 @@ export function createWininetFunctions(host){
                 const length = count >>> 0;
                 if (length > 0)
                 {
-                    request.state.pending.chunks.push(host.readMemory(wholeAddress(buffer),
-                        length));
+                    request.state.pending.chunks.push(guest.snapshot(buffer, length));
                 }
-                writeDwordIf(wholeAddress(written), length);
+                writeDwordIf(written, length);
                 return TRUE;
             },
         },
@@ -2197,7 +2149,7 @@ export function createWininetFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([flagsPointer])=>{
-                writeDwordIf(wholeAddress(flagsPointer), connectedFlags());
+                writeDwordIf(flagsPointer, connectedFlags());
                 host.setLastError(ERROR_SUCCESS);
                 return online() ? TRUE : FALSE;
             },
@@ -2277,7 +2229,7 @@ export function createWininetFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([site, decision])=>{
-                if (wholeAddress(site) === 0 || (decision >>> 0) > COOKIE_STATE_REJECT)
+                if (site === 0 || (decision >>> 0) > COOKIE_STATE_REJECT)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -2304,7 +2256,7 @@ export function createWininetFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([site, result])=>{
-                if (wholeAddress(site) === 0 || wholeAddress(result) === 0)
+                if (site === 0 || result === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -2313,7 +2265,7 @@ export function createWininetFunctions(host){
                 {
                     return FALSE;
                 }
-                writeDword(wholeAddress(result), decision);
+                guest.set32(result, decision);
                 return TRUE;
             },
         },
@@ -2329,7 +2281,7 @@ export function createWininetFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([name, sizePointer, decision, index])=>{
-                if (wholeAddress(sizePointer) === 0 || wholeAddress(decision) === 0)
+                if (sizePointer === 0 || decision === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -2339,14 +2291,14 @@ export function createWininetFunctions(host){
                     return fail(ERROR_NO_MORE_ITEMS);
                 }
                 const needed = entry[0].length + 1;
-                if (wholeAddress(name) === 0 || readDword(wholeAddress(sizePointer)) < needed)
+                if (name === 0 || guest.u32(sizePointer) < needed)
                 {
-                    writeDword(wholeAddress(sizePointer), needed);
+                    guest.set32(sizePointer, needed);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                writeWide(name, entry[0]);
-                writeDword(wholeAddress(sizePointer), needed);
-                writeDword(wholeAddress(decision), entry[1]);
+                writer(true)(name, entry[0]);
+                guest.set32(sizePointer, needed);
+                guest.set32(decision, entry[1]);
                 return TRUE;
             },
         },
@@ -2414,7 +2366,7 @@ export function createWininetFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const target = wholeAddress(handle);
+                const target = handle >>> 0;
                 if (!handles.has(target))
                 {
                     return fail(ERROR_INVALID_HANDLE);

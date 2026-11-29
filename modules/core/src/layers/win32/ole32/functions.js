@@ -1575,7 +1575,7 @@ export function createOleFunctions(host){
                         } },
                     { name: 'GetCurrentLogicalThreadId', argBytes: 8,
                         invoke: (_object, [out])=>{
-                            if ((out >>> 0) === 0)
+                            if (!out)
                             {
                                 return E_INVALIDARG;
                             }

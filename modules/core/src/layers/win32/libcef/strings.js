@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { utf16 } from '../common/utf16.js';
 import { utf8 as UTF8 } from '../../../system/text.js';
 
@@ -23,12 +23,11 @@ import { utf8 as UTF8 } from '../../../system/text.js';
  */
 
 /** cef_string_*_t: str, length, dtor. */
-const STRING_SIZE = 12;
+const CEF_STRING = struct([['str', 'ptr'], ['length', 'ptr'], ['dtor', 'ptr']]);
 
 /**
  * @typedef {Object} CefStringsHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {(name: string, fn: { convention: 'cdecl', argBytes: number,
@@ -40,15 +39,13 @@ const STRING_SIZE = 12;
  * @param {{ utf8?: boolean }} [form]  Whether cef_string_t is the UTF-8 form.
  */
 export function createCefStrings(host, { utf8 = false } = {}){
-    /** @param {number} address */
-    const dword = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
-    /** @param {number} address @param {number[]} values */
-    const words = (address, values)=>{
-        const bytes = new Uint8Array(values.length * 4);
-        const view = new DataView(bytes.buffer);
-        values.forEach((value, i)=>view.setUint32(i * 4, value >>> 0, true));
-        host.writeMemory(wholeAddress(address), bytes);
+    const { guest } = host;
+    const STRING = CEF_STRING.at(guest.pointerSize);
+    /** A string's three fields. @param {number} at @param {number[]} values */
+    const setString = (at, [str, length, own])=>{
+        guest.setPtr(at + STRING.str, str);
+        guest.setPtr(at + STRING.length, length);
+        guest.setPtr(at + STRING.dtor, own);
     };
 
     /** The destructor every string this library fills carries: it frees the buffer. */
@@ -56,9 +53,9 @@ export function createCefStrings(host, { utf8 = false } = {}){
     const dtor = ()=>{
         ownDtor ||= host.register('cef_string.dtor', { convention: 'cdecl', argBytes: 4,
             handler: ([str])=>{
-                if ((str >>> 0) !== 0)
+                if (str)
                 {
-                    host.free(str >>> 0);
+                    host.free(str);
                 }
                 return 0;
             } });
@@ -67,25 +64,25 @@ export function createCefStrings(host, { utf8 = false } = {}){
 
     /** @param {number} at  A cef_string_*_t; what it held, freed when it is ours. */
     const clear = at=>{
-        if ((at >>> 0) === 0)
+        if (!at)
         {
             return;
         }
-        const str = dword(at);
-        if (str !== 0 && dword(at + 8) === ownDtor && ownDtor !== 0)
+        const str = guest.ptr(at + STRING.str);
+        if (str !== 0 && guest.ptr(at + STRING.dtor) === ownDtor && ownDtor !== 0)
         {
             host.free(str);
         }
-        words(at, [0, 0, 0]);
+        guest.fill(at, 0, STRING.SIZE);
     };
 
     /** @param {number} at @param {Uint8Array} bytes @param {number} length  In units. */
     const fill = (at, bytes, length)=>{
         clear(at);
-        const str = wholeAddress(host.allocate(bytes.length + 2));
-        host.writeMemory(str, bytes);
-        host.writeMemory(str + bytes.length, new Uint8Array(2));
-        words(at, [str, length, dtor()]);
+        const str = host.allocate(bytes.length + 2);
+        guest.setBytes(str, bytes);
+        guest.set16(str + bytes.length, 0);
+        setString(at, [str, length, dtor()]);
     };
 
     /**
@@ -94,22 +91,18 @@ export function createCefStrings(host, { utf8 = false } = {}){
      * @param {number} at @param {boolean} wide
      */
     const readAs = (at, wide)=>{
-        if ((at >>> 0) === 0)
+        if (!at)
         {
             return '';
         }
-        const str = dword(at);
-        const length = dword(at + 4);
+        const str = guest.ptr(at + STRING.str);
+        const length = guest.ptr(at + STRING.length);
         if (str === 0 || length === 0)
         {
             return '';
         }
-        if (!wide)
-        {
-            return UTF8.decode(host.readMemory(str, length).slice());
-        }
-        const bytes = host.readMemory(str, length * 2).slice();
-        return String.fromCharCode(...new Uint16Array(bytes.buffer, 0, length));
+        return wide ? guest.text(str, true, length * 2, true)
+            : UTF8.decode(guest.snapshot(str, length));
     };
 
     /** @param {number} at @param {string} text @param {boolean} wide */
@@ -130,53 +123,40 @@ export function createCefStrings(host, { utf8 = false } = {}){
 
     /** @param {string} text @returns {number} a userfree string the program frees */
     const userfree = text=>{
-        const at = wholeAddress(host.allocate(STRING_SIZE));
-        words(at, [0, 0, 0]);
+        const at = host.allocate(STRING.SIZE);
+        guest.fill(at, 0, STRING.SIZE);
         write(at, text);
         return at;
     };
 
     /** @param {number} address @param {number} count  Bytes, or up to the NUL when -1. */
     const bytesAt = (address, count)=>{
-        if ((address >>> 0) === 0)
+        if (!address)
         {
             return new Uint8Array(0);
         }
-        if (count >= 0)
-        {
-            return host.readMemory(wholeAddress(address), count).slice();
-        }
-        const out = [];
-        for (let at = wholeAddress(address); ; at++)
-        {
-            const byte = host.readMemory(at, 1)[0];
-            if (byte === 0)
-            {
-                break;
-            }
-            out.push(byte);
-        }
-        return Uint8Array.from(out);
+        return count >= 0 ? guest.snapshot(address, count)
+            : guest.stringBytes(address, false).slice();
     };
 
-    /** Lists, maps and multimaps by handle: a handle is a word of guest memory. */
+    /** Lists, maps and multimaps by handle: a handle is a word of guest memory, whole. */
     /** @type {Map<number, string[] | [string, string][]>} */
     const collections = new Map();
     /** @param {string[] | [string, string][]} items */
     const collection = items=>{
-        const at = wholeAddress(host.allocate(4));
+        const at = host.allocate(4);
         collections.set(at, items);
         return at;
     };
     /** @param {number} handle */
-    const list = handle=>/** @type {string[]} */ (collections.get(handle >>> 0) ?? []);
+    const list = handle=>/** @type {string[]} */ (collections.get(handle) ?? []);
     /** @param {number} handle */
-    const map = handle=>/** @type {[string, string][]} */ (collections.get(handle >>> 0) ?? []);
+    const map = handle=>/** @type {[string, string][]} */ (collections.get(handle) ?? []);
     /** @param {number} handle */
     const drop = handle=>{
-        if (collections.delete(handle >>> 0))
+        if (collections.delete(handle))
         {
-            host.free(handle >>> 0);
+            host.free(handle);
         }
     };
 
@@ -190,17 +170,17 @@ export function createCefStrings(host, { utf8 = false } = {}){
     const exports = {
         // The UTF-8 and UTF-16 forms a program's own code uses.
         cef_string_utf8_set: cdecl(16, ([src, length, output, copy])=>{
-            if ((output >>> 0) === 0)
+            if (!output)
             {
                 return 0;
             }
             if (copy === 0)
             {
                 clear(output);
-                words(output, [src, length, 0]);
+                setString(output, [src, length, 0]);
                 return 1;
             }
-            fill(output, bytesAt(src, length >>> 0), length >>> 0);
+            fill(output, bytesAt(src, length), length);
             return 1;
         }),
         cef_string_utf8_clear: cdecl(4, ([at])=>void clear(at)),
@@ -209,8 +189,10 @@ export function createCefStrings(host, { utf8 = false } = {}){
         // framework's program names it so).
         cef_string_wide_clear: cdecl(4, ([at])=>void clear(at)),
         cef_string_utf8_cmp: cdecl(8, ([a, b])=>{
-            const left = bytesAt(dword(a), dword(a + 4));
-            const right = bytesAt(dword(b), dword(b + 4));
+            /** @param {number} at */
+            const bytesOf = at=>bytesAt(guest.ptr(at + STRING.str), guest.ptr(at + STRING.length));
+            const left = bytesOf(a);
+            const right = bytesOf(b);
             for (let i = 0; i < Math.min(left.length, right.length); i++)
             {
                 if (left[i] !== right[i])
@@ -221,32 +203,30 @@ export function createCefStrings(host, { utf8 = false } = {}){
             return Math.sign(left.length - right.length);
         }),
         cef_string_wide_to_utf8: cdecl(12, ([src, length, output])=>{
-            const raw = host.readMemory(wholeAddress(src), (length >>> 0) * 2).slice();
-            const text = String.fromCharCode(...new Uint16Array(raw.buffer, 0, length >>> 0));
-            const bytes = UTF8.encode(text);
+            const bytes = UTF8.encode(guest.text(src, true, length * 2, true));
             fill(output, bytes, bytes.length);
             return 1;
         }),
         cef_string_utf8_to_utf16: cdecl(12, ([src, length, output])=>{
-            writeAs(output, UTF8.decode(bytesAt(src, length >>> 0)), true);
+            writeAs(output, UTF8.decode(bytesAt(src, length)), true);
             return 1;
         }),
         cef_string_utf8_to_wide: cdecl(12, ([src, length, output])=>{
-            writeAs(output, UTF8.decode(bytesAt(src, length >>> 0)), true);
+            writeAs(output, UTF8.decode(bytesAt(src, length)), true);
             return 1;
         }),
         cef_string_userfree_utf8_free: cdecl(4, ([at])=>{
-            if ((at >>> 0) !== 0)
+            if (at)
             {
                 clear(at);
-                host.free(at >>> 0);
+                host.free(at);
             }
         }),
         cef_string_userfree_utf16_free: cdecl(4, ([at])=>{
-            if ((at >>> 0) !== 0)
+            if (at)
             {
                 clear(at);
-                host.free(at >>> 0);
+                host.free(at);
             }
         }),
 

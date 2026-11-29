@@ -251,13 +251,7 @@
    "accessor dword": 1,
    "copy readMemory().slice()": 2
   },
-  "win32/dplayx/functions.js": {
-   "accessor writeU32": 1
-  },
   "win32/dplayx/session.js": {
-   "accessor put32": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 4,
    "string readString": 1
   },
   "win32/dwrite/functions.js": {
@@ -353,24 +347,8 @@
   "win32/kernel32/threading.js": {
    "accessor readU32": 1
   },
-  "win32/libcef/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 1
-  },
-  "win32/libcef/objects.js": {
-   "accessor writeWords": 1
-  },
-  "win32/libcef/strings.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 5
-  },
   "win32/module.js": {
    "string wide": 1
-  },
-  "win32/msacm32/functions.js": {
-   "accessor put32": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 6
   },
   "win32/msdmo/functions.js": {
    "accessor dword": 1,
@@ -400,8 +378,6 @@
    "accessor dword": 1
   },
   "win32/mspatcha/functions.js": {
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 6,
    "string ansi": 1,
    "string wide": 1
   },
@@ -431,12 +407,6 @@
   "win32/programs/runonce.js": {
    "accessor dword": 1,
    "accessor u32": 1
-  },
-  "win32/propsys/functions.js": {
-   "accessor putU32s": 1,
-   "accessor u16": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 4
   },
   "win32/quartz/mapper.js": {
    "accessor word": 1
@@ -479,11 +449,7 @@
   },
   "win32/steamclient/functions.js": {
    "accessor dword": 1,
-   "accessor writeDword": 1,
    "string writeString": 1
-  },
-  "win32/steamclient/objects.js": {
-   "accessor writeQword": 1
   },
   "win32/steamclient/steam-start.js": {
    "accessor u32": 1
@@ -501,10 +467,6 @@
   "win32/user32/msgbox.js": {
    "accessor u16": 1,
    "accessor u32": 1
-  },
-  "win32/uxtheme/functions.js": {
-   "accessor readInts": 1,
-   "copy readMemory().slice()": 1
   },
   "win32/version/functions.js": {
    "accessor u16": 1,
@@ -532,21 +494,10 @@
    "copy readMemory().slice()": 2
   },
   "win32/winhttp/functions.js": {
-   "accessor dword": 1,
-   "accessor setDword": 1,
-   "accessor setWord": 1,
-   "accessor word": 1,
-   "copy readMemory().slice()": 1,
-   "string readWide": 1,
-   "string writeWide": 1
+   "accessor word": 1
   },
   "win32/wininet/functions.js": {
-   "accessor readDword": 1,
-   "accessor writeDword": 1,
-   "accessor writeWord": 1,
-   "string readWide": 1,
-   "string writeAnsi": 1,
-   "string writeWide": 1
+   "string readWide": 1
   },
   "win32/winmm/functions.js": {
    "accessor dword": 1,

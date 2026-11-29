@@ -3100,7 +3100,7 @@ export function createWin32Module(){
             // through COM as often as through dplayx's exports.
             /** @type {import('./dplayx/session.js').SessionHost} */
             const dplayHost = {
-                writeMemory, readMemory,
+                guest,
                 allocate: bytes=>heap.allocate(bytes),
                 callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
@@ -4978,7 +4978,7 @@ export function createWin32Module(){
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
                 'MSPATCHA.dll': ()=>createMspatchaFunctions({
-                    readMemory, writeMemory, readCString, readWideString,
+                    guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     files: volume,
@@ -5826,7 +5826,7 @@ export function createWin32Module(){
                 'mfplat.dll': ()=>mediaFoundation.table,
                 'mfreadwrite.dll': ()=>mfReadWrite.table,
                 'propsys.dll': ()=>createPropsysFunctions({
-                    readMemory, writeMemory, heap,
+                    guest, heap,
                     bstr: text=>{
                         const at = heap.allocate((text.length + 1) * 2);
                         guest.writeWide(at, text);
@@ -5949,8 +5949,8 @@ export function createWin32Module(){
                 // The Steam client's side of a game's Steamworks calls, for the
                 // account the launcher signed in with (steamclient/): the
                 // library of the process's width, as the client installs both.
-                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ readMemory,
-                    writeMemory, readCString, account: config?.steam ?? null, pointerSize,
+                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ guest,
+                    account: config?.steam ?? null,
                     allocate: displayHost.allocate,
                     register: (name, fn)=>bridge.register(name, fn),
                     answerHigh: high=>bridge.answerHigh(high),
@@ -5962,7 +5962,7 @@ export function createWin32Module(){
                     divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
                 // Chromium's embedding API, answered by the host's own browser
                 // rather than by the framework a program ships (libcef/).
-                'libcef.dll': ()=>createLibcefFunctions({ readMemory, writeMemory,
+                'libcef.dll': ()=>createLibcefFunctions({ guest,
                     allocate: displayHost.allocate,
                     free: displayHost.free,
                     register: (name, fn)=>bridge.register(name, fn),
@@ -5985,7 +5985,7 @@ export function createWin32Module(){
                     setLastError: setError }),
 
                 'UXTHEME.dll': ()=>createThemeFunctions({
-                    setLastError: setError, readMemory, writeMemory,
+                    setLastError: setError, guest,
                     // A null theme means the system's own value, which user32
                     // answers; read when called, as the tables are still being
                     // built here.
@@ -5999,7 +5999,7 @@ export function createWin32Module(){
                 // The codec manager, with the drivers Windows installs: a sound
                 // engine that keeps its effects ADPCM finds its decoder here.
                 'MSACM32.dll': ()=>createAcmFunctions({
-                    readMemory, writeMemory,
+                    guest,
                     /** @param {number} entry @param {number[]} args @param {any} [thread] */
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),
@@ -6015,12 +6015,12 @@ export function createWin32Module(){
                 // still be able to load.
                 // The proxy settings a browser reads, and a client that sends
                 // nothing: WinINet's transport is the embedder's, WinHTTP has none.
-                'WINHTTP.dll': ()=>createWinhttpFunctions({ readMemory, writeMemory,
+                'WINHTTP.dll': ()=>createWinhttpFunctions({ guest,
                     setLastError: setError, divergence: config?.divergence }),
-                'dhcpcsvc.dll': ()=>createDhcpFunctions({ writeMemory }),
+                'dhcpcsvc.dll': ()=>createDhcpFunctions({ guest }),
 
                 'WININET.dll': ()=>createWininetFunctions({
-                    readMemory, writeMemory, readCString, setLastError: setError,
+                    guest, setLastError: setError,
                     request: config?.http ?? null,
                     // The guest's wall clock, which a cookie's expiry is read
                     // against: the host's would disagree with what the
@@ -6828,9 +6828,7 @@ export function createWin32Module(){
                 allocate: bytes=>heap.allocate(bytes),
                 /** @param {number} address */
                 free: address=>heap.free(address),
-                writeMemory,
-                readWideString,
-                readMemory,
+                guest,
                 /** @param {string} layer */
                 need: layer=>config?.onLayerNeeded?.(layer),
                 // msiexec -Embedding: the installation that started it talks

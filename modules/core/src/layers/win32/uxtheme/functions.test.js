@@ -86,12 +86,13 @@ const THEME_CALLS = [
 
 /** @typedef {{ argBytes: number, handler: (args: number[]) => any }} Entry */
 
-function fakeMemory(size = 0x10000){
+/** @param {number} [size] @param {4 | 8} [pointerSize] @param {number} [origin] */
+function fakeMemory(size = 0x10000, pointerSize = 4, origin = 0){
     const bytes = new Uint8Array(size);
     return {
         bytes,
-        /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        /** The handlers' guest, over the same bytes, from `origin`. */
+        guest: guestOver(bytes, pointerSize, [], 0, origin),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -116,23 +117,24 @@ function fakeMemory(size = 0x10000){
  *
  * @param {{ user32?: Record<string, (args: number[]) => any>,
  *     gdi32?: Record<string, (args: number[]) => any>, heap?: boolean,
- *     windows?: number }} [options]
+ *     windows?: number, pointerSize?: 4 | 8, origin?: number }} [options]
  */
-function setup({ user32 = {}, gdi32 = {}, heap = true, windows = 5 } = {}){
-    const memory = fakeMemory();
+function setup(options = {}){
+    const { user32 = {}, gdi32 = {}, heap = true, windows = 5, pointerSize = 4,
+        origin = 0 } = options;
+    const memory = fakeMemory(0x10000, pointerSize, origin);
     memory.bytes.fill(UNTOUCHED);
     /** @type {number[]} */
     const errors = [];
     /** @type {Set<number>} */
     const held = new Set();
-    let next = HEAP;
+    let next = origin + HEAP;
     /** @param {Record<string, (args: number[]) => any>} table */
     const lookup = table=>(/** @type {string} */ name)=>(table[name]
         ? { handler: table[name] } : undefined);
     const fns = /** @type {Record<string, Entry>} */ (createThemeFunctions({
         setLastError: code=>errors.push(code),
-        readMemory: memory.readMemory,
-        writeMemory: memory.writeMemory,
+        guest: memory.guest,
         allocate: heap
             ? bytes=>{
                 const at = next;
@@ -652,8 +654,7 @@ function overUser32(){
     const drawn = [];
     let heap = 0x1c000;
     const fns = /** @type {Record<string, Entry>} */ (createThemeFunctions({
-        readMemory: memory.readMemory,
-        writeMemory: memory.writeMemory,
+        guest: memory.guest,
         allocate: bytes=>{
             const at = heap;
             heap += (bytes + 15) & ~15;
@@ -786,4 +787,46 @@ test('a buffered animation paints its final state at once: no DC to paint the st
     assert.equal(fns.BufferedPaintStopAllAnimations.handler([0x10010]), S_OK);
     assert.equal(fns.BeginBufferedAnimation.handler([0x10010, TARGET, RECT_IN, 0, 0, 0, FROM, 0]),
         0, 'nowhere to put the DC');
+});
+
+test('past 4 GiB a 64-bit buffered paint reads its parameters and answers its bits whole', ()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const BITS = origin + 0x9000;
+    /** @type {any[][]} */
+    const blended = [];
+    /** @type {ReturnType<typeof fakeMemory>} */
+    let memory;
+    const gdi32 = {
+        CreateCompatibleDC: ()=>0x40,
+        /** @param {number[]} args */
+        CreateDIBSection: ([, , , bitsOut])=>{
+            memory.guest.setPtr(bitsOut, BITS);
+            return 0x50;
+        },
+        SelectObject: ()=>0x60,
+        SetViewportOrgEx: ()=>1,
+        /** @param {number[]} args */
+        GdiAlphaBlend: args=>(blended.push(args), 1),
+        DeleteObject: ()=>1,
+        DeleteDC: ()=>1,
+    };
+    const made = setup({ windows: 6, gdi32, pointerSize: 8, origin });
+    memory = made.memory;
+    const { guest } = memory;
+    guest.set32s(origin + RECT_IN, [10, 20, 14, 22]);
+    // BP_PAINTPARAMS at 64 bits: cbSize, dwFlags, prcExclude at 8, pBlendFunction at 16.
+    const params = origin + 0x500;
+    guest.fill(params, 0, 24);
+    guest.set32(params, 24);
+    guest.setPtr(params + 16, origin + 0x540);
+    guest.set32(origin + 0x540, 0x01ff0000);
+    const paint = made.fns.BeginBufferedPaint.handler([0x30, origin + RECT_IN, 2, params,
+        origin + OUT]);
+    assert.notEqual(paint, 0);
+    assert.equal(guest.ptr(origin + OUT), 0x40, 'HDC, eight bytes');
+    assert.equal(made.fns.GetBufferedPaintBits.handler([paint, origin + OUT, origin + OUT + 8]),
+        S_OK);
+    assert.equal(guest.ptr(origin + OUT), BITS, 'RGBQUAD*, whole');
+    assert.equal(made.fns.EndBufferedPaint.handler([paint, 1]), S_OK);
+    assert.equal(blended[0]?.at(-1), 0x01ff0000, 'the BLENDFUNCTION pBlendFunction names');
 });

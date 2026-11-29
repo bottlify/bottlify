@@ -16,14 +16,14 @@ import {
     DPERR_BUFFERTOOSMALL, DPERR_NOMESSAGES, DPERR_NOSESSIONS, DPSPGUID_TCPIP, sessionDefinition,
 } from './session.js';
 import { guidBytes } from '../../../system/guid.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const make = ()=>{
     const memory = new Uint8Array(64).fill(0xcc);
     /** @type {{ object: any, id: string }[]} */
     const published = [];
     const fns = /** @type {Record<string, any>} */ (createDplayFunctions({
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readMemory: (at, length)=>memory.slice(at, at + length),
+        guest: guestOver(memory),
         vtables: { publish: (object, id)=>(published.push({ object, id }), 0x1000) },
     }));
     const u32 = (/** @type {number} */ at)=>new DataView(memory.buffer).getUint32(at, true);
@@ -91,7 +91,7 @@ test('GUID_NULL makes an unbound session object with every revision of IDirectPl
 test('CoCreateInstance makes the session object unbound and the lobby, as the exports do', ()=>{
     const registry = createComRegistry();
     registerDplayClasses(registry,
-        { writeMemory: ()=>{}, readMemory: (_, length)=>new Uint8Array(length) });
+        { guest: guestOver(new Uint8Array(16)) });
     const play = /** @type {any} */ (registry.create(CLSID_DIRECTPLAY.toLowerCase()));
     assert.ok(play);
     const counts = PLAY_INTERFACES.map(({ id })=>play.interfaceFor(id).methods.length - 3);
@@ -117,8 +117,7 @@ test('bound to TCP/IP, a session hosted here carries messages between its local 
     /** @type {number[][]} */
     const callbacks = [];
     const play = createComObject(CLSID_DIRECTPLAY, sessionDefinition({
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readMemory: (at, length)=>memory.slice(at, at + length),
+        guest: guestOver(memory),
         allocate: bytes=>(heapTop += bytes) - bytes,
         callGuest: async(entry, args)=>(callbacks.push([entry, ...args]), 1),
     }, PLAY_INTERFACES));
@@ -160,4 +159,63 @@ test('bound to TCP/IP, a session hosted here carries messages between its local 
     assert.equal(call('GetSessionDesc', [0, 0x610]), DPERR_BUFFERTOOSMALL);
     assert.equal(call('GetSessionDesc', [0x700, 0x610]), DP_OK);
     assert.equal(dv.getUint32(0x700 + 44, true), 2, 'two players in it');
+});
+
+test('past 4 GiB a 64-bit session lays its names and description out at its width', async()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const guest = guestOver(new Uint8Array(0x4000), 8, [], 0, origin);
+    const at = (/** @type {number} */ offset)=>origin + offset;
+    let heapTop = at(0x2000);
+    /** @type {number[][]} */
+    const callbacks = [];
+    const play = createComObject(CLSID_DIRECTPLAY, sessionDefinition({ guest,
+        allocate: bytes=>(heapTop += bytes) - bytes,
+        callGuest: async(entry, args)=>(callbacks.push([entry, ...args]), 1),
+    }, PLAY_INTERFACES));
+    const methods = /** @type {any} */ (play.interfaceFor(PLAY_INTERFACES[5].id)).methods;
+    const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>
+        methods.find((/** @type {any} */ m)=>m.name === name).invoke(play, args);
+
+    assert.equal(await call('EnumConnections', [0, at(0x3000), at(0x3800), 1]), DP_OK);
+    const [entry, , connection, , name, , context] = callbacks[0];
+    assert.deepEqual([entry, context], [at(0x3000), at(0x3800)], 'the callback and its context');
+    assert.equal(guest.u32(name), 24, 'a DPNAME at 8 bytes');
+    assert.equal(guest.wstr(guest.ptr(name + 8)), 'Internet TCP/IP Connection For DirectPlay');
+    assert.equal(call('InitializeConnection', [connection, 0]), DP_OK);
+
+    // DPSESSIONDESC2 at 8 bytes: 96 of them, the name's pointer at 48.
+    const desc = at(0x100);
+    guest.fill(desc, 0, 96);
+    guest.set32(desc, 96);
+    guest.writeWide(at(0x180), 'game');
+    guest.setPtr(desc + 48, at(0x180));
+    assert.equal(call('Open', [desc, 2]), DP_OK);
+    guest.set32(at(0x600), 0x100);
+    assert.equal(call('GetSessionDesc', [at(0x700), at(0x600)]), DP_OK);
+    assert.equal(guest.u32(at(0x600)), 96 + 10);
+    assert.equal(guest.ptr(at(0x700) + 48), at(0x700) + 96);
+    assert.equal(guest.wstr(at(0x700) + 96), 'game');
+
+    const player = at(0x800);
+    guest.fill(player, 0, 24);
+    guest.set32(player, 24);
+    guest.writeWide(at(0x880), 'one');
+    guest.setPtr(player + 8, at(0x880));
+    assert.equal(call('CreatePlayer', [at(0x900), player, 0, 0, 0, 0]), DP_OK);
+    guest.set32(at(0x910), 0x100);
+    assert.equal(call('GetPlayerName', [guest.u32(at(0x900)), at(0xa00), at(0x910)]), DP_OK);
+    assert.equal(guest.wstr(guest.ptr(at(0xa00) + 8)), 'one', 'the short name read and lent');
+});
+
+test('past 4 GiB a 64-bit DirectPlayCreate writes its interface out whole', ()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const memory = new Uint8Array(0x100).fill(0xaa);
+    const guest = guestOver(memory, 8, [], 0, origin);
+    guest.fill(origin, 0, 16);
+    const fns = /** @type {Record<string, any>} */ (createDplayFunctions({ guest,
+        vtables: { publish: ()=>origin + 0x80 } }));
+    assert.equal(fns.DirectPlayCreate.handler([origin, origin + 0x20, 0]), DP_OK);
+    assert.equal(guest.ptr(origin + 0x20), origin + 0x80);
+    assert.equal(fns.DirectPlayLobbyCreateA.handler([0, origin + 0x30, 0, 0, 0]), DP_OK);
+    assert.equal(guest.ptr(origin + 0x30), origin + 0x80);
 });

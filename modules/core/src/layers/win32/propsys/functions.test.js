@@ -13,6 +13,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { guestOver } from '../common/guest.fixture.js';
 import { ARITHMETIC_OVERFLOW, createPropsysFunctions, parseInteger } from './functions.js';
 
 const S_OK = 0;
@@ -27,8 +28,7 @@ function machine(){
     let next = 0x8000;
     const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         createPropsysFunctions({
-            readMemory: (at, length)=>memory.subarray(at, at + length),
-            writeMemory: (at, bytes)=>memory.set(bytes, at),
+            guest: guestOver(memory),
             heap: { allocate: bytes=>{
                 const at = next;
                 next += (bytes + 15) & ~15;
@@ -192,8 +192,7 @@ test('the constructors: a GUID as its braced string, a buffer, a CLSID, a string
 test('a FILETIME with no date leaves the VARIANT empty, E_INVALIDARG', async()=>{
     const memory = new Uint8Array(0x100);
     const fns = /** @type {any} */ (createPropsysFunctions({
-        readMemory: (at, length)=>memory.subarray(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
+        guest: guestOver(memory),
         heap: { allocate: ()=>0x80, free: ()=>undefined },
         fileTimeToDate: at=>Promise.resolve(at === 0x10 ? null : 45000.5),
     }));
@@ -204,4 +203,36 @@ test('a FILETIME with no date leaves the VARIANT empty, E_INVALIDARG', async()=>
     const view = new DataView(memory.buffer);
     assert.equal(view.getUint16(0x40, true), 7);
     assert.equal(view.getFloat64(0x48, true), 45000.5);
+});
+
+test('past 4 GiB a 64-bit PROPVARIANT holds its pointers whole, its vector after the count', ()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const memory = new Uint8Array(0x2000);
+    const view = new DataView(memory.buffer);
+    const guest = guestOver(memory, 8, [], 0, origin);
+    let next = origin + 0x1000;
+    const fns = /** @type {any} */ (createPropsysFunctions({ guest, heap: { allocate: bytes=>{
+        const at = next;
+        next += (bytes + 15) & ~15;
+        return at;
+    }, free: ()=>undefined } }));
+    const [pv, out, text, strings] = [0x100, 0x200, 0x300, 0x400].map(at=>origin + at);
+    guest.writeWide(text, 'high');
+    guest.set16(pv, VT.LPWSTR);
+    guest.setPtr(pv + 8, text);
+    assert.equal(fns.PropVariantToStringAlloc.handler([pv, out]), S_OK);
+    assert.equal(guest.wstr(guest.ptr(out)), 'high');
+
+    guest.setPtr(strings, text);
+    guest.setPtr(strings + 8, text);
+    assert.equal(fns.InitPropVariantFromStringVector.handler([strings, 2, out]), S_OK);
+    assert.equal(guest.u32(out + 8), 2);
+    const vector = guest.ptr(out + 16);
+    assert.deepEqual([guest.wstr(guest.ptr(vector)), guest.wstr(guest.ptr(vector + 8))],
+        ['high', 'high']);
+
+    assert.equal(fns.InitPropVariantFromBuffer.handler([text, 4, out]), S_OK);
+    assert.deepEqual([...guest.snapshot(guest.ptr(out + 16), 4)],
+        [...memory.subarray(0x300, 0x304)]);
+    assert.equal(view.getUint32(0x200 + 8, true), 4);
 });

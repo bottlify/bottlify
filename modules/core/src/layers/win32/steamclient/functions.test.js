@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { announceSteamClient, createSteamclientFunctions, steamClientDll, steamFilesOf }
     from './functions.js';
 import { INTERFACES } from './interfaces.js';
@@ -24,27 +25,20 @@ const ACCOUNT = { steamId: '76561197960287930', accountName: 'someone', apps: [4
 /**
  * @param {any} [account] @param {number} [pointerSize]
  * @param {import('./functions.js').SteamFiles} [files]
+ * @param {number} [origin]  where the guest's memory starts
  */
-function fixture(account = ACCOUNT, pointerSize = 4, files = undefined){
+function fixture(account = ACCOUNT, pointerSize = 4, files = undefined, origin = 0){
     const bytes = new Uint8Array(0x100000);
     const view = new DataView(bytes.buffer);
-    let next = 0x1000;
+    const guest = guestOver(bytes, /** @type {4 | 8} */ (pointerSize), [], 0, origin);
+    let next = origin + 0x1000;
     /** @type {Map<number, { name: string, fn: any }>} */
     const placed = new Map();
     let stub = 0x80000;
     /** @type {number[]} */
     const highs = [];
     const fns = createSteamclientFunctions({
-        readMemory: (at, length)=>bytes.subarray(at, at + length),
-        writeMemory: (at, data)=>bytes.set(data, at),
-        readCString: (at, max)=>{
-            let end = at;
-            while (end - at < max && bytes[end] !== 0)
-            {
-                end++;
-            }
-            return new TextDecoder().decode(bytes.subarray(at, end));
-        },
+        guest,
         allocate: size=>{
             const at = next;
             next += (size + 15) & ~15;
@@ -58,23 +52,20 @@ function fixture(account = ACCOUNT, pointerSize = 4, files = undefined){
         answerHigh: high=>highs.push(high),
         environment: ()=>null,
         account,
-        pointerSize: /** @type {4 | 8} */ (pointerSize),
         ...files ? { files } : {},
     });
     /** @param {string} text */
     const put = text=>{
         const at = next;
-        bytes.set(new TextEncoder().encode(`${text}\0`), at);
+        guest.writeAnsi(at, text);
         next += text.length + 16;
         return at;
     };
     /** The method in a slot of an object's vtable. @param {number} object @param {number} index */
     const method = (object, index)=>{
-        const table = view.getUint32(object, true);
-        return /** @type {{ name: string, fn: any }} */ (
-            placed.get(view.getUint32(table + index * pointerSize, true)));
+        return /** @type {{ name: string, fn: any }} */ (placed.get(guest.method(object, index)));
     };
-    return { fns, view, put, method, highs };
+    return { fns, view, guest, put, method, highs };
 }
 
 test('CreateInterface answers a version the SDK declares, laid out as its header is', ()=>{
@@ -421,4 +412,26 @@ test('the guest\'s files hold a cloud file in folders made for it, and list it b
     assert.equal(files.read(`${folder}\\none.sav`), null);
     assert.equal(files.remove(`${folder}\\saves\\slot1.sav`), true);
     assert.equal(files.remove(`${folder}\\saves\\slot1.sav`), false);
+});
+
+test('past 4 GiB a 64-bit client\'s objects, outs and callbacks are whole', ()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const { fns, put, method, guest } = fixture(ACCOUNT, 8, undefined, origin);
+    const code = origin + 0x9000;
+    const client = fns.CreateInterface.handler([put('SteamClient020'), code]);
+    assert.ok(client > 2 ** 32 && guest.u32(code) === 0, 'found, the version read whole');
+    const user = method(client, 5).fn.handler([client, 1, 1, put('SteamUser021')]);
+    const out = origin + 0xa000;
+    guest.fill(out, 0xaa, 8);
+    const getSteamId = method(user, 2);
+    assert.equal(getSteamId.fn.handler([user, out]), out, 'the hidden pointer answered whole');
+    assert.equal(guest.u64(out), BigInt(ACCOUNT.steamId));
+
+    const stats = method(client, 13).fn.handler([client, 1, 1,
+        put('STEAMUSERSTATS_INTERFACE_VERSION012')]);
+    method(stats, 0).fn.handler([stats]);
+    const message = origin + 0xb000;
+    assert.equal(fns.Steam_BGetCallback.handler([1, message, 0]), 1);
+    assert.equal(guest.i32(message + 4), 1101);
+    assert.equal(guest.u64(guest.ptr(message + 8)), 620n, 'the data past 4 GiB, whole');
 });

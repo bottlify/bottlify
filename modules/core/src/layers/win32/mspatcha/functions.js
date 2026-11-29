@@ -19,9 +19,6 @@
 import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION, SIGNATURE_LENGTH, applyPatch, patchSignature,
     readPatchHeader } from './pa19.js';
 import { createMd5 } from '../crypto/digest.js';
-import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16 } from '../common/utf16.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -55,10 +52,7 @@ const EPOCH_1970 = 11644473600n;
 
 /**
  * @typedef {Object} MspatchaHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(thread: any, code: number) => void} [setLastErrorFor]
  *           The last error of the thread a call answers, once it has awaited.
@@ -83,11 +77,7 @@ const parentOf = path=>{
  * @param {MspatchaHost} host
  */
 export function createMspatchaFunctions(host){
-    const { files } = host;
-
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>host.writeMemory(wholeAddress(address),
-        new Uint8Array(Uint32Array.of(value >>> 0).buffer));
+    const { files, guest } = host;
 
     /**
      * Records a call's result as its thread's last error and answers the
@@ -161,8 +151,7 @@ export function createMspatchaFunctions(host){
      */
     const writeFileTime = (address, timestamp)=>{
         const ticks = timestamp == null ? 0n : (BigInt(timestamp) + EPOCH_1970) * 10000000n;
-        writeU32(address, Number(ticks & 0xffffffffn));
-        writeU32(address + 4, Number(ticks >> 32n));
+        guest.set64(address, ticks);
     };
 
     /**
@@ -318,16 +307,14 @@ export function createMspatchaFunctions(host){
         const ignore = [];
         for (let i = 0; i < ignoreCount; i++)
         {
-            const view = new DataView(host.readMemory(ignoreArray + i * IGNORE_RANGE_SIZE,
-                IGNORE_RANGE_SIZE).slice().buffer);
-            ignore.push({ offset: view.getUint32(0, true), length: view.getUint32(4, true) });
+            const at = ignoreArray + i * IGNORE_RANGE_SIZE;
+            ignore.push({ offset: guest.u32(at), length: guest.u32(at + 4) });
         }
         const retain = [];
         for (let i = 0; i < retainCount; i++)
         {
-            const view = new DataView(host.readMemory(retainArray + i * RETAIN_RANGE_SIZE,
-                RETAIN_RANGE_SIZE).slice().buffer);
-            retain.push({ offset: view.getUint32(0, true), length: view.getUint32(4, true) });
+            const at = retainArray + i * RETAIN_RANGE_SIZE;
+            retain.push({ offset: guest.u32(at), length: guest.u32(at + 4) });
         }
         return { ignore, retain };
     };
@@ -342,8 +329,8 @@ export function createMspatchaFunctions(host){
      */
     const sign = (api, bytes, args, wide, thread)=>{
         const [flags, , ignoreCount, ignoreArray, retainCount, retainArray, size, buffer] = args;
-        const { ignore, retain } = rangesOf(ignoreCount >>> 0, ignoreArray >>> 0,
-            retainCount >>> 0, retainArray >>> 0);
+        const { ignore, retain } = rangesOf(ignoreCount >>> 0, ignoreArray,
+            retainCount >>> 0, retainArray);
         const signature = patchSignature(bytes, flags >>> 0, ignore, retain, createMd5);
         if (signature === null)
         {
@@ -356,10 +343,7 @@ export function createMspatchaFunctions(host){
         {
             return answer(thread, ERROR_INSUFFICIENT_BUFFER);
         }
-        const text = `${signature}\0`;
-        host.writeMemory(wholeAddress(buffer), wide
-            ? utf16(text)
-            : encodeAnsi(text));
+        guest.setText(buffer, signature, wide);
         return 1;
     };
 
@@ -380,9 +364,9 @@ export function createMspatchaFunctions(host){
     };
 
     /** @param {number} address */
-    const ansi = address=>host.readCString(wholeAddress(address), MAX_NAME);
+    const ansi = address=>guest.cstr(address, MAX_NAME);
     /** @param {number} address */
-    const wide = address=>host.readWideString(wholeAddress(address), MAX_NAME * 2);
+    const wide = address=>guest.wstr(address, MAX_NAME * 2);
 
     /**
      * ApplyPatchToFileByBuffers and its test: the patch and the old file in
@@ -402,12 +386,9 @@ export function createMspatchaFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const patch = host.readMemory(wholeAddress(patchAt), patchSize >>> 0).slice();
-        const old = oldAt === 0 ? null : host.readMemory(wholeAddress(oldAt),
-            oldSize >>> 0).slice();
-        const given = newBufferAt === 0 ? 0
-            : new DataView(host.readMemory(wholeAddress(newBufferAt),
-                4).slice().buffer).getUint32(0, true);
+        const patch = guest.snapshot(patchAt, patchSize >>> 0);
+        const old = oldAt === 0 ? null : guest.snapshot(oldAt, oldSize >>> 0);
+        const given = newBufferAt === 0 ? 0 : guest.ptr(newBufferAt);
         // The new size is told, and a buffer too small for it refused, as
         // soon as the header is read: before the old file is looked for.
         let header = null;
@@ -420,7 +401,7 @@ export function createMspatchaFunctions(host){
         }
         if (header && newSizeAt !== 0)
         {
-            writeU32(newSizeAt, header.newSize);
+            guest.set32(newSizeAt, header.newSize);
         }
         if (header && given !== 0 && (newBufferSize >>> 0) < header.newSize)
         {
@@ -438,14 +419,14 @@ export function createMspatchaFunctions(host){
             let into = given;
             if (into === 0)
             {
-                into = host.virtualAlloc(Math.max(1, result.bytes.length)) >>> 0;
+                into = host.virtualAlloc(Math.max(1, result.bytes.length));
                 if (into === 0)
                 {
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
-                writeU32(newBufferAt, into);
+                guest.setPtr(newBufferAt, into);
             }
-            host.writeMemory(into, result.bytes);
+            guest.setBytes(into, result.bytes);
         }
         if (newTimeAt !== 0)
         {
@@ -570,7 +551,7 @@ export function createMspatchaFunctions(host){
             argBytes: 40,
             /** @param {number[]} args */
             handler: ([address, size, ...rest])=>sign('GetFilePatchSignatureByBuffer',
-                host.readMemory(wholeAddress(address), size >>> 0).slice(), rest, false,
+                guest.snapshot(address, size >>> 0), rest, false,
                 host.callerThread()),
         },
         /**

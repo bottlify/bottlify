@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createMspatchaFunctions } from './functions.js';
 import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION } from './pa19.js';
 import { ascii, buildPatch, storedStream } from './pa19.fixture.js';
@@ -46,8 +47,11 @@ const ARGUMENTS = {
     NormalizeFileForPatchSignature: 10,
 };
 
-/** @param {Record<string, Uint8Array>} initial */
-function setup(initial = {}){
+/**
+ * @param {Record<string, Uint8Array>} initial @param {4 | 8} [pointerSize]
+ * @param {number} [origin]  where memory begins
+ */
+function setup(initial = {}, pointerSize = 4, origin = 0){
     const directories = new Set(['c:', 'c:\\dir']);
     /** @type {Map<string, Uint8Array>} */
     const store = new Map(
@@ -59,7 +63,8 @@ function setup(initial = {}){
     const handles = new Map();
     /** @type {number[][]} */
     const progress = [];
-    const state = { lastError: 0xdeadbeef, cancelAt: -1, next: 0x1000, heap: 0x8000 };
+    const state = { lastError: 0xdeadbeef, cancelAt: -1, next: origin + 0x1000,
+        heap: origin + 0x8000 };
     /** @param {string} path */
     const parent = path=>path.slice(0, Math.max(0, path.lastIndexOf('\\'))).toLowerCase();
 
@@ -114,29 +119,7 @@ function setup(initial = {}){
     };
 
     const fns = createMspatchaFunctions({
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
-        readCString: (address, maxLength)=>{
-            let end = address;
-            while (end - address < maxLength && memory[end] !== 0)
-            {
-                end++;
-            }
-            return decodeAnsi(memory.subarray(address, end));
-        },
-        readWideString: (address, maxLength)=>{
-            let text = '';
-            for (let at = address; text.length < maxLength; at += 2)
-            {
-                const unit = memory[at] | (memory[at + 1] << 8);
-                if (unit === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(unit);
-            }
-            return text;
-        },
+        guest: guestOver(memory, pointerSize, [], 0, origin),
         setLastError: code=>{
             state.lastError = code >>> 0;
         },
@@ -162,7 +145,7 @@ function setup(initial = {}){
     /** @param {Uint8Array} bytes */
     const plant = bytes=>{
         const at = state.next;
-        memory.set(bytes, at);
+        memory.set(bytes, at - origin);
         state.next += bytes.length + 16;
         return at;
     };
@@ -179,7 +162,7 @@ function setup(initial = {}){
         return handle;
     };
     /** @param {number} address */
-    const u32 = address=>new DataView(memory.buffer).getUint32(address, true);
+    const u32 = address=>new DataView(memory.buffer).getUint32(address - origin, true);
     /** @param {string} api @param {number[]} args */
     const call = async(api, args)=>/** @type {any} */ (fns)[api].handler(args);
     return { fns, store, memory, state, progress, modified, handles, name, wideName, plant,
@@ -392,4 +375,22 @@ test('NormalizeFileForPatchSignature is refused', async()=>{
     const t = setup();
     assert.equal(await t.call('NormalizeFileForPatchSignature', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
     assert.equal(t.state.lastError, ERROR_CALL_NOT_IMPLEMENTED);
+});
+
+test('past 4 GiB the buffer ApplyPatchToFileByBuffers makes is answered whole', async()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const t = setup({}, 8, origin);
+    const patch = t.plant(PATCH);
+    const old = t.plant(OLD);
+    const slot = t.plant(new Uint8Array(8));
+    assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
+        slot, 0, 0, 0, 0, 0, 0]), 1);
+    const made = t.u32(slot) + t.u32(slot + 4) * 2 ** 32;
+    assert.ok(made >= origin + 0x8000, 'PBYTE, VirtualAlloc\'s memory, whole');
+    assert.deepEqual(t.memory.subarray(made - origin, made - origin + NEW.length), NEW);
+    const at = t.plant(new Uint8Array(64));
+    t.memory.set(new Uint8Array(new BigUint64Array([BigInt(at)]).buffer), slot - origin);
+    assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
+        slot, 64, 0, 0, 0, 0, 0]), 1, 'the caller\'s own buffer, read whole');
+    assert.deepEqual(t.memory.subarray(at - origin, at - origin + NEW.length), NEW);
 });

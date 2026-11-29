@@ -2037,3 +2037,30 @@ test('a 64-bit CoGetContextToken hands out the context\'s pointer whole, past 4 
     assert.equal(await fns.CoGetContextToken.handler([PPV]), S_OK);
     assert.equal(host.u32(PPV) + host.u32(PPV + 4) * 2 ** 32, HIGH, 'all eight bytes');
 });
+
+test('past 4 GiB a 64-bit context and marshaler write their GUID outs whole', async()=>{
+    const host = fakeHost();
+    // Memory across 8 GiB, so an out whose low dword is zero is there.
+    const base = 2 ** 33 - 0x800;
+    host.guest = guestOver(new Uint8Array(0x1000), 8, [], 0, base);
+    const fns = createOleFunctions(host);
+    /** The interface record published at the pointer `at` holds. @param {number} at */
+    const recordAt = at=>[...host.published].find(([, pointer])=>pointer === host.guest.ptr(at))
+        ?.[0];
+    /** @param {any} record @param {string} name @param {number[]} args */
+    const invoke = (record, name, args)=>record.methods
+        .find((/** @type {any} */ m)=>m.name === name).invoke(record.object, args);
+    assert.equal(fns.CoInitializeEx.handler([0, 2]), S_OK);
+    host.guest.setGuid(base + 0x10, '{000001CE-0000-0000-C000-000000000046}');
+    assert.equal(await fns.CoGetObjectContext.handler([base + 0x10, base + 0x40]), S_OK);
+    assert.equal(invoke(recordAt(base + 0x40), 'GetCurrentLogicalThreadId', [2 ** 33]), S_OK,
+        'an out whose low dword is zero is no NULL');
+    assert.equal(fns.CoGetCurrentLogicalThreadId.handler([base + 0x200]), S_OK);
+    assert.equal(host.guest.guid(2 ** 33), host.guest.guid(base + 0x200),
+        'the thread\'s own logical thread, where it was asked for');
+    assert.equal(fns.CoGetStandardMarshal.handler([0, 0, 0, 0, 0, base + 0x48]), S_OK);
+    assert.equal(invoke(recordAt(base + 0x48), 'GetUnmarshalClass', [0, 0, 0, 0, 0,
+        2 ** 33 + 0x20]), S_OK);
+    assert.equal(host.guest.guid(2 ** 33 + 0x20), '{00000017-0000-0000-C000-000000000046}',
+        'CLSID_StdMarshal');
+});

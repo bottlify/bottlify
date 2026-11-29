@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { PROGRAMS_IN_PLACE, PROGRAMS_LIBRARY, SYSTEM_PROGRAMS, programInPlaceOf, systemProgramAt,
     systemProgramImage } from './table.js';
 import { createProgramFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { parsePe, readImports } from '../../loader/internal/pe.js';
 import { synthesiseProgram } from '../../loader/internal/synth.js';
 import { rewriteResources } from '../kernel32/resource-update.js';
@@ -150,13 +151,14 @@ test('the .NET Framework 4\'s setups are run as the engine\'s own, known by thei
 });
 
 test('DXSETUP\'s place, nothing beside it: succeeds, no restart, shows nothing', async()=>{
+    const guest = guestOver(new Uint8Array(0x3000));
+    guest.writeWide(0x2000, '"D:\\DirectX\\DXSETUP.exe" /silent');
     const functions = createProgramFunctions(/** @type {any} */ ({
         callerThread: ()=>null,
         answering: (/** @type {any} */ thread, /** @type {() => any} */ fn)=>fn(),
         allocate: ()=>0x1000,
         free: ()=>{},
-        writeMemory: ()=>{},
-        readWideString: ()=>'"D:\\DirectX\\DXSETUP.exe" /silent',
+        guest,
         /** @param {string} library */
         exports: library=>(library === 'KERNEL32.dll'
             ? { GetCommandLineW: { handler: ()=>0x2000 },

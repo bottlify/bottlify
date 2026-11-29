@@ -24,21 +24,20 @@
  * not yet answered says so once and answers zero.
  */
 
-import { BASE_SIZE, createCefObjects } from './objects.js';
+import { CEF_BASE, createCefObjects } from './objects.js';
 import { createCefStrings } from './strings.js';
 import { commandLineMethods, emptyCommandLine, parseCommandLine, splitCommandLine }
     from './command-line.js';
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { utf8 } from '../../../system/text.js';
 
-/** cef_app_t's methods after its base. */
-const APP = Object.freeze({ getBrowserProcessHandler: BASE_SIZE + 12 });
-
-/** cef_browser_process_handler_t's methods after its base. */
-const BROWSER_PROCESS_HANDLER = Object.freeze({ onContextInitialized: BASE_SIZE + 4 });
-
-/** cef_task_t: its one method after its base. */
-const TASK_EXECUTE = BASE_SIZE;
+/** cef_app_t, cef_browser_process_handler_t and cef_task_t, as far as they are called. */
+const CEF_APP = struct([['base', CEF_BASE], ['on_before_command_line_processing', 'ptr'],
+    ['on_register_custom_schemes', 'ptr'], ['get_resource_bundle_handler', 'ptr'],
+    ['get_browser_process_handler', 'ptr']]);
+const CEF_BROWSER_PROCESS_HANDLER = struct([['base', CEF_BASE],
+    ['on_register_custom_preferences', 'ptr'], ['on_context_initialized', 'ptr']]);
+const CEF_TASK = struct([['base', CEF_BASE], ['execute', 'ptr']]);
 
 /** cef_thread_id_t: the browser process's UI thread, the one every task runs on here. */
 const TID_UI = 0;
@@ -91,8 +90,7 @@ const EXPORTS = Object.freeze([
 
 /**
  * @typedef {Object} CefHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {(name: string, fn: any) => number} register  A handler placed in guest code.
@@ -107,9 +105,10 @@ const EXPORTS = Object.freeze([
  * @param {CefHost} host
  */
 export function createLibcefFunctions(host){
-    /** @param {number} address */
-    const dword = address=>new DataView(host.readMemory(wholeAddress(address), 4).slice().buffer)
-        .getUint32(0, true);
+    const { guest } = host;
+    const APP = CEF_APP.at(guest.pointerSize);
+    const HANDLER = CEF_BROWSER_PROCESS_HANDLER.at(guest.pointerSize);
+    const TASK = CEF_TASK.at(guest.pointerSize);
 
     const objects = createCefObjects(host);
     // ponytail: UTF-8 strings, as the one framework build measured (CEF 126 as
@@ -129,7 +128,7 @@ export function createLibcefFunctions(host){
         copy: newLine,
         // argv as main received it: char* each, the system's code page.
         argv: (count, at)=>Array.from({ length: count }, (_, i)=>utf8
-            .decode(strings.bytesAt(dword(at + i * 4), -1))),
+            .decode(strings.bytesAt(guest.ptr(at + i * guest.pointerSize), -1))),
     }));
 
     /** The hash strings, written once where the program may keep pointing at them. */
@@ -140,7 +139,7 @@ export function createLibcefFunctions(host){
         {
             const text = API_HASHES[entry] ?? '';
             const at = host.allocate(text.length + 1);
-            host.writeMemory(at, utf8.encode(`${text}\0`));
+            guest.setBytes(at, utf8.encode(`${text}\0`));
             hashes.set(entry, at);
         }
         return hashes.get(entry);
@@ -164,7 +163,7 @@ export function createLibcefFunctions(host){
 
     /** @param {number} task */
     const post = task=>{
-        queue.push(task >>> 0);
+        queue.push(task);
         wake?.();
         wake = null;
     };
@@ -176,11 +175,11 @@ export function createLibcefFunctions(host){
      * @param {any} thread
      */
     const contextInitialized = async thread=>{
-        const getHandler = app === 0 ? 0 : dword(app + APP.getBrowserProcessHandler);
+        const getHandler = app === 0 ? 0 : guest.ptr(app + APP.get_browser_process_handler);
+        // callGuest answers EAX alone: a handler past 4 GiB needs RAX whole (card W).
         const handler = getHandler === 0 ? 0
             : await host.callGuest(getHandler, [app], thread) >>> 0;
-        const ready = handler === 0 ? 0
-            : dword(handler + BROWSER_PROCESS_HANDLER.onContextInitialized);
+        const ready = handler === 0 ? 0 : guest.ptr(handler + HANDLER.on_context_initialized);
         host.log?.(`context initialized: browser process handler 0x${handler.toString(16)},`
             + ` on_context_initialized 0x${ready.toString(16)}`);
         if (ready !== 0)
@@ -194,7 +193,7 @@ export function createLibcefFunctions(host){
         while (queue.length > 0 && !loop.quit)
         {
             const task = /** @type {number} */ (queue.shift());
-            const execute = dword(task + TASK_EXECUTE);
+            const execute = guest.ptr(task + TASK.execute);
             if (execute !== 0)
             {
                 await host.callGuest(execute, [task], thread);
@@ -243,7 +242,7 @@ export function createLibcefFunctions(host){
          */
         cef_initialize: { convention: 'cdecl', argBytes: 16,
             handler: (/** @type {number[]} */ [, , application])=>{
-                app = wholeAddress(application);
+                app = application;
                 uiThread = host.currentThread();
                 loop.quit = false;
                 return 1;

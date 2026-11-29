@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { canonicalizeUrl, createWininetFunctions } from './functions.js';
-import { decodeAnsi } from '../kernel32/locale.js';
 
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
@@ -29,24 +29,7 @@ function fixture(){
     /** @type {string[]} */
     const divergences = [];
     const fns = createWininetFunctions({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>bytes.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} data */
-        writeMemory: (address, data)=>bytes.set(data, address),
-        /**
-         * As the memory layer reads an ANSI string: in Windows-1252, which is
-         * what the Encoding standard calls latin1.
-         *
-         * @param {number} address @param {number} maxLength
-         */
-        readCString(address, maxLength){
-            let end = address;
-            while (end - address < maxLength && bytes[end] !== 0)
-            {
-                end++;
-            }
-            return decodeAnsi(bytes.subarray(address, end));
-        },
+        guest: guestOver(bytes),
         /** @param {number} code */
         setLastError: code=>errors.push(code),
         /** @param {string} api @param {string} detail */
@@ -161,11 +144,7 @@ test('the wide entry points open a URL in one call and answer its status in UTF-
     /** @type {any[]} */
     const sent = [];
     const host = {
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>bytes.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} data */
-        writeMemory: (address, data)=>bytes.set(data, address),
-        readCString: ()=>'',
+        guest: guestOver(bytes),
         /** @param {number} code */
         setLastError: code=>errors.push(code),
         /** @param {any} request */
