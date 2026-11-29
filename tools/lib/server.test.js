@@ -15,15 +15,20 @@ test('a source that imports a library core depends on by its name is served with
     + 'server answers, and that path serves the library', async()=>{
     const root = mkdtempSync(join(tmpdir(), 'server-'));
     writeFileSync(join(root, 'a.js'), 'import { openRing } from \'@bottlify/cellar\';\n'
-        + 'export const m = await import("@bottlify/cellar");\nexport { openRing };\n');
+        + 'export const m = await import("@bottlify/cellar");\nexport { openRing };\n'
+        + 'export * as advanced from \'@bottlify/cellar/advanced\';\n');
     const server = await serveStatic({ sandboxDir: root, srcDir: root });
     try
     {
         const base = `http://127.0.0.1:${server.port}`;
         const text = await (await fetch(`${base}/src/a.js`)).text();
-        assert.doesNotMatch(text, /['"]@bottlify\/cellar['"]/, 'no bare name left');
+        assert.doesNotMatch(text, /['"]@bottlify\/cellar(\/[^'"]*)?['"]/, 'no bare name left');
         const paths = [...text.matchAll(/['"](\/[^'"]+)['"]/g)].map(match=>match[1]);
-        assert.equal(paths.length, 2, 'both imports point at a path');
+        assert.equal(paths.length, 3, 'every import points at a path, a declared subpath too');
+        // The library's second entry (`exports` './advanced'), served as the first is.
+        const advanced = await fetch(`${base}${paths[2]}`);
+        assert.equal(advanced.status, 200);
+        assert.match(await advanced.text(), /export/, 'the library\'s advanced entry');
         const library = await fetch(`${base}${paths[0]}`);
         assert.equal(library.status, 200);
         assert.match(library.headers.get('content-type') ?? '', /javascript/);
