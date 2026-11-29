@@ -34,8 +34,12 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { parseGuid } from '../../../system/guid.js';
+import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
+import { BITMAPINFOHEADER } from '../gdi32/structs.js';
+import { write } from '../../../system/layout.js';
 import { describe } from './describe.js';
+import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
+import { MEDIASUBTYPE } from './colorspace.js';
 import {
     CLSID_ASYNC_READER, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
@@ -58,20 +62,6 @@ const VFW_E_NOT_CONNECTED = 0x80040209;
 const VFW_E_NO_TRANSPORT = 0x80040266;
 const VFW_E_SAMPLE_TIME_NOT_SET = 0x80040249;
 const VFW_E_MEDIA_TIME_NOT_SET = 0x80040251;
-
-const MEDIATYPE_VIDEO = '{73646976-0000-0010-8000-00AA00389B71}';
-const MEDIASUBTYPE_RGB24 = '{E436EB7D-524F-11CE-9F53-0020AF0BA770}';
-const FORMAT_VIDEO_INFO = '{05589F80-C356-11CE-BF01-00AA0055595A}';
-
-/** AM_MEDIA_TYPE's fields. */
-const MEDIA_TYPE = {
-    MAJOR: 0x00, SUB: 0x10, FIXED_SIZE: 0x20, TEMPORAL: 0x24, SAMPLE_SIZE: 0x28,
-    FORMAT_TYPE: 0x2c, UNKNOWN: 0x3c, FORMAT_BYTES: 0x40, FORMAT: 0x44, SIZE: 0x48,
-};
-
-/** VIDEOINFOHEADER: two RECTs, two rates, the frame time, then a BITMAPINFOHEADER. */
-const VIDEO_INFO = { AVERAGE_TIME: 0x28, BITMAP: 0x30, SIZE: 0x58 };
-const BITMAP_INFO_SIZE = 40;
 
 const PINDIR_OUTPUT = 1;
 const PIN_NAME = 'Output';
@@ -219,31 +209,32 @@ export function createStreaming(host){
 
     /** The media type a connection is offered, written where the renderer can read it. @param {Source} source */
     const writeMediaType = source=>{
-        const at = host.allocate(MEDIA_TYPE.SIZE + VIDEO_INFO.SIZE);
-        const format = at + MEDIA_TYPE.SIZE;
-        const bytes = new Uint8Array(MEDIA_TYPE.SIZE + VIDEO_INFO.SIZE);
-        const view = new DataView(bytes.buffer);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(MEDIATYPE_VIDEO)), MEDIA_TYPE.MAJOR);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(MEDIASUBTYPE_RGB24)), MEDIA_TYPE.SUB);
-        view.setUint32(MEDIA_TYPE.FIXED_SIZE, 1, true);
-        view.setUint32(MEDIA_TYPE.TEMPORAL, 0, true);
-        view.setUint32(MEDIA_TYPE.SAMPLE_SIZE, source.size, true);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(FORMAT_VIDEO_INFO)), MEDIA_TYPE.FORMAT_TYPE);
-        view.setUint32(MEDIA_TYPE.FORMAT_BYTES, VIDEO_INFO.SIZE, true);
-        view.setUint32(MEDIA_TYPE.FORMAT, format, true);
+        const T = AM_MEDIA_TYPE.at(guest.pointerSize);
+        const V = VIDEOINFOHEADER;
+        const at = host.allocate(T.SIZE + V.SIZE);
+        const format = at + T.SIZE;
+        guest.fill(at, 0, T.SIZE);
+        guest.setGuid(at + T.majortype, MEDIATYPE_VIDEO);
+        guest.setGuid(at + T.subtype, MEDIASUBTYPE.RGB24);
+        guest.set32(at + T.bFixedSizeSamples, 1);
+        guest.set32(at + T.lSampleSize, source.size);
+        guest.setGuid(at + T.formattype, FORMAT_VIDEO_INFO);
+        guest.set32(at + T.cbFormat, V.SIZE);
+        guest.setPtr(at + T.pbFormat, format);
+        // VIDEOINFOHEADER after it, in the same block: no pointers, one layout.
+        guest.fill(format, 0, V.SIZE);
         const fps = source.clip?.fps ?? 0;
-        const info = MEDIA_TYPE.SIZE;
-        view.setBigInt64(info + VIDEO_INFO.AVERAGE_TIME,
-            BigInt(fps > 0 ? Math.round(TICKS_PER_SECOND / fps) : 0), true);
-        const bitmap = info + VIDEO_INFO.BITMAP;
-        view.setUint32(bitmap, BITMAP_INFO_SIZE, true);
-        view.setInt32(bitmap + 4, source.width, true);
+        write(guest, format, V, 'AvgTimePerFrame',
+            BigInt(fps > 0 ? Math.round(TICKS_PER_SECOND / fps) : 0));
+        const B = BITMAPINFOHEADER;
+        const bitmap = format + V.bmiHeader;
+        guest.set32(bitmap + B.biSize, B.SIZE);
+        guest.set32(bitmap + B.biWidth, source.width);
         // Positive: bottom-up, as every uncompressed RGB DIB a decoder hands out.
-        view.setInt32(bitmap + 8, source.height, true);
-        view.setUint16(bitmap + 12, 1, true);
-        view.setUint16(bitmap + 14, 24, true);
-        view.setUint32(bitmap + 20, source.size, true);
-        guest.setBytes(at, bytes);
+        guest.set32(bitmap + B.biHeight, source.height);
+        guest.set16(bitmap + B.biPlanes, 1);
+        guest.set16(bitmap + B.biBitCount, 24);
+        guest.set32(bitmap + B.biSizeImage, source.size);
         return at;
     };
 

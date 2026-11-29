@@ -569,7 +569,8 @@ export function returnsPointer(written){
  * Windows headers (PDWORD, PSID_IDENTIFIER_AUTHORITY, PTP_POOL) but for these.
  */
 const NOT_POINTERS = new Set(['POINT', 'POINTL', 'POINTS', 'PROPVARIANT', 'PROPID', 'PROPERTYKEY',
-    'POWER_PLATFORM_ROLE', 'PDH_STATUS', 'LPARAM']);
+    'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'POWER_INFORMATION_LEVEL', 'POWER_DATA_ACCESSOR',
+    'PROCESS_DPI_AWARENESS', 'PDH_STATUS', 'LPARAM']);
 
 /**
  * Results typed as a handle that are, in Windows as here, the address of what

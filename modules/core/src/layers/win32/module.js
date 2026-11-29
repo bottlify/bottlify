@@ -5406,7 +5406,7 @@ export function createWin32Module(){
                 // The DMOs' registry, kept under the classes root where Windows
                 // keeps it, and the media type helpers in task memory.
                 'msdmo.dll': ()=>createMsdmoFunctions({
-                    readMemory, writeMemory, readWideString,
+                    guest,
                     allocate: bytes=>heap.allocate(bytes),
                     free: address=>heap.free(address),
                     publish: (object, iid)=>bridge.publishInterface(object, iid),

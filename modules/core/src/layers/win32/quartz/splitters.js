@@ -30,6 +30,8 @@ import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_STREAM,
     MEDIATYPE_VIDEO, STATE_STOPPED,
 } from './filter.js';
+import { VIDEOINFOHEADER } from '../common/media-type.js';
+import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -263,21 +265,22 @@ export async function parseWave(read, size){
  * @returns {import('./filter.js').MediaType}
  */
 function videoType(bitmap, frameTime, bitRate, sampleSize){
-    const format = new Uint8Array(0x30 + bitmap.length);
+    const V = VIDEOINFOHEADER;
+    const B = BITMAPINFOHEADER;
+    const format = new Uint8Array(V.bmiHeader + bitmap.length);
     const view = viewOf(format);
-    format.set(bitmap, 0x30);
+    format.set(bitmap, V.bmiHeader);
     const header = viewOf(bitmap);
-    view.setUint32(0x20, bitRate >>> 0, true);
-    view.setUint32(0x28, Math.round(frameTime) % 0x1_0000_0000 >>> 0, true);
-    view.setUint32(0x2c, Math.floor(Math.round(frameTime) / 0x1_0000_0000) >>> 0, true);
-    const compression = header.getUint32(16, true);
-    const bits = header.getUint16(14, true);
+    view.setUint32(V.dwBitRate, bitRate >>> 0, true);
+    view.setBigInt64(V.AvgTimePerFrame, BigInt(Math.round(frameTime)), true);
+    const compression = header.getUint32(B.biCompression, true);
+    const bits = header.getUint16(B.biBitCount, true);
     // The splitter says nothing of how the frames are compressed: no temporal
     // compression, a sample the size of the image, as Windows' does.
     return {
         major: MEDIATYPE_VIDEO, sub: videoSubtype(compression, bits),
         fixed: compression === 0, temporal: false,
-        sampleSize: sampleSize ?? header.getUint32(20, true),
+        sampleSize: sampleSize ?? header.getUint32(B.biSizeImage, true),
         formatType: FORMAT_VIDEO_INFO, format,
     };
 }

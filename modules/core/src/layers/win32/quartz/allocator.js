@@ -29,6 +29,7 @@ import {
     IMEDIA_SAMPLE2_SLOTS, IMEM_ALLOCATOR_SLOTS,
 } from './interfaces.js';
 import { createComObject } from '../ole32/objects.js';
+import { mediaTypes } from '../common/media-type.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -65,8 +66,6 @@ const SAMPLE2 = {
     MEDIA_TYPE: 36, BUFFER: 40, BUFFER_BYTES: 44, BYTES: 48,
 };
 
-/** AM_MEDIA_TYPE: the format block's length and pointer, and the whole. */
-const MEDIA_TYPE = { FORMAT_BYTES: 0x40, FORMAT: 0x44, BYTES: 0x48 };
 
 /**
  * @typedef {Object} AllocatorHost
@@ -116,30 +115,20 @@ const MEDIA_TYPE = { FORMAT_BYTES: 0x40, FORMAT: 0x44, BYTES: 0x48 };
 export function createMemoryAllocator(host){
     const { guest } = host;
 
+    const media = mediaTypes(guest, host);
     /**
      * A copy of an AM_MEDIA_TYPE in task memory, its format block copied too,
-     * as CreateMediaType makes one.
+     * as CreateMediaType makes one: 0 for no memory.
      *
      * @param {number} source
      */
     const copyMediaType = source=>{
-        const type = guest.snapshot(source, MEDIA_TYPE.BYTES);
-        const view = new DataView(type.buffer);
-        const formatBytes = view.getUint32(MEDIA_TYPE.FORMAT_BYTES, true);
-        const format = view.getUint32(MEDIA_TYPE.FORMAT, true);
-        if (formatBytes > 0 && format !== 0)
+        const copy = host.allocate(media.SIZE);
+        if (copy && !media.copy(copy, source))
         {
-            const block = host.allocate(formatBytes);
-            guest.setBytes(block, guest.snapshot(format, formatBytes));
-            view.setUint32(MEDIA_TYPE.FORMAT, block, true);
+            host.free(copy);
+            return 0;
         }
-        else
-        {
-            view.setUint32(MEDIA_TYPE.FORMAT_BYTES, 0, true);
-            view.setUint32(MEDIA_TYPE.FORMAT, 0, true);
-        }
-        const copy = host.allocate(MEDIA_TYPE.BYTES);
-        guest.setBytes(copy, type);
         return copy;
     };
 
@@ -149,11 +138,7 @@ export function createMemoryAllocator(host){
         {
             return;
         }
-        const format = guest.u32(type + MEDIA_TYPE.FORMAT);
-        if (format !== 0)
-        {
-            host.free(format);
-        }
+        media.freeFormat(type);
         host.free(type);
     };
 
@@ -251,9 +236,9 @@ export function createMemoryAllocator(host){
             freeMediaType(state.mediaType);
             state.mediaType = 0;
             state.flags &= ~AM_SAMPLE_TYPECHANGED;
-            if ((type >>> 0) !== 0)
+            if (type)
             {
-                state.mediaType = copyMediaType(type >>> 0);
+                state.mediaType = copyMediaType(type);
                 state.flags |= AM_SAMPLE_TYPECHANGED;
             }
             return S_OK;

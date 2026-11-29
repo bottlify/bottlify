@@ -52,7 +52,6 @@
   "layers/win32/ole32/remote.js": 2,
   "layers/win32/programs/notepad.js": 1,
   "layers/win32/quartz/acmwrapper.js": 1,
-  "layers/win32/quartz/stream.js": 2,
   "layers/win32/rpcrt4/ndr.js": 3,
   "layers/win32/rpcrt4/runtime.js": 2,
   "layers/win32/setupapi/stringtable.js": 1,

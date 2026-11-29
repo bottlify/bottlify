@@ -26,7 +26,7 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { formatGuid, parseGuid } from '../../../system/guid.js';
+import { mediaTypes } from '../common/media-type.js';
 import { describe } from './describe.js';
 import {
     IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER, IID_IMEM_ALLOCATOR,
@@ -95,11 +95,6 @@ const MAX_NAME = 128;
 const NAME_BYTES = MAX_NAME * 2;
 const PIN_INFO = { FILTER: 0, DIRECTION: 4, NAME: 8, BYTES: 8 + NAME_BYTES };
 
-/** AM_MEDIA_TYPE as a 32-bit process lays it out. */
-const MEDIA_TYPE = {
-    MAJOR: 0x00, SUB: 0x10, FIXED: 0x20, TEMPORAL: 0x24, SAMPLE_SIZE: 0x28,
-    FORMAT_TYPE: 0x2c, UNKNOWN: 0x3c, FORMAT_BYTES: 0x40, FORMAT: 0x44, BYTES: 0x48,
-};
 /** IPin's slots this calls on a peer, IUnknown's three counted. */
 const PIN = { QueryDirection: 9, EnumMediaTypes: 12 };
 
@@ -131,16 +126,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  *           number, a byte offset), as the sample it was made from carried them.
  */
 
-/**
- * @typedef {Object} MediaType
- * @property {string} major
- * @property {string} sub
- * @property {boolean} fixed      bFixedSizeSamples
- * @property {boolean} temporal   bTemporalCompression
- * @property {number} sampleSize  lSampleSize
- * @property {string} formatType
- * @property {Uint8Array} format  The format block, empty for none.
- */
+/** @typedef {import('../common/media-type.js').MediaType} MediaType */
 
 /**
  * @typedef {Object} FilterHost
@@ -443,25 +429,8 @@ export function createFilterBase(host){
     const deliverFlush = (pin, begin, direct = false)=>(pin.peer === 0 ? Promise.resolve(S_OK)
         : caller(pin, direct)(pin.peer, begin ? PIN_STREAM.BeginFlush : PIN_STREAM.EndFlush));
 
-    /** @param {number} address @returns {MediaType} */
-    const readMediaType = address=>{
-        const bytes = guest.snapshot(address, MEDIA_TYPE.BYTES);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-        const formatBytes = view.getUint32(MEDIA_TYPE.FORMAT_BYTES, true);
-        const format = view.getUint32(MEDIA_TYPE.FORMAT, true);
-        return {
-            major: formatGuid(bytes.subarray(MEDIA_TYPE.MAJOR, MEDIA_TYPE.MAJOR + 16)),
-            sub: formatGuid(bytes.subarray(MEDIA_TYPE.SUB, MEDIA_TYPE.SUB + 16)),
-            fixed: view.getUint32(MEDIA_TYPE.FIXED, true) !== 0,
-            temporal: view.getUint32(MEDIA_TYPE.TEMPORAL, true) !== 0,
-            sampleSize: view.getUint32(MEDIA_TYPE.SAMPLE_SIZE, true),
-            formatType: formatGuid(bytes.subarray(MEDIA_TYPE.FORMAT_TYPE,
-                MEDIA_TYPE.FORMAT_TYPE + 16)),
-            format: formatBytes > 0 && format !== 0
-                ? guest.snapshot(format, formatBytes) : new Uint8Array(0),
-        };
-    };
-
+    const media = mediaTypes(guest, host);
+    const readMediaType = media.read;
     /**
      * Writes a media type into an AM_MEDIA_TYPE the caller has, its format block
      * in task memory the caller frees, as CopyMediaType fills one.
@@ -469,38 +438,19 @@ export function createFilterBase(host){
      * @param {number} address @param {MediaType} type
      */
     const writeMediaType = (address, type)=>{
-        const bytes = new Uint8Array(MEDIA_TYPE.BYTES);
-        const view = new DataView(bytes.buffer);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(type.major)), MEDIA_TYPE.MAJOR);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(type.sub)), MEDIA_TYPE.SUB);
-        view.setUint32(MEDIA_TYPE.FIXED, type.fixed ? 1 : 0, true);
-        view.setUint32(MEDIA_TYPE.TEMPORAL, type.temporal ? 1 : 0, true);
-        view.setUint32(MEDIA_TYPE.SAMPLE_SIZE, type.sampleSize, true);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(type.formatType)), MEDIA_TYPE.FORMAT_TYPE);
-        if (type.format.length > 0)
-        {
-            const block = host.allocate(type.format.length);
-            guest.setBytes(block, type.format);
-            view.setUint32(MEDIA_TYPE.FORMAT_BYTES, type.format.length, true);
-            view.setUint32(MEDIA_TYPE.FORMAT, block, true);
-        }
-        guest.setBytes(address, bytes);
+        media.write(address, type);
     };
 
     /** A media type in a block of task memory of its own, as CreateMediaType makes one. @param {MediaType} type */
     const createMediaType = type=>{
-        const at = host.allocate(MEDIA_TYPE.BYTES);
+        const at = host.allocate(media.SIZE);
         writeMediaType(at, type);
         return at;
     };
 
     /** @param {number} address the AM_MEDIA_TYPE, freed with its block */
     const deleteMediaType = address=>{
-        const format = guest.u32(address + MEDIA_TYPE.FORMAT);
-        if (format !== 0)
-        {
-            host.free(format);
-        }
+        media.freeFormat(address);
         host.free(address);
     };
 
@@ -851,7 +801,7 @@ export function createFilterBase(host){
             }
             if (!pin.type)
             {
-                guest.fill(out, 0, MEDIA_TYPE.BYTES);
+                guest.fill(out, 0, media.SIZE);
                 return VFW_E_NOT_CONNECTED;
             }
             writeMediaType(out >>> 0, pin.type);

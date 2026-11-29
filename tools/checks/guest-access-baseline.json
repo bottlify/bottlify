@@ -333,10 +333,6 @@
   "win32/module.js": {
    "string wide": 1
   },
-  "win32/msdmo/functions.js": {
-   "accessor dword": 1,
-   "copy readMemory().slice()": 2
-  },
   "win32/msi/compound.js": {
    "accessor u16": 1,
    "accessor u32": 1

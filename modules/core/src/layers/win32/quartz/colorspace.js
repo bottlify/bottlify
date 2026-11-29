@@ -20,6 +20,8 @@
  */
 
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
+import { VIDEOINFOHEADER } from '../common/media-type.js';
+import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 
 const S_OK = 0x00000000;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
@@ -28,7 +30,7 @@ const VFW_S_NO_STOP_TIME = 0x00040270;
 
 const CLSID_COLOR_SPACE_CONVERTER = '{1643E180-90F5-11CE-97D5-00AA0055595A}';
 
-const MEDIASUBTYPE = {
+export const MEDIASUBTYPE = {
     RGB8: '{E436EB7A-524F-11CE-9F53-0020AF0BA770}',
     RGB565: '{E436EB7B-524F-11CE-9F53-0020AF0BA770}',
     RGB555: '{E436EB7C-524F-11CE-9F53-0020AF0BA770}',
@@ -46,9 +48,10 @@ const BITS_OF_KIND = { 8: 8, 555: 16, 565: 16, 24: 24, 32: 32 };
 
 const BI_RGB = 0;
 const BI_BITFIELDS = 3;
-/** VIDEOINFOHEADER's BITMAPINFOHEADER, at its end. */
-const BITMAP_AT = 0x30;
-const BITMAP_BYTES = 40;
+/** VIDEOINFOHEADER's BITMAPINFOHEADER, at its end, and the fields read and written of it. */
+const BITMAP_AT = VIDEOINFOHEADER.bmiHeader;
+const BITMAP_BYTES = BITMAPINFOHEADER.SIZE;
+const B = BITMAPINFOHEADER;
 /** The 565 masks a BI_BITFIELDS 16-bit frame carries after its header. */
 const MASKS_565 = [0xf800, 0x07e0, 0x001f];
 
@@ -81,10 +84,10 @@ export function layoutOf(type){
         return null;
     }
     const view = viewOf(type.format);
-    const width = view.getInt32(BITMAP_AT + 4, true);
-    const signed = view.getInt32(BITMAP_AT + 8, true);
-    const bits = view.getUint16(BITMAP_AT + 14, true);
-    const compression = view.getUint32(BITMAP_AT + 16, true);
+    const width = view.getInt32(BITMAP_AT + B.biWidth, true);
+    const signed = view.getInt32(BITMAP_AT + B.biHeight, true);
+    const bits = view.getUint16(BITMAP_AT + B.biBitCount, true);
+    const compression = view.getUint32(BITMAP_AT + B.biCompression, true);
     if (width <= 0 || signed === 0)
     {
         return null;
@@ -101,7 +104,7 @@ export function layoutOf(type){
     let palette = null;
     if (kind === '8')
     {
-        const used = view.getUint32(BITMAP_AT + 32, true) || 256;
+        const used = view.getUint32(BITMAP_AT + B.biClrUsed, true) || 256;
         const room = Math.floor((type.format.length - BITMAP_AT - BITMAP_BYTES) / 4);
         const entries = Math.min(used, 256, room);
         palette = new Uint32Array(256);
@@ -208,13 +211,13 @@ export function rgbType(size, kind, like){
     format.set(like.subarray(0, BITMAP_AT));
     const view = viewOf(format);
     const stride = (size.width * bits + 31 >>> 5) * 4;
-    view.setUint32(BITMAP_AT, BITMAP_BYTES, true);
-    view.setInt32(BITMAP_AT + 4, size.width, true);
-    view.setInt32(BITMAP_AT + 8, size.topDown ? -size.height : size.height, true);
-    view.setUint16(BITMAP_AT + 12, 1, true);
-    view.setUint16(BITMAP_AT + 14, bits, true);
-    view.setUint32(BITMAP_AT + 16, masks ? BI_BITFIELDS : BI_RGB, true);
-    view.setUint32(BITMAP_AT + 20, stride * size.height, true);
+    view.setUint32(BITMAP_AT + B.biSize, BITMAP_BYTES, true);
+    view.setInt32(BITMAP_AT + B.biWidth, size.width, true);
+    view.setInt32(BITMAP_AT + B.biHeight, size.topDown ? -size.height : size.height, true);
+    view.setUint16(BITMAP_AT + B.biPlanes, 1, true);
+    view.setUint16(BITMAP_AT + B.biBitCount, bits, true);
+    view.setUint32(BITMAP_AT + B.biCompression, masks ? BI_BITFIELDS : BI_RGB, true);
+    view.setUint32(BITMAP_AT + B.biSizeImage, stride * size.height, true);
     if (masks)
     {
         MASKS_565.forEach((mask, index)=>

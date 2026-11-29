@@ -21,7 +21,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
+import { mediaTypes } from '../common/media-type.js';
 import { utf16z } from '../common/utf16.js';
 
 const S_OK = 0;
@@ -45,9 +45,6 @@ const NAME_BYTES = NAME_UNITS * 2;
 /** DMO_PARTIAL_MEDIATYPE: a major type and a subtype. */
 const PARTIAL_TYPE_BYTES = 32;
 
-/** AM_MEDIA_TYPE as a 32-bit process lays it out. */
-const MEDIA_TYPE = { UNKNOWN: 0x3c, FORMAT_BYTES: 0x40, FORMAT: 0x44, BYTES: 0x48 };
-
 const ROOT = 'DirectShow\\MediaObjects';
 const CATEGORIES = `${ROOT}\\Categories`;
 const INPUT_TYPES = 'InputTypes';
@@ -66,21 +63,12 @@ const KEYED = 'Keyed';
 
 /**
  * @typedef {Object} MsdmoHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  CoTaskMemAlloc's.
  * @property {(address: number) => void} free     CoTaskMemFree's.
  * @property {DmoRegistry} registry
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  */
-
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
 
 /**
  * @typedef {{ type: string, subtype: string }} PartialType
@@ -150,11 +138,13 @@ export function listDmos(registry){
 
 /** @param {MsdmoHost} host */
 export function createMsdmoFunctions(host){
+    const { guest } = host;
+    const media = mediaTypes(guest, host);
     /** @param {number} address */
-    const guidAt = address=>formatGuid(host.readMemory(wholeAddress(address), 16));
+    const guidAt = address=>guest.guid(address);
     /** @param {number} address @param {number} count */
-    const typesAt = (address, count)=>((address >>> 0) === 0 || count === 0 ? []
-        : partialTypes(host.readMemory(wholeAddress(address), count * PARTIAL_TYPE_BYTES)));
+    const typesAt = (address, count)=>(address === 0 || count === 0 ? []
+        : partialTypes(guest.snapshot(address, count * PARTIAL_TYPE_BYTES)));
 
     /** @param {string} clsid */
     const objectKey = clsid=>`${ROOT}\\${clsid}`;
@@ -229,11 +219,11 @@ export function createMsdmoFunctions(host){
                         invoke: (_object, [count, clsidsOut, namesOut, fetched])=>{
                             // More than one asked for needs a count to say how many came;
                             // an array is needed only once there is something to put in it.
-                            if ((count >>> 0) > 1 && (fetched >>> 0) === 0)
+                            if ((count >>> 0) > 1 && fetched === 0)
                             {
                                 return E_INVALIDARG;
                             }
-                            if ((clsidsOut >>> 0) === 0 && state.position < clsids.length
+                            if (clsidsOut === 0 && state.position < clsids.length
                                 && (count >>> 0) > 0)
                             {
                                 return E_INVALIDARG;
@@ -242,9 +232,8 @@ export function createMsdmoFunctions(host){
                             while (given < (count >>> 0) && state.position < clsids.length)
                             {
                                 const clsid = clsids[state.position++];
-                                host.writeMemory(wholeAddress(clsidsOut) + given * 16,
-                                    /** @type {Uint8Array} */ (parseGuid(clsid)));
-                                if ((namesOut >>> 0) !== 0)
+                                guest.setGuid(clsidsOut + given * 16, clsid);
+                                if (namesOut !== 0)
                                 {
                                     const text = utf16z(nameOf(clsid) ?? '');
                                     const at = host.allocate(text.length);
@@ -252,14 +241,14 @@ export function createMsdmoFunctions(host){
                                     {
                                         return E_OUTOFMEMORY;
                                     }
-                                    host.writeMemory(at, text);
-                                    host.writeMemory(wholeAddress(namesOut) + given * 4, dword(at));
+                                    guest.setBytes(at, text);
+                                    guest.setPtr(namesOut + given * guest.pointerSize, at);
                                 }
                                 given++;
                             }
-                            if ((fetched >>> 0) !== 0)
+                            if (fetched !== 0)
                             {
-                                host.writeMemory(wholeAddress(fetched), dword(given));
+                                guest.set32(fetched, given);
                             }
                             return given === (count >>> 0) ? S_OK : S_FALSE;
                         },
@@ -285,12 +274,11 @@ export function createMsdmoFunctions(host){
                         // HRESULT Clone(IEnumDMO **ppEnum)
                         name: 'Clone', argBytes: 8,
                         invoke: (_object, [out])=>{
-                            if ((out >>> 0) === 0)
+                            if (out === 0)
                             {
                                 return E_POINTER;
                             }
-                            host.writeMemory(wholeAddress(out), dword(enumerator(clsids,
-                                state.position)));
+                            guest.setPtr(out, enumerator(clsids, state.position));
                             return S_OK;
                         },
                     },
@@ -300,57 +288,13 @@ export function createMsdmoFunctions(host){
         return host.publish(object, IID_IENUM_DMO);
     };
 
-    /** A media type's format block goes, and its pUnk is released by the caller. @param {number} type */
-    const freeFormat = type=>{
-        const format = new DataView(host.readMemory(type + MEDIA_TYPE.FORMAT, 4).buffer)
-            .getUint32(0, true);
-        if (format !== 0)
-        {
-            host.free(format);
-        }
-        host.writeMemory(type + MEDIA_TYPE.FORMAT_BYTES, new Uint8Array(8));
-    };
-
-    /** @param {number} to @param {number} from */
-    const copyType = (to, from)=>{
-        const bytes = host.readMemory(from, MEDIA_TYPE.BYTES).slice();
-        const view = new DataView(bytes.buffer);
-        const formatBytes = view.getUint32(MEDIA_TYPE.FORMAT_BYTES, true);
-        const format = view.getUint32(MEDIA_TYPE.FORMAT, true);
-        if (formatBytes > 0 && format !== 0)
-        {
-            const block = host.allocate(formatBytes);
-            if (block === 0)
-            {
-                return E_OUTOFMEMORY;
-            }
-            host.writeMemory(block, host.readMemory(format, formatBytes).slice());
-            view.setUint32(MEDIA_TYPE.FORMAT, block, true);
-        }
-        else
-        {
-            view.setUint32(MEDIA_TYPE.FORMAT_BYTES, 0, true);
-            view.setUint32(MEDIA_TYPE.FORMAT, 0, true);
-        }
-        host.writeMemory(to, bytes);
-        return S_OK;
-    };
-
     /** @param {number} type @param {number} formatBytes */
     const initType = (type, formatBytes)=>{
-        host.writeMemory(type, new Uint8Array(MEDIA_TYPE.BYTES));
-        if (formatBytes > 0)
-        {
-            const block = host.allocate(formatBytes);
-            if (block === 0)
-            {
-                return E_OUTOFMEMORY;
-            }
-            host.writeMemory(type + MEDIA_TYPE.FORMAT_BYTES, dword(formatBytes));
-            host.writeMemory(type + MEDIA_TYPE.FORMAT, dword(block));
-        }
-        return S_OK;
+        guest.fill(type, 0, media.SIZE);
+        return media.reserve(type, formatBytes) ? S_OK : E_OUTOFMEMORY;
     };
+    /** @param {number} to @param {number} from */
+    const copyType = (to, from)=>(media.copy(to, from) ? S_OK : E_OUTOFMEMORY);
 
     return {
         /**
@@ -364,8 +308,7 @@ export function createMsdmoFunctions(host){
             handler: ([name, clsid, category, flags, inCount, inTypes, outCount, outTypes])=>{
                 // An object is registered in a category: GUID_NULL, which DMOEnum
                 // and DMOUnregister read as every category, names none.
-                if ((clsid >>> 0) === 0 || (category >>> 0) === 0
-                    || guidAt(category) === GUID_NULL)
+                if (clsid === 0 || category === 0 || guidAt(category) === GUID_NULL)
                 {
                     return E_INVALIDARG;
                 }
@@ -373,15 +316,15 @@ export function createMsdmoFunctions(host){
                 const key = objectKey(id);
                 host.registry.create(key);
                 // No name is an empty one: the object is still registered.
-                host.registry.set(key, '', utf16z(wholeAddress(name) === 0 ? ''
-                    : host.readWideString(wholeAddress(name), NAME_BYTES * 4)), false);
+                host.registry.set(key, '', utf16z(name === 0 ? ''
+                    : guest.wstr(name, NAME_BYTES * 4)), false);
                 host.registry.set(key, INPUT_TYPES,
                     pairBytes(typesAt(inTypes, inCount >>> 0)), true);
                 host.registry.set(key, OUTPUT_TYPES,
                     pairBytes(typesAt(outTypes, outCount >>> 0)), true);
                 if (flags & DMO_REGISTERF_IS_KEYED)
                 {
-                    host.registry.set(key, KEYED, dword(1), true);
+                    host.registry.set(key, KEYED, Uint8Array.of(1, 0, 0, 0), true);
                 }
                 host.registry.create(`${CATEGORIES}\\${guidAt(category)}\\${id}`);
                 return S_OK;
@@ -397,7 +340,7 @@ export function createMsdmoFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([clsid, category])=>{
-                if ((clsid >>> 0) === 0 || (category >>> 0) === 0)
+                if (clsid === 0 || category === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -434,7 +377,7 @@ export function createMsdmoFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([category, flags, inCount, inTypes, outCount, outTypes, out])=>{
-                if (wholeAddress(out) === 0 || (category >>> 0) === 0)
+                if (out === 0 || category === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -449,7 +392,7 @@ export function createMsdmoFunctions(host){
                         || !host.registry.get(objectKey(clsid), KEYED))
                     && fits(typesOf(clsid, INPUT_TYPES), wantIn)
                     && fits(typesOf(clsid, OUTPUT_TYPES), wantOut));
-                host.writeMemory(wholeAddress(out), dword(enumerator(clsids)));
+                guest.setPtr(out, enumerator(clsids));
                 return S_OK;
             },
         },
@@ -458,7 +401,7 @@ export function createMsdmoFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([clsid, out])=>{
-                if ((clsid >>> 0) === 0 || wholeAddress(out) === 0)
+                if (clsid === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -467,7 +410,7 @@ export function createMsdmoFunctions(host){
                 {
                     return E_FAIL;
                 }
-                host.writeMemory(wholeAddress(out), utf16z(name.slice(0, NAME_UNITS - 1)));
+                guest.writeWide(out, name, NAME_UNITS);
                 return S_OK;
             },
         },
@@ -483,7 +426,7 @@ export function createMsdmoFunctions(host){
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([clsid, inAsked, inGiven, inTypes, outAsked, outGiven, outTypes])=>{
-                if ((clsid >>> 0) === 0)
+                if (clsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -495,13 +438,13 @@ export function createMsdmoFunctions(host){
                 /** @param {PartialType[]} types @param {number} asked @param {number} given @param {number} to */
                 const give = (types, asked, given, to)=>{
                     const count = Math.min(types.length, asked >>> 0);
-                    if ((to >>> 0) !== 0 && count > 0)
+                    if (to !== 0 && count > 0)
                     {
-                        host.writeMemory(wholeAddress(to), pairBytes(types.slice(0, count)));
+                        guest.setBytes(to, pairBytes(types.slice(0, count)));
                     }
-                    if ((given >>> 0) !== 0)
+                    if (given !== 0)
                     {
-                        host.writeMemory(wholeAddress(given), dword(count));
+                        guest.set32(given, count);
                     }
                 };
                 give(typesOf(id, INPUT_TYPES), inAsked, inGiven, inTypes);
@@ -513,19 +456,19 @@ export function createMsdmoFunctions(host){
         MoInitMediaType: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([type, formatBytes])=>(wholeAddress(type) === 0 ? E_POINTER
-                : initType(wholeAddress(type), formatBytes >>> 0)),
+            handler: ([type, formatBytes])=>(type === 0 ? E_POINTER
+                : initType(type, formatBytes >>> 0)),
         },
         /** HRESULT MoFreeMediaType(DMO_MEDIA_TYPE *pmt) */
         MoFreeMediaType: {
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([type])=>{
-                if (wholeAddress(type) === 0)
+                if (type === 0)
                 {
                     return E_POINTER;
                 }
-                freeFormat(wholeAddress(type));
+                media.freeFormat(type);
                 return S_OK;
             },
         },
@@ -533,19 +476,18 @@ export function createMsdmoFunctions(host){
         MoCopyMediaType: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([to, from])=>(wholeAddress(to) === 0 || wholeAddress(from) === 0 ? E_POINTER
-                : copyType(wholeAddress(to), wholeAddress(from))),
+            handler: ([to, from])=>(to === 0 || from === 0 ? E_POINTER : copyType(to, from)),
         },
         /** HRESULT MoCreateMediaType(DMO_MEDIA_TYPE **ppmt, DWORD cbFormat) */
         MoCreateMediaType: {
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([out, formatBytes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                const type = host.allocate(MEDIA_TYPE.BYTES);
+                const type = host.allocate(media.SIZE);
                 if (type === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -554,10 +496,10 @@ export function createMsdmoFunctions(host){
                 if (made !== S_OK)
                 {
                     host.free(type);
-                    host.writeMemory(wholeAddress(out), dword(0));
+                    guest.setPtr(out, 0);
                     return made;
                 }
-                host.writeMemory(wholeAddress(out), dword(type));
+                guest.setPtr(out, type);
                 return S_OK;
             },
         },
@@ -566,12 +508,12 @@ export function createMsdmoFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([type])=>{
-                if (wholeAddress(type) === 0)
+                if (type === 0)
                 {
                     return E_POINTER;
                 }
-                freeFormat(wholeAddress(type));
-                host.free(wholeAddress(type));
+                media.freeFormat(type);
+                host.free(type);
                 return S_OK;
             },
         },
@@ -580,22 +522,22 @@ export function createMsdmoFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([out, from])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(from) === 0)
+                if (out === 0 || from === 0)
                 {
                     return E_POINTER;
                 }
-                const type = host.allocate(MEDIA_TYPE.BYTES);
+                const type = host.allocate(media.SIZE);
                 if (type === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                const copied = copyType(type, wholeAddress(from));
+                const copied = copyType(type, from);
                 if (copied !== S_OK)
                 {
                     host.free(type);
                     return copied;
                 }
-                host.writeMemory(wholeAddress(out), dword(type));
+                guest.setPtr(out, type);
                 return S_OK;
             },
         },

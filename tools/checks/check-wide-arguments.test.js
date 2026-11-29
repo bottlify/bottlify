@@ -58,6 +58,15 @@ test('the dwords that hold an address, as the 32-bit layout counts them', ()=>{
     assert.deepEqual(pointersOf('void'), []);
 });
 
+test('a P... name that is an enum by value holds no address', ()=>{
+    assert.deepEqual(pointersOf('PROCESS_DPI_AWARENESS value'), []);
+    assert.deepEqual(pointersOf('HANDLE request, POWER_REQUEST_TYPE type'), []);
+    assert.deepEqual(pointersOf('POWER_INFORMATION_LEVEL level, PVOID in, ULONG size, PVOID out,'
+        + ' ULONG outSize'), [1, 3]);
+    assert.deepEqual(pointersOf('HKEY root, const GUID *scheme, const GUID *sub,'
+        + ' POWER_DATA_ACCESSOR access, ULONG index, UCHAR *buffer, DWORD *size'), [1, 2, 5, 6]);
+});
+
 test('a REF... typedef is a const pointer: REFIID, REFCLSID, REFGUID are addresses', ()=>{
     assert.deepEqual(pointersOf('REFCLSID rclsid, LPUNKNOWN outer, DWORD context, REFIID riid,'
         + ' LPVOID *out', { addresses: true }), [0, 1, 3, 4]);
