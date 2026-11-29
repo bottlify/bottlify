@@ -28,6 +28,7 @@ import { changedSpans, createCompared, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { createPort, writeMade } from '../../../system/port.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * The calls whose answer the played device holds back while it has too many
@@ -1008,7 +1009,7 @@ export function createRecording(options){
             writer.u32(lent.length);
             for (const { address, length, slot } of lent)
             {
-                writer.u32(address);
+                writer.address(address);
                 writer.u32(length);
                 writer.u32(slot);
             }
@@ -1742,7 +1743,7 @@ export function createRecording(options){
                     writer.u32(made.length);
                     for (let index = 0; index < made.length; index++)
                     {
-                        writer.u32(made[index]);
+                        writer.address(made[index]);
                     }
                 }
                 if (replies)
@@ -2553,8 +2554,8 @@ export function createPlayer({ root, ship, read, borrow }){
                 {
                     throw new Error('remote: guest memory lent to a side that cannot read it');
                 }
-                // Three words a lend, in the reader's words: no object a lend.
-                const lent = /** @type {Uint32Array} */ (call.lent);
+                // Three numbers a lend, in the reader's array: no object a lend.
+                const lent = /** @type {Float64Array} */ (call.lent);
                 for (let at = 0; at < call.lentCount * 3; at += 3)
                 {
                     borrow(lent[at + 2], lent[at], lent[at + 1], ship);
@@ -2967,15 +2968,17 @@ export function createMirror({ forward } = {}){
      * @param {number} address
      */
     const byteAt = address=>{
-        const offset = address % SIZE;
-        return pages.get((address - offset) / SIZE)?.[offset] ?? 0;
+        const at = wholeAddress(address);
+        const offset = at % SIZE;
+        return pages.get((at - offset) / SIZE)?.[offset] ?? 0;
     };
     /**
      * The bytes copied out, zeros where no page holds them.
      *
-     * @param {number} address @param {number} length @returns {Uint8Array}
+     * @param {number} signed @param {number} length @returns {Uint8Array}
      */
-    const copyOf = (address, length)=>{
+    const copyOf = (signed, length)=>{
+        const address = wholeAddress(signed);
         const out = new Uint8Array(length);
         let done = 0;
         while (done < length)
@@ -2995,9 +2998,10 @@ export function createMirror({ forward } = {}){
     /**
      * Bytes sent from the recording: the program's memory holds them already.
      *
-     * @param {number} address @param {Uint8Array} bytes
+     * @param {number} signed @param {Uint8Array} bytes
      */
-    const receive = (address, bytes)=>{
+    const receive = (signed, bytes)=>{
+        const address = wholeAddress(signed);
         if (bytes.length > 0)
         {
             stamp++;
@@ -3038,8 +3042,9 @@ export function createMirror({ forward } = {}){
     /** A scalar's bytes on their way to `ownWrite`, by its length. */
     const scalar = new Uint8Array(4);
     const scalars = [scalar, scalar.subarray(0, 1), scalar.subarray(0, 2), scalar, scalar];
-    /** The device's own bytes, handed on. @param {number} address @param {Uint8Array} bytes */
-    const ownWrite = (address, bytes)=>{
+    /** The device's own bytes, handed on. @param {number} signed @param {Uint8Array} bytes */
+    const ownWrite = (signed, bytes)=>{
+        const address = wholeAddress(signed);
         receive(address, bytes);
         forward?.(address, bytes);
     };
@@ -3054,15 +3059,17 @@ export function createMirror({ forward } = {}){
     return {
         receive,
         readU8: byteAt,
-        /** @param {number} address */
-        readU16: address=>{
+        /** @param {number} signed */
+        readU16: signed=>{
+            const address = wholeAddress(signed);
             const offset = address % SIZE;
             const page = offset < SIZE - 1 ? pages.get((address - offset) / SIZE) : undefined;
             return page ? page[offset] | page[offset + 1] << 8
                 : byteAt(address) | byteAt(address + 1) << 8;
         },
-        /** @param {number} address */
-        readU32: address=>{
+        /** @param {number} signed */
+        readU32: signed=>{
+            const address = wholeAddress(signed);
             const offset = address % SIZE;
             const page = offset < SIZE - 3 ? pages.get((address - offset) / SIZE) : undefined;
             return (page ? page[offset] | page[offset + 1] << 8 | page[offset + 2] << 16
@@ -3078,17 +3085,18 @@ export function createMirror({ forward } = {}){
         /** @param {number} address @param {number} value */
         writeU32: (address, value)=>writeScalar(address, value, 4),
         /** @param {number} address @param {number} value @param {number} length */
-        fillBytes: (address, value, length)=>writeMade(ownWrite, address, length,
+        fillBytes: (address, value, length)=>writeMade(ownWrite, wholeAddress(address), length,
             chunk=>void chunk.fill(value)),
         /**
          * A watch over a range, as the engine's (`watchWrites`): its `take`
          * answers the pages written since its own last look at them, every
          * page ever written at its first.
          *
-         * @param {number} address @param {number} length
+         * @param {number} signed @param {number} length
          * @returns {{ take: (from: number, bytes: number) => number[] }}
          */
-        watch(address, length){
+        watch(signed, length){
+            const address = wholeAddress(signed);
             const first = Math.floor(address / 0x1000);
             const end = Math.floor((address + Math.max(length, 1) - 1) / 0x1000);
             const firstLarge = Math.floor(first / 16);
@@ -3101,7 +3109,8 @@ export function createMirror({ forward } = {}){
              */
             const looked = new Uint32Array(Math.floor(end / 16) - firstLarge + 1);
             return {
-                take(from, bytes){
+                take(signedFrom, bytes){
+                    const from = wholeAddress(signedFrom);
                     /** @type {number[]} */
                     const taken = [];
                     const low = Math.max(first, Math.floor(from / 0x1000));
@@ -3156,11 +3165,11 @@ export function createMirror({ forward } = {}){
          * @param {number} address @param {number} length
          */
         hold(address, length){
-            holdOver(address, length, 1);
+            holdOver(wholeAddress(address), length, 1);
         },
         /** @param {number} address @param {number} length  a range held */
         release(address, length){
-            holdOver(address, length, -1);
+            holdOver(wholeAddress(address), length, -1);
         },
         /**
          * Lets go of the pages no hold lies on and no write reached since the
@@ -3202,9 +3211,10 @@ export function createMirror({ forward } = {}){
          * copy otherwise: a window, which its reader copies from before the
          * next call writes the mirror again.
          *
-         * @param {number} address @param {number} length @returns {Uint8Array}
+         * @param {number} signed @param {number} length @returns {Uint8Array}
          */
-        window: (address, length)=>{
+        window: (signed, length)=>{
+            const address = wholeAddress(signed);
             const offset = address % SIZE;
             const page = offset + length <= SIZE ? pages.get((address - offset) / SIZE) : undefined;
             return page ? page.subarray(offset, offset + length) : copyOf(address, length);

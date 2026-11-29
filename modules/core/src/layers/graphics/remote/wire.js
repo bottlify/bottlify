@@ -24,6 +24,7 @@
  */
 
 import { textOf } from '@bottlify/cellar/advanced';
+import { wholeAddress } from '../../../system/address.js';
 
 /** What a record is. */
 export const OP = { CALL: 1, GET: 2, SET: 3, WROTE: 4, LENT: 5 };
@@ -508,6 +509,17 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
     const writer = {
         u8,
         u32,
+        /**
+         * A guest address, whole as two dwords: a 64-bit process's memory,
+         * shared memory in a wide window too, lies past 4 GiB.
+         *
+         * @param {number} address
+         */
+        address(address){
+            const whole = wholeAddress(address);
+            u32(whole % 2 ** 32);
+            u32(Math.floor(whole / 2 ** 32));
+        },
         value,
         string,
         /**
@@ -525,14 +537,12 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             at += 10;
         },
         /**
-         * Guest memory: its address, whole as two dwords (a 64-bit
-         * process's memory lies past 4 GiB too), and its bytes.
+         * Guest memory: its address (`address`) and its bytes.
          *
          * @param {number} address @param {Uint8Array} data
          */
         memory(address, data){
-            u32(address % 2 ** 32);
-            u32(Math.floor(address / 2 ** 32));
+            writer.address(address);
             typed(data);
         },
         /** Whether anything has been written since the last `give` or `published`. */
@@ -607,9 +617,9 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
  * @property {any[]} [replies]
  * @property {{ address: number, bytes: Uint8Array }[]} [ship]
  * @property {{ address: number, bytes: Uint8Array }[]} [wrote]
- * @property {Uint32Array} [lent]  guest memory the played side reads in place, by its
- *     lend's slot (`lending.js`): three words a lend - address, length, slot - in the
- *     reader's own words, good until the next record
+ * @property {Float64Array} [lent]  guest memory the played side reads in place, by its
+ *     lend's slot (`lending.js`): three numbers a lend - address, length, slot - in the
+ *     reader's own array, good until the next record
  * @property {number} lentCount  how many lends `lent` holds
  * @property {number} [wait]       one of `WAIT`
  * @property {number} [serial]     a waited call's number, which its answer comes back under
@@ -666,6 +676,8 @@ export function createReader({ ref, service, owned = false }){
         at += 4;
         return value;
     };
+    /** An address the writer's `address` wrote. */
+    const addressOf = ()=>u32() + u32() * 2 ** 32;
     /** @param {number} length */
     const textAt = length=>{
         const text = textOf(bytes.subarray(at, at + length));
@@ -834,14 +846,14 @@ export function createReader({ ref, service, owned = false }){
         const out = new Array(count);
         for (let index = 0; index < count; index++)
         {
-            const address = u32() + u32() * 2 ** 32;
+            const address = addressOf();
             at++;
             out[index] = { address, bytes: /** @type {Uint8Array} */ (typed()) };
         }
         return out;
     };
     /** The lends of the record read, three words each, grown to the most a record held. */
-    let lends = new Uint32Array(48);
+    let lends = new Float64Array(48);
     /** Readings under way, one inside another's `each`. */
     let reading = 0;
     /** @returns {ReadCall} */
@@ -875,11 +887,13 @@ export function createReader({ ref, service, owned = false }){
             const count = u32();
             if (lends.length < count * 3)
             {
-                lends = new Uint32Array(count * 3);
+                lends = new Float64Array(count * 3);
             }
-            for (let index = 0; index < count * 3; index++)
+            for (let index = 0; index < count * 3; index += 3)
             {
-                lends[index] = u32();
+                lends[index] = addressOf();
+                lends[index + 1] = u32();
+                lends[index + 2] = u32();
             }
             call.lent = lends;
             call.lentCount = count;
@@ -931,7 +945,7 @@ export function createReader({ ref, service, owned = false }){
             const allocs = call.allocs = new Array(u32());
             for (let index = 0; index < allocs.length; index++)
             {
-                allocs[index] = u32();
+                allocs[index] = addressOf();
             }
         }
         if (sections & SECTION.REPLIES)
@@ -980,7 +994,7 @@ export function createReader({ ref, service, owned = false }){
             const outerLends = lends;
             if (reading > 0)
             {
-                lends = new Uint32Array(lends.length);
+                lends = new Float64Array(lends.length);
             }
             reading++;
             buffer = batch;

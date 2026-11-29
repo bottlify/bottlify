@@ -93,7 +93,7 @@ test('a call\'s sections and its wait come back with it', ()=>{
     writer.u8(0);
     writer.u8(SECTION.ALLOCS | SECTION.SHIP);
     writer.u32(1);
-    writer.u32(0x1000);
+    writer.address(0x1000);
     writer.u32(1);
     writer.memory(0x2000, new Uint8Array([9, 8, 7]));
     writer.u8(WAIT.ANSWER);
@@ -112,6 +112,33 @@ test('a call\'s sections and its wait come back with it', ()=>{
     assert.deepEqual([...calls[0].ship[0].bytes], [9, 8, 7]);
     assert.equal(calls[0].wait, WAIT.ANSWER);
     assert.equal(calls[0].serial, 42);
+});
+
+test('a lend and an allocation past 4 GiB go at their whole addresses', ()=>{
+    // Shared guest memory in a wide window lies past 4 GiB: a lend there was
+    // sent at its low dword, and read from whatever the played side had there.
+    const writer = createWriter();
+    writer.u8(OP.LENT);
+    writer.u32(1);
+    writer.address(2 ** 33 + 0x4000);
+    writer.u32(64);
+    writer.u32(3);
+    writer.u8(OP.CALL);
+    writer.u32(1);
+    writer.string('CreateBuffer');
+    writer.u8(0);
+    writer.u8(SECTION.ALLOCS);
+    writer.u32(1);
+    writer.address(2 ** 32 + 0x10000);
+    writer.u8(WAIT.NONE);
+    /** @type {any[]} */
+    const calls = [];
+    const { buffer, length } = writer.give();
+    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
+        calls.push(call.op === OP.LENT
+            ? [.../** @type {Float64Array} */ (call.lent).subarray(0, 3)] : call.allocs);
+    }, length);
+    assert.deepEqual(calls, [[2 ** 33 + 0x4000, 64, 3], [2 ** 32 + 0x10000]]);
 });
 
 test('guest memory past 4 GiB goes at its whole address', ()=>{
@@ -287,7 +314,7 @@ function seededBatches(seed){
                 writer.u32(lent.length);
                 for (const one of lent)
                 {
-                    writer.u32(one.address);
+                    writer.address(one.address);
                     writer.u32(one.length);
                     writer.u32(one.slot);
                 }
@@ -329,7 +356,7 @@ function seededBatches(seed){
                 writer.u32(call.allocs.length);
                 for (const one of call.allocs)
                 {
-                    writer.u32(one);
+                    writer.address(one);
                 }
             }
             if (sections & SECTION.REPLIES)
@@ -429,7 +456,7 @@ test('a batch read while another is being read leaves the outer one where it was
     writer.memory(0x4000, new Uint8Array([1, 2, 3, 4, 5]));
     writer.u8(OP.LENT);
     writer.u32(1);
-    writer.u32(0x8000);
+    writer.address(0x8000);
     writer.u32(64);
     writer.u32(2);
     const nested = writer.give();
@@ -566,7 +593,7 @@ test('a batch is read into one call of the reader\'s, its fields set again for e
             calls.add(call);
             if (call.op === OP.LENT)
             {
-                assert.ok(call.lent instanceof Uint32Array, 'lends as words');
+                assert.ok(call.lent instanceof Float64Array, 'lends as numbers in one array');
                 lends.add(call.lent.buffer);
             }
         }, length);

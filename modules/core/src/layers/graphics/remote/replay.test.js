@@ -249,7 +249,7 @@ test('a lend is read into the played memory alone: nothing of the root is reache
         },
         borrow: createBorrower({ ...buffers, memory: ram }) });
     player.play(/** @type {any} */ ({ op: OP.LENT, lentCount: 1,
-        lent: Uint32Array.of(0x100, 4, slot) }));
+        lent: Float64Array.of(0x100, 4, slot) }));
     assert.deepEqual(shipped, [[0x100, 1, 2, 3, 4]]);
     assert.equal(Atomics.load(states, slot * 2), LEND.DONE);
 });
@@ -751,6 +751,29 @@ test('the mirror is guest memory to the port: every width read and written where
     'the device\'s own writes, each as it was made');
     const page = Math.floor(edge / 4096);
     assert.deepEqual(watch.take(edge - 2, 16), [page, page + 1], 'and watched');
+});
+
+test('the mirror takes an address a bitwise operator made negative as the dword it names, as the'
+    + ' memory layer does', ()=>{
+    /** @type {number[]} */
+    const forwarded = [];
+    const mirror = createMirror({ forward: address=>void forwarded.push(address) });
+    const address = 0x8001_fff0;
+    const signed = address | 0;
+    const watch = mirror.watch(signed, 0x20);
+    mirror.receive(signed, Uint8Array.of(1, 2));
+    assert.deepEqual([...mirror.readBytes(address, 2)], [1, 2], 'on the page its dword names');
+    assert.equal(mirror.readU16(signed), 0x0201);
+    assert.deepEqual([...mirror.window(signed, 2)], [1, 2]);
+    mirror.writeU32(signed + 4, 0x04030201);
+    assert.equal(mirror.readU32(address + 4), 0x04030201);
+    assert.deepEqual(forwarded, [address + 4], 'handed on at the dword it names');
+    assert.deepEqual(watch.take(signed, 0x20), [Math.floor(address / 4096)]);
+    mirror.hold(signed, 2);
+    mirror.settle();
+    mirror.settle();
+    mirror.settle();
+    assert.equal(mirror.readU8(address), 1, 'held at the page its dword names');
 });
 
 test('the mirror lets go of a page no hold lies on and no write reached since the settle before'
@@ -1643,7 +1666,7 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
         if (allocs.length)
         {
             writer.u32(allocs.length);
-            allocs.forEach(writer.u32);
+            allocs.forEach(writer.address);
         }
         if (replies.length)
         {
