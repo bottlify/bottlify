@@ -14,6 +14,8 @@
  * a 64-bit stream's size was its type and padding.
  */
 
+import { GUID, struct } from '../../../system/layout.js';
+
 /**
  * @typedef {Object} StatstgLayout
  * @property {number} NAME  @property {number} TYPE  @property {number} SIZE
@@ -22,14 +24,22 @@
  * @property {number} STATE_BITS  @property {number} SIZE_OF
  */
 
-const NARROW = Object.freeze({
-    NAME: 0, TYPE: 4, SIZE: 8, MTIME: 16, CTIME: 24, ATIME: 32, MODE: 40, LOCKS: 44,
-    CLSID: 48, STATE_BITS: 64, SIZE_OF: 72,
-});
-const WIDE = Object.freeze({
-    NAME: 0, TYPE: 8, SIZE: 16, MTIME: 24, CTIME: 32, ATIME: 40, MODE: 48, LOCKS: 52,
-    CLSID: 56, STATE_BITS: 72, SIZE_OF: 80,
-});
+/** FILETIME: two DWORDs, aligned as a DWORD. */
+const FILETIME = struct([['dwLowDateTime', 'u32'], ['dwHighDateTime', 'u32']]);
+const STATSTG = struct([['pwcsName', 'ptr'], ['type', 'u32'], ['cbSize', 'u64'],
+    ['mtime', FILETIME], ['ctime', FILETIME], ['atime', FILETIME], ['grfMode', 'u32'],
+    ['grfLocksSupported', 'u32'], ['clsid', GUID], ['grfStateBits', 'u32'],
+    ['reserved', 'u32']]);
+
+/** @param {4 | 8} pointerSize @returns {StatstgLayout} */
+const layoutAt = pointerSize=>{
+    const T = STATSTG.at(pointerSize);
+    return Object.freeze({ NAME: T.pwcsName, TYPE: T.type, SIZE: T.cbSize, MTIME: T.mtime,
+        CTIME: T.ctime, ATIME: T.atime, MODE: T.grfMode, LOCKS: T.grfLocksSupported,
+        CLSID: T.clsid, STATE_BITS: T.grfStateBits, SIZE_OF: T.SIZE });
+};
+const NARROW = layoutAt(4);
+const WIDE = layoutAt(8);
 
 /**
  * The STATSTG of a process whose pointers are `pointerSize` bytes.

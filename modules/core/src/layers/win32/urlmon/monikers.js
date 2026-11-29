@@ -29,6 +29,10 @@ import { pathFromFileUrl } from '../shlwapi/path.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guidBytes } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
+import { FORMATETC, STGMEDIUM } from '../ole32/oleutil.js';
+import { SECURITY_ATTRIBUTES } from '../common/security-attributes.js';
+import { statstgLayout } from '../common/statstg.js';
+import { GUID, struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -76,7 +80,12 @@ const DVASPECT_CONTENT = 1;
 const STGM_READ = 0;
 const STGM_SHARE_DENY_WRITE = 0x20;
 /** BINDINFO as Internet Explorer 6 and later lay it out. */
-const BINDINFO_SIZE = 84;
+/** BINDINFO (urlmon.h): its strings, medium, attributes and pUnk at the process's width. */
+const BINDINFO = struct([['cbSize', 'u32'], ['szExtraInfo', 'ptr'], ['stgmedData', STGMEDIUM],
+    ['grfBindInfoF', 'u32'], ['dwBindVerb', 'u32'], ['szCustomVerb', 'ptr'],
+    ['cbstgmedData', 'u32'], ['dwOptions', 'u32'], ['dwOptionsFlags', 'u32'],
+    ['dwCodePage', 'u32'], ['securityAttributes', SECURITY_ATTRIBUTES], ['iid', GUID],
+    ['pUnk', 'ptr'], ['dwReserved', 'u32']]);
 const WM_USER = 0x400;
 
 /** IUnknown's three, then: */
@@ -130,9 +139,7 @@ const wide = text=>{
 
 /**
  * @typedef {Object} UrlmonHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
+ * @property {import('../common/guest.js').Guest} guest
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => unknown }} heap
  * @property {{ publish: (object: any, interfaceId: string) => number }} vtables
  * @property {(clsid: string, definition: import('../ole32/objects.js').ComClassDefinition)
@@ -153,27 +160,27 @@ const wide = text=>{
  * @param {UrlmonHost} host
  */
 export function createUrlMonikers(host){
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = host.readMemory(wholeAddress(address), 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        if ((address >>> 0) !== 0)
+    const { guest } = host;
+    const P = guest.pointerSize;
+    const F = FORMATETC.at(P);
+    const M = STGMEDIUM.at(P);
+    const B = BINDINFO.at(P);
+    const STAT = statstgLayout(P);
+    /** A pointer out, where the caller gave one. @param {number} at @param {number} value */
+    const pointerOut = (at, value)=>{
+        if (at !== 0)
         {
-            host.writeMemory(wholeAddress(address),
-                new Uint8Array(new Uint32Array([value >>> 0]).buffer));
+            guest.setPtr(at, value);
         }
     };
     /**
      * @param {number} pointer @param {number} slot @param {number[]} args @param {unknown} thread
      */
     const callMethod = async(pointer, slot, args, thread)=>
-        (await host.call(readU32(readU32(pointer) + slot * 4), [pointer >>> 0, ...args],
+        (await host.call(guest.method(pointer, slot), [wholeAddress(pointer), ...args],
             thread)) | 0;
     /** @param {number} pointer @param {unknown} thread */
-    const release = (pointer, thread)=>((pointer >>> 0) === 0 ? Promise.resolve(0)
+    const release = (pointer, thread)=>(pointer === 0 ? Promise.resolve(0)
         : callMethod(pointer, SLOT.RELEASE, [], thread));
     /**
      * Guest memory for the length of `body`, zeroed.
@@ -189,7 +196,7 @@ export function createUrlMonikers(host){
         }
         try
         {
-            host.writeMemory(at, new Uint8Array(size));
+            guest.fill(at, 0, size);
             return await body(at);
         }
         finally
@@ -201,7 +208,7 @@ export function createUrlMonikers(host){
     const lendWide = (text, body)=>{
         const bytes = wide(text);
         return lend(bytes.length, at=>{
-            host.writeMemory(at, bytes);
+            guest.setBytes(at, bytes);
             return body(at);
         }, E_OUTOFMEMORY);
     };
@@ -226,18 +233,18 @@ export function createUrlMonikers(host){
      *
      * @param {number} context @param {unknown} thread
      */
-    const callbackOf = (context, thread)=>lendWide(BSCB_HOLDER, name=>lend(4, async out=>{
+    const callbackOf = (context, thread)=>lendWide(BSCB_HOLDER, name=>lend(P, async out=>{
         const hr = await callMethod(context, SLOT.GET_OBJECT_PARAM, [name, out], thread);
-        const unknown = hr >= 0 ? readU32(out) : 0;
+        const unknown = hr >= 0 ? guest.ptr(out) : 0;
         if (unknown === 0)
         {
             return 0;
         }
         const iid = guidBytes(IID_IBINDSTATUSCALLBACK);
-        const found = await lend(20, async at=>{
-            host.writeMemory(at, iid);
+        const found = await lend(16 + P, async at=>{
+            guest.setBytes(at, iid);
             const answer = await callMethod(unknown, SLOT.QUERY_INTERFACE, [at, at + 16], thread);
-            return answer >= 0 ? readU32(at + 16) : 0;
+            return answer >= 0 ? guest.ptr(at + 16) : 0;
         }, 0);
         await release(unknown, thread);
         return found;
@@ -267,20 +274,20 @@ export function createUrlMonikers(host){
                 + ' resource not found');
             return { hr: INET_E_RESOURCE_NOT_FOUND, stream: 0, path };
         }
-        const opened = await lendWide(path, name=>lend(4, async out=>{
+        const opened = await lendWide(path, name=>lend(P, async out=>{
             const hr = (await host.system('SHLWAPI.dll', 'SHCreateStreamOnFileW',
                 [name, STGM_READ | STGM_SHARE_DENY_WRITE, out], thread) ?? E_NOTIMPL) | 0;
-            return hr >= 0 ? readU32(out) : 0;
+            return hr >= 0 ? guest.ptr(out) : 0;
         }, 0));
         return opened === 0 ? { hr: INET_E_RESOURCE_NOT_FOUND, stream: 0, path }
             : { hr: S_OK, stream: opened, path };
     };
 
     /** @param {number} stream @param {unknown} thread */
-    const sizeOf = (stream, thread)=>lend(80, async at=>{
+    const sizeOf = (stream, thread)=>lend(STAT.SIZE_OF, async at=>{
         // STATFLAG_NONAME: the size alone, no name to free.
         const hr = await callMethod(stream, SLOT.STAT, [at, 1], thread);
-        return hr >= 0 ? readU32(at + 8) : 0;
+        return hr >= 0 ? guest.u32(at + STAT.SIZE) : 0;
     }, 0);
 
     /**
@@ -305,16 +312,17 @@ export function createUrlMonikers(host){
             await progress(BINDSTATUS_ENDDOWNLOADDATA, url);
             if (!binding.state.aborted)
             {
-                await lend(32, async at=>{
+                await lend(F.SIZE + M.SIZE, async at=>{
                     // FORMATETC { cfFormat 0, ptd null, dwAspect, lindex -1, tymed },
                     // then STGMEDIUM { tymed, pstm, pUnkForRelease null }.
-                    writeU32(at + 8, DVASPECT_CONTENT);
-                    writeU32(at + 12, 0xffffffff);
-                    writeU32(at + 16, TYMED_ISTREAM);
-                    writeU32(at + 20, TYMED_ISTREAM);
-                    writeU32(at + 24, opened.stream);
+                    const medium = at + F.SIZE;
+                    guest.set32(at + F.dwAspect, DVASPECT_CONTENT);
+                    guest.set32(at + F.lindex, -1);
+                    guest.set32(at + F.tymed, TYMED_ISTREAM);
+                    guest.set32(medium + M.tymed, TYMED_ISTREAM);
+                    guest.setPtr(medium + M.value, opened.stream);
                     return callMethod(callback, SLOT.ON_DATA_AVAILABLE, [BSCF_FIRSTDATANOTIFICATION
-                        | BSCF_LASTDATANOTIFICATION | BSCF_DATAFULLYAVAILABLE, size, at, at + 20],
+                        | BSCF_LASTDATANOTIFICATION | BSCF_DATAFULLYAVAILABLE, size, at, medium],
                     thread);
                 }, 0);
             }
@@ -373,24 +381,25 @@ export function createUrlMonikers(host){
      */
     const bindToStorage = async(url, [context, , iidAt, out])=>{
         const thread = host.callerThread();
-        writeU32(out, 0);
-        const iid = [...host.readMemory(wholeAddress(iidAt), 16)].join(',');
+        pointerOut(out, 0);
+        const iid = [...guest.snapshot(iidAt, 16)].join(',');
         if (iid !== [...guidBytes(IID_ISTREAM)].join(','))
         {
             diverge('IMoniker::BindToStorage', 'a URL moniker binds to a stream alone');
             return E_NOINTERFACE;
         }
-        const callback = (context >>> 0) === 0 ? 0 : await callbackOf(context, thread);
+        const callback = context === 0 ? 0 : await callbackOf(context, thread);
         if (callback === 0)
         {
             const opened = await openStream(url, thread);
-            writeU32(out, opened.stream);
+            pointerOut(out, opened.stream);
             return opened.hr;
         }
-        const bindFlags = await lend(4 + BINDINFO_SIZE, async at=>{
-            writeU32(at + 4, BINDINFO_SIZE);
-            await callMethod(callback, SLOT.GET_BIND_INFO, [at, at + 4], thread);
-            return readU32(at);
+        // GetBindInfo's DWORD flags, then the BINDINFO at a pointer's alignment.
+        const bindFlags = await lend(8 + B.SIZE, async at=>{
+            guest.set32(at + 8 + B.cbSize, B.SIZE);
+            await callMethod(callback, SLOT.GET_BIND_INFO, [at, at + 8], thread);
+            return guest.u32(at);
         }, 0);
         const binding = makeBinding();
         await callMethod(callback, SLOT.ON_START_BINDING, [0, binding.pointer], thread);
@@ -405,7 +414,7 @@ export function createUrlMonikers(host){
         if (opened.stream !== 0)
         {
             await callMethod(opened.stream, SLOT.ADD_REF, [], thread);
-            writeU32(out, opened.stream);
+            pointerOut(out, opened.stream);
         }
         await finish(bind, thread);
         return opened.hr;
@@ -430,7 +439,7 @@ export function createUrlMonikers(host){
         });
         return [
             method('GetClassID', 1, ([out])=>{
-                host.writeMemory(wholeAddress(out), guidBytes(CLSID_STD_URL_MONIKER));
+                guest.setBytes(out, guidBytes(CLSID_STD_URL_MONIKER));
                 return S_OK;
             }),
             method('IsDirty', 0, ()=>S_FALSE),
@@ -441,28 +450,29 @@ export function createUrlMonikers(host){
             method('BindToStorage', 4, args=>bindToStorage(urlOf(), args)),
             method('Reduce', 4, async([, , , out])=>{
                 await callMethod(self(), SLOT.ADD_REF, [], host.callerThread());
-                writeU32(out, self());
+                pointerOut(out, self());
                 return MK_S_REDUCED_TO_SELF;
             }),
             refused('ComposeWith', 3, E_NOTIMPL),
             method('Enum', 2, ([, out])=>{
-                writeU32(out, 0);
+                pointerOut(out, 0);
                 return S_OK;
             }),
-            method('IsEqual', 1, ([other])=>(urls.get(other >>> 0) === urlOf() ? S_OK : S_FALSE)),
+            method('IsEqual', 1, ([other])=>(urls.get(wholeAddress(other)) === urlOf() ? S_OK
+                : S_FALSE)),
             method('Hash', 1, ([out])=>{
                 let hash = 0;
                 for (const unit of urlOf())
                 {
                     hash = (Math.imul(hash, 31) + unit.charCodeAt(0)) | 0;
                 }
-                writeU32(out, hash);
+                guest.set32(out, hash);
                 return S_OK;
             }),
             method('IsRunning', 3, ()=>S_FALSE),
             method('GetTimeOfLastChange', 3, ()=>MK_E_UNAVAILABLE),
             method('Inverse', 1, ([out])=>{
-                writeU32(out, 0);
+                pointerOut(out, 0);
                 return MK_E_NOINVERSE;
             }),
             refused('CommonPrefixWith', 2, E_NOTIMPL),
@@ -470,17 +480,17 @@ export function createUrlMonikers(host){
             method('GetDisplayName', 3, ([, , out])=>{
                 const bytes = wide(urlOf());
                 const at = wholeAddress(host.heap.allocate(bytes.length));
-                writeU32(out, at);
+                pointerOut(out, at);
                 if (at === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                host.writeMemory(at, bytes);
+                guest.setBytes(at, bytes);
                 return S_OK;
             }),
             refused('ParseDisplayName', 5, E_NOTIMPL),
             method('IsSystemMoniker', 1, ([out])=>{
-                writeU32(out, MKSYS_URLMONIKER);
+                guest.set32(out, MKSYS_URLMONIKER);
                 return S_OK;
             }),
         ];
@@ -518,16 +528,19 @@ export function createUrlMonikers(host){
             { name: 'Resume', argBytes: 4, invoke: ()=>E_NOTIMPL },
             { name: 'SetPriority', argBytes: 8, invoke: ()=>S_OK },
             { name: 'GetPriority', argBytes: 8, invoke: (_, [out])=>{
-                writeU32(out, 0);
+                guest.set32(out, 0);
                 return S_OK;
             } },
             { name: 'GetBindResult', argBytes: 20, invoke: (_, [clsid, result, text])=>{
-                if ((clsid >>> 0) !== 0)
+                if (clsid !== 0)
                 {
-                    host.writeMemory(wholeAddress(clsid), new Uint8Array(16));
+                    guest.fill(clsid, 0, 16);
                 }
-                writeU32(result, 0);
-                writeU32(text, 0);
+                if (result !== 0)
+                {
+                    guest.set32(result, 0);
+                }
+                pointerOut(text, 0);
                 return S_OK;
             } },
         ] }],
@@ -543,10 +556,10 @@ export function createUrlMonikers(host){
                 {
                     return E_INVALIDARG;
                 }
-                const url = canonicalUrl(host.readWideString(wholeAddress(urlAt), 0x8000),
+                const url = canonicalUrl(guest.wstr(urlAt, 0x8000),
                     urls.get(wholeAddress(context)) ?? null);
                 const pointer = await makeMoniker(url);
-                writeU32(out, pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },
         },
@@ -567,7 +580,7 @@ export function createUrlMonikers(host){
                 const previous = await callbackOf(context, thread);
                 if (wholeAddress(previousOut) !== 0)
                 {
-                    writeU32(previousOut, previous);
+                    guest.setPtr(previousOut, previous);
                 }
                 else
                 {
@@ -595,12 +608,12 @@ export function createUrlMonikers(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeU32(out, 0);
+                guest.setPtr(out, 0);
                 const thread = host.callerThread();
-                const made = await lend(4, async at=>{
+                const made = await lend(P, async at=>{
                     const hr = (await host.system('ole32.dll', 'CreateBindCtx', [0, at], thread)
                         ?? E_NOTIMPL) | 0;
-                    return hr < 0 ? hr : readU32(at);
+                    return hr < 0 ? hr : guest.ptr(at);
                 }, E_OUTOFMEMORY);
                 if (made < 0 || made === 0)
                 {
@@ -617,7 +630,7 @@ export function createUrlMonikers(host){
                     await release(made, thread);
                     return hr;
                 }
-                writeU32(out, made);
+                guest.setPtr(out, made);
                 return S_OK;
             },
         },
@@ -637,15 +650,15 @@ export function createUrlMonikers(host){
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread();
-                return lend(20, async at=>{
-                    host.writeMemory(at, guidBytes(IID_IASYNCMONIKER));
+                return lend(16 + P, async at=>{
+                    guest.setBytes(at, guidBytes(IID_IASYNCMONIKER));
                     const answer = await callMethod(moniker, SLOT.QUERY_INTERFACE, [at, at + 16],
                         thread);
                     if (answer < 0)
                     {
                         return S_FALSE;
                     }
-                    await release(readU32(at + 16), thread);
+                    await release(guest.ptr(at + 16), thread);
                     return S_OK;
                 }, E_OUTOFMEMORY);
             },
@@ -667,9 +680,9 @@ export function createUrlMonikers(host){
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread();
-                const kind = readU32(source);
-                let handle = readU32(source + 4);
-                const forRelease = readU32(source + 8);
+                const kind = guest.u32(source + M.tymed);
+                let handle = guest.ptr(source + M.value);
+                const forRelease = guest.ptr(source + M.pUnkForRelease);
                 if (kind === TYMED_ISTREAM || kind === TYMED_ISTORAGE)
                 {
                     if (handle !== 0)
@@ -689,20 +702,20 @@ export function createUrlMonikers(host){
                     }
                     const from = await kernel32('GlobalLock', [handle]);
                     const to = await kernel32('GlobalLock', [copy]);
-                    host.writeMemory(to, host.readMemory(from, size).slice());
+                    guest.setBytes(to, guest.snapshot(from, size));
                     await kernel32('GlobalUnlock', [copy]);
                     await kernel32('GlobalUnlock', [handle]);
                     handle = copy;
                 }
                 else if (kind === TYMED_FILE && handle !== 0)
                 {
-                    const bytes = wide(host.readWideString(handle, 0x8000));
+                    const bytes = wide(guest.wstr(handle, 0x8000));
                     const copy = wholeAddress(host.heap.allocate(bytes.length));
                     if (copy === 0)
                     {
                         return E_OUTOFMEMORY;
                     }
-                    host.writeMemory(copy, bytes);
+                    guest.setBytes(copy, bytes);
                     handle = copy;
                 }
                 else if (kind !== TYMED_NULL)
@@ -714,9 +727,9 @@ export function createUrlMonikers(host){
                 {
                     await callMethod(forRelease, SLOT.ADD_REF, [], thread);
                 }
-                writeU32(target, kind);
-                writeU32(target + 4, handle);
-                writeU32(target + 8, forRelease);
+                guest.set32(target + M.tymed, kind);
+                guest.setPtr(target + M.value, handle);
+                guest.setPtr(target + M.pUnkForRelease, forRelease);
                 return S_OK;
             },
         },
@@ -755,7 +768,7 @@ export function createUrlMonikers(host){
                 {
                     return E_INVALIDARG;
                 }
-                const url = canonicalUrl(host.readWideString(wholeAddress(urlAt), 0x8000), null);
+                const url = canonicalUrl(guest.wstr(urlAt, 0x8000), null);
                 const path = fileUrlPath(url);
                 if (path === null)
                 {

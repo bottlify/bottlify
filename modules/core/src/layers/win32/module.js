@@ -234,6 +234,7 @@ import { createPropsysFunctions } from './propsys/functions.js';
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
 import { declareAddresses, paramsOf, wholeAddress } from './common/pointers.js';
 import { safeArrayLayout } from './common/safearray.js';
+import { SECURITY_ATTRIBUTES } from './common/security-attributes.js';
 import { POINTER_ARGUMENTS } from './common/pointer-arguments.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
@@ -353,9 +354,6 @@ const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop',
 /** PROCESS_INFORMATION, which CreateProcessW answers into. */
 const PROCESS_INFORMATION = struct([['hProcess', 'handle'], ['hThread', 'handle'],
     ['dwProcessId', 'u32'], ['dwThreadId', 'u32']]);
-/** SECURITY_ATTRIBUTES, which the server pipes are made inheritable with. */
-const SECURITY_ATTRIBUTES = struct([['nLength', 'u32'], ['lpSecurityDescriptor', 'ptr'],
-    ['bInheritHandle', 'u32']]);
 /** GetStdHandle's numbers for standard input and output. */
 const STD_INPUT_HANDLE = -10;
 const STD_OUTPUT_HANDLE = -11;
@@ -5280,7 +5278,7 @@ export function createWin32Module(){
                     // A control that loads its content by URL - Flash Player
                     // names its movie so even on the local disk.
                     ...createUrlMonikers({
-                        readMemory, writeMemory, readWideString, heap,
+                        guest, heap,
                         vtables: comVtables, makeObject: createComObject,
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         callerThread: ()=>bridge.callerThread(),

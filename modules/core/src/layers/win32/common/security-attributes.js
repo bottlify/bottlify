@@ -14,6 +14,11 @@
  * children.
  */
 
+import { read, struct } from '../../../system/layout.js';
+
+export const SECURITY_ATTRIBUTES = struct([['nLength', 'u32'], ['lpSecurityDescriptor', 'ptr'],
+    ['bInheritHandle', 'u32']]);
+
 /**
  * @typedef {Object} SecurityAttributes
  * @property {number} descriptor  lpSecurityDescriptor, 0 for none.
@@ -33,8 +38,7 @@ export function readSecurityAttributes(port, at, pointerSize = 4){
     {
         return null;
     }
-    const word = pointerSize === 8 ? 8 : 4;
-    const descriptor = word === 8 ? port.u32(at + 8) + port.u32(at + 12) * 2 ** 32
-        : port.u32(at + 4);
-    return { descriptor, inherit: port.u32(at + 2 * word) !== 0 };
+    const A = SECURITY_ATTRIBUTES.at(pointerSize);
+    return { descriptor: Number(read(port, at, A, 'lpSecurityDescriptor')),
+        inherit: port.u32(at + A.bInheritHandle) !== 0 };
 }

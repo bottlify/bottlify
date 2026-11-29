@@ -17,14 +17,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../ole32/objects.js';
 import { createUrlMonikers } from './monikers.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const IID_ISTREAM = [0x0c, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
 const MK_S_ASYNCHRONOUS = 0x000401e8;
 const INET_E_RESOURCE_NOT_FOUND = 0x800c0005 | 0;
 
-function machine(){
+/** @param {4 | 8} [pointerSize] */
+function machine(pointerSize = 4){
     const bytes = new Uint8Array(1 << 20);
     const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, pointerSize);
     let next = 0x1000;
     /** @param {number} size */
     const allocate = size=>{
@@ -40,13 +43,13 @@ function machine(){
      * @param {Record<number, (args: number[]) => any>} slots
      */
     const fake = slots=>{
-        const pointer = allocate(4);
-        const vtable = allocate(64 * 4);
-        view.setUint32(pointer, vtable, true);
+        const pointer = allocate(8);
+        const vtable = allocate(64 * 8);
+        guest.setPtr(pointer, vtable);
         for (const [slot, run] of Object.entries(slots))
         {
             entries.set(++entryId, run);
-            view.setUint32(vtable + Number(slot) * 4, entryId, true);
+            guest.setPtr(vtable + Number(slot) * pointerSize, entryId);
         }
         return pointer;
     };
@@ -70,14 +73,16 @@ function machine(){
         }
         return at;
     };
-    return { bytes, view, allocate, entries, fake, u32, wideAt, putWide };
+    return { bytes, view, guest, allocate, entries, fake, u32, wideAt, putWide };
 }
 
 /**
- * @param {{ files?: Record<string, number>, asynchronous?: boolean }} [options]
+ * @param {{ files?: Record<string, number>, asynchronous?: boolean, pointerSize?: 4 | 8 }}
+ *     [options]
  */
-function harness({ files = {}, asynchronous = false } = {}){
-    const m = machine();
+function harness({ files = {}, asynchronous = false, pointerSize = 4 } = {}){
+    const m = machine(pointerSize);
+    const P = pointerSize;
     /** @type {any[]} */
     const told = [];
     /** @type {(() => any)[]} */
@@ -91,8 +96,9 @@ function harness({ files = {}, asynchronous = false } = {}){
         const pointer = m.fake({
             1: ()=>++references,
             2: ()=>--references,
+            // Stat: STATSTG's cbSize past the name's pointer and the type.
             12: ([at])=>{
-                m.view.setUint32(at + 8, size, true);
+                m.view.setUint32(at + 2 * P, size, true);
                 return 0;
             },
         });
@@ -104,10 +110,7 @@ function harness({ files = {}, asynchronous = false } = {}){
     const copies = [];
 
     const host = {
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            m.bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>m.bytes.set(data, at),
-        readWideString: (/** @type {number} */ at)=>m.wideAt(at),
+        guest: m.guest,
         heap: { allocate: m.allocate, free: ()=>0 },
         vtables: {
             /** @param {any} object @param {string} iid */
@@ -146,7 +149,7 @@ function harness({ files = {}, asynchronous = false } = {}){
             }
             const made = stream(size);
             opened.push(made);
-            m.view.setUint32(out, made.pointer, true);
+            m.guest.setPtr(out, made.pointer);
             return 0;
         },
         window: {
@@ -169,14 +172,14 @@ function harness({ files = {}, asynchronous = false } = {}){
         },
         10: ([key, out])=>{
             const held = params.get(m.wideAt(key)) ?? 0;
-            m.view.setUint32(out, held, true);
+            m.guest.setPtr(out, held);
             return held ? 0 : 0x80004005 | 0;
         },
         12: ([key])=>(params.delete(m.wideAt(key)) ? 0 : 1),
     });
     const callback = m.fake({
         0: ([, out])=>{
-            m.view.setUint32(out, callback, true);
+            m.guest.setPtr(out, callback);
             return 0;
         },
         1: ()=>1,
@@ -189,20 +192,22 @@ function harness({ files = {}, asynchronous = false } = {}){
             return 0;
         },
         9: ([flags, size, , medium])=>told.push(['data', flags, size, m.u32(medium),
-            m.u32(medium + 4) !== 0]),
+            m.guest.ptr(medium + P) !== 0]),
     });
 
     /** @param {string} url */
     const bind = async url=>{
-        const made = m.allocate(4);
+        const made = m.allocate(8);
+        m.bytes.fill(0xff, made, made + 8);
         assert.equal(await urlmon.CreateURLMoniker.handler([0, m.putWide(url), made]), 0);
-        const moniker = m.u32(made);
+        const moniker = m.guest.ptr(made);
         const iid = m.allocate(16);
         m.bytes.set(IID_ISTREAM, iid);
-        const out = m.allocate(4);
-        const hr = await /** @type {any} */ (m.entries.get(m.u32(m.u32(moniker) + 9 * 4)))(
+        const out = m.allocate(8);
+        m.bytes.fill(0xff, out, out + 8);
+        const hr = await /** @type {any} */ (m.entries.get(m.guest.method(moniker, 9)))(
             [context, 0, iid, out]);
-        return { hr, stream: m.u32(out) };
+        return { hr, stream: m.guest.ptr(out), moniker };
     };
     const pump = async()=>{
         while (posted.length > 0)
@@ -228,16 +233,23 @@ test('an asynchronous bind starts in the call and delivers the file from the mes
         assert.equal(h.opened[0].references(), 0, 'the stream let go of once told');
     });
 
-test('a synchronous bind tells everything in the call and answers the stream', async()=>{
-    const h = harness({ files: { 'C:\\dir\\b.dat': 7 } });
-    await h.urlmon.RegisterBindStatusCallback.handler([h.context, h.callback, 0, 0]);
-    const { hr, stream } = await h.bind('file://\\C|\\dir\\b.dat');
-    assert.equal(hr, 0);
-    assert.equal(stream, h.opened[0].pointer);
-    assert.equal(h.opened[0].references(), 1, 'the caller\'s reference');
-    assert.deepEqual(h.told.map(entry=>entry[0]),
-        ['start', 'progress', 'progress', 'progress', 'data', 'stop']);
-});
+for (const pointerSize of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    test(`a synchronous bind tells everything in the call and answers the stream (${
+        pointerSize * 8}-bit)`, async()=>{
+        const h = harness({ files: { 'C:\\dir\\b.dat': 7 }, pointerSize });
+        await h.urlmon.RegisterBindStatusCallback.handler([h.context, h.callback, 0, 0]);
+        const { hr, stream, moniker } = await h.bind('file://\\C|\\dir\\b.dat');
+        assert.equal(hr, 0);
+        assert.ok(moniker < 2 ** 32, 'the moniker written whole');
+        assert.equal(stream, h.opened[0].pointer, 'the stream written whole');
+        assert.equal(h.opened[0].references(), 1, 'the caller\'s reference');
+        assert.deepEqual(h.told.map(entry=>entry[0]),
+            ['start', 'progress', 'progress', 'progress', 'data', 'stop']);
+        assert.deepEqual(h.told.find(entry=>entry[0] === 'data')?.slice(2), [7, 4, true],
+            'the size from STATSTG, and the medium\'s stream');
+    });
+}
 
 test('a file that is not there ends the bind as a resource not found, with no data', async()=>{
     const h = harness({ asynchronous: true });
@@ -288,10 +300,7 @@ test('CreateAsyncBindCtx makes a bind context with the callback registered; IsAs
     });
     const callback = m.fake({});
     const urlmon = createUrlMonikers(/** @type {any} */ ({
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            m.bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>m.bytes.set(data, at),
-        readWideString: (/** @type {number} */ at)=>m.wideAt(at),
+        guest: m.guest,
         heap: { allocate: m.allocate, free: ()=>0 },
         makeObject: createComObject,
         call: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>

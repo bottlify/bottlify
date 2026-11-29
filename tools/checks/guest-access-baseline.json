@@ -410,11 +410,6 @@
   "win32/steamclient/steam-start.js": {
    "accessor u32": 1
   },
-  "win32/urlmon/monikers.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 1
-  },
   "win32/user32/msgbox.js": {
    "accessor u16": 1,
    "accessor u32": 1
