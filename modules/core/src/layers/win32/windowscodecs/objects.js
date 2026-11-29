@@ -61,16 +61,16 @@ const READ_CHUNK = 0x10000;
 
 /** @param {import('./kit.js').CodecsHost} host */
 export function createCodecs(host){
-    const STATSTG = statstgLayout(host.pointerSize);
+    const { guest } = host;
+    const STATSTG = statstgLayout(guest.pointerSize);
     const kit = createKit(host);
-    const { make, hand, u32, putU32, putF64, f64, guid, putGuid, rect, method, diverge } = kit;
-    const access = { readMemory: host.readMemory, writeMemory: host.writeMemory,
-        heap: host.heap, method };
+    const { make, hand, f64, rect, method, diverge } = kit;
+    const access = { guest, heap: host.heap, method };
     const thread = ()=>host.currentThread();
 
     /** @param {number} pointer @returns {ComObject | null} */
     const ours = pointer=>{
-        const object = pointer === 0 ? null : host.objectAt(pointer >>> 0);
+        const object = pointer === 0 ? null : host.objectAt(wholeAddress(pointer));
         return object && typeof object === 'object' && 'state' in object ? object : null;
     };
 
@@ -151,7 +151,7 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            putU32(out, test(state.colours) ? 1 : 0);
+            guest.set32(out, test(state.colours) ? 1 : 0);
             return S_OK;
         };
         /** @param {number} c */
@@ -173,12 +173,8 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const bytes = count ? host.readMemory(wholeAddress(colours),
-                    count * 4).slice() : null;
-                const view = bytes ? new DataView(bytes.buffer) : null;
                 state.type = PALETTE_TYPE.CUSTOM;
-                state.colours = Array.from({ length: count }, (_, i)=>
-                    /** @type {DataView} */ (view).getUint32(i * 4, true));
+                state.colours = Array.from({ length: count }, (_, i)=>guest.u32(colours + i * 4));
                 return S_OK;
             },
             InitializeFromBitmap: async(object, [source, count, transparent])=>{
@@ -207,7 +203,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, state.type);
+                guest.set32(out, state.type);
                 return S_OK;
             },
             GetColorCount: (object, [out])=>{
@@ -215,7 +211,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, state.colours.length);
+                guest.set32(out, state.colours.length);
                 return S_OK;
             },
             GetColors: (object, [count, colours, actual])=>{
@@ -224,10 +220,8 @@ export function createCodecs(host){
                     return E_INVALIDARG;
                 }
                 const given = state.colours.slice(0, count);
-                const bytes = new Uint8Array(given.length * 4);
-                given.forEach((c, i)=>new DataView(bytes.buffer).setUint32(i * 4, c >>> 0, true));
-                host.writeMemory(wholeAddress(colours), bytes);
-                putU32(actual, given.length);
+                guest.set32s(colours, given);
+                guest.set32(actual, given.length);
                 return S_OK;
             },
             IsBlackWhite: answer(colours=>state.type === PALETTE_TYPE.FIXED_BW
@@ -254,11 +248,12 @@ export function createCodecs(host){
         return withBlock(access, 8 + 256 * 4, async at=>{
             await method(caller, pointer, 7, [at]);
             await method(caller, pointer, 8, [at + 4]);
-            const type = u32(at);
-            const count = Math.min(256, u32(at + 4));
+            const type = guest.u32(at);
+            const count = Math.min(256, guest.u32(at + 4));
             await method(caller, pointer, 9, [count, at + 8, at + 4]);
-            const got = Math.min(count, u32(at + 4));
-            return { type, colours: Array.from({ length: got }, (_, i)=>u32(at + 8 + i * 4)) };
+            const got = Math.min(count, guest.u32(at + 4));
+            return { type,
+                colours: Array.from({ length: got }, (_, i)=>guest.u32(at + 8 + i * 4)) };
         });
     };
 
@@ -276,9 +271,7 @@ export function createCodecs(host){
             return S_OK;
         }
         return withBlock(access, Math.max(4, colours.length * 4), async at=>{
-            const bytes = new Uint8Array(colours.length * 4);
-            colours.forEach((c, i)=>new DataView(bytes.buffer).setUint32(i * 4, c >>> 0, true));
-            host.writeMemory(at, bytes);
+            guest.set32s(at, colours);
             return method(caller, pointer, 4, [at, colours.length]);
         });
     };
@@ -340,8 +333,8 @@ export function createCodecs(host){
                     return E_INVALIDARG;
                 }
                 const d = await live().describe(thread());
-                putU32(width, d.width);
-                putU32(height, d.height);
+                guest.set32(width, d.width);
+                guest.set32(height, d.height);
                 return S_OK;
             },
             GetPixelFormat: async(object, [out])=>{
@@ -349,7 +342,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putGuid(out, (await live().describe(thread())).format);
+                guest.setGuid(out, (await live().describe(thread())).format);
                 return S_OK;
             },
             GetResolution: async(object, [x, y])=>{
@@ -358,8 +351,8 @@ export function createCodecs(host){
                     return E_INVALIDARG;
                 }
                 const d = await live().describe(thread());
-                putF64(x, d.dpiX);
-                putF64(y, d.dpiY);
+                guest.setF64(x, d.dpiX);
+                guest.setF64(y, d.dpiY);
                 return S_OK;
             },
             CopyPalette: async(object, [palette])=>{
@@ -401,13 +394,13 @@ export function createCodecs(host){
                 const rows = await source.copy(caller, r);
                 if (stride === row)
                 {
-                    host.writeMemory(wholeAddress(buffer), rows.subarray(0, row * r.height));
+                    guest.setBytes(buffer, rows.subarray(0, row * r.height));
                 }
                 else
                 {
                     for (let y = 0; y < r.height; y++)
                     {
-                        host.writeMemory((buffer + y * stride) >>> 0,
+                        guest.setBytes(wholeAddress(buffer) + y * stride,
                             rows.subarray(y * row, (y + 1) * row));
                     }
                 }
@@ -429,14 +422,14 @@ export function createCodecs(host){
         const stride = options.stride ?? Math.ceil(width * f.bpp / 32) * 4;
         const owned = options.address === undefined;
         const address = owned ? wholeAddress(host.heap.allocate(Math.max(4, stride * height)))
-            : /** @type {number} */ (options.address) >>> 0;
+            : wholeAddress(/** @type {number} */ (options.address));
         if (address === 0)
         {
             throw new CodecError(E_OUTOFMEMORY, 'no memory for a bitmap');
         }
         if (owned)
         {
-            host.writeMemory(address, new Uint8Array(stride * height));
+            guest.fill(address, 0, stride * height);
         }
         /**
          * @type {{ width: number, height: number, format: import('./formats.js').PixelFormat,
@@ -451,7 +444,7 @@ export function createCodecs(host){
                 dpiY: state.dpi[1] }),
             palette: async()=>state.palette,
             copy: async(caller, r)=>heldSource({ width, height, format: f.guid, dpiX: 0, dpiY: 0 },
-                ()=>null, ()=>({ bytes: host.readMemory(address, stride * height), stride }))
+                ()=>null, ()=>({ bytes: guest.snapshot(address, stride * height), stride }))
                 .copy(caller, r),
         };
         return make(CLSID.BITMAP, ['IWICBitmap'], {
@@ -531,8 +524,8 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(width, r.width);
-                putU32(height, r.height);
+                guest.set32(width, r.width);
+                guest.set32(height, r.height);
                 return S_OK;
             },
             GetStride: (object, [out])=>{
@@ -540,7 +533,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, stride);
+                guest.set32(out, stride);
                 return S_OK;
             },
             GetDataPointer: (object, [bytes, data])=>{
@@ -548,8 +541,8 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(bytes, size);
-                putU32(data, first);
+                guest.set32(bytes, size);
+                guest.setPtr(data, first);
                 return S_OK;
             },
             GetPixelFormat: (object, [out])=>{
@@ -557,7 +550,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putGuid(out, f.guid);
+                guest.setGuid(out, f.guid);
                 return S_OK;
             },
         }, null, { destroy: unlock });
@@ -586,7 +579,7 @@ export function createCodecs(host){
             const row = rowBytes(f, r.width);
             for (let y = 0; y < r.height; y++)
             {
-                host.writeMemory(state.address + y * state.stride, rows.subarray(y * row,
+                guest.setBytes(state.address + y * state.stride, rows.subarray(y * row,
                     (y + 1) * row));
             }
         }
@@ -635,7 +628,7 @@ export function createCodecs(host){
             }
             const caller = thread();
             const from = sourceAt(source);
-            const target = guid(format);
+            const target = guest.guid(format);
             const d = await from.describe(caller);
             const hr = conversionOf(d.format, target);
             if (hr !== S_OK)
@@ -701,8 +694,8 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const can = defaultConverts(formatOf(guid(from)), formatOf(guid(to)));
-                putU32(out, can ? 1 : 0);
+                const can = defaultConverts(formatOf(guest.guid(from)), formatOf(guest.guid(to)));
+                guest.set32(out, can ? 1 : 0);
                 return can ? S_OK : WINCODEC.UNSUPPORTEDPIXELFORMAT;
             },
         }), WINCODEC.WRONGSTATE);
@@ -778,7 +771,7 @@ export function createCodecs(host){
             {
                 throw new CodecError(hr, 'IStream::Stat');
             }
-            return u32(at + STATSTG.SIZE) + u32(at + STATSTG.SIZE + 4) * 0x100000000;
+            return guest.u32(at + STATSTG.SIZE) + guest.u32(at + STATSTG.SIZE + 4) * 0x100000000;
         }),
         read: (caller, at, length)=>withBlock(access, 16 + length, async block=>{
             const seek = await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
@@ -792,18 +785,18 @@ export function createCodecs(host){
             {
                 throw new CodecError(hr, 'IStream::Read');
             }
-            return host.readMemory(block + 16, Math.min(length, u32(block))).slice();
+            return guest.snapshot(block + 16, Math.min(length, guest.u32(block)));
         }),
         write: (caller, at, bytes)=>withBlock(access, 16 + bytes.length, async block=>{
             await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
                 STREAM_SEEK.SET, 0]);
-            host.writeMemory(block + 16, bytes);
+            guest.setBytes(block + 16, bytes);
             const hr = await method(caller, pointer, 4, [block + 16, bytes.length, block]);
             if (hr < 0)
             {
                 throw new CodecError(hr, 'IStream::Write');
             }
-            return u32(block);
+            return guest.u32(block);
         }),
         rewind: async caller=>{
             await method(caller, pointer, 5, [0, 0, STREAM_SEEK.SET, 0]);
@@ -814,14 +807,14 @@ export function createCodecs(host){
     const memoryBody = (address, length)=>({
         size: async()=>length,
         read: async(_, at, count)=>(at >= length ? new Uint8Array(0)
-            : host.readMemory((address + at) >>> 0, Math.min(count, length - at)).slice()),
+            : guest.snapshot(address + at, Math.min(count, length - at))),
         write: async(_, at, bytes)=>{
             // Memory takes a write whole or not at all, a region's over it too.
             if (at + bytes.length > length)
             {
                 throw new CodecError(STG_E_MEDIUMFULL, 'a write past the end of memory');
             }
-            host.writeMemory((address + at) >>> 0, bytes);
+            guest.setBytes(address + at, bytes);
             return bytes.length;
         },
     });
@@ -944,11 +937,11 @@ export function createCodecs(host){
                 }
                 const bytes = count === 0 ? new Uint8Array(0)
                     : await live().read(thread(), state.position, count);
-                host.writeMemory(wholeAddress(buffer), bytes);
+                guest.setBytes(buffer, bytes);
                 state.position += bytes.length;
                 if (done !== 0)
                 {
-                    putU32(done, bytes.length);
+                    guest.set32(done, bytes.length);
                 }
                 return S_OK;
             }),
@@ -968,11 +961,11 @@ export function createCodecs(host){
                     return STG_E_MEDIUMFULL;
                 }
                 const written = count === 0 ? 0 : await body.write(caller, state.position,
-                    host.readMemory(wholeAddress(buffer), count).slice());
+                    guest.snapshot(buffer, count));
                 state.position += written;
                 if (done !== 0)
                 {
-                    putU32(done, written);
+                    guest.set32(done, written);
                 }
                 return S_OK;
             }),
@@ -996,8 +989,8 @@ export function createCodecs(host){
                 state.position = next;
                 if (out !== 0)
                 {
-                    putU32(out, next >>> 0);
-                    putU32(out + 4, Math.floor(next / 0x100000000));
+                    guest.set32(out, next >>> 0);
+                    guest.set32(out + 4, Math.floor(next / 0x100000000));
                 }
                 return S_OK;
             }),
@@ -1018,7 +1011,7 @@ export function createCodecs(host){
                 view.setUint32(4, 2, true);
                 view.setUint32(8, size >>> 0, true);
                 view.setUint32(12, Math.floor(size / 0x100000000), true);
-                host.writeMemory(wholeAddress(out), statstg);
+                guest.setBytes(out, statstg);
                 return S_OK;
             }),
             Clone: own('Clone', 13, refused),
@@ -1045,7 +1038,7 @@ export function createCodecs(host){
                     diverge('IWICStream::InitializeFromFilename', 'a file opened for writing');
                     return E_NOTIMPL;
                 }
-                const data = await host.readFile(host.readWideString(wholeAddress(name), 260 * 2));
+                const data = await host.readFile(guest.wstr(name, 260 * 2));
                 if (!data)
                 {
                     return ERROR_FILE_NOT_FOUND;
@@ -1057,7 +1050,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                return start('memory', memoryBody(buffer >>> 0, size >>> 0));
+                return start('memory', memoryBody(wholeAddress(buffer), size >>> 0));
             },
             InitializeFromIStreamRegion: async(object, args)=>{
                 const [stream, offLow, offHigh, maxLow, maxHigh] = args;
@@ -1140,7 +1133,7 @@ export function createCodecs(host){
                         throw e;
                     }
                 }
-                putU32(out, capability);
+                guest.set32(out, capability);
                 return S_OK;
             },
             Initialize: async(object, [stream])=>{
@@ -1162,7 +1155,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putGuid(out, container.guid);
+                guest.setGuid(out, container.guid);
                 return S_OK;
             },
             GetDecoderInfo: (object, [out])=>{
@@ -1197,7 +1190,7 @@ export function createCodecs(host){
             GetMetadataQueryReader: (object, [out])=>{
                 if (out !== 0)
                 {
-                    putU32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 diverge('IWICBitmapDecoder::GetMetadataQueryReader', 'metadata is not read');
                 return WINCODEC.UNSUPPORTEDOPERATION;
@@ -1205,7 +1198,7 @@ export function createCodecs(host){
             GetPreview: (object, [out])=>{
                 if (out !== 0)
                 {
-                    putU32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 return WINCODEC.UNSUPPORTEDOPERATION;
             },
@@ -1213,7 +1206,7 @@ export function createCodecs(host){
             GetThumbnail: (object, [out])=>{
                 if (out !== 0)
                 {
-                    putU32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 return WINCODEC.CODECNOTHUMBNAIL;
             },
@@ -1222,7 +1215,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, live().frames.length);
+                guest.set32(out, live().frames.length);
                 return S_OK;
             },
             GetFrame: (object, [index, out])=>{
@@ -1233,7 +1226,7 @@ export function createCodecs(host){
                 const image = live();
                 if (index >>> 0 >= image.frames.length)
                 {
-                    putU32(out, 0);
+                    guest.setPtr(out, 0);
                     // A container of several frames says the one asked for is
                     // missing; one of a single frame calls the index wrong.
                     return container.multiframe ? WINCODEC.FRAMEMISSING : E_INVALIDARG;
@@ -1269,7 +1262,7 @@ export function createCodecs(host){
             GetMetadataQueryReader: (object, [out])=>{
                 if (out !== 0)
                 {
-                    putU32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 diverge('IWICBitmapFrameDecode::GetMetadataQueryReader', 'metadata is not read');
                 return WINCODEC.UNSUPPORTEDOPERATION;
@@ -1285,7 +1278,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(actual, 0);
+                guest.set32(actual, 0);
                 return S_OK;
             },
             GetThumbnail: (object, [out])=>{
@@ -1298,7 +1291,7 @@ export function createCodecs(host){
                     // An icon's image is its own thumbnail.
                     return hand(makeFrame(frame, ()=>{}, container), 'IWICBitmapSource', out);
                 }
-                putU32(out, 0);
+                guest.setPtr(out, 0);
                 return WINCODEC.CODECNOTHUMBNAIL;
             },
         }, state, { destroy: done });
@@ -1335,7 +1328,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const data = await host.readFile(host.readWideString(wholeAddress(name), 260 * 2));
+                const data = await host.readFile(guest.wstr(name, 260 * 2));
                 if (!data)
                 {
                     return ERROR_FILE_NOT_FOUND;
@@ -1350,7 +1343,7 @@ export function createCodecs(host){
                     return E_INVALIDARG;
                 }
                 state.type = 1;
-                state.profile = host.readMemory(wholeAddress(buffer), size).slice();
+                state.profile = guest.snapshot(buffer, size);
                 return S_OK;
             },
             InitializeFromExifColorSpace: (object, [space])=>{
@@ -1368,7 +1361,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, state.type);
+                guest.set32(out, state.type);
                 return S_OK;
             },
             GetProfileBytes: (object, [size, buffer, actual])=>{
@@ -1380,10 +1373,10 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(actual, state.profile.length);
+                guest.set32(actual, state.profile.length);
                 if (buffer !== 0 && size >= state.profile.length)
                 {
-                    host.writeMemory(wholeAddress(buffer), state.profile);
+                    guest.setBytes(buffer, state.profile);
                 }
                 return buffer !== 0 && size < state.profile.length
                     ? WINCODEC.INSUFFICIENTBUFFER : S_OK;
@@ -1393,7 +1386,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, state.type === 2 ? state.space : 0xffffffff);
+                guest.set32(out, state.type === 2 ? state.space : 0xffffffff);
                 return S_OK;
             },
         }, state);
@@ -1410,7 +1403,7 @@ export function createCodecs(host){
         const out = args[args.length - 1];
         if (out !== 0 && out !== undefined)
         {
-            putU32(out, 0);
+            guest.setPtr(out, 0);
         }
         diverge(`IWICImagingFactory::${what}`, 'not provided');
         return WINCODEC.COMPONENTNOTFOUND;
@@ -1430,8 +1423,8 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            putU32(out, 0);
-            const data = await host.readFile(host.readWideString(wholeAddress(name), 260 * 2));
+            guest.setPtr(out, 0);
+            const data = await host.readFile(guest.wstr(name, 260 * 2));
             if (!data)
             {
                 return ERROR_FILE_NOT_FOUND;
@@ -1445,7 +1438,7 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            putU32(out, 0);
+            guest.setPtr(out, 0);
             const caller = thread();
             const decoder = decoderFor(await streamBytes(stream, caller));
             await hold(decoder.state.held, stream, caller);
@@ -1458,7 +1451,7 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            putU32(out, 0);
+            guest.setPtr(out, 0);
             if (!host.readHandle)
             {
                 diverge('IWICImagingFactory::CreateDecoderFromFileHandle', 'not provided');
@@ -1476,10 +1469,10 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            const info = infos.make(guid(clsid));
+            const info = infos.make(guest.guid(clsid));
             if (!info)
             {
-                putU32(out, 0);
+                guest.setPtr(out, 0);
                 return WINCODEC.COMPONENTNOTFOUND;
             }
             return hand(info, 'IWICComponentInfo', out);
@@ -1490,11 +1483,11 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            const wanted = guid(format);
+            const wanted = guest.guid(format);
             const container = CONTAINERS.find(c=>c.guid === wanted && c.decode);
             if (!container)
             {
-                putU32(out, 0);
+                guest.setPtr(out, 0);
                 return WINCODEC.COMPONENTNOTFOUND;
             }
             return hand(makeDecoder(container), 'IWICBitmapDecoder', out);
@@ -1503,9 +1496,10 @@ export function createCodecs(host){
             void vendor;
             if (out !== 0)
             {
-                putU32(out, 0);
+                guest.setPtr(out, 0);
             }
-            const container = format === 0 ? null : CONTAINERS.find(c=>c.guid === guid(format));
+            const container = format === 0 ? null
+                : CONTAINERS.find(c=>c.guid === guest.guid(format));
             diverge('IWICImagingFactory::CreateEncoder',
                 `no encoder is provided (${container?.name ?? 'unknown container'})`);
             return WINCODEC.COMPONENTNOTFOUND;
@@ -1524,10 +1518,10 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            const f = formatOf(guid(format));
+            const f = formatOf(guest.guid(format));
             if (!f)
             {
-                putU32(out, 0);
+                guest.setPtr(out, 0);
                 return WINCODEC.UNSUPPORTEDPIXELFORMAT;
             }
             return hand(makeBitmap(width, height, f), 'IWICBitmap', out);
@@ -1564,7 +1558,7 @@ export function createCodecs(host){
             {
                 return E_INVALIDARG;
             }
-            const f = formatOf(guid(format));
+            const f = formatOf(guest.guid(format));
             if (!f)
             {
                 return WINCODEC.UNSUPPORTEDPIXELFORMAT;
@@ -1582,8 +1576,8 @@ export function createCodecs(host){
             const state = /** @type {{ address: number, stride: number }} */ (bitmap.state);
             for (let y = 0; y < height; y++)
             {
-                host.writeMemory(state.address + y * state.stride,
-                    host.readMemory((buffer + y * stride) >>> 0, row).slice());
+                guest.setBytes(state.address + y * state.stride,
+                    guest.snapshot(wholeAddress(buffer) + y * stride, row));
             }
             return hand(bitmap, 'IWICBitmap', out);
         },
@@ -1667,7 +1661,7 @@ export function createCodecs(host){
                 }
             }
         }
-        host.writeMemory(/** @type {{ address: number }} */ (bitmap.state).address, bgra);
+        guest.setBytes(/** @type {{ address: number }} */ (bitmap.state).address, bgra);
         return bitmap;
     };
 
@@ -1691,9 +1685,9 @@ export function createCodecs(host){
         {
             return E_INVALIDARG;
         }
-        putU32(out, 0);
+        guest.setPtr(out, 0);
         const caller = thread();
-        const target = guid(format);
+        const target = guest.guid(format);
         try
         {
             const d = await sourceAt(source).describe(caller);
@@ -1708,7 +1702,7 @@ export function createCodecs(host){
                 {
                     await method(caller, source, 1, []);
                 }
-                putU32(out, source);
+                guest.setPtr(out, source);
                 return S_OK;
             }
         }
@@ -1745,7 +1739,7 @@ export function createCodecs(host){
         {
             return E_INVALIDARG;
         }
-        const f = formatOf(guid(format));
+        const f = formatOf(guest.guid(format));
         if (!f)
         {
             return WINCODEC.UNSUPPORTEDPIXELFORMAT;

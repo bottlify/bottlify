@@ -95,18 +95,19 @@ function publishOver(env, kind, shared, start, out){
                     // the answer alone says whether it came.
                     invoke: async(_self, [celt, rgelt, fetched])=>{
                         const wanted = wholeAddress(celt);
-                        if ((rgelt >>> 0) === 0 || ((fetched >>> 0) === 0 && wanted !== 1))
+                        if (rgelt === 0 || (fetched === 0 && wanted !== 1))
                         {
                             return E_INVALIDARG;
                         }
                         const thread = env.callerThread();
                         let count = 0;
+                        const first = wholeAddress(rgelt);
                         while (count < wanted && position < items.length)
                         {
-                            if (!(await shared.snapshot.write((rgelt >>> 0) + count * kind.size,
+                            if (!(await shared.snapshot.write(first + count * kind.size,
                                 items[position], thread)))
                             {
-                                if ((fetched >>> 0) !== 0)
+                                if (fetched !== 0)
                                 {
                                     guest.set32(fetched, count);
                                 }
@@ -115,7 +116,7 @@ function publishOver(env, kind, shared, start, out){
                             position++;
                             count++;
                         }
-                        if ((fetched >>> 0) !== 0)
+                        if (fetched !== 0)
                         {
                             guest.set32(fetched, count);
                         }
@@ -145,12 +146,12 @@ function publishOver(env, kind, shared, start, out){
                 {
                     name: 'Clone', argBytes: 8,
                     invoke: (_self, [ppenum])=>{
-                        if ((ppenum >>> 0) === 0)
+                        if (ppenum === 0)
                         {
                             return E_INVALIDARG;
                         }
-                        guest.set32(ppenum, 0);
-                        return publishOver(env, kind, shared, position, ppenum >>> 0);
+                        guest.setPtr(ppenum, 0);
+                        return publishOver(env, kind, shared, position, wholeAddress(ppenum));
                     },
                 },
             ],
@@ -188,6 +189,6 @@ function publishOver(env, kind, shared, start, out){
         object.release();
         return E_OUTOFMEMORY;
     }
-    guest.set32(out, pointer);
+    guest.setPtr(out, pointer);
     return S_OK;
 }

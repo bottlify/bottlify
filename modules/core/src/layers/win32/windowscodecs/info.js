@@ -109,7 +109,8 @@ function channelMask(f, channel){
  *     converter: () => import('../ole32/objects.js').ComObject }} makers
  */
 export function createInfos(kit, host, makers){
-    const { make, hand, putU32, putGuid, giveString, guid, u32, diverge } = kit;
+    const { make, hand, giveString, diverge } = kit;
+    const { guest } = host;
 
     /** @param {boolean} value @returns {import('./kit.js').Method} */
     const flag = value=>(object, [out])=>{
@@ -117,7 +118,7 @@ export function createInfos(kit, host, makers){
         {
             return E_INVALIDARG;
         }
-        putU32(out, value ? 1 : 0);
+        guest.set32(out, value ? 1 : 0);
         return S_OK;
     };
     /** @param {string} value @returns {import('./kit.js').Method} */
@@ -128,7 +129,7 @@ export function createInfos(kit, host, makers){
         {
             return E_INVALIDARG;
         }
-        putGuid(out, value);
+        guest.setGuid(out, value);
         return S_OK;
     };
 
@@ -141,7 +142,7 @@ export function createInfos(kit, host, makers){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, c.type);
+                guest.set32(out, c.type);
                 return S_OK;
             },
             GetCLSID: guidOut(c.clsid),
@@ -150,7 +151,7 @@ export function createInfos(kit, host, makers){
                 {
                     return E_INVALIDARG;
                 }
-                putU32(out, 1);
+                guest.set32(out, 1);
                 return S_OK;
             },
             GetAuthor: text('Microsoft'),
@@ -167,9 +168,9 @@ export function createInfos(kit, host, makers){
                 const given = formats === 0 ? c.formats : c.formats.slice(0, count);
                 if (formats !== 0)
                 {
-                    given.forEach((g, i)=>putGuid(formats + i * 16, g));
+                    given.forEach((g, i)=>guest.setGuid(formats + i * 16, g));
                 }
-                putU32(actual, given.length);
+                guest.set32(actual, given.length);
                 return S_OK;
             },
         };
@@ -194,8 +195,8 @@ export function createInfos(kit, host, makers){
                     {
                         return E_INVALIDARG;
                     }
-                    const asked = host.readWideString(wholeAddress(mime), 256 * 2).toLowerCase();
-                    putU32(out, container.mime.split(',').includes(asked) ? 1 : 0);
+                    const asked = guest.wstr(mime, 256 * 2).toLowerCase();
+                    guest.set32(out, container.mime.split(',').includes(asked) ? 1 : 0);
                     return S_OK;
                 },
                 CreateInstance: (object, [out])=>{
@@ -205,7 +206,7 @@ export function createInfos(kit, host, makers){
                     }
                     if (!decoder || !container.decode)
                     {
-                        putU32(out, 0);
+                        guest.setPtr(out, 0);
                         diverge(`${c.friendly}::CreateInstance`, 'not provided');
                         return WINCODEC.COMPONENTNOTFOUND;
                     }
@@ -225,8 +226,8 @@ export function createInfos(kit, host, makers){
                         const list = container.patterns;
                         const total = list.length * PATTERN_SIZE
                             + list.reduce((sum, p)=>sum + p.length * 2, 0);
-                        putU32(count, list.length);
-                        putU32(actual, total);
+                        guest.set32(count, list.length);
+                        guest.set32(actual, total);
                         if (patterns === 0)
                         {
                             return S_OK;
@@ -242,9 +243,9 @@ export function createInfos(kit, host, makers){
                             view.setUint32(8, p.length, true);
                             view.setUint32(12, bytesAt, true);
                             view.setUint32(16, bytesAt + p.length, true);
-                            host.writeMemory(patterns + i * PATTERN_SIZE, record);
-                            host.writeMemory(bytesAt, Uint8Array.from(p));
-                            host.writeMemory(bytesAt + p.length,
+                            guest.setBytes(patterns + i * PATTERN_SIZE, record);
+                            guest.setBytes(bytesAt, Uint8Array.from(p));
+                            guest.setBytes(bytesAt + p.length,
                                 new Uint8Array(p.length).fill(0xff));
                             bytesAt += p.length * 2;
                         });
@@ -262,13 +263,13 @@ export function createInfos(kit, host, makers){
                         try
                         {
                             await kit.method(caller, stream, 3, [at, 8, at + 8]);
-                            head = host.readMemory(at, Math.min(8, u32(at + 8))).slice();
+                            head = guest.snapshot(at, Math.min(8, guest.u32(at + 8)));
                         }
                         finally
                         {
                             host.heap.free(at);
                         }
-                        putU32(out, container.patterns.some(p=>p.every((b, i)=>head[i] === b))
+                        guest.set32(out, container.patterns.some(p=>p.every((b, i)=>head[i] === b))
                             ? 1 : 0);
                         return S_OK;
                     },
@@ -292,7 +293,7 @@ export function createInfos(kit, host, makers){
                     {
                         return E_INVALIDARG;
                     }
-                    putU32(out, f.bpp);
+                    guest.set32(out, f.bpp);
                     return S_OK;
                 },
                 GetChannelCount: (object, [out])=>{
@@ -300,7 +301,7 @@ export function createInfos(kit, host, makers){
                     {
                         return E_INVALIDARG;
                     }
-                    putU32(out, f.channels);
+                    guest.set32(out, f.channels);
                     return S_OK;
                 },
                 GetChannelMask: (object, [channel, size, buffer, actual])=>{
@@ -309,14 +310,14 @@ export function createInfos(kit, host, makers){
                     {
                         return E_INVALIDARG;
                     }
-                    putU32(actual, mask.length);
+                    guest.set32(actual, mask.length);
                     if (buffer !== 0)
                     {
                         if (size < mask.length)
                         {
                             return E_INVALIDARG;
                         }
-                        host.writeMemory(wholeAddress(buffer), mask);
+                        guest.setBytes(buffer, mask);
                     }
                     return S_OK;
                 },
@@ -328,7 +329,7 @@ export function createInfos(kit, host, makers){
                     }
                     // WICPixelFormatNumericRepresentation: indexed 1, unsigned
                     // integer 2, fixed 4, float 5.
-                    putU32(out, f.indexed ? 1 : f.name.includes('FixedPoint') ? 4
+                    guest.set32(out, f.indexed ? 1 : f.name.includes('FixedPoint') ? 4
                         : f.linear ? 5 : 2);
                     return S_OK;
                 },
@@ -358,15 +359,15 @@ export function createInfos(kit, host, makers){
             makeObject: (clsid, definition)=>createComObject(clsid, definition),
             publish: (object, iid)=>host.vtables.publish(object, iid),
             callerThread: host.currentThread,
-        }, { clsid: CLSID_COMPONENT_ENUMERATOR, iid: IID_IENUMUNKNOWN, size: 4 }, {
+        }, { clsid: CLSID_COMPONENT_ENUMERATOR, iid: IID_IENUMUNKNOWN,
+            size: host.guest.pointerSize }, {
             items: COMPONENTS.filter(c=>(c.type & types) !== 0),
             write: (at, c)=>{
                 const pointer = host.vtables.publish(infoOf(c), IID_IUNKNOWN);
-                putU32(at, pointer);
+                guest.setPtr(at, pointer);
                 return pointer !== 0;
             },
         }, out),
-        guid,
     };
 }
 

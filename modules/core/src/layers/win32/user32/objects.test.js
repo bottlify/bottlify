@@ -60,13 +60,14 @@ const CF_UNICODETEXT = 13;
 
 const { MENUITEMINFO, SCROLLINFO, ACCEL_SIZE, SB_HORZ } = OBJECT_LAYOUT;
 
-function fakeMemory(size = 0x14000){
+/** @param {number} [size] @param {4 | 8} [pointerSize] */
+function fakeMemory(size = 0x14000, pointerSize = 4){
     const bytes = new Uint8Array(size);
     let next = 0x10000;
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -152,8 +153,9 @@ function fakeHandles(){
 }
 
 /** @param {Record<string, unknown>} [extra] More of the host, for a test that listens to it. */
-function setup(extra = {}){
-    const memory = fakeMemory();
+/** @param {Record<string, any>} [extra] @param {4 | 8} [pointerSize] */
+function setup(extra = {}, pointerSize = 4){
+    const memory = fakeMemory(undefined, pointerSize);
     const queue = createMessageQueue();
     const fns = createWindowFunctions({
         ...extra,
@@ -1611,6 +1613,26 @@ test('CreateIconIndirect copies the two bitmaps into a picture, the mask\'s pixe
     memory.putU32s(INFO, [1, 0, 0, 0, 0x704]);
     assert.equal(fns.CreateIconIndirect.handler([INFO]), 0, 'no mask, no icon');
     assert.equal(fns.CreateIconIndirect.handler([0]), 0);
+});
+
+test('a 64-bit program\'s ICONINFO has its two bitmaps at eight-byte places, in and out', ()=>{
+    const pixels = new Map([
+        [0x700, { width: 2, height: 1, bgra: new Uint8Array(8) }],
+        [0x704, { width: 2, height: 1, bgra: new Uint8Array(8) }],
+    ]);
+    const { memory, fns } = setup({
+        bitmapSize: (/** @type {number} */ handle)=>pixels.get(handle) ?? null,
+        bitmapPixels: (/** @type {number} */ handle)=>pixels.get(handle) ?? null,
+        bitmapFromBits: ()=>0x900,
+    }, 8);
+    // fIcon, xHotspot, yHotspot, then hbmMask at 16 and hbmColor at 24.
+    memory.putU32s(INFO, [0, 1, 0, 0, 0x700, 0, 0x704, 0]);
+    const cursor = fns.CreateIconIndirect.handler([INFO]);
+    assert.notEqual(cursor, 0, 'the mask found at its place');
+    memory.putU32s(OUT, [7, 7, 7, 7, 7, 7, 7, 7]);
+    assert.equal(fns.GetIconInfo.handler([cursor, OUT]), 1);
+    assert.deepEqual([0, 4, 8, 12, 16, 20, 24, 28].map(at=>memory.u32(OUT + at)),
+        [0, 1, 0, 0, 0x900, 0, 0x900, 0]);
 });
 
 test('a monochrome icon is a mask twice its height, the colour in its lower half', ()=>{

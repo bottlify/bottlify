@@ -438,3 +438,7 @@ export function readRect(memory, address){
         bottom: memory.i32(address + RECT.bottom),
     };
 }
+
+/** ICONINFO, what GetIconInfo fills: the two bitmaps are handles at the process's width. */
+export const ICONINFO = struct([['fIcon', 'i32'], ['xHotspot', 'u32'], ['yHotspot', 'u32'],
+    ['hbmMask', 'handle'], ['hbmColor', 'handle']]);

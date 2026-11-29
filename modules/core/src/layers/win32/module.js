@@ -3007,8 +3007,7 @@ export function createWin32Module(){
             const windowscodecsHost = ()=>{
                 /** @type {import('./windowscodecs/kit.js').CodecsHost} */
                 const codecsHost = {
-                    registry: com, vtables: comVtables, heap, guest, readMemory, writeMemory,
-                    readWideString, pointerSize,
+                    registry: com, vtables: comVtables, heap, guest,
                     objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),

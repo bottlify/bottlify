@@ -17,6 +17,8 @@
 import { createCodecs } from './objects.js';
 import { flatten } from './kit.js';
 import { INTERFACES } from './layout.js';
+import { BITMAPINFOHEADER as B, BITMAP_LAYOUT } from '../gdi32/structs.js';
+import { ICONINFO } from '../user32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const E_NOTIMPL = 0x80004001 | 0;
@@ -96,45 +98,45 @@ export function gdiPixels(host, system){
         const fn = system[library](name);
         return fn ? fn.handler(args) | 0 : 0;
     };
-    /** @param {number} at @param {number} bytes */
-    const view = (at, bytes)=>new DataView(host.readMemory(wholeAddress(at), bytes).slice().buffer);
+    const { guest } = host;
+    const M = BITMAP_LAYOUT.at(guest.pointerSize);
+    const I = ICONINFO.at(guest.pointerSize);
 
     /** @param {number} handle */
     const bitmapOf = handle=>{
-        const at = wholeAddress(host.heap.allocate(64));
+        // The BITMAP GetObjectW fills, then the BITMAPINFOHEADER GetDIBits reads.
+        const at = wholeAddress(host.heap.allocate(M.SIZE + B.SIZE));
         if (at === 0)
         {
             return null;
         }
         try
         {
-            host.writeMemory(at, new Uint8Array(64));
-            if (call('gdi32', 'GetObjectW', [handle, 24, at]) === 0)
+            guest.fill(at, 0, M.SIZE + B.SIZE);
+            if (call('gdi32', 'GetObjectW', [handle, M.SIZE, at]) === 0)
             {
                 return null;
             }
-            const object = view(at, 24);
-            const width = object.getInt32(4, true);
-            const height = Math.abs(object.getInt32(8, true));
-            const bits = object.getUint16(18, true);
-            const header = new DataView(new ArrayBuffer(40));
-            header.setUint32(0, 40, true);
-            header.setInt32(4, width, true);
-            header.setInt32(8, -height, true);
-            header.setUint16(12, 1, true);
-            header.setUint16(14, 32, true);
-            host.writeMemory(at + 24, new Uint8Array(header.buffer));
+            const width = guest.i32(at + M.bmWidth);
+            const height = Math.abs(guest.i32(at + M.bmHeight));
+            const bits = guest.u16(at + M.bmBitsPixel);
+            const header = at + M.SIZE;
+            guest.set32(header + B.biSize, B.SIZE);
+            guest.set32(header + B.biWidth, width);
+            guest.set32(header + B.biHeight, -height);
+            guest.set16(header + B.biPlanes, 1);
+            guest.set16(header + B.biBitCount, 32);
             const pixels = wholeAddress(host.heap.allocate(width * height * 4));
             const dc = call('gdi32', 'CreateCompatibleDC', [0]);
             try
             {
                 const lines = call('gdi32', 'GetDIBits',
-                    [dc, handle, 0, height, pixels, at + 24, 0]);
+                    [dc, handle, 0, height, pixels, header, 0]);
                 if (lines === 0)
                 {
                     return null;
                 }
-                return { width, height, bgra: host.readMemory(pixels, width * height * 4).slice(),
+                return { width, height, bgra: guest.snapshot(pixels, width * height * 4),
                     alpha: bits === 32 };
             }
             finally
@@ -151,7 +153,7 @@ export function gdiPixels(host, system){
 
     /** @param {number} handle */
     const iconOf = handle=>{
-        const at = wholeAddress(host.heap.allocate(20));
+        const at = wholeAddress(host.heap.allocate(I.SIZE));
         if (at === 0)
         {
             return null;
@@ -162,9 +164,8 @@ export function gdiPixels(host, system){
             {
                 return null;
             }
-            const info = view(at, 20);
-            const maskHandle = info.getUint32(12, true);
-            const colourHandle = info.getUint32(16, true);
+            const maskHandle = guest.u32(at + I.hbmMask);
+            const colourHandle = guest.u32(at + I.hbmColor);
             const mask = maskHandle ? bitmapOf(maskHandle) : null;
             const colour = colourHandle ? bitmapOf(colourHandle) : null;
             for (const h of [maskHandle, colourHandle])

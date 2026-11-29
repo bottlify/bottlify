@@ -428,26 +428,8 @@
    "accessor u16": 1,
    "string wide": 1
   },
-  "win32/windowscodecs/functions.js": {
-   "copy readMemory().slice()": 2
-  },
-  "win32/windowscodecs/info.js": {
-   "copy readMemory().slice()": 1
-  },
   "win32/windowscodecs/kit.js": {
-   "accessor f64": 1,
-   "accessor i32": 1,
-   "accessor putF64": 1,
-   "accessor putU32": 1,
-   "accessor u32": 1,
-   "copy readMemory().slice()": 1
-  },
-  "win32/windowscodecs/objects.js": {
-   "copy readMemory().slice()": 6
-  },
-  "win32/windowscodecs/sources.js": {
-   "accessor u32": 1,
-   "copy readMemory().slice()": 2
+   "accessor f64": 1
   },
   "win32/winhttp/functions.js": {
    "accessor word": 1

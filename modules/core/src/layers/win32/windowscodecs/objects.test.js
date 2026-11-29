@@ -12,23 +12,27 @@ import { crc32 } from '../../../system/hash.js';
 import { createWindowscodecs } from './functions.js';
 import { GUID, INTERFACES } from './layout.js';
 import { WINCODEC } from './frames.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
 
 /**
- * The imaging component over a flat memory, every object of ours called
- * straight through its interface records, as the bridge would.
+ * The imaging component over a flat memory from `base`, every object of ours
+ * called straight through its interface records, as the bridge would.
+ *
+ * @param {4 | 8} [pointerSize] @param {number} [base]
  */
-function setup(){
+function setup(pointerSize = 4, base = 0){
     const bytes = new Uint8Array(0x200000);
     const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, pointerSize, [], 0, base);
     /** @type {Map<number, any>} */
     const records = new Map();
     /** @type {Map<any, number>} */
     const pointers = new Map();
-    let nextPointer = 0x100000;
-    let nextBlock = 0x1000;
+    let nextPointer = base + 0x100000;
+    let nextBlock = base + 0x1000;
     /** @type {string[]} */
     const said = [];
     const registry = createComRegistry();
@@ -59,17 +63,7 @@ function setup(){
             },
             free: ()=>{},
         },
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>bytes.set(data, at),
-        readWideString: (/** @type {number} */ at)=>{
-            let text = '';
-            for (let from = at; view.getUint16(from, true) !== 0; from += 2)
-            {
-                text += String.fromCharCode(view.getUint16(from, true));
-            }
-            return text;
-        },
+        guest,
         callGuest: ()=>Promise.reject(new Error('no guest objects here')),
         currentThread: ()=>undefined,
         readFile: async()=>null,
@@ -77,7 +71,7 @@ function setup(){
             said.push(`${api}: ${detail}`),
     };
     const exports = createWindowscodecs(/** @type {any} */ (host));
-    let scratch = 0x180000;
+    let scratch = base + 0x180000;
     /** A block of the test's own. @param {number} size */
     const block = size=>{
         const at = scratch;
@@ -87,7 +81,7 @@ function setup(){
     /** @param {string} guid */
     const guidAt = guid=>{
         const at = block(16);
-        bytes.set(/** @type {Uint8Array} */ (parseGuid(guid)), at);
+        guest.setGuid(at, guid);
         return at;
     };
     /**
@@ -101,11 +95,12 @@ function setup(){
         assert.ok(method, `${name} on the interface at ${pointer.toString(16)}`);
         return (await method.invoke(record.object, args)) | 0;
     };
-    const u32 = (/** @type {number} */ at)=>view.getUint32(at, true);
+    const u32 = (/** @type {number} */ at)=>guest.u32(at);
+    const ptr = (/** @type {number} */ at)=>guest.ptr(at);
     const factory = async()=>{
-        const out = block(4);
+        const out = block(8);
         assert.equal(await exports.WICCreateImagingFactory_Proxy.handler([0x237, out]), S_OK);
-        return u32(out);
+        return ptr(out);
     };
     /**
      * Makes something through the factory and answers its pointer.
@@ -113,44 +108,58 @@ function setup(){
      * @param {number} f @param {string} name @param {number[]} args
      */
     const made = async(f, name, args = [])=>{
-        const out = block(4);
+        const out = block(8);
         assert.equal(await call(f, name, [...args, out]), S_OK, name);
-        return u32(out);
+        return ptr(out);
     };
-    return { bytes, view, said, registry, exports, block, guidAt, call, u32, factory, made };
+    return { bytes, view, guest, said, registry, exports, block, guidAt, call, u32, ptr, factory,
+        made };
 }
 
-test('a bitmap from memory locks, copies and refuses a second writer', async()=>{
-    const t = setup();
-    const f = await t.factory();
-    const pixels = t.block(12);
-    t.bytes.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], pixels);
-    const format = t.guidAt(GUID.PixelFormat24bppBGR);
-    const out = t.block(4);
-    assert.equal(await t.call(f, 'CreateBitmapFromMemory', [2, 2, format, 5, 12, pixels, out]),
-        E_INVALIDARG, 'a stride short of a row');
-    assert.equal(await t.call(f, 'CreateBitmapFromMemory', [2, 2, format, 6, 11, pixels, out]),
-        WINCODEC.INSUFFICIENTBUFFER);
-    const bitmap = await t.made(f, 'CreateBitmapFromMemory', [2, 2, format, 6, 12, pixels]);
-    const copy = t.block(16);
-    assert.equal(await t.call(bitmap, 'CopyPixels', [0, 6, 12, copy]), S_OK);
-    assert.deepEqual([...t.bytes.subarray(copy, copy + 12)],
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 32]]))
+{
+    test(`a bitmap from memory locks, copies and refuses a second writer (${pointerSize * 8}-bit)`,
+        async()=>{
+            const t = setup(pointerSize, base);
+            const g = t.guest;
+            const f = await t.factory();
+            assert.ok(f > base, 'the factory\'s pointer whole');
+            const pixels = t.block(12);
+            g.setBytes(pixels, Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+            const format = t.guidAt(GUID.PixelFormat24bppBGR);
+            const out = t.block(8);
+            assert.equal(await t.call(f, 'CreateBitmapFromMemory', [2, 2, format, 5, 12, pixels,
+                out]), E_INVALIDARG, 'a stride short of a row');
+            assert.equal(await t.call(f, 'CreateBitmapFromMemory', [2, 2, format, 6, 11, pixels,
+                out]), WINCODEC.INSUFFICIENTBUFFER);
+            const bitmap = await t.made(f, 'CreateBitmapFromMemory', [2, 2, format, 6, 12, pixels]);
+            const copy = t.block(16);
+            assert.equal(await t.call(bitmap, 'CopyPixels', [0, 6, 12, copy]), S_OK);
+            assert.deepEqual([...g.snapshot(copy, 12)], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
-    const lockOut = t.block(4);
-    assert.equal(await t.call(bitmap, 'Lock', [0, 2, lockOut]), S_OK);
-    const lock = t.u32(lockOut);
-    assert.equal(await t.call(bitmap, 'Lock', [0, 1, t.block(4)]), WINCODEC.ALREADYLOCKED);
-    const stride = t.block(4);
-    assert.equal(await t.call(lock, 'GetStride', [stride]), S_OK);
-    assert.equal(t.u32(stride), 8, 'a row of the bitmap a whole number of dwords');
-    const size = t.block(4);
-    const data = t.block(4);
-    assert.equal(await t.call(lock, 'GetDataPointer', [size, data]), S_OK);
-    t.bytes[t.u32(data)] = 99;
-    assert.equal(await t.call(bitmap, 'CopyPixels', [0, 6, 12, copy]), S_OK);
-    assert.equal(t.bytes[copy], 99, 'the lock writes into the bitmap itself');
-});
+            const lockOut = t.block(8);
+            assert.equal(await t.call(bitmap, 'Lock', [0, 2, lockOut]), S_OK);
+            const lock = t.ptr(lockOut);
+            assert.equal(await t.call(bitmap, 'Lock', [0, 1, t.block(8)]), WINCODEC.ALREADYLOCKED);
+            const stride = t.block(4);
+            assert.equal(await t.call(lock, 'GetStride', [stride]), S_OK);
+            assert.equal(t.u32(stride), 8, 'a row of the bitmap a whole number of dwords');
+            const size = t.block(4);
+            const data = t.block(8);
+            assert.equal(await t.call(lock, 'GetDataPointer', [size, data]), S_OK);
+            g.set8(t.ptr(data), 99);
+            assert.equal(await t.call(bitmap, 'CopyPixels', [0, 6, 12, copy]), S_OK);
+            assert.equal(g.u8(copy), 99, 'the lock writes into the bitmap itself');
+
+            // IEnumUnknown's items are pointers, a pointer's width apart.
+            const components = await t.made(f, 'CreateComponentEnumerator', [1, 0]);
+            const items = t.block(2 * pointerSize);
+            const fetched = t.block(4);
+            assert.equal(await t.call(components, 'Next', [2, items, fetched]), S_OK);
+            assert.equal(t.u32(fetched), 2);
+            assert.ok([0, 1].every(k=>t.ptr(items + k * pointerSize) > base), 'each item whole');
+        });
+}
 
 test('a converter makes grey by the weights Windows uses and checks its palette', async()=>{
     const t = setup();

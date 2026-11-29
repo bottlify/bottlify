@@ -37,6 +37,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { readText, writeText } from './unicode.js';
 import { charactersOf } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
+import { ICONINFO } from './structs.js';
 
 /** The resource directories a cursor and an icon are named in. */
 export const RT_GROUP_CURSOR = 12;
@@ -3103,11 +3104,12 @@ export function createObjectFunctions(options){
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const isIcon = guest.u32(info) !== 0;
-                const hotX = guest.u32(info + 4);
-                const hotY = guest.u32(info + 8);
-                const maskHandle = guest.u32(info + 12);
-                const colourHandle = guest.u32(info + 16);
+                const I = ICONINFO.at(guest.pointerSize);
+                const isIcon = guest.u32(info + I.fIcon) !== 0;
+                const hotX = guest.u32(info + I.xHotspot);
+                const hotY = guest.u32(info + I.yHotspot);
+                const maskHandle = guest.u32(info + I.hbmMask);
+                const colourHandle = guest.u32(info + I.hbmColor);
                 const mono = colourHandle === 0;
                 // A build that cannot measure a bitmap takes the standard
                 // icon's size rather than refusing the icon.
@@ -3321,14 +3323,13 @@ export function createObjectFunctions(options){
                     host.divergence?.('GetIconInfo', 'no bitmap can be made here: the mask'
                         + ' and colour bitmaps come back empty');
                 }
-                const bytes = new Uint8Array(20);
-                const view = new DataView(bytes.buffer);
-                view.setUint32(0, icon ? 1 : 0, true);
-                view.setUint32(4, hotSpot.x >>> 0, true);
-                view.setUint32(8, hotSpot.y >>> 0, true);
-                view.setUint32(12, maskBitmap >>> 0, true);
-                view.setUint32(16, colourBitmap >>> 0, true);
-                guest.setBytes(wholeAddress(out), bytes);
+                const I = ICONINFO.at(guest.pointerSize);
+                guest.fill(out, 0, I.SIZE);
+                guest.set32(out + I.fIcon, icon ? 1 : 0);
+                guest.set32(out + I.xHotspot, hotSpot.x);
+                guest.set32(out + I.yHotspot, hotSpot.y);
+                guest.setIptr(out + I.hbmMask, maskBitmap);
+                guest.setIptr(out + I.hbmColor, colourBitmap);
                 return 1;
             },
         },

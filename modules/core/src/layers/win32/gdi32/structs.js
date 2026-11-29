@@ -73,7 +73,7 @@ export const BITMAPCOREHEADER = struct([['bcSize', 'u32'], ['bcWidth', 'u16'],
  * bits the program has no address for. In a 64-bit process the pointer is
  * eight bytes on an eight-byte boundary and the whole padded to eight.
  */
-const BITMAP_LAYOUT = struct([['bmType', 'i32'], ['bmWidth', 'i32'], ['bmHeight', 'i32'],
+export const BITMAP_LAYOUT = struct([['bmType', 'i32'], ['bmWidth', 'i32'], ['bmHeight', 'i32'],
     ['bmWidthBytes', 'i32'], ['bmPlanes', 'u16'], ['bmBitsPixel', 'u16'], ['bmBits', 'ptr']]);
 export const BITMAP = BITMAP_LAYOUT.at(4);
 export const BITMAP64 = BITMAP_LAYOUT.at(8);

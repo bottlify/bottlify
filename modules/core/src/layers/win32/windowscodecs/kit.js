@@ -13,7 +13,6 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { readGuid, writeGuid } from '../../../system/guid.js';
 import { CodecError } from './frames.js';
 import { INTERFACES } from './layout.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -38,9 +37,6 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(pointer: number) => any} objectAt  the object behind a pointer this engine published
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} heap
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readWideString
  * @property {(call: { entry: number, args: number[], thread?: unknown }) => Promise<number>}
  *     callGuest
  * @property {() => unknown} currentThread
@@ -54,7 +50,6 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(section: number, offset: number, bytes: number) => number} [mapSection]
  *     a view of a section, 0 when it cannot be had
  * @property {(api: string, detail: string, kind?: string) => void} [divergence]
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process: the STATSTG it is given is wider.
  */
 
 /**
@@ -158,23 +153,7 @@ export function createKit(host){
         return [...out.values()];
     };
 
-    /** @param {number} at */
-    const u32 = at=>new DataView(host.readMemory(wholeAddress(at), 4).slice().buffer).getUint32(0,
-        true);
-    /** @param {number} at */
-    const i32 = at=>u32(at) | 0;
-    /** @param {number} at @param {number} value */
-    const putU32 = (at, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(at), bytes);
-    };
-    /** @param {number} at @param {number} value */
-    const putF64 = (at, value)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setFloat64(0, value, true);
-        host.writeMemory(wholeAddress(at), bytes);
-    };
+    const { guest } = host;
     /** A double passed by value: its two halves among the arguments. @param {number} lo @param {number} hi */
     const f64 = (lo, hi)=>{
         const view = new DataView(new ArrayBuffer(8));
@@ -182,13 +161,9 @@ export function createKit(host){
         view.setUint32(4, hi >>> 0, true);
         return view.getFloat64(0, true);
     };
-    /** @param {number} at */
-    const guid = at=>readGuid(host, at >>> 0);
-    /** @param {number} at @param {string} value */
-    const putGuid = (at, value)=>writeGuid(host, at >>> 0, value);
     /** A WICRect, or null for a null pointer. @param {number} at */
-    const rect = at=>(at === 0 ? null
-        : { x: i32(at), y: i32(at + 4), width: i32(at + 8), height: i32(at + 12) });
+    const rect = at=>(at === 0 ? null : { x: guest.i32(at), y: guest.i32(at + 4),
+        width: guest.i32(at + 8), height: guest.i32(at + 12) });
 
     /**
      * A WIC string getter's contract: (cch, buffer, pcchActual). The length
@@ -203,7 +178,7 @@ export function createKit(host){
         {
             return E_INVALIDARG;
         }
-        putU32(actual, text.length + 1);
+        guest.set32(actual, text.length + 1);
         if (buffer === 0)
         {
             return cch === 0 ? S_OK : E_INVALIDARG;
@@ -212,7 +187,7 @@ export function createKit(host){
         {
             return 0x88982f8c | 0;
         }
-        host.writeMemory(wholeAddress(buffer), utf16z(text));
+        guest.setBytes(buffer, utf16z(text));
         return S_OK;
     };
 
@@ -222,7 +197,8 @@ export function createKit(host){
      * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
      */
     const method = (thread, pointer, slot, args)=>host.callGuest({
-        entry: u32(u32(pointer) + slot * 4), args: [pointer >>> 0, ...args.map(a=>a >>> 0)],
+        entry: guest.method(pointer, slot),
+        args: [wholeAddress(pointer), ...args.map(wholeAddress)],
         ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
 
     /**
@@ -253,7 +229,7 @@ export function createKit(host){
             return E_INVALIDARG;
         }
         const pointer = host.vtables.publish(object, INTERFACES[name].iid);
-        putU32(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -261,9 +237,7 @@ export function createKit(host){
     const definitionOf = object=>/** @type {import('../ole32/objects.js').ComClassDefinition} */ (
         definitions.get(object));
 
-    return { diverge, descriptors, make, definitionOf, hand, method, u32, i32, putU32, putF64,
-        f64, guid,
-        putGuid, rect, giveString };
+    return { diverge, descriptors, make, definitionOf, hand, method, f64, rect, giveString };
 }
 
 /** @typedef {ReturnType<typeof createKit>} Kit */

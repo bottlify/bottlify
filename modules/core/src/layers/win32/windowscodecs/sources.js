@@ -15,7 +15,6 @@
  * Errors are CodecErrors carrying the HRESULT the caller is answered with.
  */
 
-import { readGuid } from '../../../system/guid.js';
 import { CodecError, WINCODEC, cropRows } from './frames.js';
 import { convertRow, converts, formatOf, rowBytes } from './formats.js';
 import { GUID } from './layout.js';
@@ -48,16 +47,11 @@ const E_INVALIDARG = 0x80070057 | 0;
  * a guest method, and the call.
  *
  * @typedef {Object} GuestAccess
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} heap
  * @property {(thread: unknown, pointer: number, slot: number, args: number[]) => Promise<number>}
  *     method  a vtable slot of a guest object, its HRESULT
  */
-
-/** @param {GuestAccess} access @param {number} at */
-const u32 = (access, at)=>new DataView(access.readMemory(wholeAddress(at), 4).buffer).getUint32(0,
-    true);
 
 /**
  * Runs `use` with a zeroed heap block of `bytes`, freed after.
@@ -72,7 +66,7 @@ export async function withBlock(access, bytes, use){
     {
         throw new CodecError(0x8007000e | 0, 'no memory for a block a guest method fills');
     }
-    access.writeMemory(at, new Uint8Array(Math.max(4, bytes)));
+    access.guest.fill(at, 0, Math.max(4, bytes));
     try
     {
         return await use(at);
@@ -107,13 +101,12 @@ export function guestSource(access, pointer, makePalette){
         describe: thread=>withBlock(access, 32, async at=>{
             check(await access.method(thread, pointer, 3, [at, at + 4]), 'GetSize');
             check(await access.method(thread, pointer, 4, [at + 8]), 'GetPixelFormat');
-            const width = u32(access, at);
-            const height = u32(access, at + 4);
-            const format = readGuid(access, at + 8);
+            const { guest } = access;
+            const width = guest.u32(at);
+            const height = guest.u32(at + 4);
+            const format = guest.guid(at + 8);
             check(await access.method(thread, pointer, 5, [at + 8, at + 16]), 'GetResolution');
-            const view = new DataView(access.readMemory(at + 8, 16).slice().buffer);
-            return { width, height, format, dpiX: view.getFloat64(0, true),
-                dpiY: view.getFloat64(8, true) };
+            return { width, height, format, dpiX: guest.f64(at + 8), dpiY: guest.f64(at + 16) };
         }),
         palette: async thread=>{
             const palette = await makePalette(thread);
@@ -138,13 +131,10 @@ export function guestSource(access, pointer, makePalette){
             const stride = rowBytes(f, rect.width);
             const size = stride * rect.height;
             return withBlock(access, 16 + size, async at=>{
-                const header = new DataView(new ArrayBuffer(16));
-                [rect.x, rect.y, rect.width, rect.height].forEach((v, i)=>
-                    header.setInt32(i * 4, v, true));
-                access.writeMemory(at, new Uint8Array(header.buffer));
+                access.guest.set32s(at, [rect.x, rect.y, rect.width, rect.height]);
                 check(await access.method(thread, pointer, 7, [at, stride, size, at + 16]),
                     'CopyPixels');
-                return access.readMemory(at + 16, size).slice();
+                return access.guest.snapshot(at + 16, size);
             });
         },
     };
