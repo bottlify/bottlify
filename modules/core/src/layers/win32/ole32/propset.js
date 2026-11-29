@@ -1120,7 +1120,7 @@ export function createPropertySetFunctions(env){
             return S_OK;
         } },
         { name: 'Enum', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1140,12 +1140,12 @@ export function createPropertySetFunctions(env){
                     guest.setBytes(at, join([le32(name), le32(item.id), le32(item.vt)]));
                     return true;
                 },
-            }, out >>> 0);
+            }, wholeAddress(out));
         } },
         { name: 'SetTimes', argBytes: 16, invoke: (object, [created, accessed, modified])=>{
             const { times } = stateOf(object);
             [modified, created, accessed].forEach((pointer, index)=>{
-                if ((pointer >>> 0) !== 0)
+                if (pointer !== 0)
                 {
                     times.set(guest.snapshot(pointer, 8), index * 8);
                 }
@@ -1168,7 +1168,7 @@ export function createPropertySetFunctions(env){
         } },
         { name: 'Stat', argBytes: 8, invoke: (object, [out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1271,7 +1271,7 @@ export function createPropertySetFunctions(env){
             await release(state.stream, thread);
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -1313,11 +1313,11 @@ export function createPropertySetFunctions(env){
      */
     const propertySetMethods = storageOf=>[
         { name: 'Create', argBytes: 24, invoke: async(object, [fmtid, clsid, flags, mode, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if ((fmtid >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -1363,14 +1363,14 @@ export function createPropertySetFunctions(env){
             const { set, index } = newSet(format, klass, flags >>> 0, existing);
             return publishStorage({ stream, clsid: klass, flags: flags >>> 0, writable: true,
                 index, set, section: cloneSection(set.sections[index]), dirty: false,
-                times: new Uint8Array(24) }, true, out >>> 0, thread);
+                times: new Uint8Array(24) }, true, wholeAddress(out), thread);
         } },
         { name: 'Open', argBytes: 16, invoke: async(object, [fmtid, mode, out])=>{
-            if ((out >>> 0) === 0 || (fmtid >>> 0) === 0)
+            if (out === 0 || (fmtid >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if ((mode & STGM_CREATE) !== 0)
             {
                 return STG_E_INVALIDFLAG;
@@ -1384,7 +1384,8 @@ export function createPropertySetFunctions(env){
             {
                 return STG_E_FILENOTFOUND;
             }
-            return openSet(stream, format, (mode & STGM_ACCESS) !== STGM_READ, out >>> 0, thread);
+            return openSet(stream, format, (mode & STGM_ACCESS) !== STGM_READ,
+                wholeAddress(out), thread);
         } },
         { name: 'Delete', argBytes: 8, invoke: async(object, [fmtid])=>{
             if ((fmtid >>> 0) === 0)
@@ -1397,7 +1398,7 @@ export function createPropertySetFunctions(env){
             return hr < 0 ? hr : S_OK;
         } },
         { name: 'Enum', argBytes: 8, invoke: async(object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1415,7 +1416,7 @@ export function createPropertySetFunctions(env){
                     guest.setBytes(at, record);
                     return true;
                 },
-            }, out >>> 0);
+            }, wholeAddress(out));
         } },
     ];
 
@@ -1456,10 +1457,11 @@ export function createPropertySetFunctions(env){
      * @param {number} storage @param {string} name @param {number} mode @param {unknown} thread
      * @returns {Promise<number>} the stream, or 0
      */
-    const openStream = (storage, name, mode, thread)=>withName(name, at=>lend(4, async slot=>{
-        const hr = await call(storage, SLOT.OPEN_STREAM, [at, 0, mode, 0, slot], thread);
-        return hr < 0 ? 0 : guest.u32(slot);
-    }, 0));
+    const openStream = (storage, name, mode, thread)=>withName(name, at=>lend(guest.pointerSize,
+        async slot=>{
+            const hr = await call(storage, SLOT.OPEN_STREAM, [at, 0, mode, 0, slot], thread);
+            return hr < 0 ? 0 : guest.ptr(slot);
+        }, 0));
 
     /**
      * @param {number} storage @param {string} name @param {unknown} thread
@@ -1468,10 +1470,10 @@ export function createPropertySetFunctions(env){
     const createStream = async(storage, name, thread)=>{
         /** @type {{ hr: number, stream: number }} */
         let made = { hr: E_OUTOFMEMORY, stream: 0 };
-        await withName(name, at=>lend(4, async slot=>{
+        await withName(name, at=>lend(guest.pointerSize, async slot=>{
             const hr = await call(storage, SLOT.CREATE_STREAM,
                 [at, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, slot], thread);
-            made = { hr, stream: hr < 0 ? 0 : guest.u32(slot) };
+            made = { hr, stream: hr < 0 ? 0 : guest.ptr(slot) };
             return hr;
         }, E_OUTOFMEMORY));
         return made;

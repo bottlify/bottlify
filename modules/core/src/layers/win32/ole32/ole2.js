@@ -1227,7 +1227,7 @@ export function createOle2Functions(env){
                 }
                 guest.setPtr(out, 0);
                 const render = wholeAddress(renderopt);
-                if ((rclsid >>> 0) === 0 || (riid >>> 0) === 0 || wholeAddress(storage) === 0
+                if (rclsid === 0 || riid === 0 || wholeAddress(storage) === 0
                     || (render === OLERENDER.FORMAT && wholeAddress(formatEtc) === 0))
                 {
                     return E_INVALIDARG;
@@ -1286,7 +1286,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (wholeAddress(storage) === 0 || (riid >>> 0) === 0)
+                if (wholeAddress(storage) === 0 || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1330,7 +1330,7 @@ export function createOle2Functions(env){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([rclsid, form, out])=>{
-                if (wholeAddress(out) === 0 || (rclsid >>> 0) === 0)
+                if (wholeAddress(out) === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1360,7 +1360,7 @@ export function createOle2Functions(env){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([rclsid, aspect, out])=>{
-                if (wholeAddress(out) === 0 || (rclsid >>> 0) === 0)
+                if (wholeAddress(out) === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1388,7 +1388,7 @@ export function createOle2Functions(env){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([rclsid, out])=>{
-                if (wholeAddress(out) === 0 || (rclsid >>> 0) === 0)
+                if (wholeAddress(out) === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1960,7 +1960,7 @@ export function createOle2Functions(env){
                 }
                 if (wholeAddress(out) === 0 || wholeAddress(storage) === 0
                     || wholeAddress(data) === 0
-                    || (riid >>> 0) === 0)
+                    || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2018,7 +2018,7 @@ export function createOle2Functions(env){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([outer, rclsid, riid, out])=>{
-                if (wholeAddress(out) === 0 || (riid >>> 0) === 0)
+                if (wholeAddress(out) === 0 || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2030,7 +2030,7 @@ export function createOle2Functions(env){
                 }
                 const caches = env.dataCaches;
                 const object = caches?.create(wholeAddress(outer),
-                    (rclsid >>> 0) === 0 ? GUID_NULL : guest.guid(rclsid));
+                    rclsid === 0 ? GUID_NULL : guest.guid(rclsid));
                 if (!caches || !object)
                 {
                     return E_OUTOFMEMORY;
@@ -2058,7 +2058,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if ((rclsid >>> 0) === 0 || (riid >>> 0) === 0 || !env.defaultHandlers)
+                if (rclsid === 0 || riid === 0 || !env.defaultHandlers)
                 {
                     return E_INVALIDARG;
                 }
@@ -2084,7 +2084,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if ((rclsid >>> 0) === 0 || (riid >>> 0) === 0 || !env.defaultHandlers)
+                if (rclsid === 0 || riid === 0 || !env.defaultHandlers)
                 {
                     return E_INVALIDARG;
                 }

@@ -28,6 +28,7 @@ import {
     IID_IDATAOBJECT, IID_IOLECACHE, IID_IOLECACHE2, IID_IOLECACHECONTROL, IID_IPERSISTSTORAGE,
     IID_IVIEWOBJECT, IID_IVIEWOBJECT2,
 } from './datacache.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -194,12 +195,12 @@ export function createDefaultHandlers(context){
     const OLE_OBJECT_METHODS = [
         oleMethod('SetClientSite', 8, SLOT.SET_CLIENT_SITE, ()=>S_OK, async(state, args, thread)=>{
             const [site] = args;
-            if ((site >>> 0) !== 0)
+            if (site !== 0)
             {
-                await call(site >>> 0, SLOT.ADD_REF, [], thread);
+                await call(wholeAddress(site), SLOT.ADD_REF, [], thread);
             }
             const previous = state.site;
-            state.site = site >>> 0;
+            state.site = wholeAddress(site);
             if (previous !== 0)
             {
                 await release(previous, thread);
@@ -207,7 +208,7 @@ export function createDefaultHandlers(context){
         }),
         { name: 'GetClientSite', argBytes: 8, invoke: async(object, [out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -215,12 +216,12 @@ export function createDefaultHandlers(context){
             {
                 await call(state.site, SLOT.ADD_REF, [], env.callerThread());
             }
-            guest.set32(out, state.site);
+            guest.setPtr(out, state.site);
             return S_OK;
         } },
         oleMethod('SetHostNames', 12, SLOT.SET_HOST_NAMES, ()=>S_OK, (state, [app, object])=>{
             state.hostNames = { app: (app >>> 0) === 0 ? null : guest.wstr(app, 2048),
-                object: (object >>> 0) === 0 ? null : guest.wstr(object, 2048) };
+                object: object === 0 ? null : guest.wstr(object, 2048) };
         }),
         { name: 'Close', argBytes: 8, invoke: async(object, [option])=>{
             const state = stateOf(object);
@@ -228,14 +229,14 @@ export function createDefaultHandlers(context){
         } },
         oleMethod('SetMoniker', 12, 7, ()=>S_OK),
         oleMethod('GetMoniker', 16, 8, async(state, [assign, which, out], thread)=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             // The site names the object's moniker; without one there is none.
             return state.site === 0 ? E_FAIL
-                : call(state.site, 4, [assign >>> 0, which >>> 0, out >>> 0], thread);
+                : call(state.site, 4, [assign >>> 0, which >>> 0, wholeAddress(out)], thread);
         }),
         notRunning('InitFromData', 16, 9),
         notRunning('GetClipboardData', 12, 10),
@@ -246,7 +247,7 @@ export function createDefaultHandlers(context){
             return ran < 0 ? ran : call(state.server, 11, args, thread);
         } },
         oleMethod('EnumVerbs', 8, 12, (state, [out])=>context.callExport('OleRegEnumVerbs',
-            [state.clsid], ([clsid])=>[clsid, out >>> 0])),
+            [state.clsid], ([clsid])=>[clsid, wholeAddress(out)])),
         oleMethod('Update', 4, 13, async(state, _args, thread)=>{
             const ran = await run(state, thread);
             return ran < 0 ? ran : call(state.server, 13, [], thread);
@@ -254,34 +255,36 @@ export function createDefaultHandlers(context){
         notRunning('IsUpToDate', 4, 14),
         { name: 'GetUserClassID', argBytes: 8, invoke: async(object, [out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
             if (state.server !== 0)
             {
-                return call(state.server, 15, [out >>> 0], env.callerThread());
+                return call(state.server, 15, [wholeAddress(out)], env.callerThread());
             }
             guest.setGuid(out, state.clsid);
             return S_OK;
         } },
         oleMethod('GetUserType', 12, 16, (state, [form, out])=>context.callExport(
-            'OleRegGetUserType', [state.clsid], ([clsid])=>[clsid, form >>> 0, out >>> 0])),
+            'OleRegGetUserType', [state.clsid], ([clsid])=>[clsid, form >>> 0, wholeAddress(out)])),
         notRunning('SetExtent', 12, 17),
         oleMethod('GetExtent', 12, 18, async(state, [aspect, out], thread)=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
             const view = await cacheInterface(state, IID_IVIEWOBJECT2, thread);
             return view === 0 ? OLE_E_BLANK
-                : call(view, SLOT.VIEW_GET_EXTENT, [aspect >>> 0, -1, 0, out >>> 0], thread);
+                : call(view, SLOT.VIEW_GET_EXTENT, [aspect >>> 0, -1, 0, wholeAddress(out)],
+                    thread);
         }),
         { name: 'Advise', argBytes: 12, invoke: async(object, [sink, out])=>{
             const state = stateOf(object);
             const holder = await oleAdviseHolder(state);
             return holder === 0 ? E_OUTOFMEMORY
-                : call(holder, SLOT.ADVISE, [sink >>> 0, out >>> 0], env.callerThread());
+                : call(holder, SLOT.ADVISE, [wholeAddress(sink), wholeAddress(out)],
+                    env.callerThread());
         } },
         { name: 'Unadvise', argBytes: 8, invoke: async(object, [connection])=>{
             const state = stateOf(object);
@@ -290,16 +293,17 @@ export function createDefaultHandlers(context){
         } },
         { name: 'EnumAdvise', argBytes: 8, invoke: async(object, [out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             return state.oleAdvise === 0 ? S_OK
-                : call(state.oleAdvise, SLOT.ENUM_ADVISE, [out >>> 0], env.callerThread());
+                : call(state.oleAdvise, SLOT.ENUM_ADVISE, [wholeAddress(out)], env.callerThread());
         } },
         oleMethod('GetMiscStatus', 12, 22, (state, [aspect, out])=>context.callExport(
-            'OleRegGetMiscStatus', [state.clsid], ([clsid])=>[clsid, aspect >>> 0, out >>> 0])),
+            'OleRegGetMiscStatus', [state.clsid], ([clsid])=>[clsid, aspect >>> 0,
+                wholeAddress(out)])),
         notRunning('SetColorScheme', 8, 23),
     ];
 
@@ -311,9 +315,9 @@ export function createDefaultHandlers(context){
     const oleAdviseHolder = async state=>{
         if (state.oleAdvise === 0)
         {
-            state.oleAdvise = await util.withScratch(4, async slot=>{
+            state.oleAdvise = await util.withScratch(guest.pointerSize, async slot=>{
                 const hr = await context.callExport('CreateOleAdviseHolder', [], ()=>[slot]);
-                return hr < 0 ? 0 : guest.u32(slot);
+                return hr < 0 ? 0 : guest.ptr(slot);
             }) ?? 0;
         }
         return state.oleAdvise;
@@ -323,9 +327,9 @@ export function createDefaultHandlers(context){
     const dataAdviseHolder = async state=>{
         if (state.dataAdvise === 0)
         {
-            state.dataAdvise = await util.withScratch(4, async slot=>{
+            state.dataAdvise = await util.withScratch(guest.pointerSize, async slot=>{
                 const hr = await context.callExport('CreateDataAdviseHolder', [], ()=>[slot]);
-                return hr < 0 ? 0 : guest.u32(slot);
+                return hr < 0 ? 0 : guest.ptr(slot);
             }) ?? 0;
         }
         return state.dataAdvise;
@@ -376,18 +380,19 @@ export function createDefaultHandlers(context){
             const data = await serverInterface(state, IID_IDATAOBJECT, thread);
             if (data !== 0)
             {
-                const answer = await call(data, 8, [direction >>> 0, out >>> 0], thread);
+                const answer = await call(data, 8, [direction >>> 0, wholeAddress(out)], thread);
                 await release(data, thread);
                 return answer;
             }
             return context.callExport('OleRegEnumFormatEtc', [state.clsid],
-                ([clsid])=>[clsid, direction >>> 0, out >>> 0]);
+                ([clsid])=>[clsid, direction >>> 0, wholeAddress(out)]);
         } },
         { name: 'DAdvise', argBytes: 20, invoke: async(object, [format, advf, sink, out])=>{
             const state = stateOf(object);
             const holder = await dataAdviseHolder(state);
             return holder === 0 ? E_OUTOFMEMORY : call(holder, SLOT.DATA_DADVISE,
-                [0, format >>> 0, advf >>> 0, sink >>> 0, out >>> 0], env.callerThread());
+                [0, format >>> 0, advf >>> 0, wholeAddress(sink), wholeAddress(out)],
+                env.callerThread());
         } },
         { name: 'DUnadvise', argBytes: 8, invoke: async(object, [connection])=>{
             const state = stateOf(object);
@@ -396,13 +401,13 @@ export function createDefaultHandlers(context){
         } },
         { name: 'EnumDAdvise', argBytes: 8, invoke: async(object, [out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             return state.dataAdvise === 0 ? S_OK : call(state.dataAdvise,
-                SLOT.DATA_ENUM_DADVISE, [out >>> 0], env.callerThread());
+                SLOT.DATA_ENUM_DADVISE, [wholeAddress(out)], env.callerThread());
         } },
     ];
 
@@ -417,13 +422,13 @@ export function createDefaultHandlers(context){
         {
             return S_OK;
         }
-        const made = await util.withScratch(4, async slot=>{
-            guest.set32(slot, 0);
+        const made = await util.withScratch(guest.pointerSize, async slot=>{
+            guest.setPtr(slot, 0);
             let hr;
             if (state.serverUnknown !== 0)
             {
                 const own = await env.queryPointer(state.serverUnknown, IID_IOLEOBJECT, thread);
-                guest.set32(slot, own);
+                guest.setPtr(slot, own);
                 hr = own === 0 ? E_NOINTERFACE : S_OK;
             }
             else if (state.factory !== 0)
@@ -438,7 +443,7 @@ export function createDefaultHandlers(context){
                 hr = await env.createInstance(state.clsid, 0, CLSCTX_LOCAL_SERVER, IID_IOLEOBJECT,
                     slot);
             }
-            return { hr, pointer: hr < 0 ? 0 : guest.u32(slot) };
+            return { hr, pointer: hr < 0 ? 0 : guest.ptr(slot) };
         }) ?? { hr: E_OUTOFMEMORY, pointer: 0 };
         if (made.hr < 0 || made.pointer === 0)
         {
@@ -497,7 +502,7 @@ export function createDefaultHandlers(context){
     /** @type {import('./objects.js').ComMethod[]} */
     const RUNNABLE_METHODS = [
         { name: 'GetRunningClass', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -590,7 +595,7 @@ export function createDefaultHandlers(context){
     /** @type {import('./objects.js').ComMethod[]} */
     const PERSIST_METHODS = [
         { name: 'GetClassID', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -602,29 +607,29 @@ export function createDefaultHandlers(context){
         { name: 'InitNew', argBytes: 8, invoke: async(object, [storage])=>{
             const state = stateOf(object);
             const thread = env.callerThread();
-            if ((storage >>> 0) === 0)
+            if (storage === 0)
             {
                 return E_POINTER;
             }
-            const written = await writeOleStream(storage >>> 0, thread);
+            const written = await writeOleStream(wholeAddress(storage), thread);
             if (written < 0)
             {
                 return written;
             }
-            await holdStorage(state, storage >>> 0, thread);
+            await holdStorage(state, wholeAddress(storage), thread);
             state.loaded = false;
-            return persistBoth(state, SLOT.INIT_NEW, [storage >>> 0], thread);
+            return persistBoth(state, SLOT.INIT_NEW, [wholeAddress(storage)], thread);
         } },
         { name: 'Load', argBytes: 8, invoke: async(object, [storage])=>{
             const state = stateOf(object);
             const thread = env.callerThread();
-            if ((storage >>> 0) === 0)
+            if (storage === 0)
             {
                 return E_POINTER;
             }
-            await holdStorage(state, storage >>> 0, thread);
+            await holdStorage(state, wholeAddress(storage), thread);
             state.loaded = true;
-            return persistBoth(state, SLOT.LOAD, [storage >>> 0], thread);
+            return persistBoth(state, SLOT.LOAD, [wholeAddress(storage)], thread);
         } },
         { name: 'Save', argBytes: 12,
             invoke: (object, args)=>persistBoth(stateOf(object), SLOT.SAVE, args,
@@ -670,12 +675,12 @@ export function createDefaultHandlers(context){
      */
     const QUERY_INTERFACE = { name: 'QueryInterface', argBytes: 12,
         invoke: async(/** @type {any} */ object, /** @type {number[]} */ [riid, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
-            if ((riid >>> 0) === 0)
+            guest.setPtr(out, 0);
+            if (riid === 0)
             {
                 return E_INVALIDARG;
             }
@@ -684,11 +689,11 @@ export function createDefaultHandlers(context){
             {
                 const pointer = env.publish(object, asked);
                 object.addRef();
-                guest.set32(out, pointer);
+                guest.setPtr(out, pointer);
                 return S_OK;
             }
             const passed = await delegated(stateOf(object), asked, env.callerThread());
-            guest.set32(out, passed.pointer);
+            guest.setPtr(out, passed.pointer);
             return passed.pointer === 0 && passed.hr >= 0 ? E_NOINTERFACE : passed.hr;
         } };
 
@@ -716,7 +721,7 @@ export function createDefaultHandlers(context){
          * @returns {Promise<number>}
          */
         async create(clsid, outer, flags, factory, iid, out, thread){
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (outer !== 0)
             {
                 util.sayOnce('OleCreateDefaultHandler', 'an aggregated default handler is refused');
@@ -811,7 +816,7 @@ export function createDefaultHandlers(context){
                 }
                 return passed.hr < 0 ? passed.hr : E_NOINTERFACE;
             }
-            guest.set32(out, env.publish(object, iid));
+            guest.setPtr(out, env.publish(object, iid));
             return S_OK;
         },
 

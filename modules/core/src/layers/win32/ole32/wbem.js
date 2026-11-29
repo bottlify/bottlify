@@ -469,7 +469,7 @@ export function registerWbemClasses(host){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -707,21 +707,21 @@ export function registerWbemClasses(host){
 
     const services = describe(IID_IWBEM_SERVICES, 'IWbemServices', SLOTS.services, {
         CreateInstanceEnum: ([filter, , , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return WBEM_E_INVALID_PARAMETER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const name = oleText(wholeAddress(filter));
             return publishEnumerator(name.toLowerCase(),
-                instancesOf(name, 'IWbemServices::CreateInstanceEnum'), out >>> 0);
+                instancesOf(name, 'IWbemServices::CreateInstanceEnum'), wholeAddress(out));
         },
         ExecQuery: ([language, query, , , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return WBEM_E_INVALID_PARAMETER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (oleText(wholeAddress(language)).toUpperCase() !== 'WQL')
             {
                 return WBEM_E_INVALID_QUERY_TYPE;
@@ -738,17 +738,17 @@ export function registerWbemClasses(host){
                 diverge('IWbemServices::ExecQuery', `the condition in "${text}" is ignored`);
             }
             return publishEnumerator(from[1].toLowerCase(),
-                instancesOf(from[1], 'IWbemServices::ExecQuery'), out >>> 0);
+                instancesOf(from[1], 'IWbemServices::ExecQuery'), wholeAddress(out));
         },
     });
 
     const locator = describe(IID_IWBEM_LOCATOR, 'IWbemLocator', [['ConnectServer', 36]], {
         ConnectServer: ([resource, , , , , , , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return WBEM_E_INVALID_PARAMETER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const namespace = oleText(wholeAddress(resource));
             // `\\.\root\cimv2`, `root\cimv2` or `//./root/cimv2`: the local
             // default namespace is the only one kept.
@@ -758,7 +758,7 @@ export function registerWbemClasses(host){
                 return WBEM_E_INVALID_NAMESPACE;
             }
             return publish(CLSID_WBEM_LOCATOR, { interfaces: [services] },
-                IID_IWBEM_SERVICES, out >>> 0);
+                IID_IWBEM_SERVICES, wholeAddress(out));
         },
     });
 

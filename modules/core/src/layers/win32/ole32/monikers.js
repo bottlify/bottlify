@@ -427,6 +427,8 @@ export function createMonikerFunctions(env){
     const MULTI_QI = env.pointerSize === 8 ? { IID: 0, ITF: 8, HR: 16, SIZE_OF: 24 }
         : { IID: 0, ITF: 4, HR: 8, SIZE_OF: 12 };
     const { guest } = env;
+    /** A pointer's bytes in this process. */
+    const P = guest.pointerSize;
 
     /**
      * An OLESTR a program hands in, null for a NULL pointer.
@@ -444,7 +446,8 @@ export function createMonikerFunctions(env){
      * @param {unknown} thread
      * @returns {Promise<number>}
      */
-    const call = (pointer, slot, args, thread)=>Promise.resolve(env.callMethod(pointer >>> 0,
+    const call = (pointer, slot, args,
+        thread)=>Promise.resolve(env.callMethod(wholeAddress(pointer),
         slot, args.map(value=>value >>> 0), thread)).then(hr=>hr | 0);
     /** @param {number} pointer @param {unknown} thread */
     const addRef = (pointer, thread)=>call(pointer, SLOT.ADD_REF, [], thread);
@@ -494,9 +497,9 @@ export function createMonikerFunctions(env){
      * @param {(slot: number) => Promise<number>} make
      * @returns {Promise<{ hr: number, value: number }>}
      */
-    const outCall = make=>lend(new Uint8Array(4), async slot=>{
+    const outCall = make=>lend(new Uint8Array(P), async slot=>{
         const hr = await make(slot);
-        return { hr: hr | 0, value: guest.u32(slot) };
+        return { hr: hr | 0, value: guest.ptr(slot) };
     }, { hr: E_OUTOFMEMORY, value: 0 });
 
     /**
@@ -770,13 +773,13 @@ export function createMonikerFunctions(env){
         {
             return null;
         }
-        const known = monikers.get(pointer >>> 0);
+        const known = monikers.get(wholeAddress(pointer));
         if (known || unseen === 0)
         {
             return known ?? null;
         }
         await outCall(slot=>call(pointer, SLOT.IS_SYSTEM_MONIKER, [slot], thread));
-        return monikers.get(pointer >>> 0) ?? null;
+        return monikers.get(wholeAddress(pointer)) ?? null;
     };
 
     /**
@@ -908,7 +911,7 @@ export function createMonikerFunctions(env){
      */
     const answerMoniker = async(state, out, thread)=>{
         const pointer = await makeMoniker(state, thread);
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -1229,10 +1232,10 @@ export function createMonikerFunctions(env){
             {
                 return { hr, value: 0 };
             }
-            const made = await lend(new Uint8Array(4), async slot=>{
+            const made = await lend(new Uint8Array(P), async slot=>{
                 const created = await env.createInstance(clsid, 0, CLSCTX_SERVER,
                     IID_IPERSISTFILE, slot, thread);
-                return { hr: created | 0, value: guest.u32(slot) };
+                return { hr: created | 0, value: guest.ptr(slot) };
             }, { hr: E_OUTOFMEMORY, value: 0 });
             if (made.hr < 0 || made.value === 0)
             {
@@ -1618,10 +1621,10 @@ export function createMonikerFunctions(env){
         }
         else
         {
-            made = await lend(new Uint8Array(4), async slot=>{
+            made = await lend(new Uint8Array(P), async slot=>{
                 const hr = await env.createInstance(clsid, 0, CLSCTX_INPROC_SERVER, IID_IMONIKER,
                     slot, thread);
-                return { hr: hr | 0, value: guest.u32(slot) };
+                return { hr: hr | 0, value: guest.ptr(slot) };
             }, { hr: E_OUTOFMEMORY, value: 0 });
         }
         if (made.hr < 0 || made.value === 0)
@@ -1991,7 +1994,7 @@ export function createMonikerFunctions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const container = await itemContainer(context, left, thread, false);
                 if (container.hr < 0)
                 {
@@ -2004,7 +2007,7 @@ export function createMonikerFunctions(env){
                 return hr;
             }
             case 'file': {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const object = await fileObject(state, context, left, thread);
                 if (object.hr < 0 || object.value === 0)
                 {
@@ -2013,7 +2016,7 @@ export function createMonikerFunctions(env){
                 const hr = await call(object.value, SLOT.QUERY_INTERFACE, [iidAt, out], thread);
                 if (hr >= 0 && context !== 0)
                 {
-                    await call(context, SLOT.REGISTER_OBJECT_BOUND, [guest.u32(out)], thread);
+                    await call(context, SLOT.REGISTER_OBJECT_BOUND, [guest.ptr(out)], thread);
                 }
                 await release(object.value, thread);
                 return hr;
@@ -2027,7 +2030,7 @@ export function createMonikerFunctions(env){
                 }
                 return call(state.target, SLOT.QUERY_INTERFACE, [iidAt, out], thread);
             case 'composite': {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (state.parts.length === 0)
                 {
                     return E_UNEXPECTED;
@@ -2070,7 +2073,7 @@ export function createMonikerFunctions(env){
         switch (state.kind)
         {
             case 'item': {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (left === 0)
                 {
                     return E_INVALIDARG;
@@ -2107,7 +2110,7 @@ export function createMonikerFunctions(env){
             case 'pointer':
                 return bindToObject(state, [context, left, iidAt, out], thread);
             case 'composite': {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (state.parts.length === 0)
                 {
                     return E_UNEXPECTED;
@@ -2159,10 +2162,11 @@ export function createMonikerFunctions(env){
                     await addRef(piece, thread);
                 }
                 const leftOf = await fromParts(prefix, thread);
-                const answer = await lend(concat(le32(leftOf), new Uint8Array(4)), async block=>{
+                const answer = await lend(new Uint8Array(2 * P), async block=>{
+                    guest.setPtr(block, leftOf);
                     const hr = await call(part, SLOT.REDUCE, [context, howFar,
-                        leftOf === 0 ? 0 : block, block + 4], thread);
-                    return { hr, value: guest.u32(block + 4), left: guest.u32(block) };
+                        leftOf === 0 ? 0 : block, block + P], thread);
+                    return { hr, value: guest.ptr(block + P), left: guest.ptr(block) };
                 }, { hr: E_OUTOFMEMORY, value: 0, left: leftOf });
                 // A component that replaced what is to its left has let go of
                 // the one it was given.
@@ -2184,13 +2188,13 @@ export function createMonikerFunctions(env){
                     await releaseAll([built.value, part], thread);
                     built = next;
                 }
-                guest.set32(out, built.value);
+                guest.setPtr(out, built.value);
                 return built.hr;
             }
             await releaseAll(reduced, thread);
         }
         await addRef(state.self, thread);
-        guest.set32(out, state.self);
+        guest.setPtr(out, state.self);
         return MK_S_REDUCED_TO_SELF;
     };
 
@@ -2208,10 +2212,10 @@ export function createMonikerFunctions(env){
         {
             return state.kind === 'file' ? E_INVALIDARG : E_POINTER;
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         /** @param {{ hr: number, value: number }} made */
         const answer = made=>{
-            guest.set32(out, made.value);
+            guest.setPtr(out, made.value);
             return made.hr;
         };
         const generic = async()=>(onlyIfNotGeneric !== 0 ? MK_E_NEEDGENERIC
@@ -2230,7 +2234,7 @@ export function createMonikerFunctions(env){
                 return S_OK;
             }
             const rest = await makeAnti(other.count - 1, thread);
-            guest.set32(out, rest);
+            guest.setPtr(out, rest);
             return rest === 0 ? E_OUTOFMEMORY : S_OK;
         }
         if (state.kind === 'file')
@@ -2260,14 +2264,14 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             return E_NOTIMPL;
         }
         if (out === 0)
         {
             return E_INVALIDARG;
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         if (state.kind !== 'composite')
         {
             return S_OK;
@@ -2287,7 +2291,7 @@ export function createMonikerFunctions(env){
             await releaseAll(items, thread);
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -2583,7 +2587,7 @@ export function createMonikerFunctions(env){
         {
             return state.kind === 'composite' ? E_INVALIDARG : E_POINTER;
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         if (state.kind === 'anti')
         {
             return MK_E_NOINVERSE;
@@ -2591,7 +2595,7 @@ export function createMonikerFunctions(env){
         if (state.kind !== 'composite')
         {
             const anti = await makeAnti(1, thread);
-            guest.set32(out, anti);
+            guest.setPtr(out, anti);
             return anti === 0 ? E_OUTOFMEMORY : S_OK;
         }
         if (state.parts.length === 0)
@@ -2599,7 +2603,7 @@ export function createMonikerFunctions(env){
             return E_UNEXPECTED;
         }
         const result = await inverseOf(state.parts, thread);
-        guest.set32(out, result.value);
+        guest.setPtr(out, result.value);
         return result.hr;
     };
 
@@ -2612,12 +2616,12 @@ export function createMonikerFunctions(env){
         /** @param {number} moniker @param {number} hr */
         const answer = async(moniker, hr)=>{
             await addRef(moniker, thread);
-            guest.set32(out, moniker);
+            guest.setPtr(out, moniker);
             return hr;
         };
         /** @param {{ hr: number, value: number }} made */
         const answerMade = made=>{
-            guest.set32(out, made.value);
+            guest.setPtr(out, made.value);
             return made.hr;
         };
         if (state.kind === 'file' && out === 0)
@@ -2628,11 +2632,11 @@ export function createMonikerFunctions(env){
         {
             if (out !== 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
             }
             return E_INVALIDARG;
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         const theirs = await ours(other, thread);
         switch (state.kind)
         {
@@ -2730,7 +2734,7 @@ export function createMonikerFunctions(env){
                     return MK_E_NOPREFIX;
                 }
                 const value = await fromParts(prefix, thread);
-                guest.set32(out, value);
+                guest.setPtr(out, value);
                 if (value === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -2756,21 +2760,21 @@ export function createMonikerFunctions(env){
                 {
                     return E_POINTER;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return MK_E_NOTBINDABLE;
             case 'pointer':
                 if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return other === 0 ? E_INVALIDARG : E_NOTIMPL;
             case 'item':
                 if (out === 0 || other === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return MK_E_NOTBINDABLE;
             case 'anti':
                 if (out === 0 || other === 0)
@@ -2778,7 +2782,7 @@ export function createMonikerFunctions(env){
                     return E_INVALIDARG;
                 }
                 await addRef(other, thread);
-                guest.set32(out, other);
+                guest.setPtr(out, other);
                 return MK_S_HIM;
             case 'file': {
                 if (out === 0)
@@ -2789,7 +2793,7 @@ export function createMonikerFunctions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const path = await filePathOf(other, thread);
                 const a = pathPieces(state.path);
                 const b = path === null ? [] : pathPieces(path);
@@ -2801,7 +2805,7 @@ export function createMonikerFunctions(env){
                 if (path === null || same === 0)
                 {
                     await addRef(other, thread);
-                    guest.set32(out, other);
+                    guest.setPtr(out, other);
                     return MK_S_HIM;
                 }
                 const up = a.slice(same).filter(piece=>piece !== '\\').map(()=>'..\\').join('');
@@ -2813,13 +2817,13 @@ export function createMonikerFunctions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (other === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const result = await relativePath(state.self, other, thread, true);
-                guest.set32(out, result.value);
+                guest.setPtr(out, result.value);
                 return result.hr;
             }
         }
@@ -2837,7 +2841,7 @@ export function createMonikerFunctions(env){
             {
                 if (out !== 0)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 return E_INVALIDARG;
             }
@@ -2956,9 +2960,9 @@ export function createMonikerFunctions(env){
                 return parseWith(parser, parseArgs, thread);
             }
             case 'class':
-                return parseWith(await parserOf(iid=>lend(new Uint8Array(4), async slot=>{
+                return parseWith(await parserOf(iid=>lend(new Uint8Array(P), async slot=>{
                     const hr = await bindClass(state.clsid, context, left, iid, slot, thread);
-                    return { hr: hr | 0, value: guest.u32(slot) };
+                    return { hr: hr | 0, value: guest.ptr(slot) };
                 }, { hr: E_OUTOFMEMORY, value: 0 }), thread), parseArgs, thread);
             case 'pointer':
                 if (left !== 0)
@@ -2976,9 +2980,9 @@ export function createMonikerFunctions(env){
                 // object bound from the file does otherwise.
                 const { hr, clsid } = await classOfFile(state.path);
                 const options = await bindOptions(context, thread);
-                const fromClass = hr < 0 ? { hr, value: 0 } : await lend(new Uint8Array(4),
+                const fromClass = hr < 0 ? { hr, value: 0 } : await lend(new Uint8Array(P),
                     async slot=>({ hr: (await env.getClassObject(clsid, options.classContext,
-                        IID_IPARSEDISPLAYNAME, slot, thread)) | 0, value: guest.u32(slot) }),
+                        IID_IPARSEDISPLAYNAME, slot, thread)) | 0, value: guest.ptr(slot) }),
                     { hr: E_OUTOFMEMORY, value: 0 });
                 const parser = fromClass.hr >= 0 ? fromClass
                     : await bindTo(state.self, context, left, IID_IPARSEDISPLAYNAME, thread);
@@ -3197,7 +3201,7 @@ export function createMonikerFunctions(env){
             return hr;
         }),
         monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out], thread)=>lend(
-            new Uint8Array(8), async slot=>{
+            new Uint8Array(2 * P), async slot=>{
                 const marshaling = env.marshaling;
                 if (!marshaling)
                 {
@@ -3206,18 +3210,18 @@ export function createMonikerFunctions(env){
                 let hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot)) | 0;
                 if (hr >= 0)
                 {
-                    hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot + 4)) | 0;
+                    hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot + P)) | 0;
                     if (hr < 0)
                     {
-                        await release(guest.u32(slot), thread);
+                        await release(guest.ptr(slot), thread);
                     }
                 }
                 if (hr < 0)
                 {
                     return hr;
                 }
-                const left = guest.u32(slot);
-                const right = guest.u32(slot + 4);
+                const left = guest.ptr(slot);
+                const right = guest.ptr(slot + P);
                 const parts = [...await componentsOf(left, thread),
                     ...await componentsOf(right, thread)];
                 for (const part of parts)
@@ -3296,7 +3300,7 @@ export function createMonikerFunctions(env){
             (state.target === 0 || !env.marshaling ? E_UNEXPECTED
                 : env.marshaling.marshal(stream, IID_IUNKNOWN, state.target, context, destination,
                     flags))),
-        monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out])=>lend(new Uint8Array(4),
+        monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out])=>lend(new Uint8Array(P),
             async slot=>{
                 const hr = env.marshaling
                     ? (await env.marshaling.unmarshal(stream, IID_IUNKNOWN, slot)) | 0
@@ -3306,7 +3310,7 @@ export function createMonikerFunctions(env){
                     return hr;
                 }
                 const previous = state.target;
-                state.target = guest.u32(slot);
+                state.target = guest.ptr(slot);
                 if (previous !== 0)
                 {
                     await release(previous, env.callerThread());
@@ -3365,11 +3369,11 @@ export function createMonikerFunctions(env){
                 } },
                 // Windows' composite enumerator does not clone.
                 { name: 'Clone', argBytes: 8, invoke: (_object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return E_NOTIMPL;
                 } },
             ] }],
@@ -3416,28 +3420,28 @@ export function createMonikerFunctions(env){
     /** @type {import('./objects.js').ComMethod[]} */
     const BIND_CONTEXT_METHODS = [
         { name: 'RegisterObjectBound', argBytes: 8, invoke: async(object, [unknown])=>{
-            if ((unknown >>> 0) === 0)
+            if (unknown === 0)
             {
                 return S_OK;
             }
-            await addRef(unknown >>> 0, env.callerThread());
-            object.state.bound.push(unknown >>> 0);
+            await addRef(wholeAddress(unknown), env.callerThread());
+            object.state.bound.push(wholeAddress(unknown));
             return S_OK;
         } },
         { name: 'RevokeObjectBound', argBytes: 8, invoke: async(object, [unknown])=>{
-            if ((unknown >>> 0) === 0)
+            if (unknown === 0)
             {
                 return E_INVALIDARG;
             }
             /** @type {BindContextState} */
             const state = object.state;
-            const index = state.bound.indexOf(unknown >>> 0);
+            const index = state.bound.indexOf(wholeAddress(unknown));
             if (index < 0)
             {
                 return MK_E_NOTBOUND;
             }
             state.bound.splice(index, 1);
-            await release(unknown >>> 0, env.callerThread());
+            await release(wholeAddress(unknown), env.callerThread());
             return S_OK;
         } },
         { name: 'ReleaseBoundObjects', argBytes: 4, invoke: async object=>{
@@ -3476,14 +3480,14 @@ export function createMonikerFunctions(env){
             return S_OK;
         } },
         { name: 'GetRunningObjectTable', argBytes: 8, invoke: (_object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            return env.runningObjectTable(out >>> 0, env.callerThread());
+            return env.runningObjectTable(wholeAddress(out), env.callerThread());
         } },
         { name: 'RegisterObjectParam', argBytes: 12, invoke: async(object, [keyAt, unknown])=>{
-            if ((unknown >>> 0) === 0)
+            if (unknown === 0)
             {
                 return E_INVALIDARG;
             }
@@ -3491,24 +3495,24 @@ export function createMonikerFunctions(env){
             const state = object.state;
             const thread = env.callerThread();
             const key = oleString(keyAt);
-            await addRef(unknown >>> 0, thread);
+            await addRef(wholeAddress(unknown), thread);
             const index = paramIndex(state, key);
             if (index >= 0)
             {
                 const previous = state.params[index].object;
-                state.params[index].object = unknown >>> 0;
+                state.params[index].object = wholeAddress(unknown);
                 await release(previous, thread);
                 return S_OK;
             }
-            state.params.push({ key, object: unknown >>> 0 });
+            state.params.push({ key, object: wholeAddress(unknown) });
             return S_OK;
         } },
         { name: 'GetObjectParam', argBytes: 12, invoke: async(object, [keyAt, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             /** @type {BindContextState} */
             const state = object.state;
             const index = paramIndex(state, oleString(keyAt));
@@ -3518,15 +3522,15 @@ export function createMonikerFunctions(env){
             }
             const found = state.params[index].object;
             await addRef(found, env.callerThread());
-            guest.set32(out, found);
+            guest.setPtr(out, found);
             return S_OK;
         } },
         // Not implemented on Windows either, where the conformance tests
         // pin E_NOTIMPL.
         { name: 'EnumObjectParam', argBytes: 8, invoke: (_object, [out])=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
             }
             return E_NOTIMPL;
         } },
@@ -3648,13 +3652,13 @@ export function createMonikerFunctions(env){
         {
             return failed;
         }
-        const parser = await parserOf(iid=>lend(new Uint8Array(4), async slot=>{
+        const parser = await parserOf(iid=>lend(new Uint8Array(P), async slot=>{
             const hr = await bindClass(clsid, context, 0, iid, slot, thread);
-            return { hr: hr | 0, value: guest.u32(slot) };
+            return { hr: hr | 0, value: guest.ptr(slot) };
         }, { hr: E_OUTOFMEMORY, value: 0 }), thread);
-        return lend(new Uint8Array(8), async block=>{
-            const hr = await parseWith(parser, [context, nameAt, block, block + 4], thread);
-            return { hr, value: guest.u32(block + 4), eaten: guest.u32(block) };
+        return lend(new Uint8Array(2 * P), async block=>{
+            const hr = await parseWith(parser, [context, nameAt, block, block + P], thread);
+            return { hr, value: guest.ptr(block + P), eaten: guest.u32(block) };
         }, { hr: E_OUTOFMEMORY, value: 0, eaten: 0 });
     };
 
@@ -3713,7 +3717,7 @@ export function createMonikerFunctions(env){
             return E_INVALIDARG;
         }
         guest.set32(eatenAt, 0);
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         /** @type {{ hr: number, value: number, eaten: number }} */
         let first = { hr: MK_E_SYNTAX, value: 0, eaten: 0 };
         if (text.slice(0, 6).toLowerCase() === 'clsid:')
@@ -3746,10 +3750,10 @@ export function createMonikerFunctions(env){
         let eaten = first.eaten;
         while (eaten < text.length)
         {
-            const step = await lend(new Uint8Array(8), async block=>{
+            const step = await lend(new Uint8Array(2 * P), async block=>{
                 const hr = await call(moniker, SLOT.PARSE_DISPLAY_NAME,
-                    [context, 0, nameAt + eaten * 2, block, block + 4], thread);
-                return { hr, value: guest.u32(block + 4), eaten: guest.u32(block) };
+                    [context, 0, nameAt + eaten * 2, block, block + P], thread);
+                return { hr, value: guest.ptr(block + P), eaten: guest.u32(block) };
             }, { hr: E_OUTOFMEMORY, value: 0, eaten: 0 });
             if (step.hr < 0 || step.eaten === 0 || step.value === 0)
             {
@@ -3766,7 +3770,7 @@ export function createMonikerFunctions(env){
             eaten += Math.min(step.eaten, text.length - eaten);
         }
         guest.set32(eatenAt, eaten);
-        guest.set32(out, moniker);
+        guest.setPtr(out, moniker);
         return S_OK;
     };
 
@@ -3818,10 +3822,10 @@ export function createMonikerFunctions(env){
             }
             clsid = found.clsid;
         }
-        const made = await lend(new Uint8Array(4), async slot=>{
+        const made = await lend(new Uint8Array(P), async slot=>{
             const hr = await env.createInstance(/** @type {string} */ (clsid), outer, classContext,
                 IID_IUNKNOWN, slot, thread);
-            return { hr: hr | 0, value: guest.u32(slot) };
+            return { hr: hr | 0, value: guest.ptr(slot) };
         }, { hr: E_OUTOFMEMORY, value: 0 });
         if (made.hr !== S_OK || made.value === 0)
         {
@@ -3877,13 +3881,13 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (reserved !== 0)
             {
                 return E_INVALIDARG;
             }
             const context = await makeBindContext();
-            guest.set32(out, context);
+            guest.setPtr(out, context);
             return context === 0 ? E_OUTOFMEMORY : S_OK;
         }),
 
@@ -3908,7 +3912,7 @@ export function createMonikerFunctions(env){
             {
                 return MK_E_SYNTAX;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             return answerMoniker(newState('file', { path: normalisePath(path) }), out, thread);
         }),
 
@@ -3918,7 +3922,7 @@ export function createMonikerFunctions(env){
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (clsidAt === 0)
             {
                 return E_INVALIDARG;
@@ -3932,7 +3936,7 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (unknown !== 0)
             {
                 await addRef(unknown, thread);
@@ -3950,7 +3954,7 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (unknown !== 0)
             {
                 await addRef(unknown, thread);
@@ -3977,9 +3981,9 @@ export function createMonikerFunctions(env){
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const made = await compose(left, right, thread);
-            guest.set32(out, made.value);
+            guest.setPtr(out, made.value);
             return made.hr;
         }),
 
@@ -3996,7 +4000,7 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (options !== 0)
             {
                 return E_INVALIDARG;
@@ -4020,9 +4024,9 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const prefix = await commonPrefix(mine, theirs, thread);
-            guest.set32(out, prefix.value);
+            guest.setPtr(out, prefix.value);
             return prefix.hr;
         }),
 
@@ -4035,13 +4039,13 @@ export function createMonikerFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             if (from === 0 || to === 0)
             {
                 return E_INVALIDARG;
             }
             const relative = await relativePath(from, to, thread, false);
-            guest.set32(out, relative.value);
+            guest.setPtr(out, relative.value);
             return relative.hr;
         }),
 

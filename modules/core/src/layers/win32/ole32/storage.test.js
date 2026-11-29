@@ -1346,3 +1346,23 @@ test('a memory stream over a moveable handle grows its block under the same hand
     assert.equal(call(made, 'Write', [BUFFER, 0, COUNT]), S_OK, 'nothing written into nothing');
     host.release(made);
 });
+
+test('a 64-bit program\'s storages and streams are handed out whole, both halves', ()=>{
+    const { host, fns, call } = setup({ pointerSize: 8 });
+    const g = host.guest;
+    /** An out the callee is to fill whole: both halves set first. @param {number} at */
+    const dirty = at=>{
+        g.fill(at, 0xff, 8);
+        return at;
+    };
+    host.putWide(NAME, PATH);
+    assert.equal(fns.StgCreateDocfile.handler([NAME, CREATE_MODE, 0, dirty(OUT)]), S_OK);
+    const root = g.ptr(OUT);
+    assert.equal(g.u32(OUT + 4), 0, 'the IStorage\'s high half');
+    host.putWide(NAME + 0x100, 'one');
+    assert.equal(call(root, 'CreateStream', [NAME + 0x100, CREATE_MODE & ~STGM.CREATE, 0, 0,
+        dirty(OUT2)]), S_OK);
+    assert.equal(g.u32(OUT2 + 4), 0, 'the IStream\'s');
+    assert.equal(call(g.ptr(OUT2), 'Clone', [dirty(OUT3)]), S_OK);
+    assert.equal(g.u32(OUT3 + 4), 0, 'the clone\'s');
+});
