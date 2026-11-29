@@ -247,10 +247,6 @@
   "win32/d3dx10/loaders.js": {
    "accessor writeU32": 1
   },
-  "win32/dbghelp/functions.js": {
-   "accessor readU32": 1,
-   "accessor writeU32": 1
-  },
   "win32/display/functions.js": {
    "accessor dword": 1,
    "copy readMemory().slice()": 2

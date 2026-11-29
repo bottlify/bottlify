@@ -4,8 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 
 /**
  * dbghelp — the debug help library, on a machine with no symbol files.
@@ -70,16 +68,13 @@ const WALK_STARTED = 0x4b4c4157;
 
 /**
  * @typedef {Object} DbghelpHost
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {import('../common/guest.js').Guest} guest
  *           Throws, or answers short, where nothing is mapped.
  * @property {() => { base: number, size: number }[]} modules
  *           The modules of the process, as Toolhelp lists them.
  * @property {(code: number) => void} setLastError
  * @property {(values: Record<string, number>) => void} [setRegisters]
  *           EDX, for a DWORD64 answer: the high half of an x86 address is zero.
- * @property {(address: number) => string} [readCString]
- * @property {(address: number) => string} [readWide]
  * @property {{ stat: (path: string) => { exists: boolean, isDirectory: boolean } | null,
  *     mkdir: (path: string) => boolean, currentDirectory?: () => string }} [files]
  *           The volume, for MakeSureDirectoryPathExists.
@@ -95,27 +90,25 @@ export function createDbghelpFunctions(host){
     /** The symbol search path SymSetSearchPathW was given. */
     let searchPath = '';
 
-    /** @param {number} address @returns {number | null} */
-    const readU32 = address=>{
+    const { guest } = host;
+    /**
+     * A dword, or null where nothing is mapped: a walk or an image that
+     * leaves memory ends there, as dbghelp's own reads end.
+     *
+     * @param {number} address @returns {number | null}
+     */
+    const mappedDword = address=>{
         try
         {
-            const bytes = host.readMemory(wholeAddress(address), 4);
-            if (bytes.length < 4)
-            {
-                return null;
-            }
-            return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
+            return guest.u32(address);
         }
         catch (e){
-            void e;
+            if (/** @type {{ code?: string }} */ (e)?.code !== 'GUEST_ACCESS')
+            {
+                throw e;
+            }
             return null;
         }
-    };
-
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        host.writeMemory(wholeAddress(address), Uint8Array.of(value & 0xff, value >>> 8 & 0xff,
-            value >>> 16 & 0xff, value >>> 24 & 0xff));
     };
 
     /**
@@ -129,63 +122,63 @@ export function createDbghelpFunctions(host){
      * @param {number} sizeOut @param {number} sectionOut  0 where not asked for
      */
     const directoryEntry = (base, mapped, entry, sizeOut, sectionOut)=>{
-        const at = wholeAddress(base);
+        const at = base;
         if (sectionOut)
         {
-            writeU32(sectionOut, 0);
+            guest.setPtr(sectionOut, 0);
         }
-        if (at === 0 || ((readU32(at) ?? 0) & 0xffff) !== IMAGE_DOS_SIGNATURE)
+        if (at === 0 || ((mappedDword(at) ?? 0) & 0xffff) !== IMAGE_DOS_SIGNATURE)
         {
             return 0;
         }
-        const nt = (at + (readU32(at + 0x3c) ?? 0)) >>> 0;
-        if (readU32(nt) !== IMAGE_NT_SIGNATURE)
+        const nt = at + (mappedDword(at + 0x3c) ?? 0);
+        if (mappedDword(nt) !== IMAGE_NT_SIGNATURE)
         {
             return 0;
         }
         const optional = nt + 24;
-        const magic = (readU32(optional) ?? 0) & 0xffff;
+        const magic = (mappedDword(optional) ?? 0) & 0xffff;
         const wide = magic === 0x20b;
         if (!wide && magic !== 0x10b)
         {
             return 0;
         }
-        const count = readU32(optional + (wide ? 108 : 92)) ?? 0;
+        const count = mappedDword(optional + (wide ? 108 : 92)) ?? 0;
         const index = entry & 0xffff;
         if (index >= count)
         {
             return 0;
         }
         const directory = optional + (wide ? 112 : 96) + index * 8;
-        const rva = readU32(directory) ?? 0;
+        const rva = mappedDword(directory) ?? 0;
         if (rva === 0)
         {
             return 0;
         }
         if (sizeOut)
         {
-            writeU32(sizeOut, readU32(directory + 4) ?? 0);
+            guest.set32(sizeOut, mappedDword(directory + 4) ?? 0);
         }
-        const headersSize = readU32(optional + 60) ?? 0;
+        const headersSize = mappedDword(optional + 60) ?? 0;
         if ((mapped & 0xff) !== 0 || rva < headersSize)
         {
-            return (at + rva) >>> 0;
+            return at + rva;
         }
-        const header = readU32(nt + 4) ?? 0;
+        const header = mappedDword(nt + 4) ?? 0;
         const sections = header >>> 16;
-        const first = optional + ((readU32(nt + 20) ?? 0) & 0xffff);
+        const first = optional + ((mappedDword(nt + 20) ?? 0) & 0xffff);
         for (let n = 0; n < sections; n++)
         {
             const section = first + n * 40;
-            const start = readU32(section + 12) ?? 0;
-            const raw = readU32(section + 16) ?? 0;
+            const start = mappedDword(section + 12) ?? 0;
+            const raw = mappedDword(section + 16) ?? 0;
             if (rva >= start && rva < start + raw)
             {
                 if (sectionOut)
                 {
-                    writeU32(sectionOut, section >>> 0);
+                    guest.setPtr(sectionOut, section);
                 }
-                return (at + rva - start + (readU32(section + 20) ?? 0)) >>> 0;
+                return at + rva - start + (mappedDword(section + 20) ?? 0);
             }
         }
         return 0;
@@ -193,7 +186,7 @@ export function createDbghelpFunctions(host){
 
     /** @param {number} address */
     const moduleBase = address=>{
-        const at = wholeAddress(address);
+        const at = address;
         const module = host.modules()
             .find(each=>at >= each.base >>> 0 && at < (each.base >>> 0) + (each.size >>> 0));
         return module ? module.base >>> 0 : 0;
@@ -242,15 +235,15 @@ export function createDbghelpFunctions(host){
         {
             return fail(0, ERROR_INVALID_PARAMETER);
         }
-        const at = wholeAddress(frameAddress);
-        const field = (/** @type {number} */ offset)=>readU32(at + offset) ?? 0;
+        const at = frameAddress;
+        const field = (/** @type {number} */ offset)=>mappedDword(at + offset) ?? 0;
         let pc = field(layout.AddrPC);
         let frame = field(layout.AddrFrame);
         let stack = field(layout.AddrStack);
         if (field(layout.Reserved) === WALK_STARTED)
         {
-            const caller = readU32(frame);
-            const returnTo = readU32(frame + 4);
+            const caller = mappedDword(frame);
+            const returnTo = mappedDword(frame + 4);
             if (caller === null || returnTo === null || returnTo === 0)
             {
                 return 0;
@@ -263,7 +256,7 @@ export function createDbghelpFunctions(host){
         {
             return 0;
         }
-        const returnAddress = readU32(frame + 4);
+        const returnAddress = mappedDword(frame + 4);
         if (returnAddress === null)
         {
             return 0;
@@ -282,11 +275,11 @@ export function createDbghelpFunctions(host){
         address(layout.AddrStack, stack);
         for (let index = 0; index < 4; index++)
         {
-            const parameter = readU32(frame + 8 + index * 4) ?? 0;
+            const parameter = mappedDword(frame + 8 + index * 4) ?? 0;
             out.setUint32(layout.Params + index * slot, parameter, true);
         }
         out.setUint32(layout.Reserved, WALK_STARTED, true);
-        host.writeMemory(at, new Uint8Array(out.buffer));
+        guest.setBytes(at, new Uint8Array(out.buffer));
         return 1;
     };
 
@@ -317,12 +310,12 @@ export function createDbghelpFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                if (wholeAddress(pointer) === 0 || !host.readCString || !host.files)
+                if (!pointer || !host.files)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
                 const files = host.files;
-                const given = host.readCString(wholeAddress(pointer)).replace(/\//g, '\\');
+                const given = guest.cstr(pointer, 260).replace(/\//g, '\\');
                 const absolute = /^[A-Za-z]:\\/.test(given) ? given
                     : `${(files.currentDirectory?.() ?? 'C:\\').replace(/\\$/, '')}\\${given}`;
                 const parts = absolute.split('\\');
@@ -368,8 +361,7 @@ export function createDbghelpFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([, path])=>{
-                searchPath =
-                    wholeAddress(path) === 0 ? '' : host.readWide?.(wholeAddress(path)) ?? '';
+                searchPath = path === 0 ? '' : guest.wstr(path, 260 * 2);
                 return 1;
             },
         },
@@ -378,12 +370,11 @@ export function createDbghelpFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([, out, room])=>{
-                if (wholeAddress(out) === 0 || (room >>> 0) < searchPath.length + 1)
+                if (!out || (room >>> 0) < searchPath.length + 1)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
-                host.writeMemory(wholeAddress(out),
-                    utf16z(searchPath));
+                guest.writeWide(out, searchPath);
                 return 1;
             },
         },
@@ -542,18 +533,17 @@ export function createDbghelpFunctions(host){
             quadwords: [1],
             /** @param {number[]} args */
             handler: ([, address, high, info])=>{
-                const at = wholeAddress(address);
+                const at = address;
                 const module = (high >>> 0) === 0 ? host.modules().find(each=>
                     at >= each.base >>> 0 && at < (each.base >>> 0) + (each.size >>> 0)) : null;
-                if (!module || wholeAddress(info) === 0)
+                if (!module || !info)
                 {
                     return fail(0, module ? ERROR_INVALID_PARAMETER : ERROR_MOD_NOT_FOUND);
                 }
                 const out = new DataView(new ArrayBuffer(12));
                 out.setUint32(0, module.base >>> 0, true);
                 out.setUint32(MODULE64.ImageSize - MODULE64.BaseOfImage, module.size >>> 0, true);
-                host.writeMemory(wholeAddress(info) + MODULE64.BaseOfImage,
-                    new Uint8Array(out.buffer));
+                guest.setBytes(info + MODULE64.BaseOfImage, new Uint8Array(out.buffer));
                 return 1;
             },
         },
@@ -588,7 +578,7 @@ export function createDbghelpFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([base, mapped, entry, size])=>
-                directoryEntry(base, mapped, entry, wholeAddress(size), 0),
+                directoryEntry(base, mapped, entry, size, 0),
         },
 
         /**
@@ -600,7 +590,7 @@ export function createDbghelpFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([base, mapped, entry, size, found])=>
-                directoryEntry(base, mapped, entry, wholeAddress(size), wholeAddress(found)),
+                directoryEntry(base, mapped, entry, size, found),
         },
 
         /**
@@ -615,15 +605,12 @@ export function createDbghelpFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([name, output, size])=>{
-                const text = host.readCString?.(wholeAddress(name)) ?? '';
-                if (text.startsWith('?') || wholeAddress(output) === 0 || (size >>> 0) === 0)
+                const text = name === 0 ? '' : guest.cstr(name, 260);
+                if (text.startsWith('?') || !output || (size >>> 0) === 0)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
-                const kept = text.slice(0, (size >>> 0) - 1);
-                host.writeMemory(wholeAddress(output),
-                    Uint8Array.from(`${kept}\0`, c=>c.charCodeAt(0) & 0xff));
-                return kept.length;
+                return guest.writeAnsi(output, text, size >>> 0);
             },
         },
     };

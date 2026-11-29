@@ -5145,9 +5145,7 @@ export function createWin32Module(){
                 // The debug help library with no symbol files: what a crash
                 // reporter walks the faulting stack with.
                 'DBGHELP.dll': ()=>createDbghelpFunctions({
-                    writeMemory, readMemory, files: volume, setRegisters,
-                    readCString: (/** @type {number} */ address)=>readCString(address, 260),
-                    readWide: (/** @type {number} */ address)=>readWideString(address, 260 * 2),
+                    guest, files: volume, setRegisters,
                     modules: ()=>modules.list?.() ?? [],
                     setLastError: setError,
                 }),

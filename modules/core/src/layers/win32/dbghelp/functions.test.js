@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createDbghelpFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /**
  * A guest memory of one page at 0x1000 and a module at 0x400000.
@@ -16,16 +17,7 @@ function machine(){
     const memory = new Uint8Array(0x2000);
     let lastError = 0;
     const fns = createDbghelpFunctions({
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>{
-            if (address < 0x1000 || address + length > 0x3000)
-            {
-                throw new RangeError('unmapped');
-            }
-            return memory.slice(address - 0x1000, address - 0x1000 + length);
-        },
-        /** @param {number} address @param {Uint8Array} bytes */
-        writeMemory: (address, bytes)=>{ memory.set(bytes, address - 0x1000); },
+        guest: guestOver(memory, 4, [], 0x1000, 0x1000),
         modules: ()=>[{ base: 0x400000, size: 0x10000 }],
         /** @param {number} code */
         setLastError: code=>{ lastError = code; },
@@ -124,16 +116,16 @@ test('MakeSureDirectoryPathExists makes every missing directory up to the last b
     const directories = new Set(['C:', 'C:\\Game']);
     const files = new Set(['C:\\Game\\file.txt']);
     /** @type {Map<number, string>} */
-    const strings = new Map([[0x10, 'C:\\Game\\Profiles\\Player\\'],
-        [0x20, 'C:\\Game\\Logs\\run.log'], [0x30, 'C:\\Game\\file.txt\\sub\\'],
-        [0x40, 'C:\\Game\\Profiles\\']]);
+    const strings = new Map([[0x100, 'C:\\Game\\Profiles\\Player\\'],
+        [0x200, 'C:\\Game\\Logs\\run.log'], [0x300, 'C:\\Game\\file.txt\\sub\\'],
+        [0x400, 'C:\\Game\\Profiles\\']]);
+    const textAt = guestOver(new Uint8Array(0x500));
+    strings.forEach((text, at)=>textAt.writeAnsi(at, text));
     let lastError = 0;
     const { MakeSureDirectoryPathExists: make } = createDbghelpFunctions({
-        readMemory: ()=>new Uint8Array(0),
-        writeMemory: ()=>{},
+        guest: textAt,
         modules: ()=>[],
         setLastError: code=>{ lastError = code; },
-        readCString: address=>strings.get(address) ?? '',
         files: {
             stat: path=>(directories.has(path) ? { exists: true, isDirectory: true }
                 : files.has(path) ? { exists: true, isDirectory: false } : null),
@@ -147,14 +139,14 @@ test('MakeSureDirectoryPathExists makes every missing directory up to the last b
             },
         },
     });
-    assert.equal(make.handler([0x10]), 1);
+    assert.equal(make.handler([0x100]), 1);
     assert.ok(directories.has('C:\\Game\\Profiles'));
     assert.ok(directories.has('C:\\Game\\Profiles\\Player'));
-    assert.equal(make.handler([0x20]), 1, 'the last part is a file\'s name');
+    assert.equal(make.handler([0x200]), 1, 'the last part is a file\'s name');
     assert.ok(directories.has('C:\\Game\\Logs'));
     assert.equal(directories.has('C:\\Game\\Logs\\run.log'), false);
-    assert.equal(make.handler([0x40]), 1, 'already there');
-    assert.equal(make.handler([0x30]), 0, 'a file where a directory is wanted');
+    assert.equal(make.handler([0x400]), 1, 'already there');
+    assert.equal(make.handler([0x300]), 0, 'a file where a directory is wanted');
     assert.equal(lastError, 183);
     assert.equal(make.handler([0]), 0);
 });
@@ -209,3 +201,28 @@ test('ImageDirectoryEntryToData finds a directory as the image is mapped or as i
     assert.equal(find.handler([0x1000, 1, 16, 0x1800]), 0, 'one past those it has');
     assert.equal(find.handler([0x1200, 1, 1, 0x1800]), 0, 'and what is not an image');
 });
+
+test('a 64-bit image past 4 GiB has its directory answered whole, its section header out cleared',
+    ()=>{
+        const base = 0x140000000;
+        const bytes = new Uint8Array(0x400);
+        const view = new DataView(bytes.buffer);
+        view.setUint16(0, 0x5a4d, true);
+        view.setUint32(0x3c, 0x80, true);
+        view.setUint32(0x80, 0x4550, true);
+        const optional = 0x80 + 24;
+        view.setUint16(optional, 0x20b, true);
+        view.setUint32(optional + 60, 0x400, true);
+        view.setUint32(optional + 108, 16, true);
+        view.setUint32(optional + 112 + 8, 0x2000, true);
+        view.setUint32(optional + 112 + 12, 0x40, true);
+        bytes.fill(0xff, 0x300, 0x310);
+        const fns = createDbghelpFunctions({ guest: guestOver(bytes, 8, [], 0, base),
+            modules: ()=>[], setLastError: ()=>{} });
+        const found = fns.ImageDirectoryEntryToDataEx.handler([base, 1, 1, base + 0x300,
+            base + 0x308]);
+        assert.equal(found, base + 0x2000, 'the import directory, whole');
+        assert.deepEqual([...bytes.subarray(0x300, 0x310)],
+            [0x40, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0],
+            'its size, and PIMAGE_SECTION_HEADER cleared at eight bytes');
+    });
