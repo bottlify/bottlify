@@ -20,14 +20,16 @@ import { struct } from '../../../system/layout.js';
  * was pushed.
  */
 
-/**
- * NCB, as far as ncb_cmd_cplt: the fields Netbios reads and answers in (the
- * reserve after them is 10 bytes at 32 bits, 18 at 64).
- */
-const NCB = struct([['ncb_command', 'u8'], ['ncb_retcode', 'u8'], ['ncb_lsn', 'u8'],
+/** NCB's fields before its reserve, which nb30.h sizes by the width. */
+const NCB_HEAD = /** @type {const} */ ([['ncb_command', 'u8'], ['ncb_retcode', 'u8'], ['ncb_lsn', 'u8'],
     ['ncb_num', 'u8'], ['ncb_buffer', 'ptr'], ['ncb_length', 'u16'], ['ncb_callname', 'u8', 16],
     ['ncb_name', 'u8', 16], ['ncb_rto', 'u8'], ['ncb_sto', 'u8'], ['ncb_post', 'ptr'],
     ['ncb_lana_num', 'u8'], ['ncb_cmd_cplt', 'u8']]);
+/** NCB at each width: its reserve 10 bytes at 32 bits and 18 at 64, then the event. */
+const NCB = {
+    4: struct([...NCB_HEAD, ['ncb_reserve', 'u8', 10], ['ncb_event', 'handle']]),
+    8: struct([...NCB_HEAD, ['ncb_reserve', 'u8', 18], ['ncb_event', 'handle']]),
+};
 const NCBENUM = 0x37;
 const ASYNCH = 0x80;
 const NRC_GOODRET = 0x00;
@@ -66,7 +68,7 @@ export function createNetbiosFunctions(host){
                 {
                     return NRC_BRIDGE;
                 }
-                const N = NCB.at(guest.pointerSize);
+                const N = NCB[guest.pointerSize].at(guest.pointerSize);
                 const command = guest.u8(ncb + N.ncb_command) & ~ASYNCH;
                 let code = NRC_BRIDGE;
                 if (command === NCBENUM)
