@@ -364,10 +364,6 @@
    "string ansi": 1,
    "string wide": 1
   },
-  "win32/msvcirt/functions.js": {
-   "accessor i32": 1,
-   "accessor u32": 1
-  },
   "win32/msvfw32/codecs.js": {
    "copy readMemory().slice()": 9
   },

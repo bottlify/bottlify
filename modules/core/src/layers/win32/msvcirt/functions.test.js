@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createIostreamFunctions } from './functions.js';
 import { formatToString } from '../msvcrt/format.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /**
  * A flat memory, a bump heap, an export address per name, and guest methods
@@ -35,10 +36,7 @@ function harness({ files = {} } = {}){
         return text;
     };
     const table = createIostreamFunctions({
-        pointerSize: 4,
-        readMemory: (at, length)=>memory.slice(at, at + length),
-        writeMemory: (at, bytes)=>memory.set(bytes, at),
-        readCString,
+        guest: guestOver(memory),
         addressOf: name=>{
             if (!exports.has(name))
             {
@@ -218,6 +216,6 @@ test('each virtual method pops what its caller pushed', ()=>{
 });
 
 test('a 64-bit process is offered nothing: every name and layout here is 32-bit', ()=>{
-    const table = createIostreamFunctions(/** @type {any} */ ({ pointerSize: 8 }));
+    const table = createIostreamFunctions(/** @type {any} */ ({ guest: guestOver(new Uint8Array(16), 8) }));
     assert.deepEqual(Object.keys(table), []);
 });

@@ -5426,10 +5426,7 @@ export function createWin32Module(){
                 // and descriptors, calling the program's own overrides through
                 // their vtables.
                 'MSVCIRT.dll': ()=>createIostreamFunctions({
-                    pointerSize,
-                    readMemory,
-                    writeMemory,
-                    readCString,
+                    guest,
                     addressOf: name=>modules.find('msvcirt.dll')?.addressOf?.(name) ?? 0,
                     allocate: bytes=>wholeAddress(libraries['msvcrt.dll'].malloc.handler([bytes])),
                     release: address=>void libraries['msvcrt.dll'].free.handler([address]),

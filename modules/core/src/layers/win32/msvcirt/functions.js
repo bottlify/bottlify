@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { encodeAnsi } from '../kernel32/locale.js';
 
 /**
  * msvcirt -- the old iostream library, `<iostream.h>` rather than `<iostream>`,
@@ -91,10 +91,7 @@ const SLOT = {
 
 /**
  * @typedef {Object} IostreamHost
- * @property {4 | 8} pointerSize  The process's: a 64-bit one is offered nothing.
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest  the process's memory
  * @property {(name: string) => number} addressOf  This library's own export.
  * @property {(bytes: number) => number} allocate   The C runtime's operator new.
  * @property {(address: number) => void} release    Its operator delete.
@@ -161,7 +158,8 @@ const latin1 = text=>Uint8Array.from(text, character=>character.charCodeAt(0) & 
  * @param {IostreamHost} host
  */
 export function createIostreamFunctions(host){
-    if (host.pointerSize !== 4)
+    const { guest } = host;
+    if (guest.pointerSize !== 4)
     {
         return {};
     }
@@ -170,23 +168,10 @@ export function createIostreamFunctions(host){
     /** @param {{ entry: number, args: number[], ecx: number }} call */
     const callGuest = call=>host.call({ ...call, thread });
 
-    /** @param {number} at */
-    const u32 = at=>{
-        const bytes = host.readMemory(wholeAddress(at), 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} at */
-    const i32 = at=>u32(at) | 0;
-    /** @param {number} at @param {number} value */
-    const put = (at, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(at), bytes);
-    };
-    /** @param {number} at */
-    const byte = at=>host.readMemory(wholeAddress(at), 1)[0];
+    // The library is 32-bit only: its pointers are the dwords it reads.
+    const { u32, i32, set32: put, u8: byte } = guest;
     /** @param {number} at @param {number} length */
-    const zero = (at, length)=>host.writeMemory(wholeAddress(at), new Uint8Array(length));
+    const zero = (at, length)=>guest.fill(at, 0, length);
 
     /** The ios of a stream whose vbtable is at `object`. @param {number} object */
     const iosOf = object=>(object + i32(u32(object) + 4)) >>> 0;
@@ -310,7 +295,7 @@ export function createIostreamFunctions(host){
         const pptr = u32(sb + SB.PPTR);
         if (pptr < u32(sb + SB.EPPTR))
         {
-            host.writeMemory(pptr, Uint8Array.of(c));
+            guest.set8(pptr, c);
             put(sb + SB.PPTR, pptr + 1);
             return c & 0xff;
         }
@@ -330,7 +315,7 @@ export function createIostreamFunctions(host){
             return yield* xsputnBytes(sb, bytes);
         }
         const copy = host.allocate(Math.max(1, bytes.length));
-        host.writeMemory(copy, bytes);
+        guest.setBytes(copy, bytes);
         const written = (yield* wait(
             callGuest({ entry, args: [copy, bytes.length], ecx: sb }))) | 0;
         host.release(copy);
@@ -357,7 +342,7 @@ export function createIostreamFunctions(host){
                 continue;
             }
             const chunk = Math.min(room, bytes.length - copied);
-            host.writeMemory(pptr, bytes.subarray(copied, copied + chunk));
+            guest.setBytes(pptr, bytes.subarray(copied, copied + chunk));
             put(sb + SB.PPTR, pptr + chunk);
             copied += chunk;
         }
@@ -376,7 +361,7 @@ export function createIostreamFunctions(host){
                 {
                     break;
                 }
-                host.writeMemory(buffer + copied, Uint8Array.of(c));
+                guest.set8(buffer + copied, c);
                 copied++;
                 continue;
             }
@@ -385,7 +370,7 @@ export function createIostreamFunctions(host){
             if (gptr !== 0 && available > 0)
             {
                 const chunk = Math.min(available, length - copied);
-                host.writeMemory(buffer + copied, host.readMemory(gptr, chunk));
+                guest.setBytes(buffer + copied, guest.snapshot(gptr, chunk));
                 put(sb + SB.GPTR, gptr + chunk);
                 copied += chunk;
             }
@@ -439,7 +424,7 @@ export function createIostreamFunctions(host){
         /** @param {number} sb @param {number} data @param {number} length */
         *xsputn(sb, data, length){
             return yield* xsputnBytes(sb,
-                length > 0 ? host.readMemory(data, length) : new Uint8Array(0));
+                length > 0 ? guest.snapshot(data, length) : new Uint8Array(0));
         },
         xsgetn,
         *overflow(){
@@ -456,7 +441,7 @@ export function createIostreamFunctions(host){
             const gptr = u32(sb + SB.GPTR);
             if (gptr > u32(sb + SB.EBACK))
             {
-                host.writeMemory(gptr - 1, Uint8Array.of(c));
+                guest.set8(gptr - 1, c);
                 put(sb + SB.GPTR, gptr - 1);
                 return c & 0xff;
             }
@@ -500,7 +485,7 @@ export function createIostreamFunctions(host){
     function* strstreambufBuffer(ssb, buffer, length, putAt){
         yield* streambufInit(ssb);
         const end = length > 0 ? buffer + length
-            : length === 0 ? buffer + host.readCString(buffer, 0x7fffffff).length
+            : length === 0 ? buffer + guest.cstr(buffer, 0x7fffffff).length
                 : 0xffffffff;
         setb(ssb, buffer, end, 0);
         if (putAt === 0)
@@ -590,7 +575,7 @@ export function createIostreamFunctions(host){
             }
             if (u32(ssb + SB.EBUF))
             {
-                host.writeMemory(buffer, host.readMemory(previous, previousSize));
+                guest.setBytes(buffer, guest.snapshot(previous, previousSize));
                 const moved = buffer - previous;
                 if (u32(ssb + SB.EGPTR))
                 {
@@ -830,7 +815,7 @@ export function createIostreamFunctions(host){
                 }
                 else
                 {
-                    back += host.readMemory(u32(fb + SB.GPTR), unread)
+                    back += guest.snapshot(u32(fb + SB.GPTR), unread)
                         .reduce((count, c)=>count + (c === 0x0a ? 1 : 0), 0);
                 }
                 if (((yield* wait(host.crt.seek(fd, -back, SEEK.CUR))) | 0) < 0)
@@ -871,7 +856,7 @@ export function createIostreamFunctions(host){
                     return 1;
                 }
                 const one = host.allocate(1);
-                host.writeMemory(one, Uint8Array.of(c));
+                guest.set8(one, c);
                 const written = (yield* wait(host.crt.write(i32(fb + FB.FD), one, 1))) | 0;
                 host.release(one);
                 return written === 1 ? c & 0xff : EOF;
@@ -883,7 +868,7 @@ export function createIostreamFunctions(host){
             setp(fb, u32(fb + SB.BASE), u32(fb + SB.EBUF));
             if (c !== EOF)
             {
-                host.writeMemory(u32(fb + SB.PPTR), Uint8Array.of(c));
+                guest.set8(u32(fb + SB.PPTR), c);
                 put(fb + SB.PPTR, u32(fb + SB.PPTR) + 1);
             }
             return 1;
@@ -919,7 +904,7 @@ export function createIostreamFunctions(host){
         put(ios + IOS.VTABLE, tableOf('ios'));
         put(ios + IOS.STATE, STATE.BAD);
         put(ios + IOS.PRECISION, 6);
-        host.writeMemory(ios + IOS.FILL, Uint8Array.of(0x20));
+        guest.set8(ios + IOS.FILL, 0x20);
         put(ios + IOS.DO_LOCK, EOF);
         yield* wait(host.locks.init(ios + IOS.LOCK));
     }
@@ -1226,7 +1211,7 @@ export function createIostreamFunctions(host){
 
     /** @param {number} buffer @param {number} mode */
     const putStart = (buffer, mode)=>(mode & (MODE.APP | MODE.ATE)
-        ? buffer + host.readCString(buffer, 0x7fffffff).length : buffer);
+        ? buffer + guest.cstr(buffer, 0x7fffffff).length : buffer);
 
     /**
      * @param {string} name @param {number} object @param {number} virtInit
@@ -1408,7 +1393,7 @@ export function createIostreamFunctions(host){
         {
             const text = latin1('Unknown exception\0');
             unknown = host.allocate(text.length);
-            host.writeMemory(unknown, text);
+            guest.setBytes(unknown, text);
         }
         return unknown;
     };
@@ -1455,9 +1440,9 @@ export function createIostreamFunctions(host){
             let copy = name;
             if (owned)
             {
-                const text = latin1(`${host.readCString(name, 0x10000)}\0`);
+                const text = encodeAnsi(`${guest.cstr(name, 0x10000)}\0`);
                 copy = host.allocate(text.length);
-                host.writeMemory(copy, text);
+                guest.setBytes(copy, text);
             }
             put(self + EXCEPTION.NAME, copy);
             put(self + EXCEPTION.DO_FREE, owned ? 1 : 0);
@@ -1670,7 +1655,7 @@ export function createIostreamFunctions(host){
         '??6ostream@@QAEAAV0@PBD@Z': thiscall(8, function* (self, text){
             if (yield* opfx(self))
             {
-                yield* writePadded(self, '', text ? host.readCString(wholeAddress(text),
+                yield* writePadded(self, '', text ? guest.cstr(text,
                     0x7fffffff) : '');
                 yield* osfx(self);
             }
