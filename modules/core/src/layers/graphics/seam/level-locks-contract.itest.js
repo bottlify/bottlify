@@ -42,6 +42,7 @@ import * as D3D9_COMMANDS from '../d3d9/commands.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { portThrough } from '../../memory/pointers.fixture.js';
 
 const PROGRAM = 0x8000;
 /** Each routine, and the halt it leaves for the host through. */
@@ -532,8 +533,7 @@ function guest(version, steps, lent = false, copied = false){
         ['system', textures.system], ['volume', textures.volume]].map(([name, object])=>
         [interfaceOf(/** @type {typeof OBJECTS[number]} */ (name)), object]));
     const shadow = createShadow({
-        allocate: m.allocate, readMemory: m.readMemory, readU32: m.readU32,
-        writeMemory: m.writeMemory, device,
+        allocate: m.allocate, guest: portThrough(m.readMemory, m.writeMemory), device,
         commands: { take: records=>device.commands(records,
             version.commands.commandObjects(records, (/** @type {number} */ pointer)=>
                 objects.get(pointer) ?? null)) },

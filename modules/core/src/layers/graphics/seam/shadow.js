@@ -52,30 +52,118 @@
  */
 
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
-import { dword } from './routines/assemble.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, D3DFMT_D24S8, D3DLOCK_DISCARD,
     D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET,
     DEVICE_RING_BYTES, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE, HELD_HOST, HELD_WAIT_MS,
     LEVEL, LOCK_IN_PLACE, PAGE, PAGES, QUERY, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7, WORLD_SLOT,
-    WORLD_TYPE, ZERO_WORD, replayedFlags, transformSlot, transformType,
+    WORLD_TYPE, replayedFlags, transformSlot, transformType,
 } from './block.js';
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 
+/** @typedef {import('../../../system/port.js').Port} GuestPort */
+
+/**
+ * Guest bytes as words, in place when they are aligned for it and copied
+ * when they are not.
+ *
+ * @param {Uint8Array} bytes
+ */
+const wordsOf = bytes=>((bytes.byteOffset & 3) === 0
+    ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2)
+    : new Uint32Array(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
+
 /**
  * Writes an empty command ring into a block: `ring` is pages of its own,
  * zeroed so that a length is only ever a finished record's.
  *
- * @param {number} block @param {number} ring
- * @param {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @param {number} block @param {number} ring @param {GuestPort} guest
  * @param {number} [bytes]  its size
  */
-export function placeCommandRing(block, ring, writeMemory, bytes = COMMAND_RING_BYTES){
-    writeMemory(ring, new Uint8Array(bytes));
-    const header = new Uint32Array([ring, bytes]);
-    writeMemory(block + SHADOW.COMMANDS, new Uint8Array(header.buffer));
+export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES){
+    guest.fill(ring, 0, bytes);
+    guest.set32s(block + SHADOW.COMMANDS, [ring, bytes]);
+}
+
+/**
+ * A device's lock (`SHADOW.HELD`) as the host takes it: once, however deep
+ * its calls into one another go, the host being one thread; a routine on
+ * another executor may hold it for some instructions, and one held past
+ * `HELD_WAIT_MS` (a thread that faulted inside it) is taken from it, said.
+ * Let go with an atomic store, as a routine's own is: what the host wrote
+ * under it is there for the routine that takes it next; a routine that found
+ * it taken wrote its mark over the host's, so the word is cleared whatever
+ * it holds.
+ *
+ * @param {GuestPort} guest
+ * @param {() => number} heldAt  the lock's word, 0 while the device has no block
+ * @param {(detail: string) => void} refuse
+ */
+export function deviceLock(guest, heldAt, refuse){
+    /** Takes that found a routine holding it, the time they waited, and those that broke it. */
+    const waits = { count: 0, ms: 0, broken: 0 };
+    let holds = 0;
+    const hold = ()=>{
+        const at = heldAt();
+        if (holds++ !== 0 || at === 0 || guest.compareExchange32(at, 0, HELD_HOST) === 0)
+        {
+            return;
+        }
+        const from = performance.now();
+        while (guest.compareExchange32(at, 0, HELD_HOST) !== 0)
+        {
+            if (performance.now() - from > HELD_WAIT_MS)
+            {
+                guest.set32(at, HELD_HOST);
+                waits.broken++;
+                refuse(`a routine held the device past ${HELD_WAIT_MS} ms`
+                    + ' -- a thread that faulted inside one: taken from it');
+                break;
+            }
+        }
+        waits.count++;
+        waits.ms += performance.now() - from;
+    };
+    const letGo = ()=>{
+        const at = heldAt();
+        if (--holds !== 0 || at === 0)
+        {
+            return;
+        }
+        for (let was = guest.u32(at); ;)
+        {
+            const seen = guest.compareExchange32(at, was, 0);
+            if (seen === was)
+            {
+                break;
+            }
+            was = seen;
+        }
+    };
+    return {
+        hold,
+        letGo,
+        /**
+         * `work` with the lock held.
+         *
+         * @template T @param {() => T} work @returns {T}
+         */
+        holding: work=>{
+            hold();
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                letGo();
+            }
+        },
+        waits,
+    };
 }
 
 /**
@@ -88,26 +176,17 @@ export function placeCommandRing(block, ring, writeMemory, bytes = COMMAND_RING_
  *
  * @param {Object} deps
  * @param {number} deps.block @param {number} deps.ring
- * @param {(address: number) => number} deps.readWord
- * @param {(address: number, words: number) => Uint32Array} deps.readWords
- * @param {(address: number, bytes: Uint8Array) => void} deps.writeMemory
- * @param {(address: number, value: number, length: number) => void} [deps.fillMemory]
- *     the memory's fill: the ring zeroed with no buffer of zeros
+ * @param {GuestPort} deps.guest
  * @param {(records: Uint8Array) => number} deps.take  makes the calls, says how many
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.bytes]  the ring's size, `COMMAND_RING_BYTES` unless given
- * @param {(address: number, expected: number, value: number) => number} [deps.compareExchangeU32]
- *     the memory's, indivisible against the guest's threads on other executors
- * @param {(address: number) => number} [deps.loadU32]  the memory's atomic read: a
- *     record's length, which the routines publish with `xchg`, read so the record's
- *     words and what the program wrote before the call are seen after it
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
  */
 export function createCommandReader(deps){
-    const { block, ring, writeMemory, fillMemory, take, refuse,
-        bytes = COMMAND_RING_BYTES, compareExchangeU32 } = deps;
+    const { block, ring, guest, take, refuse,
+        bytes = COMMAND_RING_BYTES } = deps;
     /**
      * The RAM's words and bytes where the block and the ring lie in shared
      * memory, made once: a window of the memory per word read and per take,
@@ -122,9 +201,11 @@ export function createCommandReader(deps){
         : null;
     /** @param {number} address */
     const wordAt = address=>(ramWords !== null ? Atomics.load(ramWords, address >>> 2) >>> 0
-        : deps.readWord(address));
-    const readWord = ramWords !== null ? wordAt : deps.readWord;
-    const lengthAt = ramWords !== null ? wordAt : deps.loadU32 ?? deps.readWord;
+        : guest.u32(address));
+    const readWord = ramWords !== null ? wordAt : guest.u32;
+    // A record's length, which the routines publish with `xchg`: read in order,
+    // so the record's words and what the program wrote before the call are seen.
+    const lengthAt = ramWords !== null ? wordAt : guest.load32;
     /**
      * The ring's words from `from`, `count` of them: in place, the word at
      * `from + i` being `ramWords[base + i]`, or read through the memory.
@@ -134,18 +215,9 @@ export function createCommandReader(deps){
      */
     const ringWords = (from, count)=>(ramWords !== null
         ? { words: ramWords, base: (ring + from) >>> 2 }
-        : { words: deps.readWords(ring + from, count), base: 0 });
+        : { words: wordsOf(guest.view(ring + from, count * 4)), base: 0 });
     let tail = 0;
     let taken = 0;
-    const zero = new Uint8Array(4);
-    /**
-     * Zeroes to start the ring over with where the memory cannot fill, made
-     * once: a buffer the length of what was read, made at every turn of the
-     * ring, was the most garbage a frame of Direct3D made.
-     *
-     * @type {Uint8Array | null}
-     */
-    let zeroes = null;
     return {
         /**
          * @param {() => void} [before]  run once the ring is found to hold calls,
@@ -156,7 +228,7 @@ export function createCommandReader(deps){
             {
                 // Lowered before the head is read: a draw written after this
                 // raises it again, and one before it is read now.
-                writeMemory(block + SHADOW.DRAWS_PENDING, zero);
+                guest.set32(block + SHADOW.DRAWS_PENDING, 0);
             }
             const head = readWord(block + SHADOW.COMMAND_HEAD);
             if (head === tail)
@@ -199,8 +271,7 @@ export function createCommandReader(deps){
                 }
                 else
                 {
-                    const words = deps.readWords(ring + tail, whole);
-                    taken += take(new Uint8Array(words.buffer, words.byteOffset, whole * 4));
+                    taken += take(guest.view(ring + tail, whole * 4));
                 }
             }
             tail += whole * 4;
@@ -211,21 +282,8 @@ export function createCommandReader(deps){
                 // another executor may have taken space since the head was read
                 // here: the head goes back only from where it was read, as one
                 // compare-and-swap, and otherwise the next take starts it over.
-                if (fillMemory)
-                {
-                    fillMemory(ring, 0, head);
-                }
-                else
-                {
-                    zeroes ??= new Uint8Array(bytes);
-                    writeMemory(ring, zeroes.subarray(0, head));
-                }
-                if (compareExchangeU32 === undefined)
-                {
-                    writeMemory(block + SHADOW.COMMAND_HEAD, zero);
-                    tail = 0;
-                }
-                else if (compareExchangeU32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
+                guest.fill(ring, 0, head);
+                if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
                 {
                     tail = 0;
                 }
@@ -399,23 +457,10 @@ export function settledAfter(shadow, call){
 /**
  * @typedef {Object} ShadowDeps
  * @property {(bytes: number) => number} allocate     Guest memory.
- * @property {(address: number, length: number) => Uint8Array} readMemory
- *     May answer with the guest's own bytes rather than a copy; nothing here
- *     keeps what it returns past the call that read it.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, value: number, length: number) => void} [fillMemory]
- *     A run of one byte value, with no buffer made for it: the command ring
- *     started over with zeros.
- * @property {(address: number) => number} [readU32]
- *     A dword read in place, for the words looked at on every call: a view
- *     per call was a measured share of a frame.
+ * @property {GuestPort} guest  the guest's memory: the block's words read in
+ *     place, nothing kept past the call that read it
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
- * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
- *     A dword swapped only if it holds `expected`, indivisible against the
- *     guest's threads on the process's other executors; answers what it held.
- * @property {(address: number) => number} [loadU32]  A dword read atomically,
- *     in order after the store it finds: a command record's length.
  * @property {ShadowDevice} device
  * @property {(surface: any) => number[]} [handedOut]  the pointer the program was
  *     handed for a surface and the word its count is kept in, zeros for one it
@@ -544,44 +589,12 @@ export function createShadow(deps){
     const pool = { at: 0, left: 0 };
     /** The command ring's bytes in guest memory, 0 for none, and how far the host has read it. */
     let commands = 0;
-    /**
-     * How deep the host is in holding the device's lock (`SHADOW.HELD`): it
-     * is one thread, and its operations call one another.
-     */
-    let holds = 0;
-    /** Takes of the lock that found a routine holding it, the time they waited, and those that broke it. */
-    const heldWaits = { count: 0, ms: 0, broken: 0 };
     /** Whether the ring is being taken: a mirror written from inside does not take it again. */
     let taking = false;
 
-    /**
-     * A dword's bytes, in one array reused by every write: whoever is handed
-     * it copies it at once, and an array made per state written was most of
-     * what bringing the block back after a state block allocated.
-     */
-    const dwordScratch = new Uint8Array(4);
-    const dwordScratchWords = new Uint32Array(dwordScratch.buffer);
-    /** @param {number} value */
-    const dwordBytes = value=>{
-        dwordScratchWords[0] = value;
-        return dwordScratch;
-    };
-    /** @param {number[]} values */
-    const dwordsBytes = values=>new Uint8Array(values.flatMap(dword));
-    /**
-     * Guest bytes as words, in place when they are aligned for it and copied
-     * when they are not.
-     *
-     * @param {Uint8Array} bytes
-     */
-    const wordsOf = bytes=>((bytes.byteOffset & 3) === 0
-        ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2)
-        : new Uint32Array(
-            bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
+    const { guest } = deps;
     /** @param {number} at @param {number} words */
-    const readWords = (at, words)=>wordsOf(deps.readMemory(at, words * 4));
-    /** @param {number} at */
-    const readWord = deps.readU32 ?? (at=>readWords(at, 1)[0]);
+    const readWords = (at, words)=>wordsOf(guest.view(at, words * 4));
     /** @param {number} bytes @returns {number} a page-aligned span, or 0 */
     const allocatePage = bytes=>{
         // Two pages, so that a whole page is ours whichever boundary the
@@ -613,73 +626,10 @@ export function createShadow(deps){
         deps.divergence?.(api, detail);
     };
 
-    /**
-     * The device's lock taken for the host, once, however deep its calls go:
-     * with threads on other executors a routine of theirs may hold it, for
-     * some instructions.
-     */
-    const hold = ()=>{
-        if (holds++ !== 0 || address === 0 || deps.compareExchangeU32 === undefined)
-        {
-            return;
-        }
-        const at = address + SHADOW.HELD;
-        if (deps.compareExchangeU32(at, 0, HELD_HOST) === 0)
-        {
-            return;
-        }
-        const from = performance.now();
-        while (deps.compareExchangeU32(at, 0, HELD_HOST) !== 0)
-        {
-            if (performance.now() - from > HELD_WAIT_MS)
-            {
-                deps.writeMemory(at, dwordBytes(HELD_HOST));
-                heldWaits.broken++;
-                refuse(`${name}::lock`, `a routine held the device past ${HELD_WAIT_MS} ms`
-                    + ' -- a thread that faulted inside one: taken from it');
-                break;
-            }
-        }
-        heldWaits.count++;
-        heldWaits.ms += performance.now() - from;
-    };
-    const letGo = ()=>{
-        if (--holds !== 0 || address === 0 || deps.compareExchangeU32 === undefined)
-        {
-            return;
-        }
-        // An atomic store, as a routine's own letting go is: what the host
-        // wrote under the lock -- a buffer's block settled, a storage freed --
-        // is there for the routine on another executor that takes it next. A
-        // routine that found the lock taken has written its own mark over the
-        // host's, so the word is cleared whatever it holds.
-        const at = address + SHADOW.HELD;
-        for (let was = readWord(at); ;)
-        {
-            const seen = deps.compareExchangeU32(at, was, 0);
-            if (seen === was)
-            {
-                break;
-            }
-            was = seen;
-        }
-    };
-    /**
-     * `work` with the device's lock held.
-     *
-     * @template T @param {() => T} work @returns {T}
-     */
-    const holding = work=>{
-        hold();
-        try
-        {
-            return work();
-        }
-        finally
-        {
-            letGo();
-        }
-    };
+    const lock = deviceLock(guest, ()=>(address === 0 ? 0 : address + SHADOW.HELD),
+        detail=>refuse(`${name}::lock`, detail));
+    const { holding } = lock;
+    const heldWaits = lock.waits;
 
     // The host writes what the getters in the guest read: what the device
     // holds, so that the block agrees with the device before the guest reads
@@ -705,8 +655,8 @@ export function createShadow(deps){
                 valid[state >>> 3] |= 1 << (state & 7);
             }
         }
-        deps.writeMemory(address + SHADOW.RENDER_STATES, states);
-        deps.writeMemory(address + SHADOW.RENDER_STATE_VALID, valid);
+        guest.setBytes(address + SHADOW.RENDER_STATES, states);
+        guest.setBytes(address + SHADOW.RENDER_STATE_VALID, valid);
     };
 
     const mirrorTransforms = ()=>{
@@ -721,7 +671,7 @@ export function createShadow(deps){
                 floats.set(out.matrix, slot * 16);
             }
         }
-        deps.writeMemory(address + SHADOW.TRANSFORMS, matrices);
+        guest.setBytes(address + SHADOW.TRANSFORMS, matrices);
     };
 
     /** @param {number} stage @param {number} type */
@@ -740,7 +690,7 @@ export function createShadow(deps){
                 values[stage * SHADOW.STAGE_STATE_STRIDE + type] = stageStateOf(stage, type);
             }
         }
-        deps.writeMemory(address + SHADOW.STAGE_STATES, new Uint8Array(values.buffer));
+        guest.setBytes(address + SHADOW.STAGE_STATES, new Uint8Array(values.buffer));
     };
 
     /** @param {number} type */
@@ -756,7 +706,7 @@ export function createShadow(deps){
         {
             return;
         }
-        deps.writeMemory(address + SHADOW.TRANSFORMS + slot * 64,
+        guest.setBytes(address + SHADOW.TRANSFORMS + slot * 64,
             new Uint8Array(new Float32Array(out.matrix).buffer));
     };
 
@@ -779,7 +729,7 @@ export function createShadow(deps){
             words[4] = out.depthWords[0];
             words[5] = out.depthWords[1];
         }
-        deps.writeMemory(address + SHADOW.VIEWPORT, new Uint8Array(words.buffer));
+        guest.setBytes(address + SHADOW.VIEWPORT, new Uint8Array(words.buffer));
     };
 
     /** @param {number} sampler @param {number} type */
@@ -803,7 +753,7 @@ export function createShadow(deps){
                     samplerStateOf(sampler, type);
             }
         }
-        deps.writeMemory(address + SHADOW.SAMPLER_STATES, new Uint8Array(values.buffer));
+        guest.setBytes(address + SHADOW.SAMPLER_STATES, new Uint8Array(values.buffer));
     };
 
     /**
@@ -855,9 +805,9 @@ export function createShadow(deps){
             words.set(list, (SHADOW.VALIDATED - SHADOW.DRAWABLE) / 4
                 + table * SHADOW.VALIDATED_SLOTS);
         });
-        deps.writeMemory(address + SHADOW.DRAWABLE, new Uint8Array(words.buffer));
-        deps.writeMemory(address + SHADOW.COOPERATIVE,
-            dwordsBytes([state.cooperative ?? 1, state.elsewhere ?? 0]));
+        guest.setBytes(address + SHADOW.DRAWABLE, new Uint8Array(words.buffer));
+        guest.set32s(address + SHADOW.COOPERATIVE,
+            [state.cooperative ?? 1, state.elsewhere ?? 0]);
         if (state.strides)
         {
             const pairs = new Uint32Array(SHADOW.FVF_STRIDE_PAIRS * 2);
@@ -865,7 +815,7 @@ export function createShadow(deps){
                 pairs[index * 2] = fvf;
                 pairs[index * 2 + 1] = stride;
             });
-            deps.writeMemory(address + SHADOW.FVF_STRIDES, new Uint8Array(pairs.buffer));
+            guest.setBytes(address + SHADOW.FVF_STRIDES, new Uint8Array(pairs.buffer));
         }
         if (state.stateBlocks)
         {
@@ -879,12 +829,12 @@ export function createShadow(deps){
                         : 0;
                 }
             }
-            deps.writeMemory(address + SHADOW.STATE_BLOCKS, bits);
+            guest.setBytes(address + SHADOW.STATE_BLOCKS, bits);
         }
         if (state.shaders)
         {
-            deps.writeMemory(address + SHADOW.SHADERS,
-                dwordsBytes([state.shaders[0] >>> 0, state.shaders[1] >>> 0, 1]));
+            guest.set32s(address + SHADOW.SHADERS,
+                [state.shaders[0] >>> 0, state.shaders[1] >>> 0, 1]);
         }
         if (state.targets && deps.handedOut)
         {
@@ -897,8 +847,8 @@ export function createShadow(deps){
             const target = state.targets[0] ? pairOf(state.targets[0]) : null;
             // No depth surface is an answer the guest gives too.
             const depth = state.targets[1] ? pairOf(state.targets[1]) : [0, 0];
-            deps.writeMemory(address + SHADOW.TARGETS, dwordsBytes([...target ?? [0, 0],
-                ...depth ?? [0, 0], (target ? 1 : 0) | (depth ? 2 : 0)]));
+            guest.set32s(address + SHADOW.TARGETS, [...target ?? [0, 0],
+                ...depth ?? [0, 0], (target ? 1 : 0) | (depth ? 2 : 0)]);
         }
     };
 
@@ -912,8 +862,8 @@ export function createShadow(deps){
             return;
         }
         const { left, top, right, bottom } = out.rect;
-        deps.writeMemory(address + SHADOW.SCISSOR, dwordsBytes([left >>> 0, top >>> 0,
-            right >>> 0, bottom >>> 0]));
+        guest.set32s(address + SHADOW.SCISSOR, [left >>> 0, top >>> 0,
+            right >>> 0, bottom >>> 0]);
     };
 
     /** What GetCreationParameters answers in the guest, once: it never changes. */
@@ -926,8 +876,8 @@ export function createShadow(deps){
             return;
         }
         const { AdapterOrdinal, DeviceType, hFocusWindow, BehaviorFlags } = held.parameters;
-        deps.writeMemory(address + SHADOW.CREATION, dwordsBytes([AdapterOrdinal >>> 0,
-            DeviceType >>> 0, hFocusWindow >>> 0, BehaviorFlags >>> 0]));
+        guest.set32s(address + SHADOW.CREATION, [AdapterOrdinal >>> 0,
+            DeviceType >>> 0, hFocusWindow >>> 0, BehaviorFlags >>> 0]);
     };
 
     const mirror = ()=>{
@@ -948,7 +898,7 @@ export function createShadow(deps){
     const markLent = block=>{
         if (device.lendsMemory === true)
         {
-            deps.writeMemory(block + BUFFER.LENT, dwordBytes(1));
+            guest.set32(block + BUFFER.LENT, 1);
         }
     };
 
@@ -965,11 +915,11 @@ export function createShadow(deps){
     const noteHostHolds = (block, held)=>{
         if (held)
         {
-            deps.writeMemory(block + BUFFER.LENT, dwordBytes(1));
+            guest.set32(block + BUFFER.LENT, 1);
         }
         else if (device.lendsMemory !== true)
         {
-            deps.writeMemory(block + BUFFER.LENT, ZERO_WORD);
+            guest.set32(block + BUFFER.LENT, 0);
         }
     };
 
@@ -1027,7 +977,7 @@ export function createShadow(deps){
                 refuse('LockRect', 'a lock of a level taken in the guest was accepted;'
                     + ' the level refuses it');
             }
-            deps.writeMemory(block + LEVEL.TAKEN, ZERO_WORD);
+            guest.set32(block + LEVEL.TAKEN, 0);
         }
         if (entry.hostLocked && !locked)
         {
@@ -1049,7 +999,7 @@ export function createShadow(deps){
         const slot = readWords(block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(left);
         if (slot >= 0)
         {
-            deps.writeMemory(block + BUFFER.SPARE_FREE + slot * 4, dwordBytes(1));
+            guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
         }
     };
 
@@ -1079,8 +1029,8 @@ export function createShadow(deps){
         }
         moved.storages++;
         holding(()=>{
-            deps.writeMemory(block + BUFFER.SPARES + slot * 4, dwordBytes(storage));
-            deps.writeMemory(block + BUFFER.SPARE_FREE + slot * 4, dwordBytes(1));
+            guest.set32(block + BUFFER.SPARES + slot * 4, storage);
+            guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
         });
     };
 
@@ -1095,7 +1045,7 @@ export function createShadow(deps){
      */
     const renamedPending = new Set();
     /** @param {number} block @param {{ buffer: ShadowBuffer }} entry */
-    const movedAhead = (block, entry)=>readWord(block + BUFFER.BASE) !== entry.buffer.base;
+    const movedAhead = (block, entry)=>guest.u32(block + BUFFER.BASE) !== entry.buffer.base;
     /** After a run of the ring: the replays the moves held back. */
     const settleMoved = ()=>{
         for (const block of renamedPending)
@@ -1106,7 +1056,7 @@ export function createShadow(deps){
                 continue;
             }
             renamedPending.delete(block);
-            if (readWord(block + BUFFER.LOCKED) !== 0)
+            if (guest.u32(block + BUFFER.LOCKED) !== 0)
             {
                 flushHeld(block);
             }
@@ -1126,7 +1076,7 @@ export function createShadow(deps){
      * @param {number} block @param {'unknown' | 'released'} why
      */
     const unsent = (block, why)=>{
-        if (readWord(block + BUFFER.TO) <= readWord(block + BUFFER.FROM))
+        if (guest.u32(block + BUFFER.TO) <= guest.u32(block + BUFFER.FROM))
         {
             return;
         }
@@ -1206,7 +1156,7 @@ export function createShadow(deps){
                     `a lock of ${from}..${to} taken in the guest was accepted;`
                     + ' the buffer refuses it');
             }
-            deps.writeMemory(block + BUFFER.FROM, new Uint8Array(12));
+            guest.fill(block + BUFFER.FROM, 0, 12);
             markLent(block);
             settled.sent++;
         }
@@ -1233,8 +1183,8 @@ export function createShadow(deps){
         // routines that made it, or by `noteLocked` for the host's -- so the
         // difference is what is held. None, and the usual entry costs two
         // words instead of a look at every buffer the guest ever let go of.
-        const locks = readWord(address + SHADOW.LOCK_CALLS);
-        if (locks + hostTaken === readWord(address + SHADOW.UNLOCK_CALLS) + hostReleased)
+        const locks = guest.u32(address + SHADOW.LOCK_CALLS);
+        if (locks + hostTaken === guest.u32(address + SHADOW.UNLOCK_CALLS) + hostReleased)
         {
             heldLocks.clear();
             heldSince = locks;
@@ -1320,7 +1270,7 @@ export function createShadow(deps){
      */
     const flushHeld = block=>{
         const entry = live(block);
-        if (!entry || readWord(block + BUFFER.LOCKED) === 0)
+        if (!entry || guest.u32(block + BUFFER.LOCKED) === 0)
         {
             return false;
         }
@@ -1365,7 +1315,7 @@ export function createShadow(deps){
         if ((flags & (D3DLOCK_DISCARD | LOCK_IN_PLACE)) !== 0)
         {
             flagWord[0] = flags & ~(D3DLOCK_DISCARD | LOCK_IN_PLACE);
-            deps.writeMemory(block + BUFFER.LOCK_FLAGS, flagBytes);
+            guest.setBytes(block + BUFFER.LOCK_FLAGS, flagBytes);
         }
         return true;
     };
@@ -1402,7 +1352,7 @@ export function createShadow(deps){
         for (let at = 3; at < 3 + count; at++)
         {
             const buffer = words[at];
-            deps.writeMemory(buffer + BUFFER.QUEUED, ZERO_WORD);
+            guest.set32(buffer + BUFFER.QUEUED, 0);
             const level = levels.get(buffer);
             if (level)
             {
@@ -1412,7 +1362,7 @@ export function createShadow(deps){
             lockedInGuest.add(buffer);
             settle(buffer);
         }
-        deps.writeMemory(address + SHADOW.RING_HEAD, ZERO_WORD);
+        guest.set32(address + SHADOW.RING_HEAD, 0);
     };
 
     /**
@@ -1422,7 +1372,7 @@ export function createShadow(deps){
      */
     const timedSync = ()=>{
         const held = /** @type {ShadowPhases} */ (phases);
-        const unlocked = readWord(address + SHADOW.RING_HEAD);
+        const unlocked = guest.u32(address + SHADOW.RING_HEAD);
         if (unlocked !== 0)
         {
             const weight = held.begin('ring-unlocked');
@@ -1483,7 +1433,7 @@ export function createShadow(deps){
             }
             return;
         }
-        const unlocked = readWord(address + SHADOW.RING_HEAD);
+        const unlocked = guest.u32(address + SHADOW.RING_HEAD);
         if (unlocked !== 0)
         {
             settleUnlocked(unlocked);
@@ -1544,7 +1494,7 @@ export function createShadow(deps){
             address = allocatePage(PAGES * PAGE);
             if (address !== 0)
             {
-                deps.writeMemory(address, new Uint8Array(SHADOW.SIZE));
+                guest.fill(address, 0, SHADOW.SIZE);
                 mirrorCreation();
                 mirror();
                 // Pages of its own, as the block's are: the routines write it
@@ -1552,11 +1502,9 @@ export function createShadow(deps){
                 commands = deps.commands ? allocatePage(ringBytes) : 0;
                 if (commands !== 0)
                 {
-                    placeCommandRing(address, commands, deps.writeMemory, ringBytes);
+                    placeCommandRing(address, commands, guest, ringBytes);
                     commandReader = createCommandReader({ block: address, ring: commands,
-                        readWord, readWords, shared: deps.shared, writeMemory: deps.writeMemory,
-                        fillMemory: deps.fillMemory,
-                        compareExchangeU32: deps.compareExchangeU32, loadU32: deps.loadU32,
+                        guest, shared: deps.shared,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });
@@ -1577,7 +1525,7 @@ export function createShadow(deps){
         // The routines count only the locks and unlocks they make; one
         // the host makes is counted here, so that what is held can be
         // told from the four numbers (`settleHeld`).
-        const was = readWord(block + BUFFER.LOCKED) !== 0;
+        const was = guest.u32(block + BUFFER.LOCKED) !== 0;
         if (was !== locked)
         {
             if (locked)
@@ -1589,7 +1537,7 @@ export function createShadow(deps){
                 hostReleased++;
             }
         }
-        deps.writeMemory(block + BUFFER.LOCKED, dwordBytes(locked ? 1 : 0));
+        guest.set32(block + BUFFER.LOCKED, locked ? 1 : 0);
         // Never cleared: a lock claims only its own range, and what was
         // lent elsewhere in the buffer may still be unread.
         // ponytail: a lending device's DISCARD and plain locks all come to the host; clear
@@ -1619,8 +1567,8 @@ export function createShadow(deps){
         {
             if (state >= 0 && state < SHADOW.RENDER_STATE_COUNT)
             {
-                deps.writeMemory(address + SHADOW.RENDER_STATES + state * 4,
-                    dwordBytes(renderStateOf(state) ?? 0));
+                guest.set32(address + SHADOW.RENDER_STATES + state * 4,
+                    renderStateOf(state) ?? 0);
             }
         }
         for (const type of touched.transforms ?? [])
@@ -1641,9 +1589,9 @@ export function createShadow(deps){
             const type = key & 0xff;
             if (sampler < SHADOW.SAMPLER_COUNT && type < SHADOW.SAMPLER_STATE_STRIDE)
             {
-                deps.writeMemory(address + SHADOW.SAMPLER_STATES
+                guest.set32(address + SHADOW.SAMPLER_STATES
                     + (sampler * SHADOW.SAMPLER_STATE_STRIDE + type) * 4,
-                dwordBytes(samplerStateOf(sampler, type)));
+                samplerStateOf(sampler, type));
             }
         }
         if (touched.stageStates === true)
@@ -1658,8 +1606,8 @@ export function createShadow(deps){
             if (stage < SHADOW.STAGE_COUNT && type < SHADOW.STAGE_STATE_STRIDE)
             {
                 const slot = stage * SHADOW.STAGE_STATE_STRIDE + type;
-                deps.writeMemory(address + SHADOW.STAGE_STATES + slot * 4,
-                    dwordBytes(stageStateOf(stage, type)));
+                guest.set32(address + SHADOW.STAGE_STATES + slot * 4,
+                    stageStateOf(stage, type));
             }
         }
     };
@@ -1678,9 +1626,9 @@ export function createShadow(deps){
             if (address !== 0)
             {
                 holding(()=>{
-                    const flags = readWord(address + SHADOW.FLAGS) & ~FLAG_SLOW_PATH;
-                    deps.writeMemory(address + SHADOW.FLAGS,
-                        dwordBytes(flags | (on ? FLAG_SLOW_PATH : 0)));
+                    const flags = guest.u32(address + SHADOW.FLAGS) & ~FLAG_SLOW_PATH;
+                    guest.set32(address + SHADOW.FLAGS,
+                        flags | (on ? FLAG_SLOW_PATH : 0));
                 });
             }
         },
@@ -1689,15 +1637,15 @@ export function createShadow(deps){
          * Whether a state block applied in the ring may have left what the
          * block mirrors behind the device (`FLAG_STALE`).
          */
-        stale: ()=>address !== 0 && (readWord(address + SHADOW.FLAGS) & FLAG_STALE) !== 0,
+        stale: ()=>address !== 0 && (guest.u32(address + SHADOW.FLAGS) & FLAG_STALE) !== 0,
 
         /** What the block mirrors is the device's again. */
         fresh(){
             if (address !== 0)
             {
-                holding(()=>deps.writeMemory(address + SHADOW.FLAGS,
-                    dwordBytes(readWord(address + SHADOW.FLAGS) & ~(FLAG_STALE
-                        | FLAG_DRAW_STALE))));
+                holding(()=>guest.set32(address + SHADOW.FLAGS,
+                    guest.u32(address + SHADOW.FLAGS) & ~(FLAG_STALE
+                        | FLAG_DRAW_STALE)));
             }
         },
 
@@ -1780,7 +1728,7 @@ export function createShadow(deps){
             }
             const free = pointers !== undefined && pointers.size > 0
                 && object.container === undefined && object.counter?.held === 0
-                && (readWord(address + SHADOW.FLAGS) & FLAG_STALE) === 0
+                && (guest.u32(address + SHADOW.FLAGS) & FLAG_STALE) === 0
                 && !(commandReader?.holds(word=>pointers.has(word)) ?? false);
             if (!free)
             {
@@ -1813,9 +1761,9 @@ export function createShadow(deps){
             }
             const spares = (buffer.storages ?? []).filter(storage=>storage !== buffer.base)
                 .slice(0, BUFFER.SPARE_COUNT);
-            deps.writeMemory(block, dwordsBytes([0, buffer.base, buffer.length, 0, 0, 0, 0, owner,
+            guest.set32s(block, [0, buffer.base, buffer.length, 0, 0, 0, 0, owner,
                 0, 0, spares[0] ?? 0, spares[1] ?? 0, spares.length > 0 ? 1 : 0,
-                spares.length > 1 ? 1 : 0]));
+                spares.length > 1 ? 1 : 0]);
             blocks.set(block, { buffer, hostLocked: false });
             buffer.renamed = left=>leftBehind(block, left);
             // A dynamic buffer is the kind a program holds locked while it
@@ -1846,15 +1794,15 @@ export function createShadow(deps){
                 return existing === block;
             }
             const owner = place();
-            if (owner === 0 || block === 0 || readWord(block + BUFFER.DEVICE) !== 0)
+            if (owner === 0 || block === 0 || guest.u32(block + BUFFER.DEVICE) !== 0)
             {
                 return false;
             }
             holding(()=>{
-                deps.writeMemory(block + BUFFER.BASE, dwordsBytes([buffer.base, buffer.length]));
-                deps.writeMemory(block + BUFFER.DEVICE, dwordBytes(owner));
+                guest.set32s(block + BUFFER.BASE, [buffer.base, buffer.length]);
+                guest.set32(block + BUFFER.DEVICE, owner);
             });
-            blocks.set(block, { buffer, hostLocked: readWord(block + BUFFER.LOCKED) !== 0 });
+            blocks.set(block, { buffer, hostLocked: guest.u32(block + BUFFER.LOCKED) !== 0 });
             blockOf.set(buffer, block);
             return true;
         },
@@ -1882,12 +1830,11 @@ export function createShadow(deps){
             {
                 return 0;
             }
-            const zeroed = new Uint8Array(TEXTURE.SIZE);
-            zeroed.set(dwordBytes(texture.levels ?? 1), TEXTURE.LEVEL_COUNT);
-            zeroed.set(dwordBytes(count), TEXTURE.COUNT);
+            guest.fill(block, 0, TEXTURE.SIZE);
+            guest.set32(block + TEXTURE.LEVEL_COUNT, texture.levels ?? 1);
+            guest.set32(block + TEXTURE.COUNT, count);
             // No extent, no dirty region in the guest: an empty one refuses them all.
-            zeroed.set(dwordsBytes([owner, ...extent]), TEXTURE.DEVICE);
-            deps.writeMemory(block, zeroed);
+            guest.set32s(block + TEXTURE.DEVICE, [owner, ...extent]);
             textureBlocks.set(texture, { block });
             return block;
         },
@@ -1910,10 +1857,10 @@ export function createShadow(deps){
             {
                 return 0;
             }
-            deps.writeMemory(block, new Uint8Array(SURFACE.SIZE));
+            guest.fill(block, 0, SURFACE.SIZE);
             describe(block + SURFACE.DESC);
-            deps.writeMemory(block + SURFACE.LEVEL, dwordBytes(levelBlocks.get(surface) ?? 0));
-            deps.writeMemory(block + SURFACE.OWNER, dwordBytes(address));
+            guest.set32(block + SURFACE.LEVEL, levelBlocks.get(surface) ?? 0);
+            guest.set32(block + SURFACE.OWNER, address);
             const container = /** @type {{ container?: object }} */ (surface).container;
             if (container)
             {
@@ -1923,7 +1870,7 @@ export function createShadow(deps){
                     number = ++containersNumbered;
                     containerNumbers.set(container, number);
                 }
-                deps.writeMemory(block + SURFACE.CONTAINER, dwordBytes(number));
+                guest.set32(block + SURFACE.CONTAINER, number);
             }
             surfaceBlocks.set(surface, block);
             return block;
@@ -1947,7 +1894,7 @@ export function createShadow(deps){
             {
                 return 0;
             }
-            deps.writeMemory(block, dwordsBytes([0, query.type, 0, 0, 0]));
+            guest.set32s(block, [0, query.type, 0, 0, 0]);
             queryBlocks.set(query, block);
             return block;
         },
@@ -1991,20 +1938,20 @@ export function createShadow(deps){
                 words[LEVEL.DEPTH / 4] = info.depth;
                 words[LEVEL.TEXEL_BYTES / 4] = info.texelBytes;
                 words[LEVEL.SAMPLED / 4] = info.sampled ? 1 : 0;
-                deps.writeMemory(block, new Uint8Array(words.buffer));
+                guest.setBytes(block, new Uint8Array(words.buffer));
                 levels.set(block, entry);
                 levelBlocks.set(level, block);
                 const surface = surfaceBlocks.get(level);
                 if (surface !== undefined)
                 {
-                    deps.writeMemory(surface + SURFACE.LEVEL, dwordBytes(block));
+                    guest.set32(surface + SURFACE.LEVEL, block);
                 }
             }
             const table = info.texture ? textureBlocks.get(info.texture) : undefined;
             const index = info.index ?? TEXTURE.LEVEL_SLOTS;
             if (table && index < TEXTURE.LEVEL_SLOTS)
             {
-                deps.writeMemory(table.block + TEXTURE.LOCKS + index * 4, dwordBytes(block));
+                guest.set32(table.block + TEXTURE.LOCKS + index * 4, block);
             }
             return block;
         },
@@ -2025,8 +1972,8 @@ export function createShadow(deps){
             }
             holding(()=>{
                 entry.hostLocked = locked;
-                deps.writeMemory(block + LEVEL.LOCKED, dwordBytes(locked ? 1 : 0));
-                deps.writeMemory(block + LEVEL.FLAGS, dwordBytes(levelFlags(entry)));
+                guest.set32(block + LEVEL.LOCKED, locked ? 1 : 0);
+                guest.set32(block + LEVEL.FLAGS, levelFlags(entry));
             });
         },
 
@@ -2051,7 +1998,7 @@ export function createShadow(deps){
                 {
                     if (entry.family === family)
                     {
-                        deps.writeMemory(block + LEVEL.FLAGS, dwordBytes(levelFlags(entry)));
+                        guest.set32(block + LEVEL.FLAGS, levelFlags(entry));
                     }
                 }
             });
@@ -2069,7 +2016,7 @@ export function createShadow(deps){
             {
                 return;
             }
-            deps.writeMemory(entry.block + TEXTURE.LEVELS + level * 4, dwordBytes(pointer));
+            guest.set32(entry.block + TEXTURE.LEVELS + level * 4, pointer);
         },
 
         /**
@@ -2118,12 +2065,12 @@ export function createShadow(deps){
         noteHostLock(buffer, flags){
             const block = blockOf.get(buffer);
             const why = block === undefined || address === 0 ? 'other'
-                : readWord(block + BUFFER.LOCKED) !== 0 ? 'locked'
+                : guest.u32(block + BUFFER.LOCKED) !== 0 ? 'locked'
                     : (flags & D3DLOCK_READONLY) !== 0 ? 'readonly'
                         : (flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) === D3DLOCK_NOOVERWRITE
                             ? 'other'
-                            : readWord(address + SHADOW.DRAWS_PENDING) !== 0 ? 'pending'
-                                : readWord(block + BUFFER.LENT) !== 0 ? 'lent' : 'other';
+                            : guest.u32(address + SHADOW.DRAWS_PENDING) !== 0 ? 'pending'
+                                : guest.u32(block + BUFFER.LENT) !== 0 ? 'lent' : 'other';
             hostLocks[why]++;
             if ((why === 'pending' || why === 'lent') && block !== undefined
                 && (flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) === D3DLOCK_DISCARD)
@@ -2143,10 +2090,10 @@ export function createShadow(deps){
             const block = level === null ? undefined : levelBlocks.get(level);
             const entry = block === undefined ? undefined : levels.get(block);
             const placed = block !== undefined && entry !== undefined && address !== 0;
-            const pending = placed && readWord(block + LEVEL.SAMPLED) !== 0
-                && readWord(address + SHADOW.DRAWS_PENDING) !== 0;
+            const pending = placed && guest.u32(block + LEVEL.SAMPLED) !== 0
+                && guest.u32(address + SHADOW.DRAWS_PENDING) !== 0;
             const held = placed
-                && (readWord(block + LEVEL.LOCKED) !== 0 || readWord(block + LEVEL.TAKEN) !== 0);
+                && (guest.u32(block + LEVEL.LOCKED) !== 0 || guest.u32(block + LEVEL.TAKEN) !== 0);
             const why = !placed ? 'unplaced'
                 : entry.slow ? 'slow'
                     : busyFamilies.has(entry.family) ? 'busy'
@@ -2185,8 +2132,8 @@ export function createShadow(deps){
             settled: { ...settled },
             // And the bytes those moves copied in the guest (`moveCopyCode`).
             moved: { ...moved, copied: address === 0 ? 0
-                : readWord(address + SHADOW.MOVE_COPIED)
-                    + readWord(address + SHADOW.MOVE_COPIED + 4) * 2 ** 32 },
+                : guest.u32(address + SHADOW.MOVE_COPIED)
+                    + guest.u32(address + SHADOW.MOVE_COPIED + 4) * 2 ** 32 },
             held: { ...heldReplays },
             hostLevelLocks: { ...hostLevelLocks },
             hostLevelKinds: Object.fromEntries([...hostLevelKinds].sort((a, b)=>b[1] - a[1])
@@ -2196,74 +2143,26 @@ export function createShadow(deps){
             commandsQueued: commandReader?.queued() ?? 0,
             // Why routines left for the host, as they counted (`LEFT_HELD`...).
             left: address === 0 ? { held: 0, full: 0, checks: 0 } : {
-                held: readWord(address + SHADOW.LEFT_HELD),
-                full: readWord(address + SHADOW.LEFT_FULL),
-                checks: readWord(address + SHADOW.LEFT_CHECKS),
+                held: guest.u32(address + SHADOW.LEFT_HELD),
+                full: guest.u32(address + SHADOW.LEFT_FULL),
+                checks: guest.u32(address + SHADOW.LEFT_CHECKS),
             },
         }),
     };
 }
 
 /**
- * Guest memory as `appendCommand` reads and writes it, over a reader and a
- * writer of bytes.
- *
- * @param {{ readMemory: (at: number, length: number) => Uint8Array,
- *     writeMemory: (at: number, bytes: Uint8Array) => void,
- *     readU32?: (at: number) => number, writeU32?: (at: number, value: number) => void,
- *     compareExchangeU32?: (at: number, expected: number, value: number) => number }} memory
- *     a word read and written in place where the memory layer offers it: a
- *     command's every word through a four-byte copy was most of its cost; the
- *     device's lock taken atomically where it offers that
- * @returns {GuestWords}
- */
-export function guestWords(memory){
-    const word = new Uint8Array(4);
-    const view = new DataView(word.buffer);
-    const { readU32, writeU32, compareExchangeU32: exchange } = memory;
-    return {
-        u32: readU32 ? at=>readU32(at >>> 0) >>> 0 : at=>{
-            const bytes = memory.readMemory(at >>> 0, 4);
-            return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-        },
-        setU32: writeU32 ? (at, value)=>writeU32(at >>> 0, value >>> 0) : (at, value)=>{
-            view.setUint32(0, value >>> 0, true);
-            memory.writeMemory(at >>> 0, word);
-        },
-        read: (at, length)=>memory.readMemory(at >>> 0, length),
-        write: (at, bytes)=>memory.writeMemory(at >>> 0, bytes),
-        ...(exchange ? { compareExchangeU32: (at, expected, value)=>
-            exchange(at >>> 0, expected >>> 0, value >>> 0) >>> 0 } : {}),
-    };
-}
-
-/**
- * Guest memory as `appendCommand` reads and writes it.
- *
- * @typedef {Object} GuestWords
- * @property {(at: number) => number} u32
- * @property {(at: number, value: number) => void} setU32
- * @property {(at: number, length: number) => Uint8Array} read  bytes handed straight
- *     to `write`, with nothing run between: a copy of its own (the memory layer's
- *     readBytes) or a view (which write takes as TypedArray#set does, overlap and all)
- * @property {(at: number, bytes: Uint8Array) => void} write
- * @property {(at: number, expected: number, value: number) => number} [compareExchangeU32]
- *     the word's value before, swapped for `value` where it was `expected`: atomic, where
- *     other executors share the memory
- */
-
-/**
  * A mirror as the host keeps it (`HOST_MIRRORS`): the x86 one's work on the
  * block, from the call's arguments (`this` not among them); false where the
  * x86 one goes to the host, 'same' where it answers with no record (`storeState`).
  *
- * @typedef {(memory: GuestWords, block: number, args: number[]) => boolean | 'same'} HostMirror
+ * @typedef {(memory: GuestPort, block: number, args: number[]) => boolean | 'same'} HostMirror
  */
 
 /**
  * `storeState` as the host keeps it.
  *
- * @param {GuestWords} m @param {number} block @param {number} at @param {number} value
+ * @param {GuestPort} m @param {number} block @param {number} at @param {number} value
  * @returns {true | 'same'}
  */
 const storeStateWord = (m, block, at, value)=>{
@@ -2271,30 +2170,30 @@ const storeStateWord = (m, block, at, value)=>{
     {
         return 'same';
     }
-    m.setU32(at, value);
+    m.set32(at, value);
     return true;
 };
 
 /**
  * Whether bit `index` of the bit string at `at` is set, as `bt` reads one.
  *
- * @param {GuestWords} m @param {number} at @param {number} index
+ * @param {GuestPort} m @param {number} at @param {number} index
  */
 const bitAt = (m, at, index)=>((m.u32(at + 4 * (index >>> 5)) >>> (index & 31)) & 1) === 1;
 
 /**
  * The DRAWABLE word changed: `clear` bits off, then `set` on.
  *
- * @param {GuestWords} m @param {number} block @param {number} clear @param {number} set
+ * @param {GuestPort} m @param {number} block @param {number} clear @param {number} set
  */
-const drawable = (m, block, clear, set)=>m.setU32(block + SHADOW.DRAWABLE,
+const drawable = (m, block, clear, set)=>m.set32(block + SHADOW.DRAWABLE,
     ((m.u32(block + SHADOW.DRAWABLE) & ~clear) | set) >>> 0);
 
 /**
  * `rectWithin` as the host checks it: no rectangle, or one within the
  * surface whose block is `owner` and not empty, its words unsigned.
  *
- * @param {GuestWords} m @param {number} rect @param {number} owner
+ * @param {GuestPort} m @param {number} rect @param {number} owner
  */
 const hostRectWithin = (m, rect, owner)=>{
     if (rect === 0)
@@ -2345,7 +2244,7 @@ export const HOST_MIRRORS = Object.freeze({
         {
             return false;
         }
-        m.write(block + SHADOW.TRANSFORMS + slot * 64, m.read(matrix, 64));
+        m.copy(block + SHADOW.TRANSFORMS + slot * 64, matrix, 64);
         return true;
     },
     /** @type {HostMirror} */
@@ -2355,7 +2254,7 @@ export const HOST_MIRRORS = Object.freeze({
         {
             return false;
         }
-        m.write(block + SHADOW.VIEWPORT, m.read(viewport, 24));
+        m.copy(block + SHADOW.VIEWPORT, viewport, 24);
         return true;
     },
     /** @type {HostMirror} */
@@ -2371,25 +2270,25 @@ export const HOST_MIRRORS = Object.freeze({
         const desc = m.u32(surface + 4) + SURFACE.DESC;
         const width = m.u32(desc + 24);
         const height = m.u32(desc + 28);
-        m.setU32(block + SHADOW.VIEWPORT + 8, width);
-        m.setU32(block + SHADOW.TARGET_WIDTH, width);
-        m.setU32(block + SHADOW.VIEWPORT + 12, height);
-        m.setU32(block + SHADOW.TARGET_HEIGHT, height);
-        m.setU32(block + SHADOW.VIEWPORT, 0);
-        m.setU32(block + SHADOW.VIEWPORT + 4, 0);
-        m.setU32(block + SHADOW.VIEWPORT + 16, 0);
-        m.setU32(block + SHADOW.VIEWPORT + 20, 0x3f800000);
-        m.setU32(block + SHADOW.SCISSOR, 0);
-        m.setU32(block + SHADOW.SCISSOR + 4, 0);
-        m.setU32(block + SHADOW.SCISSOR + 8, width);
-        m.setU32(block + SHADOW.SCISSOR + 12, height);
-        m.setU32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) & ~1);
+        m.set32(block + SHADOW.VIEWPORT + 8, width);
+        m.set32(block + SHADOW.TARGET_WIDTH, width);
+        m.set32(block + SHADOW.VIEWPORT + 12, height);
+        m.set32(block + SHADOW.TARGET_HEIGHT, height);
+        m.set32(block + SHADOW.VIEWPORT, 0);
+        m.set32(block + SHADOW.VIEWPORT + 4, 0);
+        m.set32(block + SHADOW.VIEWPORT + 16, 0);
+        m.set32(block + SHADOW.VIEWPORT + 20, 0x3f800000);
+        m.set32(block + SHADOW.SCISSOR, 0);
+        m.set32(block + SHADOW.SCISSOR + 4, 0);
+        m.set32(block + SHADOW.SCISSOR + 8, width);
+        m.set32(block + SHADOW.SCISSOR + 12, height);
+        m.set32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) & ~1);
         const cell = m.u32(surface + 8);
         if (cell !== 0)
         {
-            m.setU32(block + SHADOW.TARGETS + 4, cell);
-            m.setU32(block + SHADOW.TARGETS, surface);
-            m.setU32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) | 1);
+            m.set32(block + SHADOW.TARGETS + 4, cell);
+            m.set32(block + SHADOW.TARGETS, surface);
+            m.set32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) | 1);
         }
         return true;
     },
@@ -2399,7 +2298,7 @@ export const HOST_MIRRORS = Object.freeze({
         {
             return false;
         }
-        m.write(block + SHADOW.SCISSOR, m.read(rect, 16));
+        m.copy(block + SHADOW.SCISSOR, rect, 16);
         return true;
     },
     /** @type {HostMirror} */
@@ -2427,13 +2326,13 @@ export const HOST_MIRRORS = Object.freeze({
             : DRAW.DEPTH | (m.u32(m.u32(surface + 4) + SURFACE.DESC) === D3DFMT_D24S8
                 ? DRAW.STENCIL : 0);
         drawable(m, block, DRAW.DEPTH | DRAW.STENCIL, depth);
-        m.setU32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) & ~2);
+        m.set32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) & ~2);
         const cell = surface === 0 ? 0 : m.u32(surface + 8);
         if (surface === 0 || cell !== 0)
         {
-            m.setU32(block + SHADOW.TARGETS + 12, cell);
-            m.setU32(block + SHADOW.TARGETS + 8, surface);
-            m.setU32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) | 2);
+            m.set32(block + SHADOW.TARGETS + 12, cell);
+            m.set32(block + SHADOW.TARGETS + 8, surface);
+            m.set32(block + SHADOW.TARGETS_VALID, m.u32(block + SHADOW.TARGETS_VALID) | 2);
         }
         return true;
     },
@@ -2689,7 +2588,7 @@ export function createLevelLocks({ shadowOf, twinCopies }){
  * came. A function or a state block's method (`thread`, `self`) is not one
  * this takes.
  *
- * @param {GuestWords} m @param {import('./routines/command.js').CommandShape} shape
+ * @param {GuestPort} m @param {import('./routines/command.js').CommandShape} shape
  * @param {HostMirror | undefined} mirror  the routine's mirror, as the host keeps it
  * @param {number[]} call  the interface pointer, then the arguments
  * @returns {number | undefined}
@@ -2717,18 +2616,18 @@ export function appendCommand(m, shape, mirror, call){
     // routine on another executor, or the host's own reading of the block --
     // the call goes into the guest as it came, and the routine goes to the host.
     const held = block + SHADOW.HELD;
-    if ((m.compareExchangeU32 ? m.compareExchangeU32(held, 0, HELD_HOST) : m.u32(held)) !== 0)
+    if (m.compareExchange32(held, 0, HELD_HOST) !== 0)
     {
         return undefined;
     }
-    m.setU32(held, HELD_HOST);
+    m.set32(held, HELD_HOST);
     try
     {
         return recordCommand(m, shape, mirror, block, a);
     }
     finally
     {
-        m.setU32(held, 0);
+        m.set32(held, 0);
     }
 }
 
@@ -2736,7 +2635,7 @@ export function appendCommand(m, shape, mirror, call){
  * `appendCommand`'s work past the device's lock: the routine's checks, its
  * mirror and its record.
  *
- * @param {GuestWords} m @param {import('./routines/command.js').CommandShape} shape
+ * @param {GuestPort} m @param {import('./routines/command.js').CommandShape} shape
  * @param {HostMirror | undefined} mirror @param {number} block @param {number[]} a
  * @returns {number | undefined}
  */
@@ -2851,9 +2750,9 @@ function recordCommand(m, shape, mirror, block, a){
     {
         return undefined;
     }
-    m.setU32(block + SHADOW.COMMAND_HEAD, head + length);
+    m.set32(block + SHADOW.COMMAND_HEAD, head + length);
     const record = (m.u32(block + SHADOW.COMMANDS) + head) >>> 0;
-    m.setU32(record + COMMAND.SLOT, slot);
+    m.set32(record + COMMAND.SLOT, slot);
     const rects = shape.rects ?? [];
     const indexed = shape.indexedVertices;
     const copied = indexed ? indexedBytes(a[indexed.type], a[indexed.count], a[indexed.format],
@@ -2862,36 +2761,36 @@ function recordCommand(m, shape, mirror, block, a){
     {
         const rect = rects.indexOf(arg);
         const copy = rect >= 0 ? record + header + RECT_BYTES * rect : record + header;
-        m.setU32(record + COMMAND.ARGS + 4 * arg, indexed && copied && arg === indexed.indices
+        m.set32(record + COMMAND.ARGS + 4 * arg, indexed && copied && arg === indexed.indices
             ? record + header : indexed && copied && arg === indexed.data
                 ? record + header + copied.at
                 : arg === pointer || rect >= 0 ? (a[arg] === 0 ? 0 : copy) : a[arg]);
     }
     if (pointer >= 0 && size > 0)
     {
-        m.write(record + header, m.read(a[pointer], size));
+        m.copy(record + header, a[pointer], size);
     }
     if (indexed && copied)
     {
-        m.write(record + header, m.read(a[indexed.indices], copied.indices));
-        m.write(record + header + copied.at, m.read(a[indexed.data], copied.vertices));
+        m.copy(record + header, a[indexed.indices], copied.indices);
+        m.copy(record + header + copied.at, a[indexed.data], copied.vertices);
     }
     rects.forEach((arg, rect)=>{
         if (a[arg] !== 0)
         {
-            m.write(record + header + RECT_BYTES * rect, m.read(a[arg], RECT_BYTES));
+            m.copy(record + header + RECT_BYTES * rect, a[arg], RECT_BYTES);
         }
     });
-    m.setU32(record + COMMAND.BYTES, length);
+    m.set32(record + COMMAND.BYTES, length);
     if (draws)
     {
-        m.setU32(block + SHADOW.DRAWS_PENDING, 1);
+        m.set32(block + SHADOW.DRAWS_PENDING, 1);
     }
     if (stale)
     {
         const drawsToo = staleDraws || (shape.token !== undefined
             && tokenBit(m, block + SHADOW.STATE_BLOCK_DRAWS - SHADOW.STATE_BLOCKS, a[shape.token]));
-        m.setU32(block, m.u32(block) | (drawsToo ? FLAG_STALE | FLAG_DRAW_STALE : FLAG_STALE));
+        m.set32(block, m.u32(block) | (drawsToo ? FLAG_STALE | FLAG_DRAW_STALE : FLAG_STALE));
     }
     return 0;
 }
@@ -2899,7 +2798,7 @@ function recordCommand(m, shape, mirror, block, a){
 /**
  * A token's bit in the block's map of state blocks (`SHADOW.STATE_BLOCKS`).
  *
- * @param {GuestWords} m @param {number} block @param {number} token  below the tokens kept
+ * @param {GuestPort} m @param {number} block @param {number} token  below the tokens kept
  */
 const tokenBit = (m, block, token)=>
     ((m.u32(block + SHADOW.STATE_BLOCKS + 4 * (token >>> 5)) >>> (token & 31)) & 1) === 1;

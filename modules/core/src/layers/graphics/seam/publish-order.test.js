@@ -23,6 +23,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCommandReader } from './shadow.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { COMMAND, SHADOW } from './block.js';
 import { I386, X64 } from './routines/assemble.js';
 import { ROUTINE_AT, routinesFor } from './routines/catalog.fixture.js';
@@ -151,20 +152,24 @@ test('the host reads each record\'s length with the atomic read before its words
     let atomicReads = 0;
     const reader = createCommandReader({
         block, ring, bytes: 4096,
-        readWord: address=>(address === block + SHADOW.COMMAND_HEAD ? 28 : 0),
-        readWords: (address, words)=>{
-            const copy = new Uint32Array(words);
-            for (let at = 0; at < words; at++)
-            {
-                copy[at] = atomicReads < lengths.size ? 0 : lengths.get(address + 4 * at) ?? 0;
-            }
-            return copy;
-        },
-        loadU32: address=>{
-            atomicReads++;
-            return lengths.get(address) ?? 0;
-        },
-        writeMemory: ()=>{},
+        guest: portOver(new Uint8Array(0x4000), {
+            readU32: address=>(address === block + SHADOW.COMMAND_HEAD ? 28 : 0),
+            window: (address, length)=>{
+                const copy = new Uint32Array(length >>> 2);
+                for (let at = 0; at < copy.length; at++)
+                {
+                    copy[at] = atomicReads < lengths.size ? 0 : lengths.get(address + 4 * at) ?? 0;
+                }
+                return new Uint8Array(copy.buffer);
+            },
+            loadU32: address=>{
+                atomicReads++;
+                return lengths.get(address) ?? 0;
+            },
+            writeU32: ()=>{},
+            writeBytes: ()=>{},
+            fillBytes: ()=>{},
+        }),
         take: records=>{
             taken.push(records.slice());
             return 2;

@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createOpengl } from './exports.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * A library over guest memory with a context current, the pointers of the
@@ -26,6 +27,7 @@ function library(pointerSize = 4){
     const bytes = new Uint8Array(0x20000);
     let next = 0x100;
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (at, length)=>bytes.subarray(at, at + length),
         writeMemory: (at, value)=>bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),

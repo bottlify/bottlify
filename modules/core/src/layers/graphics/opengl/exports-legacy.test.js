@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { LEGACY } from './legacy-state.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {number} value */
 function floatBits(value){
@@ -34,6 +35,7 @@ function library(){
     const bytes = new Uint8Array(0x10000);
     let next = 0x8000;
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.subarray(at, at + length),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>

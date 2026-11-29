@@ -19,6 +19,7 @@ import { createGlContext } from './context.js';
 import { createOpengl } from './exports.js';
 import { TEX } from './formats.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {any} */
 function fixture(){
@@ -237,6 +238,7 @@ test('through the exports: names written out, words and boxes as the bound forms
         const bytes = new Uint8Array(0x20000);
         let next = 0x100;
         const opengl = createOpengl({
+            guest: portOver(bytes),
             readMemory: (at, length)=>bytes.subarray(at, at + length),
             writeMemory: (at, value)=>bytes.set(value, at),
             screen: ()=>({ width: 4, height: 4 }),

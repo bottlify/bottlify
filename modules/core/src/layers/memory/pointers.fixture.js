@@ -14,7 +14,10 @@
  * account is given the layer's answer for a name it does not attribute (-1).
  * It is given the guest memory port over the same access too: `port(size)`
  * as the memory layer's api answers it, and `guest`, the port at
- * `pointerSize`, as the product's facades carry it.
+ * `pointerSize`, as the product's facades carry it; its fill and atomic
+ * operations are the stand-in's own where it has them. `portOver` and
+ * `portThrough` are that port over a test's bytes, or through a machine's
+ * reads and writes, any of the access replaced: a read counted, a swap raced.
  */
 
 import { createPort } from '../../system/port.js';
@@ -67,10 +70,14 @@ export function withPointers(memory, pointerSize = 4){
         writeU8: (address, value)=>write(address, Uint8Array.of(value)),
         writeU16: (address, value)=>write(address, Uint8Array.of(value, value >>> 8)),
         writeU32: writeDword,
-        readBytes: (address, length)=>read(address, length).slice(),
+        // A readBytes is a copy already; a readMemory may hand the bytes in place.
+        readBytes: memory.readBytes ?? ((address, length)=>read(address, length).slice()),
         window,
         writeBytes: write,
-        fillBytes: (address, value, length)=>write(address, new Uint8Array(length).fill(value)),
+        fillBytes: memory.fillMemory ?? memory.fillBytes
+            ?? ((address, value, length)=>write(address, new Uint8Array(length).fill(value))),
+        ...memory.loadU32 ? { loadU32: memory.loadU32 } : {},
+        ...memory.compareExchangeU32 ? { compareExchangeU32: memory.compareExchangeU32 } : {},
     };
     /** @type {Record<number, import('../../system/port.js').Port>} */
     const ports = {};
@@ -93,4 +100,43 @@ export function withPointers(memory, pointerSize = 4){
             }
         },
     });
+}
+
+/** @typedef {Partial<import('../../system/port.js').PortMemory>} Access */
+
+/**
+ * The port over a test's bytes, the first at address `base`.
+ *
+ * @param {Uint8Array} bytes @param {Access} [overrides] @param {4 | 8} [pointerSize]
+ * @param {number} [base]
+ */
+export function portOver(bytes, overrides = {}, pointerSize = 4, base = 0){
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return withPointers({
+        readU32: (/** @type {number} */ address)=>view.getUint32(address - base, true),
+        writeU32: (/** @type {number} */ address, /** @type {number} */ value)=>
+            view.setUint32(address - base, value >>> 0, true),
+        readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
+            bytes.slice(address - base, address - base + length),
+        window: (/** @type {number} */ address, /** @type {number} */ length)=>
+            bytes.subarray(address - base, address - base + length),
+        writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
+            bytes.set(data, address - base),
+        fillBytes: (/** @type {number} */ address, /** @type {number} */ value,
+            /** @type {number} */ length)=>void bytes.fill(value, address - base,
+            address - base + length),
+        ...overrides,
+    }, pointerSize).guest;
+}
+
+/**
+ * The port through a machine's reads (the bytes where they lie) and writes.
+ *
+ * @param {(address: number, length: number) => Uint8Array} read
+ * @param {(address: number, bytes: Uint8Array) => void} write
+ * @param {Access} [overrides] @param {4 | 8} [pointerSize]
+ */
+export function portThrough(read, write, overrides = {}, pointerSize = 4){
+    return withPointers({ readBytes: read, window: read, writeBytes: write, ...overrides },
+        pointerSize).guest;
 }

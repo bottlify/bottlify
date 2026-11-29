@@ -61,6 +61,7 @@ import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { portThrough } from '../../memory/pointers.fixture.js';
 
 const ENTRY = 0x7000;
 const TRAP = 0x7800;
@@ -432,6 +433,8 @@ const pair = (processor, mode)=>{
             device: gpu.device, queue: gpu.queue,
             presentTo: ()=>{}, now: ()=>0 }) : null;
         const opengl = createOpengl({
+            guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
+                (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             readMemory: (at, length)=>host.readPhysical(at >>> 0, length).slice(),
             windowMemory: (at, length)=>host.readPhysical(at >>> 0, length),
             writeMemory: (at, bytes)=>host.writePhysical(at >>> 0, bytes),

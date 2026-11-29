@@ -967,8 +967,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         const ring = createDeviceRing({
             allocate: ringAllocate,
-            // A word in place where the memory reads one; through the bytes otherwise.
-            memory: { ...memory, readU32: memory.readU32 ?? (address=>fields.readU32(address)) },
+            memory,
             device,
             objectAt: pointer=>publisher.objectAt(pointer),
             refuse: detail=>divergence?.('Direct3D 10', `the command ring: ${detail}`),

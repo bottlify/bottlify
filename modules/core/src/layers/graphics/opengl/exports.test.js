@@ -22,6 +22,7 @@ import {
 import { GL, PFD, WGL } from './constants.js';
 import { registryArguments } from './extensions.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -43,6 +44,7 @@ function machine(){
     let next = 0x100;
     return {
         bytes,
+        guest: portOver(bytes),
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.subarray(at, at + length),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
@@ -81,6 +83,7 @@ function library(options = {}){
     /** @type {[number | undefined, boolean | undefined][]} */
     const presentedFor = [];
     const opengl = createOpengl({
+        guest: box.guest,
         readMemory: box.readMemory,
         writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
@@ -273,6 +276,7 @@ test('wglGetProcAddress reads a name that ends just short of the end of its memo
     const box = machine();
     const end = 0x2000;
     const opengl = createOpengl({
+        guest: box.guest,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
             assert.ok(at >= end || at + length <= end,
                 `read of ${length} bytes at 0x${at.toString(16)} runs past the end of memory`);
@@ -680,6 +684,7 @@ test('a vector argument is decoded from the window over guest memory, not from a
     // block read on every call); the library does not take it yet.
     /** @type {any} */
     const services = {
+        guest: box.guest,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
             copies++;
             return box.readMemory(at, length);
@@ -733,6 +738,7 @@ test('list names in byte runs, an edge flag and glDrawPixels\' image are read th
         let windows = 0;
         /** @type {any} */
         const services = {
+            guest: box.guest,
             readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
                 copies++;
                 return box.readMemory(at, length);
@@ -771,6 +777,7 @@ test('two consecutive glProgramEnvParameter4fvARB calls hand the context the sam
     const box = machine();
     const view = new DataView(box.bytes.buffer);
     const opengl = createOpengl({
+        guest: box.guest,
         readMemory: box.readMemory,
         writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
@@ -990,6 +997,7 @@ test('every typed form hands the context what its type decodes to, through the m
         const view = new DataView(box.bytes.buffer);
         let windows = 0;
         const opengl = createOpengl({
+            guest: box.guest,
             readMemory: box.readMemory,
             windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>{
                 windows++;
@@ -1123,6 +1131,7 @@ test('a typed vector form makes no DataView of its own on a call', ()=>{
     const box = machine();
     const view = new DataView(box.bytes.buffer);
     const { table } = createOpengl({
+        guest: box.guest,
         readMemory: box.readMemory,
         windowMemory: box.readMemory,
         writeMemory: box.writeMemory,
@@ -1177,6 +1186,7 @@ test('a WGL refusal reaches the program\'s GetLastError', ()=>{
     const errors = [];
     const box = machine();
     const opengl = createOpengl({
+        guest: box.guest,
         readMemory: box.readMemory,
         writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
@@ -1194,6 +1204,7 @@ test('a context handle deleted or never made is ERROR_INVALID_HANDLE to delete o
     const errors = [];
     const box = machine();
     const opengl = createOpengl({
+        guest: box.guest,
         readMemory: box.readMemory,
         writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),
@@ -1263,6 +1274,7 @@ test('wglCreateContextAttribsARB refuses what WGL_ARB_create_context refuses and
         const errors = [];
         const box = machine();
         const opengl = createOpengl({
+            guest: box.guest,
             readMemory: box.readMemory,
             writeMemory: box.writeMemory,
             screen: ()=>({ width: 4, height: 4 }),
@@ -1312,6 +1324,7 @@ test('wglMakeContextCurrentARB reads from its second DC, which must carry the co
         const errors = [];
         const box = machine();
         const opengl = createOpengl({
+            guest: box.guest,
             readMemory: box.readMemory,
             writeMemory: box.writeMemory,
             screen: ()=>({ width: 4, height: 4 }),
@@ -1341,6 +1354,7 @@ test('wglMakeContextCurrentARB reads from its second DC, which must carry the co
 function pbufferLibrary(log = { errors: [] }){
     const box = machine();
     const opengl = createOpengl({
+        guest: box.guest,
         readMemory: box.readMemory,
         writeMemory: box.writeMemory,
         screen: ()=>({ width: 4, height: 4 }),

@@ -64,7 +64,7 @@ import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import { declarationLength } from '../d3d8/declaration.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
 import {
-    createShadow, settledAfter, HOST_MIRRORS, appendCommand, guestWords, createLevelLocks,
+    createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
     levelIndex,
 } from './shadow.js';
 import { compiledAt } from './block.js';
@@ -2692,7 +2692,7 @@ export function createDirect3D8Seam(
         }
         : {});
     // The setters its ring carries, made in place for a host's driven steps (as Direct3D 9's).
-    const words = guestWords(memory);
+    const words = memory.guest;
     /** @type {Record<string, (call: number[]) => number | undefined>} */
     const IN_PLACE = Object.fromEntries(Object.entries(D3D8_COMMANDS.COMMANDS).filter(([name,
         shape])=>!shape.draws && !shape.self && (!(name in COMMAND_MIRRORS)
@@ -3123,15 +3123,8 @@ export function createDirect3D8Seam(
                 const shadow = createShadow({
                     ringBytes,
                     allocate,
-                    // The block is read on every device call and compared
-                    // in place, so the window, where there is one.
-                    readMemory: memory.windowMemory ?? memory.readMemory,
+                    guest: memory.guest,
                     shared: memory.sharedMemory,
-                    readU32: memory.readU32,
-                    writeMemory: memory.writeMemory,
-                    fillMemory: memory.fillMemory,
-                    compareExchangeU32: memory.compareExchangeU32,
-                    loadU32: memory.loadU32,
                     device: held.device,
                     divergence,
                     phases,

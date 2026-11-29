@@ -27,6 +27,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { COMMAND_MIRRORS as MIRRORS_9, HOST_COMMAND_MIRRORS as HOST_9 } from './d3d9.js';
 import { COMMAND_MIRRORS as MIRRORS_8, HOST_COMMAND_MIRRORS as HOST_8 } from './d3d8.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const LOW = 0x8000;
 const PROGRAM = 0x8000;
@@ -250,15 +251,7 @@ function gate(version, list){
         const guest = host.readPhysical(BLOCK, HIGH - BLOCK).slice();
 
         // The host's writer, over a copy of the same memory.
-        const words = {
-            u32: (/** @type {number} */ at)=>view.getUint32(at - LOW, true),
-            setU32: (/** @type {number} */ at, /** @type {number} */ value)=>
-                view.setUint32(at - LOW, value >>> 0, true),
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                memory.subarray(at - LOW, at - LOW + length),
-            write: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-                memory.set(bytes, at - LOW),
-        };
+        const words = portOver(memory, {}, 4, LOW);
         // The program's copy of its data before the routine wrote nothing of it.
         const answer = appendCommand(words, entry.shape, entry.host, [OBJECT, ...args]);
         const label = `Direct3D ${version} round ${round}: ${entry.name}(${args.map(word=>

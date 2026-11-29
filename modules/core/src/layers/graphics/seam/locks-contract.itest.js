@@ -36,6 +36,7 @@ import * as D3D9_COMMANDS from '../d3d9/commands.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { portThrough } from '../../memory/pointers.fixture.js';
 
 const PROGRAM = 0x8000;
 const LOCK = 0x9000;
@@ -453,7 +454,7 @@ function guest(version, steps, lent = false){
     const { host, allocate, readMemory, writeMemory, readU32, device, buffer, drained } =
         machine(version, lent);
     const shadow = createShadow({
-        allocate, readMemory, readU32, writeMemory, device,
+        allocate, guest: portThrough(readMemory, writeMemory), device,
         commands: { take: records=>device.commands(records,
             version.commands.commandObjects(records,
                 (/** @type {number} */ pointer)=>(pointer === BUFFER_IF ? buffer : null))) },

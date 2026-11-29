@@ -24,6 +24,7 @@ import { createOpengl } from './exports.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A 4x4 level whose texels are all different. */
 const LEVEL = Uint8Array.from({ length: 64 }, (_, at)=>(at * 7 + 3) & 0xff);
@@ -175,6 +176,7 @@ test('the exports write the device\'s answer into the program\'s memory once it 
         const bytes = new Uint8Array(0x10000);
         let next = 0x100;
         const opengl = createOpengl({
+            guest: portOver(bytes),
             readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
                 bytes.subarray(at, at + length),
             writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>

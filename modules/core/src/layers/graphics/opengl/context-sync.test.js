@@ -13,6 +13,7 @@ import { SYNC, TIMEOUT_IGNORED } from './context-sync.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {boolean} device @returns {{ gl: any, renderer: any }} */
 function fixture(device){
@@ -115,6 +116,7 @@ test('the sync exports read a 64-bit timeout from its two words and write what g
     const { createOpengl } = await import('./exports.js');
     const bytes = new Uint8Array(0x1000);
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
         screen: ()=>({ width: 4, height: 4 }),

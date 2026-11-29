@@ -22,6 +22,7 @@ import { ARGUMENT_WORDS, createOpengl } from './exports.js';
 import { CORE_FUNCTIONS } from './context.js';
 import { ALL_QUERIES, CLIENT_BITS, NOT_SAVED, SERVER_BITS } from './attributes.js';
 import { GL } from './constants.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A library over a 4x4 screen with a way to hand out addresses. */
 function library(withAddresses = true){
@@ -30,6 +31,7 @@ function library(withAddresses = true){
     /** @type {string[]} */
     const asked = [];
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (at, length)=>bytes.subarray(at, at + length),
         writeMemory: (at, value)=>bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),

@@ -38,6 +38,7 @@ import { GL_COMMANDS } from './commands.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { portThrough } from '../../memory/pointers.fixture.js';
 
 const PROGRAM = 0x8000;
 const TRAP = 0x8e00;
@@ -193,6 +194,8 @@ const pair = processor=>{
         /** @type {string[]} */
         const divergences = [];
         const opengl = createOpengl({
+            guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
+                (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             readMemory: (at, length)=>host.readPhysical(at >>> 0, length).slice(),
             windowMemory: (at, length)=>host.readPhysical(at >>> 0, length),
             writeMemory: (at, bytes)=>host.writePhysical(at >>> 0, bytes),

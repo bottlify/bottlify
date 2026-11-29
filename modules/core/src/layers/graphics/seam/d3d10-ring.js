@@ -18,8 +18,8 @@
  * object.
  */
 
-import { createCommandReader, placeCommandRing } from './shadow.js';
-import { COMMAND_RING_BYTES, FLAG_SLOW_PATH, HELD_HOST, SHADOW } from './block.js';
+import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
+import { COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const PAGE = 4096;
@@ -48,24 +48,11 @@ const STORAGE_BYTES = 4 * 1024 * 1024;
 const MAP_WRITE_DISCARD = 4;
 const MAP_WRITE_NO_OVERWRITE = 5;
 
-/** How long the host waits for a routine on another executor to let the device go. */
-const HELD_WAIT_MS = 200;
-
 /**
  * @typedef {Object} RingMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, length: number) => Uint8Array} [windowMemory]
- *     The bytes themselves where the memory can hand them, valid until the
- *     guest runs again: the ring's records, read and made before it does.
+ * @property {import('../../../system/port.js').Port} guest
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0 at
  *     address 0: the ring read where it lies
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, value: number, length: number) => void} [fillMemory]
- *     A run of one byte value, with no buffer made for it: the command ring
- *     started over with zeros.
- * @property {(address: number) => number} readU32
- * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
- * @property {(address: number) => number} [loadU32]
  */
 
 /**
@@ -99,6 +86,7 @@ const HELD_WAIT_MS = 200;
  */
 export function createDeviceRing(deps){
     const { memory, device, objectAt, refuse } = deps;
+    const { guest } = memory;
     const ringBytes = deps.ringBytes ?? COMMAND_RING_BYTES;
     // Pages of their own: a write near translated code drops what the
     // translator made of it, and the routines write the block every call.
@@ -115,28 +103,17 @@ export function createDeviceRing(deps){
     {
         return null;
     }
-    memory.writeMemory(block, new Uint8Array(SHADOW.SIZE));
-    placeCommandRing(block, ring, memory.writeMemory, ringBytes);
+    guest.fill(block, 0, SHADOW.SIZE);
+    placeCommandRing(block, ring, guest, ringBytes);
+    // The records where they lie: every call they hold is made before the
+    // guest runs again and before the reader zeroes the ring, and what a call
+    // keeps it copies (`kept` in the command set).
     const reader = createCommandReader({
         block,
         ring,
         bytes: ringBytes,
-        readWord: memory.readU32,
+        guest: guest,
         shared: memory.sharedMemory,
-        readWords: (address, words)=>{
-            // The records where they lie: every call they hold is made before
-            // the guest runs again and before the reader zeroes the ring, and
-            // what a call keeps it copies (`kept` in the command set).
-            const bytes = (memory.windowMemory ?? memory.readMemory)(address, words * 4);
-            // A copy only to align words that do not start on one.
-            return bytes.byteOffset % 4 === 0
-                ? new Uint32Array(bytes.buffer, bytes.byteOffset, words)
-                : new Uint32Array(bytes.slice(0, words * 4).buffer);
-        },
-        writeMemory: memory.writeMemory,
-        fillMemory: memory.fillMemory,
-        compareExchangeU32: memory.compareExchangeU32,
-        loadU32: memory.loadU32,
         take: records=>{
             noteUnmaps(records);
             return device.commands(records, D3D10_COMMANDS.commandObjects(records, objectAt));
@@ -160,9 +137,8 @@ export function createDeviceRing(deps){
     /** Blocks are carved out of pages of their own. */
     let pool = { at: 0, left: 0 };
     /** @param {number} address */
-    const read = address=>memory.readU32(address);
-    /** @param {number} address @param {number} value */
-    const write = (address, value)=>memory.writeMemory(address, word(value >>> 0));
+    const read = guest.u32;
+    const write = guest.set32;
     /** @param {number} at  a buffer's block @param {number} base  one of its storages */
     const indexOf = (at, base)=>{
         const count = read(at + BUFFER10.COUNT);
@@ -210,51 +186,13 @@ export function createDeviceRing(deps){
             at += length;
         }
     };
-    /** @param {number} value */
-    const word = value=>new Uint8Array(new Uint32Array([value]).buffer);
     /** @type {RingCounters} */
     const counted = { syncs: 0, syncMs: 0,
         maps: { type: 0, mapped: 0, added: 0, capped: 0, cappedBytes: 0, largest: 0,
             otherwise: 0 } };
-    let holds = 0;
-    /**
-     * The device's lock, taken for the host while it reads the ring: a
-     * routine on another executor may be writing a record.
-     */
-    const hold = ()=>{
-        if (holds++ !== 0 || memory.compareExchangeU32 === undefined)
-        {
-            return;
-        }
-        const at = block + SHADOW.HELD;
-        const from = performance.now();
-        while (memory.compareExchangeU32(at, 0, HELD_HOST) !== 0)
-        {
-            if (performance.now() - from > HELD_WAIT_MS)
-            {
-                memory.writeMemory(at, word(HELD_HOST));
-                refuse(`a routine held the device past ${HELD_WAIT_MS} ms -- a thread that`
-                    + ' faulted inside one: taken from it');
-                break;
-            }
-        }
-    };
-    const letGo = ()=>{
-        if (--holds !== 0 || memory.compareExchangeU32 === undefined)
-        {
-            return;
-        }
-        const at = block + SHADOW.HELD;
-        for (let was = memory.readU32(at); ;)
-        {
-            const seen = memory.compareExchangeU32(at, was, 0);
-            if (seen === was)
-            {
-                break;
-            }
-            was = seen;
-        }
-    };
+    // The device's lock, taken for the host while it reads the ring: a
+    // routine on another executor may be writing a record.
+    const { hold, letGo } = deviceLock(guest, ()=>block + SHADOW.HELD, refuse);
     return {
         address: ()=>block,
         /**
@@ -304,7 +242,7 @@ export function createDeviceRing(deps){
             words[BUFFER10.LENGTH >>> 2] = length;
             words[BUFFER10.COUNT >>> 2] = own ? 1 : 0;
             words[BUFFER10.STORAGES >>> 2] = base;
-            memory.writeMemory(at, new Uint8Array(words.buffer));
+            guest.setBytes(at, new Uint8Array(words.buffer));
             blocks.set(buffer, at);
             if (own)
             {

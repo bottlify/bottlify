@@ -42,6 +42,7 @@ import { GL } from '../opengl/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A 64 KiB page of the mirror. */
 const PAGE = 0x10000;
@@ -316,6 +317,7 @@ test('OpenGL: the mirror lets go of the pixels a call read and of the buffers ma
     /** @type {ReturnType<typeof answering<any>> | null} */
     let played = null;
     const opengl = createOpengl({
+        guest: portOver(memory.ram, {}, 4, memory.base),
         readMemory: memory.windowMemory,
         windowMemory: memory.windowMemory,
         writeMemory: memory.writeMemory,

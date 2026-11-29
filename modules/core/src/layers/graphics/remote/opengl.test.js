@@ -15,6 +15,7 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -91,6 +92,7 @@ async function framesThrough(remote){
     /** Every swap's replay, as the renderer queued it. @type {PromiseLike<unknown>[]} */
     const queued = [];
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (at, length)=>bytes.subarray(at, at + length),
         windowMemory: (at, length)=>bytes.subarray(at, at + length),
         writeMemory: (at, value)=>bytes.set(value, at),
@@ -273,6 +275,7 @@ async function readThrough(remote){
         now: ()=>0 });
     const bytes = new Uint8Array(0x10000);
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (at, length)=>bytes.subarray(at, at + length),
         windowMemory: (at, length)=>bytes.subarray(at, at + length),
         writeMemory: (at, value)=>bytes.set(value, at),
@@ -331,6 +334,7 @@ async function queryThrough(remote){
     /** @param {number} at @param {number} length */
     const read = (at, length)=>bytes.subarray(at, at + length);
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: read,
         windowMemory: read,
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
@@ -414,6 +418,7 @@ async function texelsThrough(remote){
     /** @param {number} at @param {number} length */
     const read = (at, length)=>bytes.subarray(at, at + length);
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: read,
         windowMemory: read,
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>

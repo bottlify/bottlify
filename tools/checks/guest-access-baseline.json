@@ -108,7 +108,6 @@
    "accessor readF64s": 1,
    "accessor readI32s": 1,
    "accessor readU32s": 1,
-   "accessor readWords": 1,
    "accessor writeU32s": 1,
    "accessor writeWord": 1,
    "string readCString": 1
@@ -123,9 +122,6 @@
    "accessor u32": 1,
    "accessor u8": 1,
    "string string": 1
-  },
-  "graphics/seam/d3d10-ring.js": {
-   "accessor word": 1
   },
   "graphics/seam/d3d10.js": {
    "accessor readDwords": 1,

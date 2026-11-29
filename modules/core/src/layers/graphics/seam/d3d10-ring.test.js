@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDeviceRing } from './d3d10-ring.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { COMMAND, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
@@ -24,14 +25,10 @@ test('the ring\'s records reach the device where they lie in guest memory, copie
             return at;
         },
         memory: {
-            readMemory: (address, length)=>{
+            guest: portOver(ram, { readBytes: (address, length)=>{
                 copies++;
                 return ram.slice(address, address + length);
-            },
-            windowMemory: (address, length)=>ram.subarray(address, address + length),
-            writeMemory: (address, bytes)=>ram.set(bytes, address),
-            fillMemory: (address, value, length)=>ram.fill(value, address, address + length),
-            readU32: address=>words.getUint32(address, true),
+            } }),
         },
         device: {
             commands: (/** @type {Uint8Array} */ records)=>{

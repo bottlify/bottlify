@@ -20,6 +20,7 @@ import { createOpengl } from './exports.js';
 import { computeRig } from './compute-fixture.js';
 import { spirvFixture } from './spirv-fixtures.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {any} */
 function context(){
@@ -235,6 +236,7 @@ test('the exports read the module and the specialization from guest memory', ()=
     const bytes = new Uint8Array(0x20000);
     let next = 0x100;
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (at, length)=>bytes.subarray(at, at + length),
         writeMemory: (at, value)=>bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),

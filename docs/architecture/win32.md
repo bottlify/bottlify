@@ -113,7 +113,9 @@ accessors: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32`, `f64` an
 value where it lies, `set8` to `setPtr` and `set32s` write one (a quadword in one store, so one
 that faults on its second half writes nothing of its first), `snapshot` copies a block into a
 buffer it is given or one it makes, `view` is the block in place until anything else runs,
-`setBytes`, `fill` and `copy` (as memmove) write one. An address not there, or not for this, is
+`setBytes`, `fill` and `copy` (as memmove) write one, and `load32` and `compareExchange32` are
+the memory's ordered read and indivisible swap of a dword, against the guest's threads on other
+executors (a device's lock, a ring record's length). An address not there, or not for this, is
 the memory layer's `GUEST_ACCESS` fault, at the first such byte: an access across regions side by
 side that permit it is one access, as on Windows, and a write that runs on into code is told to
 the translator; an unaligned access answers as its bytes do, as x86

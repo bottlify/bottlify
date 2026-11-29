@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { createOpengl } from './exports.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const DATA = 0x2000;
 
@@ -37,6 +38,7 @@ function logged(){
     /** @type {any} */
     let context = null;
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (at, length)=>bytes.subarray(at, at + length),
         writeMemory: (at, value)=>bytes.set(value, at),
         screen: ()=>({ width: 4, height: 4 }),
