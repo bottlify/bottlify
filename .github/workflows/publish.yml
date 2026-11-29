@@ -33,8 +33,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           # npm 12, whose `npm stage` this needs, runs on Node 24.15 and later.
           node-version: 24
@@ -78,7 +78,7 @@ jobs:
         run: |
           mkdir -p packs
           npm pack $(for name in $NAMES; do echo "-w @bottlify/$name"; done) --pack-destination packs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: packages
           path: packs/*.tgz
