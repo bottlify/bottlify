@@ -354,10 +354,6 @@ export function createOle2Functions(env){
     const { guest } = env;
     const refuse = createRefusals({ divergence: env.divergence });
 
-    /** @param {number} address */
-    const guidAt = address=>guest.guid(address);
-    /** @param {number} address @param {string} guid */
-    const writeGuid = (address, guid)=>guest.setGuid(address, guid);
 
     /**
      * A key under HKEY_CLASSES_ROOT, or null.
@@ -740,7 +736,7 @@ export function createOle2Functions(env){
                 return got < 0 ? got : DV_E_FORMATETC;
             }
             const classAt = block + STGMEDIUM_SIZE + 8;
-            writeGuid(classAt, clsid);
+            guest.setGuid(classAt, clsid);
             await env.callMethod(storage, SLOT.STORAGE_SET_CLASS, [classAt], thread);
             const slot = block + STGMEDIUM_SIZE;
             let hr = await handlers.create(clsid, 0, 0, 0, IID_IUNKNOWN, slot, thread);
@@ -1234,7 +1230,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const made = await makeObject(guidAt(rclsid), 'OleCreate');
+                const made = await makeObject(guest.guid(rclsid), 'OleCreate');
                 if (made.hr < 0)
                 {
                     return made.hr;
@@ -1335,7 +1331,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.set32(out, 0);
-                const text = userTypeOf(guidAt(rclsid), form >>> 0);
+                const text = userTypeOf(guest.guid(rclsid), form >>> 0);
                 if (text === null)
                 {
                     return REGDB_E_CLASSNOTREG;
@@ -1365,7 +1361,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.set32(out, 0);
-                const clsid = guidAt(rclsid);
+                const clsid = guest.guid(rclsid);
                 if (!classesKey(`CLSID\\${clsid}`))
                 {
                     return REGDB_E_CLASSNOTREG;
@@ -1393,7 +1389,7 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.set32(out, 0);
-                const clsid = guidAt(rclsid);
+                const clsid = guest.guid(rclsid);
                 if (!classesKey(`CLSID\\${clsid}`))
                 {
                     return REGDB_E_CLASSNOTREG;
@@ -1443,8 +1439,8 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                const found = autoConvertOf(guidAt(old));
-                writeGuid(out, found.guid);
+                const found = autoConvertOf(guest.guid(old));
+                guest.setGuid(out, found.guid);
                 return found.hr;
             },
         },
@@ -1464,7 +1460,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                const key = classesKey(`CLSID\\${guidAt(old)}`);
+                const key = classesKey(`CLSID\\${guest.guid(old)}`);
                 if (!key)
                 {
                     return REGDB_E_CLASSNOTREG;
@@ -1474,7 +1470,7 @@ export function createOle2Functions(env){
                     return REGDB_E_WRITEREGDB;
                 }
                 const made = env.hive.create(key, 'AutoConvertTo').key;
-                env.hive.setValue(made, '', REG_SZ, encodeAnsi(`${guidAt(replacement)}\0`));
+                env.hive.setValue(made, '', REG_SZ, encodeAnsi(`${guest.guid(replacement)}\0`));
                 return S_OK;
             },
         },
@@ -1556,7 +1552,7 @@ export function createOle2Functions(env){
                 }
                 if (wholeAddress(storage) === 0)
                 {
-                    writeGuid(out, GUID_NULL);
+                    guest.setGuid(out, GUID_NULL);
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
@@ -1573,7 +1569,7 @@ export function createOle2Functions(env){
                 }
                 const old = await readCompObj(wholeAddress(storage), thread);
                 const set = await withScratch(GUID_SIZE, async block=>{
-                    writeGuid(block, target.guid);
+                    guest.setGuid(block, target.guid);
                     return (await env.callMethod(wholeAddress(storage), SLOT.STORAGE_SET_CLASS,
                         [block],
                         thread)) | 0;
@@ -1594,7 +1590,7 @@ export function createOle2Functions(env){
                 {
                     return converted;
                 }
-                writeGuid(out, target.guid);
+                guest.setGuid(out, target.guid);
                 return S_OK;
             },
         },
@@ -2019,14 +2015,14 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 guest.set32(out, 0);
-                const iid = guidAt(riid);
+                const iid = guest.guid(riid);
                 if (wholeAddress(outer) !== 0 && iid !== IID_IUNKNOWN)
                 {
                     return E_INVALIDARG;
                 }
                 const caches = env.dataCaches;
                 const object = caches?.create(wholeAddress(outer),
-                    (rclsid >>> 0) === 0 ? GUID_NULL : guidAt(rclsid));
+                    (rclsid >>> 0) === 0 ? GUID_NULL : guest.guid(rclsid));
                 if (!caches || !object)
                 {
                     return E_OUTOFMEMORY;
@@ -2058,8 +2054,8 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                return env.defaultHandlers.create(guidAt(rclsid), wholeAddress(outer), 0, 0,
-                    guidAt(riid),
+                return env.defaultHandlers.create(guest.guid(rclsid), wholeAddress(outer), 0, 0,
+                    guest.guid(riid),
                     wholeAddress(out), env.callerThread());
             },
         },
@@ -2084,8 +2080,8 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                return env.defaultHandlers.create(guidAt(rclsid), wholeAddress(outer), flags >>> 0,
-                    wholeAddress(factory), guidAt(riid), wholeAddress(out), env.callerThread());
+                return env.defaultHandlers.create(guest.guid(rclsid), outer, flags >>> 0,
+                    factory, guest.guid(riid), out, env.callerThread());
             },
         },
         // HGLOBAL OleGetIconOfClass(REFCLSID, LPOLESTR, BOOL): NULL on failure.

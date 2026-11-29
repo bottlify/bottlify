@@ -28,8 +28,7 @@
  */
 
 import {
-    GUID_NULL, GUID_SIZE, GUID_STRING_LENGTH, canonicalGuid, formatGuid, parseGuid, readGuid,
-    writeGuid,
+    GUID_NULL, GUID_SIZE, GUID_STRING_LENGTH, canonicalGuid, formatGuid, parseGuid,
 } from '../../../system/guid.js';
 import { HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ } from '../advapi32/registry.js';
 import { createStorageFunctions } from './storage.js';
@@ -272,14 +271,6 @@ const MAX_PROGID = 255;
 /**
  * @typedef {Object} OleHost
  * @property {import('../common/guest.js').Guest} guest
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process: a vtable's slots and an
- *     interface pointer written out are eight bytes.
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, value: number, length: number) => void} fillMemory
- *     Sets a range to one byte value in place, with no host buffer holding
- *     the pattern: the lengths are the program's, and a clear of a megabyte
- *     through writeMemory costs an allocation and two extra passes.
  * @property {() => any} currentThread  The record apartment state hangs on.
  * @property {OleHeap} heap             Where task memory comes from.
  * @property {() => import('../kernel32/moveable.js').GlobalMemory | undefined} [globalMemory]
@@ -546,7 +537,7 @@ export function createTaskAllocator({ heap, registry, vtables, guest }){
 export function createOleFunctions(host){
     const { guest } = host;
 
-    const width = pointerWidth(host.pointerSize ?? 4);
+    const width = pointerWidth(guest.pointerSize);
     /** An IStream::Seek's offset of zero, as the process's width passes it. */
     const noOffset = width.quadword(0);
     /** @param {any} value @param {(answer: any) => any} then */
@@ -902,8 +893,8 @@ export function createOleFunctions(host){
             {
                 return 0;
             }
-            writeGuid(host, block, clsid);
-            writeGuid(host, block + GUID_SIZE, IID_IPSFACTORYBUFFER);
+            guest.setGuid(block, clsid);
+            guest.setGuid(block + GUID_SIZE, IID_IPSFACTORYBUFFER);
             guest.set32(block + GUID_SIZE * 2, 0);
             const hr = (await (fromServer(clsid, block, block + GUID_SIZE, block + GUID_SIZE * 2,
                 thread) ?? REGDB_E_CLASSNOTREG)) | 0;
@@ -1303,7 +1294,7 @@ export function createOleFunctions(host){
             {
                 return;
             }
-            host.fillMemory(thread.oleRecord, 0, OLETLS_SIZE);
+            guest.fill(thread.oleRecord, 0, OLETLS_SIZE);
             guest.set32(teb + TEB_RESERVED_FOR_OLE, thread.oleRecord);
         }
         guest.set32(thread.oleRecord + OLETLS_FLAGS, flags);
@@ -1478,10 +1469,7 @@ export function createOleFunctions(host){
      * @param {number} guidPointer  Where a REFCLSID or REFIID argument points.
      * @returns {string | null}
      */
-    const guidAt = guidPointer=>{
-        const address = wholeAddress(guidPointer);
-        return address === 0 ? null : readGuid(host, address);
-    };
+    const guidAt = guidPointer=>(guidPointer === 0 ? null : guest.guid(guidPointer));
 
     /**
      * The apartment the calling thread is in, as CoGetApartmentType says it:
@@ -1591,7 +1579,7 @@ export function createOleFunctions(host){
                             {
                                 return E_INVALIDARG;
                             }
-                            writeGuid(host, out >>> 0, logicalThread(host.currentThread()));
+                            guest.setGuid(out, logicalThread(host.currentThread()));
                             return S_OK;
                         } },
                     { name: 'SetCurrentLogicalThreadId', argBytes: 8,
@@ -1812,7 +1800,7 @@ export function createOleFunctions(host){
             return E_OUTOFMEMORY;
         }
         guest.set32(factorySlot, 0);
-        writeGuid(host, factorySlot + OUT_SLOT, IID_ICLASSFACTORY);
+        guest.setGuid(factorySlot + OUT_SLOT, IID_ICLASSFACTORY);
         const served = fromServer(clsid, classId, factorySlot + OUT_SLOT, factorySlot, thread);
         if (served === null)
         {
@@ -1979,7 +1967,7 @@ export function createOleFunctions(host){
             {
                 return null;
             }
-            const clsid = readGuid(host, work);
+            const clsid = guest.guid(work);
             await callMethod(stream, SLOT_STREAM_SEEK,
                 [...noOffset, STREAM_SEEK_END, work + GUID_SIZE], thread);
             const size = guest.u32(work + GUID_SIZE);
@@ -2473,7 +2461,7 @@ export function createOleFunctions(host){
             methods: [
                 { name: 'GetUnmarshalClass', argBytes: 28,
                     invoke: (_object, [, , , , , out])=>{
-                        writeGuid(host, out >>> 0, CLSID_STD_MARSHAL);
+                        guest.setGuid(out, CLSID_STD_MARSHAL);
                         return S_OK;
                     } },
                 { name: 'GetMarshalSizeMax', argBytes: 28,
@@ -2545,7 +2533,7 @@ export function createOleFunctions(host){
                 methods: [
                     { name: 'GetUnmarshalClass', argBytes: 28,
                         invoke: (_object, [, , context, , , out])=>{
-                            writeGuid(host, out >>> 0, inProcess(context >>> 0)
+                            guest.setGuid(out, inProcess(context >>> 0)
                                 ? CLSID_IN_PROC_FREE_MARSHALER : CLSID_STD_MARSHAL);
                             return S_OK;
                         } },
@@ -2650,7 +2638,7 @@ export function createOleFunctions(host){
             const args = [riid, unknown, context, contextData, flags];
             let hr = (await callMethod(own, SLOT_MARSHAL_GET_UNMARSHAL_CLASS,
                 [...args, block], thread)) | 0;
-            const clsid = readGuid(host, block);
+            const clsid = guest.guid(block);
             if (hr >= 0 && canonicalGuid(clsid) !== canonicalGuid(CLSID_STD_MARSHAL))
             {
                 guest.set32(block + GUID_SIZE, 0);
@@ -3032,7 +3020,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeGuid(host, wholeAddress(out), logicalThread(host.currentThread()));
+                guest.setGuid(out, logicalThread(host.currentThread()));
                 return S_OK;
             },
         },
@@ -4372,7 +4360,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeGuid(host, wholeAddress(out), old);
+                guest.setGuid(out, old);
                 const root = host.hive?.root(HKEY_CLASSES_ROOT);
                 const key = root ? host.hive?.open(root, `CLSID\\${old}\\TreatAs`) : null;
                 const value = key ? host.hive?.getValue(key, '') : null;
@@ -4387,7 +4375,7 @@ export function createOleFunctions(host){
                 {
                     return S_FALSE;
                 }
-                writeGuid(host, wholeAddress(out), named);
+                guest.setGuid(out, named);
                 return S_OK;
             },
         },
@@ -4442,7 +4430,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeGuid(host, out, GUID_NULL);
+                guest.setGuid(out, GUID_NULL);
                 const progId = readOleString(wholeAddress(lpszProgID), MAX_PROGID);
                 const root = host.hive?.root(HKEY_CLASSES_ROOT);
                 const key = root && progId.length > 0
@@ -4462,7 +4450,7 @@ export function createOleFunctions(host){
                     }
                     text += String.fromCharCode(byte);
                 }
-                return writeGuid(host, out, text) ? S_OK : CO_E_CLASSSTRING;
+                return guest.setGuid(out, text) ? S_OK : CO_E_CLASSSTRING;
             },
         },
 
@@ -4637,7 +4625,7 @@ export function createOleFunctions(host){
                     {
                         hr = (await callMethod(own, SLOT_MARSHAL_GET_UNMARSHAL_CLASS,
                             [...args, block], thread)) | 0;
-                        if (hr >= 0 && canonicalGuid(readGuid(host, block))
+                        if (hr >= 0 && canonicalGuid(guest.guid(block))
                         !== canonicalGuid(CLSID_STD_MARSHAL))
                         {
                             guest.set32(block + GUID_SIZE, 0);
@@ -4781,10 +4769,10 @@ export function createOleFunctions(host){
                 }
                 if (clsid === null)
                 {
-                    writeGuid(host, wholeAddress(pclsid), GUID_NULL);
+                    guest.setGuid(pclsid, GUID_NULL);
                     return REGDB_E_IIDNOTREG;
                 }
-                writeGuid(host, wholeAddress(pclsid), clsid);
+                guest.setGuid(pclsid, clsid);
                 return S_OK;
             },
         },
@@ -4998,12 +4986,12 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeGuid(host, out, GUID_NULL);
+                guest.setGuid(out, GUID_NULL);
                 if (wholeAddress(lpsz) === 0)
                 {
                     return S_OK;
                 }
-                return writeGuid(host, out, readOleString(wholeAddress(lpsz)))
+                return guest.setGuid(out, readOleString(wholeAddress(lpsz)))
                     ? S_OK
                     : CO_E_CLASSSTRING;
             },
@@ -5024,12 +5012,12 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                writeGuid(host, out, GUID_NULL);
+                guest.setGuid(out, GUID_NULL);
                 if (wholeAddress(lpsz) === 0)
                 {
                     return S_OK;
                 }
-                return writeGuid(host, out, readOleString(wholeAddress(lpsz)))
+                return guest.setGuid(out, readOleString(wholeAddress(lpsz)))
                     ? S_OK
                     : E_INVALIDARG;
             },

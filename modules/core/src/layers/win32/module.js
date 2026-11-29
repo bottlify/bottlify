@@ -1188,11 +1188,6 @@ export function createWin32Module(){
                 memory.readBytes(address, length);
             const writeMemory = (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
                 memory.writeBytes(address, bytes);
-            // Clearing a recycled block is the one write whose length is the
-            // program's rather than a structure's, so it goes in without a host
-            // buffer to hold the pattern.
-            const fillMemory = (/** @type {number} */ address, /** @type {number} */ value,
-                /** @type {number} */ length)=>memory.fillBytes(address, value, length);
             /**
              * The guest's memory as every handler reads and writes it, in place
              * and at this process's pointer width (`common/guest.js`).
@@ -4340,7 +4335,7 @@ export function createWin32Module(){
                         zero: (address, bytes)=>{
                             if (!allocator.block(address)?.fresh)
                             {
-                                fillMemory(address, 0, bytes);
+                                guest.fill(address, 0, bytes);
                             }
                         },
                         /** @param {number} address */
@@ -6568,9 +6563,6 @@ export function createWin32Module(){
 
                 'ole32.dll': ()=>createOleFunctions({
                     guest,
-                    readMemory,
-                    writeMemory,
-                    pointerSize,
                     now: ()=>kernel.clock.wallClock(),
                     // Another library's export, as it is when called -- the
                     // clipboard, accelerators and the GDI deletions a medium's
@@ -6586,7 +6578,6 @@ export function createWin32Module(){
                         return thread ? bridge.answering(thread, ()=>entry.handler(args))
                             : entry.handler(args);
                     },
-                    fillMemory,
                     currentThread: ()=>kernel.currentThread(),
                     heap,
                     // An HGLOBAL a memory stream stands on is kernel32's, whose
