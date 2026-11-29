@@ -400,8 +400,6 @@
    "accessor dword": 1
   },
   "win32/mspatcha/functions.js": {
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 6,
    "string ansi": 1,
    "string wide": 1
   },

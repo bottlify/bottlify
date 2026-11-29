@@ -4978,7 +4978,7 @@ export function createWin32Module(){
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
                 'MSPATCHA.dll': ()=>createMspatchaFunctions({
-                    readMemory, writeMemory, readCString, readWideString,
+                    guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
                     files: volume,
