@@ -114,6 +114,24 @@ test('a call\'s sections and its wait come back with it', ()=>{
     assert.equal(calls[0].serial, 42);
 });
 
+test('guest memory past 4 GiB goes at its whole address', ()=>{
+    // A 64-bit process's buffer at 2^32 + x was sent at x, and played over
+    // whatever lay there.
+    const writer = createWriter();
+    writer.u8(OP.WROTE);
+    writer.u32(2);
+    writer.memory(2 ** 32 + 0x2000, new Uint8Array([1]));
+    writer.memory(0x7fff_ffff_f000, new Uint8Array([2]));
+    /** @type {any[]} */
+    const calls = [];
+    const { buffer, length } = writer.give();
+    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
+        calls.push(call);
+    }, length);
+    assert.deepEqual(calls[0].wrote.map((/** @type {any} */ one)=>one.address),
+        [2 ** 32 + 0x2000, 0x7fff_ffff_f000]);
+});
+
 test('a structure from one place goes by its shape, flat while it holds numbers only', ()=>{
     const writer = createWriter();
     const site = createSite();

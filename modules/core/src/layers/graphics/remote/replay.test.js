@@ -687,6 +687,37 @@ test('the mirror keeps what is written to it across its pages, and zero elsewher
     assert.equal(mirror.bytes(), 2 * 0x10000, 'the two 64 KiB pages the write reached');
 });
 
+test('the mirror holds and watches a 64-bit process\'s memory past 4 GiB apart from the same'
+    + ' place below it', ()=>{
+    // It cut an address to its low dword: a buffer at 2^32 + x was mirrored
+    // on the page of one at x, and its writes, past the stamps' end, were
+    // never watched.
+    const mirror = createMirror();
+    const low = 0x1ff80;
+    const high = 2 ** 32 + low;
+    const lowWatch = mirror.watch(low, 0x200);
+    const highWatch = mirror.watch(high, 0x200);
+    mirror.write(low, Uint8Array.of(1, 2, 3));
+    assert.deepEqual(highWatch.take(high, 0x200), [], 'a write below 4 GiB is not one above');
+    assert.deepEqual(lowWatch.take(low, 0x200), [low >>> 12]);
+    mirror.write(high + 0x7e, Uint8Array.of(4, 5, 6, 7));
+    assert.deepEqual(highWatch.take(high, 0x200),
+        [Math.floor(high / 4096), Math.floor(high / 4096) + 1],
+        'the two pages past 4 GiB the write reached, by their whole numbers');
+    assert.deepEqual(lowWatch.take(low, 0x200), []);
+    assert.deepEqual([...mirror.read(low, 3)], [1, 2, 3]);
+    assert.deepEqual([...mirror.read(high, 3)], [0, 0, 0]);
+    assert.deepEqual([...mirror.window(high + 0x7e, 4)], [4, 5, 6, 7]);
+    assert.deepEqual([...mirror.read(high + 0x7c, 8)], [0, 0, 4, 5, 6, 7, 0, 0],
+        'read across the page edge past 4 GiB');
+    mirror.hold(high, 0x200);
+    mirror.settle();
+    mirror.settle();
+    mirror.settle();
+    assert.deepEqual([...mirror.read(high + 0x7e, 4)], [4, 5, 6, 7], 'held past 4 GiB');
+    assert.deepEqual([...mirror.read(low, 3)], [0, 0, 0], 'the page below, not held, let go');
+});
+
 test('the mirror lets go of a page no hold lies on and no write reached since the settle before'
     + ' the last, and keeps one a hold lies on however long ago it was written', ()=>{
     const mirror = createMirror();
@@ -1523,9 +1554,9 @@ test('a mirror says what it holds of the heap: its pages, the pages kept to be m
         'nothing written: nothing held');
     mirror.write(0x1fff0, new Uint8Array(0x20));
     mirror.write(0x50000, Uint8Array.of(1));
-    // The stamps grow to whole 64 KiB pages of 4 KiB stamps, 4096 at least: 4 bytes each, and
-    // one large stamp for each sixteen.
-    const stampBytes = 4096 * 4 + 256 * 4;
+    // Each MiB written has its 256 4 KiB pages' stamps and its sixteen 64 KiB pages' latest,
+    // 4 bytes each.
+    const stampBytes = (256 + 16) * 4;
     assert.deepEqual(mirror.figures(), { held: 3 * 0x10000 + stampBytes, pages: 3, spare: 0,
         stampBytes, reached: 3 * 0x10000 });
     mirror.settle();

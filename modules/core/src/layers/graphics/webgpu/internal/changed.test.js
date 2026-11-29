@@ -299,8 +299,9 @@ const pagesWatch = (base, length)=>{
             /** @param {number} address @param {number} bytes */
             take(address, bytes){
                 const pages = [];
-                const last = Math.min((address + bytes - 1) >>> 12, (base + length - 1) >>> 12);
-                for (let page = address >>> 12; page <= last; page++)
+                const last = Math.min(Math.floor((address + bytes - 1) / 4096),
+                    Math.floor((base + length - 1) / 4096));
+                for (let page = Math.floor(address / 4096); page <= last; page++)
                 {
                     if (written.delete(page))
                     {
@@ -361,4 +362,15 @@ test('written spans end at the buffer\'s end when a draw names bytes past it', (
     const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
     one.write(base >>> 12);
     assert.deepEqual(writtenSpans(marked, base, length, 0, 120), [0, 60]);
+});
+
+test('written spans of a buffer past 4 GiB are its own pages, by their whole numbers', ()=>{
+    // A 64-bit process's buffer: its pages were cut to their low dword's and
+    // matched no page the watch answered.
+    const base = 2 ** 32 + 0x400100;
+    const length = 0x3000;
+    const one = pagesWatch(base, length);
+    const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
+    one.write(Math.floor(base / 4096) + 1);
+    assert.deepEqual(writtenSpans(marked, base, length, 0, length), [0xf00, 0x1f00]);
 });

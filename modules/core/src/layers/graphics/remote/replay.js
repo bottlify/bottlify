@@ -2869,11 +2869,15 @@ export function playedOverMirror(make, { write, borrow } = {}){
  * for it.
  */
 export function createMirror(){
-    const SHIFT = 16;
-    const SIZE = 1 << SHIFT;
+    const SIZE = 0x10000;
     /** Pages let go, kept to be made again rather than allocated: at most this many. */
     const SPARE = 64;
-    /** @type {Map<number, Uint8Array>} */
+    /**
+     * The pages by number, an address over `SIZE` whole: a 64-bit process's
+     * memory lies past 4 GiB as well as below it.
+     *
+     * @type {Map<number, Uint8Array>}
+     */
     const pages = new Map();
     /** @type {Uint8Array[]} */
     const spare = [];
@@ -2881,8 +2885,8 @@ export function createMirror(){
     const holds = new Map();
     /** @param {number} address @param {number} length @param {number} by */
     const holdOver = (address, length, by)=>{
-        const last = (address + Math.max(length, 1) - 1) >>> SHIFT;
-        for (let page = address >>> SHIFT; page <= last; page++)
+        const last = Math.floor((address + Math.max(length, 1) - 1) / SIZE);
+        for (let page = Math.floor(address / SIZE); page <= last; page++)
         {
             const count = (holds.get(page) ?? 0) + by;
             if (count > 0)
@@ -2898,31 +2902,26 @@ export function createMirror(){
     /** The write count at the last two settles, the older first. */
     const settled = [0, 0];
     /**
-     * Each 4 KiB page's last write, numbered from 1, and each 64 KiB page's
-     * latest of its pages': a watch looks at a 64 KiB page's own only when
-     * that has moved since it last looked at all of them. A draw reaches
-     * hundreds of a buffer's pages, nearly always none of them written since
-     * the draw before. Grown to the highest page written.
+     * The write stamps of each MiB ever written, by its number: each of its
+     * 4 KiB pages' last write, numbered from 1, and from `LATEST` on each of
+     * its 64 KiB pages' latest, so a watch looks at a 64 KiB page's sixteen
+     * only when that has moved since it last looked at all of them. A draw
+     * reaches hundreds of a buffer's pages, nearly always none of them
+     * written since the draw before. Kept by MiB rather than in one array
+     * over the address space, which a 64-bit process's memory past 4 GiB
+     * would make most of it, and by MiB rather than by 64 KiB page so a draw
+     * finds a buffer's stamps once a MiB.
+     *
+     * @type {Map<number, Uint32Array>}
      */
-    let stamps = new Uint32Array(0);
-    let largeStamps = new Uint32Array(0);
+    const stamps = new Map();
+    /** Where in a MiB's stamps its 64 KiB pages' latest begin. */
+    const LATEST = 256;
+    /** How many 64 KiB pages were ever written. */
+    let reached = 0;
     let stamp = 0;
-    /** @param {number} last  the highest page a write reaches */
-    const stampsTo = last=>{
-        if (last < stamps.length)
-        {
-            return;
-        }
-        // Whole 64 KiB pages, so each 4 KiB page has a stamp for its 64 KiB one.
-        const length = Math.min(1 << 20,
-            (Math.max(last + 1, stamps.length * 2, 1 << 12) + 15) & ~15);
-        const grown = new Uint32Array(length);
-        grown.set(stamps);
-        stamps = grown;
-        const large = new Uint32Array(length >>> 4);
-        large.set(largeStamps);
-        largeStamps = large;
-    };
+    /** The latest write to a 64 KiB page, 0 for none. @param {number} page */
+    const latestOf = page=>stamps.get(Math.floor(page / 16))?.[LATEST + page % 16] ?? 0;
     /** @param {number} page */
     const pageOf = page=>{
         let bytes = pages.get(page);
@@ -2936,23 +2935,39 @@ export function createMirror(){
     return {
         /** @param {number} address @param {Uint8Array} bytes */
         write(address, bytes){
-            const first = address >>> 12;
-            const last = (address + bytes.length - 1) >>> 12;
-            if (bytes.length > 0 && last >= first)
+            if (bytes.length > 0)
             {
                 stamp++;
-                stampsTo(last);
-                stamps.fill(stamp, first, last + 1);
-                largeStamps.fill(stamp, first >>> 4, (last >>> 4) + 1);
+                const first = Math.floor(address / 0x1000);
+                const last = Math.floor((address + bytes.length - 1) / 0x1000);
+                const lastMiB = Math.floor(last / 256);
+                for (let mib = Math.floor(first / 256); mib <= lastMiB; mib++)
+                {
+                    let own = stamps.get(mib);
+                    if (!own)
+                    {
+                        own = new Uint32Array(LATEST + 16);
+                        stamps.set(mib, own);
+                    }
+                    const base = mib * 256;
+                    const low = Math.max(first, base) - base;
+                    const high = Math.min(last, base + 255) - base;
+                    own.fill(stamp, low, high + 1);
+                    for (let large = low >>> 4; large <= high >>> 4; large++)
+                    {
+                        reached += own[LATEST + large] === 0 ? 1 : 0;
+                        own[LATEST + large] = stamp;
+                    }
+                }
             }
             let done = 0;
             while (done < bytes.length)
             {
-                const at = (address + done) >>> 0;
-                const offset = at & (SIZE - 1);
+                const at = address + done;
+                const offset = at % SIZE;
                 const take = Math.min(SIZE - offset, bytes.length - done);
                 // Most writes lie in one page: set whole, no view of a part.
-                pageOf(at >>> SHIFT).set(take === bytes.length ? bytes
+                pageOf((at - offset) / SIZE).set(take === bytes.length ? bytes
                     : bytes.subarray(done, done + take), offset);
                 done += take;
             }
@@ -2966,8 +2981,9 @@ export function createMirror(){
          * @returns {{ take: (from: number, bytes: number) => number[] }}
          */
         watch(address, length){
-            const first = address >>> 12;
-            const end = (address + Math.max(length, 1) - 1) >>> 12;
+            const first = Math.floor(address / 0x1000);
+            const end = Math.floor((address + Math.max(length, 1) - 1) / 0x1000);
+            const firstLarge = Math.floor(first / 16);
             /** The stamp of each page of the range when this watch last took it. */
             const seen = new Uint32Array(end - first + 1);
             /**
@@ -2975,41 +2991,50 @@ export function createMirror(){
              * its pages in the range: one whose stamp still says that has
              * nothing new.
              */
-            const looked = new Uint32Array((end >>> 4) - (first >>> 4) + 1);
+            const looked = new Uint32Array(Math.floor(end / 16) - firstLarge + 1);
             return {
                 take(from, bytes){
                     /** @type {number[]} */
                     const taken = [];
-                    const low = Math.max(first, from >>> 12);
-                    // Nothing was ever written past the stamps' end.
-                    const high = Math.min(end, (from + Math.max(bytes, 1) - 1) >>> 12,
-                        stamps.length - 1);
-                    if (high < low)
+                    const low = Math.max(first, Math.floor(from / 0x1000));
+                    const high = Math.min(end,
+                        Math.floor((from + Math.max(bytes, 1) - 1) / 0x1000));
+                    const lastMiB = Math.floor(high / 256);
+                    for (let mib = Math.floor(low / 256); mib <= lastMiB; mib++)
                     {
-                        return taken;
-                    }
-                    for (let large = low >>> 4; large <= high >>> 4; large++)
-                    {
-                        const now = largeStamps[large];
-                        if (now === looked[large - (first >>> 4)])
+                        const own = stamps.get(mib);
+                        // Never written: nothing to take.
+                        if (own === undefined)
                         {
                             continue;
                         }
-                        const lowHere = Math.max(low, large << 4);
-                        const highHere = Math.min(high, (large << 4) + 15);
-                        for (let page = lowHere; page <= highHere; page++)
+                        const base = mib * 256;
+                        const lowHere = Math.max(low, base) - base;
+                        const highHere = Math.min(high, base + 255) - base;
+                        for (let large = lowHere >>> 4; large <= highHere >>> 4; large++)
                         {
-                            const at = stamps[page];
-                            if (at !== 0 && at !== seen[page - first])
+                            const now = own[LATEST + large];
+                            const at = mib * 16 + large - firstLarge;
+                            if (now === looked[at])
                             {
-                                seen[page - first] = at;
-                                taken.push(page);
+                                continue;
                             }
-                        }
-                        if (lowHere === Math.max(first, large << 4)
-                            && highHere === Math.min(end, (large << 4) + 15))
-                        {
-                            looked[large - (first >>> 4)] = now;
+                            const lowPage = Math.max(lowHere, large << 4);
+                            const highPage = Math.min(highHere, (large << 4) + 15);
+                            for (let page = lowPage; page <= highPage; page++)
+                            {
+                                const written = own[page];
+                                if (written !== 0 && written !== seen[base + page - first])
+                                {
+                                    seen[base + page - first] = written;
+                                    taken.push(base + page);
+                                }
+                            }
+                            if (base + lowPage === Math.max(first, base + (large << 4))
+                                && base + highPage === Math.min(end, base + (large << 4) + 15))
+                            {
+                                looked[at] = now;
+                            }
                         }
                     }
                     return taken;
@@ -3039,7 +3064,7 @@ export function createMirror(){
             const before = settled[0];
             for (const [page, bytes] of pages)
             {
-                if (largeStamps[page] <= before && !holds.has(page))
+                if (latestOf(page) <= before && !holds.has(page))
                 {
                     pages.delete(page);
                     if (spare.length < SPARE)
@@ -3058,23 +3083,22 @@ export function createMirror(){
          * the pages kept to be made again, and the stamps; `held` is all of it.
          */
         figures: ()=>{
-            const stampBytes = stamps.byteLength + largeStamps.byteLength;
+            const stampBytes = stamps.size * (LATEST + 16) * 4;
             return { held: (pages.size + spare.length) * SIZE + stampBytes,
-                pages: pages.size, spare: spare.length, stampBytes,
-                reached: largeStamps.reduce((sum, at)=>sum + (at !== 0 ? SIZE : 0), 0) };
+                pages: pages.size, spare: spare.length, stampBytes, reached: reached * SIZE };
         },
         /** The bytes of every 64 KiB page ever written: what it would hold if it let go of none. */
-        reached: ()=>largeStamps.reduce((sum, at)=>sum + (at !== 0 ? SIZE : 0), 0),
+        reached: ()=>reached * SIZE,
         /** @param {number} address @param {number} length @returns {Uint8Array} */
         read(address, length){
             const out = new Uint8Array(length);
             let done = 0;
             while (done < length)
             {
-                const at = (address + done) >>> 0;
-                const offset = at & (SIZE - 1);
+                const at = address + done;
+                const offset = at % SIZE;
                 const take = Math.min(SIZE - offset, length - done);
-                const page = pages.get(at >>> SHIFT);
+                const page = pages.get((at - offset) / SIZE);
                 if (page)
                 {
                     out.set(page.subarray(offset, offset + take), done);
@@ -3091,9 +3115,8 @@ export function createMirror(){
          * @param {number} address @param {number} length @returns {Uint8Array}
          */
         window(address, length){
-            const at = address >>> 0;
-            const offset = at & (SIZE - 1);
-            const page = offset + length <= SIZE ? pages.get(at >>> SHIFT) : undefined;
+            const offset = address % SIZE;
+            const page = offset + length <= SIZE ? pages.get((address - offset) / SIZE) : undefined;
             return page ? page.subarray(offset, offset + length) : this.read(address, length);
         },
     };

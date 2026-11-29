@@ -525,12 +525,14 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             at += 10;
         },
         /**
-         * Guest memory: its address and its bytes.
+         * Guest memory: its address, whole as two dwords (a 64-bit
+         * process's memory lies past 4 GiB too), and its bytes.
          *
          * @param {number} address @param {Uint8Array} data
          */
         memory(address, data){
-            u32(address);
+            u32(address % 2 ** 32);
+            u32(Math.floor(address / 2 ** 32));
             typed(data);
         },
         /** Whether anything has been written since the last `give` or `published`. */
@@ -832,7 +834,7 @@ export function createReader({ ref, service, owned = false }){
         const out = new Array(count);
         for (let index = 0; index < count; index++)
         {
-            const address = u32();
+            const address = u32() + u32() * 2 ** 32;
             at++;
             out[index] = { address, bytes: /** @type {Uint8Array} */ (typed()) };
         }

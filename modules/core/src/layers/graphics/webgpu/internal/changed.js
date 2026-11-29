@@ -273,8 +273,9 @@ export class PageMarks
  * @param {number} base @param {number} length @param {boolean} [all]
  */
 export const pageMarksOf = (base, length, all = false)=>{
-    const first = base >>> 12;
-    return new PageMarks(first, length > 0 ? ((base + length - 1) >>> 12) - first + 1 : 0, all);
+    const first = Math.floor(base / 4096);
+    return new PageMarks(first,
+        length > 0 ? Math.floor((base + length - 1) / 4096) - first + 1 : 0, all);
 };
 
 /**
@@ -320,8 +321,9 @@ export function writtenSpans(tracked, base, length, from, reach){
     {
         return spans;
     }
-    const last = (base + to - 1) >>> 12;
-    for (let page = dirty.find((base + from) >>> 12, last, true); page >= 0;)
+    // Page numbers whole, as the watch answers them: a buffer may lie past 4 GiB.
+    const last = Math.floor((base + to - 1) / 4096);
+    for (let page = dirty.find(Math.floor((base + from) / 4096), last, true); page >= 0;)
     {
         const clear = dirty.find(page, last, false);
         const end = clear < 0 ? last : clear - 1;

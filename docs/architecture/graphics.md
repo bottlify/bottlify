@@ -46,7 +46,8 @@ flowchart TB
   the bytes at those same moments, so the picture comes out the same wherever Direct3D draws.
 - **What the graphics thread keeps of the program's memory.** Each twin reads the bytes it was
   sent out of a mirror of guest memory in 64 KiB pages (`remote/replay.js` `createMirror`),
-  which keeps a page only while memory the twin holds lies on it - a resource's storage it
+  addressed whole as the wire sends an address (a 64-bit process's memory past 4 GiB is its
+  own, not the low dword's page), which keeps a page only while memory the twin holds lies on it - a resource's storage it
   allocated, a DirectDraw surface Direct3D 7 described to it - or while a write reached it in the
   last two batches; every other page is let go between batches. A resource's bytes are read at a
   later batch than the one that sent them (a buffer unlocked at load and drawn from later, a target
