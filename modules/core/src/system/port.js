@@ -42,6 +42,10 @@
  *     The bytes where they lie, until anything else runs.
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
+ * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
+ * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
+ *     the memory layer's indivisible swap; accessors over memory no other
+ *     executor shares have neither, and a plain read and write are the same there
  */
 
 /**
@@ -91,6 +95,12 @@
  *     there faults at its first chunk, before the rest is made.
  * @property {(to: number, from: number, length: number) => void} copy
  *     Guest bytes moved within the guest, ranges overlapping or not.
+ * @property {(address: number) => number} load32
+ *     A dword read in order after the store it finds, against the guest's
+ *     threads on other executors: a word a routine publishes with `xchg`.
+ * @property {(address: number, expected: number, value: number) => number} compareExchange32
+ *     The dword replaced by `value` if it holds `expected`, indivisible against
+ *     the guest's threads on other executors; answers what it held.
  */
 
 /** One word a float is reinterpreted through: nothing runs between its write and its read. */
@@ -231,6 +241,15 @@ export function createPort(memory, pointerSize = 4){
         // The memory layer's read is a copy already, so the source is read
         // whole before the destination is written: an overlap moves as memmove.
         copy: (to, from, length)=>writeBytes(to, memory.readBytes(from, length)),
+        load32: memory.loadU32 ?? readU32,
+        compareExchange32: memory.compareExchangeU32 ?? ((address, expected, value)=>{
+            const was = readU32(address);
+            if (was === expected >>> 0)
+            {
+                writeU32(address, value);
+            }
+            return was;
+        }),
     };
     return port;
 }

@@ -437,6 +437,7 @@ test('OPENGL32 is bound entirely, and nothing is made until a program calls it',
             create: name=>{
                 made.push(name);
                 return createOpengl({
+                    guest: box.services.guest,
                     readMemory: box.services.readMemory,
                     writeMemory: box.services.writeMemory,
                 });
@@ -477,6 +478,7 @@ test('GDI32 and OPENGL32 negotiate over one runtime, not two', ()=>{
             create: name=>{
                 made.push(name);
                 return createOpengl({
+                    guest: box.services.guest,
                     readMemory: box.services.readMemory,
                     writeMemory: box.services.writeMemory,
                 });
@@ -516,6 +518,7 @@ test('a gl entry point declares that it never sets the last error of the thread'
         scratches: testScratch,
         graphics: {
             create: ()=>createOpengl({
+                guest: box.services.guest,
                 readMemory: box.services.readMemory,
                 writeMemory: box.services.writeMemory,
             }),

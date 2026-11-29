@@ -10,6 +10,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createOpengl } from './exports.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @returns {any} */
 function fixture(){
@@ -62,6 +63,7 @@ test('the integer attribute forms fill what they lack with (0, 0, 1), and read t
     + 'their types', ()=>{
     const bytes = new Uint8Array(0x1000);
     const opengl = createOpengl({
+        guest: portOver(bytes),
         readMemory: (/** @type {number} */ at, /** @type {number} */ n)=>bytes.subarray(at, at + n),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ v)=>bytes.set(v, at),
         screen: ()=>({ width: 4, height: 4 }),

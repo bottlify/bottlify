@@ -955,6 +955,7 @@ export function createGraphicsModule(){
                     // Present does: on the guest's clock, the thread stopped.
                     now: config?.guestNow,
                     waitUntil: config?.waitUntil,
+                    guest: services.guest,
                     readMemory: services.readMemory,
                     windowMemory: services.windowMemory,
                     // A context's command ring read where it lies.

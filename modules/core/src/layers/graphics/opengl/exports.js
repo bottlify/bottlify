@@ -408,6 +408,7 @@ const LIST_TYPES = new Map([
 
 /**
  * @typedef {Object} OpenglServices
+ * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number, length: number) => Uint8Array} readMemory
  * @property {(address: number, length: number) => Uint8Array} [windowMemory]
  *           The bytes themselves rather than a copy, valid only until the
@@ -741,21 +742,11 @@ export function createOpengl(services){
         // Pages of their own: the routines write them on every call.
         const block = (span + RING_PAGE - 1) & ~(RING_PAGE - 1);
         const ring = block + RING_PAGE;
-        services.writeMemory(block, new Uint8Array(RING_PAGE));
-        placeCommandRing(block, ring, services.writeMemory);
-        /** @param {number} address @param {number} words */
-        const readWords = (address, words)=>{
-            const bytes = windowMemory(address >>> 0, words * 4);
-            return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
-        };
+        services.guest.fill(block, 0, RING_PAGE);
+        placeCommandRing(block, ring, services.guest);
         const reader = createCommandReader({
-            block, ring, readWords,
+            block, ring, guest: services.guest,
             shared: services.sharedMemory,
-            readWord: address=>readWords(address, 1)[0],
-            writeMemory: services.writeMemory,
-            fillMemory: services.fillMemory,
-            compareExchangeU32: services.compareExchangeU32,
-            loadU32: services.loadU32,
             take: records=>{
                 const calls = context.commands(records);
                 ringCalls += calls;

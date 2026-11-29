@@ -80,7 +80,7 @@ import { readGuid } from '../../../system/guid.js';
 import { cursorMoved } from './d3d8.js';
 import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import {
-    createShadow, settledAfter, HOST_MIRRORS, appendCommand, guestWords, createLevelLocks,
+    createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
     levelIndex,
 } from './shadow.js';
 import { compiledAt, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
@@ -3207,7 +3207,7 @@ export function createDirect3D9Seam(
      * would only have written into the ring, a host's call from driven steps
      * makes in place (`answerInPlace`). Not the draws, which may wait.
      */
-    const words = guestWords(memory);
+    const words = memory.guest;
     /** @type {Record<string, (call: number[]) => number | undefined>} */
     const IN_PLACE = Object.fromEntries(Object.entries(COMMANDS).filter(([name, shape])=>
         !shape.draws && !shape.self && (!(name in COMMAND_MIRRORS) || name in HOST_COMMAND_MIRRORS))
@@ -3698,13 +3698,8 @@ export function createDirect3D9Seam(
             const shadow = createShadow({
                 ringBytes,
                 allocate,
-                readMemory: memory.windowMemory ?? memory.readMemory,
+                guest: memory.guest,
                 shared: memory.sharedMemory,
-                readU32: memory.readU32,
-                writeMemory: memory.writeMemory,
-                fillMemory: memory.fillMemory,
-                compareExchangeU32: memory.compareExchangeU32,
-                loadU32: memory.loadU32,
                 device: held.device,
                 divergence,
                 phases,

@@ -171,6 +171,7 @@ function model(){
         i16: at=>unsigned(at, 2) << 16 >> 16,
         /** @param {number} at */
         u32: at=>unsigned(at, 4),
+        load32: (/** @type {number} */ at)=>unsigned(at, 4),
         /** @param {number} at */
         i32: at=>unsigned(at, 4) | 0,
         /** @param {number} at */
@@ -196,6 +197,19 @@ function model(){
         set16: (at, value)=>write(at, le(value & 0xffff, 2)),
         /** @param {number} at @param {number} value */
         set32: (at, value)=>write(at, le(value >>> 0, 4)),
+        /**
+         * What the word held; replaced only where it held `expected`.
+         *
+         * @param {number} at @param {number} expected @param {number} value
+         */
+        compareExchange32: (at, expected, value)=>{
+            const was = unsigned(at, 4);
+            if (was === expected >>> 0)
+            {
+                write(at, le(value >>> 0, 4));
+            }
+            return was;
+        },
         /** @param {number} at @param {bigint} value */
         set64: (at, value)=>write(at, le64(value)),
         /** @param {number} at @param {number} value */
@@ -227,9 +241,9 @@ function model(){
 }
 
 const READS = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'f32', 'f64', 'ptr',
-    'snapshot', 'view'];
+    'snapshot', 'view', 'load32'];
 const WRITES = ['set8', 'set16', 'set32', 'set64', 'setF32', 'setF64', 'setPtr', 'set32s',
-    'setBytes', 'fill', 'copy'];
+    'setBytes', 'fill', 'copy', 'compareExchange32'];
 
 /**
  * An address at a region's edge or inside it, or in a gap, unaligned as often
@@ -296,26 +310,31 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                 const length = 1 + next() % 24;
                 const value = next() * (next() % 2 ? 1 : -1);
                 /** @type {any[]} */
-                const args = op === 'set64' ? [at, BigInt(value) << 16n | BigInt(next())]
-                    : op === 'setF32' || op === 'setF64' ? [at, value / 3]
-                        : op === 'set32s' ? [at, Array.from({ length: 1 + length % 4 }, next)]
-                            : op === 'setBytes' ? [at, Uint8Array.from({ length }, next)]
-                                : op === 'fill' ? [at, value, length]
-                                    : op === 'copy' ? [at, addressOf(next, width), length]
-                                        : op === 'snapshot' || op === 'view' ? [at, length]
-                                            : writing ? [at, value] : [at];
+                // A swap that finds what it expects half the time, and writes then.
+                const held = answer(()=>reference.u32(at));
+                const expected = typeof held === 'number' && next() % 2 === 0 ? held : next();
+                const args = op === 'compareExchange32' ? [at, expected, value]
+                    : op === 'set64' ? [at, BigInt(value) << 16n | BigInt(next())]
+                        : op === 'setF32' || op === 'setF64' ? [at, value / 3]
+                            : op === 'set32s' ? [at, Array.from({ length: 1 + length % 4 }, next)]
+                                : op === 'setBytes' ? [at, Uint8Array.from({ length }, next)]
+                                    : op === 'fill' ? [at, value, length]
+                                        : op === 'copy' ? [at, addressOf(next, width), length]
+                                            : op === 'snapshot' || op === 'view' ? [at, length]
+                                                : writing ? [at, value] : [at];
                 m.told.length = 0;
                 const got = answer(()=>/** @type {any} */ (port)[op](...args));
-                const expected = answer(()=>ref[op](...args));
+                const want = answer(()=>ref[op](...args));
                 const label = `seed ${seed} step ${step}: ${op}(${args.map(String).join(', ')})`;
-                assert.deepEqual(got, expected, label);
+                assert.deepEqual(got, want, label);
                 // What a write left, a faulting one most of all: nothing of it, as the processor.
                 for (let byte = at; byte < (writing ? at + 32 : at); byte++)
                 {
                     assert.equal(answer(()=>port.u8(byte)), answer(()=>reference.u8(byte)),
                         `${label}: the byte at ${byte} after it`);
                 }
-                if (writing && typeof got !== 'string')
+                if (writing && typeof got !== 'string'
+                    && !(op === 'compareExchange32' && got !== expected >>> 0))
                 {
                     // A write over code, in part too, by the path the translator hears;
                     // all else by the data path.

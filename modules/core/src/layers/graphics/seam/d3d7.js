@@ -461,11 +461,8 @@ export function createDirect3D7Seam(
         const shadow = createShadow({
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),
-            readMemory: memory.windowMemory ?? memory.readMemory,
+            guest: memory.guest,
             shared: memory.sharedMemory,
-            readU32: memory.readU32,
-            writeMemory: memory.writeMemory,
-            fillMemory: memory.fillMemory,
             device: legacy ? withoutStates(device, legacy.answersFor) : device,
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',

@@ -39,6 +39,7 @@ import { BUFFER, SHADOW, VERTEX_BUFFER7 } from './block.js';
 import { commandCode } from './routines/command.js';
 import { lock7Code, unlockCode } from './routines/locks.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { portThrough } from '../../memory/pointers.fixture.js';
 
 const PROGRAM = 0x8000;
 const LOCK = 0x9000;
@@ -259,7 +260,7 @@ function direct(steps){
 function guest(steps){
     const { host, allocate, readMemory, writeMemory, readU32, device, buffer, reads } = machine();
     const shadow = createShadow({
-        allocate, readMemory, readU32, writeMemory, device,
+        allocate, guest: portThrough(readMemory, writeMemory), device,
         commands: { take: records=>device.commands(records,
             D3D7_COMMANDS.commandObjects(records, pointer=>(pointer === BUFFER_IF
                 ? buffer : null))) },
