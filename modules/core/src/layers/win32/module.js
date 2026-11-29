@@ -6015,9 +6015,9 @@ export function createWin32Module(){
                 // still be able to load.
                 // The proxy settings a browser reads, and a client that sends
                 // nothing: WinINet's transport is the embedder's, WinHTTP has none.
-                'WINHTTP.dll': ()=>createWinhttpFunctions({ readMemory, writeMemory,
+                'WINHTTP.dll': ()=>createWinhttpFunctions({ guest,
                     setLastError: setError, divergence: config?.divergence }),
-                'dhcpcsvc.dll': ()=>createDhcpFunctions({ writeMemory }),
+                'dhcpcsvc.dll': ()=>createDhcpFunctions({ guest }),
 
                 'WININET.dll': ()=>createWininetFunctions({
                     readMemory, writeMemory, readCString, setLastError: setError,

@@ -26,8 +26,8 @@
  * a real one to the program, and far harder to explain later.
  */
 
-import { URL_COMPONENTS, buildUrl, crackUrl, createUrl, defaultPort, schemeNumber }
-    from './url.js';
+import { URL_COMPONENTS as URL_COMPONENTS_LAYOUT, buildUrl, crackUrl, createUrl, defaultPort,
+    schemeNumber } from './url.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createCookieJar } from './cookies.js';
 import { parseInternetTime } from './time.js';
@@ -354,6 +354,8 @@ const MAX_TEXT = 8192;
 
 const TRUE = 1;
 const FALSE = 0;
+/** URL_COMPONENTS at 4 bytes until this file reads guest memory at the process's width. */
+const URL_COMPONENTS = URL_COMPONENTS_LAYOUT.at(4);
 
 /**
  * @typedef {Object} HttpResponse

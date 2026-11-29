@@ -22,9 +22,8 @@
  * with a made-up response.
  */
 
-import { crackUrl } from '../wininet/url.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
+import { struct } from '../../../system/layout.js';
+import { URL_COMPONENTS, crackUrl } from '../wininet/url.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -45,10 +44,12 @@ const AUTOPROXY_CONFIG_URL = 0x2;
 /** WINHTTP_INVALID_STATUS_CALLBACK. */
 const INVALID_STATUS_CALLBACK = 0xffffffff;
 
-/** URL_COMPONENTS (WinHTTP's is WinINet's layout), and WinHTTP's own scheme numbers. */
-const URL = Object.freeze({ SIZE: 60, scheme: 4, schemeLength: 8, nScheme: 12, host: 16,
-    hostLength: 20, port: 24, user: 28, userLength: 32, password: 36, passwordLength: 40,
-    path: 44, pathLength: 48, extra: 52, extraLength: 56 });
+/** WINHTTP_CURRENT_USER_IE_PROXY_CONFIG and WINHTTP_PROXY_INFO as winhttp.h declares them. */
+const IE_PROXY_CONFIG = struct([['fAutoDetect', 'u32'], ['lpszAutoConfigUrl', 'ptr'],
+    ['lpszProxy', 'ptr'], ['lpszProxyBypass', 'ptr']]);
+const PROXY_INFO = struct([['dwAccessType', 'u32'], ['lpszProxy', 'ptr'],
+    ['lpszProxyBypass', 'ptr']]);
+/** WinHTTP's own scheme numbers. */
 const SCHEMES = Object.freeze({ http: 1, https: 2 });
 
 /** The names an HTTP date gives the days of the week (SYSTEMTIME's 0 Sunday) and months. */
@@ -64,57 +65,20 @@ const MAX_URL = 0x8000;
 
 /**
  * @typedef {Object} WinhttpHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
 /** @param {WinhttpHost} host */
 export function createWinhttpFunctions(host){
-    /** @param {number} address */
-    const dword = address=>{
-        const bytes = host.readMemory(wholeAddress(address), 4);
-        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-    };
-    /** @param {number} address @param {number} value */
-    const setDword = (address, value)=>{
-        const out = new Uint8Array(4);
-        new DataView(out.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), out);
-    };
-    /** @param {number} address @param {number} value */
-    const setWord = (address, value)=>host.writeMemory(wholeAddress(address),
-        Uint8Array.of(value & 0xff, (value >>> 8) & 0xff));
+    const { guest } = host;
+    const URL = URL_COMPONENTS.at(guest.pointerSize);
     /** @param {number} code @param {number} [value] */
     const fail = (code, value = 0)=>{
         host.setLastError(code);
         return value;
     };
-    /**
-     * UTF-16 text: `count` characters, or up to the terminator when it is 0.
-     *
-     * @param {number} address @param {number} [count]
-     */
-    const readWide = (address, count = 0)=>{
-        let text = '';
-        for (let at = 0; at < (count || MAX_URL); at++)
-        {
-            const bytes = host.readMemory(wholeAddress(address) + at * 2, 2);
-            const unit = bytes[0] | bytes[1] << 8;
-            if (unit === 0 && count === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(unit);
-        }
-        return text;
-    };
-    /** @param {number} address @param {string} text */
-    const writeWide = (address, text)=>{
-        host.writeMemory(wholeAddress(address), utf16z(text));
-    };
-
     /**
      * @typedef {{ kind: 'session' | 'connect' | 'request' | 'resolver', parent: number,
      *     callback: number }} WinhttpHandle
@@ -184,11 +148,11 @@ export function createWinhttpFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([config])=>{
-                if (wholeAddress(config) === 0)
+                if (!config)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                host.writeMemory(wholeAddress(config), new Uint8Array(16));
+                guest.fill(config, 0, IE_PROXY_CONFIG.at(guest.pointerSize).SIZE);
                 return 1;
             },
         },
@@ -202,12 +166,12 @@ export function createWinhttpFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (wholeAddress(info) === 0)
+                if (!info)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                host.writeMemory(wholeAddress(info), new Uint8Array(12));
-                setDword(info, ACCESS_TYPE_NO_PROXY);
+                guest.fill(info, 0, PROXY_INFO.at(guest.pointerSize).SIZE);
+                guest.set32(info, ACCESS_TYPE_NO_PROXY);
                 return 1;
             },
         },
@@ -319,11 +283,11 @@ export function createWinhttpFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([flags, out])=>{
-                if ((flags >>> 0) === 0 || wholeAddress(out) === 0)
+                if ((flags >>> 0) === 0 || !out)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                host.writeMemory(wholeAddress(out), new Uint8Array(4));
+                guest.setPtr(out, 0);
                 return fail(ERROR_WINHTTP_AUTODETECTION_FAILED);
             },
         },
@@ -338,17 +302,16 @@ export function createWinhttpFunctions(host){
             argBytes: 8,
             /** @param {number[]} args */
             handler: ([time, out])=>{
-                if (wholeAddress(time) === 0 || wholeAddress(out) === 0)
+                if (!time || !out)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const words = new DataView(host.readMemory(wholeAddress(time), 16).slice().buffer);
-                const word = (/** @type {number} */ at)=>words.getUint16(at * 2, true);
+                const word = (/** @type {number} */ at)=>guest.u16(time + at * 2);
                 const two = (/** @type {number} */ value)=>String(value).padStart(2, '0');
                 const date = `${HTTP_DAYS[word(2) % 7]}, ${two(word(3))}`
                     + ` ${HTTP_MONTHS[(word(1) + 11) % 12]} ${String(word(0)).padStart(4, '0')}`;
                 const text = `${date} ${two(word(4))}:${two(word(5))}:${two(word(6))} GMT`;
-                host.writeMemory(wholeAddress(out), utf16z(text));
+                guest.setText(out, text, true);
                 return 1;
             },
         },
@@ -389,12 +352,13 @@ export function createWinhttpFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([url, length, , components])=>{
-                if (wholeAddress(url) === 0 || wholeAddress(components) === 0
-                    || dword(components) !== URL.SIZE)
+                if (!url || !components
+                    || guest.u32(components) !== URL.SIZE)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const text = readWide(url, length >>> 0);
+                const text = (length >>> 0) === 0 ? guest.wstr(url, MAX_URL * 2)
+                    : guest.text(url, true, (length >>> 0) * 2, true);
                 const cracked = crackUrl(text);
                 if (!cracked)
                 {
@@ -406,35 +370,37 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(ERROR_WINHTTP_UNRECOGNIZED_SCHEME);
                 }
-                const base = wholeAddress(components);
-                setDword(base + URL.nScheme, scheme);
-                setWord(base + URL.port, cracked.port);
+                const base = components;
+                guest.set32(base + URL.nScheme, scheme);
+                guest.set16(base + URL.nPort, cracked.port);
                 for (const [part, pointerAt, lengthAt] of /** @type {const} */ ([
-                    ['scheme', URL.scheme, URL.schemeLength], ['host', URL.host, URL.hostLength],
-                    ['user', URL.user, URL.userLength],
-                    ['password', URL.password, URL.passwordLength],
-                    ['path', URL.path, URL.pathLength], ['extra', URL.extra, URL.extraLength]]))
+                    ['scheme', URL.lpszScheme, URL.dwSchemeLength],
+                    ['host', URL.lpszHostName, URL.dwHostNameLength],
+                    ['user', URL.lpszUserName, URL.dwUserNameLength],
+                    ['password', URL.lpszPassword, URL.dwPasswordLength],
+                    ['path', URL.lpszUrlPath, URL.dwUrlPathLength],
+                    ['extra', URL.lpszExtraInfo, URL.dwExtraInfoLength]]))
                 {
                     const value = cracked[part];
-                    const pointer = dword(base + pointerAt);
-                    const room = dword(base + lengthAt);
+                    const pointer = guest.ptr(base + pointerAt);
+                    const room = guest.u32(base + lengthAt);
                     if (pointer === 0)
                     {
                         if (room !== 0)
                         {
-                            setDword(base + pointerAt,
-                                value.text === '' ? 0 : wholeAddress(url) + value.at * 2);
-                            setDword(base + lengthAt, value.text.length);
+                            guest.setPtr(base + pointerAt,
+                                value.text === '' ? 0 : url + value.at * 2);
+                            guest.set32(base + lengthAt, value.text.length);
                         }
                         continue;
                     }
                     if (room <= value.text.length)
                     {
-                        setDword(base + lengthAt, value.text.length + 1);
+                        guest.set32(base + lengthAt, value.text.length + 1);
                         return fail(ERROR_INSUFFICIENT_BUFFER);
                     }
-                    writeWide(pointer, value.text);
-                    setDword(base + lengthAt, value.text.length);
+                    guest.setText(pointer, value.text, true);
+                    guest.set32(base + lengthAt, value.text.length);
                 }
                 return 1;
             },
@@ -453,7 +419,7 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(error);
                 }
-                if (wholeAddress(server) === 0)
+                if (!server)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -488,7 +454,7 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(error);
                 }
-                return wholeAddress(headers) === 0 ? fail(ERROR_INVALID_PARAMETER) : 1;
+                return !headers ? fail(ERROR_INVALID_PARAMETER) : 1;
             },
         },
 
@@ -548,12 +514,12 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(error);
                 }
-                if (wholeAddress(url) === 0 || wholeAddress(options) === 0
-                    || wholeAddress(info) === 0)
+                if (!url || !options
+                    || !info)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const flags = dword(options);
+                const flags = guest.u32(options);
                 if ((flags & (AUTOPROXY_AUTO_DETECT | AUTOPROXY_CONFIG_URL)) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
@@ -573,11 +539,11 @@ export function createWinhttpFunctions(host){
                 {
                     return error;
                 }
-                if (wholeAddress(out) === 0)
+                if (!out)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                setDword(out, open('resolver', session >>> 0));
+                guest.setPtr(out, open('resolver', session >>> 0));
                 return 0;
             },
         },
@@ -598,11 +564,11 @@ export function createWinhttpFunctions(host){
                 {
                     return error;
                 }
-                if (wholeAddress(url) === 0 || wholeAddress(options) === 0)
+                if (!url || !options)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                return (dword(options) & AUTOPROXY_CONFIG_URL) !== 0
+                return (guest.u32(options) & AUTOPROXY_CONFIG_URL) !== 0
                     ? ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT : ERROR_WINHTTP_AUTODETECTION_FAILED;
             },
         },
@@ -628,7 +594,7 @@ export function createWinhttpFunctions(host){
  * The address here is the run's, not a lease: there is no DHCP server, and a
  * parameter request names an adapter the client does not hold a lease on.
  *
- * @param {Pick<WinhttpHost, 'writeMemory'>} host
+ * @param {Pick<WinhttpHost, 'guest'>} host
  */
 export function createDhcpFunctions(host){
     const ERROR_NOT_FOUND = 1168;
@@ -638,9 +604,9 @@ export function createDhcpFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([version])=>{
-                if (wholeAddress(version) !== 0)
+                if (version)
                 {
-                    host.writeMemory(wholeAddress(version), Uint8Array.of(2, 0, 0, 0));
+                    host.guest.set32(version, 2);
                 }
                 return 0;
             },

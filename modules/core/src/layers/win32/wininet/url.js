@@ -17,34 +17,19 @@
  * So nothing here normalises. What the caller wrote is what comes back.
  */
 
+import { struct } from '../../../system/layout.js';
+
 /**
- * URL_COMPONENTSA, in bytes.
- *
- * Derived from the declaration rather than measured: every member is a DWORD or
- * a pointer at four bytes except `nPort`, which is an INTERNET_PORT -- a WORD.
- * That single narrow member is the whole subtlety of this table. It leaves two
- * bytes of padding behind it so `lpszUserName` lands on a four-byte boundary,
- * which is why the offsets after it stay divisible by four and the structure is
- * 60 bytes rather than 58.
+ * URL_COMPONENTS as wininet.h declares it (the A and W forms share it, and
+ * WinHTTP's is the same): each component a pointer and its length, `nPort`
+ * an INTERNET_PORT, a WORD.
  */
-export const URL_COMPONENTS = Object.freeze({
-    dwStructSize: 0,
-    lpszScheme: 4,
-    dwSchemeLength: 8,
-    nScheme: 12,
-    lpszHostName: 16,
-    dwHostNameLength: 20,
-    nPort: 24,
-    lpszUserName: 28,
-    dwUserNameLength: 32,
-    lpszPassword: 36,
-    dwPasswordLength: 40,
-    lpszUrlPath: 44,
-    dwUrlPathLength: 48,
-    lpszExtraInfo: 52,
-    dwExtraInfoLength: 56,
-    SIZE: 60,
-});
+export const URL_COMPONENTS = struct([['dwStructSize', 'u32'], ['lpszScheme', 'ptr'],
+    ['dwSchemeLength', 'u32'], ['nScheme', 'u32'], ['lpszHostName', 'ptr'],
+    ['dwHostNameLength', 'u32'], ['nPort', 'u16'], ['lpszUserName', 'ptr'],
+    ['dwUserNameLength', 'u32'], ['lpszPassword', 'ptr'], ['dwPasswordLength', 'u32'],
+    ['lpszUrlPath', 'ptr'], ['dwUrlPathLength', 'u32'], ['lpszExtraInfo', 'ptr'],
+    ['dwExtraInfoLength', 'u32']]);
 
 /**
  * INTERNET_SCHEME, by name. UNKNOWN is -1 and not zero: zero is

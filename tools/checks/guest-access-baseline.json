@@ -520,13 +520,7 @@
    "copy readMemory().slice()": 2
   },
   "win32/winhttp/functions.js": {
-   "accessor dword": 1,
-   "accessor setDword": 1,
-   "accessor setWord": 1,
-   "accessor word": 1,
-   "copy readMemory().slice()": 1,
-   "string readWide": 1,
-   "string writeWide": 1
+   "accessor word": 1
   },
   "win32/wininet/functions.js": {
    "accessor readDword": 1,

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { createDhcpFunctions, createWinhttpFunctions } from './functions.js';
 
 function setup(){
@@ -14,8 +15,7 @@ function setup(){
     /** @type {number[]} */
     const errors = [];
     const fns = createWinhttpFunctions({
-        readMemory: (address, length)=>memory.subarray(address, address + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, address),
+        guest: guestOver(memory),
         setLastError: code=>errors.push(code),
     });
     /** @param {number} at @param {string} text */
@@ -139,9 +139,42 @@ test('proxy detection finds no WPAD server, and a script cannot be fetched', ()=
 
 test('the DHCP client answers version 2 and holds no lease to ask about', ()=>{
     const memory = new Uint8Array(16);
-    const fns = createDhcpFunctions({ writeMemory: (address, bytes)=>memory.set(bytes, address) });
+    const fns = createDhcpFunctions({ guest: guestOver(memory) });
     assert.equal(fns.DhcpCApiInitialize.handler([4]), 0);
     assert.equal(memory[4], 2);
     assert.equal(fns.DhcpRequestParams.handler(), 1168, 'ERROR_NOT_FOUND');
     assert.equal(fns.DhcpRequestParams.argBytes, 44);
+});
+
+test('past 4 GiB WinHTTP writes its pointer outs and URL_COMPONENTS whole', ()=>{
+    const origin = 2 ** 32 + 0x100000;
+    const memory = new Uint8Array(0x1000);
+    const guest = guestOver(memory, 8, [], 0, origin);
+    const fns = createWinhttpFunctions({ guest, setLastError: ()=>undefined });
+    const [config, out, url, components] = [0x100, 0x200, 0x300, 0x400].map(at=>origin + at);
+    memory.fill(0xaa);
+    assert.equal(fns.WinHttpGetIEProxyConfigForCurrentUser.handler([config]), 1);
+    assert.deepEqual([guest.u32(config), guest.ptr(config + 8), guest.ptr(config + 16),
+        guest.ptr(config + 24)], [0, 0, 0, 0]);
+    memory.fill(0xaa);
+    assert.equal(fns.WinHttpGetDefaultProxyConfiguration.handler([config]), 1);
+    assert.deepEqual([guest.u32(config), guest.ptr(config + 8), guest.ptr(config + 16)],
+        [1, 0, 0]);
+    assert.equal(fns.WinHttpDetectAutoProxyConfigUrl.handler([1, out]), 0);
+    assert.equal(guest.ptr(out), 0);
+    const session = fns.WinHttpOpen.handler();
+    memory.fill(0xaa);
+    assert.equal(fns.WinHttpCreateProxyResolver.handler([session, out]), 0);
+    assert.equal(guest.u32(out + 4), 0, 'the HINTERNET out whole');
+
+    // URL_COMPONENTS at 8 bytes: 104 of them, the host pointed into the URL.
+    guest.writeWide(url, 'http://example.com/a');
+    memory.fill(0, 0x400, 0x400 + 104);
+    guest.set32(components, 104);
+    guest.set32(components + 32, 1);
+    assert.equal(fns.WinHttpCrackUrl.handler([url, 0, 0, components]), 1);
+    assert.equal(guest.u32(components + 20), 1, 'nScheme');
+    assert.equal(guest.ptr(components + 24), url + 7 * 2, 'lpszHostName');
+    assert.equal(guest.u32(components + 32), 11);
+    assert.equal(guest.u16(components + 36), 80, 'nPort');
 });
