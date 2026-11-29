@@ -36,7 +36,10 @@ export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
  * @property {string[]} calls  The slots called, by name where the test named them.
  */
 
-/** @param {{ system?: boolean }} [options] */
+/**
+ * @param {{ system?: boolean, pointerSize?: 4 | 8 }} [options]  pointerSize lays the
+ *     structures out as a 64-bit process does, its addresses still below 4 GiB.
+ */
 export function oleProcess(options = {}){
     const bytes = new Uint8Array(0x200000);
     const view = new DataView(bytes.buffer);
@@ -374,7 +377,7 @@ export function oleProcess(options = {}){
 
     /** @type {import('./ole2.js').Ole2Env} */
     const env = {
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, options.pointerSize ?? 4),
         heap,
         // A 32-bit process: its arguments are dwords.
         callMethod: (pointer, slot, args)=>callMethod(pointer, slot, /** @type {number[]} */ (args)),

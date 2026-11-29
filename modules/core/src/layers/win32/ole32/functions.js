@@ -674,11 +674,11 @@ export function createOleFunctions(host){
         {
             return 0;
         }
-        guest.set32(block, 0);
+        guest.setPtr(block, 0);
         guest.setBytes(block + OUT_SLOT, bytes);
         const hr = (await callMethod(object, SLOT_QUERY_INTERFACE, [block + OUT_SLOT, block],
             thread)) | 0;
-        const found = guest.u32(block);
+        const found = guest.ptr(block);
         host.heap.free(block);
         return hr < 0 ? 0 : found;
     };

@@ -23,7 +23,9 @@
  */
 
 import { GUID_NULL, formatGuid } from '../../../system/guid.js';
-import { FORMATETC_SIZE, STGMEDIUM_SIZE, TYMED, DVASPECT_CONTENT } from './oleutil.js';
+import {
+    FORMATETC, METAFILEPICT, STATDATA, STGMEDIUM, TYMED, DVASPECT_CONTENT,
+} from './oleutil.js';
 import { publishEnumerator } from './enumerator.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -101,7 +103,6 @@ const BITMAPINFOHEADER_BYTES = 40;
 const PLACEABLE_HEADER = 22;
 const PLACEABLE_KEY = 0x9ac6cdd7;
 const BITMAP_FILE_HEADER = 14;
-const METAFILEPICT_SIZE = 16;
 /** The streams a cache's presentations are saved in, numbered from zero. */
 const PRESENTATION_PREFIX = '\x02OlePres';
 const MAX_PRESENTATIONS = 1000;
@@ -193,6 +194,32 @@ export function createDataCaches(context){
     const { ole: env, util } = context;
     const { release, system, sayOnce } = util;
     const { guest } = env;
+    const F = FORMATETC.at(guest.pointerSize);
+    const M = STGMEDIUM.at(guest.pointerSize);
+    const D = STATDATA.at(guest.pointerSize);
+    const PICTURE = METAFILEPICT.at(guest.pointerSize);
+    /**
+     * An entry's FORMATETC laid down at `at`, with no target device.
+     *
+     * @param {number} at @param {CacheEntry} entry
+     */
+    const putFormat = (at, entry)=>util.writeFormat(at, { format: entry.format,
+        aspect: entry.aspect, lindex: entry.lindex, tymed: entry.tymed });
+    /**
+     * A STGMEDIUM of ours: nothing for the program to release it with.
+     *
+     * @param {number} at @param {number} tymed @param {number} handle
+     */
+    const putMedium = (at, tymed, handle)=>{
+        guest.set32(at + M.tymed, tymed);
+        guest.setPtr(at + M.value, handle);
+        guest.setPtr(at + M.pUnkForRelease, 0);
+    };
+    /** The entry a program's FORMATETC names. @param {CacheState} state @param {number} at */
+    const entryAt = (state, at)=>{
+        const asked = util.readFormat(at);
+        return findEntry(state, asked.format, asked.aspect, asked.lindex);
+    };
     /** @param {unknown} thread @param {string} library @param {string} name @param {number[]} args */
     const gdi = async(thread, library, name, args)=>
         (await system(library, name, args, thread)) ?? 0;
@@ -217,12 +244,16 @@ export function createDataCaches(context){
             {
                 return 0;
             }
-            const picture = env.heap.allocate(METAFILEPICT_SIZE);
+            const picture = env.heap.allocate(PICTURE.SIZE);
             if (picture === 0)
             {
                 return 0;
             }
-            guest.set32s(picture, [MM_ANISOTROPIC, entry.extent.x, entry.extent.y, metafile]);
+            guest.fill(picture, 0, PICTURE.SIZE);
+            guest.set32(picture + PICTURE.mm, MM_ANISOTROPIC);
+            guest.set32(picture + PICTURE.xExt, entry.extent.x);
+            guest.set32(picture + PICTURE.yExt, entry.extent.y);
+            guest.setIptr(picture + PICTURE.hMF, metafile);
             return picture;
         }
         if (entry.tymed === TYMED.ENHMF)
@@ -360,8 +391,8 @@ export function createDataCaches(context){
      * @returns {Promise<{ data: Uint8Array, extent: { x: number, y: number } } | null>}
      */
     const bytesOf = async(entry, medium, thread)=>{
-        const tymed = guest.u32(medium);
-        const handle = guest.u32(medium + 4);
+        const tymed = guest.u32(medium + M.tymed);
+        const handle = guest.ptr(medium + M.value);
         if (entry.format === CF_DIB && tymed === TYMED.GDI && handle !== 0)
         {
             const dib = await dibOf(handle, thread);
@@ -375,12 +406,13 @@ export function createDataCaches(context){
         {
             // The METAFILEPICT is an HGLOBAL's bytes, a moveable one's block.
             const picture = util.globalBytes(handle);
-            if (!picture || picture.size < 16)
+            if (!picture || picture.size < PICTURE.SIZE)
             {
                 return null;
             }
-            const metafile = guest.u32(picture.at + 12);
-            const extent = { x: guest.i32(picture.at + 4), y: guest.i32(picture.at + 8) };
+            const metafile = guest.u32(picture.at + PICTURE.hMF);
+            const extent = { x: guest.i32(picture.at + PICTURE.xExt),
+                y: guest.i32(picture.at + PICTURE.yExt) };
             const size = await gdi(thread, 'GDI32.dll', 'GetMetaFileBitsEx', [metafile, 0, 0]);
             const block = size > 0 ? env.heap.allocate(size) : 0;
             if (block === 0)
@@ -695,11 +727,12 @@ export function createDataCaches(context){
             return;
         }
         const sink = sinkFor(state);
-        await util.withScratch(FORMATETC_SIZE + 4, async block=>{
-            guest.set32s(block, [entry.format, 0, entry.aspect, entry.lindex, entry.tymed, 0]);
+        await util.withScratch(F.SIZE + 4, async block=>{
+            putFormat(block, entry);
+            guest.set32(block + F.SIZE, 0);
             const hr = (await env.callMethod(state.running, SLOT.DADVISE,
-                [block, entry.advf, sink, block + FORMATETC_SIZE], thread)) | 0;
-            entry.sink = hr < 0 ? 0 : guest.u32(block + FORMATETC_SIZE) || -1;
+                [block, entry.advf, sink, block + F.SIZE], thread)) | 0;
+            entry.sink = hr < 0 ? 0 : guest.u32(block + F.SIZE) || -1;
             return hr;
         });
     };
@@ -735,11 +768,10 @@ export function createDataCaches(context){
             interfaces: [{ id: IID_IADVISESINK, methods: [
                 { name: 'OnDataChange', argBytes: 12, invoke: async(_self, [format, medium])=>{
                     const thread = env.callerThread();
-                    const entry = (format >>> 0) === 0 ? undefined : findEntry(state,
-                        guest.u32(format) & 0xffff, guest.u32(format + 8), guest.i32(format + 12));
-                    if (entry && (medium >>> 0) !== 0)
+                    const entry = format === 0 ? undefined : entryAt(state, format);
+                    if (entry && medium !== 0)
                     {
-                        const read = await bytesOf(entry, medium >>> 0, thread);
+                        const read = await bytesOf(entry, wholeAddress(medium), thread);
                         if (read)
                         {
                             entry.data = read.data;
@@ -792,7 +824,7 @@ export function createDataCaches(context){
         {
             return entry.tymed === TYMED.GDI ? OLE_E_BLANK : E_OUTOFMEMORY;
         }
-        guest.set32s(medium, [entry.tymed, handle, 0]);
+        putMedium(medium, entry.tymed, handle);
         return S_OK;
     };
 
@@ -819,15 +851,12 @@ export function createDataCaches(context){
     const OLE_CACHE_METHODS = [
         { name: 'Cache', argBytes: 16, invoke: async(object, [format, advf, out])=>{
             const state = stateOf(object);
-            if ((format >>> 0) === 0 || (out >>> 0) === 0)
+            if (format === 0 || out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.set32(out, 0);
-            const cf = guest.u32(format) & 0xffff;
-            const aspect = guest.u32(format + 8);
-            const lindex = guest.i32(format + 12);
-            const tymed = guest.u32(format + 16);
+            const { format: cf, aspect, lindex, tymed } = util.readFormat(format);
             if (lindex !== -1)
             {
                 return DV_E_LINDEX;
@@ -862,7 +891,7 @@ export function createDataCaches(context){
             return S_OK;
         } },
         { name: 'EnumCache', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -870,38 +899,39 @@ export function createDataCaches(context){
             const items = stateOf(object).entries.flatMap(entry=>(entry.format === CF_DIB
                 ? [entry, { ...entry, format: CF_BITMAP, tymed: TYMED.GDI }] : [entry]));
             return publishEnumerator(env, { clsid: CLSID_CACHE_ENUMERATOR, iid: IID_IENUMSTATDATA,
-                size: FORMATETC_SIZE + 12 }, {
+                size: D.SIZE }, {
                 items,
                 write: (at, entry)=>{
-                    guest.set32s(at, [entry.format, 0, entry.aspect, entry.lindex, entry.tymed,
-                        entry.advf, 0, entry.id]);
+                    putFormat(at + D.formatetc, entry);
+                    guest.set32(at + D.advf, entry.advf);
+                    guest.setPtr(at + D.pAdvSink, 0);
+                    guest.set32(at + D.dwConnection, entry.id);
                     return true;
                 },
-            }, out >>> 0);
+            }, wholeAddress(out));
         } },
         { name: 'InitCache', argBytes: 8, invoke: async(object, [data])=>{
             const state = stateOf(object);
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return E_INVALIDARG;
             }
-            return updateFrom(state, data >>> 0, UPDFCACHE_NORMALCACHE | UPDFCACHE_IFBLANK,
+            return updateFrom(state, wholeAddress(data), UPDFCACHE_NORMALCACHE | UPDFCACHE_IFBLANK,
                 env.callerThread());
         } },
         { name: 'SetData', argBytes: 16, invoke: async(object, [format, medium, takeIt])=>{
             const state = stateOf(object);
-            if ((format >>> 0) === 0 || (medium >>> 0) === 0)
+            if (format === 0 || medium === 0)
             {
                 return E_INVALIDARG;
             }
             const thread = env.callerThread();
-            const entry = findEntry(state, guest.u32(format) & 0xffff, guest.u32(format + 8),
-                guest.i32(format + 12));
+            const entry = entryAt(state, format);
             if (!entry)
             {
                 return OLE_E_BLANK;
             }
-            const read = await bytesOf(entry, medium >>> 0, thread);
+            const read = await bytesOf(entry, wholeAddress(medium), thread);
             if (!read)
             {
                 return DV_E_TYMED;
@@ -912,7 +942,7 @@ export function createDataCaches(context){
             state.dirty = true;
             if (takeIt)
             {
-                await env.releaseMedium(medium >>> 0);
+                await env.releaseMedium(wholeAddress(medium));
             }
             await viewChanged(state, entry.aspect, thread);
             return S_OK;
@@ -920,11 +950,11 @@ export function createDataCaches(context){
         // IOleCache2
         { name: 'UpdateCache', argBytes: 16, invoke: async(object, [data, flags])=>{
             const state = stateOf(object);
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return E_INVALIDARG;
             }
-            return updateFrom(state, data >>> 0, flags >>> 0, env.callerThread());
+            return updateFrom(state, wholeAddress(data), flags >>> 0, env.callerThread());
         } },
         { name: 'DiscardCache', argBytes: 8, invoke: async(object, [options])=>{
             const state = stateOf(object);
@@ -973,17 +1003,18 @@ export function createDataCaches(context){
                 continue;
             }
             tried++;
-            const hr = await util.withScratch(FORMATETC_SIZE + STGMEDIUM_SIZE, async block=>{
-                guest.set32s(block, [entry.format, 0, entry.aspect, entry.lindex, entry.tymed]);
-                guest.setBytes(block + FORMATETC_SIZE, new Uint8Array(STGMEDIUM_SIZE));
-                const got = (await env.callMethod(data, SLOT.GET_DATA,
-                    [block, block + FORMATETC_SIZE], thread)) | 0;
+            const hr = await util.withScratch(F.SIZE + M.SIZE, async block=>{
+                const medium = block + F.SIZE;
+                putFormat(block, entry);
+                guest.fill(medium, 0, M.SIZE);
+                const got = (await env.callMethod(data, SLOT.GET_DATA, [block, medium],
+                    thread)) | 0;
                 if (got !== S_OK)
                 {
                     return got;
                 }
-                const read = await bytesOf(entry, block + FORMATETC_SIZE, thread);
-                await env.releaseMedium(block + FORMATETC_SIZE);
+                const read = await bytesOf(entry, medium, thread);
+                await env.releaseMedium(medium);
                 if (!read)
                 {
                     return DV_E_FORMATETC;
@@ -1007,7 +1038,7 @@ export function createDataCaches(context){
     const CACHE_CONTROL_METHODS = [
         { name: 'OnRun', argBytes: 8, invoke: async(object, [data])=>{
             const state = stateOf(object);
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1016,8 +1047,8 @@ export function createDataCaches(context){
                 return S_OK;
             }
             const thread = env.callerThread();
-            await env.callMethod(data >>> 0, SLOT.ADD_REF, [], thread);
-            state.running = data >>> 0;
+            await env.callMethod(wholeAddress(data), SLOT.ADD_REF, [], thread);
+            state.running = wholeAddress(data);
             for (const entry of state.entries)
             {
                 await adviseRunning(state, entry, thread);
@@ -1034,38 +1065,36 @@ export function createDataCaches(context){
     const DATA_OBJECT_METHODS = [
         { name: 'GetData', argBytes: 12, invoke: async(object, [format, medium])=>{
             const state = stateOf(object);
-            if ((format >>> 0) === 0 || (medium >>> 0) === 0)
+            if (format === 0 || medium === 0)
             {
                 return E_INVALIDARG;
             }
             const thread = env.callerThread();
-            const entry = findEntry(state, guest.u32(format) & 0xffff, guest.u32(format + 8),
-                guest.i32(format + 12));
+            const entry = entryAt(state, format);
             if (!entry || !(await ensureData(state, entry, thread)))
             {
                 return OLE_E_BLANK;
             }
-            if (entry.format === CF_DIB && (guest.u32(format) & 0xffff) === CF_BITMAP)
+            if (entry.format === CF_DIB && util.readFormat(format).format === CF_BITMAP)
             {
                 const bitmap = await bitmapOf(/** @type {Uint8Array} */ (entry.data), thread);
                 if (bitmap === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.set32s(medium >>> 0, [TYMED.GDI, bitmap, 0]);
+                putMedium(medium, TYMED.GDI, bitmap);
                 return S_OK;
             }
-            return answerMedium(entry, medium >>> 0, thread);
+            return answerMedium(entry, wholeAddress(medium), thread);
         } },
         { name: 'GetDataHere', argBytes: 12, invoke: ()=>E_NOTIMPL },
         { name: 'QueryGetData', argBytes: 8, invoke: async(object, [format])=>{
             const state = stateOf(object);
-            if ((format >>> 0) === 0)
+            if (format === 0)
             {
                 return E_INVALIDARG;
             }
-            const entry = findEntry(state, guest.u32(format) & 0xffff, guest.u32(format + 8),
-                guest.i32(format + 12));
+            const entry = entryAt(state, format);
             return entry && await ensureData(state, entry, env.callerThread()) ? S_OK : S_FALSE;
         } },
         { name: 'GetCanonicalFormatEtc', argBytes: 12, invoke: ()=>E_NOTIMPL },
@@ -1094,13 +1123,14 @@ export function createDataCaches(context){
         {
             return OLE_E_BLANK;
         }
-        if ((bounds >>> 0) === 0)
+        if (bounds === 0)
         {
             return E_INVALIDARG;
         }
-        if ((proceed >>> 0) !== 0 && context.callFunction)
+        if (proceed !== 0 && context.callFunction)
         {
-            const goOn = await context.callFunction(proceed >>> 0, [argument >>> 0], thread);
+            const goOn = await context.callFunction(wholeAddress(proceed),
+                [wholeAddress(argument)], thread);
             if (goOn === 0)
             {
                 return E_ABORT;
@@ -1140,7 +1170,7 @@ export function createDataCaches(context){
                     return OLE_E_BLANK;
                 }
                 const played = await gdi(thread, 'GDI32.dll', 'PlayEnhMetaFile',
-                    [dc, metafile, bounds >>> 0]);
+                    [dc, metafile, wholeAddress(bounds)]);
                 await gdi(thread, 'GDI32.dll', 'DeleteEnhMetaFile', [metafile]);
                 return played ? S_OK : E_UNEXPECTED;
             }
@@ -1179,7 +1209,7 @@ export function createDataCaches(context){
         { name: 'GetColorSet', argBytes: 28, invoke: ()=>E_NOTIMPL },
         { name: 'Freeze', argBytes: 20, invoke: (object, [aspect, , , out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.set32(out, 0);
             }
@@ -1190,34 +1220,35 @@ export function createDataCaches(context){
             const state = stateOf(object);
             const thread = env.callerThread();
             const previous = state.view.sink;
-            if ((sink >>> 0) !== 0)
+            if (sink !== 0)
             {
-                await env.callMethod(sink >>> 0, SLOT.ADD_REF, [], thread);
+                await env.callMethod(wholeAddress(sink), SLOT.ADD_REF, [], thread);
             }
-            state.view = { aspects: aspects >>> 0, advf: advf >>> 0, sink: sink >>> 0 };
+            state.view = { aspects: aspects >>> 0, advf: advf >>> 0, sink: wholeAddress(sink) };
             if (previous !== 0)
             {
                 await release(previous, thread);
             }
-            if ((sink >>> 0) !== 0 && (advf & ADVF_PRIMEFIRST) !== 0)
+            if (sink !== 0 && (advf & ADVF_PRIMEFIRST) !== 0)
             {
-                await env.callMethod(sink >>> 0, SLOT.ON_VIEW_CHANGE, [aspects >>> 0, -1], thread);
+                await env.callMethod(wholeAddress(sink), SLOT.ON_VIEW_CHANGE, [aspects >>> 0, -1],
+                    thread);
             }
             return S_OK;
         } },
         { name: 'GetAdvise', argBytes: 16, invoke: async(object, [aspects, advf, sink])=>{
             const state = stateOf(object);
-            if ((aspects >>> 0) !== 0)
+            if (aspects !== 0)
             {
                 guest.set32(aspects, state.view.aspects);
             }
-            if ((advf >>> 0) !== 0)
+            if (advf !== 0)
             {
                 guest.set32(advf, state.view.advf);
             }
-            if ((sink >>> 0) !== 0)
+            if (sink !== 0)
             {
-                guest.set32(sink, state.view.sink);
+                guest.setPtr(sink, state.view.sink);
                 if (state.view.sink !== 0)
                 {
                     await env.callMethod(state.view.sink, SLOT.ADD_REF, [], env.callerThread());
@@ -1228,7 +1259,7 @@ export function createDataCaches(context){
         // IViewObject2
         { name: 'GetExtent', argBytes: 20, invoke: async(object, [aspect, lindex, , out])=>{
             const state = stateOf(object);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1359,7 +1390,7 @@ export function createDataCaches(context){
     /** @type {import('./objects.js').ComMethod[]} */
     const PERSIST_STORAGE_METHODS = [
         { name: 'GetClassID', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1369,43 +1400,43 @@ export function createDataCaches(context){
         { name: 'IsDirty', argBytes: 4, invoke: object=>(stateOf(object).dirty ? S_OK : S_FALSE) },
         { name: 'InitNew', argBytes: 8, invoke: async(object, [storage])=>{
             const state = stateOf(object);
-            if ((storage >>> 0) === 0)
+            if (storage === 0)
             {
                 return E_POINTER;
             }
-            await holdStorage(state, storage >>> 0, env.callerThread());
+            await holdStorage(state, wholeAddress(storage), env.callerThread());
             state.dirty = true;
             return S_OK;
         } },
         { name: 'Load', argBytes: 8, invoke: async(object, [storage])=>{
             const state = stateOf(object);
-            if ((storage >>> 0) === 0)
+            if (storage === 0)
             {
                 return E_POINTER;
             }
             const thread = env.callerThread();
-            const hr = await load(state, storage >>> 0, thread);
+            const hr = await load(state, wholeAddress(storage), thread);
             if (hr < 0)
             {
                 return hr;
             }
-            await holdStorage(state, storage >>> 0, thread);
+            await holdStorage(state, wholeAddress(storage), thread);
             state.dirty = false;
             return S_OK;
         } },
         { name: 'Save', argBytes: 12, invoke: async(object, [storage])=>{
             const state = stateOf(object);
-            if ((storage >>> 0) === 0)
+            if (storage === 0)
             {
                 return E_POINTER;
             }
-            return save(state, storage >>> 0, env.callerThread());
+            return save(state, wholeAddress(storage), env.callerThread());
         } },
         { name: 'SaveCompleted', argBytes: 8, invoke: async(object, [storage])=>{
             const state = stateOf(object);
-            if ((storage >>> 0) !== 0)
+            if (storage !== 0)
             {
-                await holdStorage(state, storage >>> 0, env.callerThread());
+                await holdStorage(state, wholeAddress(storage), env.callerThread());
             }
             state.dirty = false;
             return S_OK;

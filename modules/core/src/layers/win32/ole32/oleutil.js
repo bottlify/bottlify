@@ -34,10 +34,17 @@ export const SLOT = Object.freeze({
     ENUM_NEXT: 3,
 });
 
-/** FORMATETC: cfFormat (a WORD, padded), ptd, dwAspect, lindex, tymed. */
-export const FORMATETC_SIZE = 20;
-/** STGMEDIUM: tymed, the handle or pointer, pUnkForRelease. */
-export const STGMEDIUM_SIZE = 12;
+/** FORMATETC (objidl.h): ptd a pointer, so 20 bytes at 32 bits and 32 at 64. */
+export const FORMATETC = struct([['cfFormat', 'u16'], ['ptd', 'ptr'], ['dwAspect', 'u32'],
+    ['lindex', 'i32'], ['tymed', 'u32']]);
+/** STGMEDIUM: tymed, the handle or pointer its union holds, pUnkForRelease. */
+export const STGMEDIUM = struct([['tymed', 'u32'], ['value', 'ptr'], ['pUnkForRelease', 'ptr']]);
+/** OLEVERB (oleidl.h): the verb's name a pointer. */
+export const OLEVERB = struct([['lVerb', 'i32'], ['lpszVerbName', 'ptr'], ['fuFlags', 'u32'],
+    ['grfAttribs', 'u32']]);
+/** STATDATA, an advise connection as IEnumSTATDATA lays it down. */
+export const STATDATA = struct([['formatetc', FORMATETC], ['advf', 'u32'], ['pAdvSink', 'ptr'],
+    ['dwConnection', 'u32']]);
 
 export const TYMED = Object.freeze({
     NULL: 0, HGLOBAL: 1, FILE: 2, ISTREAM: 4, ISTORAGE: 8, GDI: 16, MFPICT: 32, ENHMF: 64,
@@ -252,7 +259,7 @@ export function createOleUtil(env){
      */
     const openStream = async(storage, name, mode, create, thread)=>{
         const text = lendWide(name);
-        const out = wholeAddress(env.heap.allocate(4));
+        const out = wholeAddress(env.heap.allocate(guest.pointerSize));
         if (text === 0 || out === 0)
         {
             for (const block of [text, out].filter(address=>address !== 0))
@@ -261,11 +268,11 @@ export function createOleUtil(env){
             }
             return { hr: 0x8007000e | 0, stream: 0 };
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         const hr = (await env.callMethod(storage,
             create ? SLOT.STORAGE_CREATE_STREAM : SLOT.STORAGE_OPEN_STREAM,
             create ? [text, mode, 0, 0, out] : [text, 0, mode, 0, out], thread)) | 0;
-        const stream = hr < 0 ? 0 : guest.u32(out);
+        const stream = hr < 0 ? 0 : guest.ptr(out);
         env.heap.free(text);
         env.heap.free(out);
         return { hr, stream };
@@ -329,28 +336,40 @@ export function createOleUtil(env){
         return hr;
     };
 
+    const F = FORMATETC.at(guest.pointerSize);
     /** @param {number} at @returns {FormatEtc} */
     const readFormat = at=>({
-        format: guest.u16(at), aspect: guest.u32(at + 8), lindex: guest.u32(at + 12) | 0,
-        tymed: guest.u32(at + 16),
+        format: guest.u16(at + F.cfFormat), aspect: guest.u32(at + F.dwAspect),
+        lindex: guest.i32(at + F.lindex), tymed: guest.u32(at + F.tymed),
     });
     /** @param {number} at @param {FormatEtc} format  Without a target device. */
     const writeFormat = (at, format)=>{
-        guest.set32s(at, [format.format & 0xffff, 0, format.aspect, format.lindex, format.tymed]);
+        guest.fill(at, 0, F.SIZE);
+        guest.set16(at + F.cfFormat, format.format);
+        guest.set32(at + F.dwAspect, format.aspect);
+        guest.set32(at + F.lindex, format.lindex);
+        guest.set32(at + F.tymed, format.tymed);
     };
+
+    const P = guest.pointerSize;
 
     /**
      * What a data object offers through EnumFormatEtc(DATADIR_GET), as far
      * as its enumerator answers; none when it has no enumerator.
      *
+     * The scratch holds the enumerator's pointer, Next's count, then the
+     * FORMATETC it fills.
+     *
      * @param {number} data @param {unknown} thread
      * @returns {Promise<FormatEtc[]>}
      */
-    const formatsOf = async(data, thread)=>(await withScratch(4 + 4 + FORMATETC_SIZE,
+    const formatsOf = async(data, thread)=>(await withScratch(2 * P + F.SIZE,
         async block=>{
             const hr = (await env.callMethod(data, SLOT.DATA_ENUM_FORMATS, [DATADIR_GET, block],
                 thread)) | 0;
-            const enumerator = guest.u32(block);
+            const enumerator = guest.ptr(block);
+            const fetched = block + P;
+            const format = block + 2 * P;
             if (hr < 0 || enumerator === 0)
             {
                 return [];
@@ -359,17 +378,17 @@ export function createOleUtil(env){
             const formats = [];
             while (formats.length < MAX_FORMATS)
             {
-                guest.set32(block + 4, 0);
+                guest.set32(fetched, 0);
                 const next = (await env.callMethod(enumerator, SLOT.ENUM_NEXT,
-                    [1, block + 8, block + 4], thread)) | 0;
-                if (next !== S_OK || guest.u32(block + 4) !== 1)
+                    [1, format, fetched], thread)) | 0;
+                if (next !== S_OK || guest.u32(fetched) !== 1)
                 {
                     break;
                 }
-                formats.push(readFormat(block + 8));
+                formats.push(readFormat(format));
                 // A target device is the callee's to have allocated and
                 // the caller's to free.
-                const device = guest.u32(block + 12);
+                const device = guest.ptr(format + F.ptd);
                 if (device !== 0)
                 {
                     env.heap.free(device);

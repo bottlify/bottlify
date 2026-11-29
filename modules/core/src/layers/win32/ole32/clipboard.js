@@ -22,7 +22,7 @@
 
 import { publishEnumerator } from './enumerator.js';
 import {
-    DATADIR_GET, DVASPECT_CONTENT, FORMATETC_SIZE, SLOT, STGMEDIUM_SIZE, TYMED, createOleUtil,
+    DATADIR_GET, DVASPECT_CONTENT, FORMATETC, SLOT, STGMEDIUM, TYMED, createOleUtil,
 } from './oleutil.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -70,6 +70,8 @@ export function createClipboardFunctions(env){
     const util = createOleUtil(env);
     const { release } = util;
     const { guest } = env;
+    const F = FORMATETC.at(guest.pointerSize);
+    const M = STGMEDIUM.at(guest.pointerSize);
 
     /** @param {string} name @param {number[]} args @param {unknown} thread */
     const user32 = (name, args, thread)=>util.system('USER32.dll', name, args, thread);
@@ -138,8 +140,8 @@ export function createClipboardFunctions(env){
             {
                 continue;
             }
-            await util.withScratch(FORMATETC_SIZE + STGMEDIUM_SIZE, async block=>{
-                const medium = block + FORMATETC_SIZE;
+            await util.withScratch(F.SIZE + M.SIZE, async block=>{
+                const medium = block + F.SIZE;
                 util.writeFormat(block, { format: format.format, aspect: DVASPECT_CONTENT,
                     lindex: -1, tymed: TYMED.HGLOBAL });
                 const hr = (await env.callMethod(data, SLOT.DATA_GET, [block, medium], thread)) | 0;
@@ -148,14 +150,15 @@ export function createClipboardFunctions(env){
                     return;
                 }
                 let handle = 0;
-                if (guest.u32(medium) === TYMED.HGLOBAL)
+                const value = guest.ptr(medium + M.value);
+                const owner = guest.ptr(medium + M.pUnkForRelease);
+                if (guest.u32(medium + M.tymed) === TYMED.HGLOBAL)
                 {
                     // A medium someone else releases is theirs: the clipboard
                     // takes a copy.
-                    handle = guest.u32(medium + 8) === 0 ? guest.u32(medium + 4)
-                        : util.copyGlobal(guest.u32(medium + 4));
+                    handle = owner === 0 ? value : util.copyGlobal(value);
                 }
-                if (guest.u32(medium + 8) !== 0 || handle === 0)
+                if (owner !== 0 || handle === 0)
                 {
                     await env.releaseMedium(medium);
                 }
@@ -308,7 +311,7 @@ export function createClipboardFunctions(env){
                     {
                         name: 'GetData', argBytes: 12,
                         invoke: async(_self, [format, medium])=>{
-                            if ((format >>> 0) === 0 || (medium >>> 0) === 0)
+                            if (format === 0 || medium === 0)
                             {
                                 return E_INVALIDARG;
                             }
@@ -323,10 +326,11 @@ export function createClipboardFunctions(env){
                                 // CF_RIFF, TYMED_FILE), and otherwise as it did.
                                 const hr = (await env.callMethod(source_, SLOT.DATA_GET,
                                     [format, medium], thread)) | 0;
-                                const offered = hr < 0 ? checkMedium(format >>> 0).hr : S_OK;
+                                const offered = hr < 0 ? checkMedium(wholeAddress(format)).hr
+                                    : S_OK;
                                 return offered < 0 ? offered : hr;
                             }
-                            const { hr, wanted } = checkMedium(format >>> 0);
+                            const { hr, wanted } = checkMedium(wholeAddress(format));
                             if (hr < 0)
                             {
                                 return hr;
@@ -349,7 +353,7 @@ export function createClipboardFunctions(env){
                     {
                         name: 'GetDataHere', argBytes: 12,
                         invoke: async(_self, [format, medium])=>{
-                            if ((format >>> 0) === 0 || (medium >>> 0) === 0)
+                            if (format === 0 || medium === 0)
                             {
                                 return E_INVALIDARG;
                             }
@@ -360,13 +364,13 @@ export function createClipboardFunctions(env){
                                 return (await env.callMethod(source_, SLOT.DATA_GET_HERE,
                                     [format, medium], thread)) | 0;
                             }
-                            const { hr, wanted } = checkMedium(format >>> 0);
+                            const { hr, wanted } = checkMedium(wholeAddress(format));
                             if (hr < 0)
                             {
                                 return hr;
                             }
-                            const target = guest.u32(medium + 4);
-                            if (guest.u32(medium) !== TYMED.HGLOBAL
+                            const target = guest.ptr(medium + M.value);
+                            if (guest.u32(medium + M.tymed) !== TYMED.HGLOBAL
                                 || util.tymedOf(wanted.format) !== TYMED.HGLOBAL)
                             {
                                 return DV_E_TYMED;
@@ -391,20 +395,18 @@ export function createClipboardFunctions(env){
                     },
                     {
                         name: 'QueryGetData', argBytes: 8,
-                        invoke: (_self, [format])=>((format >>> 0) === 0 ? E_INVALIDARG
-                            : check(format >>> 0).hr),
+                        invoke: (_self, [format])=>(format === 0 ? E_INVALIDARG
+                            : check(wholeAddress(format)).hr),
                     },
                     {
                         name: 'GetCanonicalFormatEtc', argBytes: 12,
                         invoke: (_self, [format, out])=>{
-                            if ((format >>> 0) === 0 || (out >>> 0) === 0)
+                            if (format === 0 || out === 0)
                             {
                                 return E_INVALIDARG;
                             }
-                            const copy = guest.snapshot(format,
-                                FORMATETC_SIZE);
-                            copy.fill(0, 4, 8);
-                            guest.setBytes(out, copy);
+                            guest.setBytes(out, guest.snapshot(format, F.SIZE));
+                            guest.setPtr(out + F.ptd, 0);
                             return DATA_S_SAMEFORMATETC;
                         },
                     },
@@ -412,23 +414,23 @@ export function createClipboardFunctions(env){
                     {
                         name: 'EnumFormatEtc', argBytes: 12,
                         invoke: (_self, [direction, out])=>{
-                            if ((out >>> 0) === 0)
+                            if (out === 0)
                             {
                                 return E_INVALIDARG;
                             }
-                            guest.set32(out, 0);
+                            guest.setPtr(out, 0);
                             if ((direction >>> 0) !== DATADIR_GET)
                             {
                                 return E_NOTIMPL;
                             }
                             return publishEnumerator(env, { clsid: CLSID_FORMAT_ENUMERATOR,
-                                iid: IID_IENUMFORMATETC, size: FORMATETC_SIZE }, {
+                                iid: IID_IENUMFORMATETC, size: F.SIZE }, {
                                 items: formats,
                                 write: (at, item)=>{
                                     util.writeFormat(at, item);
                                     return true;
                                 },
-                            }, out >>> 0);
+                            }, wholeAddress(out));
                         },
                     },
                     { name: 'DAdvise', argBytes: 20, invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
@@ -522,7 +524,7 @@ export function createClipboardFunctions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 let object = board.reader?.version === board.version
                     && !board.reader.object.destroyed ? board.reader.object : null;
                 if (object)
@@ -546,7 +548,7 @@ export function createClipboardFunctions(env){
                     object.release();
                     return E_OUTOFMEMORY;
                 }
-                guest.set32(out, pointer);
+                guest.setPtr(out, pointer);
                 return S_OK;
             },
         },

@@ -27,7 +27,7 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
 import { publishEnumerator } from './enumerator.js';
 import {
-    CF, DVASPECT_CONTENT, FORMATETC_SIZE, METAFILEPICT, SLOT, STGMEDIUM_SIZE, createOleUtil,
+    CF, DVASPECT_CONTENT, FORMATETC, METAFILEPICT, OLEVERB, SLOT, STGMEDIUM, createOleUtil,
 } from './oleutil.js';
 import {
     CLSID_PICTURE_DIB, CLSID_PICTURE_ENHMETAFILE, CLSID_PICTURE_METAFILE,
@@ -130,7 +130,6 @@ const OLE_STREAM_HEADER = 20;
 const OLESTREAM_CONVERT = 4;
 
 /** OLEVERB: lVerb, lpszVerbName, fuFlags, grfAttribs. */
-const OLEVERB_SIZE = 16;
 /** OLEINPLACEFRAMEINFO's haccel and cAccelEntries. */
 const FRAMEINFO_ACCEL = 12;
 const FRAMEINFO_ACCEL_COUNT = 16;
@@ -352,6 +351,9 @@ export function createOle2Functions(env){
     const util = createOleUtil(env);
     const { withScratch, release } = util;
     const { guest } = env;
+    const F = FORMATETC.at(guest.pointerSize);
+    const M = STGMEDIUM.at(guest.pointerSize);
+    const V = OLEVERB.at(guest.pointerSize);
     const refuse = createRefusals({ divergence: env.divergence });
 
 
@@ -597,13 +599,13 @@ export function createOle2Functions(env){
      * @param {string} clsid @param {string} api
      * @returns {Promise<{ hr: number, unknown: number }>}
      */
-    const makeObject = async(clsid, api, quiet = false)=>(await withScratch(4, async block=>{
+    const makeObject = async(clsid, api, quiet = false)=>(await withScratch(8, async block=>{
         const hr = (await env.createInstance(clsid, 0, CLSCTX_INPROC, IID_IUNKNOWN, block)) | 0;
         if (hr === REGDB_E_CLASSNOTREG && !quiet)
         {
             util.sayOnce(api, `class ${clsid} has no server in this process`);
         }
-        return { hr, unknown: hr < 0 ? 0 : guest.u32(block) };
+        return { hr, unknown: hr < 0 ? 0 : guest.ptr(block) };
     })) ?? { hr: E_OUTOFMEMORY, unknown: 0 };
 
     /**
@@ -623,7 +625,7 @@ export function createOle2Functions(env){
         await release(unknown, thread);
         if (answer < 0)
         {
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
         }
         return answer;
     };
@@ -726,21 +728,22 @@ export function createOle2Functions(env){
     const makeStatic = async(data, cf, clsid, formatEtc, storage, riid, out)=>{
         const thread = env.callerThread();
         const handlers = /** @type {NonNullable<typeof env.defaultHandlers>} */ (env.defaultHandlers);
-        return await withScratch(STGMEDIUM_SIZE + 8 + 16, async block=>{
+        // The medium, the object's pointer, then its class.
+        return await withScratch(M.SIZE + 8 + 16, async block=>{
             const medium = block;
-            guest.setBytes(medium, new Uint8Array(STGMEDIUM_SIZE));
+            guest.fill(medium, 0, M.SIZE);
             const got = (await env.callMethod(data, SLOT.DATA_GET, [formatEtc, medium],
                 thread)) | 0;
             if (got !== S_OK)
             {
                 return got < 0 ? got : DV_E_FORMATETC;
             }
-            const classAt = block + STGMEDIUM_SIZE + 8;
+            const classAt = block + M.SIZE + 8;
             guest.setGuid(classAt, clsid);
             await env.callMethod(storage, SLOT.STORAGE_SET_CLASS, [classAt], thread);
-            const slot = block + STGMEDIUM_SIZE;
+            const slot = block + M.SIZE;
             let hr = await handlers.create(clsid, 0, 0, 0, IID_IUNKNOWN, slot, thread);
-            const unknown = hr < 0 ? 0 : guest.u32(slot);
+            const unknown = hr < 0 ? 0 : guest.ptr(slot);
             if (unknown !== 0)
             {
                 const persist = await env.queryPointer(unknown, IID_IPERSISTSTORAGE, thread);
@@ -1222,7 +1225,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const render = wholeAddress(renderopt);
                 if ((rclsid >>> 0) === 0 || (riid >>> 0) === 0 || wholeAddress(storage) === 0
                     || (render === OLERENDER.FORMAT && wholeAddress(formatEtc) === 0))
@@ -1250,12 +1253,13 @@ export function createOle2Functions(env){
                         : await env.queryPointer(made.unknown, IID_IOLECACHE, thread);
                     if (cache !== 0)
                     {
-                        hr = await withScratch(FORMATETC_SIZE + 4, async block=>{
-                            guest.set32s(block, [0, 0, DVASPECT_CONTENT, -1, 0]);
+                        hr = await withScratch(F.SIZE + 4, async block=>{
+                            util.writeFormat(block, { format: 0, aspect: DVASPECT_CONTENT,
+                                lindex: -1, tymed: 0 });
                             const format =
                                 render === OLERENDER.FORMAT ? wholeAddress(formatEtc) : block;
                             return (await env.callMethod(cache, OLECACHE_CACHE,
-                                [format, ADVF_PRIMEFIRST, block + FORMATETC_SIZE], thread)) | 0;
+                                [format, ADVF_PRIMEFIRST, block + F.SIZE], thread)) | 0;
                         }) ?? E_OUTOFMEMORY;
                         await release(cache, thread);
                     }
@@ -1281,7 +1285,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(storage) === 0 || (riid >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -1298,11 +1302,11 @@ export function createOle2Functions(env){
                 {
                     // No server in process: the default handler stands for
                     // the object, drawn from the storage's presentations.
-                    made = await withScratch(4, async block=>{
+                    made = await withScratch(8, async block=>{
                         const hr = await /** @type {NonNullable<typeof env.defaultHandlers>} */ (
                             env.defaultHandlers).create(clsid, 0, 0, 0, IID_IUNKNOWN, block,
                             thread);
-                        return { hr, unknown: hr < 0 ? 0 : guest.u32(block) };
+                        return { hr, unknown: hr < 0 ? 0 : guest.ptr(block) };
                     }) ?? { hr: E_OUTOFMEMORY, unknown: 0 };
                 }
                 if (made.hr < 0)
@@ -1330,7 +1334,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const text = userTypeOf(guest.guid(rclsid), form >>> 0);
                 if (text === null)
                 {
@@ -1341,7 +1345,7 @@ export function createOle2Functions(env){
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.set32(out, block);
+                guest.setPtr(out, block);
                 return S_OK;
             },
         },
@@ -1388,7 +1392,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const clsid = guest.guid(rclsid);
                 if (!classesKey(`CLSID\\${clsid}`))
                 {
@@ -1409,7 +1413,7 @@ export function createOle2Functions(env){
                         attributes: Number.parseInt(attributes, 10) | 0 };
                 });
                 return publishEnumerator(env,
-                    { clsid: CLSID_VERB_ENUMERATOR, iid: IID_IENUMOLEVERB, size: OLEVERB_SIZE },
+                    { clsid: CLSID_VERB_ENUMERATOR, iid: IID_IENUMOLEVERB, size: V.SIZE },
                     {
                         items,
                         write: (at, item)=>{
@@ -1418,7 +1422,11 @@ export function createOle2Functions(env){
                             {
                                 return false;
                             }
-                            guest.set32s(at, [item.verb, name, item.flags, item.attributes]);
+                            guest.fill(at, 0, V.SIZE);
+                            guest.set32(at + V.lVerb, item.verb);
+                            guest.setPtr(at + V.lpszVerbName, name);
+                            guest.set32(at + V.fuFlags, item.flags);
+                            guest.set32(at + V.grfAttribs, item.attributes);
                             return true;
                         },
                     }, wholeAddress(out));
@@ -1638,7 +1646,7 @@ export function createOle2Functions(env){
                 }
                 if (wholeAddress(out) !== 0)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 if (wholeAddress(storage) === 0)
                 {
@@ -1663,7 +1671,7 @@ export function createOle2Functions(env){
                     {
                         return E_OUTOFMEMORY;
                     }
-                    guest.set32(out, block);
+                    guest.setPtr(out, block);
                 }
                 return S_OK;
             },
@@ -1883,7 +1891,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(data) === 0 || wholeAddress(storage) === 0)
                 {
                     return E_INVALIDARG;
@@ -1918,7 +1926,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (wholeAddress(data) === 0 || wholeAddress(storage) === 0)
                 {
                     return E_INVALIDARG;
@@ -1948,7 +1956,7 @@ export function createOle2Functions(env){
             handler: async([data, riid, renderopt, formatEtc, , storage, out])=>{
                 if (wholeAddress(out) !== 0)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                 }
                 if (wholeAddress(out) === 0 || wholeAddress(storage) === 0
                     || wholeAddress(data) === 0
@@ -2014,7 +2022,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 const iid = guest.guid(riid);
                 if (wholeAddress(outer) !== 0 && iid !== IID_IUNKNOWN)
                 {
@@ -2049,7 +2057,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if ((rclsid >>> 0) === 0 || (riid >>> 0) === 0 || !env.defaultHandlers)
                 {
                     return E_INVALIDARG;
@@ -2075,7 +2083,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if ((rclsid >>> 0) === 0 || (riid >>> 0) === 0 || !env.defaultHandlers)
                 {
                     return E_INVALIDARG;

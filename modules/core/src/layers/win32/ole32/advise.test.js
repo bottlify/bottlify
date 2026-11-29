@@ -23,8 +23,9 @@ const CF_TEXT = 1;
 const DATA = Object.freeze({ ADVISE: 3, UNADVISE: 4, ENUM: 5, SEND: 6 });
 const OLE = Object.freeze({ ADVISE: 3, UNADVISE: 4, ENUM: 5, RENAME: 6, SAVE: 7, CLOSE: 8 });
 
-function setup(){
-    const p = oleProcess();
+/** @param {4 | 8} [pointerSize] */
+function setup(pointerSize = 4){
+    const p = oleProcess({ pointerSize });
     const fns = createAdviseFunctions(p.env);
     /** @type {string[]} */
     const told = [];
@@ -166,3 +167,31 @@ test('an OLE advise holder sends renames, saves and closes to every sink', async
     await p.callMethod(holder, 2, []);
     assert.deepEqual([a.refs, b.refs], [1, 1]);
 });
+
+test('a 64-bit EnumAdvise lays STATDATA out with its FORMATETC and sink at eight-byte places',
+    async()=>{
+        const { p, fns, sink } = setup(8);
+        const g = p.env.guest;
+        // FORMATETC at 64 bits: cfFormat, ptd at 8, dwAspect at 16, lindex at 20, tymed at 24.
+        const format = p.out(0, 32);
+        g.set16(format, CF_TEXT);
+        g.set32(format + 16, 1);
+        g.set32(format + 20, -1);
+        g.set32(format + 24, 1);
+        const out = p.out();
+        fns.CreateDataAdviseHolder.handler([out]);
+        const holder = g.ptr(out);
+        const one = sink('one');
+        await p.callMethod(holder, DATA.ADVISE, [0, format, ADVF_NODATA, one.pointer, 0]);
+        const enumOut = p.out();
+        assert.equal(await p.callMethod(holder, DATA.ENUM, [enumOut]), S_OK);
+        const statdata = p.out(0xffffffff, 128);
+        g.fill(statdata, 0xff, 128);
+        const fetched = p.out();
+        assert.equal(await p.callMethod(g.ptr(enumOut), 3, [1, statdata, fetched]), S_OK);
+        // STATDATA: the FORMATETC's 32 bytes, advf at 32, pAdvSink at 40, dwConnection at 48.
+        assert.deepEqual([g.u16(statdata), g.u32(statdata + 16), g.i32(statdata + 20),
+            g.u32(statdata + 24)], [CF_TEXT, 1, -1, 1]);
+        assert.deepEqual([g.u32(statdata + 32), g.ptr(statdata + 40), g.u32(statdata + 48)],
+            [ADVF_NODATA, one.pointer, 1]);
+    });

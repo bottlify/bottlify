@@ -16,7 +16,7 @@
  */
 
 import { publishEnumerator } from './enumerator.js';
-import { FORMATETC_SIZE, STGMEDIUM_SIZE, SLOT, createOleUtil } from './oleutil.js';
+import { FORMATETC, STATDATA, STGMEDIUM, SLOT, createOleUtil } from './oleutil.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
@@ -41,7 +41,6 @@ const ADVF_PRIMEFIRST = 2;
 const ADVF_ONLYONCE = 4;
 
 /** STATDATA: the FORMATETC, advf, the sink, the connection. */
-const STATDATA_SIZE = FORMATETC_SIZE + 12;
 
 /**
  * @typedef {Object} Connection
@@ -56,6 +55,9 @@ export function createAdviseFunctions(env){
     const util = createOleUtil(env);
     const { release } = util;
     const { guest } = env;
+    const F = FORMATETC.at(guest.pointerSize);
+    const M = STGMEDIUM.at(guest.pointerSize);
+    const D = STATDATA.at(guest.pointerSize);
 
     /**
      * IEnumSTATDATA over a holder's connections as they are now. The
@@ -72,12 +74,14 @@ export function createAdviseFunctions(env){
             await env.callMethod(item.sink, SLOT.ADD_REF, [], thread);
         }
         return publishEnumerator(env,
-            { clsid: CLSID_STATDATA_ENUMERATOR, iid: IID_IENUMSTATDATA, size: STATDATA_SIZE },
+            { clsid: CLSID_STATDATA_ENUMERATOR, iid: IID_IENUMSTATDATA, size: D.SIZE },
             {
                 items,
                 write: async(at, item, caller)=>{
-                    guest.setBytes(at, item.format);
-                    guest.set32s(at + FORMATETC_SIZE, [item.advf, item.sink, item.id]);
+                    guest.setBytes(at + D.formatetc, item.format);
+                    guest.set32(at + D.advf, item.advf);
+                    guest.setPtr(at + D.pAdvSink, item.sink);
+                    guest.set32(at + D.dwConnection, item.id);
                     await env.callMethod(item.sink, SLOT.ADD_REF, [], caller);
                     return true;
                 },
@@ -136,9 +140,9 @@ export function createAdviseFunctions(env){
      * @param {number} data @param {Connection} connection @param {unknown} thread
      */
     const tell = async(data, connection, thread)=>{
-        await util.withScratch(FORMATETC_SIZE + STGMEDIUM_SIZE, async block=>{
+        await util.withScratch(F.SIZE + M.SIZE, async block=>{
             guest.setBytes(block, connection.format);
-            const medium = block + FORMATETC_SIZE;
+            const medium = block + F.SIZE;
             let hr = -1;
             if ((connection.advf & ADVF_NODATA) === 0 && data !== 0)
             {
@@ -165,7 +169,7 @@ export function createAdviseFunctions(env){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -185,7 +189,7 @@ export function createAdviseFunctions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 /** @type {Connection[]} */
                 const connections = [];
                 const sinks = book(connections);
@@ -212,29 +216,27 @@ export function createAdviseFunctions(env){
                             {
                                 name: 'Advise', argBytes: 24,
                                 invoke: async(_self, [data, format, advf, sink, out_])=>{
-                                    if ((out_ >>> 0) !== 0)
+                                    if (out_ !== 0)
                                     {
                                         guest.set32(out_, 0);
                                     }
-                                    if ((sink >>> 0) === 0 || (format >>> 0) === 0)
+                                    if (sink === 0 || format === 0)
                                     {
                                         return E_INVALIDARG;
                                     }
-                                    const copy = guest.snapshot(format,
-                                        FORMATETC_SIZE)
-                                        .slice();
+                                    const copy = guest.snapshot(format, F.SIZE);
                                     // The target device is the caller's; the copy keeps none.
-                                    copy.fill(0, 4, 8);
-                                    const connection = await sinks.add(sink >>> 0, advf >>> 0,
-                                        copy);
-                                    if ((out_ >>> 0) !== 0)
+                                    copy.fill(0, F.ptd, F.ptd + guest.pointerSize);
+                                    const connection = await sinks.add(wholeAddress(sink),
+                                        advf >>> 0, copy);
+                                    if (out_ !== 0)
                                     {
                                         guest.set32(out_, connection.id);
                                     }
-                                    if ((advf & ADVF_PRIMEFIRST) !== 0 && (data >>> 0) !== 0)
+                                    if ((advf & ADVF_PRIMEFIRST) !== 0 && data !== 0)
                                     {
                                         const thread = env.callerThread();
-                                        await tell(data >>> 0, connection, thread);
+                                        await tell(wholeAddress(data), connection, thread);
                                         if ((advf & ADVF_ONLYONCE) !== 0)
                                         {
                                             await sinks.remove(connection.id);
@@ -248,18 +250,18 @@ export function createAdviseFunctions(env){
                             {
                                 name: 'EnumAdvise', argBytes: 8,
                                 invoke: (_self, [out_])=>{
-                                    if ((out_ >>> 0) === 0)
+                                    if (out_ === 0)
                                     {
                                         return E_INVALIDARG;
                                     }
-                                    guest.set32(out_, 0);
-                                    return enumerate(connections, out_ >>> 0);
+                                    guest.setPtr(out_, 0);
+                                    return enumerate(connections, wholeAddress(out_));
                                 },
                             },
                             {
                                 name: 'SendOnDataChange', argBytes: 16,
                                 invoke: (_self, [data, , advf])=>
-                                    send(data >>> 0, advf >>> 0, env.callerThread()),
+                                    send(wholeAddress(data), advf >>> 0, env.callerThread()),
                             },
                         ],
                     }],
@@ -283,7 +285,7 @@ export function createAdviseFunctions(env){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 /** @type {Connection[]} */
                 const connections = [];
                 const sinks = book(connections);
@@ -298,7 +300,7 @@ export function createAdviseFunctions(env){
                 };
                 // What EnumAdvise reports of a sink here: no format, as
                 // Windows reports it -- the notices are not by format.
-                const noFormat = new Uint8Array(FORMATETC_SIZE);
+                const noFormat = new Uint8Array(F.SIZE);
                 new DataView(noFormat.buffer).setInt32(12, -1, true);
                 return publish(CLSID_OLE_ADVISE_HOLDER, IID_IOLEADVISEHOLDER, {
                     interfaces: [{
@@ -307,15 +309,16 @@ export function createAdviseFunctions(env){
                             {
                                 name: 'Advise', argBytes: 12,
                                 invoke: async(_self, [sink, out_])=>{
-                                    if ((out_ >>> 0) === 0 || (sink >>> 0) === 0)
+                                    if (out_ === 0 || sink === 0)
                                     {
-                                        if ((out_ >>> 0) !== 0)
+                                        if (out_ !== 0)
                                         {
                                             guest.set32(out_, 0);
                                         }
                                         return E_INVALIDARG;
                                     }
-                                    const connection = await sinks.add(sink >>> 0, 0, noFormat);
+                                    const connection = await sinks.add(wholeAddress(sink), 0,
+                                        noFormat);
                                     guest.set32(out_, connection.id);
                                     return S_OK;
                                 },
@@ -325,12 +328,12 @@ export function createAdviseFunctions(env){
                             {
                                 name: 'EnumAdvise', argBytes: 8,
                                 invoke: (_self, [out_])=>{
-                                    if ((out_ >>> 0) === 0)
+                                    if (out_ === 0)
                                     {
                                         return E_INVALIDARG;
                                     }
-                                    guest.set32(out_, 0);
-                                    return enumerate(connections, out_ >>> 0);
+                                    guest.setPtr(out_, 0);
+                                    return enumerate(connections, wholeAddress(out_));
                                 },
                             },
                             { name: 'SendOnRename', argBytes: 8,

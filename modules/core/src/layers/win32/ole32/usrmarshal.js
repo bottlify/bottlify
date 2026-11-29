@@ -40,7 +40,7 @@
 import { GUID_NULL, formatGuid } from '../../../system/guid.js';
 import { OBJREF_BYTES, decodeObjref } from './objref.js';
 import { IID_ISTORAGE, IID_ISTREAM } from './storage.js';
-import { METAFILEPICT } from './oleutil.js';
+import { METAFILEPICT, STGMEDIUM } from './oleutil.js';
 import { WHOLE } from '../common/guest.js';
 import { utf16z } from '../common/utf16.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
@@ -90,8 +90,6 @@ const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 const SLOT_QUERY_INTERFACE = 0;
 const SLOT_RELEASE = 2;
 
-/** STGMEDIUM as objidl.h declares it: the union a handle or a pointer, as wide. */
-const STGMEDIUM = struct([['tymed', 'u32'], ['value', 'ptr'], ['pUnkForRelease', 'ptr']]);
 /** A BITMAP up to bmBits, which is what the wire carries ahead of the bits. */
 const BITMAP_HEADER_BYTES = 20;
 
