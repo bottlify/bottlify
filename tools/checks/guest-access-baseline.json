@@ -455,11 +455,7 @@
   },
   "win32/steamclient/functions.js": {
    "accessor dword": 1,
-   "accessor writeDword": 1,
    "string writeString": 1
-  },
-  "win32/steamclient/objects.js": {
-   "accessor writeQword": 1
   },
   "win32/steamclient/steam-start.js": {
    "accessor u32": 1

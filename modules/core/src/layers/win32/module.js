@@ -5949,8 +5949,8 @@ export function createWin32Module(){
                 // The Steam client's side of a game's Steamworks calls, for the
                 // account the launcher signed in with (steamclient/): the
                 // library of the process's width, as the client installs both.
-                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ readMemory,
-                    writeMemory, readCString, account: config?.steam ?? null, pointerSize,
+                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ guest,
+                    account: config?.steam ?? null,
                     allocate: displayHost.allocate,
                     register: (name, fn)=>bridge.register(name, fn),
                     answerHigh: high=>bridge.answerHigh(high),

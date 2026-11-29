@@ -14,7 +14,7 @@
  */
 
 import { INTERFACES } from './interfaces.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth } from '../common/pointers.js';
 
 /**
  * @typedef {Object} SteamObjectsHost
@@ -22,11 +22,9 @@ import { pointerWidth, wholeAddress } from '../common/pointers.js';
  *     handler: (args: number[]) => number | Promise<number>, quadwords?: number[],
  *     floats?: Record<number, 'f32' | 'f64'> }) => number} register
  * @property {(bytes: number) => number} allocate
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {import('../common/guest.js').Guest} guest  its vtables' slots at its width
  * @property {(high: number) => void} answerHigh  EDX of a method returning eight bytes.
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process: its vtables' slots
- *     and an object's word are eight bytes.
  */
 
 /**
@@ -45,16 +43,10 @@ import { pointerWidth, wholeAddress } from '../common/pointers.js';
 export function createSteamObjects(host, behaviours){
     /** @type {Map<string, number>} each version's object, made once */
     const objects = new Map();
-    const width = pointerWidth(host.pointerSize ?? 4);
+    const { guest } = host;
+    const width = pointerWidth(guest.pointerSize);
     /** @type {Set<string>} */
     const said = new Set();
-
-    /** @param {number} address @param {bigint} value */
-    const writeQword = (address, value)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigUint64(0, BigInt.asUintN(64, value), true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
 
     /**
      * One vtable slot.
@@ -93,8 +85,8 @@ export function createSteamObjects(host, behaviours){
                 }
                 if (throughPointer)
                 {
-                    const out = args[1] >>> 0;
-                    writeQword(out, typeof answer === 'bigint' ? answer : 0n);
+                    const out = args[1];
+                    guest.set64(out, typeof answer === 'bigint' ? answer : 0n);
                     return out;
                 }
                 if (kind === 'q')
@@ -127,11 +119,11 @@ export function createSteamObjects(host, behaviours){
                 return 0;
             }
             const methods = layout.split(',').map(entry=>slot(version, entry));
-            const table = wholeAddress(host.allocate(methods.length * width.size));
-            host.writeMemory(table, width.array(methods).subarray(0, methods.length * width.size));
+            const table = host.allocate(methods.length * width.size);
+            guest.setBytes(table, width.array(methods).subarray(0, methods.length * width.size));
             // The object: its vtable pointer, and room past it nobody reads.
-            const object = wholeAddress(host.allocate(16));
-            host.writeMemory(object, width.bytes(table));
+            const object = host.allocate(16);
+            guest.setPtr(object, table);
             objects.set(version, object);
             return object;
         },

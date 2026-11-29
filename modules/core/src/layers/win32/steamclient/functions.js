@@ -24,7 +24,7 @@
  */
 
 import { createSteamObjects } from './objects.js';
-import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { utf8 } from '../../../system/text.js';
 
 /**
@@ -46,9 +46,7 @@ import { utf8 } from '../../../system/text.js';
 
 /**
  * @typedef {Object} SteamclientHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, maxLength: number) => string} readCString
+ * @property {import('../common/guest.js').Guest} guest  steamclient64.dll's at 8 bytes
  * @property {(bytes: number) => number} allocate  Memory kept for the run.
  * @property {(name: string, fn: any) => number} register  A handler placed in guest code.
  * @property {(high: number) => void} answerHigh
@@ -56,7 +54,6 @@ import { utf8 } from '../../../system/text.js';
  * @property {SteamAccount | null} account
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(text: string) => void} [log]
- * @property {4 | 8} [pointerSize]  8 for steamclient64.dll, a 64-bit process's.
  * @property {SteamFiles} [files]  The guest's files, where the account's cloud
  *     files are kept; absent, the cloud holds nothing and takes nothing.
  */
@@ -81,14 +78,9 @@ const UNIVERSE_PUBLIC = 1;
 const USER_STATS_RECEIVED = 1101;
 const USER_STATS_RECEIVED_SIZE = 24;
 const USER_STATS_RECEIVED_USER = 12;
-/**
- * CallbackMsg_t: user, callback id, its data, its size -- the data's pointer
- * eight bytes wide, and the size after it, in a 64-bit process.
- *
- * @param {4 | 8} pointerSize
- */
-const callbackMsg = pointerSize=>({ size: pointerSize === 8 ? 24 : 16,
-    sizeAt: pointerSize === 8 ? 16 : 12 });
+/** CallbackMsg_t: user, callback id, its data, its size. */
+const CALLBACK_MSG = struct([['m_hSteamUser', 'u32'], ['m_iCallback', 'i32'],
+    ['m_pubParam', 'ptr'], ['m_cubParam', 'i32']]);
 /** A client's ticket for its game's server: bytes enough for what a game passes on. */
 const AUTH_TICKET_SIZE = 240;
 /** EBeginAuthSessionResult, EAuthSessionResponse. */
@@ -132,22 +124,16 @@ const NO_SIGNATURES_FOR_THIS_APP = 3;
  * @param {SteamclientHost} host
  */
 export function createSteamclientFunctions(host){
-    const { account } = host;
-    const pointerSize = host.pointerSize ?? 4;
-    /** @param {number} address @param {number} value */
-    const writeDword = (address, value)=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        host.writeMemory(wholeAddress(address), bytes);
-    };
+    const { account, guest } = host;
+    const writeDword = guest.set32;
     /** @param {number} address @param {string} text @param {number} room  Bytes, the NUL among them. */
     const writeString = (address, text, room)=>{
-        if ((address >>> 0) === 0 || room <= 0)
+        if (!address || room <= 0)
         {
             return;
         }
         const bytes = utf8.encode(text).subarray(0, room - 1);
-        host.writeMemory(wholeAddress(address), Uint8Array.of(...bytes, 0));
+        guest.setBytes(address, Uint8Array.of(...bytes, 0));
     };
 
     /** Strings the client hands out, which stay put for as long as the run. */
@@ -157,8 +143,8 @@ export function createSteamclientFunctions(host){
         if (!constants.has(text))
         {
             const bytes = utf8.encode(text);
-            const at = wholeAddress(host.allocate(bytes.length + 1));
-            host.writeMemory(at, Uint8Array.of(...bytes, 0));
+            const at = host.allocate(bytes.length + 1);
+            guest.setBytes(at, Uint8Array.of(...bytes, 0));
             constants.set(text, at);
         }
         return /** @type {number} */ (constants.get(text));
@@ -211,11 +197,11 @@ export function createSteamclientFunctions(host){
         view.setUint32(0, AUTH_TICKET_SIZE, true);
         view.setBigUint64(4, steamId, true);
         view.setUint32(12, appId(), true);
-        if ((buffer >>> 0) === 0 || room < ticket.length)
+        if (!buffer || room < ticket.length)
         {
             return 0;
         }
-        host.writeMemory(wholeAddress(buffer), ticket);
+        guest.setBytes(buffer, ticket);
         return ticket.length;
     };
     /** @type {number} the CallbackMsg_t and data last handed out, until freed */
@@ -248,9 +234,9 @@ export function createSteamclientFunctions(host){
     const callOf = (low, high)=>results.get((BigInt(high >>> 0) << 32n) | BigInt(low >>> 0));
     /** @param {number} at @param {boolean} value */
     const writeBool = (at, value)=>{
-        if ((at >>> 0) !== 0)
+        if (at)
         {
-            host.writeMemory(wholeAddress(at), Uint8Array.of(value ? 1 : 0));
+            guest.set8(at, value ? 1 : 0);
         }
     };
     /**
@@ -262,10 +248,10 @@ export function createSteamclientFunctions(host){
     const fetchResult = ([low, high, out, size, expected, failed])=>{
         const result = callOf(low, high);
         const ok = !!result && result.id === expected && result.data.length <= size
-            && (out >>> 0) !== 0;
+            && out !== 0;
         if (ok)
         {
-            host.writeMemory(wholeAddress(out), result.data);
+            guest.setBytes(out, result.data);
         }
         writeBool(failed, !ok);
         return ok ? 1 : 0;
@@ -280,12 +266,12 @@ export function createSteamclientFunctions(host){
      *
      * @param {number} name
      */
-    const remotePath = name=>`${remoteFolder()}\\${host.readCString(wholeAddress(name), MAX_PATH)
+    const remotePath = name=>`${remoteFolder()}\\${guest.cstr(name, MAX_PATH)
         .replace(/\//g, '\\')}`;
     const remoteFiles = ()=>host.files?.list(remoteFolder()) ?? [];
     /** @param {number} name */
     const remoteEntry = name=>{
-        const wanted = host.readCString(wholeAddress(name), MAX_PATH).replace(/\\/g, '/').toLowerCase();
+        const wanted = guest.cstr(name, MAX_PATH).replace(/\\/g, '/').toLowerCase();
         return remoteFiles().find(entry=>entry.name.toLowerCase() === wanted) ?? null;
     };
 
@@ -299,7 +285,7 @@ export function createSteamclientFunctions(host){
         // A local user is a game server's: the pipe it is made on is the server's.
         CreateLocalUser: ([pipeOut])=>{
             serverPipe = ++pipes;
-            if ((pipeOut >>> 0) !== 0)
+            if (pipeOut)
             {
                 writeDword(pipeOut, serverPipe);
             }
@@ -321,7 +307,7 @@ export function createSteamclientFunctions(host){
         InitiateGameConnection: ([buffer, room])=>writeTicket(buffer, room | 0),
         GetAuthSessionTicket: ([buffer, room, length])=>{
             const written = writeTicket(buffer, room | 0);
-            if ((length >>> 0) !== 0)
+            if (length)
             {
                 writeDword(length, written);
             }
@@ -352,11 +338,9 @@ export function createSteamclientFunctions(host){
             view.setBigUint64(0, steamId, true);
             view.setBigUint64(8, steamId, true);
             post(serverPipe, CLIENT_APPROVE, approve);
-            if ((out >>> 0) !== 0)
+            if (out)
             {
-                const id = new Uint8Array(8);
-                new DataView(id.buffer).setBigUint64(0, steamId, true);
-                host.writeMemory(wholeAddress(out), id);
+                guest.set64(out, steamId);
             }
             return 1;
         },
@@ -381,17 +365,17 @@ export function createSteamclientFunctions(host){
         GetAppOwnershipTicketData: ([app, buffer, size, appAt, steamIdAt, signatureAt,
             signatureSize])=>{
             const ticket = account?.ownershipTickets?.[app >>> 0];
-            if (!ticket || ticket.length < 24 || (buffer >>> 0) === 0
+            if (!ticket || ticket.length < 24 || !buffer
                 || (size >>> 0) < ticket.length)
             {
                 return 0;
             }
             const signed = new DataView(ticket.buffer, ticket.byteOffset, 4).getUint32(0, true);
-            host.writeMemory(wholeAddress(buffer), ticket);
+            guest.setBytes(buffer, ticket);
             for (const [out, value] of /** @type {const} */ ([[appAt, 16], [steamIdAt, 8],
                 [signatureAt, signed], [signatureSize, ticket.length - signed]]))
             {
-                if ((out >>> 0) !== 0)
+                if (out)
                 {
                     writeDword(out, value);
                 }
@@ -461,9 +445,9 @@ export function createSteamclientFunctions(host){
             return 1;
         },
         GetAchievement: ([, achieved])=>{
-            if ((achieved >>> 0) !== 0)
+            if (achieved)
             {
-                host.writeMemory(wholeAddress(achieved), Uint8Array.of(0));
+                guest.set8(achieved, 0);
             }
             return 1;
         },
@@ -478,15 +462,15 @@ export function createSteamclientFunctions(host){
         // with Steam's servers.
         FileWrite: ([name, data, size])=>{
             if (!host.files || (size | 0) < 0 || (size | 0) > MAX_CLOUD_FILE
-                || ((data >>> 0) === 0 && (size | 0) > 0))
+                || (!data && (size | 0) > 0))
             {
                 return 0;
             }
-            return host.files.write(remotePath(name), host.readMemory(wholeAddress(data), size | 0))
+            return host.files.write(remotePath(name), guest.snapshot(data, size | 0))
                 ? 1 : 0;
         },
         FileRead: ([name, data, size])=>{
-            if ((data >>> 0) === 0 || (size | 0) <= 0)
+            if (!data || (size | 0) <= 0)
             {
                 return 0;
             }
@@ -497,7 +481,7 @@ export function createSteamclientFunctions(host){
                     return 0;
                 }
                 const read = bytes.subarray(0, Math.min(bytes.length, size | 0));
-                host.writeMemory(wholeAddress(data), read);
+                guest.setBytes(data, read);
                 return read.length;
             };
             const bytes = host.files?.read(remotePath(name));
@@ -513,7 +497,7 @@ export function createSteamclientFunctions(host){
         GetFileCount: ()=>remoteFiles().length,
         GetFileNameAndSize: ([index, sizeAt])=>{
             const entry = remoteFiles()[index | 0];
-            if ((sizeAt >>> 0) !== 0)
+            if (sizeAt)
             {
                 writeDword(sizeAt, entry?.size ?? 0);
             }
@@ -527,11 +511,9 @@ export function createSteamclientFunctions(host){
             for (const [at, value] of [[totalAt, CLOUD_QUOTA], [availableAt,
                 Math.max(0, CLOUD_QUOTA - used)]])
             {
-                if ((at >>> 0) !== 0)
+                if (at)
                 {
-                    const bytes = new Uint8Array(wide ? 8 : 4);
-                    new DataView(bytes.buffer).setUint32(0, value, true);
-                    host.writeMemory(wholeAddress(at), bytes);
+                    (wide ? guest.set64 : guest.set32)(at, value);
                 }
             }
             return 1;
@@ -542,14 +524,13 @@ export function createSteamclientFunctions(host){
     };
 
     const objects = createSteamObjects({ register: host.register, allocate: host.allocate,
-        writeMemory: host.writeMemory, answerHigh: host.answerHigh, divergence: host.divergence,
-        pointerSize }, behaviours);
+        guest, answerHigh: host.answerHigh, divergence: host.divergence }, behaviours);
 
     // A version is asked for by its string, the last argument of every
     // GetISteam* call.
     /** @param {number[]} args */
     const byVersion = args=>{
-        const version = host.readCString((args.at(-1) ?? 0) >>> 0, 128);
+        const version = guest.cstr(args.at(-1) ?? 0, 128);
         const object = objects.objectFor(version);
         host.log?.(`${version}: ${object === 0 ? 'none' : `0x${object.toString(16)}`}`);
         return object;
@@ -585,13 +566,13 @@ export function createSteamclientFunctions(host){
          * The return code is 0 for an interface there is, 1 for none.
          */
         CreateInterface: { ...cdecl(8, ([name, code])=>{
-            const version = host.readCString(wholeAddress(name), 128);
+            const version = guest.cstr(name, 128);
             const object = account ? objects.objectFor(version) : 0;
             host.log?.(`CreateInterface ${version}: ${object === 0 ? 'none'
                 : `0x${object.toString(16)}`}`);
-            if ((code >>> 0) !== 0)
+            if (code)
             {
-                writeDword(wholeAddress(code), object === 0 ? 1 : 0);
+                writeDword(code, object === 0 ? 1 : 0);
             }
             return object;
         }), returns: 'pointer' },
@@ -603,21 +584,19 @@ export function createSteamclientFunctions(host){
          */
         Steam_BGetCallback: cdecl(12, ([pipe, out])=>{
             const next = pending.get(pipe)?.shift();
-            if (!next || (out >>> 0) === 0)
+            if (!next || !out)
             {
                 return 0;
             }
             host.log?.(`callback ${next.id} (${next.data.length} bytes) to pipe ${pipe}`);
-            message = wholeAddress(host.allocate(next.data.length));
-            host.writeMemory(message, next.data);
-            const layout = callbackMsg(pointerSize);
-            const record = new Uint8Array(layout.size);
-            const view = new DataView(record.buffer);
-            view.setUint32(0, pipe, true);
-            view.setInt32(4, next.id, true);
-            view.setUint32(8, message, true);
-            view.setInt32(layout.sizeAt, next.data.length, true);
-            host.writeMemory(wholeAddress(out), record);
+            message = host.allocate(next.data.length);
+            guest.setBytes(message, next.data);
+            const MSG = CALLBACK_MSG.at(guest.pointerSize);
+            guest.fill(out, 0, MSG.SIZE);
+            guest.set32(out + MSG.m_hSteamUser, pipe);
+            guest.set32(out + MSG.m_iCallback, next.id);
+            guest.setPtr(out + MSG.m_pubParam, message);
+            guest.set32(out + MSG.m_cubParam, next.data.length);
             return 1;
         }),
         /** void Steam_FreeLastCallback(HSteamPipe) */
