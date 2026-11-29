@@ -222,16 +222,11 @@ const HEAP_ZERO_MEMORY = 0x8;
  * A MESSAGE_RESOURCE_ENTRY's text: its length (the header's four bytes
  * included), its flags (UTF-16 or the ANSI code page), up to its terminator.
  *
- * @param {(address: number, length: number) => Uint8Array} readMemory
- * @param {number} entry
+ * @param {import('./common/guest.js').Guest} guest @param {number} entry
  */
-function messageEntryText(readMemory, entry){
-    const head = new DataView(readMemory(entry, 4).slice().buffer);
-    const text = readMemory(entry + 4, Math.max(0, head.getUint16(0, true) - 4)).slice();
-    const decoded = (head.getUint16(2, true) & MESSAGE_RESOURCE_UNICODE) !== 0
-        ? String.fromCharCode(...new Uint16Array(text.buffer, 0, text.length >>> 1))
-        : decodeAnsi(text);
-    return decoded.split(String.fromCharCode(0))[0];
+function messageEntryText(guest, entry){
+    const wide = (guest.u16(entry + 2) & MESSAGE_RESOURCE_UNICODE) !== 0;
+    return guest.text(entry + 4, wide, Math.max(0, guest.u16(entry) - 4));
 }
 import { CLSID_MF_READ_WRITE_CLASS_FACTORY, createMfReadWriteFunctions }
     from './mfreadwrite/functions.js';
@@ -243,6 +238,7 @@ import { POINTER_ARGUMENTS } from './common/pointer-arguments.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
+import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
 
 // MultiByteToWideChar, WideCharToMultiByte and FlushInstructionCache carry x86-64 a
@@ -348,6 +344,18 @@ const PROGRAM_POLL_MS = 5;
 /** STARTUPINFO's flag for the standard handles it carries, and a handle's inherit flag. */
 const STARTF_USESTDHANDLES = 0x100;
 const HANDLE_FLAG_INHERIT = 0x1;
+/** STARTUPINFOW, which a custom action's program is started with. */
+const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop', 'ptr'],
+    ['lpTitle', 'ptr'], ['dwX', 'u32'], ['dwY', 'u32'], ['dwXSize', 'u32'], ['dwYSize', 'u32'],
+    ['dwXCountChars', 'u32'], ['dwYCountChars', 'u32'], ['dwFillAttribute', 'u32'],
+    ['dwFlags', 'u32'], ['wShowWindow', 'u16'], ['cbReserved2', 'u16'], ['lpReserved2', 'ptr'],
+    ['hStdInput', 'handle'], ['hStdOutput', 'handle'], ['hStdError', 'handle']]);
+/** PROCESS_INFORMATION, which CreateProcessW answers into. */
+const PROCESS_INFORMATION = struct([['hProcess', 'handle'], ['hThread', 'handle'],
+    ['dwProcessId', 'u32'], ['dwThreadId', 'u32']]);
+/** SECURITY_ATTRIBUTES, which the server pipes are made inheritable with. */
+const SECURITY_ATTRIBUTES = struct([['nLength', 'u32'], ['lpSecurityDescriptor', 'ptr'],
+    ['bInheritHandle', 'u32']]);
 /** GetStdHandle's numbers for standard input and output. */
 const STD_INPUT_HANDLE = -10;
 const STD_OUTPUT_HANDLE = -11;
@@ -784,12 +792,11 @@ export function createWin32Module(){
                     kernel32.SetLastError.handler([ERROR_NOT_SUPPORTED]);
                     return 0;
                 }
-                const { teb, peb, pointer } = blockLayouts(pointerSize);
-                const block = new DataView(readMemory((first.tebAddress ?? 0) + teb.PEB, pointer)
-                    .slice().buffer).getUint32(0, true);
+                const { teb, peb } = blockLayouts(pointerSize);
+                const block = guest.ptr((first.tebAddress ?? 0) + teb.PEB);
                 if (block !== 0)
                 {
-                    writeMemory(block + peb.BEING_DEBUGGED, Uint8Array.of(1));
+                    guest.set8(block + peb.BEING_DEBUGGED, 1);
                 }
                 const image = /** @type {any} */ (modules.find(null));
                 const listed = /** @type {any[]} */ (modules.list?.() ?? []);
@@ -1000,7 +1007,7 @@ export function createWin32Module(){
                     .handler([17, 0, bytes.length]) >>> 0;
                 if (array !== 0 && bytes.length > 0)
                 {
-                    writeMemory(memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER),
+                    guest.setBytes(memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER),
                         bytes);
                 }
                 return array;
@@ -2806,7 +2813,7 @@ export function createWin32Module(){
                 {
                     return 0;
                 }
-                writeMemory(at, bytes);
+                guest.setBytes(at, bytes);
                 const answer = use(at);
                 if (typeof answer?.then === 'function')
                 {
@@ -2877,7 +2884,7 @@ export function createWin32Module(){
                 }
                 const length = libraries['KERNEL32.dll'].GetModuleFileNameA.handler(
                     [module >>> 0, buffer, MAX_PATH_BYTES]) >>> 0;
-                const path = length > 0 ? readCString(buffer, MAX_PATH_BYTES) : null;
+                const path = length > 0 ? guest.cstr(buffer, MAX_PATH_BYTES) : null;
                 heap.free(buffer);
                 return path;
             };
@@ -3058,10 +3065,9 @@ export function createWin32Module(){
                 }
                 try
                 {
-                    writeMemory(scratch, new Uint8Array(
-                        [parts[1].charCodeAt(0), 0x3a, 0]));
+                    guest.writeAnsi(scratch, `${parts[1]}:`);
                     return kernel32.QueryDosDeviceA.handler([scratch, scratch + 0x10,
-                        0x100]) === 0 ? null : readCString(scratch + 0x10, 0x100)
+                        0x100]) === 0 ? null : guest.cstr(scratch + 0x10, 0x100)
                         + parts[2];
                 }
                 finally
@@ -3134,7 +3140,7 @@ export function createWin32Module(){
             const mfFiles = ()=>({
                 open: async(path, access, share, disposition, flags)=>{
                     const name = heap.allocate((path.length + 1) * 2);
-                    writeMemory(name, utf16z(path));
+                    guest.writeWide(name, path);
                     try
                     {
                         const handle = await kernel32Call('CreateFileW',
@@ -3185,9 +3191,9 @@ export function createWin32Module(){
                     const out = heap.allocate(8);
                     try
                     {
-                        writeMemory(out, new Uint8Array(8));
+                        guest.fill(out, 0, 8);
                         await kernel32Call('GetFileTime', [handle, 0, 0, out]);
-                        return Uint8Array.from(readMemory(out, 8));
+                        return guest.snapshot(out, 8);
                     }
                     finally
                     {
@@ -3213,7 +3219,7 @@ export function createWin32Module(){
                     try
                     {
                         const length = await kernel32Call('GetTempPathW', [260, buffer]);
-                        return readWideString(buffer, (length >>> 0) * 2);
+                        return guest.wstr(buffer, (length >>> 0) * 2);
                     }
                     finally
                     {
@@ -3235,7 +3241,7 @@ export function createWin32Module(){
                 // By the program's own rules for a path: its directory, its drive.
                 exists: async path=>{
                     const name = heap.allocate((path.length + 1) * 2);
-                    writeMemory(name, utf16z(path));
+                    guest.writeWide(name, path);
                     try
                     {
                         return (await libraries['KERNEL32.dll'].GetFileAttributesW.handler([name])
@@ -3593,7 +3599,7 @@ export function createWin32Module(){
                     const at = heap.allocate(bytes);
                     if (at !== 0)
                     {
-                        writeMemory(at, new Uint8Array(bytes));
+                        guest.fill(at, 0, bytes);
                     }
                     return at;
                 },
@@ -3640,7 +3646,7 @@ export function createWin32Module(){
                 imagePath: ()=>modules.imagePath(),
                 moduleResource: (base, type, id)=>{
                     const entry = modules.findResource?.(base, type, id) ?? null;
-                    return entry ? readMemory((modules.moduleBase?.(base) ?? base) + entry.rva,
+                    return entry ? guest.snapshot((modules.moduleBase?.(base) ?? base) + entry.rva,
                         entry.size) : null;
                 },
                 fileResource: (path, type, id)=>config?.fileResource?.(path, type, id) ?? null,
@@ -3674,7 +3680,7 @@ export function createWin32Module(){
                     const at = heap.allocate(bytes.length + 4);
                     try
                     {
-                        writeMemory(at + 4, bytes);
+                        guest.setBytes(at + 4, bytes);
                         return await callAs(thread, 'WriteFile',
                             [output, at + 4, bytes.length, at, 0]) !== 0
                             && memory.readU32(at) === bytes.length;
@@ -3701,7 +3707,7 @@ export function createWin32Module(){
                     try
                     {
                         return await callAs(thread, 'ReadFile', [input, at + 4, count, at, 0])
-                            ? readMemory(at + 4, memory.readU32(at)).slice() : null;
+                            ? guest.snapshot(at + 4, memory.readU32(at)) : null;
                     }
                     finally
                     {
@@ -3733,24 +3739,18 @@ export function createWin32Module(){
                 const call = (name, args)=>callAs(thread, name, args);
                 /** @param {string} text */
                 const wide = text=>{
-                    const bytes = utf16z(text);
-                    const at = heap.allocate(bytes.length);
-                    writeMemory(at, bytes);
+                    const at = heap.allocate((text.length + 1) * 2);
+                    guest.writeWide(at, text);
                     return at;
                 };
                 const line = wide(commandLine);
                 const folder = directory ? wide(directory) : 0;
-                // STARTUPINFOW and PROCESS_INFORMATION as wide as this process's pointers.
-                const long = pointerSize === 8;
-                const STARTUPINFO = long ? 104 : 68;
-                const startup = heap.allocate(STARTUPINFO + 24);
-                writeMemory(startup, new Uint8Array(STARTUPINFO + 24));
-                writeMemory(startup, Uint8Array.of(STARTUPINFO, 0, 0, 0));
-                const information = startup + STARTUPINFO;
-                /** @param {number} at @param {number} value */
-                const setPointer = (at, value)=>writeMemory(at, long
-                    ? new Uint8Array(BigUint64Array.of(BigInt(value >>> 0)).buffer)
-                    : new Uint8Array(Uint32Array.of(value >>> 0).buffer));
+                const S = STARTUPINFOW.at(pointerSize);
+                const P = PROCESS_INFORMATION.at(pointerSize);
+                const startup = heap.allocate(S.SIZE + P.SIZE);
+                guest.fill(startup, 0, S.SIZE + P.SIZE);
+                guest.set32(startup + S.cb, S.SIZE);
+                const information = startup + S.SIZE;
                 /** @type {number[]} */
                 let theirs = [];
                 /** @type {import('./msi/remote.js').PipeIo | null} */
@@ -3766,11 +3766,10 @@ export function createWin32Module(){
                         }
                         theirs = [ends.childInput, ends.childOutput];
                         channel = pipeIo(thread, ends.input, ends.output);
-                        writeMemory(startup + (long ? 60 : 44),
-                            new Uint8Array(Uint32Array.of(STARTF_USESTDHANDLES).buffer));
-                        setPointer(startup + (long ? 80 : 56), ends.childInput);
-                        setPointer(startup + (long ? 88 : 60), ends.childOutput);
-                        setPointer(startup + (long ? 96 : 64), ends.childOutput);
+                        guest.set32(startup + S.dwFlags, STARTF_USESTDHANDLES);
+                        guest.setIptr(startup + S.hStdInput, ends.childInput);
+                        guest.setIptr(startup + S.hStdOutput, ends.childOutput);
+                        guest.setIptr(startup + S.hStdError, ends.childOutput);
                     }
                     if (!await call('CreateProcessW', [0, line, 0, 0, stdio ? 1 : 0, 0, 0, folder,
                         startup, information]))
@@ -3778,8 +3777,8 @@ export function createWin32Module(){
                         await channel?.close();
                         return null;
                     }
-                    const process = memory.readU32(information);
-                    const mainThread = memory.readU32(information + pointerSize);
+                    const process = memory.readU32(information + P.hProcess);
+                    const mainThread = memory.readU32(information + P.hThread);
                     const close = async()=>{
                         await call('CloseHandle', [process]);
                         await call('CloseHandle', [mainThread]);
@@ -3840,12 +3839,12 @@ export function createWin32Module(){
              *     childOutput: number } | null>}
              */
             const serverPipes = async call=>{
-                const long = pointerSize === 8;
                 // SECURITY_ATTRIBUTES with bInheritHandle set, and the two ends' slots.
+                const A = SECURITY_ATTRIBUTES.at(pointerSize);
                 const block = heap.allocate(24 + 16);
-                writeMemory(block, new Uint8Array(40));
-                writeMemory(block, Uint8Array.of(long ? 24 : 12));
-                writeMemory(block + (long ? 16 : 8), Uint8Array.of(1));
+                guest.fill(block, 0, 40);
+                guest.set32(block + A.nLength, A.SIZE);
+                guest.set32(block + A.bInheritHandle, 1);
                 try
                 {
                     if (!await call('CreatePipe', [block + 24, block + 32, block,
@@ -3930,16 +3929,14 @@ export function createWin32Module(){
                     get: ()=>{
                         const block = pointerSize === 8 ? 0
                             : kernel.currentThread()?.tebAddress ?? 0;
-                        return block === 0 ? 0 : new DataView(readMemory(block + TEB.DEBUG_OBJECT,
-                            4).slice().buffer).getUint32(0, true);
+                        return block === 0 ? 0 : guest.u32(block + TEB.DEBUG_OBJECT);
                     },
                     set: (/** @type {number} */ handle)=>{
                         const block = pointerSize === 8 ? 0
                             : kernel.currentThread()?.tebAddress ?? 0;
                         if (block !== 0)
                         {
-                            writeMemory(block + TEB.DEBUG_OBJECT, Uint8Array.of(handle & 0xff,
-                                handle >>> 8 & 0xff, handle >>> 16 & 0xff, handle >>> 24 & 0xff));
+                            guest.set32(block + TEB.DEBUG_OBJECT, handle);
                         }
                     },
                 },
@@ -4037,15 +4034,14 @@ export function createWin32Module(){
                         guest,
                         say: text=>trace(text),
                         beingDebugged: ()=>{
-                            const { teb, peb, pointer } = blockLayouts(pointerSize);
+                            const { teb, peb } = blockLayouts(pointerSize);
                             const block = kernel.currentThread()?.tebAddress ?? 0;
                             if (!block)
                             {
                                 return false;
                             }
-                            const at = new DataView(readMemory(block + teb.PEB, pointer).slice()
-                                .buffer).getUint32(0, true);
-                            return at !== 0 && readMemory(at + peb.BEING_DEBUGGED, 1)[0] !== 0;
+                            const at = guest.ptr(block + teb.PEB);
+                            return at !== 0 && guest.u8(at + peb.BEING_DEBUGGED) !== 0;
                         },
                         // Told to its debugger too, when its parent debugs it.
                         ...config?.debugger ? { report: (/** @type {any} */ report)=>
@@ -4469,15 +4465,13 @@ export function createWin32Module(){
                             /** @type {number} */ language, /** @type {number} */ id)=>
                         {
                             const base = module !== 0 ? module
-                                : libraries['KERNEL32.dll'].GetModuleHandleW.handler([0]) >>> 0;
-                            const slot = heap.allocate(4);
+                                : libraries['KERNEL32.dll'].GetModuleHandleW.handler([0]);
+                            const slot = heap.allocate(pointerSize);
                             try
                             {
                                 const found = libraries['ntdll.dll'].RtlFindMessage
                                     .handler([base, RT_MESSAGETABLE, language, id, slot]) === 0;
-                                return found ? messageEntryText(readMemory,
-                                    new DataView(readMemory(slot, 4).slice().buffer)
-                                        .getUint32(0, true)) : null;
+                                return found ? messageEntryText(guest, guest.ptr(slot)) : null;
                             }
                             finally
                             {
@@ -5077,12 +5071,11 @@ export function createWin32Module(){
                         const block = heap.allocate(bytes.length);
                         try
                         {
-                            writeMemory(block, bytes);
+                            guest.setBytes(block, bytes);
                             const size = block + text.length * 2;
                             libraries['GDI32.dll'].GetTextExtentPoint32W.handler(
                                 [dc, block, text.length, size]);
-                            return new DataView(readMemory(size, 4).slice().buffer)
-                                .getInt32(0, true);
+                            return guest.i32(size);
                         }
                         finally
                         {
@@ -5238,10 +5231,10 @@ export function createWin32Module(){
                         const at = heap.allocate(64);
                         try
                         {
-                            writeMemory(at, encodeAnsi(`gdiplus.dll\0`));
+                            guest.writeAnsi(at, 'gdiplus.dll');
                             const module = libraries['KERNEL32.dll'].GetModuleHandleA
                                 .handler([at]) >>> 0;
-                            writeMemory(at, encodeAnsi(`${name}\0`));
+                            guest.writeAnsi(at, name);
                             return module === 0 ? 0 : await libraries['KERNEL32.dll']
                                 .GetProcAddress.handler([module, at]) >>> 0;
                         }
@@ -5391,7 +5384,7 @@ export function createWin32Module(){
                         const kernel32 = libraries['KERNEL32.dll'];
                         const names = encodeAnsi(`${file}\0DriverProc\0`);
                         const at = wholeAddress(kernel32.GlobalAlloc.handler([0x40, names.length]));
-                        writeMemory(at, names);
+                        guest.setBytes(at, names);
                         const module = await kernel32.LoadLibraryA.handler([at]) >>> 0;
                         const proc = module
                             ? await kernel32.GetProcAddress
@@ -5406,12 +5399,12 @@ export function createWin32Module(){
                         const strings = encodeAnsi(`drivers32\0${name}\0\0system.ini\0`);
                         const at = wholeAddress(kernel32.GlobalAlloc.handler([0x40,
                             strings.length + 260]));
-                        writeMemory(at, strings);
+                        guest.setBytes(at, strings);
                         const key = at + 10;
                         const none = key + name.length + 1;
                         const length = kernel32.GetPrivateProfileStringA.handler([at, key, none,
                             at + strings.length, 260, none + 1]) >>> 0;
-                        const value = length ? readCString(at + strings.length, 260) : null;
+                        const value = length ? guest.cstr(at + strings.length, 260) : null;
                         kernel32.GlobalFree.handler([at]);
                         return value;
                     },
@@ -5542,7 +5535,7 @@ export function createWin32Module(){
                             {
                                 return 0;
                             }
-                            writeMemory(at, bytes);
+                            guest.setBytes(at, bytes);
                             at += bytes.length;
                             return at - bytes.length;
                         });
@@ -5581,12 +5574,11 @@ export function createWin32Module(){
                         {
                             view.setUint16(4 + at * 2, path.charCodeAt(at), true);
                         }
-                        writeMemory(block, bytes);
+                        guest.setBytes(block, bytes);
                         const status = libraries['ADVAPI32.dll'].RegOpenKeyExW.handler(
                             [0x80000002, block + 4, 0, 0xf003f, block]);
                         const handle = status === 0
-                            ? new DataView(readMemory(block, 4).slice().buffer).getUint32(0, true)
-                            : 0;
+                            ? guest.u32(block) : 0;
                         heap.free(block);
                         return handle;
                     },
@@ -5732,7 +5724,7 @@ export function createWin32Module(){
                         const at = heap.allocate(bytes);
                         if (at !== 0)
                         {
-                            writeMemory(at, new Uint8Array(bytes));
+                            guest.fill(at, 0, bytes);
                         }
                         return at;
                     },
@@ -5801,7 +5793,7 @@ export function createWin32Module(){
                         resource: (module, name, type)=>{
                             const entry = modules.findResource?.(module, type, name) ?? null;
                             const base = modules.moduleBase?.(module) ?? 0;
-                            return entry ? readMemory(base + entry.rva, entry.size) : null;
+                            return entry ? guest.snapshot(base + entry.rva, entry.size) : null;
                         },
                     };
                     const d3dx9 = createD3dxFunctions(d3dxHost);
@@ -5816,8 +5808,8 @@ export function createWin32Module(){
                         const kernel32 = libraries['KERNEL32.dll'];
                         const name = heap.allocate(32);
                         const routine = heap.allocate(16);
-                        writeMemory(name, encodeAnsi('d3dcompiler_43.dll\0'));
-                        writeMemory(routine, encodeAnsi('D3DCompile\0'));
+                        guest.writeAnsi(name, 'd3dcompiler_43.dll');
+                        guest.writeAnsi(routine, 'D3DCompile');
                         try
                         {
                             const module = (await kernel32.LoadLibraryA.handler([name])) >>> 0;
@@ -5846,7 +5838,7 @@ export function createWin32Module(){
                     readMemory, writeMemory, heap,
                     bstr: text=>{
                         const at = heap.allocate((text.length + 1) * 2);
-                        writeMemory(at, utf16z(text));
+                        guest.writeWide(at, text);
                         try
                         {
                             return libraries['OLEAUT32.dll'].SysAllocString.handler([at]);
@@ -5868,9 +5860,7 @@ export function createWin32Module(){
                             {
                                 return null;
                             }
-                            const bytes = readMemory(scratch + 16, 8);
-                            return new DataView(bytes.buffer, bytes.byteOffset, 8)
-                                .getFloat64(0, true);
+                            return guest.f64(scratch + 16);
                         }
                         finally
                         {
@@ -5919,7 +5909,7 @@ export function createWin32Module(){
                                     setError(ERROR_INVALID_PARAMETER);
                                     return 0;
                                 }
-                                writeMemory(wholeAddress(index), Uint8Array.of(1, 0, 0, 0));
+                                guest.set32(index, 1);
                                 return AVRT_TASK_HANDLE;
                             } }]),
                     ['AvRevertMmThreadCharacteristics', { argBytes: 4,
@@ -5987,9 +5977,8 @@ export function createWin32Module(){
                     register: (name, fn)=>bridge.register(name, fn),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),
-                    commandLine: ()=>readWideString(
-                        wholeAddress(libraries['KERNEL32.dll'].GetCommandLineW.handler([])),
-                        0x8000),
+                    commandLine: ()=>guest.wstr(
+                        libraries['KERNEL32.dll'].GetCommandLineW.handler([]), 0x8000),
                     log: text=>trace(`libcef: ${text}`),
                     divergence: config?.divergence }),
                 'USERENV.dll': ()=>createUserenvFunctions({
@@ -6169,15 +6158,14 @@ export function createWin32Module(){
                                 signalled: false, name: `input ${thread}` });
                             const MAXIMUM_WAIT_OBJECTS = 64;
                             held = { event, handle: kernel.handles.open('event', event),
-                                array: heap.allocate(MAXIMUM_WAIT_OBJECTS * 4) };
+                                array: heap.allocate((MAXIMUM_WAIT_OBJECTS + 1) * pointerSize) };
                             inputWakes.set(thread, held);
                         }
                         // What came before was looked at by the caller just now.
                         kernel.resetEvent(held.event);
-                        const words = new Uint8Array(count * 4 + 4);
-                        words.set(readMemory(wholeAddress(array), count * 4));
-                        new DataView(words.buffer).setUint32(count * 4, held.handle, true);
-                        writeMemory(held.array, words);
+                        // The caller's handles, a pointer's width each, and the event after them.
+                        guest.copy(held.array, array, count * pointerSize);
+                        guest.setIptr(held.array + count * pointerSize, held.handle);
                         return libraries['KERNEL32.dll'].WaitForMultipleObjects.handler(
                             [count + 1, held.array, 0, timeout]);
                     },
@@ -6348,8 +6336,8 @@ export function createWin32Module(){
                                     {
                                         const written = libraries['KERNEL32.dll']?.GetLocaleInfoW
                                             ?.handler([LOCALE_USER_DEFAULT, type, at, length]) ?? 0;
-                                        return written > 1 ? utf16le
-                                            .decode(readMemory(at, (written - 1) * 2)) : null;
+                                        return written > 1
+                                            ? guest.text(at, true, (written - 1) * 2, true) : null;
                                     }
                                     finally
                                     {
@@ -6554,10 +6542,8 @@ export function createWin32Module(){
                         /** @param {number[]} args */
                         handler: ([user, domain, , , ...rest])=>{
                             // UNLEN characters and the terminator, in bytes.
-                            const name = (user >>> 0) === 0 ? ''
-                                : readWideString(user, 257 * 2);
-                            const where = (domain >>> 0) === 0 ? ''
-                                : readWideString(domain, 257 * 2);
+                            const name = !user ? '' : guest.wstr(user, 257 * 2);
+                            const where = !domain ? '' : guest.wstr(domain, 257 * 2);
                             const account = accountNamed(where && !name.includes('\\')
                                 ? `${where}\\${name}` : name);
                             if (!account || account.name !== USER_NAME)
@@ -6989,7 +6975,7 @@ export function createWin32Module(){
                 /** @param {string} text @param {(at: number) => any} use */
                 const withAnsi = async(text, use)=>{
                     const at = heap.allocate(text.length + 1);
-                    writeMemory(at, encodeAnsi(`${text}\0`));
+                    guest.writeAnsi(at, text);
                     try
                     {
                         return await use(at);

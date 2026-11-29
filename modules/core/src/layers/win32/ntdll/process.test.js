@@ -27,7 +27,8 @@ const STRING = 0x200;
 const TEB = 0x3000;
 const PEB = 0x3100;
 
-function setup(){
+/** @param {4 | 8} [pointerSize] @param {number} [origin]  where memory begins */
+function setup(pointerSize = 4, origin = 0){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     let lastError = 0x77;
@@ -102,7 +103,7 @@ function setup(){
             lastError = 1813;
             return 0;
         } },
-        LoadResource: { handler: ()=>TABLE },
+        LoadResource: { handler: ()=>origin + TABLE },
         SizeofResource: { handler: ()=>tableSize },
         CreateProcessW: { handler: (/** @type {number[]} */ args)=>{
             const [application, line, , , inherit, flags, environment, folder, startup,
@@ -123,7 +124,7 @@ function setup(){
         } },
     };
     const fns = /** @type {Record<string, any>} */ (createProcessFunctions({
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize, [], 0, origin),
         kernel32,
         teb: ()=>TEB,
         allocate: size=>{
@@ -638,4 +639,19 @@ test('NtGetNextProcess and NtGetNextThread walk the system\'s list, opening what
     assert.deepEqual(next('NtGetNextThread', [0xffffffff, 0x7, 0x800, 0, 0]), [INVALID_HANDLE, 0]);
     assert.equal(fns.NtGetNextThread.handler([0xffffffff, 0, 0x800, 0, 0, 0]) >>> 0,
         STATUS_ACCESS_VIOLATION);
+});
+
+test('in a 64-bit process past 4 GiB the entry RtlFindMessage answers is whole', ()=>{
+    const base = 2 ** 32 + 0x100000;
+    const { view, fns, setTableSize } = setup(8, base);
+    view.setUint32(TABLE, 1, true);
+    view.setUint32(TABLE + 4, 1, true);
+    view.setUint32(TABLE + 8, 1, true);
+    view.setUint32(TABLE + 12, 16, true);
+    view.setUint16(TABLE + 16, 8, true);
+    setTableSize(24);
+    view.setUint32(OUT + 4, 0xffffffff, true);
+    assert.equal(fns.RtlFindMessage.handler([MODULE, 11, 0, 1, base + OUT]), STATUS_SUCCESS);
+    assert.equal(view.getUint32(OUT, true) + view.getUint32(OUT + 4, true) * 2 ** 32,
+        base + TABLE + 16, 'PMESSAGE_RESOURCE_ENTRY, eight bytes');
 });

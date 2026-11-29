@@ -376,8 +376,6 @@
    "copy readMemory().slice()": 5
   },
   "win32/module.js": {
-   "accessor setPointer": 1,
-   "copy readMemory().slice()": 9,
    "string wide": 1
   },
   "win32/msacm32/functions.js": {

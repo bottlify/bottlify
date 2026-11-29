@@ -985,7 +985,7 @@ export function createProcessFunctions(host){
                 {
                     return ERROR_TO_STATUS.get(found.error) ?? STATUS.RESOURCE_DATA_NOT_FOUND;
                 }
-                const table = quietly('LoadResource', [base, found.result]).result >>> 0;
+                const table = quietly('LoadResource', [base, found.result]).result;
                 const size = quietly('SizeofResource', [base, found.result]).result >>> 0;
                 if (table === 0 || size < 4)
                 {
@@ -1012,9 +1012,9 @@ export function createProcessFunctions(host){
                         }
                         entry += length;
                     }
-                    if (wholeAddress(out) !== 0)
+                    if (out !== 0)
                     {
-                        guest.set32(out, entry);
+                        guest.setPtr(out, entry);
                     }
                     return STATUS.SUCCESS;
                 }
