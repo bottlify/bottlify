@@ -91,6 +91,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/allocations.mjs",
+   "category": "run",
+   "browser": false,
+   "question": "How many bytes does the engine allocate a call and a frame of a Direct3D 8, Direct3D 9 or OpenGL program, and where?",
+   "command": "node tools/run/allocations.mjs [--program d3d8,d3d9,gl] [--frames 20,80] [--draws 50] [--interval 512] [--top 15] [--root DIR] [--json]",
+   "tests": [],
+   "sample": "node v26.13.1; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs\n\nd3d8: 668649 bytes a frame, 1878 a call (356 calls, 1 host calls a frame), buffers 134483 a frame\n     79372  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320\n     67593  (anonymous) modules/core/src/layers/graphics/webgpu/internal/fake-device.js:608\n     45671  pass.setBindGroup modules/core/src/layers/graphics/webgpu/internal/fake-device.js:585\n     27123  blockFor modules/core/src/layers/graphics/d3d8/render.js:9545\n\nd3d9: 434455 bytes a frame, 2821 a call (154 calls, 1 host calls a frame), buffers -1043144 a frame, 1 divergences\n     92538  pass.setBindGroup modules/core/src/layers/graphics/webgpu/internal/fake-device.js:585\n     77629  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320\n     28359  (anonymous) modules/core/src/layers/graphics/webgpu/internal/pipeline.js:324\n     24743  next in pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320\n\ngl: 2984381 bytes a frame, 4957 a call (602 calls, 51 host calls a frame), buffers 465664 a frame\n    582042  end modules/core/src/layers/log/internal/profiler.js:396\n    214507  drawKey modules/core/src/layers/graphics/opengl/wgsl.js:462\n    192592  run modules/core/src/process/controller.js:98\n    140720  processImmediate node:internal/timers:525",
+   "source": "node tools/run/allocations.mjs --frames 30,120 --top 4, node 26.13.1 on Windows 11, before K11 (commit 341042c60)",
+   "read": "Bytes a frame are the difference of a run of 120 frames and one of 30 over the 90 frames between, so the start, the translation and the device's creation cancel out; a call is that over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). The rows are the sites, the most a frame first: a native function (push, subarray, an iterator's next) is charged to the script function that called it. fake-device.js is the stand-in GPU's, not the engine's. Sampled every 512 bytes: a site under a few kilobytes a frame is noise.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/run/wake-latency.mjs",
    "category": "run",
    "browser": true,
@@ -1184,7 +1196,9 @@
    "browser": false,
    "question": "How many bytes a function allocates a call, JS heap and ArrayBuffer backing stores apart, for the tests that hold a hot path to making no garbage",
    "command": "",
-   "tests": ["tools/fixtures/allocation.test.js"],
+   "tests": [
+    "tools/fixtures/allocation.test.js"
+   ],
    "sample": "made {\"heap\":186.64,\"buffers\":3145728}\nreused {\"heap\":0.88,\"buffers\":0}\nobject {\"heap\":32.306,\"buffers\":0}",
    "source": "allocationPerCall over three bodies in node 22.23: `new Uint8Array(3 << 20)` a call (200 calls), a kept 3 MiB array filled in place (200 calls), `{ a: 1 }` a call (20000 calls)",
    "read": "`heap` is the sampler's JS objects a call, `buffers` the backing stores a call: the 3 MiB array is a 186-byte header to the heap and its 3 MiB in buffers. `bytesPerCall`/`bytesPerAwait` answer the two summed. A buffers figure it cannot read (every call ran a collection) is an error `buffer bytes not measured`, never 0."
@@ -1241,6 +1255,24 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d8-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present",
+   "command": "node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/gl-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers",
+   "command": "node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS]",
    "tests": []
   },
   {

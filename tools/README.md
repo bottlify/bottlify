@@ -98,6 +98,34 @@ From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --ev
 
 From `node tools/run/graphics-worker.mjs --frames 600 --draws 300 --queries 1 on branch c22-graphics-ring2 (rings), Node 22.23, a 4-core Xeon VM at 2.10 GHz under load 3.1, 2026-11-26`. mainCpuMs and workerCpuMs are each thread's processor time over the run (wallMs): in Node the program's thread is mostly the guest, so the transport shows in sent.ms (what publishing the batches cost that thread) and in the worker's time. sent says where the batches' records went (inPlace: built where they were read; spilled, copiedIn, parts, waited: the ring's other paths); waits.GetData is the waited occlusion count, queuedMs its way there, heldMs the worker holding it, backMs its way back. With --root DIR the same program runs on another checkout's engine, for an A/B alternated by hand; Node posts a transferred buffer at a cost of its size, which a browser does not, so a browser A/B (game.mjs --graphics-worker) is the one to judge by.
 
+### How many bytes does the engine allocate a call and a frame of a Direct3D 8, Direct3D 9 or OpenGL program, and where?
+
+[`run/allocations.mjs`](run/allocations.mjs): `node tools/run/allocations.mjs [--program d3d8,d3d9,gl] [--frames 20,80] [--draws 50] [--interval 512] [--top 15] [--root DIR] [--json]`
+
+```
+node v26.13.1; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs
+
+d3d8: 668649 bytes a frame, 1878 a call (356 calls, 1 host calls a frame), buffers 134483 a frame
+     79372  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
+     67593  (anonymous) modules/core/src/layers/graphics/webgpu/internal/fake-device.js:608
+     45671  pass.setBindGroup modules/core/src/layers/graphics/webgpu/internal/fake-device.js:585
+     27123  blockFor modules/core/src/layers/graphics/d3d8/render.js:9545
+
+d3d9: 434455 bytes a frame, 2821 a call (154 calls, 1 host calls a frame), buffers -1043144 a frame, 1 divergences
+     92538  pass.setBindGroup modules/core/src/layers/graphics/webgpu/internal/fake-device.js:585
+     77629  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
+     28359  (anonymous) modules/core/src/layers/graphics/webgpu/internal/pipeline.js:324
+     24743  next in pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
+
+gl: 2984381 bytes a frame, 4957 a call (602 calls, 51 host calls a frame), buffers 465664 a frame
+    582042  end modules/core/src/layers/log/internal/profiler.js:396
+    214507  drawKey modules/core/src/layers/graphics/opengl/wgsl.js:462
+    192592  run modules/core/src/process/controller.js:98
+    140720  processImmediate node:internal/timers:525
+```
+
+From `node tools/run/allocations.mjs --frames 30,120 --top 4, node 26.13.1 on Windows 11, before K11 (commit 341042c60)`. Bytes a frame are the difference of a run of 120 frames and one of 30 over the 90 frames between, so the start, the translation and the device's creation cancel out; a call is that over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). The rows are the sites, the most a frame first: a native function (push, subarray, an iterator's next) is charged to the script function that called it. fake-device.js is the stand-in GPU's, not the engine's. Sampled every 512 bytes: a site under a few kilobytes a frame is noise.
+
 ### What does handing a batch to an idle worker cost in the browser: a post with its buffer transferred, or bytes in shared memory and Atomics.notify to an Atomics.waitAsync?
 
 [`run/wake-latency.mjs`](run/wake-latency.mjs): `node tools/run/wake-latency.mjs [--n 400] [--rounds 6]`
@@ -573,6 +601,8 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`fixtures/managed-exe.mjs`](fixtures/managed-exe.mjs) - A managed (.NET) program image for the packages' tests
 - [`fixtures/d3d9-program.mjs`](fixtures/d3d9-program.mjs) - A Direct3D 9 test program
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
+- [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
+- [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program
