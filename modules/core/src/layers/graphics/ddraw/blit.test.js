@@ -38,6 +38,8 @@ function ram(size = 0x800){
         bytes,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.slice(at, at + length),
+        windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
+            bytes.subarray(at, at + length),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
             bytes.set(value, at),
     };

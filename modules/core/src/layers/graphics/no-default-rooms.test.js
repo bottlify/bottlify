@@ -21,6 +21,7 @@ const surface = {
 };
 const memory = {
     readMemory: (/** @type {number} */ _at, /** @type {number} */ length)=>new Uint8Array(length),
+    windowMemory: (/** @type {number} */ _at, /** @type {number} */ length)=>new Uint8Array(length),
     writeMemory: ()=>{},
 };
 
