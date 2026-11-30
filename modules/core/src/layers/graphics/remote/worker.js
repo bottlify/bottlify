@@ -38,7 +38,9 @@
  *                                    (`RootRings`), a close of which ends it;
  *                                    `memory` the guest's RAM where it is shared, and
  *                                    `lending` the slots and stash a Direct3D 8 or 9
- *                                    root lends guest memory through (`lending.js`);
+ *                                    root lends guest memory through (`lending.js`),
+ *                                    or the fence an OpenGL root's lends are read under
+ *                                    (`fence.js`);
  *                                    `source` the process it draws for, which its
  *                                    frames carry back; `frameLatency` the frames its
  *                                    presents may leave the GPU drawing (`latency.js`;
@@ -100,6 +102,7 @@ import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut } from './ring.js';
 import { createBorrower } from './lending.js';
+import { createFenceReader } from './fence.js';
 import { playedDirect3D } from './direct3d.js';
 import { storeCount as storeCountIn } from '../seam/block.js';
 import { playedOpengl } from './opengl.js';
@@ -606,8 +609,10 @@ export function serveGraphics(scope, deps){
      * @param {string} api @param {any} options
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
-     * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer } | null} lending
-     *     the parts of a lending, where the engine lends guest memory rather than copying it
+     * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer }
+     *     | { fence: SharedArrayBuffer } | null} lending
+     *     the parts of a lending, where the engine lends guest memory rather than copying it:
+     *     a Direct3D 8 or 9 root's slots and stash, an OpenGL root's fence (`fence.js`)
      * @param {number | undefined} source  the process it draws for
      * @param {number | undefined} frameLatency  the frames its presents may leave the GPU
      *     drawing; absent, Direct3D's default
@@ -762,6 +767,11 @@ export function serveGraphics(scope, deps){
                 astcTextures: options.astcTextures === true
                     && device.features?.has?.('texture-compression-astc') === true,
                 writeBack: wrote,
+                // What a call reads, lent where it lies: the fence past it once played.
+                fenced: memory && lending && 'fence' in lending
+                    ? createFenceReader({ fence: lending.fence,
+                        memory: ()=>/** @type {Uint8Array} */ (memory) })
+                    : undefined,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
                 frameQueued,
@@ -778,7 +788,9 @@ export function serveGraphics(scope, deps){
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 borrow: memory && lending
-                    ? createBorrower({ ...lending, memory: ()=>/** @type {Uint8Array} */ (memory) })
+                    ? createBorrower({ .../** @type {{ slots: SharedArrayBuffer,
+                        stash: SharedArrayBuffer }} */ (lending),
+                    memory: ()=>/** @type {Uint8Array} */ (memory) })
                     : undefined,
                 writeBack: wrote,
                 storeCount,

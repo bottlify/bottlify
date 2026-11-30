@@ -1236,3 +1236,55 @@ test('an XMM register read is a copy of its lanes, and lanes written as they com
         assert.deepEqual([...made.readXmm(1)], [5, 6, 7, 8]);
         assert.deepEqual([...made.readXmm(0)], [0, 0, 0, 0], 'its neighbour untouched');
     });
+
+for (const translated of [false, true])
+{
+    test(`a store into a held page waits for the hold to be let go, then is made; a held page`
+        + ` reads as it is, ${translated ? 'translated' : 'interpreted'}`, async()=>{
+        const machine = host({ cork: { translate: translated } });
+        machine.writePhysical(0x100800, Uint8Array.of(0x5a, 0x5a, 0x5a, 0x5a));
+        // mov ebx, [0x100800]; mov [0x100800], eax; mov [0x102000], eax; hlt
+        load(machine, 0x20000, [0x8b, 0x1d, 0x00, 0x08, 0x10, 0x00, 0xa3, 0x00, 0x08, 0x10, 0x00,
+            0xa3, 0x00, 0x20, 0x10, 0x00, 0xf4]);
+        machine.writeReg32('eax', 0x1234);
+        assert.equal(machine.holdPages(0x100000, 0x2000, true), true);
+        assert.equal(machine.holdPages(0x100000, 0x1000, true), false, 'a held page is not again');
+        /** @type {number[]} */
+        const waited = [];
+        machine.onHeldPage((/** @type {number} */ address)=>{
+            // What the hold's reader sees before it lets go: the store not made.
+            waited.push(address, machine.readU32(0x100800));
+            machine.holdPages(0x100000, 0x2000, false);
+            return true;
+        });
+        if (translated)
+        {
+            machine.cork().noteHot(0x20000, 0);
+            assert.ok(await machine.cork().translatePending() >= 1);
+        }
+        machine.runSlice(100);
+        assert.equal(machine.fault(), null);
+        assert.deepEqual(waited, [0x100800, 0x5a5a5a5a], 'one wait, before the store');
+        assert.equal(machine.readReg32('ebx'), 0x5a5a5a5a);
+        assert.deepEqual([machine.readU32(0x100800), machine.readU32(0x102000)], [0x1234, 0x1234]);
+    });
+}
+
+test('a held page the program closes stays closed when the hold ends, and a hold that is not'
+    + ' let go faults as a closed page', ()=>{
+    const machine = host();
+    assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+    assert.equal(machine.pageAccess(0x100000, 0x1000, false), true);
+    machine.holdPages(0x100000, 0x1000, false);
+    // mov [0x100010], eax; hlt
+    load(machine, 0x20000, [0xa3, 0x10, 0x00, 0x10, 0x00, 0xf4]);
+    machine.runSlice(100);
+    assert.equal(machine.fault()?.address, 0x100010, 'the program\'s closure');
+
+    const held = host();
+    assert.equal(held.holdPages(0x100000, 0x1000, true), true);
+    held.onHeldPage(()=>false);
+    load(held, 0x20000, [0xa3, 0x10, 0x00, 0x10, 0x00, 0xf4]);
+    held.runSlice(100);
+    assert.equal(held.fault()?.address, 0x100010);
+});

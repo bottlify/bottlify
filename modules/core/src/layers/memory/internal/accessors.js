@@ -140,9 +140,12 @@ export const decodeAnsiBytes = bytes=>{
  *     Charges a write to whoever is in flight. Absent where nothing publishes
  *     the account, so the write path keeps a branch rather than a call.
  * @param {import('./reader.js').DwordReader | null} [options.reader]
+ * @param {{ writing: (address: number, length: number) => void } | null} [options.holds]
+ *     pages held while another thread reads them (`page-holds.js`): a write over one
+ *     waits for it first
  *     The dword reads, checked and made out of the machine's RAM.
  */
-export function createAccessors({ raw, regions, charge = null, reader = null }){
+export function createAccessors({ raw, regions, charge = null, reader = null, holds = null }){
 
     /**
      * The last regions a read validated, by span and the table's version. A
@@ -284,6 +287,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null }){
     const write = (address, bytes)=>{
         address = wholeAddress(address);
         regions.assert(address, bytes.length, 'write');
+        holds?.writing(address, bytes.length);
         if (charge)
         {
             charge(bytes.length);
@@ -323,6 +327,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null }){
         // that is not there -- a program's memset of a stray pointer and
         // size -- is gigabytes the host would allocate only to throw away.
         regions.assert(address, length, 'write');
+        holds?.writing(address, length);
         // An executable target has the translator to tell, and the
         // write path is what tells it. That is a guest code page rather than a
         // heap block, so it is rare, and a buffer there costs nothing worth
@@ -496,6 +501,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null }){
             // a field, a count: one word into the RAM, no bytes made for it.
             address = wholeAddress(address);
             regions.assert(address, 4, 'write');
+            holds?.writing(address, 4);
             if (!regions.executable(address, 4))
             {
                 if (charge)

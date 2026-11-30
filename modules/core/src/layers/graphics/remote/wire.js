@@ -68,8 +68,13 @@ const ARRAYS = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int
 /** @type {Map<Function, number>} */
 const KINDS = new Map(ARRAYS.map((type, kind)=>[type, kind]));
 
-/** What a call record holds after its arguments, one bit each. */
-export const SECTION = { ALLOCS: 1, REPLIES: 2, SHIP: 4, WROTE: 8 };
+/**
+ * What a call record holds after its arguments, one bit each. LENT: the
+ * program's memory the call reads, as where it lies -- address, length and
+ * the fence sequence the played side publishes once the call has read it
+ * (`fence.js`) -- rather than its bytes.
+ */
+export const SECTION = { ALLOCS: 1, REPLIES: 2, SHIP: 4, WROTE: 8, LENT: 16 };
 
 /** How the caller waits for a call: not at all, for its answer, or when the played side holds it. */
 export const WAIT = { NONE: 0, ANSWER: 1, PACED: 2 };
@@ -618,8 +623,9 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
  * @property {{ address: number, bytes: Uint8Array }[]} [ship]
  * @property {{ address: number, bytes: Uint8Array }[]} [wrote]
  * @property {Float64Array} [lent]  guest memory the played side reads in place, by its
- *     lend's slot (`lending.js`): three numbers a lend - address, length, slot - in the
- *     reader's own array, good until the next record
+ *     lend's slot (`lending.js`) in a LENT record, by its fence sequence (`fence.js`) in a
+ *     call's LENT section: three numbers a lend - address, length, slot or sequence - in
+ *     the reader's own array, good until the next record
  * @property {number} lentCount  how many lends `lent` holds
  * @property {number} [wait]       one of `WAIT`
  * @property {number} [serial]     a waited call's number, which its answer comes back under
@@ -860,6 +866,22 @@ export function createReader({ ref, service, owned = false }){
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
         allocs: undefined, replies: undefined, ship: undefined, wrote: undefined, lent: undefined,
         lentCount: 0, wait: undefined, serial: undefined });
+    /** A count, then three numbers a lend, into the reader's own array. @param {ReadCall} call */
+    const readLends = call=>{
+        const count = emit32();
+        if (lends.length < count * 3)
+        {
+            lends = new Float64Array(count * 3);
+        }
+        for (let index = 0; index < count * 3; index += 3)
+        {
+            lends[index] = addressOf();
+            lends[index + 1] = emit32();
+            lends[index + 2] = emit32();
+        }
+        call.lent = lends;
+        call.lentCount = count;
+    };
     /**
      * The next record, read into `call`, every field set again: one call a
      * batch rather than one a record, which with an object a lend was a
@@ -884,19 +906,7 @@ export function createReader({ ref, service, owned = false }){
         call.serial = undefined;
         if (op === OP.LENT)
         {
-            const count = emit32();
-            if (lends.length < count * 3)
-            {
-                lends = new Float64Array(count * 3);
-            }
-            for (let index = 0; index < count * 3; index += 3)
-            {
-                lends[index] = addressOf();
-                lends[index + 1] = emit32();
-                lends[index + 2] = emit32();
-            }
-            call.lent = lends;
-            call.lentCount = count;
+            readLends(call);
             return call;
         }
         if (op === OP.WROTE)
@@ -963,6 +973,10 @@ export function createReader({ ref, service, owned = false }){
         if (sections & SECTION.WROTE)
         {
             call.wrote = memories();
+        }
+        if (sections & SECTION.LENT)
+        {
+            readLends(call);
         }
         const wait = call.wait = bytes[at++];
         if (wait === WAIT.ANSWER)

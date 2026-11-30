@@ -1,0 +1,394 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * An OpenGL upload's source lent to the played side where it lies, fenced:
+ * the batch carries its address, the pages are held from the program's
+ * writes until the played side has read them, and a write there waits for
+ * that rather than for a copy.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createOpengl } from '../opengl/exports.js';
+import { GL } from '../opengl/constants.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createReceiver, createSender } from './channel.js';
+import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
+import { playedOpengl, recordedOpengl } from './opengl.js';
+import { createFenceBuffer, createFenceReader, createLocker, LEND_PAGES_LEAST } from './fence.js';
+import { createPageHolds } from '../../memory/internal/page-holds.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+
+/**
+ * A program's OpenGL over a recorded root and a played one on one thread,
+ * the played side's batches played when the program waits on the fence or
+ * asks (`play`).
+ *
+ * @param {{ lend?: boolean, holdsWait?: boolean }} [options]  `lend` false: every byte
+ *     copied into the batch, as before; `holdsWait` false: a write over a held page
+ *     goes on at once, as a program's would with no lock
+ */
+function harness({ lend = true, holdsWait = true } = {}){
+    const bytes = new Uint8Array(new SharedArrayBuffer(32 << 20));
+    const view = new DataView(bytes.buffer);
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    /** Pages closed to the program's writes. @type {Set<number>} */
+    const closed = new Set();
+    /** @type {string[]} */
+    const losses = [];
+    const holds = createPageHolds({
+        close: (address, length)=>{
+            for (let at = address; at < address + length; at += 4096)
+            {
+                closed.add(at / 4096);
+            }
+            return true;
+        },
+        open: (address, length)=>{
+            for (let at = address; at < address + length; at += 4096)
+            {
+                closed.delete(at / 4096);
+            }
+        },
+        lost: detail=>losses.push(detail),
+    });
+    const fence = createFenceBuffer();
+    /** @type {ReturnType<typeof createReceiver> | null} */
+    let receiver = null;
+    /** @type {ReturnType<typeof createSender> | null} */
+    let sender = null;
+    let next = 24 << 20;
+    const opengl = createOpengl({
+        guest: portOver(bytes),
+        scratch: { allocate: (/** @type {number} */ length)=>{
+            const at = next;
+            next += length + 15 & ~15;
+            return at;
+        } },
+        screen: ()=>({ width: 64, height: 64 }),
+        present: ()=>{},
+        presenter: ()=>({ claim: ()=>{} }),
+        backend: ()=>backend,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        frameQueued: ()=>null,
+        remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
+            const rings = { calls: createRingMemory(CALLS_BYTES),
+                replies: createRingMemory(REPLIES_BYTES) };
+            const played = playedOpengl(factory, { ...services,
+                writeBack: services.guest.setBytes,
+                fenced: lend ? createFenceReader({ fence, memory: bytes }) : undefined });
+            receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
+            sender = createSender({ rings });
+            return recordedOpengl(factory, services, /** @type {any} */ (sender), lend ? {
+                fence,
+                pages: holdsWait ? holds : { hold: ()=>true },
+                // The played side is this thread: a wait plays what is sent.
+                waitUntil: (words, number)=>{
+                    /** @type {any} */ (receiver).take();
+                    return Atomics.load(words, 0) - number >= 0;
+                },
+            } : null);
+        },
+    });
+    const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
+        opengl.table);
+    /** @param {string} name @param {number[]} args */
+    const gl = (name, ...args)=>table[name].handler(args);
+    assert.equal(gl('wglSetPixelFormat', 0x900d, 1, 0), 1);
+    assert.equal(gl('wglMakeCurrent', 0x900d, gl('wglCreateContext', 0x900d)), 1);
+    return {
+        gl, bytes, view, gpu, closed, losses, holds,
+        /**
+         * The program writes its memory: over a held page it waits first, as
+         * a store the page's closure stops does.
+         *
+         * @param {number} address @param {number} length @param {number} value
+         */
+        write(address, length, value){
+            holds.writing(address, length);
+            for (let at = address; at < address + length; at += 4096)
+            {
+                assert.ok(!holdsWait || !closed.has(Math.floor(at / 4096)),
+                    'no write lands on a held page');
+            }
+            bytes.fill(value, address, address + length);
+        },
+        /** Everything recorded played. */
+        play(){
+            /** @type {any} */ (sender).flush();
+            /** @type {any} */ (receiver).take();
+        },
+        lentBy: ()=>/** @type {any} */ (sender).lentBy(),
+        readsBy: ()=>/** @type {any} */ (sender).readsBy(),
+        close(){
+            gl('wglMakeCurrent', 0, 0);
+            /** @type {any} */ (sender).close();
+            /** @type {any} */ (receiver).close();
+        },
+    };
+}
+
+/**
+ * Every texture drawn once, so each of its levels reaches the device.
+ *
+ * @param {ReturnType<typeof harness>} h @param {number[]} names
+ */
+function drawEach(h, names){
+    h.gl('glEnable', GL.TEXTURE_2D);
+    h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+    h.gl('glVertexPointer', 2, GL.FLOAT, 0, 0x200000);
+    for (const name of names)
+    {
+        h.gl('glBindTexture', GL.TEXTURE_2D, name);
+        h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+    }
+    h.gl('glDisableClientState', GL.VERTEX_ARRAY);
+    h.gl('glDisable', GL.TEXTURE_2D);
+}
+
+/** @param {ReturnType<typeof harness>} h @param {number} count @returns {number[]} */
+function textures(h, count){
+    h.gl('glGenTextures', count, 0x3000);
+    return Array.from({ length: count }, (_, index)=>h.view.getUint32(0x3000 + index * 4, true));
+}
+
+/** What the device was handed for its textures, in order. @param {ReturnType<typeof harness>} h */
+const texelWrites = h=>h.gpu.of('writeTexture').map(call=>({ size: call.size,
+    origin: call.destination.origin, mip: call.destination.mipLevel,
+    bytes: Buffer.from(call.bytes).toString('base64') }));
+
+test('a source the program writes over right after the upload reaches the device as it was'
+    + ' handed over: the write waits for the played side to read it', ()=>{
+    const h = harness();
+    try
+    {
+        const staging = 0x100000;
+        const [name] = textures(h, 1);
+        h.gl('glBindTexture', GL.TEXTURE_2D, name);
+        h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        h.write(staging, 256 * 256 * 4, 0x11);
+        h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            staging);
+        assert.ok(h.closed.has(staging / 4096), 'the source\'s pages are held');
+        assert.equal(h.readsBy().texels ?? 0, 0, 'none of its bytes went into the batch');
+        // The program fills the staging buffer for its next upload at once.
+        h.write(staging, 256 * 256 * 4, 0x22);
+        assert.equal(h.closed.size, 0, 'the write let the hold go');
+        drawEach(h, [name]);
+        h.play();
+        const writes = h.gpu.of('writeTexture');
+        assert.equal(writes.length, 1);
+        assert.ok(writes[0].bytes.every((/** @type {number} */ byte)=>byte === 0x11),
+            'the bytes the call was given');
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        h.close();
+    }
+});
+
+test('without the hold the same write reaches the device in place of the upload', ()=>{
+    // The same program with nothing holding the pages: the test above sees the hold.
+    const h = harness({ holdsWait: false });
+    try
+    {
+        const staging = 0x100000;
+        const [name] = textures(h, 1);
+        h.gl('glBindTexture', GL.TEXTURE_2D, name);
+        h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        h.write(staging, 256 * 256 * 4, 0x11);
+        h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            staging);
+        h.write(staging, 256 * 256 * 4, 0x22);
+        drawEach(h, [name]);
+        h.play();
+        assert.ok(h.gpu.of('writeTexture')[0].bytes.every((/** @type {number} */ byte)=>byte === 0x22));
+    }
+    finally
+    {
+        h.close();
+    }
+});
+
+/**
+ * A seeded program of uploads and updates, plain and compressed, from
+ * sources at any offset into pages, rewritten between calls.
+ *
+ * @param {ReturnType<typeof harness>} h @param {number} seed
+ */
+function seededUploads(h, seed){
+    let state = seed >>> 0;
+    const random = (/** @type {number} */ below)=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return state % below;
+    };
+    const names = textures(h, 6);
+    const staging = 0x100000;
+    for (let step = 0; step < 24; step++)
+    {
+        const name = names[random(names.length)];
+        h.gl('glBindTexture', GL.TEXTURE_2D, name);
+        h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        const at = staging + random(3) * 0x10000 + random(4096);
+        const size = [64, 128, 256][random(3)];
+        const kind = random(3);
+        const length = kind === 1 ? size * size : size * size * 4;
+        for (let offset = 0; offset < length; offset += 4096)
+        {
+            h.write(at + offset, Math.min(4096, length - offset), random(256));
+        }
+        if (kind === 0)
+        {
+            h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, size, size, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, at);
+        }
+        else if (kind === 1)
+        {
+            h.gl('glCompressedTexImage2DARB', GL.TEXTURE_2D, 0,
+                GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, size, size, 0, length, at);
+        }
+        else
+        {
+            h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, size, size, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, 0);
+            const part = size / 2;
+            h.gl('glTexSubImage2D', GL.TEXTURE_2D, 0, random(part), random(part), part, part,
+                GL.RGBA, GL.UNSIGNED_BYTE, at);
+        }
+        // The source written over at once, the next upload's.
+        h.write(at, length, random(256));
+        if (random(4) === 0)
+        {
+            drawEach(h, names);
+        }
+    }
+    drawEach(h, names);
+    h.play();
+}
+
+test('a seeded set of uploads and updates hands the device the same bytes lent as copied', ()=>{
+    for (const seed of [1, 7, 42])
+    {
+        /** @type {any[][]} */
+        const runs = [];
+        for (const lend of [false, true])
+        {
+            const h = harness({ lend });
+            try
+            {
+                seededUploads(h, seed);
+                runs.push(texelWrites(h));
+                assert.deepEqual(h.losses, []);
+            }
+            finally
+            {
+                h.close();
+            }
+        }
+        assert.ok(runs[0].length > 0);
+        assert.deepEqual(runs[1], runs[0], `seed ${seed}`);
+    }
+});
+
+test('a level\'s uploads from page-aligned sources put none of their texels in the batches', ()=>{
+    const h = harness();
+    try
+    {
+        const names = textures(h, 8);
+        let handed = 0;
+        names.forEach((name, index)=>{
+            h.gl('glBindTexture', GL.TEXTURE_2D, name);
+            h.write(0x100000, 256 * 256 * 4, index + 1);
+            if (index % 2 === 0)
+            {
+                h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA,
+                    GL.UNSIGNED_BYTE, 0x100000);
+                handed += 256 * 256 * 4;
+            }
+            else
+            {
+                h.gl('glCompressedTexImage2DARB', GL.TEXTURE_2D, 0,
+                    GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 256, 256, 0, 256 * 256, 0x100000);
+                handed += 256 * 256;
+            }
+        });
+        h.play();
+        assert.equal(h.readsBy().texels ?? 0, 0);
+        assert.equal(h.lentBy().texels, handed, 'every byte lent');
+    }
+    finally
+    {
+        h.close();
+    }
+});
+
+test('a read with fewer whole pages than the least is not lent; one past it lends its whole'
+    + ' pages only', ()=>{
+    const fence = createFenceBuffer();
+    /** @type {[number, number][]} */
+    const held = [];
+    const locker = createLocker({ fence, flush: ()=>{},
+        pages: { hold: (address, length)=>{
+            held.push([address, length]);
+            return true;
+        } } });
+    assert.equal(locker.lend(0x1800, LEND_PAGES_LEAST), null, 'its whole pages are too few');
+    assert.deepEqual(locker.lend(0x1800, LEND_PAGES_LEAST + 0x1000),
+        [{ address: 0x2000, length: LEND_PAGES_LEAST, number: 1 }]);
+    assert.deepEqual(held, [[0x2000, LEND_PAGES_LEAST]]);
+    const refused = createLocker({ fence, flush: ()=>{}, pages: { hold: ()=>false } });
+    assert.equal(refused.lend(0, 1 << 20), null, 'pages that cannot be held are copied');
+});
+
+test('a write the played side never reads for is let through after the wait, said as a loss',
+    ()=>{
+        /** @type {string[]} */
+        const losses = [];
+        const holds = createPageHolds({ close: ()=>true, open: ()=>{},
+            lost: detail=>losses.push(detail) });
+        holds.hold(0x10000, 0x4000, { settled: ()=>false, wait: ()=>false });
+        holds.writing(0x11000, 4);
+        assert.equal(losses.length, 1);
+        assert.match(losses[0], /did not/);
+        assert.equal(holds.figures().holding, 0, 'the pages are let go');
+    });
+
+test('an access to a page whose reader is done opens every page of every hold that is done',
+    ()=>{
+        /** @type {Set<number>} */
+        const closed = new Set();
+        const holds = createPageHolds({
+            close: (address, length)=>{
+                for (let at = address; at < address + length; at += 4096)
+                {
+                    closed.add(at);
+                }
+                return true;
+            },
+            open: (address, length)=>{
+                for (let at = address; at < address + length; at += 4096)
+                {
+                    closed.delete(at);
+                }
+            },
+            lost: detail=>assert.fail(detail),
+        });
+        let read = false;
+        const until = { settled: ()=>read, wait: ()=>assert.fail('no wait for a read done') };
+        holds.hold(0x10000, 0x4000, until);
+        holds.hold(0x20000, 0x4000, until);
+        assert.equal(holds.faulted(0x30000), false, 'not a held page');
+        read = true;
+        assert.equal(holds.faulted(0x11000), true);
+        assert.equal(closed.size, 0);
+        assert.equal(holds.faulted(0x21000), false, 'opened by the first');
+    });

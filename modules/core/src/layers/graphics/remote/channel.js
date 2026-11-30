@@ -308,6 +308,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      * to copy, which cost this thread a read of each whether or not it sent any.
      */
     const shipped = { buffers: 0, surfaces: 0, reads: 0, writes: 0, dynamic: 0, compared: 0 };
+    /** @type {Record<string, number>} */
+    const lentBy = {};
     /**
      * Of `reads`, the bytes by what the call read them for, where the recording
      * says (`readsAs`): which of an API's calls carry the program's memory.
@@ -628,6 +630,19 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 readsBy[of] = (readsBy[of] ?? 0) + bytes;
             }
         },
+
+        /**
+         * A recording lent guest bytes where they lie (`fence.js`): what the
+         * calls read for, as `readsBy` counts what was copied.
+         *
+         * @param {string} of @param {number} bytes
+         */
+        lent(of, bytes){
+            lentBy[of] = (lentBy[of] ?? 0) + bytes;
+        },
+
+        /** Of the bytes the calls read, those lent rather than copied, by what they were read for. */
+        lentBy: ()=>({ ...lentBy }),
 
         /** The guest bytes copied into the batches so far, by what copied them. */
         shippedBytes: ()=>({ ...shipped }),

@@ -6,6 +6,7 @@
 
 import { Access, RegionKind, createRegionMap } from './internal/regions.js';
 import { createAccessors } from './internal/accessors.js';
+import { createPageHolds } from './internal/page-holds.js';
 import { DwordReader } from './internal/reader.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, WRITER_ROWS, createWriterAccount } from './internal/writers.js';
 import { createPort } from '../../system/port.js';
@@ -138,9 +139,29 @@ export function createMemoryModule(){
             });
             state.reader = new DwordReader(state.regions,
                 /** @type {import('./internal/reader.js').ReaderMachine} */ (cpu));
+            // Pages another thread reads where they lie, held from the program's
+            // writes until it has (`holdPages`).
+            const machine = /** @type {any} */ (cpu);
+            const holds = createPageHolds({
+                close: (address, length)=>machine.holdPages?.(address, length, true) === true,
+                open: (address, length)=>{
+                    machine.holdPages?.(address, length, false);
+                },
+                lost: detail=>{
+                    if (config?.divergence)
+                    {
+                        config.divergence('memory', detail, 'loss');
+                    }
+                    else
+                    {
+                        log.error('memory', detail);
+                    }
+                },
+            });
+            machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
             state.accessors = createAccessors({
                 raw: cpu, regions: state.regions, charge: account.charge,
-                reader: state.reader,
+                reader: state.reader, holds,
             });
 
             // The layout as a table a reader elsewhere can name a page from:
@@ -280,6 +301,18 @@ export function createMemoryModule(){
                  */
                 pageAccess: (address, length, open)=>live()
                     && /** @type {any} */ (cpu).pageAccess(address, length, open) === true,
+                /**
+                 * Holds whole pages from the program's writes, its stores on any
+                 * executor and the host's, while another thread reads them where
+                 * they lie: a write there waits for `until` first, and nothing is
+                 * copied. False where they cannot be held (a page closed, past the
+                 * RAM, an engine without held pages), and none is.
+                 *
+                 * @param {number} address @param {number} length  page-aligned
+                 * @param {import('./internal/page-holds.js').HoldUntil} until
+                 * @returns {boolean}
+                 */
+                holdPages: (address, length, until)=>live() && holds.hold(address, length, until),
                 /**
                  * Where the process may reserve past 4 GiB (the cpu layer's far
                  * chunks), and the chunk a frame stands for: each chunk there the
