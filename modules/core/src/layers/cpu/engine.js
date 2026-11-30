@@ -433,8 +433,10 @@ export function engineContractProblem(engineModule, url){
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then
- *     empty. `needs` names the record this one's code is in (a region's batch module), which
- *     the store keeps as long as it keeps this one.
+ *     empty. `needs` names the record this one's code is in (a region's batch module): a
+ *     store that lets records go by their last use keeps the two together only as far as a
+ *     region read reads its module too, and a region whose module went is a miss
+ *     (`missNoModule`).
  * @property {(key: string, bytes: Uint8Array) => Promise<void>} [append]  Adds the bytes to
  *     the end of a record, or makes one of them; `get` reads it whole. A map a run adds to
  *     (cork's blocks) is written by its additions, not whole at every flush. The bytes are the
