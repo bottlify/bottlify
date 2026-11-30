@@ -10,9 +10,10 @@
  * kept for later runs (`disk: 'kept'`) in the origin's store and read where
  * they lie. Cellar keeps them: their places on the disk, the index naming
  * them for the next run, the packs' compaction, the room made by the least
- * recently used when memory or the disk runs short. A record is hot however
- * long it is idle (`idle: 'stay'`): a relink reads a region's module long
- * after it was written. A lookup is one read in place (`with`), a cold record
+ * recently used when memory or the disk runs short. A record goes cold as
+ * every body does, idle a few seconds: kept hot however long idle, every record
+ * a run read stayed in memory (450 MB of Doom 3's menu); a relink that reads
+ * one later raises it from the disk. A lookup is one read in place (`with`), a cold record
  * brought back from the disk in it - synchronous on the keeper's thread, which
  * is where the engine runs, so a hit costs no turn of the event loop.
  *
@@ -68,8 +69,8 @@ export const RECORDS = 'records';
 const NAMES = '.names';
 const SEEDED = '.seeded';
 
-/** A record: kept for later runs, hot however long idle. */
-const KEPT = reserveFlags({ disk: 'kept', idle: 'stay' });
+/** A record: kept for later runs, cold once idle like any body. */
+const KEPT = reserveFlags({ disk: 'kept' });
 
 /**
  * How often, at most, the names a store learnt are written out and the run's
