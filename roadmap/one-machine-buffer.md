@@ -84,7 +84,7 @@ rounds; base 7aa21ddb6; probes on a throwaway branch, not in the tree):
   typically, up to 1.6x (vcall-x87 1.64, str-x87 1.48, sort-x87 1.39-1.49, tree-x64 1.46-1.63);
 - one add an access, the delta loaded once a region (the lower bound; probe 05d809431): 0.97-1.15x
   (str 1.08-1.12, vcall 1.07-1.15, crc 1.06-1.13, game 1.04-1.08, the rest within 1.06), owner:
-  "terpimo" - accepted for every program.
+  tolerable, accepted for every program.
 
 The real cost lies between: a group of accesses off one register (a frame, a struct, an array; cork's
 access groups, `emit/memory.js`) translates once at its check and adds a delta at each access; an
