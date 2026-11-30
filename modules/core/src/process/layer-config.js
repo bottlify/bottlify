@@ -284,11 +284,8 @@ export async function layerConfig(deps){
             // on the first process, which makes its own.
             instance: options.media?.instance,
             // The hosted JPEG library reads a program's buffers and writes its
-            // pictures; handed the same thunks the sound layer's provider gets.
-            readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-                core().api('memory').readBytes(address, length),
-            writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-                core().api('memory').writeBytes(address, bytes),
+            // pictures; handed the guest memory port, asked per call.
+            guest: ()=>core().api('memory').port(),
             allocate: (/** @type {number} */ bytes)=>core().api('win32').heap().allocate(bytes),
             warn: (/** @type {string} */ message)=>reportDivergence('ijl15', message),
         },

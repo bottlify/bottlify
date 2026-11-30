@@ -346,7 +346,7 @@ function parse(bytes, headerOnly){
     let hmax = 1;
     let vmax = 1;
     let at = 2;
-    const u16 = (/** @type {number} */ p)=>(bytes[p] << 8) | bytes[p + 1];
+    const be16 = (/** @type {number} */ p)=>(bytes[p] << 8) | bytes[p + 1];
 
     while (at < bytes.length)
     {
@@ -370,7 +370,7 @@ function parse(bytes, headerOnly){
         {
             break;
         }
-        const length = u16(at);
+        const length = be16(at);
         const segment = at + 2;
         const end = at + length;
         switch (marker){
@@ -384,7 +384,7 @@ function parse(bytes, headerOnly){
                     const table = new Uint8Array(64);
                     for (let i = 0; i < 64; i++)
                     {
-                        table[ZIGZAG[i]] = precision ? u16(p + i * 2) : bytes[p + i];
+                        table[ZIGZAG[i]] = precision ? be16(p + i * 2) : bytes[p + i];
                     }
                     p += precision ? 128 : 64;
                     quant[id] = table;
@@ -408,7 +408,7 @@ function parse(bytes, headerOnly){
                 break;
             }
             case 0xdd: // DRI
-                restartInterval = u16(segment);
+                restartInterval = be16(segment);
                 break;
             case 0xee: // APP14, Adobe: says whether the components were transformed
                 if (bytes[segment] === 0x41 && bytes[segment + 1] === 0x64)
@@ -424,8 +424,8 @@ function parse(bytes, headerOnly){
                 {
                     throw new Error('jpeg: only 8-bit samples');
                 }
-                height = u16(segment + 1);
-                width = u16(segment + 3);
+                height = be16(segment + 1);
+                width = be16(segment + 3);
                 const count = bytes[segment + 5];
                 components = [];
                 for (let i = 0; i < count; i++)

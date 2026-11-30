@@ -1,53 +1,6 @@
 {
  "about": "Local guest memory accessors, string helpers and reads copied again in the layers today (check-guest-access.mjs). Only shrinks: move a file onto the memory port (memory.port, host.guest), then --write.",
  "files": {
-  "audio/dmusic/objects.js": {
-   "accessor readU32": 1,
-   "accessor u32": 1,
-   "accessor writeU32": 1,
-   "accessor writeU64": 1,
-   "copy readMemory().slice()": 3,
-   "string readWide": 1,
-   "string writeWide": 1
-  },
-  "audio/dmusic/riff.js": {
-   "accessor dword": 1,
-   "accessor qword": 1
-  },
-  "audio/dmusic/test-fixtures.js": {
-   "accessor i32": 1,
-   "accessor u32": 1,
-   "accessor u64": 1,
-   "string wide": 1
-  },
-  "audio/dsound/effects.js": {
-   "accessor writeU32": 1,
-   "copy readMemory().slice()": 3
-  },
-  "audio/dsound/seam.js": {
-   "accessor readPointer": 1,
-   "accessor readU16": 1,
-   "accessor readU32": 1,
-   "accessor writePointer": 1,
-   "accessor writeU32": 1
-  },
-  "audio/dsound/spatial.js": {
-   "accessor getDword": 1,
-   "accessor getFloat": 1,
-   "accessor readF32": 1,
-   "accessor readU32": 1
-  },
-  "bridge/internal/vtable.js": {
-   "accessor writeWord": 1
-  },
-  "cpu/internal/thunks.js": {
-   "accessor u16": 1,
-   "accessor u32": 1
-  },
-  "filesystem/internal/iso/iso9660.js": {
-   "accessor u16": 1,
-   "accessor u32": 1
-  },
   "graphics/d3d10/dxbc.js": {
    "accessor u32": 1
   },
@@ -163,44 +116,6 @@
   },
   "graphics/vulkan/structs.js": {
    "string readCString": 1
-  },
-  "input/dinput/seam.js": {
-   "accessor readU32": 1,
-   "accessor writePointer": 1,
-   "accessor writeU32": 1
-  },
-  "loader/internal/delayload.js": {
-   "accessor u32": 1
-  },
-  "loader/internal/init.js": {
-   "accessor u32": 1,
-   "accessor u64": 1
-  },
-  "loader/internal/pe.js": {
-   "string readCString": 1
-  },
-  "log/internal/shared-journal.js": {
-   "string getString": 1,
-   "string putString": 1
-  },
-  "media/internal/decoder.js": {
-   "string stringAt": 1
-  },
-  "media/internal/gif.js": {
-   "accessor u16": 1
-  },
-  "media/internal/ijl.js": {
-   "accessor i32": 1,
-   "accessor put32": 1,
-   "accessor u32": 1,
-   "string stringAt": 1
-  },
-  "media/internal/jpeg.js": {
-   "accessor u16": 1
-  },
-  "media/internal/tiff.js": {
-   "accessor u16": 1,
-   "accessor u32": 1
   },
   "win32/advapi32/registry.js": {
    "accessor dword": 1

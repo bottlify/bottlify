@@ -23,6 +23,7 @@
  */
 
 import { foldName } from '../paths.js';
+import { bufferPort } from '../../../../system/port.js';
 
 /** The unit a disc is addressed in, and where the descriptors start. */
 export const SECTOR_SIZE = 2048;
@@ -102,12 +103,6 @@ const MAX_ENTRIES = 1 << 20;
 
 /** @param {unknown} value @returns {value is Promise<any>} */
 const isPromise = value=>typeof (/** @type {any} */ (value))?.then === 'function';
-
-/** @param {Uint8Array} bytes @param {number} at */
-const u16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
-/** @param {Uint8Array} bytes @param {number} at */
-const u32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16
-    | bytes[at + 3] << 24) >>> 0;
 
 /** @param {Uint8Array} bytes @param {number} from @param {number} to */
 const latin1 = (bytes, from, to)=>{
@@ -335,12 +330,12 @@ export async function openIso(read){
     }
 
     const chosen = joliet ?? primary;
-    const logical = u16(chosen, 128);
+    const logical = bufferPort(chosen).u16(128);
     // 2048 on every disc there is; anything that is not a power of two up to
     // a sector would place every extent somewhere else.
     const blockSize = logical >= 512 && logical <= SECTOR_SIZE && (logical & logical - 1) === 0
         ? logical : SECTOR_SIZE;
-    const blocks = u32(chosen, 80);
+    const blocks = bufferPort(chosen).u32(80);
     const label = (joliet ? ucs2(chosen, 40, 72) : latin1(chosen, 40, 72))
         .replace(/[\0 ]+$/, '');
 
@@ -353,12 +348,15 @@ export async function openIso(read){
      * @param {Uint8Array} record @param {number} at
      * @returns {IsoExtent}
      */
-    const extentOf = (record, at)=>({
-        at: (u32(record, at + 2) + record[at + 1]) * blockSize,
-        length: u32(record, at + 10),
-        unit: record[at + 26],
-        gap: record[at + 26] === 0 ? 0 : record[at + 27],
-    });
+    const extentOf = (record, at)=>{
+        const fields = bufferPort(record);
+        return {
+            at: (fields.u32(at + 2) + record[at + 1]) * blockSize,
+            length: fields.u32(at + 10),
+            unit: record[at + 26],
+            gap: record[at + 26] === 0 ? 0 : record[at + 27],
+        };
+    };
 
     /**
      * @param {IsoExtent} extent @param {string} under @param {number} depth

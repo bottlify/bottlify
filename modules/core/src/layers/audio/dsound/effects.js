@@ -148,10 +148,8 @@ const I3DL2_QUALITY_DEFAULT = 2;
 
 /**
  * @typedef {Object} EffectsHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, bytes: 4 | 8) => number} readPointer  a pointer whole,
- *     the memory layer's reader
+ * @property {import('../../../system/port.js').Port} guest  guest memory, at the
+ *     process's pointer width
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -163,17 +161,18 @@ const I3DL2_QUALITY_DEFAULT = 2;
  * @returns {{ tag: number, channels: number, rate: number, block: number, bits: number } | null}
  */
 function readAudioType(host, at, pointerSize){
-    const guid = (/** @type {number} */ offset)=>formatGuid(host.readMemory(at + offset, 16));
+    const { guest } = host;
+    const guid = (/** @type {number} */ offset)=>formatGuid(guest.view(at + offset, 16));
     const long = pointerSize === 8;
-    const cbFormat = new DataView(host.readMemory(at + (long ? 72 : 64), 4).slice().buffer)
-        .getUint32(0, true);
-    const pbFormat = host.readPointer(at + (long ? 80 : 68), pointerSize);
+    const cbFormat = guest.u32(at + (long ? 72 : 64));
+    const pbFormat = guest.ptr(at + (long ? 80 : 68));
     if (guid(0) !== MEDIATYPE_Audio || guid(44) !== FORMAT_WaveFormatEx
         || cbFormat < 16 || pbFormat === 0)
     {
         return null;
     }
-    const wave = new DataView(host.readMemory(pbFormat, 16).slice().buffer);
+    const bytes = host.guest.view(pbFormat, 16);
+    const wave = new DataView(bytes.buffer, bytes.byteOffset, 16);
     const format = { tag: wave.getUint16(0, true), channels: wave.getUint16(2, true),
         rate: wave.getUint32(4, true), block: wave.getUint16(12, true),
         bits: wave.getUint16(14, true) };
@@ -195,7 +194,8 @@ function readAudioType(host, at, pointerSize){
  * @returns {number[] | null}
  */
 function readParameters(host, at, fields){
-    const view = new DataView(host.readMemory(at, fields.length * 4).slice().buffer);
+    const bytes = host.guest.view(at, fields.length * 4);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const values = fields.map((entry, index)=>(entry.type === 'f'
         ? view.getFloat32(index * 4, true)
         : entry.type === 'l' ? view.getInt32(index * 4, true) : view.getUint32(index * 4, true)));
@@ -216,29 +216,22 @@ function writeParameters(host, at, fields, values){
             view.setInt32(index * 4, values[index] | 0, true);
         }
     });
-    host.writeMemory(at, new Uint8Array(view.buffer));
-}
-
-/** @param {EffectsHost} host @param {number} at @param {number} value */
-function writeU32(host, at, value){
-    const view = new DataView(new ArrayBuffer(4));
-    view.setUint32(0, value >>> 0, true);
-    host.writeMemory(at >>> 0, new Uint8Array(view.buffer));
+    host.guest.setBytes(at, new Uint8Array(view.buffer));
 }
 
 /**
  * Registers the standard effects as COM classes.
  *
  * @param {{ registerClass: (clsid: string, factory: () => any) => void }} registry
- * @param {EffectsHost} host
- * @param {4 | 8} [pointerSize]
+ * @param {EffectsHost} host  its `guest` sets the pointer width the structures are read at
  */
-export function registerStandardEffects(registry, host, pointerSize = 4){
+export function registerStandardEffects(registry, host){
     /** @type {Set<string>} */
     const said = new Set();
     for (const effect of STANDARD_EFFECTS)
     {
-        registry.registerClass(effect.clsid, ()=>createEffect(effect, host, pointerSize, said));
+        registry.registerClass(effect.clsid, ()=>createEffect(effect, host, host.guest.pointerSize,
+            said));
     }
 }
 
@@ -267,8 +260,8 @@ function createEffect(effect, host, pointerSize, said){
             {
                 return E_POINTER;
             }
-            writeU32(host, ins, 1);
-            writeU32(host, outs, 1);
+            host.guest.set32(ins >>> 0, 1);
+            host.guest.set32(outs >>> 0, 1);
             return S_OK;
         } },
         ...['GetInputStreamInfo', 'GetOutputStreamInfo'].map(name=>({ name, argBytes: 12,
@@ -281,7 +274,7 @@ function createEffect(effect, host, pointerSize, said){
                 {
                     return E_POINTER;
                 }
-                writeU32(host, flags, 0);
+                host.guest.set32(flags >>> 0, 0);
                 return S_OK;
             } })),
         // The types an effect would list: it takes any of a range, so it
@@ -361,9 +354,9 @@ function createEffect(effect, host, pointerSize, said){
                 {
                     return DMO_E_TYPE_NOT_SET;
                 }
-                writeU32(host, size, input.block);
-                writeU32(host, lookahead, 0);
-                writeU32(host, align, 1);
+                host.guest.set32(size >>> 0, input.block);
+                host.guest.set32(lookahead >>> 0, 0);
+                host.guest.set32(align >>> 0, 1);
                 return S_OK;
             } },
         { name: 'GetOutputSizeInfo', argBytes: 16,
@@ -376,8 +369,8 @@ function createEffect(effect, host, pointerSize, said){
                 {
                     return DMO_E_TYPE_NOT_SET;
                 }
-                writeU32(host, size, output.block);
-                writeU32(host, align, 1);
+                host.guest.set32(size >>> 0, output.block);
+                host.guest.set32(align >>> 0, 1);
                 return S_OK;
             } },
         { name: 'GetInputMaxLatency', argBytes: 12, invoke: ()=>E_NOTIMPL },
@@ -394,7 +387,7 @@ function createEffect(effect, host, pointerSize, said){
                 {
                     return DMO_E_INVALIDSTREAMINDEX;
                 }
-                writeU32(host, flags, DMO_INPUT_STATUSF_ACCEPT_DATA);
+                host.guest.set32(flags >>> 0, DMO_INPUT_STATUSF_ACCEPT_DATA);
                 return S_OK;
             } },
         // DirectSound runs an effect in place; the streaming form is not
@@ -424,7 +417,7 @@ function createEffect(effect, host, pointerSize, said){
                 {
                     return E_POINTER;
                 }
-                host.writeMemory(latency >>> 0, new Uint8Array(8));
+                host.guest.fill(latency >>> 0, 0, 8);
                 return S_OK;
             } },
     ];
@@ -471,7 +464,7 @@ function createEffect(effect, host, pointerSize, said){
                     {
                         return E_POINTER;
                     }
-                    writeU32(host, out, preset);
+                    host.guest.set32(out >>> 0, preset);
                     return S_OK;
                 } },
             { name: 'SetQuality', argBytes: 8,
@@ -489,7 +482,7 @@ function createEffect(effect, host, pointerSize, said){
                     {
                         return E_POINTER;
                     }
-                    writeU32(host, out, quality);
+                    host.guest.set32(out >>> 0, quality);
                     return S_OK;
                 } },
         ] : [],

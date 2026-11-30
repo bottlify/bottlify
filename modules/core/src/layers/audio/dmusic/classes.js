@@ -29,7 +29,7 @@ export * from './ids.js';
  * @typedef {Object} DirectMusicHost
  * @property {{ registerClass: (clsid: string, factory: () => any) => void }} registry
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {any} [memory]
+ * @property {import('../../win32/common/guest.js').Guest} guest
  * @property {(object: any, iid: string) => number} [publishInterface]
  * @property {(pointer: number) => any} [objectAt]
  * @property {(bytes: number) => number} [allocate]

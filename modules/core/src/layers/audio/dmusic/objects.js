@@ -22,14 +22,13 @@
  */
 
 import { createComObject } from '../../win32/ole32/objects.js';
-import { readGuid, writeGuid, GUID_NULL } from '../../../system/guid.js';
+import { GUID_NULL } from '../../../system/guid.js';
 import { parseSegment, parseWave, musicToMs, PPQ } from './riff.js';
 import { createPlayer, volumeToGain } from './player.js';
 import {
     WAVEFORMATEX, IID_IDirectSoundBuffer, IID_IDirectSoundBuffer8, IID_IKsPropertySet,
 } from '../dsound/seam.js';
 import * as ids from './ids.js';
-import { utf16z } from '../../win32/common/utf16.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -68,8 +67,7 @@ const STREAM_SEEK_END = 2;
 /**
  * @typedef {Object} DmusicHost
  * @property {import('../../win32/ole32/objects.js').ComRegistry} registry
- * @property {{ readBytes: (address: number, length: number) => Uint8Array,
- *              writeBytes: (address: number, bytes: Uint8Array) => void }} memory
+ * @property {import('../../win32/common/guest.js').Guest} guest  the guest's memory and text
  * @property {(object: any, iid: string) => number} [publishInterface]
  * @property {(pointer: number) => any} [objectAt]  The bridge's pointer lookup.
  * @property {() => any} [output]        The mixer the music plays through.
@@ -86,12 +84,6 @@ const STREAM_SEEK_END = 2;
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
-/** @param {number} value */
-function u32(value){
-    return new Uint8Array([value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff,
-        value >>> 24 & 0xff]);
-}
-
 /**
  * @param {string} id
  * @param {ComMethodEntry[]} methods
@@ -107,63 +99,40 @@ function describe(id, methods){
 
 /** @param {DmusicHost} host */
 export function createDirectMusic(host){
-    const memory = host.memory;
-    /** @type {{ readMemory: (a: number, l: number) => Uint8Array,
-     *           writeMemory: (a: number, b: Uint8Array) => void }} */
-    const guidMemory = {
-        readMemory: (a, l)=>memory.readBytes(a >>> 0, l),
-        writeMemory: (a, b)=>memory.writeBytes(a >>> 0, b),
+    const guest = host.guest;
+    /**
+     * A GUID's sixteen bytes into guest memory; a string that is none is a
+     * bug here, every one written is an id of ours.
+     *
+     * @param {number} address @param {string} id
+     */
+    const putGuid = (address, id)=>{
+        if (!guest.setGuid(address, id))
+        {
+            throw new Error(`DirectMusic wrote ${id}, which is not a GUID`);
+        }
     };
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = memory.readBytes(address >>> 0, 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
+    /**
+     * A dword into an out parameter the program may have left null: a null
+     * one is not written.
+     *
+     * @param {number} address @param {number} value
+     */
+    const answer32 = (address, value)=>{
         if ((address >>> 0) !== 0)
         {
-            memory.writeBytes(address >>> 0, u32(value));
+            guest.set32(address, value);
         }
     };
     /** @param {number} address @param {number} value  A REFERENCE_TIME. */
-    const writeU64 = (address, value)=>{
+    const answer64 = (address, value)=>{
         if ((address >>> 0) !== 0)
         {
-            memory.writeBytes(address >>> 0, u32(value % 0x100000000));
-            memory.writeBytes((address >>> 0) + 4, u32(Math.floor(value / 0x100000000)));
+            guest.set64(address, value);
         }
-    };
-    /** @param {number} address @param {number} maxChars */
-    const readWide = (address, maxChars)=>{
-        if ((address >>> 0) === 0)
-        {
-            return '';
-        }
-        let text = '';
-        for (let at = 0; at < maxChars; at++)
-        {
-            const unit = memory.readBytes((address >>> 0) + at * 2, 2);
-            const value = unit[0] | unit[1] << 8;
-            if (value === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(value);
-        }
-        return text;
-    };
-    /** @param {number} address @param {string} text */
-    const writeWide = (address, text)=>{
-        if ((address >>> 0) === 0)
-        {
-            return;
-        }
-        const bytes = utf16z(text);
-        memory.writeBytes(address >>> 0, bytes);
     };
     /** @param {number} address @returns {string | null} */
-    const guidAt = address=>(address >>> 0) === 0 ? null : readGuid(guidMemory, address >>> 0);
+    const guidAt = address=>(address >>> 0) === 0 ? null : guest.guid(address);
 
     const now = host.now ?? (()=>Date.now());
     const player = createPlayer({ now, output: ()=>host.output?.() ?? null });
@@ -439,15 +408,15 @@ export function createDirectMusic(host){
                 `stream=0x${(stream >>> 0).toString(16)} no callGuest=${!host.callGuest}`);
             return null;
         }
-        const vtable = readU32(stream);
+        const vtable = guest.u32(stream);
         if (vtable === 0)
         {
             host.divergence?.('IPersistStream::Load', `stream 0x${(stream >>> 0).toString(16)}`
                 + ' has no vtable');
             return null;
         }
-        const readFn = readU32(vtable + SLOT_STREAM_READ * 4);
-        const seekFn = readU32(vtable + SLOT_STREAM_SEEK * 4);
+        const readFn = guest.u32(vtable + SLOT_STREAM_READ * 4);
+        const seekFn = guest.u32(vtable + SLOT_STREAM_SEEK * 4);
         const chunk = 1 << 16;
         // The count Read writes and the 64-bit position Seek writes, past the
         // sample buffer.
@@ -468,8 +437,8 @@ export function createDirectMusic(host){
                 [stream, 0, 0, STREAM_SEEK_END, scratch + positionAt], thread)) | 0;
             if (hr >= 0)
             {
-                const size = readU32(scratch + positionAt)
-                    + readU32(scratch + positionAt + 4) * 0x100000000;
+                const size = guest.u32(scratch + positionAt)
+                    + guest.u32(scratch + positionAt + 4) * 0x100000000;
                 // A nonsense size is no size: read until the stream says stop.
                 if (size >= 0 && size < 0x40000000)
                 {
@@ -491,13 +460,13 @@ export function createDirectMusic(host){
                 {
                     break;
                 }
-                writeU32(scratch + countAt, 0);
+                answer32(scratch + countAt, 0);
                 const hr = (await host.callGuest(readFn,
                     [stream, scratch, want, scratch + countAt], thread)) | 0;
-                const got = Math.min(readU32(scratch + countAt), want);
+                const got = Math.min(guest.u32(scratch + countAt), want);
                 if (got > 0)
                 {
-                    parts.push(memory.readBytes(scratch, got).slice());
+                    parts.push(guest.snapshot(scratch, got));
                     total += got;
                 }
                 if (hr < 0 || got < want)
@@ -675,7 +644,7 @@ export function createDirectMusic(host){
         {
             return 0;
         }
-        const vtable = readU32(stream);
+        const vtable = guest.u32(stream);
         const block = (host.allocate?.(32) ?? 0) >>> 0;
         if (block === 0)
         {
@@ -683,22 +652,22 @@ export function createDirectMusic(host){
         }
         try
         {
-            writeGuid(guidMemory, block, ids.IID_DIRECTMUSIC_GETLOADER);
-            writeU32(block + 16, 0);
-            const hr = (await host.callGuest(readU32(vtable),
+            putGuid(block, ids.IID_DIRECTMUSIC_GETLOADER);
+            answer32(block + 16, 0);
+            const hr = (await host.callGuest(guest.u32(vtable),
                 [stream, block, block + 16], thread)) | 0;
-            const getLoader = readU32(block + 16);
+            const getLoader = guest.u32(block + 16);
             if (hr < 0 || getLoader === 0)
             {
                 return 0;
             }
-            const glVtable = readU32(getLoader);
-            writeU32(block + 20, 0);
-            const loaded = (await host.callGuest(readU32(glVtable + 12),
+            const glVtable = guest.u32(getLoader);
+            answer32(block + 20, 0);
+            const loaded = (await host.callGuest(guest.u32(glVtable + 12),
                 [getLoader, block + 20], thread)) | 0;
             // The interface was taken for this one call and goes back now.
-            await host.callGuest(readU32(glVtable + 8), [getLoader], thread);
-            return loaded >= 0 ? readU32(block + 20) : 0;
+            await host.callGuest(guest.u32(glVtable + 8), [getLoader], thread);
+            return loaded >= 0 ? guest.u32(block + 20) : 0;
         }
         finally
         {
@@ -730,22 +699,22 @@ export function createDirectMusic(host){
         }
         try
         {
-            memory.writeBytes(block, new Uint8Array(ids.DMUS_OBJECTDESC.SIZE));
-            writeU32(block + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-            writeU32(block + ids.DMUS_OBJECTDESC.dwValidData,
+            guest.fill(block, 0, ids.DMUS_OBJECTDESC.SIZE);
+            answer32(block + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
+            answer32(block + ids.DMUS_OBJECTDESC.dwValidData,
                 ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.NAME | ids.DMUS_OBJ.FILENAME);
-            writeGuid(guidMemory, block + ids.DMUS_OBJECTDESC.guidClass,
+            putGuid(block + ids.DMUS_OBJECTDESC.guidClass,
                 ids.CLSID_DIRECTSOUND_WAVE);
-            writeWide(block + ids.DMUS_OBJECTDESC.wszFileName, file);
-            writeWide(block + ids.DMUS_OBJECTDESC.wszName, file.replace(/\.[^.]*$/, ''));
+            guest.writeWide(block + ids.DMUS_OBJECTDESC.wszFileName, file);
+            guest.writeWide(block + ids.DMUS_OBJECTDESC.wszName, file.replace(/\.[^.]*$/, ''));
             const riidAt = block + ids.DMUS_OBJECTDESC.SIZE;
             const outAt = riidAt + 16;
-            writeGuid(guidMemory, riidAt, ids.IID_DIRECTMUSIC_OBJECT);
-            writeU32(outAt, 0);
-            const vtable = readU32(state.loader);
-            const hr = (await host.callGuest(readU32(vtable + 3 * 4),
+            putGuid(riidAt, ids.IID_DIRECTMUSIC_OBJECT);
+            answer32(outAt, 0);
+            const vtable = guest.u32(state.loader);
+            const hr = (await host.callGuest(guest.u32(vtable + 3 * 4),
                 [state.loader, block, riidAt, outAt], thread)) | 0;
-            const object = readU32(outAt);
+            const object = guest.u32(outAt);
             if (hr < 0 || object === 0)
             {
                 return null;
@@ -778,14 +747,14 @@ export function createDirectMusic(host){
                         return E_POINTER;
                     }
                     const state = object.state;
-                    writeU32(out + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-                    writeU32(out + ids.DMUS_OBJECTDESC.dwValidData,
+                    answer32(out + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
+                    answer32(out + ids.DMUS_OBJECTDESC.dwValidData,
                         ids.DMUS_OBJ.CLASS | (state.file ? ids.DMUS_OBJ.FILENAME : 0)
                         | (state.name ? ids.DMUS_OBJ.NAME : 0));
-                    writeGuid(guidMemory, out + ids.DMUS_OBJECTDESC.guidClass,
+                    putGuid(out + ids.DMUS_OBJECTDESC.guidClass,
                         ids.CLSID_DIRECTSOUND_WAVE);
-                    writeWide(out + ids.DMUS_OBJECTDESC.wszFileName, state.file);
-                    writeWide(out + ids.DMUS_OBJECTDESC.wszName, state.name);
+                    guest.writeWide(out + ids.DMUS_OBJECTDESC.wszFileName, state.file);
+                    guest.writeWide(out + ids.DMUS_OBJECTDESC.wszName, state.name);
                     return S_OK;
                 }],
                 ['SetDescriptor', 8, (object, [desc])=>{
@@ -793,14 +762,14 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    const valid = readU32(desc + ids.DMUS_OBJECTDESC.dwValidData);
+                    const valid = guest.u32(desc + ids.DMUS_OBJECTDESC.dwValidData);
                     if ((valid & ids.DMUS_OBJ.FILENAME) !== 0)
                     {
-                        object.state.file = readWide(desc + ids.DMUS_OBJECTDESC.wszFileName, 260);
+                        object.state.file = guest.wstr(desc + ids.DMUS_OBJECTDESC.wszFileName, 520);
                     }
                     if ((valid & ids.DMUS_OBJ.NAME) !== 0)
                     {
-                        object.state.name = readWide(desc + ids.DMUS_OBJECTDESC.wszName, 260);
+                        object.state.name = guest.wstr(desc + ids.DMUS_OBJECTDESC.wszName, 520);
                     }
                     return S_OK;
                 }],
@@ -812,7 +781,7 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    writeGuid(guidMemory, out, ids.CLSID_DIRECTSOUND_WAVE);
+                    putGuid(out, ids.CLSID_DIRECTSOUND_WAVE);
                     return S_OK;
                 }],
                 ['IsDirty', 4, ()=>S_FALSE],
@@ -850,9 +819,9 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    writeU32(out + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-                    writeU32(out + ids.DMUS_OBJECTDESC.dwValidData, ids.DMUS_OBJ.CLASS);
-                    writeGuid(guidMemory, out + ids.DMUS_OBJECTDESC.guidClass,
+                    answer32(out + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
+                    answer32(out + ids.DMUS_OBJECTDESC.dwValidData, ids.DMUS_OBJ.CLASS);
+                    putGuid(out + ids.DMUS_OBJECTDESC.guidClass,
                         ids.CLSID_DIRECTMUSIC_SEGMENT);
                     return S_OK;
                 }],
@@ -864,16 +833,16 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    const valid = readU32(desc + ids.DMUS_OBJECTDESC.dwValidData);
+                    const valid = guest.u32(desc + ids.DMUS_OBJECTDESC.dwValidData);
                     if ((valid & ids.DMUS_OBJ.MEMORY) !== 0)
                     {
-                        const length = readU32(desc + ids.DMUS_OBJECTDESC.llMemLength)
-                            + readU32(desc + ids.DMUS_OBJECTDESC.llMemLength + 4) * 0x100000000;
-                        const dataAt = readU32(desc + ids.DMUS_OBJECTDESC.pbMemData);
+                        const length = guest.u32(desc + ids.DMUS_OBJECTDESC.llMemLength)
+                            + guest.u32(desc + ids.DMUS_OBJECTDESC.llMemLength + 4) * 0x100000000;
+                        const dataAt = guest.u32(desc + ids.DMUS_OBJECTDESC.pbMemData);
                         if (dataAt !== 0 && length > 0)
                         {
                             segmentApiFor(object).load(
-                                memory.readBytes(dataAt, length).slice(), '');
+                                guest.snapshot(dataAt, length), '');
                             return S_OK;
                         }
                     }
@@ -890,7 +859,7 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    writeGuid(guidMemory, out, ids.CLSID_DIRECTMUSIC_SEGMENT);
+                    putGuid(out, ids.CLSID_DIRECTMUSIC_SEGMENT);
                     return S_OK;
                 }],
                 ['IsDirty', 4, ()=>S_FALSE],
@@ -937,7 +906,7 @@ export function createDirectMusic(host){
                     return E_POINTER;
                 }
                 const state = object.state;
-                writeU32(out, state.lengthOverride || state.parsed.header.length | 0);
+                answer32(out, state.lengthOverride || state.parsed.header.length | 0);
                 return S_OK;
             }],
             ['SetLength', 8, (object, [value])=>{
@@ -949,7 +918,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, object.state.repeats);
+                answer32(out, object.state.repeats);
                 return S_OK;
             }],
             ['SetRepeats', 8, (object, [value])=>{
@@ -961,7 +930,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, object.state.resolution);
+                answer32(out, object.state.resolution);
                 return S_OK;
             }],
             ['SetDefaultResolution', 8, ()=>S_OK],
@@ -976,7 +945,7 @@ export function createDirectMusic(host){
                 }
                 const state = createSegmentState(object, ()=>object.state.startPoint,
                     { voice: null });
-                writeU32(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
+                answer32(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
                 return S_OK;
             }],
             ['GetGraph', 8, ()=>E_NOTIMPL],
@@ -1008,7 +977,7 @@ export function createDirectMusic(host){
                 {
                     copy.attachLoader(object.state.loader);
                 }
-                writeU32(out, publish(copy.object, ids.IID_DIRECTMUSIC_SEGMENT8));
+                answer32(out, publish(copy.object, ids.IID_DIRECTMUSIC_SEGMENT8));
                 return S_OK;
             }],
             ['SetStartPoint', 8, (object, [value])=>{
@@ -1020,7 +989,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, object.state.startPoint);
+                answer32(out, object.state.startPoint);
                 return S_OK;
             }],
             ['SetLoopPoints', 12, (object, [start, end])=>{
@@ -1029,8 +998,8 @@ export function createDirectMusic(host){
                 return S_OK;
             }],
             ['GetLoopPoints', 12, (object, [start, end])=>{
-                writeU32(start, object.state.loopStart);
-                writeU32(end, object.state.loopEnd);
+                answer32(start, object.state.loopStart);
+                answer32(end, object.state.loopEnd);
                 return S_OK;
             }],
             ['SetPChannelsUsed', 12, ()=>S_OK],
@@ -1077,25 +1046,25 @@ export function createDirectMusic(host){
             {
                 return E_POINTER;
             }
-            writeU32(out, publish(segmentObject, ids.IID_DIRECTMUSIC_SEGMENT8));
+            answer32(out, publish(segmentObject, ids.IID_DIRECTMUSIC_SEGMENT8));
             return S_OK;
         }]);
         const methods = /** @type {ComMethodEntry[]} */ ([
             ['GetRepeats', 8, (_, [out])=>{
-                writeU32(out, voiceRef.voice ? 1 : 0);
+                answer32(out, voiceRef.voice ? 1 : 0);
                 return S_OK;
             }],
             getSegment,
             ['GetStartTime', 8, (_, [out])=>{
-                writeU32(out, 0);
+                answer32(out, 0);
                 return S_OK;
             }],
             ['GetSeek', 8, (_, [out])=>{
-                writeU32(out, 0);
+                answer32(out, 0);
                 return S_OK;
             }],
             ['GetStartPoint', 8, (_, [out])=>{
-                writeU32(out, startPoint());
+                answer32(out, startPoint());
                 return S_OK;
             }],
         ]);
@@ -1136,13 +1105,13 @@ export function createDirectMusic(host){
             view.setUint32(WAVEFORMATEX.nAvgBytesPerSec, 44100 * 4, true);
             view.setUint16(WAVEFORMATEX.nBlockAlign, 4, true);
             view.setUint16(WAVEFORMATEX.wBitsPerSample, 16, true);
-            memory.writeBytes(address >>> 0, bytes);
+            guest.setBytes(address >>> 0, bytes);
         };
         const methods = /** @type {ComMethodEntry[]} */ ([
             ['GetCaps', 8, ()=>S_OK],
             ['GetCurrentPosition', 12, (_, [play, write])=>{
-                writeU32(play, 0);
-                writeU32(write, 0);
+                answer32(play, 0);
+                answer32(write, 0);
                 return S_OK;
             }],
             ['GetFormat', 16, (_, [format, size, written])=>{
@@ -1150,23 +1119,23 @@ export function createDirectMusic(host){
                 {
                     writeWaveFormat(format);
                 }
-                writeU32(written, WAVEFORMATEX.SIZE);
+                answer32(written, WAVEFORMATEX.SIZE);
                 return S_OK;
             }],
             ['GetVolume', 8, (_, [out])=>{
-                writeU32(out, path.volume);
+                answer32(out, path.volume);
                 return S_OK;
             }],
             ['GetPan', 8, (_, [out])=>{
-                writeU32(out, path.pan);
+                answer32(out, path.pan);
                 return S_OK;
             }],
             ['GetFrequency', 8, (_, [out])=>{
-                writeU32(out, path.frequency);
+                answer32(out, path.frequency);
                 return S_OK;
             }],
             ['GetStatus', 8, (_, [out])=>{
-                writeU32(out, 1); // DSBSTATUS_PLAYING
+                answer32(out, 1); // DSBSTATUS_PLAYING
                 return S_OK;
             }],
             ['Initialize', 12, ()=>S_OK],
@@ -1207,7 +1176,7 @@ export function createDirectMusic(host){
                     ['Get', 32, ()=>0x80070490], // E_PROP_ID_UNSUPPORTED
                     ['Set', 28, ()=>S_OK],
                     ['QuerySupport', 16, (_, [, , out])=>{
-                        writeU32(out, 0);
+                        answer32(out, 0);
                         return S_OK;
                     }],
                 ]),
@@ -1245,17 +1214,17 @@ export function createDirectMusic(host){
                     if (wanted === IID_IDirectSoundBuffer8 || wanted === IID_IDirectSoundBuffer)
                     {
                         path.buffer ??= createPathBuffer(path);
-                        writeU32(out, publish(path.buffer, wanted));
+                        answer32(out, publish(path.buffer, wanted));
                         return S_OK;
                     }
                     if (wanted === ids.IID_DIRECTMUSIC_AUDIOPATH || wanted === GUID_NULL)
                     {
-                        writeU32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
+                        answer32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
                         return S_OK;
                     }
                     if ((out >>> 0) !== 0)
                     {
-                        writeU32(out, 0);
+                        answer32(out, 0);
                     }
                     host.divergence?.('IDirectMusicAudioPath::GetObjectInPath',
                         `stage=0x${(stage >>> 0).toString(16)} iid=${wanted ?? '-'}`);
@@ -1268,7 +1237,7 @@ export function createDirectMusic(host){
                     return S_OK;
                 }],
                 ['ConvertPChannel', 12, (_, [, out])=>{
-                    writeU32(out, 0);
+                    answer32(out, 0);
                     return S_OK;
                 }],
             ])],
@@ -1289,21 +1258,21 @@ export function createDirectMusic(host){
      * @param {number} at
      */
     const writePortCaps = at=>{
-        if ((at >>> 0) === 0 || readU32(at) < ids.DMUS_PORTCAPS.SIZE)
+        if ((at >>> 0) === 0 || guest.u32(at) < ids.DMUS_PORTCAPS.SIZE)
         {
             return E_POINTER;
         }
-        memory.writeBytes(at + 4, new Uint8Array(ids.DMUS_PORTCAPS.SIZE - 4));
-        writeU32(at + ids.DMUS_PORTCAPS.dwFlags, ids.DMUS_PC_SOFTWARESYNTH
+        guest.setBytes(at + 4, new Uint8Array(ids.DMUS_PORTCAPS.SIZE - 4));
+        answer32(at + ids.DMUS_PORTCAPS.dwFlags, ids.DMUS_PC_SOFTWARESYNTH
             | ids.DMUS_PC_DLS | ids.DMUS_PC_DIRECTSOUND);
-        writeGuid(guidMemory, at + ids.DMUS_PORTCAPS.guidPort, ids.CLSID_DIRECTMUSIC_SYNTH);
-        writeU32(at + ids.DMUS_PORTCAPS.dwClass, ids.DMUS_PC_OUTPUTCLASS);
-        writeU32(at + ids.DMUS_PORTCAPS.dwType, ids.DMUS_PORT_USER_MODE_SYNTH);
-        writeU32(at + ids.DMUS_PORTCAPS.dwMemorySize, ids.DMUS_PC_SYSTEMMEMORY);
-        writeU32(at + ids.DMUS_PORTCAPS.dwMaxChannelGroups, 1000);
-        writeU32(at + ids.DMUS_PORTCAPS.dwMaxVoices, 1000);
-        writeU32(at + ids.DMUS_PORTCAPS.dwMaxAudioChannels, 2);
-        writeWide(at + ids.DMUS_PORTCAPS.wszDescription, 'Microsoft Synthesizer');
+        putGuid(at + ids.DMUS_PORTCAPS.guidPort, ids.CLSID_DIRECTMUSIC_SYNTH);
+        answer32(at + ids.DMUS_PORTCAPS.dwClass, ids.DMUS_PC_OUTPUTCLASS);
+        answer32(at + ids.DMUS_PORTCAPS.dwType, ids.DMUS_PORT_USER_MODE_SYNTH);
+        answer32(at + ids.DMUS_PORTCAPS.dwMemorySize, ids.DMUS_PC_SYSTEMMEMORY);
+        answer32(at + ids.DMUS_PORTCAPS.dwMaxChannelGroups, 1000);
+        answer32(at + ids.DMUS_PORTCAPS.dwMaxVoices, 1000);
+        answer32(at + ids.DMUS_PORTCAPS.dwMaxAudioChannels, 2);
+        guest.writeWide(at + ids.DMUS_PORTCAPS.wszDescription, 'Microsoft Synthesizer');
         return S_OK;
     };
 
@@ -1330,7 +1299,7 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    writeU32(out, port.channelGroups);
+                    answer32(out, port.channelGroups);
                     return S_OK;
                 }],
                 ['Activate', 8, (_, [active])=>{
@@ -1343,7 +1312,7 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    writeU32(out, ids.DAUD_STANDARD_VOICE_PRIORITY);
+                    answer32(out, ids.DAUD_STANDARD_VOICE_PRIORITY);
                     return S_OK;
                 }],
                 ['SetDirectSound', 12, ()=>S_OK],
@@ -1365,7 +1334,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, 0);
+                answer32(out, 0);
                 if ((outer >>> 0) !== 0)
                 {
                     return CLASS_E_NOAGGREGATION;
@@ -1375,7 +1344,7 @@ export function createDirectMusic(host){
                 {
                     return DMUS_E_DRIVER_FAILED;
                 }
-                writeU32(out, publish(createPort(), ids.IID_DIRECTMUSIC_PORT));
+                answer32(out, publish(createPort(), ids.IID_DIRECTMUSIC_PORT));
                 return S_OK;
             }],
             ['EnumMasterClock', 12, ()=>S_FALSE],
@@ -1387,7 +1356,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeGuid(guidMemory, out, ids.CLSID_DIRECTMUSIC_SYNTH);
+                putGuid(out, ids.CLSID_DIRECTMUSIC_SYNTH);
                 return S_OK;
             }],
             ['SetDirectSound', 12, ()=>S_OK],
@@ -1517,7 +1486,7 @@ export function createDirectMusic(host){
             // as though it named a segment state.
             if ((out >>> 0) !== 0)
             {
-                writeU32(out, 0);
+                answer32(out, 0);
             }
             if (!segment || typeof segment.resolve !== 'function')
             {
@@ -1578,7 +1547,7 @@ export function createDirectMusic(host){
             void (flags & (SEG_DEFAULT | SEG_MEASURE | SEG_BEAT | SEG_GRID));
             if ((out >>> 0) !== 0)
             {
-                writeU32(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
+                answer32(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
             }
             return S_OK;
         };
@@ -1600,20 +1569,20 @@ export function createDirectMusic(host){
                 return 0;
             }
             notifications.allocated.add(address);
-            memory.writeBytes(address, new Uint8Array(size));
-            writeU32(address + ids.DMUS_NOTIFICATION_PMSG.dwSize, size);
+            guest.fill(address, 0, size);
+            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwSize, size);
             const ms = now();
-            writeU64(address + ids.DMUS_NOTIFICATION_PMSG.rtTime, Math.round(ms * 10000));
-            writeU32(address + ids.DMUS_NOTIFICATION_PMSG.mtTime, Math.round(ms * PPQ * 2 / 1000));
-            writeU32(address + ids.DMUS_NOTIFICATION_PMSG.dwFlags,
+            answer64(address + ids.DMUS_NOTIFICATION_PMSG.rtTime, Math.round(ms * 10000));
+            answer32(address + ids.DMUS_NOTIFICATION_PMSG.mtTime, Math.round(ms * PPQ * 2 / 1000));
+            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwFlags,
                 ids.DMUS_PMSGF_REFTIME | ids.DMUS_PMSGF_MUSICTIME);
-            writeU32(address + ids.DMUS_NOTIFICATION_PMSG.dwType, ids.DMUS_PMSGT_NOTIFICATION);
+            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwType, ids.DMUS_PMSGT_NOTIFICATION);
             const state = event.voice?.state;
-            writeU32(address + ids.DMUS_NOTIFICATION_PMSG.punkUser,
+            answer32(address + ids.DMUS_NOTIFICATION_PMSG.punkUser,
                 state ? publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8) : 0);
-            writeGuid(guidMemory, address + ids.DMUS_NOTIFICATION_PMSG.guidNotificationType,
+            putGuid(address + ids.DMUS_NOTIFICATION_PMSG.guidNotificationType,
                 event.guid);
-            writeU32(address + ids.DMUS_NOTIFICATION_PMSG.dwNotificationOption, event.option);
+            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwNotificationOption, event.option);
             return address;
         };
 
@@ -1645,7 +1614,7 @@ export function createDirectMusic(host){
                 {
                     return E_FAIL;
                 }
-                writeU32(out, publish(voice.state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
+                answer32(out, publish(voice.state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
                 return S_OK;
             }],
             ['SetPrepareTime', 8, (_, [value])=>{
@@ -1653,12 +1622,12 @@ export function createDirectMusic(host){
                 return S_OK;
             }],
             ['GetPrepareTime', 8, (_, [out])=>{
-                writeU32(out, prepareTime);
+                answer32(out, prepareTime);
                 return S_OK;
             }],
             ['SetBumperLength', 8, ()=>S_OK],
             ['GetBumperLength', 8, (_, [out])=>{
-                writeU32(out, 0);
+                answer32(out, 0);
                 return S_OK;
             }],
             ['SendPMsg', 8, ()=>S_OK],
@@ -1667,7 +1636,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU64(out, mt * 10000);
+                answer64(out, mt * 10000);
                 return S_OK;
             }],
             ['ReferenceToMusicTime', 16, (_, [lo, hi, out])=>{
@@ -1675,7 +1644,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, Math.floor(join64(lo, hi) / 10000));
+                answer32(out, Math.floor(join64(lo, hi) / 10000));
                 return S_OK;
             }, { quadwords: [1] }],
             ['IsPlaying', 12, (_, [segment, state])=>{
@@ -1693,11 +1662,11 @@ export function createDirectMusic(host){
                 const ms = now();
                 if ((reference >>> 0) !== 0)
                 {
-                    writeU64(reference, Math.round(ms * 10000));
+                    answer64(reference, Math.round(ms * 10000));
                 }
                 if ((music >>> 0) !== 0)
                 {
-                    writeU32(music, Math.round(ms * PPQ * 2 / 1000));
+                    answer32(music, Math.round(ms * PPQ * 2 / 1000));
                 }
                 return S_OK;
             }],
@@ -1712,10 +1681,10 @@ export function createDirectMusic(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                memory.writeBytes(address, new Uint8Array(bytes));
-                writeU32(address + ids.DMUS_NOTIFICATION_PMSG.dwSize, bytes);
+                guest.fill(address, 0, bytes);
+                answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwSize, bytes);
                 notifications.allocated.add(address);
-                writeU32(out, address);
+                answer32(out, address);
                 return S_OK;
             }],
             ['FreePMsg', 8, (_, [message])=>{
@@ -1741,7 +1710,7 @@ export function createDirectMusic(host){
                     return E_POINTER;
                 }
                 const address = nextNotification();
-                writeU32(out, address);
+                answer32(out, address);
                 return address !== 0 ? S_OK : S_FALSE;
             }],
             ['AddNotificationType', 8, (_, [guid])=>{
@@ -1772,27 +1741,27 @@ export function createDirectMusic(host){
             ['GetGlobalParam', 16, (_, [guid, out])=>{
                 if (guidAt(guid) === ids.GUID_PERF_MASTER_VOLUME && (out >>> 0) !== 0)
                 {
-                    writeU32(out, masterVolume);
+                    answer32(out, masterVolume);
                 }
                 return S_OK;
             }],
             ['SetGlobalParam', 16, (_, [guid, param])=>{
                 if (guidAt(guid) === ids.GUID_PERF_MASTER_VOLUME && (param >>> 0) !== 0)
                 {
-                    masterVolume = readU32(param) | 0;
+                    masterVolume = guest.u32(param) | 0;
                 }
                 return S_OK;
             }],
             ['GetLatencyTime', 8, (_, [out])=>{
-                writeU64(out, 0);
+                answer64(out, 0);
                 return S_OK;
             }],
             ['GetQueueTime', 8, (_, [out])=>{
-                writeU64(out, 0);
+                answer64(out, 0);
                 return S_OK;
             }],
             ['AdjustTime', 12, (_, [lo, hi, out])=>{
-                writeU64(out, join64(lo, hi));
+                answer64(out, join64(lo, hi));
                 return S_OK;
             }, { quadwords: [1] }],
             ['CloseDown', 4, ()=>{
@@ -1805,7 +1774,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU64(out, join64(lo, hi));
+                answer64(out, join64(lo, hi));
                 return S_OK;
             }, { quadwords: [1] }],
             ['MIDIToMusic', 24, ()=>E_NOTIMPL],
@@ -1824,11 +1793,11 @@ export function createDirectMusic(host){
                 if ((music >>> 0) !== 0)
                 {
                     const made = createComObject(ids.CLSID_DIRECTMUSIC, directMusicDefinition());
-                    writeU32(music, publish(made, ids.IID_DIRECTMUSIC8));
+                    answer32(music, publish(made, ids.IID_DIRECTMUSIC8));
                 }
                 if ((sound >>> 0) !== 0)
                 {
-                    writeU32(sound, 0);
+                    answer32(sound, 0);
                 }
                 return S_OK;
             }],
@@ -1851,7 +1820,7 @@ export function createDirectMusic(host){
                     return E_POINTER;
                 }
                 const path = createAudioPath(0, 0);
-                writeU32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
+                answer32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
                 return S_OK;
             }],
             ['CreateStandardAudioPath', 20, (_, [type, channels, , out])=>{
@@ -1860,7 +1829,7 @@ export function createDirectMusic(host){
                     return E_POINTER;
                 }
                 const path = createAudioPath(type >>> 0, channels >>> 0);
-                writeU32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
+                answer32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
                 return S_OK;
             }],
             ['SetDefaultAudioPath', 8, (_, [path])=>{
@@ -1872,7 +1841,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, defaultPath
+                answer32(out, defaultPath
                     ? publish(defaultPath.object, ids.IID_DIRECTMUSIC_AUDIOPATH) : 0);
                 return S_OK;
             }],
@@ -1926,18 +1895,18 @@ export function createDirectMusic(host){
          * @param {number} address
          */
         const readDescriptor = address=>{
-            const valid = readU32(address + ids.DMUS_OBJECTDESC.dwValidData);
+            const valid = guest.u32(address + ids.DMUS_OBJECTDESC.dwValidData);
             const inMemory = (valid & ids.DMUS_OBJ.MEMORY) !== 0;
             return {
                 name: (valid & ids.DMUS_OBJ.NAME) !== 0
-                    ? readWide(address + ids.DMUS_OBJECTDESC.wszName, 64) : '',
+                    ? guest.wstr(address + ids.DMUS_OBJECTDESC.wszName, 128) : '',
                 filename: (valid & ids.DMUS_OBJ.FILENAME) !== 0
-                    ? readWide(address + ids.DMUS_OBJECTDESC.wszFileName, 260) : '',
-                memLength: inMemory ? readU32(address + ids.DMUS_OBJECTDESC.llMemLength)
-                    + readU32(address + ids.DMUS_OBJECTDESC.llMemLength + 4) * 0x100000000 : 0,
-                memData: inMemory ? readU32(address + ids.DMUS_OBJECTDESC.pbMemData) : 0,
+                    ? guest.wstr(address + ids.DMUS_OBJECTDESC.wszFileName, 520) : '',
+                memLength: inMemory ? guest.u32(address + ids.DMUS_OBJECTDESC.llMemLength)
+                    + guest.u32(address + ids.DMUS_OBJECTDESC.llMemLength + 4) * 0x100000000 : 0,
+                memData: inMemory ? guest.u32(address + ids.DMUS_OBJECTDESC.pbMemData) : 0,
                 stream: (valid & ids.DMUS_OBJ.STREAM) !== 0
-                    ? readU32(address + ids.DMUS_OBJECTDESC.pStream) : 0,
+                    ? guest.u32(address + ids.DMUS_OBJECTDESC.pStream) : 0,
             };
         };
 
@@ -1961,7 +1930,7 @@ export function createDirectMusic(host){
             {
                 return E_OUTOFMEMORY;
             }
-            writeU32(out, pointer);
+            answer32(out, pointer);
             return S_OK;
         };
 
@@ -1971,11 +1940,11 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, 0);
+                answer32(out, 0);
                 const desc = readDescriptor(descriptor >>> 0);
                 if (desc.memData !== 0 && desc.memLength > 0)
                 {
-                    return finishLoad(iid, memory.readBytes(desc.memData, desc.memLength).slice(),
+                    return finishLoad(iid, guest.snapshot(desc.memData, desc.memLength),
                         '', out);
                 }
                 if (desc.filename !== '')
@@ -2004,7 +1973,7 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                const wanted = readWide(path, 260);
+                const wanted = guest.wstr(path, 520);
                 const changed = wanted !== searchDirectory;
                 searchDirectory = wanted;
                 return changed ? S_OK : S_FALSE;
@@ -2027,12 +1996,12 @@ export function createDirectMusic(host){
                 {
                     return E_POINTER;
                 }
-                writeU32(out, 0);
+                answer32(out, 0);
                 if ((path >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const name = readWide(path, 260);
+                const name = guest.wstr(path, 520);
                 return loadFile(name, '')
                     .then(bytes=>bytes ? finishLoad(iid, bytes, dirOf(name), out) : E_FAIL);
             }],

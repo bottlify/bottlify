@@ -26,7 +26,7 @@
  */
 
 import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
-import { readGuid, parseGuid } from '../../../system/guid.js';
+import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import {
     createInputDevice, objectsOf, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
 } from './devices.js';
@@ -471,30 +471,30 @@ const DIDFT_OPTIONAL = 0x80000000;
  * optional, as Windows refuses it (Wine's dinput tests). Null for a format
  * that cannot be read.
  *
- * @param {(address: number) => number} readU32
+ * @param {import('../../../system/port.js').Port} guest  at the process's width,
+ *     so a pointer field is read whole
  * @param {(address: number) => string} guidAt
  * @param {number} format
  * @param {readonly import('./devices.js').DeviceObject[]} objects
  * @param {(why: string) => void} [refused]  Told what refused the format.
- * @param {4 | 8} [pointer]  8 for a 64-bit process's layouts.
  * @returns {{ dataSize: number, places: Map<number, number>, centred: number[] } | null}
  *     `centred` is where an optional point-of-view entry no object answered
  *     sits: the state reads it as a POV at rest, all ones.
  */
-function readFormat(readU32, guidAt, format, objects, refused = ()=>{}, pointer = 4){
-    const HEADER = pointer === 8 ? DIDATAFORMAT_LONG : DIDATAFORMAT;
-    const ENTRY = pointer === 8 ? DIOBJECTDATAFORMAT_LONG : DIOBJECTDATAFORMAT;
-    const dataSize = readU32(format + HEADER.dwDataSize);
-    if (readU32(format + HEADER.dwSize) !== HEADER.SIZE
-        || readU32(format + HEADER.dwObjSize) !== ENTRY.SIZE
+function readFormat(guest, guidAt, format, objects, refused = ()=>{}){
+    const HEADER = guest.pointerSize === 8 ? DIDATAFORMAT_LONG : DIDATAFORMAT;
+    const ENTRY = guest.pointerSize === 8 ? DIOBJECTDATAFORMAT_LONG : DIOBJECTDATAFORMAT;
+    const dataSize = guest.u32(format + HEADER.dwDataSize);
+    if (guest.u32(format + HEADER.dwSize) !== HEADER.SIZE
+        || guest.u32(format + HEADER.dwObjSize) !== ENTRY.SIZE
         || dataSize % 4 !== 0)
     {
-        refused(`a header of ${readU32(format + HEADER.dwSize)} bytes, objects of`
-            + ` ${readU32(format + HEADER.dwObjSize)} and data of ${dataSize}`);
+        refused(`a header of ${guest.u32(format + HEADER.dwSize)} bytes, objects of`
+            + ` ${guest.u32(format + HEADER.dwObjSize)} and data of ${dataSize}`);
         return null;
     }
-    const count = readU32(format + HEADER.dwNumObjs);
-    const array = readU32(format + HEADER.rgodf);
+    const count = guest.u32(format + HEADER.dwNumObjs);
+    const array = guest.ptr(format + HEADER.rgodf);
     /** @type {Map<number, number>} */
     const places = new Map();
     /** @type {number[]} */
@@ -503,9 +503,9 @@ function readFormat(readU32, guidAt, format, objects, refused = ()=>{}, pointer 
     for (let index = 0; index < count; index++)
     {
         const at = array + index * ENTRY.SIZE;
-        const guid = readU32(at + ENTRY.pguid);
-        const offset = readU32(at + ENTRY.dwOfs);
-        const type = readU32(at + ENTRY.dwType);
+        const guid = guest.ptr(at + ENTRY.pguid);
+        const offset = guest.u32(at + ENTRY.dwOfs);
+        const type = guest.u32(at + ENTRY.dwType);
         const instance = (type >>> 8) & 0xffff;
         const named = guid === 0 ? null : guidAt(guid);
         const object = objects.find(candidate=>!taken.has(candidate)
@@ -681,8 +681,8 @@ export function createPublisher({ publishInterface }){
  * DirectInput and the devices behind it.
  *
  * @param {Object} deps
- * @param {any} deps.memory   readMemory/writeMemory over guest memory, and writePointer
- *     (the memory layer's, a pointer of 4 or 8 bytes whole).
+ * @param {import('../../../system/port.js').Port} deps.guest  Guest memory at the
+ *     process's pointer width (the memory layer's port).
  * @param {() => number} deps.now  The guest's clock, in milliseconds.
  * @param {(object: any, interfaceId: string) => number} deps.publishInterface
  * @param {(event: number) => void} [deps.signal]
@@ -721,11 +721,16 @@ export function createPublisher({ publishInterface }){
  *        system mouse or keyboard into. Absent, it registers nothing.
  */
 export function createDirectInput(
-    { memory, now, publishInterface, signal, allocate, callGuest, callerThread, windowKind,
+    { guest, now, publishInterface, signal, allocate, callGuest, callerThread, windowKind,
         foreground, mouseHeld, cursor, rawInput,
         divergence, pointerSize = 4 },
 )
 {
+    if (guest.pointerSize !== pointerSize)
+    {
+        throw new Error(`DirectInput: a ${pointerSize}-byte process was given a `
+            + `${guest.pointerSize}-byte guest memory port`);
+    }
     const publisher = createPublisher({ publishInterface });
     // The arena a structure handed to a callback is written in. It answers
     // zero when no heap was handed down, and the enumeration that needs one
@@ -733,7 +738,7 @@ export function createDirectInput(
     const arena = allocate ?? (()=>0);
 
     /** @param {number} address */
-    const guidAt = address=>readGuid(memory, address >>> 0);
+    const guidAt = address=>formatGuid(guest.view(address, GUID_SIZE));
 
     /**
      * What each device's SetDataFormat, or SetActionMap, settled on.
@@ -765,13 +770,13 @@ export function createDirectInput(
      * @param {any} device @param {number} header
      */
     const setAppData = (device, header)=>{
-        if (readU32(header) !== PROPERTY_SIZE.get(DIPROP.APPDATA)
-            || readU32(header + 4) !== DIPROPHEADER_SIZE)
+        if (guest.u32(header) !== PROPERTY_SIZE.get(DIPROP.APPDATA)
+            || guest.u32(header + 4) !== DIPROPHEADER_SIZE)
         {
             return DIERR_INVALIDPARAM;
         }
-        const which = readU32(header + 8);
-        const how = readU32(header + 12);
+        const which = guest.u32(header + 8);
+        const how = guest.u32(header + 12);
         if (how === DIPH_DEVICE)
         {
             return DIERR_INVALIDPARAM;
@@ -801,7 +806,7 @@ export function createDirectInput(
             return DIERR_NOTFOUND;
         }
         format.appData ??= new Map();
-        format.appData.set(place, readU32(header + DIPROPDWORD_DATA));
+        format.appData.set(place, guest.u32(header + DIPROPDWORD_DATA));
         return DI_OK;
     };
     /** Each device's last Acquire answer, for the diagnostics. @type {WeakMap<object, number>} */
@@ -899,7 +904,7 @@ export function createDirectInput(
             return '';
         }
         const width = wide ? 2 : 1;
-        const bytes = memory.readMemory(pointer >>> 0, 256 * width);
+        const bytes = guest.view(pointer, 256 * width);
         let text = '';
         for (let at = 0; at + width <= bytes.length; at += width)
         {
@@ -916,26 +921,23 @@ export function createDirectInput(
     /** Each device's force-feedback gain, which these devices keep and never use. */
     const gains = new WeakMap();
 
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = memory.readMemory(address >>> 0, 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        if ((address >>> 0) === 0)
-        {
-            return;
-        }
-        memory.writeMemory(address >>> 0, new Uint8Array([
-            value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-        ]));
-    };
-    /** An interface or any other pointer written out, whole. */
-    const writePointer = (/** @type {number} */ address, /** @type {number} */ value)=>{
+    /**
+     * A dword into an out parameter the program may have left null: a null
+     * one is not written.
+     *
+     * @param {number} address @param {number} value
+     */
+    const answer32 = (address, value)=>{
         if ((address >>> 0) !== 0)
         {
-            memory.writePointer(address, value, pointerSize === 8 ? 8 : 4);
+            guest.set32(address, value);
+        }
+    };
+    /** An interface or any other pointer written out, whole. */
+    const answerPtr = (/** @type {number} */ address, /** @type {number} */ value)=>{
+        if ((address >>> 0) !== 0)
+        {
+            guest.setPtr(address, value);
         }
     };
 
@@ -973,12 +975,12 @@ export function createDirectInput(
         {
             return E_POINTER;
         }
-        const size = readU32(address);
+        const size = guest.u32(address);
         if (!sizes.includes(size))
         {
             return DIERR_INVALIDPARAM;
         }
-        memory.writeMemory((address >>> 0) + 4, whole.subarray(4, size));
+        guest.setBytes((address >>> 0) + 4, whole.subarray(4, size));
         return DI_OK;
     };
 
@@ -1025,15 +1027,15 @@ export function createDirectInput(
         {
             return null;
         }
-        const size = readU32(format + DIACTIONFORMAT.dwSize);
-        const count = readU32(format + DIACTIONFORMAT.dwNumActions);
-        const array = readU32(format + DIACTIONFORMAT.rgoAction);
+        const size = guest.u32(format + DIACTIONFORMAT.dwSize);
+        const count = guest.u32(format + DIACTIONFORMAT.dwNumActions);
+        const array = guest.u32(format + DIACTIONFORMAT.rgoAction);
         if ((size !== DIACTIONFORMAT.SIZE_A && size !== DIACTIONFORMAT.SIZE_W)
-            || readU32(format + DIACTIONFORMAT.dwActionSize) !== DIACTION.SIZE
+            || guest.u32(format + DIACTIONFORMAT.dwActionSize) !== DIACTION.SIZE
             || (count > 0 && array === 0))
         {
             divergence?.('DirectInput', `an action format of ${size} bytes, actions of`
-                + ` ${readU32(format + DIACTIONFORMAT.dwActionSize)}, ${count} at 0x${
+                + ` ${guest.u32(format + DIACTIONFORMAT.dwActionSize)}, ${count} at 0x${
                     array.toString(16)} was refused`);
             return null;
         }
@@ -1041,7 +1043,7 @@ export function createDirectInput(
             count,
             /** @param {number} index */
             at: index=>array + index * DIACTION.SIZE,
-            bufferSize: readU32(format + DIACTIONFORMAT.dwBufferSize),
+            bufferSize: guest.u32(format + DIACTIONFORMAT.dwBufferSize),
         };
     };
 
@@ -1130,14 +1132,14 @@ export function createDirectInput(
             {
                 return DIERR_ACQUIRED;
             }
-            const read = readFormat(readU32, guidAt, format >>> 0, objectsOf(device.kind),
+            const read = readFormat(guest, guidAt, format >>> 0, objectsOf(device.kind),
                 why=>divergence?.('DirectInput', `SetDataFormat on the ${device.kind} was`
-                    + ` refused: ${why}`), pointerSize);
+                    + ` refused: ${why}`));
             if (!read)
             {
                 return DIERR_INVALIDPARAM;
             }
-            const flags = readU32((format >>> 0) + 8);
+            const flags = guest.u32((format >>> 0) + 8);
             formats.set(device, {
                 ...read,
                 relative: (flags & DIDF_RELAXIS) !== 0,
@@ -1218,19 +1220,19 @@ export function createDirectInput(
             }
             if (property === DIPROP_BUFFERSIZE)
             {
-                device.setBufferSize(readU32((header >>> 0) + DIPROPDWORD_DATA));
+                device.setBufferSize(guest.u32((header >>> 0) + DIPROPDWORD_DATA));
                 return DI_OK;
             }
             if (property === DIPROP_AXISMODE && device.kind === MOUSE)
             {
                 device.setAbsolute(
-                    readU32((header >>> 0) + DIPROPDWORD_DATA) === DIPROPAXISMODE_ABS);
+                    guest.u32((header >>> 0) + DIPROPDWORD_DATA) === DIPROPAXISMODE_ABS);
                 axisModeSet.add(device);
                 return DI_OK;
             }
             if (property === DIPROP.FFGAIN)
             {
-                const gain = readU32((header >>> 0) + DIPROPDWORD_DATA);
+                const gain = guest.u32((header >>> 0) + DIPROPDWORD_DATA);
                 if (gain > 10000)
                 {
                     return DIERR_INVALIDPARAM;
@@ -1267,12 +1269,12 @@ export function createDirectInput(
                 return DIERR_UNSUPPORTED;
             }
             const at = header >>> 0;
-            if (readU32(at) !== expected || readU32(at + 4) !== DIPROPHEADER_SIZE)
+            if (guest.u32(at) !== expected || guest.u32(at + 4) !== DIPROPHEADER_SIZE)
             {
                 return DIERR_INVALIDPARAM;
             }
-            const which = readU32(at + 8);
-            const how = readU32(at + 12);
+            const which = guest.u32(at + 8);
+            const how = guest.u32(at + 12);
             const eight = device.version >= 0x0800;
             if (how === DIPH_DEVICE)
             {
@@ -1283,27 +1285,27 @@ export function createDirectInput(
                 switch (property)
                 {
                     case DIPROP_BUFFERSIZE:
-                        writeU32(at + DIPROPDWORD_DATA, device.bufferSize);
+                        answer32(at + DIPROPDWORD_DATA, device.bufferSize);
                         return DI_OK;
                     // The mode the data format set, or DIPROP_AXISMODE after
                     // it; absolute before either, as Windows answers a mouse
                     // with no format yet (Wine's device8.c test_sys_mouse).
                     case DIPROP_AXISMODE:
-                        writeU32(at + DIPROPDWORD_DATA, device.kind === MOUSE
+                        answer32(at + DIPROPDWORD_DATA, device.kind === MOUSE
                             && (formats.has(device) || axisModeSet.has(device))
                             ? (device.absolute ? DIPROPAXISMODE_ABS : DIPROPAXISMODE_REL)
                             : formats.get(device)?.relative === true
                                 ? DIPROPAXISMODE_REL : DIPROPAXISMODE_ABS);
                         return DI_OK;
                     case DIPROP.FFGAIN:
-                        writeU32(at + DIPROPDWORD_DATA, gains.get(device) ?? 10000);
+                        answer32(at + DIPROPDWORD_DATA, gains.get(device) ?? 10000);
                         return DI_OK;
                     case DIPROP.USERNAME:
                         if (!eight)
                         {
                             return DIERR_UNSUPPORTED;
                         }
-                        memory.writeMemory(at + DIPROPHEADER_SIZE, new Uint8Array(2));
+                        guest.setBytes(at + DIPROPHEADER_SIZE, new Uint8Array(2));
                         return DI_NOEFFECT;
                     case DIPROP.SCANCODE:
                     case DIPROP.KEYNAME:
@@ -1344,14 +1346,14 @@ export function createDirectInput(
             const axis = (object.type & DIDFT_AXIS) !== 0;
             if (axis && property === DIPROP.GRANULARITY)
             {
-                writeU32(at + DIPROPDWORD_DATA,
+                answer32(at + DIPROPDWORD_DATA,
                     object.offset === DIMOUSE_OFS.Z ? WHEEL_DELTA : 1);
                 return DI_OK;
             }
             if (axis && property === DIPROP.RANGE)
             {
-                writeU32(at + DIPROPDWORD_DATA, DIPROPRANGE_NOMIN);
-                writeU32(at + DIPROPDWORD_DATA + 4, DIPROPRANGE_NOMAX);
+                answer32(at + DIPROPDWORD_DATA, DIPROPRANGE_NOMIN);
+                answer32(at + DIPROPDWORD_DATA + 4, DIPROPRANGE_NOMAX);
                 return DI_OK;
             }
             if (device.kind === KEYBOARD && property === DIPROP.SCANCODE)
@@ -1360,12 +1362,12 @@ export function createDirectInput(
                 {
                     return DIERR_UNSUPPORTED;
                 }
-                writeU32(at + DIPROPDWORD_DATA, scanCodeOf(object.offset));
+                answer32(at + DIPROPDWORD_DATA, scanCodeOf(object.offset));
                 return DI_OK;
             }
             if (device.kind === KEYBOARD && property === DIPROP.KEYNAME)
             {
-                memory.writeMemory(at + DIPROPHEADER_SIZE, textBytes(object.name, true));
+                guest.setBytes(at + DIPROPHEADER_SIZE, textBytes(object.name, true));
                 return DI_OK;
             }
             return DIERR_UNSUPPORTED;
@@ -1430,7 +1432,7 @@ export function createDirectInput(
             {
                 view.setUint32(place, 0xffffffff, true);
             }
-            memory.writeMemory(data >>> 0, bytes);
+            guest.setBytes(data >>> 0, bytes);
             return DI_OK;
         },
 
@@ -1469,7 +1471,7 @@ export function createDirectInput(
                 return DIERR_NOTBUFFERED;
             }
 
-            const asked = readU32(count);
+            const asked = guest.u32(count);
             // A null array is still a read: what it would have received is
             // taken out of the buffer, which is how a program flushes it.
             const peek = (flags & DIGDD_PEEK) !== 0;
@@ -1504,11 +1506,11 @@ export function createDirectInput(
                 });
                 if (bytes.length > 0)
                 {
-                    memory.writeMemory(array >>> 0, bytes);
+                    guest.setBytes(array >>> 0, bytes);
                 }
             }
 
-            writeU32(count, events.length);
+            answer32(count, events.length);
             // DirectInput 8 says so; earlier versions drop the oldest quietly.
             return overflow && device.version >= 0x0800 ? DI_BUFFEROVERFLOW : DI_OK;
         },
@@ -1538,9 +1540,9 @@ export function createDirectInput(
                 // action before is dropped with the mapping it had.
                 if ((flags & DIDBAM_INITIALIZE) !== 0)
                 {
-                    writeU32(at + DIACTION.dwFlags, 0);
+                    answer32(at + DIACTION.dwFlags, 0);
                 }
-                const actionFlags = readU32(at + DIACTION.dwFlags);
+                const actionFlags = guest.u32(at + DIACTION.dwFlags);
                 const holder = guidAt(at + DIACTION.guidInstance);
                 if ((actionFlags & DIA_APPNOMAP) !== 0)
                 {
@@ -1550,27 +1552,27 @@ export function createDirectInput(
                 {
                     if (holder === own)
                     {
-                        const named = objectNamed(device, readU32(at + DIACTION.dwObjID),
+                        const named = objectNamed(device, guest.u32(at + DIACTION.dwObjID),
                             DIPH_BYID);
-                        writeU32(at + DIACTION.dwHow,
+                        answer32(at + DIACTION.dwHow,
                             typeof named === 'number' ? DIAH_ERROR : DIAH_APPREQUESTED);
                         mapped += typeof named === 'number' ? 0 : 1;
                     }
                     continue;
                 }
-                if (readU32(at + DIACTION.dwHow) !== DIAH_UNMAPPED && holder !== own
+                if (guest.u32(at + DIACTION.dwHow) !== DIAH_UNMAPPED && holder !== own
                     && (flags & DIDBAM_INITIALIZE) === 0)
                 {
                     continue;
                 }
-                const object = objectForSemantic(device, readU32(at + DIACTION.dwSemantic));
+                const object = objectForSemantic(device, guest.u32(at + DIACTION.dwSemantic));
                 if (!object)
                 {
                     continue;
                 }
-                memory.writeMemory(at + DIACTION.guidInstance, ownBytes);
-                writeU32(at + DIACTION.dwObjID, object.type);
-                writeU32(at + DIACTION.dwHow, DIAH_DEFAULT);
+                guest.setBytes(at + DIACTION.guidInstance, ownBytes);
+                answer32(at + DIACTION.dwObjID, object.type);
+                answer32(at + DIACTION.dwHow, DIAH_DEFAULT);
                 mapped++;
             }
             return mapped > 0 ? DI_OK : DI_NOEFFECT;
@@ -1602,19 +1604,19 @@ export function createDirectInput(
             for (let index = 0; index < actions.count; index++)
             {
                 const at = actions.at(index);
-                const how = readU32(at + DIACTION.dwHow);
+                const how = guest.u32(at + DIACTION.dwHow);
                 if (how === DIAH_UNMAPPED || (how & DIAH_ERROR) !== 0
                     || guidAt(at + DIACTION.guidInstance) !== own)
                 {
                     continue;
                 }
-                const object = objectNamed(device, readU32(at + DIACTION.dwObjID), DIPH_BYID);
+                const object = objectNamed(device, guest.u32(at + DIACTION.dwObjID), DIPH_BYID);
                 if (typeof object === 'number' || places.has(object.offset))
                 {
                     continue;
                 }
                 places.set(object.offset, index * 4);
-                appData.set(index * 4, readU32(at + DIACTION.uAppData));
+                appData.set(index * 4, guest.u32(at + DIACTION.uAppData));
             }
             const dataSize = actions.count * 4;
             formats.set(device, { dataSize, places, appData });
@@ -1661,7 +1663,7 @@ export function createDirectInput(
 
         /** HRESULT GetCapabilities(LPDIDEVCAPS) */
         GetCapabilities(device, [caps], descriptor){
-            const size = (caps >>> 0) === 0 ? 0 : readU32(caps + DIDEVCAPS.dwSize);
+            const size = (caps >>> 0) === 0 ? 0 : guest.u32(caps + DIDEVCAPS.dwSize);
             if (size !== DIDEVCAPS.SIZE && size !== DIDEVCAPS.SIZE_DX3)
             {
                 return DIERR_INVALIDPARAM;
@@ -1669,16 +1671,16 @@ export function createDirectInput(
             if (size === DIDEVCAPS.SIZE)
             {
                 // No force feedback, no firmware or hardware to name.
-                memory.writeMemory(caps + DIDEVCAPS.SIZE_DX3,
+                guest.setBytes(caps + DIDEVCAPS.SIZE_DX3,
                     new Uint8Array(DIDEVCAPS.SIZE - DIDEVCAPS.SIZE_DX3));
             }
             const keyboard = device.kind === KEYBOARD;
-            writeU32(caps + DIDEVCAPS.dwFlags, DIDC_ATTACHED | DIDC_EMULATED);
-            writeU32(caps + DIDEVCAPS.dwDevType,
+            answer32(caps + DIDEVCAPS.dwFlags, DIDC_ATTACHED | DIDC_EMULATED);
+            answer32(caps + DIDEVCAPS.dwDevType,
                 devTypeOf(device.kind, descriptor?.legacy === true));
-            writeU32(caps + DIDEVCAPS.dwAxes, keyboard ? 0 : 3);
-            writeU32(caps + DIDEVCAPS.dwButtons, keyboard ? KEYBOARD_BUTTONS : MOUSE_BUTTONS);
-            writeU32(caps + DIDEVCAPS.dwPOVs, 0);
+            answer32(caps + DIDEVCAPS.dwAxes, keyboard ? 0 : 3);
+            answer32(caps + DIDEVCAPS.dwButtons, keyboard ? KEYBOARD_BUTTONS : MOUSE_BUTTONS);
+            answer32(caps + DIDEVCAPS.dwPOVs, 0);
             return DI_OK;
         },
 
@@ -1718,7 +1720,7 @@ export function createDirectInput(
             {
                 return E_POINTER;
             }
-            if (!sizes.includes(readU32(info)))
+            if (!sizes.includes(guest.u32(info)))
             {
                 return DIERR_INVALIDPARAM;
             }
@@ -1766,7 +1768,7 @@ export function createDirectInput(
             return (async()=>{
                 for (const object of wanted)
                 {
-                    memory.writeMemory(address, objectInstanceBytes(object, wide));
+                    guest.setBytes(address, objectInstanceBytes(object, wide));
                     const more = await run(callback >>> 0, [address, context >>> 0], thread);
                     if ((more | 0) === DIENUM_STOP)
                     {
@@ -1868,7 +1870,7 @@ export function createDirectInput(
     const writeInstance = (guid, devType, instanceName, productName, wide)=>{
         const bytes = deviceInstanceBytes(guid, devType, instanceName, productName, wide);
         const address = arena(bytes.length);
-        memory.writeMemory(address, bytes);
+        guest.setBytes(address, bytes);
         return address;
     };
 
@@ -1986,18 +1988,18 @@ export function createDirectInput(
             }
             if ((guid >>> 0) === 0)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return E_POINTER;
             }
             if (!root.initialized)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DIERR_NOTINITIALIZED;
             }
             const device = deviceFor(guidAt(guid));
             if (!device)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DIERR_DEVICENOTREG;
             }
             const wide = descriptor?.wide === true;
@@ -2005,7 +2007,7 @@ export function createDirectInput(
                 ? (wide ? IID_IDirectInputDevice8W : IID_IDirectInputDevice8A)
                 : (wide ? IID_IDirectInputDeviceW : IID_IDirectInputDeviceA);
             device.setVersion(root.version);
-            writePointer(out, publisher.publish(device, deviceInterfaces(), id));
+            answerPtr(out, publisher.publish(device, deviceInterfaces(), id));
             return DI_OK;
         },
 
@@ -2023,13 +2025,13 @@ export function createDirectInput(
             }
             if (!root.initialized)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DIERR_NOTINITIALIZED;
             }
             const device = deviceFor(guidAt(guid));
             if (!device)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DIERR_DEVICENOTREG;
             }
             const wanted = guidAt(iid);
@@ -2037,10 +2039,10 @@ export function createDirectInput(
             const pointer = publisher.publish(device, deviceInterfaces(), wanted);
             if (pointer === 0)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return 0x80004002 | 0; // E_NOINTERFACE
             }
-            writePointer(out, pointer);
+            answerPtr(out, pointer);
             return DI_OK;
         },
 
@@ -2079,7 +2081,7 @@ export function createDirectInput(
         EnumDevicesBySemantics(root, [user, format, callback, context, flags], descriptor){
             const actions = readActions(format);
             if (!actions || (callback >>> 0) === 0
-                || memory.readMemory((format >>> 0) + DIACTIONFORMAT.guidActionMap, 16)
+                || guest.view((format >>> 0) + DIACTIONFORMAT.guidActionMap, 16)
                     .every((/** @type {number} */ byte)=>byte === 0))
             {
                 return DIERR_INVALIDPARAM;
@@ -2091,7 +2093,7 @@ export function createDirectInput(
             }
             const wide = descriptor?.wide === true;
             const semantics = Array.from({ length: actions.count },
-                (_, index)=>readU32(actions.at(index) + DIACTION.dwSemantic));
+                (_, index)=>guest.u32(actions.at(index) + DIACTION.dwSemantic));
             // Which devices, by whose they are (Wine's dinput.c
             // test_EnumDevicesBySemantics): a user's own are those a
             // SetActionMap gave that user -- any user's, when none is named --
@@ -2244,20 +2246,20 @@ export function createDirectInput(
         }
         if (!isRootOf(id, eight))
         {
-            writePointer(out, 0);
+            answerPtr(out, 0);
             return DIERR_NOINTERFACE;
         }
         // Asked to be part of another object, Windows makes nothing and
         // says so only through the pointer it leaves null.
         if ((outer >>> 0) !== 0)
         {
-            writePointer(out, 0);
+            answerPtr(out, 0);
             return DI_OK;
         }
         const refused = initialized ? versionRefusal(instance, version, eight) : DI_OK;
         if (refused !== DI_OK)
         {
-            writePointer(out, 0);
+            answerPtr(out, 0);
             return refused;
         }
         let references = 1;
@@ -2275,7 +2277,7 @@ export function createDirectInput(
         };
         const pointer = publisher.publish(root,
             eight ? [...rootInterfaces8, joyConfigInterface] : legacyRootInterfaces, id);
-        writePointer(out, pointer);
+        answerPtr(out, pointer);
         return pointer === 0 ? DIERR_NOINTERFACE : DI_OK;
     };
 
@@ -2291,7 +2293,7 @@ export function createDirectInput(
             {
                 return E_POINTER;
             }
-            writePointer(out, 0);
+            answerPtr(out, 0);
             if ((outer >>> 0) !== 0)
             {
                 return CLASS_E_NOAGGREGATION;
@@ -2322,7 +2324,7 @@ export function createDirectInput(
             {
                 return E_POINTER;
             }
-            writePointer(out, 0);
+            answerPtr(out, 0);
             if ((clsid >>> 0) === 0 || guidAt(clsid) !== served)
             {
                 return CLASS_E_CLASSNOTAVAILABLE;
@@ -2341,7 +2343,7 @@ export function createDirectInput(
                     return references === 0;
                 },
             };
-            writePointer(out, publisher.publish(factory, factoryInterfaces,
+            answerPtr(out, publisher.publish(factory, factoryInterfaces,
                 wanted === IID_IUNKNOWN ? IID_IClassFactory : wanted));
             return DI_OK;
         },

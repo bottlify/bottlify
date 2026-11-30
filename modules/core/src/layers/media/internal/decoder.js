@@ -155,7 +155,7 @@ export async function createDecoder(wasmBytes){
     const view = (pointer, length)=>new Uint8Array(wasm.memory.buffer, pointer, length);
 
     /** @param {number} pointer @returns {string} */
-    const stringAt = pointer=>{
+    const wasmText = pointer=>{
         if (!pointer)
         {
             return '';
@@ -182,7 +182,7 @@ export async function createDecoder(wasmBytes){
             height: fields[Info.HEIGHT],
             fps: fields[Info.FPS_DEN] > 0 ? fields[Info.FPS_NUM] / fields[Info.FPS_DEN] : 0,
             frameCount: fields[Info.FRAME_COUNT],
-            codec: stringAt(wasm.media_codec_name(id)),
+            codec: wasmText(wasm.media_codec_name(id)),
             fourcc: tag === 0 ? '' : String.fromCharCode(
                 tag & 0xff, (tag >>> 8) & 0xff, (tag >>> 16) & 0xff, (tag >>> 24) & 0xff),
             pixelFormat: fields[Info.PIXEL_FORMAT],

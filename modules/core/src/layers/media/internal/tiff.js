@@ -158,29 +158,29 @@ export function decodeTiff(bytes){
         }
     };
     /** @param {number} at */
-    const u16 = at=>{
+    const field16 = at=>{
         need(at, 2);
         return view.getUint16(at, little);
     };
     /** @param {number} at */
-    const u32 = at=>{
+    const field32 = at=>{
         need(at, 4);
         return view.getUint32(at, little);
     };
-    const ifd = u32(4);
+    const ifd = field32(4);
     /** @type {Map<number, number[]>} */
     const tags = new Map();
-    const count = u16(ifd);
+    const count = field16(ifd);
     for (let i = 0; i < count; i++)
     {
         const entry = ifd + 2 + i * 12;
-        const [tag, type, n] = [u16(entry), u16(entry + 2), u32(entry + 4)];
+        const [tag, type, n] = [field16(entry), field16(entry + 2), field32(entry + 4)];
         const size = TYPE_BYTES[type] ?? 0;
         if (size === 0 || n === 0)
         {
             continue;
         }
-        const at = size * n <= 4 ? entry + 8 : u32(entry + 8);
+        const at = size * n <= 4 ? entry + 8 : field32(entry + 8);
         need(at, size * n);
         tags.set(tag, Array.from({ length: n }, (_, k)=>(size === 1 ? bytes[at + k]
             : size === 2 ? view.getUint16(at + k * 2, little) : view.getUint32(at + k * size,

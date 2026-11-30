@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestOver } from '../../win32/common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../../win32/ole32/objects.js';
@@ -101,12 +102,7 @@ function rig(configure){
     let pointer = 0x20000000;
     const host = /** @type {any} */ ({
         registry: {},
-        memory: {
-            readBytes: (/** @type {number} */ a, /** @type {number} */ l)=>
-                space.ram.subarray(a, a + l),
-            writeBytes: (/** @type {number} */ a, /** @type {Uint8Array} */ b)=>
-                space.writeBytes(a, b),
-        },
+        guest: guestOver(space.ram),
         publishInterface: (/** @type {any} */ object, /** @type {string} */ iid)=>{
             let byInterface = published.get(object);
             if (!byInterface)

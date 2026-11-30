@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IJL, IJL_ORDINALS, createIjlLibrary } from './ijl.js';
 import { FLAT, block, encode } from './jpeg.fixture.js';
+import { withPointers } from '../../memory/pointers.fixture.js';
 
 /**
  * A flat guest memory, with the structure and the buffers laid where a test says.
@@ -19,9 +20,14 @@ function guest(high){
     let next = 0x10000;
     const below = (/** @type {number} */ address)=>(high !== undefined && address >= high
         ? address - high : address);
+    const port = withPointers({
+        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
+            memory.slice(below(address), below(address) + length),
+        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
+            memory.set(bytes, below(address)),
+    }).guest;
     const lib = createIjlLibrary({
-        readMemory: (address, length)=>memory.slice(below(address), below(address) + length),
-        writeMemory: (address, bytes)=>memory.set(bytes, below(address)),
+        guest: ()=>port,
         allocate: bytes=>{
             const at = next;
             next += (bytes + 15) & ~15;

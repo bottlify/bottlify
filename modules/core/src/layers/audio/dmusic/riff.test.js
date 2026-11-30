@@ -8,13 +8,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readChunks, chunkOf, listOf, wideString, parseSegment, parseWave, parseTempo,
     musicToMs } from './riff.js';
-import { ascii, chunk, concat, wide, dmsgSegment, wavFile, tempoItem }
+import { ascii, chunk, concat, wideText, dmsgSegment, wavFile, tempoItem }
     from './test-fixtures.js';
 
 test('a RIFF of chunks reads back with each size bounded', ()=>{
     const bytes = chunk('RIFF', ascii('DMSG'),
         chunk('segh', new Uint8Array(56)),
-        chunk('LIST', ascii('UNFO'), chunk('UNAM', wide('Name'))));
+        chunk('LIST', ascii('UNFO'), chunk('UNAM', wideText('Name'))));
     const root = chunkOf(readChunks(bytes), 'RIFF');
     assert.equal(root?.form, 'DMSG');
     assert.equal(chunkOf(root?.children ?? [], 'segh')?.data.length, 56);

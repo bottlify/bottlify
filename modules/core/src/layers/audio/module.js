@@ -8,6 +8,7 @@ import { createMp3AcmCodec } from './asi/mp3acm.js';
 import { createDirectSound } from './dsound/seam.js';
 import { registerStandardEffects } from './dsound/effects.js';
 import { registerDirectMusic } from './dmusic/classes.js';
+import { createGuest } from '../win32/common/guest.js';
 import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer } from './output/mixer.js';
 import { TABLE_BYTES } from './output/mix.js';
@@ -86,6 +87,8 @@ export function createAudioModule(){
          */
         async create(config, host){
             const memory = host.requireApi('memory');
+            /** The guest's memory at the process's pointer width (`system/port.js`). */
+            const guest = memory.port(config?.pointerSize === 8 ? 8 : 4);
             // The route into guest code. A sound library of this era hands the
             // system a callback and expects it run before the call returns -- an
             // enumeration that never calls back is read as "there is no device
@@ -167,17 +170,7 @@ export function createAudioModule(){
             const output = mixer;
 
             const dsound = createDirectSound({
-                memory: {
-                    /** @param {number} address @param {number} length */
-                    readMemory: (address, length)=>memory.readBytes(address, length),
-                    /** @param {number} address @param {Uint8Array} bytes */
-                    writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
-                    /** @param {number} address @param {number} value @param {4 | 8} bytes */
-                    writePointer: (address, value, bytes)=>memory.writePointer(address, value,
-                        bytes),
-                    /** @param {number} address @param {4 | 8} bytes */
-                    readPointer: (address, bytes)=>memory.readPointer(address, bytes),
-                },
+                guest,
                 allocate,
                 now: config?.now ?? (()=>Date.now()),
                 publishInterface: config?.publishInterface ?? (()=>0),
@@ -203,15 +196,7 @@ export function createAudioModule(){
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
             });
             // The standard effects SetFX names, for COM to find.
-            registerStandardEffects(com, {
-                /** @param {number} address @param {number} length */
-                readMemory: (address, length)=>memory.readBytes(address, length),
-                /** @param {number} address @param {Uint8Array} bytes */
-                writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
-                /** @param {number} address @param {4 | 8} bytes */
-                readPointer: (address, bytes)=>memory.readPointer(address, bytes),
-                divergence: config?.divergence,
-            }, config?.pointerSize === 8 ? 8 : 4);
+            registerStandardEffects(com, { guest, divergence: config?.divergence });
 
             // What decodes behind the provider. The library asks for its samples
             // in a call and holds a lock while it asks, so a decoder that answers
@@ -271,12 +256,8 @@ export function createAudioModule(){
             dmusic = registerDirectMusic({
                 registry: com,
                 divergence: config?.divergence ?? (()=>{}),
-                memory: {
-                    readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
-                        memory.readBytes(address, length),
-                    writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-                        memory.writeBytes(address, bytes),
-                },
+                guest: createGuest(/** @type {import('../win32/common/guest.js').GuestMemory} */ (
+                    /** @type {unknown} */ (memory)), config?.pointerSize === 8 ? 8 : 4),
                 publishInterface: config?.publishInterface ?? (()=>0),
                 // The bridge owns the map from a published pointer back to
                 // its object; a segment a program made by class id is

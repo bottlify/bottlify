@@ -143,7 +143,7 @@ export function createJournalWriter(memory){
      * @param {number} limit
      * @returns {number} bytes used, a multiple of four
      */
-    const putString = (into, at, text, limit)=>{
+    const packText = (into, at, text, limit)=>{
         const units = Math.min(text.length, limit);
         into.setUint32(at, units, true);
         let cursor = at + 4;
@@ -180,7 +180,7 @@ export function createJournalWriter(memory){
                 Atomics.add(dictControl, DICT_REFUSED, 1);
                 return -1;
             }
-            putString(dictView, dictHead, text, STRING_UNITS);
+            packText(dictView, dictHead, text, STRING_UNITS);
             dictHead += bytes;
             const id = dictCount++;
             interned.set(text, id);
@@ -232,7 +232,7 @@ export function createJournalWriter(memory){
             let at = RECORD_HEADER;
             if (template < 0)
             {
-                at += putString(view, at, message, STRING_UNITS);
+                at += packText(view, at, message, STRING_UNITS);
             }
             if (argc > 0)
             {
@@ -270,7 +270,7 @@ export function createJournalWriter(memory){
             return 12;
         }
         view.setUint32(at, TAG_STRING, true);
-        return 4 + putString(view, at + 4, value, STRING_UNITS);
+        return 4 + packText(view, at + 4, value, STRING_UNITS);
     }
 
     /** @param {number | string} value */
@@ -292,7 +292,7 @@ function asValue(value){
  * @param {DataView} view @param {number} at @param {number} limit
  * @returns {string | null}  null where the length is past the limit (bytes not a string)
  */
-const getString = (view, at, limit)=>{
+const unpackText = (view, at, limit)=>{
     const units = view.getUint32(at, true);
     if (units > limit)
     {
@@ -334,7 +334,7 @@ function decode(view, length){
     let at = RECORD_HEADER;
     if (record.template === INLINE_TEMPLATE)
     {
-        const text = getString(view, at, STRING_UNITS);
+        const text = unpackText(view, at, STRING_UNITS);
         if (text === null)
         {
             return null;
@@ -352,7 +352,7 @@ function decode(view, length){
         }
         else
         {
-            const text = getString(view, at + 4, STRING_UNITS);
+            const text = unpackText(view, at + 4, STRING_UNITS);
             if (text === null)
             {
                 return null;
@@ -383,7 +383,7 @@ export function createJournalCursor(memory){
         const count = Atomics.load(dictControl, DICT_COUNT);
         while (words.length < count)
         {
-            const text = getString(dictView, dictRead, STRING_UNITS);
+            const text = unpackText(dictView, dictRead, STRING_UNITS);
             if (text === null)
             {
                 break;

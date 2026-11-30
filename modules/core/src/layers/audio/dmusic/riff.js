@@ -23,6 +23,7 @@
  * is zero.
  */
 
+import { bufferPort } from '../../../system/port.js';
 import { windows1252 } from '../../../system/text.js';
 
 /** A four-character code as text, so a chunk reads as what a person calls it. */
@@ -104,34 +105,31 @@ export function listOf(chunks, form){
         ?? null;
 }
 
+/**
+ * The chunk's body as a port, or null where `width` bytes at `offset` are not
+ * all inside it (a field the file did not carry reads as zero).
+ *
+ * @param {Chunk | null} chunk @param {number} offset @param {number} width
+ */
+const bodyAt = (chunk, offset, width)=>(chunk && offset + width <= chunk.data.length
+    ? bufferPort(chunk.data) : null);
+
 /** @param {Chunk | null} chunk @param {number} offset @returns {number} */
-function dword(chunk, offset){
-    if (!chunk || offset + 4 > chunk.data.length)
-    {
-        return 0;
-    }
-    return new DataView(chunk.data.buffer, chunk.data.byteOffset, chunk.data.byteLength)
-        .getUint32(offset, true);
-}
+const field32 = (chunk, offset)=>bodyAt(chunk, offset, 4)?.u32(offset) ?? 0;
 
 /**
  * A 64-bit field the way Windows lays one out: two little-endian dwords.
  *
- * The pair is read as unsigned and returned as a Number, which is exact to
- * 2^53 -- about three thousand years of 100-nanosecond units, so the fields
- * this parses stay well inside it.
+ * Returned as a Number, which is exact to 2^53 -- about three thousand years
+ * of 100-nanosecond units, so the fields this parses stay well inside it.
  *
  * @param {Chunk | null} chunk @param {number} offset
  * @returns {number}
  */
-function qword(chunk, offset){
-    if (!chunk || offset + 8 > chunk.data.length)
-    {
-        return 0;
-    }
-    const view = new DataView(chunk.data.buffer, chunk.data.byteOffset, chunk.data.byteLength);
-    return view.getUint32(offset, true) + view.getUint32(offset + 4, true) * 0x100000000;
-}
+const field64 = (chunk, offset)=>{
+    const body = bodyAt(chunk, offset, 8);
+    return body ? Number(body.u64(offset)) : 0;
+};
 
 /**
  * A wide string out of a chunk, up to its first terminator.
@@ -314,17 +312,17 @@ export function parseSegment(bytes){
                     const info = chunkOf(wave.children, 'waih');
                     const reference = listOf(wave.children, 'DMRF');
                     waves.push({
-                        volume: dword(info, 0) | 0,
-                        pitch: dword(info, 4) | 0,
+                        volume: field32(info, 0) | 0,
+                        pitch: field32(info, 4) | 0,
                         // The authored files carry music time here even though
                         // the runtime header names these fields reference
                         // times; a value like 6144 is sixteen beats at the
                         // default resolution, not the six hundred
                         // microseconds a REFERENCE_TIME would make of it.
-                        start: qword(info, 16),
-                        startOffset: qword(info, 24),
-                        duration: qword(info, 40),
-                        flags: dword(info, 60),
+                        start: field64(info, 16),
+                        startOffset: field64(info, 24),
+                        duration: field64(info, 40),
+                        flags: field32(info, 60),
                         file: wideString(chunkOf(reference?.children ?? [], 'file')),
                     });
                 }
@@ -334,13 +332,13 @@ export function parseSegment(bytes){
 
     return {
         header: {
-            repeats: dword(header, 0),
-            length: dword(header, 4) | 0,
-            playStart: dword(header, 8) | 0,
-            loopStart: dword(header, 12) | 0,
-            loopEnd: dword(header, 16) | 0,
-            resolution: dword(header, 20),
-            refLength: qword(header, 24),
+            repeats: field32(header, 0),
+            length: field32(header, 4) | 0,
+            playStart: field32(header, 8) | 0,
+            loopStart: field32(header, 12) | 0,
+            loopEnd: field32(header, 16) | 0,
+            resolution: field32(header, 20),
+            refLength: field64(header, 24),
         },
         waves,
         tempo,

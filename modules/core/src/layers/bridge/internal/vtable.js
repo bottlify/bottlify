@@ -263,10 +263,8 @@ const COUNT_CODE_64 = {
  *        interface has a slot for and no implementation of, which answers E_NOTIMPL
  */
 export function createVtables({ memory, register, heap, long = ()=>false, unimplemented }){
-    /** A pointer's width now, and a pointer written at it, whole (the memory layer's). */
+    /** A pointer's width now: a process may turn long after the tables are made. */
     const wordSize = ()=>(long() ? LONG_WORD : WORD);
-    /** @param {number} at @param {number} value */
-    const writeWord = (at, value)=>memory.writePointer(at, value, wordSize());
     /** One entry per object; inside it, one interface pointer per interface. */
     const published = new WeakMap();
     /**
@@ -495,7 +493,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             refusedBecause = 'no room in the arena for a table';
             return 0;
         }
-        slots.forEach((address, index)=>writeWord(vtable + index * word, address));
+        slots.forEach((address, index)=>memory.writePointer(vtable + index * word, address,
+            wordSize()));
         methods += slots.length;
         tables.set(table, vtable);
         if (shape !== null)
@@ -556,16 +555,16 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             refusedBecause = 'no room in the arena for an interface';
             return 0;
         }
-        writeWord(block, vtable);
-        writeWord(block + word, (object.guestState?.() ?? 0) >>> 0);
-        writeWord(block + 2 * word, cell);
+        memory.writePointer(block, vtable, wordSize());
+        memory.writePointer(block + word, (object.guestState?.() ?? 0) >>> 0, wordSize());
+        memory.writePointer(block + 2 * word, cell, wordSize());
         for (let at = 3; at < words; at++)
         {
-            writeWord(block + at * word, 0);
+            memory.writePointer(block + at * word, 0, wordSize());
         }
         if (cell !== 0)
         {
-            writeWord(block + 3 * word, (object.ownerCell?.() ?? 0) >>> 0);
+            memory.writePointer(block + 3 * word, (object.ownerCell?.() ?? 0) >>> 0, wordSize());
         }
         owners.set(block, { object, interfaceId, methods: table, vtable });
         byInterface.set(interfaceId, block);
@@ -755,7 +754,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             {
                 return E_POINTER;
             }
-            writeWord(ppv >>> 0, 0);
+            memory.writePointer(ppv >>> 0, 0, wordSize());
             return 0x80070057; // E_INVALIDARG
         }
 
@@ -770,7 +769,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             // result, and a stale value there is a pointer it will follow.
             // An object may refuse with a word of its own (DirectDraw's
             // older surfaces answer E_INVALIDARG: Wine's test_surface_qi).
-            writeWord(ppv >>> 0, 0);
+            memory.writePointer(ppv >>> 0, 0, wordSize());
             return object.refusal?.(wanted) ?? E_NOINTERFACE;
         }
 
@@ -785,7 +784,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // The reference belongs to the interface the caller asked for, not to
         // the one it asked through: for an aggregated object's other faces that
         // is its controlling unknown's, a call into the program to wait for.
-        writeWord(ppv >>> 0, pointer);
+        memory.writePointer(ppv >>> 0, pointer, wordSize());
         const added = object.addRef(record.sharedWith ?? wanted);
         return typeof added?.then === 'function' ? added.then(()=>0) : 0; // S_OK
     }

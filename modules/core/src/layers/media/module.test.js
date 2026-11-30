@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { mediaModule } from './module.js';
+import { bufferPort } from '../../system/port.js';
 
 test('a build with no decoder binary comes up and says so', async()=>{
     const api = await mediaModule.create({});
@@ -39,10 +40,7 @@ test('the diagnostics name every library the layer stands in for', async()=>{
 
     const memory = new Uint8Array(0x1000);
     const api = await mediaModule.create({
-        readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-            memory.subarray(address, address + length),
-        writeMemory: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            memory.set(bytes, address),
+        guest: ()=>bufferPort(memory),
         allocate: ()=>0,
     });
     assert.deepEqual(mediaModule.diagnostics().metrics?.libraries, Object.keys(api.libraries()),

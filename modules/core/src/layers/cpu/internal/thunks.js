@@ -83,15 +83,15 @@ export function buildStub(
         saveRegisters = false, pushEdx = false, holdEip = false, long = false,
     })
 {
-    const u16 = (/** @type {number} */ v)=>[v & 0xff, v >>> 8 & 0xff];
-    const u32 = (/** @type {number} */ v)=>[...u16(v), v >>> 16 & 0xff, v >>> 24 & 0xff];
+    const le16 = (/** @type {number} */ v)=>[v & 0xff, v >>> 8 & 0xff];
+    const le32 = (/** @type {number} */ v)=>[...le16(v), v >>> 16 & 0xff, v >>> 24 & 0xff];
     if (long)
     {
         if (forwardTo !== 0 || saveRegisters || pushEdx)
         {
             throw new Error('a long-mode stub neither forwards nor saves registers yet');
         }
-        return longStub(trapId, port, preserveResult, holdEip, u32);
+        return longStub(trapId, port, preserveResult, holdEip, le32);
     }
 
     const saves = forwardTo !== 0 || saveRegisters;
@@ -106,7 +106,7 @@ export function buildStub(
         ? []
         // The trap is 10 bytes and the jump 5, so the target is relative to the
         // byte after all fifteen, plus whatever came before the trap.
-        : [0xe9, ...u32(forwardTo - (address + (preserveResult ? 2 : 0) + 1 + 15))];
+        : [0xe9, ...le32(forwardTo - (address + (preserveResult ? 2 : 0) + 1 + 15))];
 
     const bytes = [
         // A stub reached by a `ret` is being handed a return value, and EAX is
@@ -115,14 +115,14 @@ export function buildStub(
         // convention here, so nothing was counting on it either.
         ...preserveResult ? [0x89, 0xc1] : [], // mov ecx, eax
         ...saves ? [0x60] : pushEdx ? [0x52] : [], // pushad, or just push edx
-        0x66, 0xba, ...u16(port), // mov dx, port
-        0xb8, ...u32(trapId), //     mov eax, trapId
+        0x66, 0xba, ...le16(port), // mov dx, port
+        0xb8, ...le32(trapId), //     mov eax, trapId
         0xef, //                     out dx, eax   -> host handles it, leaves the result in EAX
         ...jump.length > 0
             ? jump
             // Nothing follows the trap: whatever the host wrote into EIP while
             // handling it is where this resumes, not the next byte here.
-            : holdEip ? [] : popBytes > 0 ? [0xc2, ...u16(popBytes)] : [0xc3], // ret popBytes / ret
+            : holdEip ? [] : popBytes > 0 ? [0xc2, ...le16(popBytes)] : [0xc3], // ret popBytes / ret
     ];
     if (bytes.length > STUB_SIZE)
     {
@@ -140,16 +140,16 @@ export function buildStub(
  * value handed to it in RCX instead, as the 32-bit one keeps it in ECX.
  *
  * @param {number} trapId @param {number} port @param {boolean} preserveResult
- * @param {boolean} holdEip @param {(value: number) => number[]} u32
+ * @param {boolean} holdEip @param {(value: number) => number[]} le32
  * @returns {Uint8Array}
  */
-function longStub(trapId, port, preserveResult, holdEip, u32){
+function longStub(trapId, port, preserveResult, holdEip, le32){
     const bytes = [
         // A stub reached by a `ret` is handed a value, not arguments.
         ...preserveResult ? [0x48, 0x89, 0xc1] //       mov rcx, rax
             : [0x49, 0x89, 0xd3], //                    mov r11, rdx
-        0xba, ...u32(port), //                          mov edx, port
-        0xb8, ...u32(trapId), //                        mov eax, trapId
+        0xba, ...le32(port), //                          mov edx, port
+        0xb8, ...le32(trapId), //                        mov eax, trapId
         0xef, //                                        out dx, eax
         ...holdEip ? [] : [0xc3], //                    ret
     ];

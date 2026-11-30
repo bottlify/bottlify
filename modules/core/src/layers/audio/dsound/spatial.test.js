@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bufferPort } from '../../../system/port.js';
 import { createSpatial, DS3DLISTENER, DS3DBUFFER } from './spatial.js';
 
 const DSERR_INVALIDPARAM = 0x80070057 | 0;
@@ -7,12 +8,6 @@ const DSERR_INVALIDPARAM = 0x80070057 | 0;
 function fixture(){
     const bytes = new Uint8Array(0x1000);
     const view = new DataView(bytes.buffer);
-    const memory = {
-        /** @param {number} at @param {number} length */
-        readMemory: (at, length)=>bytes.slice(at, at + length),
-        /** @param {number} at @param {Uint8Array} data */
-        writeMemory: (at, data)=>bytes.set(data, at),
-    };
     /** @param {number} value */
     const bits = value=>{
         const scratch = new DataView(new ArrayBuffer(4));
@@ -21,7 +16,7 @@ function fixture(){
     };
     /** @param {number} at */
     const f32 = at=>view.getFloat32(at, true);
-    return { ...createSpatial({ memory }), view, bits, f32 };
+    return { ...createSpatial({ guest: bufferPort(bytes) }), view, bits, f32 };
 }
 
 test('the listener starts where Windows puts it, facing ahead with its head up', ()=>{

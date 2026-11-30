@@ -92,25 +92,16 @@ export const IJL_ORDINALS = {
 
 /**
  * @param {Object} deps
- * @param {(address: number, length: number) => Uint8Array} deps.readMemory
- * @param {(address: number, bytes: Uint8Array) => void} deps.writeMemory
+ * @param {() => import('../../../system/port.js').Port} deps.guest  The guest's
+ *        memory (asked per call: the memory layer may not be up when this is made).
  * @param {(bytes: number) => number} deps.allocate
  *        Guest memory for the strings the library hands out.
  * @param {(message: string) => void} [deps.warn]
  */
-export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
-    const u32 = (/** @type {number} */ address)=>{
-        const b = readMemory(address, 4);
-        return (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
-    };
-    const i32 = (/** @type {number} */ address)=>u32(address) | 0;
-    const put32 = (/** @type {number} */ address, /** @type {number} */ value)=>
-        writeMemory(address, Uint8Array.of(value & 0xff, (value >>> 8) & 0xff,
-            (value >>> 16) & 0xff, (value >>> 24) & 0xff));
-
+export function createIjlLibrary({ guest, allocate, warn }){
     /** @type {Map<number, string>} strings handed to the program, once each */
     const strings = new Map();
-    const stringAt = (/** @type {string} */ text)=>{
+    const handOut = (/** @type {string} */ text)=>{
         for (const [address, held] of strings)
         {
             if (held === text)
@@ -122,7 +113,7 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
         const address = allocate(bytes.length);
         if (address !== 0)
         {
-            writeMemory(address, bytes);
+            guest().setBytes(address, bytes);
             strings.set(address, text);
         }
         return address;
@@ -145,13 +136,13 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
 
     /** @param {number} props @returns {Uint8Array | null} */
     const jpegBytes = props=>{
-        const bytes = u32(props + OFFSET.JPGBytes);
-        const size = u32(props + OFFSET.JPGSizeBytes);
+        const bytes = guest().u32(props + OFFSET.JPGBytes);
+        const size = guest().u32(props + OFFSET.JPGSizeBytes);
         if (bytes === 0 || size === 0)
         {
             return null;
         }
-        return readMemory(bytes, size);
+        return guest().snapshot(bytes, size);
     };
 
     /**
@@ -160,14 +151,14 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
      * @param {number} props @param {import('./jpeg.js').JpegHeader} header
      */
     const describe = (props, header)=>{
-        put32(props + OFFSET.JPGWidth, header.width);
-        put32(props + OFFSET.JPGHeight, header.height);
-        put32(props + OFFSET.JPGChannels, header.components);
+        guest().set32(props + OFFSET.JPGWidth, header.width);
+        guest().set32(props + OFFSET.JPGHeight, header.height);
+        guest().set32(props + OFFSET.JPGChannels, header.components);
         // One component is grey and three are YCbCr, as the library assumes
         // without an Adobe marker to say otherwise; four are the caller's own.
-        put32(props + OFFSET.JPGColor, header.components === 1 ? COLOR.G
+        guest().set32(props + OFFSET.JPGColor, header.components === 1 ? COLOR.G
             : header.components === 3 ? COLOR.YCBCR : COLOR.OTHER);
-        put32(props + OFFSET.JPGSubsampling, SUBSAMPLING.NONE);
+        guest().set32(props + OFFSET.JPGSubsampling, SUBSAMPLING.NONE);
     };
 
     /**
@@ -177,13 +168,13 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
      * @returns {number} an IJLERR
      */
     const deliver = (props, image)=>{
-        const dib = u32(props + OFFSET.DIBBytes);
-        const width = u32(props + OFFSET.DIBWidth);
-        const signedHeight = i32(props + OFFSET.DIBHeight);
+        const dib = guest().u32(props + OFFSET.DIBBytes);
+        const width = guest().u32(props + OFFSET.DIBWidth);
+        const signedHeight = guest().i32(props + OFFSET.DIBHeight);
         const height = Math.abs(signedHeight);
-        const pad = u32(props + OFFSET.DIBPadBytes);
-        const channels = u32(props + OFFSET.DIBChannels);
-        const color = u32(props + OFFSET.DIBColor);
+        const pad = guest().u32(props + OFFSET.DIBPadBytes);
+        const channels = guest().u32(props + OFFSET.DIBChannels);
+        const color = guest().u32(props + OFFSET.DIBColor);
         if (dib === 0 || width === 0 || height === 0 || channels === 0)
         {
             return IJL.INVALID_JPEG_PROPERTIES;
@@ -271,7 +262,7 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
                 to += channels;
             }
         }
-        writeMemory(dib, out);
+        guest().setBytes(dib, out);
         return IJL.OK;
     };
 
@@ -363,14 +354,14 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
                     version = allocate(8 * 4);
                     if (version !== 0)
                     {
-                        put32(version, 1);
-                        put32(version + 4, 5);
-                        put32(version + 8, 1);
-                        put32(version + 12, stringAt('Intel(R) JPEG Library'));
-                        put32(version + 16, stringAt('1.5.1'));
-                        put32(version + 20, stringAt('1.5.1.1'));
-                        put32(version + 24, stringAt(''));
-                        put32(version + 28, stringAt('DLL'));
+                        guest().set32(version, 1);
+                        guest().set32(version + 4, 5);
+                        guest().set32(version + 8, 1);
+                        guest().set32(version + 12, handOut('Intel(R) JPEG Library'));
+                        guest().set32(version + 16, handOut('1.5.1'));
+                        guest().set32(version + 20, handOut('1.5.1.1'));
+                        guest().set32(version + 24, handOut(''));
+                        guest().set32(version + 28, handOut('DLL'));
                     }
                 }
                 return version;
@@ -386,8 +377,8 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
                 }
                 // The DIB and JPEG halves start empty and the quality at the
                 // library's default; a caller reads back what it did not set.
-                writeMemory(wholeAddress(props), new Uint8Array(OFFSET.jquality + 4));
-                put32(wholeAddress(props) + OFFSET.jquality, 75);
+                guest().fill(wholeAddress(props), 0, OFFSET.jquality + 4);
+                guest().set32(wholeAddress(props) + OFFSET.jquality, 75);
                 open.set(wholeAddress(props), { header: null });
                 return IJL.OK;
             },
@@ -417,7 +408,7 @@ export function createIjlLibrary({ readMemory, writeMemory, allocate, warn }){
         ijlErrorStr: {
             returns: 'pointer',
             argBytes: 4,
-            handler: ([code])=>stringAt(ERROR_TEXT[code | 0] ?? `IJL error ${code | 0}`),
+            handler: ([code])=>handOut(ERROR_TEXT[code | 0] ?? `IJL error ${code | 0}`),
         },
     };
 

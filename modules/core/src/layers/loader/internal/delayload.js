@@ -70,7 +70,7 @@ export function readDelayImports(bytes, image){
     // Read as the image maps it: a packed library's directory is in the part
     // of a section its unpacker fills, zero until then, so it lists nothing.
     /** @param {number} rva */
-    const u32 = rva=>new DataView(readMapped(bytes, image, rva, 4).buffer).getUint32(0, true);
+    const field = rva=>new DataView(readMapped(bytes, image, rva, 4).buffer).getUint32(0, true);
     /** @param {number} rva */
     const cString = rva=>{
         const text = readMapped(bytes, image, rva, MAX_NAME);
@@ -82,11 +82,11 @@ export function readDelayImports(bytes, image){
     const result = [];
     for (let at = directory.address; ; at += DESCRIPTOR_SIZE)
     {
-        const attributes = u32(at);
-        const nameField = u32(at + 4);
-        const moduleField = u32(at + 8);
-        const iatField = u32(at + 12);
-        const intField = u32(at + 16);
+        const attributes = field(at);
+        const nameField = field(at + 4);
+        const moduleField = field(at + 8);
+        const iatField = field(at + 12);
+        const intField = field(at + 16);
         if (attributes === 0 && nameField === 0 && iatField === 0 && intField === 0)
         {
             break;
@@ -105,7 +105,7 @@ export function readDelayImports(bytes, image){
         // entirely through its bound table, which nothing here reads.
         const entries = nameTableRva === 0
             ? []
-            : readNameTable({ u32, cString, toRva, nameTableRva, iatRva,
+            : readNameTable({ field, cString, toRva, nameTableRva, iatRva,
                 width: image.bits === 64 ? 8 : 4 });
 
         result.push({
@@ -192,7 +192,7 @@ export function bindDelayImports({ bytes, file, image }, resolveImport, missing)
  * Walks one descriptor's name table into the shape `readImports` reports.
  *
  * @param {Object} options
- * @param {(rva: number) => number} options.u32
+ * @param {(rva: number) => number} options.field
  * @param {(rva: number) => string} options.cString
  * @param {(address: number) => number} options.toRva
  * @param {number} options.nameTableRva
@@ -201,14 +201,14 @@ export function bindDelayImports({ bytes, file, image }, resolveImport, missing)
  *        ordinal flag the top bit of the quadword.
  * @returns {import('./pe.js').ImportEntry[]}
  */
-function readNameTable({ u32, cString, toRva, nameTableRva, iatRva, width }){
+function readNameTable({ field, cString, toRva, nameTableRva, iatRva, width }){
     /** @type {import('./pe.js').ImportEntry[]} */
     const entries = [];
     for (let index = 0; ; index++)
     {
         const at = nameTableRva + index * width;
-        const thunk = u32(at);
-        const high = width === 8 ? u32(at + 4) : thunk;
+        const thunk = field(at);
+        const high = width === 8 ? field(at + 4) : thunk;
         if (thunk === 0 && high === 0)
         {
             break;

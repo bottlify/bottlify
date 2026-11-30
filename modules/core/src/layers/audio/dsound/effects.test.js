@@ -11,7 +11,7 @@ import {
     MEDIATYPE_Audio, STANDARD_EFFECTS, registerStandardEffects,
 } from './effects.js';
 import { parseGuid } from '../../../system/guid.js';
-import { withPointers } from '../../memory/pointers.fixture.js';
+import { bufferPort } from '../../../system/port.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -28,14 +28,11 @@ function machine(){
     /** @type {string[]} */
     const said = [];
     registerStandardEffects({ registerClass: (clsid, factory)=>classes.set(clsid, factory) },
-        withPointers({
-            readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.slice(at, at + length),
-            writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-                bytes.set(data, at),
+        {
+            guest: bufferPort(bytes),
             divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                 said.push(`${api}: ${detail}`),
-        }));
+        });
     /**
      * One effect's methods by interface and name.
      *
@@ -98,6 +95,15 @@ test('an effect takes 8- and 16-bit PCM in and gives the same out, and no other'
         DMO_E_INVALIDSTREAMINDEX);
     assert.equal(call(IID_IMediaObjectInPlace, 'Process', [4, 0x300, 0, 0, 0]), S_OK);
     assert.equal(m.said.length, 1, 'the sound it does not change is said');
+});
+
+test('GetLatency answers a zero latency into the guest and refuses a null pointer', ()=>{
+    const m = machine();
+    const call = m.make('ParamEq');
+    m.bytes.fill(0xff, 0x300, 0x308);
+    assert.equal(call(IID_IMediaObjectInPlace, 'GetLatency', [0x300]), S_OK);
+    assert.deepEqual([...m.bytes.subarray(0x300, 0x308)], new Array(8).fill(0));
+    assert.equal(call(IID_IMediaObjectInPlace, 'GetLatency', [0]), E_POINTER);
 });
 
 test('parameters start at their defaults, are kept when in range and refused outside it', ()=>{

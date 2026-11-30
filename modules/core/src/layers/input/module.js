@@ -77,15 +77,8 @@ export function createInputModule(){
             const bridge = host.requireApi('bridge');
 
             const dinput = createDirectInput({
-                memory: {
-                    /** @param {number} address @param {number} length */
-                    readMemory: (address, length)=>memory.readBytes(address, length),
-                    /** @param {number} address @param {Uint8Array} bytes */
-                    writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
-                    /** @param {number} address @param {number} value @param {4 | 8} bytes */
-                    writePointer: (address, value, bytes)=>memory.writePointer(address, value,
-                        bytes),
-                },
+                /** The guest's memory at the process's pointer width (`system/port.js`). */
+                guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                 // The guest's clock, for the same reason the sound layer takes one:
                 // an event timestamped from a second clock is one a program can
                 // order wrongly against everything else it knows the time of.

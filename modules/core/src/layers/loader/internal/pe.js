@@ -371,13 +371,13 @@ export function readImports(bytes, image){
             {
                 // IMAGE_IMPORT_BY_NAME: a hint word followed by a zero-terminated name.
                 entries.push({
-                    name: readCString(bytes, fileOffset(thunk.low & 0x7fffffff) + 2),
+                    name: nameAt(bytes, fileOffset(thunk.low & 0x7fffffff) + 2),
                     ordinal: null,
                     iatRva: iatRva + i * width,
                 });
             }
         }
-        result.push({ dll: readCString(bytes, fileOffset(nameRva)), entries });
+        result.push({ dll: nameAt(bytes, fileOffset(nameRva)), entries });
     }
     return result;
 }
@@ -708,7 +708,7 @@ export function rvaToFileOffset(image, rva){
  * @param {number} offset
  * @returns {string}
  */
-function readCString(bytes, offset){
+function nameAt(bytes, offset){
     let end = offset;
     while (end < bytes.length && bytes[end] !== 0) end++;
     return utf8.decode(bytes.subarray(offset, end));

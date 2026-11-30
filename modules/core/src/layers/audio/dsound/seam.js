@@ -30,7 +30,7 @@
  */
 
 import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
-import { readGuid } from '../../../system/guid.js';
+import { formatGuid, GUID_SIZE } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
 import {
     createSpatial, IDIRECTSOUND3DLISTENER_SLOTS, IDIRECTSOUND3DBUFFER_SLOTS,
@@ -535,8 +535,8 @@ export function createPublisher({ publishInterface }){
  * The DirectSound library and everything behind it.
  *
  * @param {Object} deps
- * @param {any} deps.memory   readMemory/writeMemory over guest memory, and writePointer
- *     (the memory layer's, a pointer of 4 or 8 bytes whole).
+ * @param {import('../../../system/port.js').Port} deps.guest  Guest memory
+ *     at the process's pointer width (the memory layer's port).
  * @param {(bytes: number) => number} deps.allocate  Guest memory for a buffer's samples.
  * @param {() => number} deps.now   The guest's clock, in milliseconds.
  * @param {(object: any, interfaceId: string) => number} deps.publishInterface
@@ -569,47 +569,46 @@ export function createPublisher({ publishInterface }){
  *        voice starts where the cursor was put.
  */
 export function createDirectSound({
-    memory, allocate, now, publishInterface, signal, callGuest, callerThread, divergence, mtaUsage,
+    guest, allocate, now, publishInterface, signal, callGuest, callerThread, divergence, mtaUsage,
     pointerSize = 4, createInstance, played,
 })
 {
+    if (guest.pointerSize !== pointerSize)
+    {
+        throw new Error(`DirectSound: a ${pointerSize}-byte process was given a `
+            + `${guest.pointerSize}-byte guest memory port`);
+    }
     const publisher = createPublisher({ publishInterface });
     const long = pointerSize === 8;
+    /** The GUID at an address, in its canonical form. @param {number} address */
+    const guidAt = address=>formatGuid(guest.view(address, GUID_SIZE));
     const descriptorLayout = long ? DSBUFFERDESC_64 : DSBUFFERDESC;
     const descriptorLayout1 = long ? DSBUFFERDESC1_64 : DSBUFFERDESC1;
     const notifyLayout = long ? DSBPOSITIONNOTIFY_64 : DSBPOSITIONNOTIFY;
 
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = memory.readMemory(address >>> 0, 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} address */
-    const readU16 = address=>{
-        const bytes = memory.readMemory(address >>> 0, 2);
-        return bytes[0] | bytes[1] << 8;
-    };
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        if ((address >>> 0) === 0)
-        {
-            return;
-        }
-        memory.writeMemory(address >>> 0, new Uint8Array([
-            value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-        ]));
-    };
     /**
-     * An interface or a sample address into a pointer-sized out parameter,
-     * whole, by the memory layer's writer: a 64-bit caller's slot holds
-     * whatever its stack held, so the upper half is written too.
+     * A value into an out parameter the program may have left null: a null
+     * one is not written, as the interface's own methods answer.
      *
      * @param {number} address @param {number} value
      */
-    const writePointer = (address, value)=>{
+    const answer32 = (address, value)=>{
         if ((address >>> 0) !== 0)
         {
-            memory.writePointer(address, value, long ? 8 : 4);
+            guest.set32(address, value);
+        }
+    };
+    /**
+     * An interface or a sample address into a pointer-sized out parameter,
+     * whole: a 64-bit caller's slot holds whatever its stack held, so the
+     * upper half is written too.
+     *
+     * @param {number} address @param {number} value
+     */
+    const answerPtr = (address, value)=>{
+        if ((address >>> 0) !== 0)
+        {
+            guest.setPtr(address, value);
         }
     };
 
@@ -688,13 +687,13 @@ export function createDirectSound({
         // WAVEFORMATEXTENSIBLE: the extension has to be whole, name its sample
         // type, and claim no more valid bits than the container has (Wine's
         // dsound.c test_primary_secondary); zero valid bits means all of them.
-        if (readU16(address + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE)
+        if (guest.u16(address + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE)
         {
-            const subFormat = memory.readMemory((address >>> 0) + EXTENSIBLE.SubFormat, 16);
-            if (readU16(address + WAVEFORMATEX.cbSize) < EXTENSIBLE_EXTRA
+            const subFormat = guest.view((address >>> 0) + EXTENSIBLE.SubFormat, 16);
+            if (guest.u16(address + WAVEFORMATEX.cbSize) < EXTENSIBLE_EXTRA
                 || subFormat.every((/** @type {number} */ byte)=>byte === 0)
-                || readU16(address + EXTENSIBLE.wValidBitsPerSample)
-                    > readU16(address + WAVEFORMATEX.wBitsPerSample))
+                || guest.u16(address + EXTENSIBLE.wValidBitsPerSample)
+                    > guest.u16(address + WAVEFORMATEX.wBitsPerSample))
             {
                 return null;
             }
@@ -704,24 +703,24 @@ export function createDirectSound({
         // a block of exactly one frame and some byte rate, which need not
         // agree with the rest. Plain PCM stops at stereo; more channels are
         // said with WAVEFORMATEXTENSIBLE.
-        const channels = readU16(address + WAVEFORMATEX.nChannels);
-        const sampleRate = readU32(address + WAVEFORMATEX.nSamplesPerSec);
-        const bitsPerSample = readU16(address + WAVEFORMATEX.wBitsPerSample);
-        const averageBytes = readU32(address + WAVEFORMATEX.nAvgBytesPerSec);
+        const channels = guest.u16(address + WAVEFORMATEX.nChannels);
+        const sampleRate = guest.u32(address + WAVEFORMATEX.nSamplesPerSec);
+        const bitsPerSample = guest.u16(address + WAVEFORMATEX.wBitsPerSample);
+        const averageBytes = guest.u32(address + WAVEFORMATEX.nAvgBytesPerSec);
         if (channels === 0 || sampleRate === 0 || bitsPerSample === 0 || bitsPerSample % 8 !== 0
-            || readU16(address + WAVEFORMATEX.nBlockAlign) !== channels * bitsPerSample / 8
+            || guest.u16(address + WAVEFORMATEX.nBlockAlign) !== channels * bitsPerSample / 8
             || averageBytes === 0
-            || (readU16(address + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_PCM && channels > 2))
+            || (guest.u16(address + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_PCM && channels > 2))
         {
             return null;
         }
         // Floats are said by WAVE_FORMAT_IEEE_FLOAT, or by an extensible
         // format's KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, whose first dword is that
         // tag -- SDL2's thirty-two-bit stream, which read as integers is noise.
-        const tag = readU16(address + WAVEFORMATEX.wFormatTag);
+        const tag = guest.u16(address + WAVEFORMATEX.wFormatTag);
         const float = bitsPerSample === 32 && (tag === WAVE_FORMAT_IEEE_FLOAT
             || (tag === WAVE_FORMAT_EXTENSIBLE
-                && readU32(address + EXTENSIBLE.SubFormat) === WAVE_FORMAT_IEEE_FLOAT));
+                && guest.u32(address + EXTENSIBLE.SubFormat) === WAVE_FORMAT_IEEE_FLOAT));
         return normaliseFormat({ channels, sampleRate, bitsPerSample, averageBytes,
             ...float ? { float } : {} });
     };
@@ -733,12 +732,12 @@ export function createDirectSound({
      * @param {number} address
      */
     const formatBytes = address=>{
-        const extra = readU16(address + WAVEFORMATEX.cbSize);
-        const tag = readU16(address + WAVEFORMATEX.wFormatTag);
+        const extra = guest.u16(address + WAVEFORMATEX.cbSize);
+        const tag = guest.u16(address + WAVEFORMATEX.wFormatTag);
         const length = tag === WAVE_FORMAT_PCM ? WAVEFORMATEX.SIZE - 2
             : WAVEFORMATEX.SIZE + Math.min(extra, EXTENSIBLE_EXTRA);
         const bytes = new Uint8Array(WAVEFORMATEX.SIZE + EXTENSIBLE_EXTRA);
-        bytes.set(memory.readMemory(address >>> 0, length));
+        bytes.set(guest.view(address >>> 0, length));
         return bytes.subarray(0, Math.max(length, WAVEFORMATEX.SIZE));
     };
     /** @type {WeakMap<object, Uint8Array>} */
@@ -756,7 +755,7 @@ export function createDirectSound({
         view.setUint16(WAVEFORMATEX.nBlockAlign, format.blockAlign, true);
         view.setUint16(WAVEFORMATEX.wBitsPerSample, format.bitsPerSample, true);
         view.setUint16(WAVEFORMATEX.cbSize, 0, true);
-        memory.writeMemory(address >>> 0, bytes);
+        guest.setBytes(address >>> 0, bytes);
     };
 
     // Described once: the bridge shares one table of stubs per method list, and
@@ -777,7 +776,7 @@ export function createDirectSound({
         placed: describe(IID_IDirectSound3DBuffer, IDIRECTSOUND3DBUFFER_SLOTS,
             waking(spatial.bufferMethods)),
     };
-    const spatial = createSpatial({ memory });
+    const spatial = createSpatial({ guest });
     /**
      * What one buffer answers QueryInterface for. IDirectSoundNotify only when
      * it was created to notify: a program asks for it to learn which kind of
@@ -821,7 +820,7 @@ export function createDirectSound({
         QuerySupport(_buffer, [, , support]){
             if ((support >>> 0) !== 0)
             {
-                memory.writeMemory(support >>> 0, new Uint8Array(4));
+                guest.setBytes(support >>> 0, new Uint8Array(4));
             }
             return E_PROP_ID_UNSUPPORTED;
         },
@@ -841,8 +840,8 @@ export function createDirectSound({
             {
                 const entry = (array >>> 0) + at * notifyLayout.SIZE;
                 positions.push({
-                    offset: readU32(entry + notifyLayout.dwOffset),
-                    event: readU32(entry + notifyLayout.hEventNotify),
+                    offset: guest.u32(entry + notifyLayout.dwOffset),
+                    event: guest.u32(entry + notifyLayout.hEventNotify),
                 });
             }
             buffer.setNotifications(positions);
@@ -870,9 +869,6 @@ export function createDirectSound({
      */
     const andThen = (value, next)=>(value instanceof Promise ? value.then(next) : next(value));
 
-    /** A pointer whole, by the memory layer's reader. @param {number} address */
-    const readPointer = address=>memory.readPointer(address, long ? 8 : 4);
-
     /**
      * Calls a method of a guest object - an effect the program or the engine
      * made - through its vtable.
@@ -882,7 +878,7 @@ export function createDirectSound({
      * @returns {Promise<number>}
      */
     const callMethod = async(object, slot, args, thread)=>{
-        const entry = readPointer(readPointer(object) + slot * pointerSize);
+        const entry = guest.ptr(guest.ptr(object) + slot * pointerSize);
         return (await /** @type {NonNullable<typeof callGuest>} */ (callGuest)(entry,
             [object, ...args], thread)) | 0;
     };
@@ -939,7 +935,7 @@ export function createDirectSound({
         wave.setUint32(8, format.sampleRate * format.blockAlign, true);
         wave.setUint16(12, format.blockAlign, true);
         wave.setUint16(14, format.bitsPerSample, true);
-        memory.writeMemory(at + SCRATCH_FORMAT, new Uint8Array(wave.buffer));
+        guest.setBytes(at + SCRATCH_FORMAT, new Uint8Array(wave.buffer));
         const type = new Uint8Array(long ? 88 : 72);
         type.set(/** @type {Uint8Array} */ (parseGuid(MEDIATYPE_Audio)), 0);
         type.set(/** @type {Uint8Array} */ (parseGuid(format.float
@@ -950,7 +946,7 @@ export function createDirectSound({
         type.set(/** @type {Uint8Array} */ (parseGuid(FORMAT_WaveFormatEx)), 44);
         view.setUint32(long ? 72 : 64, 18, true);
         view.setUint32(long ? 80 : 68, at + SCRATCH_FORMAT, true);
-        memory.writeMemory(at + SCRATCH_TYPE, type);
+        guest.setBytes(at + SCRATCH_TYPE, type);
     };
 
     /**
@@ -992,11 +988,11 @@ export function createDirectSound({
         let failure = DS_OK;
         for (let index = 0; index < count; index++)
         {
-            const clsid = memory.readMemory(descriptions + index * descriptionSize + 8, 16);
-            memory.writeMemory(at + SCRATCH_CLSID, clsid);
-            memory.writeMemory(at + SCRATCH_IID,
+            const clsid = guest.snapshot(descriptions + index * descriptionSize + 8, 16);
+            guest.setBytes(at + SCRATCH_CLSID, clsid);
+            guest.setBytes(at + SCRATCH_IID,
                 /** @type {Uint8Array} */ (parseGuid(IID_IMediaObject)));
-            memory.writeMemory(at + SCRATCH_OUT, new Uint8Array(8));
+            guest.setBytes(at + SCRATCH_OUT, new Uint8Array(8));
             const created = await /** @type {NonNullable<typeof createInstance>} */ (
                 createInstance)(at + SCRATCH_CLSID, 0, CLSCTX_INPROC_SERVER, at + SCRATCH_IID,
                 at + SCRATCH_OUT) | 0;
@@ -1005,7 +1001,7 @@ export function createDirectSound({
                 failure = created;
                 break;
             }
-            const object = readPointer(at + SCRATCH_OUT);
+            const object = guest.ptr(at + SCRATCH_OUT);
             writeMediaType(buffer, at, buffer.format.blockAlign);
             let answer = await callMethod(object, SLOT_SET_INPUT_TYPE, [0, at + SCRATCH_TYPE, 0],
                 thread);
@@ -1021,13 +1017,13 @@ export function createDirectSound({
                 failure = answer;
                 break;
             }
-            memory.writeMemory(at + SCRATCH_IID,
+            guest.setBytes(at + SCRATCH_IID,
                 /** @type {Uint8Array} */ (parseGuid(IID_IMediaObjectInPlace)));
-            memory.writeMemory(at + SCRATCH_OUT, new Uint8Array(8));
+            guest.setBytes(at + SCRATCH_OUT, new Uint8Array(8));
             const asked = await callMethod(object, SLOT_QUERY_INTERFACE,
                 [at + SCRATCH_IID, at + SCRATCH_OUT], thread);
-            const inPlace = asked >= 0 ? readPointer(at + SCRATCH_OUT) : 0;
-            const name = readGuid(memory, at + SCRATCH_CLSID);
+            const inPlace = asked >= 0 ? guest.ptr(at + SCRATCH_OUT) : 0;
+            const name = guidAt(at + SCRATCH_CLSID);
             if (inPlace === 0)
             {
                 divergence?.('IDirectSoundBuffer8::SetFX',
@@ -1042,7 +1038,7 @@ export function createDirectSound({
             {
                 for (let index = 0; index < count; index++)
                 {
-                    writeU32(results + index * 4,
+                    answer32(results + index * 4,
                         index < made.length ? DSFXR_PRESENT : DSFXR_UNKNOWN);
                 }
             }
@@ -1053,7 +1049,7 @@ export function createDirectSound({
         {
             for (let index = 0; index < count; index++)
             {
-                writeU32(results + index * 4, DSFXR_LOCSOFTWARE);
+                answer32(results + index * 4, DSFXR_LOCSOFTWARE);
             }
         }
         return DS_OK;
@@ -1076,7 +1072,7 @@ export function createDirectSound({
             {
                 continue;
             }
-            memory.writeMemory(data, memory.readMemory(buffer.address + from, length));
+            guest.copy(data, buffer.address + from, length);
             for (const effect of chain)
             {
                 if (effect.inPlace === 0)
@@ -1092,7 +1088,7 @@ export function createDirectSound({
                         + ` a span (0x${(answer >>> 0).toString(16)}); it is heard as written`);
                 }
             }
-            buffer.setEffected?.(from, memory.readMemory(data, length));
+            buffer.setEffected?.(from, guest.snapshot(data, length));
         }
     };
 
@@ -1117,8 +1113,8 @@ export function createDirectSound({
             calls.GetCurrentPosition = (calls.GetCurrentPosition || 0) + 1;
             deliver(buffer);
             const { play: at, write: ahead } = buffer.cursors();
-            writeU32(play, at);
-            writeU32(write, ahead);
+            answer32(play, at);
+            answer32(write, ahead);
             record(`b${buffers.indexOf(buffer)} GetPos p=${at} w=${ahead} st=${buffer.status()}`);
             return DS_OK;
         },
@@ -1130,7 +1126,7 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            writeU32(status, buffer.status()
+            answer32(status, buffer.status()
                 | (placedInSoftware.has(buffer) ? DSBSTATUS_LOCSOFTWARE : 0));
             return DS_OK;
         },
@@ -1200,21 +1196,21 @@ export function createDirectSound({
             }
             if ((n1 >>> 0) === 0)
             {
-                writePointer(p1, 0);
+                answerPtr(p1, 0);
                 return DSERR_INVALIDPARAM;
             }
             deliver(buffer);
             const ranges = buffer.lockRange(offset, bytes, flags >>> 0);
             const none = { address: 0, bytes: 0 };
             const { first, second } = ranges ?? { first: none, second: none };
-            writePointer(p1, first.address);
-            writeU32(n1, first.bytes);
+            answerPtr(p1, first.address);
+            answer32(n1, first.bytes);
             // The second range is written wherever the caller offered somewhere
             // to put it, zero included: a caller that passed pointers and reads
             // a stale value there splices audio from a previous lock. Either of
             // the two may be missing, even when the lock wraps.
-            writePointer(p2, second.address);
-            writeU32(n2, second.bytes);
+            answerPtr(p2, second.address);
+            answer32(n2, second.bytes);
             return ranges ? DS_OK : DSERR_INVALIDPARAM;
         },
 
@@ -1240,7 +1236,7 @@ export function createDirectSound({
 
         /** HRESULT GetCaps(LPDSBCAPS caps) */
         GetCaps(buffer, [caps]){
-            if ((caps >>> 0) === 0 || readU32(caps + DSBCAPS.dwSize) < DSBCAPS.SIZE)
+            if ((caps >>> 0) === 0 || guest.u32(caps + DSBCAPS.dwSize) < DSBCAPS.SIZE)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1248,13 +1244,13 @@ export function createDirectSound({
             // touching a control, and where the buffer is mixed. That is in
             // software unless it asked for hardware and was given it: a
             // buffer is in one place or the other, never neither.
-            writeU32(caps + DSBCAPS.dwFlags, buffer.primary
+            answer32(caps + DSBCAPS.dwFlags, buffer.primary
                 || (buffer.capabilities & DSBCAPS_LOCHARDWARE) !== 0
                 ? buffer.capabilities
                 : buffer.capabilities | DSBCAPS_LOCSOFTWARE);
-            writeU32(caps + DSBCAPS.dwBufferBytes, buffer.bytes);
-            writeU32(caps + DSBCAPS.dwUnlockTransferRate, 0);
-            writeU32(caps + DSBCAPS.dwPlayCpuOverhead, 0);
+            answer32(caps + DSBCAPS.dwBufferBytes, buffer.bytes);
+            answer32(caps + DSBCAPS.dwUnlockTransferRate, 0);
+            answer32(caps + DSBCAPS.dwPlayCpuOverhead, 0);
             return DS_OK;
         },
 
@@ -1278,8 +1274,8 @@ export function createDirectSound({
             {
                 // More than stereo in plain PCM is a mix the device will not
                 // take, rather than a structure that makes no sense.
-                return (format >>> 0) !== 0 && readU16(format + WAVEFORMATEX.nChannels) > 2
-                    && readU16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_PCM
+                return (format >>> 0) !== 0 && guest.u16(format + WAVEFORMATEX.nChannels) > 2
+                    && guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_PCM
                     ? DSERR_ALLOCATED : DSERR_INVALIDPARAM;
             }
             buffer.setFormat(wanted);
@@ -1299,7 +1295,7 @@ export function createDirectSound({
                 }
                 if (given)
                 {
-                    memory.writeMemory(format >>> 0, given);
+                    guest.setBytes(format >>> 0, given);
                 }
                 else
                 {
@@ -1311,7 +1307,7 @@ export function createDirectSound({
             // puts four bytes at address zero.
             if ((written >>> 0) !== 0)
             {
-                writeU32(written, length);
+                answer32(written, length);
             }
             return DS_OK;
         },
@@ -1326,7 +1322,7 @@ export function createDirectSound({
             {
                 return DSERR_CONTROLUNAVAIL;
             }
-            writeU32(out, buffer.volume);
+            answer32(out, buffer.volume);
             return DS_OK;
         },
         /** HRESULT SetVolume(LONG) */
@@ -1348,7 +1344,7 @@ export function createDirectSound({
             {
                 return DSERR_CONTROLUNAVAIL;
             }
-            writeU32(out, buffer.pan);
+            answer32(out, buffer.pan);
             return DS_OK;
         },
         /** HRESULT SetPan(LONG) */
@@ -1370,7 +1366,7 @@ export function createDirectSound({
             {
                 return DSERR_CONTROLUNAVAIL;
             }
-            writeU32(out, buffer.frequency);
+            answer32(out, buffer.frequency);
             return DS_OK;
         },
         /** HRESULT SetFrequency(DWORD) */
@@ -1432,7 +1428,7 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            const wanted = readGuid(memory, object >>> 0);
+            const wanted = guidAt(object >>> 0);
             const found = (effectsOf.get(buffer) ?? []).filter((/** @type {any} */ effect)=>
                 wanted === GUID_All_Objects || effect.clsid === wanted)[index >>> 0];
             if (!found)
@@ -1443,7 +1439,7 @@ export function createDirectSound({
                 [iid >>> 0, out >>> 0], callerThread?.()), hr=>{
                 if (hr < 0)
                 {
-                    writePointer(out, 0);
+                    answerPtr(out, 0);
                 }
                 return hr;
             });
@@ -1476,16 +1472,16 @@ export function createDirectSound({
             }
             // One of the two layouts, or a caller that disagrees with us about
             // where every later field is.
-            const size = readU32(descriptor + descriptorLayout.dwSize);
+            const size = guest.u32(descriptor + descriptorLayout.dwSize);
             if (size !== descriptorLayout1.SIZE && size !== descriptorLayout.SIZE)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DSERR_INVALIDPARAM;
             }
-            const flags = readU32(descriptor + descriptorLayout.dwFlags);
+            const flags = guest.u32(descriptor + descriptorLayout.dwFlags);
             const primary = (flags & DSBCAPS_PRIMARYBUFFER) !== 0;
-            const wanted = readU32(descriptor + descriptorLayout.dwBufferBytes);
-            const formatAt = readU32(descriptor + descriptorLayout.lpwfxFormat);
+            const wanted = guest.u32(descriptor + descriptorLayout.dwBufferBytes);
+            const formatAt = guest.ptr(descriptor + descriptorLayout.lpwfxFormat);
             const format = readFormat(formatAt);
             const asked = `CreateSoundBuffer flags=0x${(flags >>> 0).toString(16)} bytes=${wanted}`
                 + ` fmt=${format ? `${format.sampleRate}/${format.bitsPerSample}/${format.channels}` : '-'}`;
@@ -1497,7 +1493,7 @@ export function createDirectSound({
             // is one asking for effects, which only a secondary buffer takes.
             if (primary && (formatAt !== 0 || (flags & DSBCAPS_CTRLFX) !== 0))
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DSERR_INVALIDPARAM;
             }
 
@@ -1507,7 +1503,7 @@ export function createDirectSound({
             if (primary && root.primary)
             {
                 root.primary.addRef();
-                writePointer(out, publishBuffer(root.primary));
+                answerPtr(out, publishBuffer(root.primary));
                 return DS_OK;
             }
 
@@ -1517,7 +1513,7 @@ export function createDirectSound({
             // mistake.
             if (!primary && (wanted === 0 || !format))
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DSERR_INVALIDPARAM;
             }
             // DirectSound 8's rule, not the older interface's, which makes
@@ -1526,7 +1522,7 @@ export function createDirectSound({
             if (root.eight && !primary && (flags & DSBCAPS_CTRL3D) !== 0
                 && ((flags & DSBCAPS_CTRLPAN) !== 0 || format?.channels !== 1))
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DSERR_INVALIDPARAM;
             }
 
@@ -1544,7 +1540,7 @@ export function createDirectSound({
             const address = allocate(bytes);
             if (address === 0)
             {
-                writePointer(out, 0);
+                answerPtr(out, 0);
                 return DSERR_OUTOFMEMORY;
             }
             // A new buffer holds silence, as DirectSound's does. A program may
@@ -1553,7 +1549,7 @@ export function createDirectSound({
             // heap hands out again still holds whatever was there, which the
             // loop would play over and over. The primary buffer too: under
             // DSSCL_WRITEPRIMARY it is played as the program left it.
-            memory.writeMemory(address, new Uint8Array(bytes)
+            guest.setBytes(address, new Uint8Array(bytes)
                 .fill(resolved.bitsPerSample === 8 ? 0x80 : 0));
 
             const buffer = createSoundBuffer({
@@ -1579,7 +1575,7 @@ export function createDirectSound({
             {
                 root.primary = buffer;
             }
-            writePointer(out, publishBuffer(buffer));
+            answerPtr(out, publishBuffer(buffer));
             return DS_OK;
         },
 
@@ -1609,7 +1605,7 @@ export function createDirectSound({
             });
             buffers.push(copy);
             awake.add(copy);
-            writePointer(out, publishBuffer(copy));
+            answerPtr(out, publishBuffer(copy));
             return DS_OK;
         },
 
@@ -1636,7 +1632,7 @@ export function createDirectSound({
         /** HRESULT GetCaps(LPDSCAPS) */
         GetCaps(root, [caps]){
             record('GetCaps');
-            if ((caps >>> 0) === 0 || readU32(caps + DSCAPS.dwSize) < DSCAPS.SIZE)
+            if ((caps >>> 0) === 0 || guest.u32(caps + DSCAPS.dwSize) < DSCAPS.SIZE)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1646,7 +1642,7 @@ export function createDirectSound({
             // stereo and neither eight bits nor sixteen, and a sound library
             // reading that has nothing left to ask for. Miles asked, was told
             // there was nothing, and went away without opening a single buffer.
-            writeU32(caps + DSCAPS.dwFlags,
+            answer32(caps + DSCAPS.dwFlags,
                 DSCAPS_FLAGS.PRIMARYMONO | DSCAPS_FLAGS.PRIMARYSTEREO
                 | DSCAPS_FLAGS.PRIMARY8BIT | DSCAPS_FLAGS.PRIMARY16BIT
                 | DSCAPS_FLAGS.SECONDARYMONO | DSCAPS_FLAGS.SECONDARYSTEREO
@@ -1661,16 +1657,16 @@ export function createDirectSound({
                 // positional provider that needs the DirectSound path -- which
                 // is the whole of a title's effects, silently.
                 | DSCAPS_FLAGS.CONTINUOUSRATE);
-            writeU32(caps + DSCAPS.dwMinSecondarySampleRate, 100);
-            writeU32(caps + DSCAPS.dwMaxSecondarySampleRate, 100000);
-            writeU32(caps + DSCAPS.dwPrimaryBuffers, 1);
+            answer32(caps + DSCAPS.dwMinSecondarySampleRate, 100);
+            answer32(caps + DSCAPS.dwMaxSecondarySampleRate, 100000);
+            answer32(caps + DSCAPS.dwPrimaryBuffers, 1);
             // Every remaining field written, because a field left alone is one
             // the caller reads out of its own uninitialised memory. Zero is the
             // honest answer to all of them: nothing here is mixed in hardware,
             // so there are no hardware voices and no sound memory to report.
             for (const field of ZEROED_CAPS)
             {
-                writeU32(caps + field, 0);
+                answer32(caps + field, 0);
             }
             return DS_OK;
         },
@@ -1694,7 +1690,7 @@ export function createDirectSound({
             // (20 degrees)), what Windows answers for two speakers and Wine's
             // dsound answers by default. 2 is DSSPEAKER_MONO: told so, FMOD
             // mixed every title down to one channel.
-            writeU32(out, 0x00140004);
+            answer32(out, 0x00140004);
             return DS_OK;
         },
         /** HRESULT SetSpeakerConfig(DWORD) */
@@ -1733,7 +1729,7 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            writeU32(out, DS_UNCERTIFIED);
+            answer32(out, DS_UNCERTIFIED);
             return DS_OK;
         },
     };
@@ -1805,7 +1801,7 @@ export function createDirectSound({
              */
             primary: null,
         };
-        writePointer(out, eight
+        answerPtr(out, eight
             ? publisher.publish(device, sound8Interfaces, IID_IDirectSound8,
                 DEVICE_COUNTED_ON_ITS_OWN)
             : publisher.publish(device, soundInterfaces, IID_IDirectSound,
@@ -1820,12 +1816,12 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            writePointer(out, 0);
+            answerPtr(out, 0);
             if ((outer >>> 0) !== 0)
             {
                 return DSERR_NOAGGREGATION;
             }
-            const wanted = (iid >>> 0) === 0 ? '' : readGuid(memory, wholeAddress(iid));
+            const wanted = (iid >>> 0) === 0 ? '' : guidAt(wholeAddress(iid));
             if (Object.hasOwn(plainInterfaces, factory.kind))
             {
                 return createPlain(factory.kind, wanted, out);
@@ -1842,8 +1838,8 @@ export function createDirectSound({
             }
             // Asked for another of its interfaces: that one is handed back,
             // holding the one reference the object was made with.
-            const object = publisher.objectAt(readU32(out >>> 0));
-            writePointer(out, publisher.publish(object, interfaces, wanted));
+            const object = publisher.objectAt(guest.u32(out >>> 0));
+            answerPtr(out, publisher.publish(object, interfaces, wanted));
             if (wanted === IID_IUNKNOWN)
             {
                 publisher.hand(object, factory.eight ? IID_IDirectSound8 : IID_IDirectSound,
@@ -1866,7 +1862,7 @@ export function createDirectSound({
         {
             return true;
         }
-        const asked = memory.readMemory(guid >>> 0, 16);
+        const asked = guest.view(guid >>> 0, 16);
         const names = (/** @type {readonly number[]} */ id)=>id.every((byte, at)=>asked[at] === byte);
         // GUID_NULL is the default device as much as no GUID is: it is what
         // a sound library copies for the "Primary Sound Driver" entry an
@@ -1883,7 +1879,7 @@ export function createDirectSound({
      * @param {number} guid
      */
     const refuseDevice = guid=>{
-        divergence?.('DirectSoundCreate', `no playback device ${readGuid(memory, guid >>> 0)}`);
+        divergence?.('DirectSoundCreate', `no playback device ${guidAt(guid >>> 0)}`);
         return DSERR_NODRIVER;
     };
 
@@ -1897,7 +1893,7 @@ export function createDirectSound({
         {
             return DSERR_INVALIDPARAM;
         }
-        writePointer(out, 0);
+        answerPtr(out, 0);
         return DSERR_NODRIVER;
     };
 
@@ -1921,8 +1917,8 @@ export function createDirectSound({
                 {
                     return DSERR_INVALIDPARAM;
                 }
-                writePointer(captureOut, 0);
-                writePointer(renderOut, 0);
+                answerPtr(captureOut, 0);
+                answerPtr(renderOut, 0);
                 return DSERR_NODRIVER;
             },
         })],
@@ -1932,7 +1928,7 @@ export function createDirectSound({
             /** HRESULT QuerySupport(REFGUID, ULONG id, PULONG pTypeSupport) */
             QuerySupport(_object, [set, id, support]){
                 const known = namesDeviceSet(set) && DEVICE_PROPERTIES.has(id >>> 0);
-                writeU32(support, known ? KSPROPERTY_SUPPORT_GET : 0);
+                answer32(support, known ? KSPROPERTY_SUPPORT_GET : 0);
                 return known ? DS_OK : E_PROP_ID_UNSUPPORTED;
             },
         })],
@@ -1962,11 +1958,11 @@ export function createDirectSound({
         publisher.publish(object, interfaces, own, DEVICE_COUNTED_ON_ITS_OWN);
         if (wanted === IID_IUNKNOWN)
         {
-            writePointer(out, publisher.publish(object, interfaces, IID_IUNKNOWN));
+            answerPtr(out, publisher.publish(object, interfaces, IID_IUNKNOWN));
             publisher.hand(object, own, IID_IUNKNOWN);
             return DS_OK;
         }
-        writePointer(out, publisher.publish(object, interfaces, own));
+        answerPtr(out, publisher.publish(object, interfaces, own));
         return DS_OK;
     };
 
@@ -2001,7 +1997,7 @@ export function createDirectSound({
             address = allocate(bytes.length);
             placedAt.set(key, address);
         }
-        memory.writeMemory(address, bytes);
+        guest.setBytes(address, bytes);
         return address;
     };
 
@@ -2095,7 +2091,7 @@ export function createDirectSound({
 
     /** @param {number} set  a property set's GUID, as the program passed it */
     const namesDeviceSet = set=>(set >>> 0) !== 0
-        && readGuid(memory, set >>> 0) === DSPROPSETID_DirectSoundDevice;
+        && guidAt(set >>> 0) === DSPROPSETID_DirectSoundDevice;
 
     /**
      * The one device, as DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION describes it
@@ -2147,7 +2143,7 @@ export function createDirectSound({
         const known = namesDeviceSet(set) ? DEVICE_PROPERTIES.get(id >>> 0) : undefined;
         if (!known)
         {
-            writeU32(returned, 0);
+            answer32(returned, 0);
             return E_PROP_ID_UNSUPPORTED;
         }
         const { property, form } = known;
@@ -2155,27 +2151,27 @@ export function createDirectSound({
         if (property === 'mapping')
         {
             const layout = long ? WAVEDEVICEMAPPING_64 : WAVEDEVICEMAPPING;
-            writeU32(returned, layout.SIZE);
-            if (at === 0 || (size >>> 0) < layout.SIZE || readU32(at + layout.DeviceName) === 0)
+            answer32(returned, layout.SIZE);
+            if (at === 0 || (size >>> 0) < layout.SIZE || guest.ptr(at + layout.DeviceName) === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
             // The wave device's name, as waveOutGetDevCaps gives it: there is
             // one, and it is the render device; a capture name finds nothing.
             const wanted = encodeText(SOUND_ADAPTER_NAME, form === 'W');
-            const asked = memory.readMemory(readU32(at + layout.DeviceName), wanted.length);
-            if (readU32(at + layout.DataFlow) !== DATAFLOW_RENDER
+            const asked = guest.view(guest.ptr(at + layout.DeviceName), wanted.length);
+            if (guest.u32(at + layout.DataFlow) !== DATAFLOW_RENDER
                 || !wanted.every((byte, index)=>asked[index] === byte))
             {
                 return DSERR_INVALIDPARAM;
             }
-            memory.writeMemory(at + layout.DeviceId, Uint8Array.from(DEVICE_GUID));
+            guest.setBytes(at + layout.DeviceId, Uint8Array.from(DEVICE_GUID));
             return DS_OK;
         }
         if (property === 'description')
         {
             const layout = form === '1' ? DESCRIPTION_1 : long ? DESCRIPTION_64 : DESCRIPTION;
-            writeU32(returned, layout.SIZE);
+            answer32(returned, layout.SIZE);
             if (at === 0)
             {
                 return DS_OK;
@@ -2184,9 +2180,9 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            const flow = readU32(at + layout.DataFlow);
+            const flow = guest.u32(at + layout.DataFlow);
             const device = at + layout.DeviceId;
-            const unnamed = memory.readMemory(device, 16).every((/** @type {number} */ byte)=>
+            const unnamed = guest.view(device, 16).every((/** @type {number} */ byte)=>
                 byte === 0);
             if (unnamed && flow > DATAFLOW_CAPTURE)
             {
@@ -2197,16 +2193,16 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            memory.writeMemory(at, deviceDescription(form));
+            guest.setBytes(at, deviceDescription(form));
             return DS_OK;
         }
         const layout = long ? ENUMERATE_64 : ENUMERATE;
-        writeU32(returned, layout.SIZE);
+        answer32(returned, layout.SIZE);
         if (at === 0 || (size >>> 0) < layout.SIZE)
         {
             return DSERR_INVALIDPARAM;
         }
-        const callback = readU32(at + layout.Callback);
+        const callback = guest.ptr(at + layout.Callback);
         if (callback === 0)
         {
             return E_PROP_ID_UNSUPPORTED;
@@ -2214,7 +2210,7 @@ export function createDirectSound({
         // The devices DirectSoundEnumerate lists, without its primary driver
         // entry: this set names devices, and that entry is none.
         return callEach(callback, [
-            [place(`description ${form}`, deviceDescription(form)), readU32(at + layout.Context)],
+            [place(`description ${form}`, deviceDescription(form)), guest.ptr(at + layout.Context)],
         ]);
     };
 
@@ -2312,7 +2308,7 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        const asked = memory.readMemory(wholeAddress(source), 16);
+                        const asked = guest.view(wholeAddress(source), 16);
                         const names = (/** @type {readonly number[]} */ guid)=>
                             guid.every((byte, at)=>asked[at] === byte);
                         if (DEFAULT_CAPTURE_IDS.some(names))
@@ -2323,7 +2319,7 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        memory.writeMemory(wholeAddress(dest), new Uint8Array(DEVICE_GUID));
+                        guest.setBytes(wholeAddress(dest), new Uint8Array(DEVICE_GUID));
                         return DS_OK;
                     },
                 },
@@ -2359,7 +2355,7 @@ export function createDirectSound({
                         }
                         for (const at of [out, captureOut, renderOut])
                         {
-                            writePointer(at, 0);
+                            answerPtr(at, 0);
                         }
                         return DSERR_NODRIVER;
                     },
@@ -2385,20 +2381,19 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        writePointer(out, 0);
-                        const asked = (clsid >>> 0) === 0 ? '' : readGuid(memory,
-                            wholeAddress(clsid));
+                        answerPtr(out, 0);
+                        const asked = (clsid >>> 0) === 0 ? '' : guidAt(wholeAddress(clsid));
                         const kind = CLASS_KINDS.get(asked);
                         if (!kind)
                         {
                             return CLASS_E_CLASSNOTAVAILABLE;
                         }
-                        const wanted = (iid >>> 0) === 0 ? '' : readGuid(memory, wholeAddress(iid));
+                        const wanted = (iid >>> 0) === 0 ? '' : guidAt(wholeAddress(iid));
                         if (wanted !== IID_IClassFactory && wanted !== IID_IUNKNOWN)
                         {
                             return E_NOINTERFACE;
                         }
-                        writePointer(out,
+                        answerPtr(out,
                             publisher.publish(classFactory(kind), factoryInterfaces, wanted));
                         return DS_OK;
                     },
@@ -2451,7 +2446,7 @@ export function createDirectSound({
                 .filter(buffer=>!buffer.destroyed && !buffer.primary && buffer.bytes > 0
                     && (buffer.status() & 1) !== 0)
                 .map(buffer=>{
-                    const held = memory.readMemory(buffer.address >>> 0, buffer.bytes);
+                    const held = guest.snapshot(buffer.address >>> 0, buffer.bytes);
                     const sixteen = buffer.format?.bitsPerSample === 16;
                     let peak = 0;
                     let nonzero = 0;

@@ -117,24 +117,18 @@ const defaultPlacement = ()=>({
  * The two method tables, over a device's listener and its buffers' places.
  *
  * @param {Object} deps
- * @param {any} deps.memory   readMemory/writeMemory over guest memory.
+ * @param {import('../../../system/port.js').Port} deps.guest  Guest memory.
  */
-export function createSpatial({ memory }){
+export function createSpatial({ guest }){
     const scratch = new DataView(new ArrayBuffer(4));
     /** A float passed by value arrives as its bits in a dword. @param {number} bits */
     const asFloat = bits=>{
         scratch.setUint32(0, bits >>> 0, true);
         return scratch.getFloat32(0, true);
     };
-    /** @param {number} address */
-    const readU32 = address=>{
-        const bytes = memory.readMemory(address >>> 0, 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-    /** @param {number} address */
-    const readF32 = address=>asFloat(readU32(address));
     /** @param {number} address @returns {Vector} */
-    const readVector = address=>[readF32(address), readF32(address + 4), readF32(address + 8)];
+    const readVector = address=>[guest.f32(address), guest.f32(address + 4),
+        guest.f32(address + 8)];
     /** @param {number} address @param {number[]} values float or dword per slot */
     const write = (address, values, floats = true)=>{
         const bytes = new Uint8Array(values.length * 4);
@@ -149,7 +143,7 @@ export function createSpatial({ memory }){
                 view.setUint32(at * 4, value >>> 0, true);
             }
         });
-        memory.writeMemory(address >>> 0, bytes);
+        guest.setBytes(address, bytes);
     };
 
     /** @type {WeakMap<object, Listener>} */
@@ -197,7 +191,7 @@ export function createSpatial({ memory }){
     };
 
     /** @param {number} at @param {number} size */
-    const sized = (at, size)=>(at >>> 0) !== 0 && readU32(at) === size;
+    const sized = (at, size)=>(at >>> 0) !== 0 && guest.u32(at) === size;
 
     /** @type {Record<string, (target: any, args: number[]) => number>} */
     const listenerMethods = {
@@ -212,10 +206,10 @@ export function createSpatial({ memory }){
             return DS_OK;
         },
         GetDistanceFactor(primary, [at]){
-            return getFloat(at, listenerOf(primary).distance);
+            return answerFloat(at, listenerOf(primary).distance);
         },
         GetDopplerFactor(primary, [at]){
-            return getFloat(at, listenerOf(primary).doppler);
+            return answerFloat(at, listenerOf(primary).doppler);
         },
         GetOrientation(primary, [front, top]){
             if ((front >>> 0) === 0 || (top >>> 0) === 0)
@@ -231,7 +225,7 @@ export function createSpatial({ memory }){
             return getVector(at, listenerOf(primary).position);
         },
         GetRolloffFactor(primary, [at]){
-            return getFloat(at, listenerOf(primary).rolloff);
+            return answerFloat(at, listenerOf(primary).rolloff);
         },
         GetVelocity(primary, [at]){
             return getVector(at, listenerOf(primary).velocity);
@@ -251,9 +245,9 @@ export function createSpatial({ memory }){
                 position: readVector(at + DS3DLISTENER.vPosition),
                 velocity: readVector(at + DS3DLISTENER.vVelocity),
                 front, top,
-                distance: readF32(at + DS3DLISTENER.flDistanceFactor),
-                rolloff: readF32(at + DS3DLISTENER.flRolloffFactor),
-                doppler: readF32(at + DS3DLISTENER.flDopplerFactor),
+                distance: guest.f32(at + DS3DLISTENER.flDistanceFactor),
+                rolloff: guest.f32(at + DS3DLISTENER.flRolloffFactor),
+                doppler: guest.f32(at + DS3DLISTENER.flDopplerFactor),
             });
             return DS_OK;
         },
@@ -295,7 +289,7 @@ export function createSpatial({ memory }){
     };
 
     /** @param {number} at @param {number} value */
-    function getFloat(at, value){
+    function answerFloat(at, value){
         if ((at >>> 0) === 0)
         {
             return DSERR_INVALIDPARAM;
@@ -313,7 +307,7 @@ export function createSpatial({ memory }){
         return DS_OK;
     }
     /** @param {number} at @param {number} value */
-    function getDword(at, value){
+    function answerDword(at, value){
         if ((at >>> 0) === 0)
         {
             return DSERR_INVALIDPARAM;
@@ -358,16 +352,16 @@ export function createSpatial({ memory }){
             return getVector(at, placementOf(buffer).cone);
         },
         GetConeOutsideVolume(buffer, [at]){
-            return getDword(at, placementOf(buffer).outsideVolume);
+            return answerDword(at, placementOf(buffer).outsideVolume);
         },
         GetMaxDistance(buffer, [at]){
-            return getFloat(at, placementOf(buffer).max);
+            return answerFloat(at, placementOf(buffer).max);
         },
         GetMinDistance(buffer, [at]){
-            return getFloat(at, placementOf(buffer).min);
+            return answerFloat(at, placementOf(buffer).min);
         },
         GetMode(buffer, [at]){
-            return getDword(at, placementOf(buffer).mode);
+            return answerDword(at, placementOf(buffer).mode);
         },
         GetPosition(buffer, [at]){
             return getVector(at, placementOf(buffer).position);
@@ -380,9 +374,9 @@ export function createSpatial({ memory }){
             {
                 return DSERR_INVALIDPARAM;
             }
-            const inside = readU32(at + DS3DBUFFER.dwInsideConeAngle);
-            const outside = readU32(at + DS3DBUFFER.dwOutsideConeAngle);
-            const mode = readU32(at + DS3DBUFFER.dwMode);
+            const inside = guest.u32(at + DS3DBUFFER.dwInsideConeAngle);
+            const outside = guest.u32(at + DS3DBUFFER.dwOutsideConeAngle);
+            const mode = guest.u32(at + DS3DBUFFER.dwMode);
             if (inside > DS3D_MAXCONEANGLE || outside > DS3D_MAXCONEANGLE
                 || mode > DS3DMODE_DISABLE)
             {
@@ -393,9 +387,9 @@ export function createSpatial({ memory }){
                 velocity: readVector(at + DS3DBUFFER.vVelocity),
                 inside, outside,
                 cone: readVector(at + DS3DBUFFER.vConeOrientation),
-                outsideVolume: readU32(at + DS3DBUFFER.lConeOutsideVolume) | 0,
-                min: readF32(at + DS3DBUFFER.flMinDistance),
-                max: readF32(at + DS3DBUFFER.flMaxDistance),
+                outsideVolume: guest.u32(at + DS3DBUFFER.lConeOutsideVolume) | 0,
+                min: guest.f32(at + DS3DBUFFER.flMinDistance),
+                max: guest.f32(at + DS3DBUFFER.flMaxDistance),
                 mode,
             });
             return DS_OK;

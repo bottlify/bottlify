@@ -59,14 +59,14 @@ const TLS_POINTER = 0x2c;
 const TLS_POINTER_LONG = 0x58;
 
 /** @param {number} value */
-const u32 = value=>[
+const le32 = value=>[
     value & 0xff,
     value >>> 8 & 0xff,
     value >>> 16 & 0xff,
     value >>> 24 & 0xff,
 ];
 /** A quadword, a number below 2^53, little-endian. @param {number} value */
-const u64 = value=>[...u32(value >>> 0), ...u32(Math.floor(value / 2 ** 32))];
+const le64 = value=>[...le32(value >>> 0), ...le32(Math.floor(value / 2 ** 32))];
 
 /**
  * @typedef {Object} TlsSetup
@@ -106,7 +106,7 @@ export function synthesiseProcessInit(options){
     }
     /** @type {number[]} */
     const code = prelude
-        ? [0xb8, ...u32(prelude), 0xff, 0xd0] // mov eax, prelude; call eax
+        ? [0xb8, ...le32(prelude), 0xff, 0xd0] // mov eax, prelude; call eax
         : [];
     /** What runs under the loader lock: the attaches and the TLS set-up. @type {number[]} */
     const body = [];
@@ -116,8 +116,8 @@ export function synthesiseProcessInit(options){
     /** @param {number} routine EnterCriticalSection or LeaveCriticalSection */
     const locked = routine=>(loaderLock
         ? [
-            0x68, ...u32(loaderLock.address), // push lock
-            0xb8, ...u32(routine), //            mov eax, routine
+            0x68, ...le32(loaderLock.address), // push lock
+            0xb8, ...le32(routine), //            mov eax, routine
             0xff, 0xd0, //                       call eax
         ]
         : []);
@@ -130,9 +130,9 @@ export function synthesiseProcessInit(options){
         if (library.tls)
         {
             body.push(
-                0x64, 0xa1, ...u32(TLS_POINTER), // mov eax, fs:[0x2c]
+                0x64, 0xa1, ...le32(TLS_POINTER), // mov eax, fs:[0x2c]
                 // mov dword [eax+index*4], block
-                0xc7, 0x80, ...u32(library.tls.index * 4), ...u32(library.tls.blockAddress),
+                0xc7, 0x80, ...le32(library.tls.index * 4), ...le32(library.tls.blockAddress),
             );
             for (const callback of library.tls.callbacks)
             {
@@ -140,8 +140,8 @@ export function synthesiseProcessInit(options){
                 body.push(
                     0x6a, LOADED_STATICALLY, //        push 1
                     0x6a, DLL_PROCESS_ATTACH, //       push 1
-                    0x68, ...u32(library.base), //     push hinstDLL
-                    0xb8, ...u32(callback), //         mov eax, callback
+                    0x68, ...le32(library.base), //     push hinstDLL
+                    0xb8, ...le32(callback), //         mov eax, callback
                     0xff, 0xd0, //                     call eax
                 );
             }
@@ -157,11 +157,11 @@ export function synthesiseProcessInit(options){
         body.push(
             0x6a, LOADED_STATICALLY, //    push 1            (lpvReserved)
             0x6a, DLL_PROCESS_ATTACH, //    push 1            (fdwReason)
-            0x68, ...u32(library.base), //  push hinstDLL
+            0x68, ...le32(library.base), //  push hinstDLL
             // Through a register rather than a relative call: the stub is
             // placed after the libraries are, so a relative displacement would
             // have to be computed against an address this function is not told.
-            0xb8, ...u32(library.entryPoint), // mov eax, DllMain
+            0xb8, ...le32(library.entryPoint), // mov eax, DllMain
             0xff, 0xd0, //                       call eax
         );
         attached.push(library.name);
@@ -174,7 +174,7 @@ export function synthesiseProcessInit(options){
         code.push(...locked(loaderLock?.enter ?? 0), ...body, ...locked(loaderLock?.leave ?? 0));
     }
     code.push(
-        0xb8, ...u32(entryPoint), // mov eax, entry
+        0xb8, ...le32(entryPoint), // mov eax, entry
         0xff, 0xe0, //               jmp eax
     );
 
@@ -208,19 +208,19 @@ function longProcessInit({ libraries, entryPoint, loaderLock, prelude = 0 }){
     /** @param {number} routine */
     // Every address a whole quadword: a wide window's image lies past 4 GiB.
     const call = routine=>[
-        0x48, 0xb8, ...u64(routine), //         mov rax, routine
+        0x48, 0xb8, ...le64(routine), //         mov rax, routine
         0xff, 0xd0, //                          call rax
     ];
     /** DllMain's three arguments, and the call. @param {number} base @param {number} routine */
     const attach = (base, routine)=>[
-        0x48, 0xb9, ...u64(base), //            mov rcx, hinstDLL
-        0xba, ...u32(DLL_PROCESS_ATTACH), //    mov edx, fdwReason
-        0x41, 0xb8, ...u32(LOADED_STATICALLY), // mov r8d, lpvReserved
+        0x48, 0xb9, ...le64(base), //            mov rcx, hinstDLL
+        0xba, ...le32(DLL_PROCESS_ATTACH), //    mov edx, fdwReason
+        0x41, 0xb8, ...le32(LOADED_STATICALLY), // mov r8d, lpvReserved
         ...call(routine),
     ];
     /** @param {number} routine */
     const locked = routine=>(loaderLock
-        ? [0xb9, ...u32(loaderLock.address), ...call(routine)] // mov ecx, lock
+        ? [0xb9, ...le32(loaderLock.address), ...call(routine)] // mov ecx, lock
         : []);
     if (prelude)
     {
@@ -234,9 +234,9 @@ function longProcessInit({ libraries, entryPoint, loaderLock, prelude = 0 }){
         if (library.tls)
         {
             body.push(
-                0x65, 0x48, 0x8b, 0x04, 0x25, ...u32(TLS_POINTER_LONG), // mov rax, gs:[0x58]
-                0xba, ...u32(library.tls.blockAddress), //              mov edx, block
-                0x48, 0x89, 0x90, ...u32(library.tls.index * 8), //     mov [rax+index*8], rdx
+                0x65, 0x48, 0x8b, 0x04, 0x25, ...le32(TLS_POINTER_LONG), // mov rax, gs:[0x58]
+                0xba, ...le32(library.tls.blockAddress), //              mov edx, block
+                0x48, 0x89, 0x90, ...le32(library.tls.index * 8), //     mov [rax+index*8], rdx
             );
             for (const callback of library.tls.callbacks)
             {
@@ -258,7 +258,7 @@ function longProcessInit({ libraries, entryPoint, loaderLock, prelude = 0 }){
     }
     code.push(
         0x48, 0x83, 0xc4, 0x28, //              add rsp, 40
-        0x48, 0xb8, ...u64(entryPoint), //      mov rax, entry
+        0x48, 0xb8, ...le64(entryPoint), //      mov rax, entry
         0xff, 0xe0, //                          jmp rax
     );
     return { bytes: new Uint8Array(code), attached, tlsImages };
@@ -281,14 +281,14 @@ export function synthesiseStartRefused({ exitProcess, status, long = false }){
     return new Uint8Array(long
         ? [
             0x48, 0x83, 0xec, 0x28, //              sub rsp, 40: the shadow space, aligned
-            0xb9, ...u32(status), //                mov ecx, status
-            0x48, 0xb8, ...u64(exitProcess), //     mov rax, ExitProcess
+            0xb9, ...le32(status), //                mov ecx, status
+            0x48, 0xb8, ...le64(exitProcess), //     mov rax, ExitProcess
             0xff, 0xd0, //                          call rax
             0xeb, 0xfe, //                          jmp $: ExitProcess does not return
         ]
         : [
-            0x68, ...u32(status), //                push status
-            0xb8, ...u32(exitProcess), //           mov eax, ExitProcess
+            0x68, ...le32(status), //                push status
+            0xb8, ...le32(exitProcess), //           mov eax, ExitProcess
             0xff, 0xd0, //                          call eax
             0xeb, 0xfe, //                          jmp $
         ]);

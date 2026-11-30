@@ -174,7 +174,7 @@ export function decodeGifFrames(bytes){
         throw new GifError('not a GIF file');
     }
     /** @param {number} at */
-    const u16 = at=>{
+    const le16 = at=>{
         if (at + 2 > bytes.length)
         {
             throw new GifError('a GIF file cut short');
@@ -242,10 +242,10 @@ export function decodeGifFrames(bytes){
         {
             break;
         }
-        const left = u16(at);
-        const top = u16(at + 2);
-        const width = u16(at + 4);
-        const height = u16(at + 6);
+        const left = le16(at);
+        const top = le16(at + 2);
+        const width = le16(at + 4);
+        const height = le16(at + 6);
         const flags = bytes[at + 8];
         at += 9;
         let table = global ?? fallback;
@@ -295,7 +295,7 @@ export function decodeGifFrames(bytes){
     {
         throw new GifError('a GIF file with no image');
     }
-    return { width: u16(6), height: u16(8), global, fallback, background: bytes[11],
+    return { width: le16(6), height: le16(8), global, fallback, background: bytes[11],
         aspect: bytes[12], frames };
 }
 

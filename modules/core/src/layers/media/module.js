@@ -90,10 +90,9 @@ export function createMediaModule(){
             // The JPEG library a program ships beside itself, hosted: it reaches
             // guest memory through the thunks the assembling caller hands down,
             // the same way the sound layer's hosted provider does.
-            state.ijl = config?.readMemory && config?.writeMemory && config?.allocate
+            state.ijl = config?.guest && config?.allocate
                 ? createIjlLibrary({
-                    readMemory: config.readMemory, writeMemory: config.writeMemory,
-                    allocate: config.allocate, warn: config.warn,
+                    guest: config.guest, allocate: config.allocate, warn: config.warn,
                 })
                 : null;
             if (!state.binary && !given)

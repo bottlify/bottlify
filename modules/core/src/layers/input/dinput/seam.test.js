@@ -185,7 +185,7 @@ function fixture({ windows, foreground, mouseHeld, rawInput, pointerSize } = {})
     let threadRequests = 0;
     let arena = 0x80000;
     const dinput = createDirectInput({
-        memory: withPointers(memory),
+        guest: withPointers(memory, pointerSize ?? 4).guest,
         now: time.now,
         publishInterface: (object, id)=>bridge.publishInterface(object, id),
         signal: event=>signalled.push(event),
@@ -1710,7 +1710,7 @@ function guestMachine(){
     });
 
     const dinput = createDirectInput({
-        memory: withPointers(memory),
+        guest: withPointers(memory).guest,
         now: ()=>5000,
         publishInterface: (object, id)=>vtables.publish(object, id),
     });

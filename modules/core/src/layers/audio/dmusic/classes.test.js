@@ -12,7 +12,7 @@ import {
     IID_DIRECTMUSIC_PERFORMANCE, IID_DIRECTMUSIC_PERFORMANCE8, registerDirectMusic,
 } from './classes.js';
 import { CLSID_DIRECTMUSIC_SYNTH, DMUS_PORTCAPS, IID_DIRECTMUSIC_PORT } from './ids.js';
-import { readGuid } from '../../../system/guid.js';
+import { guestOver } from '../../win32/common/guest.fixture.js';
 
 function registered(){
     /** @type {Map<string, () => any>} */
@@ -20,8 +20,7 @@ function registered(){
     const music = registerDirectMusic({
         registry: { registerClass: (clsid, factory)=>classes.set(clsid, factory) },
         divergence: ()=>{},
-        memory: { readBytes: (/** @type {number} */ _a, /** @type {number} */ l)=>
-            new Uint8Array(l), writeBytes: ()=>{} },
+        guest: guestOver(new Uint8Array(16)),
     });
     return { classes, music };
 }
@@ -74,12 +73,7 @@ test('the DirectMusic object has a default port, which it creates and activates'
     registerDirectMusic({
         registry: { registerClass: (clsid, factory)=>classes.set(clsid, factory) },
         divergence: ()=>{},
-        memory: {
-            readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.slice(at, at + length),
-            writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-                bytes.set(data, at),
-        },
+        guest: guestOver(bytes),
         publishInterface: (/** @type {any} */ object)=>published.push(object) * 0x100,
     });
     const view = new DataView(bytes.buffer);
@@ -89,9 +83,7 @@ test('the DirectMusic object has a default port, which it creates and activates'
     const call = (list, name, args)=>list.find(m=>m.name === name).invoke(null, args);
 
     assert.equal(call(methods, 'GetDefaultPort', [0x10]), 0);
-    assert.equal(readGuid(/** @type {any} */ ({ readMemory: (/** @type {number} */ at,
-        /** @type {number} */ length)=>bytes.slice(at, at + length) }), 0x10),
-    CLSID_DIRECTMUSIC_SYNTH);
+    assert.equal(guestOver(bytes).guid(0x10), CLSID_DIRECTMUSIC_SYNTH);
 
     view.setUint32(0x100, DMUS_PORTCAPS.SIZE, true);
     assert.equal(call(methods, 'EnumPort', [0, 0x100]), 0);

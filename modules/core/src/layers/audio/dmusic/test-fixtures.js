@@ -10,6 +10,8 @@
  * without a game's own bytes in the repository.
  */
 
+import { bufferPort } from '../../../system/port.js';
+
 /** @param {string} text @returns {Uint8Array} */
 export function ascii(text){
     return new Uint8Array([...text].map(character=>character.charCodeAt(0)));
@@ -45,33 +47,26 @@ export function chunk(id, ...parts){
 }
 
 /** @param {number} value @returns {Uint8Array} */
-export function u32(value){
+export function le32(value){
     const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
+    bufferPort(bytes).set32(0, value);
     return bytes;
 }
 
 /** @param {number} value @returns {Uint8Array} */
-export function u64(value){
+export function le64(value){
     const bytes = new Uint8Array(8);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(0, value >>> 0, true);
-    view.setUint32(4, Math.floor(value / 0x100000000) >>> 0, true);
+    bufferPort(bytes).set64(0, value);
     return bytes;
-}
-
-/** @param {number} value @returns {Uint8Array} */
-export function i32(value){
-    return u32(value | 0);
 }
 
 /** @param {string} text @returns {Uint8Array} */
-export function wide(text){
+export function wideText(text){
     const bytes = new Uint8Array(text.length * 2 + 2);
-    const view = new DataView(bytes.buffer);
+    const port = bufferPort(bytes);
     for (let at = 0; at < text.length; at++)
     {
-        view.setUint16(at * 2, text.charCodeAt(at), true);
+        port.set16(at * 2, text.charCodeAt(at));
     }
     return bytes;
 }
@@ -127,10 +122,10 @@ export function waih(item = {}){
  */
 export function dmrf(file){
     return chunk('LIST', ascii('DMRF'),
-        chunk('refh', concat([new Uint8Array(16), u32(0x17)])),
+        chunk('refh', concat([new Uint8Array(16), le32(0x17)])),
         chunk('guid', new Uint8Array(16)),
-        chunk('name', wide(file.replace(/\.wav$/i, ''))),
-        chunk('file', wide(file)));
+        chunk('name', wideText(file.replace(/\.wav$/i, ''))),
+        chunk('file', wideText(file)));
 }
 
 /**
@@ -156,13 +151,13 @@ export function dmsgSegment(items, header = {}){
     const itemsList = items.map(item=>
         chunk('LIST', ascii('wave'), chunk('waih', waih(item)), dmrf(item.file ?? '')));
     const waveList = chunk('LIST', ascii('wavt'),
-        chunk('wath', concat([i32(0), u32(2)])),
+        chunk('wath', concat([le32(0), le32(2)])),
         chunk('LIST', ascii('wavp'),
-            chunk('waph', concat([i32(0), i32(-1), u32(2), u32(0), u32(1), u32(0)])),
+            chunk('waph', concat([le32(0), le32(-1), le32(2), le32(0), le32(1), le32(0)])),
             chunk('LIST', ascii('wavi'), ...itemsList)));
     const track = chunk('RIFF', ascii('DMTK'),
         chunk('trkh', new Uint8Array(32)),
-        chunk('trkx', u64(0x10)),
+        chunk('trkx', le64(0x10)),
         ...(header.tempo ? [chunk('tetr', tempoItem(header.tempo.time, header.tempo.tempo))] : []),
         waveList);
     const segh = new Uint8Array(56);
@@ -184,7 +179,7 @@ export function dmsgSegment(items, header = {}){
 export function wavFile(samples, { sampleRate = 44100, channels = 2 } = {}){
     const blockAlign = channels * 2;
     const fmt = concat([new Uint8Array([1, 0]), new Uint8Array([channels, 0]),
-        u32(sampleRate), u32(sampleRate * blockAlign), new Uint8Array([blockAlign, 0, 16, 0])]);
+        le32(sampleRate), le32(sampleRate * blockAlign), new Uint8Array([blockAlign, 0, 16, 0])]);
     const data = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     return chunk('RIFF', ascii('WAVE'), chunk('fmt ', fmt), chunk('data', data));
 }

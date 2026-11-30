@@ -177,7 +177,7 @@ function fixture({ pointerSize = 4, memory = guestMemory(), callGuest, createIns
         mta.users--;
     } };
     const dsound = createDirectSound({
-        memory: withPointers(memory),
+        guest: withPointers(memory, pointerSize).guest,
         allocate: (/** @type {number} */ bytes)=>{
             const address = nextAddress;
             nextAddress += (bytes + 0xfff) & ~0xfff;
@@ -1226,7 +1226,7 @@ test('DirectSoundCreate refuses to write through a null', ()=>{
 test('with no bridge behind it the seam refuses instead of publishing nowhere', ()=>{
     const memory = guestMemory();
     const dsound = createDirectSound({
-        memory: withPointers(memory),
+        guest: withPointers(memory).guest,
         allocate: ()=>0x50000,
         now: ()=>0,
         publishInterface: ()=>0,
@@ -1303,7 +1303,7 @@ function guestMachine({ answers = [], pointerSize = 4 } = {}){
 
     let storage = 0x60000;
     const dsound = createDirectSound({
-        memory: withPointers(memory),
+        guest: withPointers(memory, pointerSize).guest,
         allocate: (/** @type {number} */ bytes)=>{
             const at = storage;
             storage += bytes + 0xfff & ~0xfff;
@@ -1611,7 +1611,7 @@ function withGuest(answers){
     /** @type {{ entry: number, args: number[] }[]} */
     const calls = [];
     const dsound = createDirectSound({
-        memory: withPointers(memory),
+        guest: withPointers(memory).guest,
         allocate: (/** @type {number} */ bytes)=>{
             const address = nextAddress;
             nextAddress += (bytes + 0xfff) & ~0xfff;
