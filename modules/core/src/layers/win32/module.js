@@ -233,6 +233,7 @@ import { CLSID_MF_READ_WRITE_CLASS_FACTORY, createMfReadWriteFunctions }
 import { createPropsysFunctions } from './propsys/functions.js';
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
 import { declareAddresses, paramsOf, wholeAddress } from './common/pointers.js';
+import { createEventSignals } from './event-signals.js';
 import { safeArrayLayout } from './common/safearray.js';
 import { SECURITY_ATTRIBUTES } from './common/security-attributes.js';
 import { POINTER_ARGUMENTS } from './common/pointer-arguments.js';
@@ -679,6 +680,7 @@ export function createWin32Module(){
              */
             const isMapped = address=>memory.find(address) !== undefined;
             const kernel = host.requireApi('kernel');
+            const eventSignals = createEventSignals(kernel, config?.divergence);
             const bridge = host.requireApi('bridge');
             const filesystem = host.requireApi('filesystem');
             const journal = host.requireApi('log');
@@ -1639,13 +1641,7 @@ export function createWin32Module(){
                 // the machine over the half of itself nobody is waiting on.
                 /** @param {number} handle */
                 signalEvent: handle=>{
-                    try
-                    {
-                        kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                    }
-                    catch (e){
-                        void e;
-                    }
+                    eventSignals.set(handle);
                 },
                 /**
                  * Whether a handle was opened for synchronous I/O: a file or pipe
@@ -1755,25 +1751,11 @@ export function createWin32Module(){
                     ports.posted(file, transferred, status, value),
                 /** @param {number} handle */
                 setEvent: handle=>{
-                    try
-                    {
-                        kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                    }
-                    catch (e){
-                        void e;
-                    }
+                    eventSignals.set(handle);
                 },
                 /** @param {number} handle */
                 resetEvent: handle=>{
-                    try
-                    {
-                        kernel.resetEvent(kernel.handles.resolve(handle, 'event'));
-                    }
-                    catch (e){
-                        // An OVERLAPPED whose hEvent names no event: the I/O
-                        // goes on, its completion sets nothing either.
-                        void e;
-                    }
+                    eventSignals.reset(handle);
                 },
                 queueApc: (thread, routine, args)=>apcs.queue(thread, routine, args),
                 // CallNamedPipe's steps, each the export a program would call.
@@ -1830,13 +1812,7 @@ export function createWin32Module(){
                 // A native read on an asynchronous slot finishes as NtReadFile's.
                 /** @param {number} handle */
                 setEvent: handle=>{
-                    try
-                    {
-                        kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                    }
-                    catch (e){
-                        void e;
-                    }
+                    eventSignals.set(handle);
                 },
                 queueApc: (thread, routine, args)=>apcs.queue(thread, routine, args),
                 posted: (file, transferred, status, value)=>
@@ -1910,13 +1886,11 @@ export function createWin32Module(){
                         kernel.createEvent({ manualReset: true, signalled: false })),
                     /** @param {number} handle */
                     set: handle=>{
-                        try { kernel.setEvent(kernel.handles.resolve(handle, 'event')); }
-                        catch (e){ void e; }
+                        eventSignals.set(handle);
                     },
                     /** @param {number} handle */
                     reset: handle=>{
-                        try { kernel.resetEvent(kernel.handles.resolve(handle, 'event')); }
-                        catch (e){ void e; }
+                        eventSignals.reset(handle);
                     },
                     /** @param {number} handle */
                     close: handle=>{
@@ -1966,8 +1940,7 @@ export function createWin32Module(){
                     },
                     /** @param {number} handle */
                     setEvent: handle=>{
-                        try { kernel.setEvent(kernel.handles.resolve(handle, 'event')); }
-                        catch (e){ void e; }
+                        eventSignals.set(handle);
                     },
                     /** @param {number} handle */
                     releaseSemaphore: handle=>{
@@ -2322,13 +2295,7 @@ export function createWin32Module(){
              * @param {number} handle
              */
             const signalEvent = handle=>{
-                try
-                {
-                    kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                }
-                catch (e){
-                    void e;
-                }
+                eventSignals.set(handle);
             };
             const winsock = createWinsockFunctions({
                 guest,
@@ -2553,13 +2520,7 @@ export function createWin32Module(){
                 // A stale handle is the program's mistake, as for the notices.
                 /** @param {number} handle */
                 setEvent: handle=>{
-                    try
-                    {
-                        kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                    }
-                    catch (e){
-                        void e;
-                    }
+                    eventSignals.set(handle);
                 },
                 /** @param {number} handle */
                 pulseEvent: handle=>{
@@ -2624,13 +2585,7 @@ export function createWin32Module(){
                     // device does should stop the machine.
                     /** @param {number} handle */
                     signal: handle=>{
-                        try
-                        {
-                            kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                        }
-                        catch (e){
-                            void e;
-                        }
+                        eventSignals.set(handle);
                     },
                 }),
             });
@@ -4619,22 +4574,10 @@ export function createWin32Module(){
                         // As the ports' signalEvent: a stale hEvent is the
                         // program's mistake, and starting the I/O does not fault on it.
                         resetEvent: handle=>{
-                            try
-                            {
-                                kernel.resetEvent(kernel.handles.resolve(handle, 'event'));
-                            }
-                            catch (e){
-                                void e;
-                            }
+                            eventSignals.reset(handle);
                         },
                         setEvent: handle=>{
-                            try
-                            {
-                                kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                            }
-                            catch (e){
-                                void e;
-                            }
+                            eventSignals.set(handle);
                         },
                         handles,
                         namedObjects,
@@ -7304,13 +7247,7 @@ export function createWin32Module(){
                     /** @param {number} handle */
                     set: handle=>{
                         // A stale handle is the program's mistake.
-                        try
-                        {
-                            kernel.setEvent(kernel.handles.resolve(handle, 'event'));
-                        }
-                        catch (e){
-                            void e;
-                        }
+                        eventSignals.set(handle);
                     },
                 }),
 
