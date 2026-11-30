@@ -731,9 +731,7 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                windowMemory: (address, length)=>(memory.window
-                    ? memory.window(address, length)
-                    : memory.readBytes(address, length)),
+                windowMemory: (address, length)=>memory.window(address, length),
                 /**
                  * The RAM over shared memory, byte 0 at address 0, read and
                  * written in place by any thread; null where it is not shared.

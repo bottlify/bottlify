@@ -38,6 +38,7 @@ test('a read into a local, a read into a given array, a frame\'s snapshot, a vie
         'function readBytes(address, length){ return copy(address, length); }',
         '// decode(host.readMemory(at, 16));',
         "const text = 'push(readBytes(a, b))';",
+        'const data = at === 0 ? null : host.readMemory(at, size);',
     ].join('\n');
     assert.deepEqual(occurrences(code), {});
 });

@@ -1404,7 +1404,7 @@ export function createActivationContexts(host){
      */
     const findGuid = (flags, extension, id, key, data)=>(key === 0
         ? STATUS_INVALID_PARAMETER
-        : findString(flags, extension, id, formatGuid(guest.snapshot(key, GUID_SIZE)), data));
+        : findString(flags, extension, id, formatGuid(guest.view(key, GUID_SIZE)), data));
 
     /** @param {number} status */
     const errorOf = status=>({

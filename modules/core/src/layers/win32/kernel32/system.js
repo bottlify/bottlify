@@ -818,7 +818,7 @@ export function createSystemFunctions(host){
      * @param {number} address
      */
     const filetimeFrom = address=>{
-        const milliseconds = systemTimeToMs(guest.snapshot(address, SYSTEMTIME_SIZE));
+        const milliseconds = systemTimeToMs(guest.view(address, SYSTEMTIME_SIZE));
         return milliseconds === null ? null
             : BigInt(milliseconds) * 10_000n + FILETIME_AT_UNIX_EPOCH;
     };

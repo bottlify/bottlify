@@ -326,6 +326,7 @@ function rawView(host){
         throw new Error('guest code: no string is read through raw accessors');
     };
     return createGuest({
+        // A copy: this reader is all the host gives, it has no read in place.
         readU8: address=>readMemory(address, 1)[0],
         readU16: address=>view(address, 2).getUint16(0, true),
         readU32: address=>view(address, 4).getUint32(0, true),

@@ -1011,7 +1011,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const utc = systemTimeToMs(guest.snapshot(wholeAddress(universal),
+                const utc = systemTimeToMs(guest.view(wholeAddress(universal),
                     SYSTEMTIME_SIZE));
                 if (utc === null)
                 {
@@ -1048,7 +1048,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const wall = systemTimeToMs(guest.snapshot(wholeAddress(local), SYSTEMTIME_SIZE));
+                const wall = systemTimeToMs(guest.view(wholeAddress(local), SYSTEMTIME_SIZE));
                 if (wall === null)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
@@ -1077,7 +1077,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const utc = systemTimeToMs(guest.snapshot(wholeAddress(universal),
+                const utc = systemTimeToMs(guest.view(wholeAddress(universal),
                     SYSTEMTIME_SIZE));
                 if (utc === null)
                 {
@@ -1110,7 +1110,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const wall = systemTimeToMs(guest.snapshot(wholeAddress(local), SYSTEMTIME_SIZE));
+                const wall = systemTimeToMs(guest.view(wholeAddress(local), SYSTEMTIME_SIZE));
                 if (wall === null)
                 {
                     return fail(ERROR_INVALID_PARAMETER);

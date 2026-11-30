@@ -1065,9 +1065,9 @@ export function createProcessPolicyFunctions(host){
                 }
                 if ((type >>> 0) === JOB.ASSOCIATE_COMPLETION_PORT)
                 {
-                    return associatePort(job, guest.snapshot(wholeAddress(from), record.length));
+                    return associatePort(job, guest.view(wholeAddress(from), record.length));
                 }
-                record.set(guest.snapshot(wholeAddress(from), record.length));
+                record.set(guest.view(wholeAddress(from), record.length));
                 return 1;
             },
         },
@@ -1303,6 +1303,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
+                // A copy: kept until the information is asked for.
                 processInformation.set(wholeAddress(type), guest.snapshot(wholeAddress(from),
                     size));
                 return 1;

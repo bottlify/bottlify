@@ -708,14 +708,15 @@ export function createDirect3D7Seam(
                 return;
             }
             const spanBytes = (count - 1) * stream.stride + size;
+            // In place: each vertex's piece is packed at once, before the guest runs.
             const span = spanBytes <= count * size * 4
-                ? memory.readMemory(stream.base, spanBytes)
+                ? memory.guest.view(stream.base, spanBytes)
                 : null;
             for (let k = 0; k < count; k++)
             {
                 const bytes = span
                     ? span.subarray(k * stream.stride, k * stream.stride + size)
-                    : memory.readMemory((stream.base + k * stream.stride) >>> 0, size);
+                    : memory.guest.view((stream.base + k * stream.stride) >>> 0, size);
                 packed.set(bytes, k * layout.stride + attribute.offset);
             }
         });

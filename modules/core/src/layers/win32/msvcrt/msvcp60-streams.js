@@ -1311,7 +1311,8 @@ export function createStreams(context){
                 const at = allocate(grown * unit);
                 if (old !== 0)
                 {
-                    guest.setBytes(at, guest.snapshot(first, old * unit));
+                    // The old block is held until after: the view never overlaps.
+                    guest.setBytes(at, guest.view(first, old * unit));
                 }
                 const moved = (/** @type {number} */ p)=>at + (p - first);
                 if (old === 0)

@@ -1440,7 +1440,7 @@ export function createGdiFunctions(host){
             return 0;
         }
         const text = wide ? wideText(wholeAddress(string), count | 0, true)
-            : decodeAnsi(guest.snapshot(wholeAddress(string), count | 0));
+            : decodeAnsi(guest.view(wholeAddress(string), count | 0));
         const advances = Array.from(text, character=>widthOf(dc, character));
         const width = advances.reduce((sum, advance)=>sum + advance, 0);
         if ((results >>> 0) !== 0)
@@ -1543,6 +1543,7 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
+        // A copy: the widths are written while the glyphs are read, and may overlap them.
         const list = (glyphs >>> 0) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
             (count >>> 0) * 2);
         for (let index = 0; index < (count >>> 0); index++)
@@ -2356,7 +2357,7 @@ export function createGdiFunctions(host){
                 const bytes = new Uint8Array(size);
                 for (let y = 0; y < attributes.height; y++)
                 {
-                    bytes.set(guest.snapshot(rowAt(y), stride), y * stride);
+                    bytes.set(guest.view(rowAt(y), stride), y * stride);
                 }
                 return bytes;
             },
@@ -2447,7 +2448,7 @@ export function createGdiFunctions(host){
         for (let y = 0; y < height; y++)
         {
             const row = header.height < 0 ? y : height - 1 - y;
-            pixels.set(guest.snapshot(bitsAt + row * pitch, stride), y * stride);
+            pixels.set(guest.view(bitsAt + row * pitch, stride), y * stride);
         }
         /** @type {number[] | undefined} */
         let indices;
@@ -3529,7 +3530,7 @@ export function createGdiFunctions(host){
                 }
                 if (wholeAddress(bits) !== 0)
                 {
-                    attributes.pixels.set(guest.snapshot(wholeAddress(bits),
+                    attributes.pixels.set(guest.view(wholeAddress(bits),
                         attributes.pixels.length));
                 }
                 return objects.create('bitmap', attributes);
@@ -3604,6 +3605,7 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 const wanted = Math.min(count >>> 0, bits.size);
+                // A copy: a section's bits are written row by row and may overlap the source.
                 bits.write(guest.snapshot(wholeAddress(source), wanted));
                 return wanted;
             },
@@ -4931,7 +4933,7 @@ export function createGdiFunctions(host){
                 + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
             /** @param {number[]} args */
             handler: args=>textExtentEx(args, (string, count)=>decodeAnsi(
-                guest.snapshot(string, count))),
+                guest.view(string, count))),
         },
         GetTextExtentExPointW: {
             sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
@@ -5355,7 +5357,7 @@ export function createGdiFunctions(host){
                 }
                 const text = wholeAddress(string) === 0 || (count | 0) === 0
                     ? ''
-                    : decodeAnsi(guest.snapshot(wholeAddress(string), count | 0));
+                    : decodeAnsi(guest.view(wholeAddress(string), count | 0));
                 writeSize(guest, out, { cx: extentOf(dc, text), cy: currentMetrics(dc).height });
                 return 1;
             },

@@ -489,11 +489,11 @@ export function createUnwinder(host){
                         context.gpr[opInfo] = guest.u64(frame + far(index + 1));
                         break;
                     case UWOP.SAVE_XMM128:
-                        context.xmm.set(guest.snapshot(frame + slot(index + 1) * 16, 16),
+                        context.xmm.set(guest.view(frame + slot(index + 1) * 16, 16),
                             opInfo * 16);
                         break;
                     case UWOP.SAVE_XMM128_FAR:
-                        context.xmm.set(guest.snapshot(frame + far(index + 1), 16),
+                        context.xmm.set(guest.view(frame + far(index + 1), 16),
                             opInfo * 16);
                         break;
                     case UWOP.PUSH_MACHFRAME:

@@ -1030,8 +1030,6 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return WAIT_FAILED;
                 }
-                const view = new DataView(
-                    guest.snapshot(wholeAddress(handles), total * handleSize).buffer);
                 /** @type {any[]} */
                 const objects = [];
                 /** Where each of `objects` sits in the caller's handle array. */
@@ -1039,7 +1037,7 @@ export function createSyncFunctions(host){
                 const indices = [];
                 for (let at = 0; at < total; at++)
                 {
-                    const handle = view.getUint32(at * handleSize, true);
+                    const handle = guest.u32(wholeAddress(handles) + at * handleSize);
                     // No pseudo-handle is a member of a set, not even the two
                     // WaitForSingleObject takes: none is in the table.
                     const target = isStandardHandle(handle) ? alwaysReady() : object(handle);
@@ -1339,7 +1337,8 @@ export function createSyncFunctions(host){
             sig: 'BOOL GetThreadContext(HANDLE hThread, LPCONTEXT lpContext)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                // The flags it asks for travel in the structure, and the rest comes back.
+                // The flags it asks for travel in the structure, and the rest
+                // comes back. A copy: it crosses to the child's process.
                 const child = onChildThread(handle, 'GetThreadContext',
                     [{ inout: guest.snapshot(wholeAddress(out),
                         CONTEXT_BYTES) }], [wholeAddress(out)]);
@@ -1415,6 +1414,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL SetThreadContext(HANDLE hThread, const CONTEXT *lpContext)',
             /** @param {number[]} args */
             handler: ([handle, context])=>{
+                // A copy: it crosses to the child's process.
                 const child = onChildThread(handle, 'SetThreadContext',
                     [{ in: guest.snapshot(wholeAddress(context), CONTEXT_BYTES) }]);
                 if (child !== null)
@@ -1434,7 +1434,7 @@ export function createSyncFunctions(host){
                     const record = guest.snapshot(wholeAddress(thread.debugStop),
                         CONTEXT_BYTES);
                     mergeContextGroups(record,
-                        guest.snapshot(wholeAddress(context), CONTEXT_BYTES));
+                        guest.view(wholeAddress(context), CONTEXT_BYTES));
                     guest.setBytes(wholeAddress(thread.debugStop), record);
                     return 1;
                 }

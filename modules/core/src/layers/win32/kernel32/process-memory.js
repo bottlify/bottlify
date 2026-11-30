@@ -206,6 +206,7 @@ export function createProcessMemory(host){
         // Up to the first page that cannot be written, unless the first page
         // is code WriteProcessMemory makes writable for the write.
         const room = lift && !open ? count : accessibleSpan(host.pageState, base, count, true);
+        // A copy: the write lands in this same memory and may overlap the buffer.
         if (room > 0 && !store(base, guest.snapshot(buffer, room)))
         {
             writeCount(written, 0);

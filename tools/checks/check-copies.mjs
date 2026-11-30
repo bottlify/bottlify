@@ -142,9 +142,10 @@ export function occurrences(text){
             // An argument: handed on, unless it is the first of an array literal or a spread.
             add('read handed');
         }
-        else if (/(?:[\w$\]]\.[\w$]+|\])\s*=$/.test(lead) || /[\w$]\s*:$/.test(lead))
+        else if (/(?:[\w$\]]\.[\w$]+|\])\s*=$/.test(lead) || /[{,]\s*[\w$]+\s*:$/.test(lead))
         {
-            // A field, an element or an object's member: kept beside guest memory.
+            // A field, an element or an object's member (not a ternary's branch):
+            // kept beside guest memory.
             add('read kept');
         }
     }

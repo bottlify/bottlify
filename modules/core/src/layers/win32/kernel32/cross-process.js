@@ -167,6 +167,7 @@ export function serveCall(request, host){
             const place = places[index];
             if (place !== null)
             {
+                // A copy: answered to the other process after the block is freed.
                 outs[index] = host.guest.snapshot(place, size(arg));
             }
         });

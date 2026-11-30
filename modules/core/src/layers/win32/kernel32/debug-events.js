@@ -1099,7 +1099,7 @@ export function createDebuggerFunctions(host){
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
                             const event = convertStateChange(
-                                guest.snapshot(wholeAddress(state), STATE_CHANGE_SIZE));
+                                guest.view(wholeAddress(state), STATE_CHANGE_SIZE));
                             if (!event)
                             {
                                 return STATUS_UNSUCCESSFUL;

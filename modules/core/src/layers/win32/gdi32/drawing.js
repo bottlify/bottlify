@@ -4564,7 +4564,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const read = readGammaRamp(guest.snapshot(wholeAddress(ramp), GAMMA_RAMP_BYTES));
+                const read = readGammaRamp(guest.view(wholeAddress(ramp), GAMMA_RAMP_BYTES));
                 if (!read)
                 {
                     return 0;
@@ -4615,7 +4615,7 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 return services.pixelFormat.choose(
-                    guest.snapshot(wholeAddress(descriptor), services.pixelFormat.size())) | 0;
+                    guest.view(wholeAddress(descriptor), services.pixelFormat.size())) | 0;
             },
         },
 

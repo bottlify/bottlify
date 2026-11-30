@@ -3,7 +3,7 @@
  "files": {
   "app.js": {
    "read handed": 2,
-   "read kept": 2
+   "read kept": 1
   },
   "layers/audio/asi/provider.js": {
    "read handed": 1
@@ -17,9 +17,6 @@
   "layers/bridge/internal/vtable.js": {
    "read handed": 1
   },
-  "layers/graphics/d3d7/execute.js": {
-   "read kept": 1
-  },
   "layers/graphics/glu/images.js": {
    "read handed": 1
   },
@@ -30,21 +27,11 @@
   "layers/graphics/seam/d3d10-effect.js": {
    "read handed": 3
   },
-  "layers/graphics/seam/d3d10.js": {
-   "read handed": 1,
-   "read indexed": 1,
-   "read kept": 6
-  },
-  "layers/graphics/seam/d3d7.js": {
-   "read kept": 1
-  },
   "layers/graphics/seam/d3d8.js": {
-   "read handed": 3,
-   "read kept": 1
+   "read handed": 1
   },
   "layers/graphics/seam/d3d9.js": {
-   "read handed": 1,
-   "read kept": 1
+   "read handed": 1
   },
   "layers/graphics/seam/d3dcompiler.js": {
    "read handed": 3
@@ -64,12 +51,10 @@
    "read kept": 3
   },
   "layers/win32/advapi32/descriptors.js": {
-   "read indexed": 1,
-   "read kept": 1
+   "read indexed": 1
   },
   "layers/win32/advapi32/eventlog.js": {
-   "read indexed": 1,
-   "read kept": 1
+   "read indexed": 1
   },
   "layers/win32/advapi32/functions.js": {
    "read handed": 2
@@ -84,13 +69,9 @@
    "read handed": 3,
    "read indexed": 2
   },
-  "layers/win32/advapi32/services.js": {
-   "read kept": 2
-  },
   "layers/win32/advapi32/tokens.js": {
    "read handed": 2,
-   "read indexed": 7,
-   "read kept": 2
+   "read indexed": 7
   },
   "layers/win32/advpack/functions.js": {
    "read handed": 1
@@ -100,9 +81,6 @@
   },
   "layers/win32/cabinet/fci.js": {
    "read handed": 2
-  },
-  "layers/win32/comctl32/imagelist-stream.js": {
-   "read kept": 1
   },
   "layers/win32/comctl32/imagelist.js": {
    "read kept": 2
@@ -136,7 +114,7 @@
    "read handed": 1
   },
   "layers/win32/d3dx9/effect.js": {
-   "read kept": 2
+   "read kept": 1
   },
   "layers/win32/d3dx9/functions.js": {
    "read handed": 2
@@ -151,28 +129,19 @@
    "read kept": 1
   },
   "layers/win32/d3dx9/save-texture.js": {
-   "read handed": 1,
-   "read kept": 1
+   "read handed": 1
   },
   "layers/win32/d3dx9/texture-tools.js": {
    "read handed": 3
   },
   "layers/win32/d3dx9/texture.js": {
-   "read handed": 1,
-   "read kept": 1
+   "read handed": 1
   },
   "layers/win32/display/functions.js": {
    "read handed": 1
   },
-  "layers/win32/gdi32/drawing.js": {
-   "read handed": 2
-  },
   "layers/win32/gdi32/functions.js": {
-   "read handed": 7,
-   "read kept": 1
-  },
-  "layers/win32/gdi32/metafiles.js": {
-   "read handed": 6
+   "read handed": 1
   },
   "layers/win32/gdiplus/fonts.js": {
    "read handed": 1
@@ -189,72 +158,26 @@
   "layers/win32/gdiplus/stream.js": {
    "read handed": 1
   },
-  "layers/win32/kernel32/actctx.js": {
-   "read handed": 1
-  },
   "layers/win32/kernel32/cross-process.js": {
    "read kept": 1
   },
-  "layers/win32/kernel32/debug-events.js": {
-   "read handed": 1
-  },
-  "layers/win32/kernel32/files.js": {
-   "read handed": 1,
-   "read kept": 2
-  },
-  "layers/win32/kernel32/filetime.js": {
-   "read handed": 4
-  },
   "layers/win32/kernel32/heap.js": {
-   "read handed": 2,
-   "read indexed": 1,
-   "read kept": 1
-  },
-  "layers/win32/kernel32/locale.js": {
-   "read handed": 4
+   "read handed": 1
   },
   "layers/win32/kernel32/mapping.js": {
    "read handed": 2
-  },
-  "layers/win32/kernel32/modules.js": {
-   "read handed": 2
-  },
-  "layers/win32/kernel32/pipes.js": {
-   "read handed": 1
   },
   "layers/win32/kernel32/process-memory.js": {
    "read handed": 1
   },
   "layers/win32/kernel32/process-policy.js": {
-   "read handed": 3
-  },
-  "layers/win32/kernel32/profile.js": {
    "read handed": 1
   },
   "layers/win32/kernel32/resource-update.js": {
    "read kept": 1
   },
-  "layers/win32/kernel32/seh.js": {
-   "read handed": 2
-  },
-  "layers/win32/kernel32/slist.js": {
-   "read handed": 2
-  },
-  "layers/win32/kernel32/spawn.js": {
-   "read handed": 1
-  },
   "layers/win32/kernel32/sync.js": {
-   "read handed": 2,
    "read kept": 2
-  },
-  "layers/win32/kernel32/system.js": {
-   "read handed": 1
-  },
-  "layers/win32/kernel32/threading.js": {
-   "read kept": 1
-  },
-  "layers/win32/kernel32/unwind.js": {
-   "read handed": 2
   },
   "layers/win32/libcef/strings.js": {
    "read handed": 1
@@ -269,20 +192,13 @@
    "read kept": 1
   },
   "layers/win32/mspatcha/functions.js": {
-   "read handed": 1,
-   "read kept": 1
+   "read handed": 1
   },
   "layers/win32/msvcirt/functions.js": {
    "read handed": 2
   },
   "layers/win32/msvcrt/guest-code.js": {
    "read indexed": 1
-  },
-  "layers/win32/msvcrt/msvcp60-streams.js": {
-   "read handed": 1
-  },
-  "layers/win32/msvcrt/msvcp80.js": {
-   "read handed": 1
   },
   "layers/win32/msvcrt/stdio.js": {
    "read handed": 1
@@ -333,14 +249,13 @@
   },
   "layers/win32/ole32/propset.js": {
    "read handed": 1,
-   "read kept": 3
+   "read kept": 2
   },
   "layers/win32/ole32/remote.js": {
    "read handed": 1
   },
   "layers/win32/ole32/storage.js": {
-   "read handed": 6,
-   "read kept": 1
+   "read handed": 6
   },
   "layers/win32/ole32/usrmarshal.js": {
    "read handed": 2
@@ -356,8 +271,7 @@
    "read kept": 1
   },
   "layers/win32/oleaut32/picture.js": {
-   "read handed": 4,
-   "read kept": 2
+   "read handed": 4
   },
   "layers/win32/oleaut32/recordinfo.js": {
    "read handed": 1
@@ -381,8 +295,7 @@
    "read handed": 1
   },
   "layers/win32/setupapi/functions.js": {
-   "read handed": 2,
-   "read kept": 1
+   "read handed": 2
   },
   "layers/win32/shell32/associations.js": {
    "read handed": 2
@@ -424,12 +337,8 @@
   "layers/win32/urlmon/monikers.js": {
    "read handed": 1
   },
-  "layers/win32/user32/objects.js": {
-   "read handed": 1
-  },
   "layers/win32/user32/system.js": {
-   "read handed": 10,
-   "read kept": 2
+   "read handed": 4
   },
   "layers/win32/windowscodecs/functions.js": {
    "read kept": 1
@@ -448,8 +357,7 @@
    "read handed": 3
   },
   "layers/win32/wsock32/functions.js": {
-   "read handed": 1,
-   "read kept": 1
+   "read handed": 1
   },
   "process/image-resources.js": {
    "read handed": 2

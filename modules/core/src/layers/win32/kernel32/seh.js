@@ -408,7 +408,7 @@ export function createSeh(host){
     const continuation = (at, flags, thread)=>{
         /** @type {Record<string, number>} */
         const registers = readContext(at);
-        const debug = debugGroupOf(guest.snapshot(at, CONTEXT.SIZE), guest.u32(at + CONTEXT.FLAGS));
+        const debug = debugGroupOf(guest.view(at, CONTEXT.SIZE), guest.u32(at + CONTEXT.FLAGS));
         if (debug !== null && thread)
         {
             setDebugRegisters(thread, debug, host.divergence, 'exception');
@@ -416,7 +416,7 @@ export function createSeh(host){
         // The floating-point groups the record names go back with the rest,
         // where the thread resumes: by then the registers on the processor
         // may be another thread's (`resumeContextAt`'s `float`).
-        const groups = floatGroupsOf(guest.snapshot(at, CONTEXT.SIZE),
+        const groups = floatGroupsOf(guest.view(at, CONTEXT.SIZE),
             guest.u32(at + CONTEXT.FLAGS));
         if (groups !== null && host.float)
         {

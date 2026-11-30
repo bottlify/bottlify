@@ -3350,8 +3350,7 @@ export function createNamedPipes(host){
         {
             return answer(STATUS.INVALID_PARAMETER);
         }
-        const head = new DataView(guest.snapshot(input, NAME_AT).buffer);
-        const nameBytes = head.getUint32(8, true);
+        const nameBytes = guest.u32(input + 8);
         if (nameBytes % 2 !== 0 || NAME_AT + nameBytes > inLength)
         {
             return answer(STATUS.INVALID_PARAMETER);
@@ -3373,8 +3372,8 @@ export function createNamedPipes(host){
         }
         // No time-out given is the pipe's default; one given is relative when
         // negative (hundreds of nanoseconds), absolute when positive.
-        const timed = head.getUint8(12) !== 0;
-        const given = head.getBigInt64(0, true);
+        const timed = guest.u8(input + 12) !== 0;
+        const given = guest.i64(input);
         if (timed && given > 0n)
         {
             if (!absoluteWaitSaid)

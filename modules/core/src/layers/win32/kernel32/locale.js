@@ -269,11 +269,6 @@ const repeatless = grouping=>(grouping.repeat && grouping.sizes[grouping.sizes.l
  * @property {string} [symbol]       The currency's.
  */
 
-/** sizeof(NUMBERFMTA): six DWORD-sized fields, two of them pointers. */
-const NUMBERFMTA_SIZE = 24;
-/** sizeof(CURRENCYFMTA): NUMBERFMTA's, then PositiveOrder and the symbol. */
-const CURRENCYFMTA_SIZE = 32;
-
 /**
  * Where a currency symbol goes ($) around an amount (1), by PositiveOrder and
  * by NegativeOrder.
@@ -817,7 +812,7 @@ export function createLocaleFunctions(host){
     const readAnsiSpan = (address, declared)=>{
         const { length } = sourceSpan(address, declared, 1);
         const wanted = (declared | 0) === -1 ? Math.max(length - 1, 0) : length;
-        return decodeSingleByte(guest.snapshot(address, wanted), ANSI_CODE_PAGE);
+        return decodeSingleByte(guest.view(address, wanted), ANSI_CODE_PAGE);
     };
 
     /** @param {number} address @param {number} declared */
@@ -1006,7 +1001,7 @@ export function createLocaleFunctions(host){
         {
             return { ...encodeUtf7(text), usedDefault: ()=>false };
         }
-        const given = defaultChar === 0 ? null : Array.from(guest.snapshot(defaultChar, 2));
+        const given = defaultChar === 0 ? null : Array.from(guest.view(defaultChar, 2));
         const bestFits = (flags & WC_NO_BEST_FIT_CHARS) === 0;
         const table = codePage(page);
         if (table !== null)
@@ -1187,11 +1182,11 @@ export function createLocaleFunctions(host){
                 thousand: text(LCTYPE.STHOUSAND), negativeOrder: number(LCTYPE.INEGNUMBER),
             };
         }
-        const view = new DataView(guest.snapshot(address,
-            currency ? CURRENCYFMTA_SIZE : NUMBERFMTA_SIZE).buffer);
-        const strings = (currency ? [12, 16, 28] : [12, 16]).map(at=>view.getUint32(at, true));
-        const negativeOrder = view.getUint32(20, true);
-        const positiveOrder = currency ? view.getUint32(24, true) : 0;
+        /** @param {number} at the field's offset in NUMBERFMT or CURRENCYFMT */
+        const field = at=>guest.u32(address + at);
+        const strings = (currency ? [12, 16, 28] : [12, 16]).map(field);
+        const negativeOrder = field(20);
+        const positiveOrder = currency ? field(24) : 0;
         // A separator or symbol missing, or an order past the last there is,
         // is a picture Windows refuses.
         if (strings.includes(0) || negativeOrder > (currency ? 15 : 4) || positiveOrder > 3)
@@ -1201,9 +1196,9 @@ export function createLocaleFunctions(host){
         const [decimal, thousand, symbol] = strings.map(text=>
             (wide ? readWideSpan : readAnsiSpan)(text, -1));
         return {
-            digits: view.getUint32(0, true),
-            leadingZero: view.getUint32(4, true),
-            grouping: groupingOfNumber(view.getUint32(8, true)),
+            digits: field(0),
+            leadingZero: field(4),
+            grouping: groupingOfNumber(field(8)),
             decimal, thousand, negativeOrder, positiveOrder, symbol,
         };
     };
@@ -1834,7 +1829,7 @@ export function createLocaleFunctions(host){
             }
             const span = sourceSpan(wholeAddress(source), sourceChars, wide ? 2 : 1);
             const folded = fold(wide ? guest.text(wholeAddress(source), true, span.length * 2, true)
-                : decodeSingleByte(guest.snapshot(wholeAddress(source), span.length),
+                : decodeSingleByte(guest.view(wholeAddress(source), span.length),
                     ANSI_CODE_PAGE),
             asked);
             // Back to the ANSI page as WideCharToMultiByte with no flags writes

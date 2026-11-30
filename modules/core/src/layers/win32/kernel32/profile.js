@@ -966,7 +966,7 @@ export function createProfileFunctions(host){
                 {
                     return put(pathOf(file), section, key, 0);
                 }
-                const value = structText(guest.snapshot(wholeAddress(structure), size >>> 0));
+                const value = structText(guest.view(wholeAddress(structure), size >>> 0));
                 return putText(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME), value);
             },
         },
