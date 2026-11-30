@@ -1519,11 +1519,15 @@ async function buildApp(options){
     // whole memory from the start (`cpu.grow` false).
     const mayGrow = options.cpu?.grow !== false;
     /** @param {number} size */
-    const areaFor = size=>(mayGrow ? engineAreaFor({ wide: programLoaded.wide !== undefined,
-        memorySize: size,
-        moduleBase: MODULE_BASE, stackPoolStart: STACK_POOL_START, heapStart: HEAP_START,
-        executors: options.cpu?.cores ?? 1, image: mainImage,
-        far: long && options.cpu?.far === true }) : undefined);
+    const areaFor = size=>{
+        const area = mayGrow ? engineAreaFor({ wide: programLoaded.wide !== undefined,
+            memorySize: size,
+            moduleBase: MODULE_BASE, stackPoolStart: STACK_POOL_START, heapStart: HEAP_START,
+            executors: options.cpu?.cores ?? 1, image: mainImage,
+            far: long && options.cpu?.far === true }) : undefined;
+        // Where the heap begins: the memory's window holds it and the RAM past it.
+        return area && { ...area, heapAt: HEAP_START };
+    };
     // `memorySize` is the program's RAM: a limit on what it is given in all, not
     // its address space. The address space is Windows's: 2 GiB, and for a program
     // linked /LARGEADDRESSAWARE 4 GiB under WOW64 or 3 GiB on a 32-bit Windows

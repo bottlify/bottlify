@@ -1292,16 +1292,26 @@ test('a held page the program closes stays closed when the hold ends, and a hold
 test('the RAM bounds what the guest is given in bytes, not its addresses: a commit high in the'
     + ' window is backed, one past the RAM in bytes is refused', ()=>{
     const MIB = 1 << 20;
-    const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB };
-    const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
+    const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB, heapAt: 192 * MIB };
+    const h = host({ memorySize: 2 ** 31, ramLimit: 1024 * MIB, engineArea: area });
     assert.equal(h.growing(), true);
     assert.ok(h.growTo(1536 * MIB) >= 1536 * MIB,
-        'an address past 512 MiB is the program\'s (grew only to 512 MiB before)');
-    assert.equal(h.chargeGuest(500 * MIB), true);
-    assert.equal(h.chargeGuest(13 * MIB), false, 'past the RAM in bytes');
+        'an address past 1 GiB is the program\'s (grew only to 1 GiB before)');
+    assert.equal(h.chargeGuest(1000 * MIB), true);
+    assert.equal(h.chargeGuest(30 * MIB), false, 'past the RAM in bytes');
 });
 
-test('a browser that reserves less than the window gives the largest power of two it grants', ()=>{
+test('the window is the heap start, the RAM and the engine range, no larger', ()=>{
+    const MIB = 1 << 20;
+    const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB, heapAt: 192 * MIB };
+    const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
+    assert.ok(h.growTo(2 ** 31) <= 1024 * MIB + 0x20000,
+        'a 512 MiB bottle reserves 1 GiB, not 2 GiB: other buffers of the page need room');
+    assert.ok(h.growTo(2 ** 31) >= 192 * MIB + 512 * MIB, 'the heap holds all the RAM');
+});
+
+test('a browser that reserves less than the RAM needs gives the largest power of two it'
+    + ' grants', ()=>{
     const MIB = 1 << 20;
     const Real = WebAssembly.Memory;
     // As an iPhone's Safari answers a shared memory whose maximum it will not reserve.
@@ -1315,7 +1325,7 @@ test('a browser that reserves less than the window gives the largest power of tw
     try
     {
         const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB };
-        const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
+        const h = host({ memorySize: 2 ** 31, ramLimit: 1024 * MIB, engineArea: area });
         assert.ok(h.growTo(2 ** 31) >= 1024 * MIB, 'a 1 GiB window, not the RAM');
         assert.ok(h.wasmMemory().buffer.byteLength <= 1100 * MIB);
     }

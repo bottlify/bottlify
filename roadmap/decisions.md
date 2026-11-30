@@ -1437,7 +1437,7 @@ from its copy and keeps its own cursor (its write cursor 30 ms ahead).
 
 ### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` stays the address space (a page never touched costs no memory; bounding addresses by the RAM leaves the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle), and is the largest power of two the browser grants where it will not reserve the window. Until the page file of the one-machine plan, the commit limit is the RAM alone.
+What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. Until the page file of the one-machine plan, the commit limit is the RAM alone.
 
 ## B. From measured optimisation work
 

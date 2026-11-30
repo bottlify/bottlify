@@ -239,7 +239,8 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  * @property {{ everyMs: number, bytes: number } | false} [gcNudge]  How the threads holding
  *     the guest's memory bring JavaScriptCore's collections forward (`gc-nudge.js`), as the
  *     process settled it; an executor's worker nudges by it.
- * @property {{ at: number, span: number, others?: { at: number, span: number } }} [engineArea]
+ * @property {{ at: number, span: number, heapAt?: number,
+ *     others?: { at: number, span: number } }} [engineArea]
  *     A range of the guest's own space the process keeps from the program, `at` a MiB
  *     boundary: the memory then grows as the guest is given more (`growTo`), the engine's
  *     tables and other executors' pages kept there, where the whole `memorySize` was committed
@@ -247,6 +248,7 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  *     memory reaches them as each opens (`makeRoomFor`): it starts holding the first range.
  *     Only over shared memory, for a 32-bit process and a `memorySize` a power of two; a fixed
  *     memory otherwise.
+ *     `heapAt`, where the program's heap begins, sizes the window with the RAM past it.
  * @property {32 | 64} [bits]  64 for a long-mode (x86-64) process: the engine's 64-bit state
  *     block, run on its long-mode interpreter, on one executor. Default 32.
  */
@@ -563,12 +565,16 @@ export function createCorkHost(config){
     // grow to its whole RAM's (wasm's 4 GiB at most).
     const pages = growing ? (ramFloor + engine.WRAP_SLACK) / 65536
         : fixedPages + Math.ceil(farBytes / 65536);
-    // A growing memory reserves the whole window where the browser grants it: a
-    // page never touched costs no RAM, and the RAM is bounded by what the guest
-    // is given (`chargeGuest`), as Windows bounds commits, not addresses. A
-    // browser that reserves less (an iPhone's Safari refused 2 GiB) gives the
-    // largest power of two it grants, down to what the memory always holds.
-    let ramCeiling = memorySize;
+    // A growing memory's window holds the RAM where the program is given it: the
+    // heap's start, the RAM past it and the engine's ranges, in a power of two
+    // (the wrap mask). The RAM bounds what the guest is given in bytes
+    // (`chargeGuest`), as Windows bounds commits, not addresses. No larger: a
+    // reservation is the browser's to grant out of what every other buffer of
+    // the page needs too (an iPhone's Safari refused a cache segment beside a
+    // 2 GiB one); and halved where the browser grants less.
+    let ramCeiling = !growing || !Number.isFinite(ramLimit) ? memorySize
+        : Math.min(memorySize, Math.max(ramFloor, 2 ** Math.ceil(Math.log2((area?.heapAt ?? 0)
+            + ramLimit + areaBytes + othersBytes))));
     const maximumUnder = (/** @type {number} */ top)=>(growing
         ? Math.min(65536, (top + engine.WRAP_SLACK) / 65536) : pages);
     const makeMemory = ()=>{
