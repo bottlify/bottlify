@@ -22,6 +22,7 @@ import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
 import { recordedDirect3D10 } from './d3d10.js';
 import { noteBuffer } from '../../../system/buffers.js';
+import { uploadable } from '../webgpu/internal/uploadable.js';
 
 /** GPUTextureUsage, here without the browser's global. */
 /**
@@ -498,7 +499,8 @@ export function connectGraphicsWorker(options){
         }
         else
         {
-            device.queue.writeTexture({ texture: surface.texture }, pixels, { bytesPerRow },
+            device.queue.writeTexture({ texture: surface.texture }, uploadable(pixels),
+                { bytesPerRow },
                 [width, height]);
         }
         frames++;

@@ -18,6 +18,7 @@ import { scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
 } from './internal/depth.js';
+import { uploadable } from './internal/uploadable.js';
 
 /**
  * The rendering backend every guest-facing graphics API sits on.
@@ -1499,7 +1500,8 @@ export function createBackend(options){
                         size: Math.max(16, words.byteLength),
                         usage: BufferUsage.STORAGE | BufferUsage.COPY_DST });
                     queue.writeBuffer(buffer, 0,
-                        new Uint8Array(words.buffer, words.byteOffset, words.byteLength));
+                        uploadable(new Uint8Array(words.buffer, words.byteOffset,
+                            words.byteLength)));
                     stagingBuffers.push(buffer);
                     const group = device.createBindGroup({ label: 'depth-write',
                         layout: built.write.layout, entries: [
