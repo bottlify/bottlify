@@ -105,26 +105,23 @@ From `node tools/run/graphics-worker.mjs --frames 600 --draws 300 --queries 1 on
 ```
 node v26.13.1; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs
 
-d3d8: 668649 bytes a frame, 1878 a call (356 calls, 1 host calls a frame), buffers 134483 a frame
-     79372  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
-     67593  (anonymous) modules/core/src/layers/graphics/webgpu/internal/fake-device.js:608
-     45671  pass.setBindGroup modules/core/src/layers/graphics/webgpu/internal/fake-device.js:585
-     27123  blockFor modules/core/src/layers/graphics/d3d8/render.js:9545
+d3d8: 301218 bytes a frame (median of 318689, 301218, 276134), 846 a call (356 calls, 1 host calls a frame)
+     26204  blockFor modules/core/src/layers/graphics/d3d8/render.js:9572
+     24325  (anonymous) modules/core/src/layers/graphics/webgpu/internal/fake-device.js:588
+     20539  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
 
-d3d9: 434455 bytes a frame, 2821 a call (154 calls, 1 host calls a frame), buffers -1043144 a frame, 1 divergences
-     92538  pass.setBindGroup modules/core/src/layers/graphics/webgpu/internal/fake-device.js:585
-     77629  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
-     28359  (anonymous) modules/core/src/layers/graphics/webgpu/internal/pipeline.js:324
-     24743  next in pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
+gl: 788040 bytes a frame (median of 770643, 860560, 788040), 1309 a call (602 calls, 51 host calls a frame)
+    139348  scene modules/core/src/layers/graphics/opengl/context-scene.js:170
+     97787  record modules/core/src/layers/graphics/opengl/gpu.js:3253
+     58265  glVertex4f modules/core/src/layers/graphics/opengl/context.js:1735
 
-gl: 2984381 bytes a frame, 4957 a call (602 calls, 51 host calls a frame), buffers 465664 a frame
-    582042  end modules/core/src/layers/log/internal/profiler.js:396
-    214507  drawKey modules/core/src/layers/graphics/opengl/wgsl.js:462
-    192592  run modules/core/src/process/controller.js:98
-    140720  processImmediate node:internal/timers:525
+threads: 3027 bytes a frame (median of 3147, 3008, 3027), 1514 a call (2 calls, 2 host calls a frame)
+       288  filter in runOnce modules/core/src/layers/kernel/internal/threads.js:2721
+       219  now node:internal/perf/performance:137
+       201  next in slotsOf modules/cork/src/region.js:1831
 ```
 
-From `node tools/run/allocations.mjs --frames 30,120 --top 4, node 26.13.1 on Windows 11, before K11 (commit 341042c60)`. Bytes a frame are the difference of a run of 120 frames and one of 30 over the 90 frames between, so the start, the translation and the device's creation cancel out; a call is that over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). The rows are the sites, the most a frame first: a native function (push, subarray, an iterator's next) is charged to the script function that called it. fake-device.js is the stand-in GPU's, not the engine's. Sampled every 512 bytes: a site under a few kilobytes a frame is noise.
+From `node tools/run/allocations.mjs --program d3d8,gl,threads --frames 30,120 --runs 3 --top 3, node 26.13.1 on Windows 11, 2026-11-30, after K11 (the same instrument on 341042c60 read d3d8 476442 and gl 1354319 bytes a frame)`. Bytes a frame are the difference of a run of 120 frames and one of 30 over the 90 frames between, so the start, the translation and the device's creation cancel out; the median of the runs, each beside it, since two runs differ by a tenth. A call is that over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). The rows are the median run's sites, the most a frame first: a native function (push, subarray, an iterator's next) is charged to the script function that called it. fake-device.js is the stand-in GPU's, not the engine's, and node's performance.now allocates where a browser's does not. For threads a frame is a round: each worker's 4096 turns and host call, the main thread polling meanwhile; its idle turns, and with them its figure, vary with the machine's timing. Sampled every 512 bytes: a site under a few kilobytes a frame is noise.
 
 ### What does handing a batch to an idle worker cost in the browser: a post with its buffer transferred, or bytes in shared memory and Atomics.notify to an Atomics.waitAsync?
 
