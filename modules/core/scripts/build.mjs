@@ -213,11 +213,10 @@ await build({
 // names; esbuild names an output after its entry, and puts what the entry
 // shares with a chunk into a chunk too, so none imports the entry by name.
 await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
-// Six more, one build: the workers the page starts -- the engine and the log
+// Five more, one build: the workers the page starts -- the engine and the log
 // keeper -- and the ones the engine starts: the one Direct3D draws in, a child
-// process's own, a process's further executors
-// (`layers/cpu/internal/executor.worker.js`), and the one that writes the
-// translation store's records (`translation-store.writer.js`). Bundled apart
+// process's own, and a process's further executors
+// (`layers/cpu/internal/executor.worker.js`). Bundled apart
 // because a worker is loaded by URL, not imported, and each carries what it
 // needs. All sit in dist/, so the vendor directory below is the same for each.
 await build({
@@ -228,7 +227,6 @@ await build({
         join(SRC, 'host', 'graphics.worker.js'),
         join(SRC, 'host', 'process.worker.js'),
         join(SRC, 'layers', 'cpu', 'internal', 'executor.worker.js'),
-        join(SRC, 'layers', 'cpu', 'internal', 'translation-store.writer.js'),
     ],
 });
 // The translator, which the cpu layer loads by URL rather than imports: its
@@ -272,5 +270,5 @@ for (const name of LEGAL)
 }
 await writeChecksums();
 console.log('dist: core.js + engine.worker.js + log.worker.js + graphics.worker.js'
-    + ' + process.worker.js + executor.worker.js + translation-store.writer.js + cork/ + '
+    + ' + process.worker.js + executor.worker.js + cork/ + '
     + `${vendored} vendor artifacts + checksums.json`);
