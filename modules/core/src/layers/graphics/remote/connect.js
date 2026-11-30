@@ -791,6 +791,15 @@ export function connectGraphicsWorker(options){
                     }
                     return sum;
                 }, /** @type {Record<string, number>} */ ({})),
+                // Of `shipped.reads`, what the calls read the bytes for:
+                // texels, buffer data, mapped buffers, the client arrays draws reach.
+                shippedReads: senders.reduce((sum, sender)=>{
+                    for (const [kind, bytes] of Object.entries(sender.readsBy()))
+                    {
+                        sum[kind] = (sum[kind] ?? 0) + bytes;
+                    }
+                    return sum;
+                }, /** @type {Record<string, number>} */ ({})),
                 // The methods whose records fill the batches, the heaviest
                 // first, as "name calls bytes".
                 calls: (()=>{

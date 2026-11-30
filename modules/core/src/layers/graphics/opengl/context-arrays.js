@@ -1057,8 +1057,18 @@ export function installArrayCalls(context, kernel){
             & (GL.MAP_INVALIDATE_RANGE_BIT | GL.MAP_INVALIDATE_BUFFER_BIT)) !== 0;
         if (!discards && length > 0)
         {
-            /** @type {NonNullable<typeof memory>} */ (memory).guest.setBytes(address,
+            const into = /** @type {NonNullable<typeof memory>} */ (memory);
+            const fill = ()=>into.guest.setBytes(address,
                 buffer.data.subarray(offset, offset + length));
+            // The store is the same on a played twin, whose map writes it too.
+            if (into.twin)
+            {
+                into.twin(fill);
+            }
+            else
+            {
+                fill();
+            }
         }
         buffer.mapped = address;
         buffer.mapBlock = block;

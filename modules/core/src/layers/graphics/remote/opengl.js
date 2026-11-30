@@ -25,6 +25,23 @@ const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 're
     'glGetCompressedTexImageARB']);
 
 /**
+ * What a call reads the program's memory for, as the channel counts it
+ * (`readsBy`): texels, buffer data, a mapped buffer's bytes, the client
+ * arrays a draw reaches, program text, or other things.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export const glReadsAs = name=>(
+    /^gl(Compressed)?(Tex|Texture|MultiTex)(Sub)?Image|^glDrawPixels|^glBitmap|^glColor(Sub)?Table|^glConvolutionFilter/.test(name)
+        ? 'texels'
+        : /^gl(Unmap|FlushMapped)/.test(name) ? 'mapped'
+            : /^gl(Named)?Buffer(Sub)?Data|^gl(Named)?BufferStorage/.test(name) ? 'buffers'
+                : /^gl(Multi)?Draw|^glArrayElement|^glCallList/.test(name) ? 'arrays'
+                    : /^gl(ShaderSource|ProgramString|ShaderBinary|ProgramBinary)/.test(name)
+                        ? 'programs' : 'other');
+
+/**
  * The root the program's contexts are made by: every call on it and on the
  * contexts it makes made on contexts with no renderer behind them, and sent.
  *
@@ -54,6 +71,9 @@ export function recordedOpengl(factory, services, transport){
             read: (address, length)=>recording?.read(address, length),
             wrote: (address, length)=>recording?.wrote(address, length),
         }), guest.pointerSize),
+        // What the played context writes in its own memory the same: a map's
+        // bytes, the store's, which the played map writes there too.
+        twin: (/** @type {() => void} */ work)=>(recording ? recording.twin(work) : work()),
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // A refusal too: the played context is given the same answer.
             const address = allocate(bytes);
@@ -68,6 +88,7 @@ export function recordedOpengl(factory, services, transport){
         transport,
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
+        readsAs: glReadsAs,
     });
     return recording.root;
 }

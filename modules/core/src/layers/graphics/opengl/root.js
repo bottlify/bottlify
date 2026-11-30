@@ -29,6 +29,8 @@ const SPILL_SWAPS = 60;
  *     reads no arrays or pixels of the program's
  * @property {(bytes: number) => number} [allocate]  guest memory a mapped buffer is put in
  * @property {(address: number) => void} [free]  gives a mapped buffer's memory back
+ * @property {(work: () => void) => void} [twin]  writes the played twin makes too
+ *     (`ContextMemory.twin`)
  * @property {() => any} [backend]  with `createSampler`, a device every context draws on
  * @property {(descriptor: any) => any} [createSampler]
  * @property {boolean} [model]  the renderer only keeps state: a twin elsewhere draws
@@ -54,7 +56,8 @@ const SPILL_SWAPS = 60;
 export function createOpenglRoot(services){
     /** @type {import('./kernel.js').ContextMemory | undefined} */
     const memory = services.guest
-        ? { guest: services.guest, allocate: services.allocate, free: services.free }
+        ? { guest: services.guest, allocate: services.allocate, free: services.free,
+            twin: services.twin }
         : undefined;
 
     /**

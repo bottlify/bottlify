@@ -20,6 +20,9 @@
  * @property {(bytes: number) => number} [allocate]  guest memory a program
  *           can write through, for a mapped buffer; absent when there is none
  * @property {(address: number) => void} [free]  gives back what `allocate` gave
+ * @property {(work: () => void) => void} [twin]  runs `work`, writes into `guest` that
+ *           a played twin of this context makes the same in its own memory, which
+ *           a recording sends none of; absent, `work` is just run
  */
 
 /**

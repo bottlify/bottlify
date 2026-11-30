@@ -379,8 +379,9 @@ function visit(value, bind){
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held
  * @property {() => void} recorded  a record that is not a call was written
- * @property {(kind: ShippedKind, bytes: number) => void} [shipped]
- *     bytes of guest memory just copied into the record, by what copied them
+ * @property {(kind: ShippedKind, bytes: number, of?: string) => void} [shipped]
+ *     bytes of guest memory just copied into the record, by what copied them;
+ *     for `reads`, what the call read them for (`options.readsAs`)
  * @property {(ms: number, polls: number, asks: number, beside: boolean, sentAfter: number,
  *     trip: number, events: OcclusionEvent[]) => void} [counted]
  * @property {(ms: number, polls: number, asks: number, events: OcclusionEvent[]) => void}
@@ -449,6 +450,9 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     knows, which the recorded device has no say in. It is given the
  *     device's own objects, so what it asks of them is not recorded.
  * @param {ReadonlySet<string>} [options.answers]  the only methods `answered` is asked about
+ * @param {(name: string) => string} [options.readsAs]  what a call reads the program's memory
+ *     for (`texels`, `buffers`, ...), which the bytes it read are counted under; a read
+ *     outside any call is `outside`
  * @param {boolean | (() => number)} [options.checkDraws]  a diagnostic: each draw from a buffer
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
@@ -464,7 +468,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
  *     claim: (address: number, length: number) => void,
- *     still: <T>(work: () => T) => T,
+ *     still: <T>(work: () => T) => T, twin: (work: () => void) => void,
  *     adopt: (object: object) => void }}
  *     `allocated` and `freed` are told every allocation the recorded device
  *     makes and gives back, `writing` every write it is about to make into guest
@@ -478,6 +482,8 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     buffer a draw reads, of which what the program wrote since they were
  *     last sent goes ahead of the call; `still` runs `work` as one pause of the
  *     program's, in which a range compared by one call is not compared by the next;
+ *     `twin` runs `work`, writes the call makes that its played twin makes in its own
+ *     memory the same, and sends none of them;
  *     `outward` is a value of the device's
  *     as the caller is given it; `adopt` numbers an object of another model,
  *     unwrapped, as the next the played side binds -- what the call just
@@ -485,7 +491,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  */
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
-        observe = null, applyMoves = null, watchWrites = null } = options;
+        observe = null, applyMoves = null, watchWrites = null, readsAs = null } = options;
     // On from the start, or switched on and off as the program runs: the
     // switch says how many times it was turned on (0 while off), and a check
     // turned on again starts afresh, since it saw nothing sent while off.
@@ -528,13 +534,19 @@ export function createRecording(options){
         }
         return reply;
     };
-    /** @param {ShippedKind} kind @param {{ bytes: Uint8Array }[]} ranges */
-    const shippedAs = (kind, ranges)=>{
+    /**
+     * @param {ShippedKind} kind @param {{ bytes: Uint8Array }[]} ranges
+     * @param {string} [of]  for reads, what the call read them for
+     */
+    const shippedAs = (kind, ranges, of)=>{
         if (transport.shipped && ranges.length > 0)
         {
-            transport.shipped(kind, ranges.reduce((sum, range)=>sum + range.bytes.length, 0));
+            transport.shipped(kind, ranges.reduce((sum, range)=>sum + range.bytes.length, 0),
+                of);
         }
     };
+    /** Writes the played call makes the same in its own memory: none is sent while above 0. */
+    let twinned = 0;
     /** @type {WeakMap<object, number>} */
     const numbers = new WeakMap([[root, 0]]);
     let next = 1;
@@ -1723,7 +1735,7 @@ export function createRecording(options){
                         read.push({ address: readRanges[at],
                             bytes: guest.view(readRanges[at], readRanges[at + 1]) });
                     }
-                    shippedAs('reads', read);
+                    shippedAs('reads', read, readsAs?.(name));
                     shipped = shipped ? [...shipped, ...read] : read;
                 }
                 if (drew)
@@ -2181,7 +2193,22 @@ export function createRecording(options){
             return unanswered.size === 0 ? null
                 : Promise.allSettled([...unanswered]).then(()=>{});
         },
+        twin(work){
+            twinned++;
+            try
+            {
+                work();
+            }
+            finally
+            {
+                twinned--;
+            }
+        },
         wrote(address, length){
+            if (depth > 0 && twinned > 0)
+            {
+                return;
+            }
             if (depth > 0)
             {
                 (writes ??= []).push({ address, bytes: guest.snapshot(address, length) });
@@ -2269,7 +2296,7 @@ export function createRecording(options){
             writer.u32(1);
             writer.memory(address, bytes);
             checking()?.sent(address, bytes);
-            shippedAs('reads', [{ bytes }]);
+            shippedAs('reads', [{ bytes }], readsAs ? 'outside' : undefined);
             transport.recorded();
         },
     };

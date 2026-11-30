@@ -1,0 +1,221 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What an OpenGL program's calls put into the batches a graphics worker is
+ * sent: a level's load -- textures plain and compressed, a static buffer --
+ * then frames that rewrite a dynamic buffer, map another, and draw from
+ * client arrays, all across a root's two rings as they cross to the worker.
+ * The sender's figures are read after the load and after every frame, so a
+ * test and a measurement read the bytes per upload and per frame by kind.
+ */
+
+import assert from 'node:assert/strict';
+import { createOpengl } from '../opengl/exports.js';
+import { GL } from '../opengl/constants.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createReceiver, createSender } from './channel.js';
+import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
+import { playedOpengl, recordedOpengl } from './opengl.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+
+/** @param {number} value */
+const floatBits = value=>{
+    const view = new DataView(new ArrayBuffer(4));
+    view.setFloat32(0, value, true);
+    return view.getUint32(0, true);
+};
+
+/**
+ * @typedef {Object} Traffic
+ * @property {number} loadBytes        batch bytes the load published
+ * @property {number} uploadedBytes    the texels and buffer data the load uploaded
+ * @property {number[]} frameBytes     batch bytes each frame published
+ * @property {number} frameDataBytes   the data a frame hands the device (dynamic, mapped, arrays)
+ * @property {Record<string, number>} shipped  the sender's `shippedBytes` at the end
+ * @property {Record<string, number>} readsBy  its `readsBy`: what the calls read for
+ * @property {{ name: string, count: number, bytes: number }[]} methods  its `methodBytes`
+ */
+
+/**
+ * @param {Object} [options]
+ * @param {number} [options.textures]  how many 256x256 levels, half RGBA, half DXT5
+ * @param {number} [options.frames]
+ * @param {boolean} [options.shared]  whether the guest's memory is a SharedArrayBuffer
+ * @param {number} [options.stillBytes]  the static buffer's bytes
+ * @param {boolean} [options.remote]  false: the contexts draw themselves, no worker
+ * @param {() => void | Promise<void>} [options.loaded]  told when the load is published
+ * @returns {Promise<Traffic>}
+ */
+export async function glTraffic(options = {}){
+    const { textures = 8, frames = 4, shared = true, stillBytes = 1 << 20, remote = true,
+        loaded = undefined } = options;
+    const size = 64 << 20;
+    const bytes = new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
+    const view = new DataView(bytes.buffer);
+    let next = 48 << 20;
+    // Quiet: the device keeps one copy of what it is handed, as a GPU does, and no log.
+    const gpu = createFakeDevice({ quiet: true });
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    /** @type {(() => void)[]} */
+    const ends = [];
+    /** @type {ReturnType<typeof createSender> | null} */
+    let sender = null;
+    /** @type {PromiseLike<unknown>[]} */
+    const queued = [];
+    const opengl = createOpengl({
+        guest: portOver(bytes),
+        scratch: { allocate: (/** @type {number} */ length)=>{
+            const at = next;
+            next += length + 15 & ~15;
+            return at;
+        } },
+        screen: ()=>({ width: 64, height: 64 }),
+        present: ()=>{},
+        presenter: ()=>({ claim: ()=>{} }),
+        backend: ()=>backend,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        frameQueued: (/** @type {PromiseLike<unknown> | null | undefined} */ settled)=>{
+            if (settled)
+            {
+                queued.push(settled);
+            }
+            return null;
+        },
+        remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
+            const rings = { calls: createRingMemory(CALLS_BYTES),
+                replies: createRingMemory(REPLIES_BYTES) };
+            const played = playedOpengl(factory, { ...services,
+                writeBack: services.guest.setBytes });
+            const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
+            const made = createSender({ rings });
+            sender = made;
+            ends.push(()=>{
+                made.close();
+                receiver.close();
+            });
+            return recordedOpengl(factory, services, made);
+        } : undefined,
+    });
+    const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
+        opengl.table);
+    /** @param {string} name @param {number[]} args */
+    const gl = (name, ...args)=>table[name].handler(args);
+    try
+    {
+        assert.equal(gl('wglSetPixelFormat', 0x900d, 1, 0), 1);
+        assert.equal(gl('wglMakeCurrent', 0x900d, gl('wglCreateContext', 0x900d)), 1);
+        const channel = /** @type {ReturnType<typeof createSender> | null} */ (
+            /** @type {unknown} */ (sender));
+        /** Batch bytes published so far, everything written handed over. */
+        const published = ()=>{
+            channel?.flush();
+            return channel?.sent().bytes ?? 0;
+        };
+
+        // The load: a level's images out of one staging buffer the program
+        // fills again for each, then a static buffer.
+        const staging = 0x100000;
+        let uploaded = 0;
+        gl('glGenTextures', textures, 0x3000);
+        for (let index = 0; index < textures; index++)
+        {
+            const name = view.getUint32(0x3000 + index * 4, true);
+            gl('glBindTexture', GL.TEXTURE_2D, name);
+            bytes.fill(index + 1, staging, staging + 256 * 256 * 4);
+            if (index % 2 === 0)
+            {
+                gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA,
+                    GL.UNSIGNED_BYTE, staging);
+                uploaded += 256 * 256 * 4;
+            }
+            else
+            {
+                gl('glCompressedTexImage2DARB', GL.TEXTURE_2D, 0,
+                    GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 256, 256, 0, 256 * 256, staging);
+                uploaded += 256 * 256;
+            }
+        }
+        gl('glGenBuffersARB', 3, 0x3800);
+        const [still, dynamic, mapped] = [0, 1, 2].map(at=>view.getUint32(0x3800 + at * 4, true));
+        for (let at = 0; at < stillBytes; at += 4)
+        {
+            view.setFloat32(staging + at, (at >> 2) % 64, true);
+        }
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, still);
+        gl('glBufferDataARB', GL.ARRAY_BUFFER, stillBytes, staging, GL.STATIC_DRAW);
+        uploaded += stillBytes;
+        const dynamicBytes = 64 << 10;
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic);
+        gl('glBufferDataARB', GL.ARRAY_BUFFER, dynamicBytes, 0, GL.DYNAMIC_DRAW);
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, mapped);
+        gl('glBufferDataARB', GL.ARRAY_BUFFER, dynamicBytes, 0, GL.STREAM_DRAW);
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+        const loadBytes = published();
+        await loaded?.();
+
+        const clientBytes = 3 * 8 * 1024;
+        /** @type {number[]} */
+        const frameBytes = [];
+        for (let frame = 0; frame < frames; frame++)
+        {
+            const before = published();
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+            gl('glEnableClientState', GL.VERTEX_ARRAY);
+            // A dynamic buffer the program rewrites whole every frame.
+            bytes.fill(frame + 1, staging, staging + dynamicBytes);
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic);
+            gl('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, dynamicBytes, staging);
+            gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+            gl('glDrawArrays', GL.TRIANGLES, 0, dynamicBytes / 8);
+            // A buffer it maps and writes every frame.
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, mapped);
+            const at = gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
+            assert.notEqual(at, 0);
+            bytes.fill(frame + 2, at, at + dynamicBytes);
+            assert.equal(gl('glUnmapBufferARB', GL.ARRAY_BUFFER), 1);
+            gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+            gl('glDrawArrays', GL.TRIANGLES, 0, dynamicBytes / 8);
+            // Vertices out of the program's own memory, written every frame.
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+            for (let vertex = 0; vertex < clientBytes / 8; vertex++)
+            {
+                view.setFloat32(0x200000 + vertex * 8, (vertex + frame) % 64, true);
+                view.setFloat32(0x200000 + vertex * 8 + 4, vertex % 64, true);
+            }
+            gl('glVertexPointer', 2, GL.FLOAT, 0, 0x200000);
+            gl('glDrawArrays', GL.TRIANGLES, 0, clientBytes / 8);
+            // The static buffer, drawn as it was.
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, still);
+            gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+            gl('glDrawArrays', GL.TRIANGLES, 0, 3 * 64);
+            gl('glDisableClientState', GL.VERTEX_ARRAY);
+            gl('glColor3f', floatBits(1), floatBits(1), floatBits(1));
+            await gl('wglSwapBuffers', 0x900d);
+            while (queued.length <= frame)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 0));
+            }
+            await queued[frame];
+            frameBytes.push(published() - before);
+        }
+        return { loadBytes, uploadedBytes: uploaded, frameBytes,
+            frameDataBytes: 2 * dynamicBytes + clientBytes,
+            shipped: channel?.shippedBytes() ?? {}, readsBy: channel?.readsBy() ?? {},
+            methods: channel?.methodBytes() ?? [] };
+    }
+    finally
+    {
+        gl('wglMakeCurrent', 0, 0);
+        for (const end of ends.splice(0))
+        {
+            end();
+        }
+    }
+}

@@ -308,6 +308,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      * to copy, which cost this thread a read of each whether or not it sent any.
      */
     const shipped = { buffers: 0, surfaces: 0, reads: 0, writes: 0, dynamic: 0, compared: 0 };
+    /**
+     * Of `reads`, the bytes by what the call read them for, where the recording
+     * says (`readsAs`): which of an API's calls carry the program's memory.
+     *
+     * @type {Record<string, number>}
+     */
+    const readsBy = {};
     /** The draw checks of the recordings over this channel (`checkDraws`). @type {(() => import('./draw-check.js').DrawCheckFigures)[]} */
     const drawChecks = [];
     /**
@@ -612,13 +619,21 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * A recording copied guest bytes into the batch.
          *
          * @param {import('./replay.js').ShippedKind} kind @param {number} bytes
+         * @param {string} [of]  for reads, what the call read them for
          */
-        shipped(kind, bytes){
+        shipped(kind, bytes, of){
             shipped[kind] += bytes;
+            if (kind === 'reads' && of !== undefined)
+            {
+                readsBy[of] = (readsBy[of] ?? 0) + bytes;
+            }
         },
 
         /** The guest bytes copied into the batches so far, by what copied them. */
         shippedBytes: ()=>({ ...shipped }),
+
+        /** Of the bytes the calls read (`shippedBytes().reads`), what they were read for. */
+        readsBy: ()=>({ ...readsBy }),
 
         /**
          * A recording's draw check (`checkDraws`), read for a report.
