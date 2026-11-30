@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import {
     FRAME_COLUMNS, FRAME_MIRROR, PHASE_PUBLISH_MS, PHASE_ROWS, PhaseKind, createProfiler,
 } from './profiler.js';
@@ -501,4 +502,26 @@ test('the recent frames\' guest and host time are averaged apart', ()=>{
     const snapshot = profiler.snapshot();
     assert.equal(snapshot.averageGuestMs, 30);
     assert.equal(snapshot.averageHostMs, 10);
+});
+
+test('the begin and end of a phase make next to nothing, its row in a shared table', async()=>{
+    // Tens of thousands of phases a second: four BigInt stores a phase into the
+    // shared table, and a sum by the kind's name into the frame, were most of
+    // the engine's garbage between frames of a program waiting on its threads.
+    const tables = {
+        frames: openTable(createTableMemory({ rows: 8, columns: FRAME_COLUMNS })),
+        phases: openTable(createTableMemory({ rows: PHASE_ROWS,
+            columns: ['name', 'kind', 'count', 'totalNs', 'selfNs', 'worstNs'] })),
+    };
+    // Fractions of a millisecond, as performance.now() reads.
+    const clock = new Float64Array(1);
+    const profiler = createProfiler({ now: ()=>(clock[0] += 0.125), tables, intern: ()=>1 });
+    profiler.beginFrame();
+    const bytes = await bytesPerCall(()=>{
+        profiler.begin('turn');
+        profiler.begin('guest', PhaseKind.GUEST);
+        profiler.end('guest');
+        profiler.end('turn');
+    });
+    assert.ok(bytes < 64, `${bytes} bytes for two phases`);
 });

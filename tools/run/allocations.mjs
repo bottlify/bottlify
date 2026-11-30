@@ -24,7 +24,9 @@
  * lives outside the JS heap (`tools/fixtures/allocation.mjs` reads those for
  * one function). A sampled figure is an estimate: the interval is the grain,
  * and a site under a few intervals a frame is noise. The fake GPU's own sites
- * (`fake-device.js`) are the stand-in's, not the engine's.
+ * (`fake-device.js`) are the stand-in's, not the engine's; it finishes what
+ * was submitted every millisecond, so the frame-latency bound holds the
+ * program as a browser's device does.
  */
 
 import { Session } from 'node:inspector/promises';
@@ -120,7 +122,13 @@ function collect(node, into, caller = '(root)'){
  * @param {Session} session @param {string} kind @param {number} frames
  */
 async function measure(session, kind, frames){
-    const gpu = createFakeDevice();
+    // A device that says when it finished (`workDone`), every millisecond all
+    // that was submitted: without it the frame-latency bound holds nothing, the
+    // program runs dozens of frames ahead and every frame makes its own arena,
+    // which no browser's device lets happen. No log of the calls (`quiet`): the
+    // stand-in's own garbage is not the engine's.
+    const gpu = createFakeDevice({ workDone: true, quiet: true });
+    const pace = setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const app = await createApp({ executable: BUILD[kind].build(frames),
@@ -147,6 +155,7 @@ async function measure(session, kind, frames){
     const calls = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge')
         ?.metrics?.calls;
     await app.dispose();
+    clearInterval(pace);
     if (code !== 0)
     {
         throw new Error(`${kind} ${frames} frames exited ${code}: ${divergences.slice(0, 3)}`);

@@ -250,11 +250,19 @@ export function createProfiler(options){
      * `children` is what the nested phases measured; `weighed` is that with
      * their weights, which is what the parent's row gives up.
      *
-     * @type {{ name: string, kind: string, startedAt: number, children: number,
-     *          weighed: number }[]}
+     * @type {{ name: string, kind: string, kindAt: number, startedAt: number,
+     *          children: number, weighed: number }[]}
      */
     const stack = [];
     let depth = 0;
+    /**
+     * The open frame's time by kind, in the order of `KINDS`, and what the
+     * timed phases stand for: added up here and put in the frame as it
+     * closes, since a sum by the kind's name into an object was a number
+     * boxed at every phase's end.
+     */
+    const openByKind = new Float64Array(KINDS.length);
+    const openSampled = new Float64Array(KINDS.length);
     /** @type {Map<string, PhaseRow>} */
     const rows = new Map();
     /** The rows whose figures changed since they last went to the table. @type {PhaseRow[]} */
@@ -395,12 +403,14 @@ export function createProfiler(options){
             let entry = stack[depth];
             if (!entry)
             {
-                entry = { name: '', kind: '', startedAt: 0, children: 0, weighed: 0 };
+                entry = { name: '', kind: '', kindAt: 0, startedAt: 0, children: 0, weighed: 0 };
                 stack[depth] = entry;
             }
             depth++;
             entry.name = name;
-            entry.kind = KINDS.includes(kind) ? kind : PhaseKind.HOST;
+            const kindAt = KINDS.indexOf(kind);
+            entry.kindAt = kindAt < 0 ? 0 : kindAt;
+            entry.kind = KINDS[entry.kindAt];
             entry.children = 0;
             entry.weighed = 0;
             entry.startedAt = now();
@@ -479,8 +489,8 @@ export function createProfiler(options){
             }
             if (open)
             {
-                open.byKind[entry.kind] += self;
-                open.sampled[entry.kind] += weighedSelf - self;
+                openByKind[entry.kindAt] += self;
+                openSampled[entry.kindAt] += weighedSelf - self;
                 if (elapsed > open.longest.ms)
                 {
                     open.longest.name = entry.name;
@@ -556,6 +566,8 @@ export function createProfiler(options){
                 slot.byKind[kind] = 0;
                 slot.sampled[kind] = 0;
             }
+            openByKind.fill(0);
+            openSampled.fill(0);
             slot.longest.name = '';
             slot.longest.ms = 0;
             slot.longestGuest.ms = 0;
@@ -577,6 +589,11 @@ export function createProfiler(options){
             const slot = open;
             open = null;
             const endedAt = now();
+            for (let at = 0; at < KINDS.length; at++)
+            {
+                slot.byKind[KINDS[at]] = openByKind[at];
+                slot.sampled[KINDS[at]] = openSampled[at];
+            }
             slot.ms = endedAt - slot.startedAt;
             slot.hostShare = slot.ms > 0 ? slot.byKind.host / slot.ms : 0;
             if (tables)
