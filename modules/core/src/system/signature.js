@@ -19,7 +19,9 @@
 const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
     'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
     '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'CY', 'CURRENCY', 'POINT', 'POINTL', 'SIZE',
-    'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN']);
+    'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
+    // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
+    'uint64', 'SteamAPICall_t', 'CSteamID', 'CGameID']);
 /** Floating types of eight bytes. */
 const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REFTIME']);
 /** Floating types of four bytes. */
@@ -408,7 +410,8 @@ const KIND_TYPES = [
     ['i32', ['INT', 'LONG', 'BOOL', 'int', 'long', 'HRESULT', 'NTSTATUS', 'LSTATUS', 'INT32',
         'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE']],
     ['u64', ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
-        'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE']],
+        'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64', 'SteamAPICall_t',
+        'CSteamID', 'CGameID']],
     ['i64', ['LONGLONG', 'INT64', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
         'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY']],
     ['f32', [...SINGLE]],
