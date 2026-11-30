@@ -17,7 +17,7 @@ const fakeKernel = ()=>{
         calls,
         kernel: {
             handles: {
-                resolve: (/** @type {number} */ handle, /** @type {string} */ type)=>{
+                resolve: (/** @type {number} */ handle, /** @type {string} */ type = 'event')=>{
                     if (handle !== 4)
                     {
                         throw new Error(`Invalid handle 0x${handle.toString(16)}`);

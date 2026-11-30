@@ -680,7 +680,7 @@ export function createWin32Module(){
              */
             const isMapped = address=>memory.find(address) !== undefined;
             const kernel = host.requireApi('kernel');
-            const eventSignals = createEventSignals(kernel, config?.divergence);
+            const eventSignals = createEventSignals(/** @type {any} */ (kernel), config?.divergence);
             const bridge = host.requireApi('bridge');
             const filesystem = host.requireApi('filesystem');
             const journal = host.requireApi('log');
