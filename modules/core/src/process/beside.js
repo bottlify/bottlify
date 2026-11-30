@@ -9,6 +9,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/functions.js';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
+import { noteBuffer } from '../system/buffers.js';
 import { CACHE_CALLS } from './run-cache.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
@@ -221,6 +222,10 @@ export function processesBeside(deps){
         }
         // Its calls in place are the run's cache's: room for a name, a few out at once.
         const memory = createLinkMemory(CACHE_CALLS);
+        noteBuffer({ layer: 'process', purpose: 'process link ring, to the worker' },
+            memory.a.out.data);
+        noteBuffer({ layer: 'process', purpose: 'process link ring, from the worker' },
+            memory.a.in.data);
         // Its classes, served to and from every other process of the run.
         const com = comHandlers(/** @type {any} */ (classTable), {
             call: (method, args)=>link.call('com', method, args),

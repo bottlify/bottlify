@@ -739,5 +739,7 @@ test('the buffers of a run whose program stands in a worker of its own list that
             listed.map(one=>[one.realm, one.purpose]))}`);
         assert.equal(new Set(listed.map(one=>one.realm)).size >= 2, true,
             'the engine\'s thread and the program\'s worker each under a name of its own');
+        assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
+            'every one named by its creation site');
         assert.equal(await running, 9);
     });
