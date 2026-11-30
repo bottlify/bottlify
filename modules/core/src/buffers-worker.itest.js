@@ -28,11 +28,17 @@ test('the buffers of a run whose program stands in a worker of its own list that
             code: ({ iat })=>[0x68, ...u32(4000), 0xff, 0x15, ...u32(iat('Sleep')),
                 0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
         });
-        // An overlay past its sections makes its file one the list takes.
-        const program = new Uint8Array(2 << 20);
-        program.set(built);
+        // The workers made after this one have the collector too.
+        setFlagsFromString('--expose-gc');
+        // An overlay past its sections makes its file one the list takes. Made
+        // by a call, so nothing here holds it once the run has it.
+        const made = ()=>{
+            const program = new Uint8Array(2 << 20);
+            program.set(built);
+            return program;
+        };
         const app = await createApp({
-            executable: program,
+            executable: made(),
             imagePath: 'C:\\alone.exe',
             concurrency: 2,
             watchBuffers: true,
@@ -43,7 +49,6 @@ test('the buffers of a run whose program stands in a worker of its own list that
         await new Promise(resolve=>setTimeout(resolve, 2000));
         // The runs of the tests before this one on the thread are gone, and
         // the buffers of their caches with them.
-        setFlagsFromString('--expose-gc');
         const gc = runInNewContext('gc');
         gc();
         await new Promise(resolve=>setTimeout(resolve, 50));
@@ -58,10 +63,9 @@ test('the buffers of a run whose program stands in a worker of its own list that
             'the engine\'s thread and the program\'s worker each under a name of its own');
         assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
             'every one named by its creation site');
+        // The program's image lies in its worker's memory, read there: neither
+        // the engine's thread nor the worker keeps the file it was started from.
         assert.deepEqual(listed.filter(one=>one.purpose === 'program file').map(one=>
-            [one.realm.replace(/\d+$/, ''), one.layer, one.bytes]).sort(), [
-            ['process worker of process ', 'loader', 2 << 20],
-            ['thread of process ', 'loader', 2 << 20],
-        ], 'the program\'s file, where its process runs and where the run started it');
+            [one.realm, one.bytes]), [], 'no file of the program is held anywhere');
         assert.equal(await running, 9);
     });

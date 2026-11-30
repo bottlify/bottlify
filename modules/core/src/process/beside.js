@@ -212,7 +212,7 @@ export function processesBeside(deps){
      *     libraries it knew
      */
     const runAcross = async(from, request, reach)=>{
-        const image = request.image
+        let image = request.image
             ?? await from.readImage(request.imagePath).catch(()=>null);
         if (!image)
         {
@@ -516,6 +516,10 @@ export function processesBeside(deps){
                         timeoutMs: runOptionsNow()?.timeoutMs,
                     },
                 }, [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []]);
+                // Sent: its image lies in its worker's memory from here, and the
+                // file is not kept here for the process's life (decision A13).
+                image = null;
+                request.image = undefined;
             });
         }
         finally
@@ -1165,7 +1169,15 @@ export function processesBeside(deps){
     const runRoot = async()=>{
         rootLibraries.value = [];
         startAcross({
-            readImage: async()=>options.executable,
+            // Handed over once, to the worker that builds the process from
+            // it: the engine's thread keeps no file of the program, whose
+            // image lies in that worker's memory (decision A13). A second ask
+            // finds none and the process is told not to have started.
+            readImage: async()=>{
+                const file = options.executable;
+                options.executable = undefined;
+                return file ?? null;
+            },
             // Half the output's arena: the rest is for what it starts.
             sound: ()=>lendSound(current(), 8 << 20),
         }, {

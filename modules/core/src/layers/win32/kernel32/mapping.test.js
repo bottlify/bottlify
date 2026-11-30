@@ -7,7 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { recordingGuest } from '../common/guest.fixture.js';
-import { createMappingFunctions, imageRefusal, imageSections, imageViewAt } from './mapping.js';
+import {
+    createMappingFunctions, imageRefusal, imageSections, imageViewAt, sectionImageInformation,
+} from './mapping.js';
 import { mapImage } from '../../loader/internal/image.js';
 import { imageKind } from '../../loader/internal/pe.js';
 import { imageWriteCopy, protectionWithin, sectionRights, viewProtection }
@@ -887,4 +889,22 @@ test('a view of an image at its base is the laid-out image itself; one moved is 
     assert.notEqual(moved, laid.bytes);
     assert.equal(dword(moved, 0x1010), 0x51000, 'moved there');
     assert.deepEqual(laid.bytes, before, 'and what the section keeps is as it was');
+});
+
+test('an image information is read from the headers in its mapping, as from its file', ()=>{
+    const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] },
+        code: ()=>[0x90] });
+    const laid = mapImage(file, undefined, { wide: true });
+    const read = (/** @type {number} */ rva, /** @type {number} */ length)=>
+        laid.bytes.subarray(rva, rva + length);
+    const whole = sectionImageInformation({ headers: file, size: file.length,
+        image: laid.image, read });
+    // What the mapping holds of the file: its first page, and no more.
+    const held = sectionImageInformation({ headers: laid.bytes.slice(0, laid.image.sizeOfHeaders),
+        size: file.length, image: laid.image, read });
+    assert.deepEqual(held, whole);
+    const view = new DataView(held.buffer);
+    assert.equal(view.getUint32(0, true), laid.base + laid.image.entryPointRva, 'entry');
+    assert.equal(view.getUint32(40, true), file.length, 'ImageFileSize');
+    assert.equal(view.getUint16(32, true), 0x014c, 'Machine');
 });

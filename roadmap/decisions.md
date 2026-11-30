@@ -86,14 +86,21 @@ convention is not verified by a test written against the same assumption. `Conve
 is kept, unused, only because a `msvcp` C++ runtime on the porting list genuinely needs it one day.
 *2026-09-07, `ea288f16`.*
 
-**A13. Withdrawn for libraries; the program's own file stays in host memory.** A library's
-resources are read where it lies in guest memory, as Windows reads them (`image-resources.js`),
-and a library drops its file and mapped copy once bound (`app.js`, `library.mapped = null`): no
-library keeps its file host-side. The program's file is still held for the run's life, once on
-each thread that starts or runs it: its process is started from it (`runRoot`'s `readImage`), and
-its headers (`sectionImageInformation`) and unbound import table (the PEB restore) are read from
-it again. `watchBuffers` lists it as `loader`, `program file` where it is a megabyte or more.
-*2026-09-07, `ea288f16`; withdrawn for libraries 2026-11-30.*
+**A13. Withdrawn: no image file stays on the host, the program's no more than a library's.** An
+image's resources, headers, import slots and exports are read where it lies in guest memory, as
+Windows reads them (`image-resources.js`, `sectionImageInformation` over the mapping's first page, the
+.NET header where it lies), and a library drops its file and mapped copy once bound (`app.js`,
+`library.mapped = null`). The program's file is handed once to the process that is built from it
+(`runRoot`'s `readImage`, the worker's start message), and dropped on both threads as the process is
+built: its import slots as the file left them are taken by the loader before it binds them
+(`load`'s `unbound`) and used once for the PEB/IAT restore, and the file's length, which a mapping
+does not hold, is kept as a number for NtQuerySection. What a mapping does not hold (a section's raw
+data past its virtual size, an overlay, the certificate table) is read from the file system when
+asked, never from a kept file. `watchBuffers` lists a program file only while it is held
+(`loader`, `program file`); a listing of it after the process is built is a copy kept. A second
+`run()` of the same root program finds none to hand over and says so (a divergence, `did not
+start`): one run, one process of the root.
+*2026-09-07, `ea288f16`; withdrawn for libraries 2026-11-30; for the program 2026-11-30.*
 
 **A15. `DllMain`'s third argument is 1 (only its non-nullness is contractual) for a program-import
 load, and would be NULL for `LoadLibrary`.** A real library's archive code built its hash table

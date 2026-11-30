@@ -24,7 +24,7 @@ import {
 } from './layers/graphics/webgpu/internal/compose.js';
 import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
 import {
-    DIR_EXPORT, imageKind, parseExportDirectory, parsePe, readExports, readImports, rvaToFileOffset,
+    DIR_EXPORT, imageKind, parseExportDirectory, parsePe, readExports, readImports,
 } from './layers/loader/internal/pe.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
@@ -2810,8 +2810,15 @@ async function buildApp(options){
     // directory's head has changed since; one the image could not hold is no
     // exports at all, said once.
     const ownImage = parsePe(options.executable, { wide: true });
-    imageInformation = ()=>sectionImageInformation({ file: options.executable, image: ownImage,
-        bytes: memory.readBytes(image.base, ownImage.sizeOfImage) });
+    // From the mapping, as Windows answers from the image it mapped: the
+    // headers on its first page, the .NET header where it lies. The file's
+    // length is the one thing the mapping does not hold, kept as a number.
+    const fileSize = options.executable.length;
+    const ownBytes = (/** @type {number} */ rva, /** @type {number} */ length)=>
+        memory.readBytes(image.base + rva,
+            Math.max(0, Math.min(length, ownImage.sizeOfImage - rva)));
+    imageInformation = ()=>sectionImageInformation({ image: ownImage, size: fileSize,
+        headers: ownBytes(0, ownImage.sizeOfHeaders), read: ownBytes });
     const ownDirectory = ownImage.directories[DIR_EXPORT];
     /** @type {({ head: string } & ReturnType<typeof exportTables>) | null} */
     let ownTable = null;
@@ -3256,14 +3263,11 @@ async function buildApp(options){
             // CSDVersion's UNICODE_STRING: its lengths and its buffer.
             [process.peb + fields.CSD_VERSION, 8],
         ].map(([at, size])=>[at, memory.readBytes(at, size), new Uint8Array(size)]);
-        for (const { entries } of readImports(options.executable, ownImage))
+        // As the file left each slot, taken by the loader before it bound them.
+        for (const { rva, value } of image.unbound)
         {
-            for (const { iatRva } of entries)
-            {
-                const offset = rvaToFileOffset(ownImage, iatRva);
-                held.push([image.base + iatRva, memory.readBytes(image.base + iatRva, 4),
-                    options.executable.slice(offset, offset + 4)]);
-            }
+            held.push([image.base + rva, memory.readBytes(image.base + rva, 4),
+                value.subarray(0, 4)]);
         }
         for (const [at, , before] of held)
         {
@@ -3306,6 +3310,10 @@ async function buildApp(options){
     // the process runs; held back until its first slice, it is the same work
     // in the same order, only seen when Windows would show it.
     kernel.beforeFirstSlice(holdLoaderState());
+    // Everything the program's file was read for is read: its image lies in
+    // the machine's memory, and what asks after it reads it there (decision
+    // A13). Not held for the process's life.
+    /** @type {any} */ (options).executable = undefined;
     // Its thread-local blocks are the ones the startup stub hands TlsSetValue.
     holdBlock(mainThread, process.createThreadBlock({
         id: mainThread.id,
@@ -3863,8 +3871,8 @@ export async function createApp(options){
     if (options.watchBuffers === true)
     {
         watchBuffers(`thread of process ${options.processId}`);
-        // Held for the run's life (decision A13): its process is started from
-        // it, and its import table and headers are read from it again.
+        // Listed while it is held, which is until its process has been built
+        // (decision A13): a listing of it after that is a copy kept.
         if (options.executable instanceof Uint8Array)
         {
             noteBuffer({ layer: 'loader', purpose: 'program file' }, options.executable.buffer);
@@ -4399,6 +4407,13 @@ export async function createApp(options){
             roomFrom: /** @type {NonNullable<typeof runCache>} */ (runCache).roomFrom,
             across: ()=>[...standingAcross], libraries: ()=>rootLibraries.value })
         : await build();
+    // A machine built here lies in memory, its image read from there from now
+    // on; one built in a worker was handed the file once (`runRoot`). The run
+    // holds no file of its program (decision A13).
+    if (!rootAcross)
+    {
+        /** @type {any} */ (options).executable = undefined;
+    }
     // What every process's devices present comes back from the run's
     // graphics worker to the machine that opened it; where no process stands
     // on this thread, the system takes those frames to the run's presenter.

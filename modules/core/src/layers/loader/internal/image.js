@@ -29,6 +29,8 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * @property {Uint8Array} file      The bytes it was read from; a directory that
  *                                  is read by file offset needs them.
  * @property {import('./pe.js').PeImage} image
+ * @property {{ rva: number, value: Uint8Array }[]} unbound  Each import's IAT
+ *                                  slot as the file left it, before binding.
  * @property {string[]} unresolved  Imports nothing claimed, as "dll!name".
  */
 
@@ -47,7 +49,23 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  */
 export function buildImage(file, { resolveImport, base, missing, wide = false, bits }){
     const mapped = mapImage(file, base, { wide, bits });
-    return { ...mapped, unresolved: bindImports(mapped, resolveImport, missing) };
+    // Taken before binding writes over them: what the file left in the IAT is
+    // in the mapping only until then.
+    const unbound = importSlots(mapped);
+    return { ...mapped, unbound, unresolved: bindImports(mapped, resolveImport, missing) };
+}
+
+/**
+ * Each import's IAT slot as the file left it, read from the mapped image
+ * before it is bound.
+ *
+ * @param {{ bytes: Uint8Array, file: Uint8Array, image: import('./pe.js').PeImage }} mapped
+ * @returns {{ rva: number, value: Uint8Array }[]}
+ */
+export function importSlots({ bytes, file, image }){
+    const width = image.bits === 64 ? 8 : 4;
+    return readImports(file, image).flatMap(({ entries })=>entries.map(({ iatRva })=>
+        ({ rva: iatRva, value: bytes.slice(iatRva, iatRva + width) })));
 }
 
 /**

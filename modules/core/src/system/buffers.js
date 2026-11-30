@@ -328,6 +328,10 @@ export function buffersListed(){
     {
         return [];
     }
+    // Where the engine was started to expose it (a test of what is held), a
+    // buffer nothing holds any more is collected first, so it is not listed
+    // as held for the time a collector takes to find it.
+    /** @type {any} */ (globalThis).gc?.();
     /** What the holders hold now, by buffer. @type {Map<object, BufferOwner>} */
     const held = new Map();
     for (const holder of holders)

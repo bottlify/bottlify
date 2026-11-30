@@ -131,7 +131,8 @@ const accessFor = page=>{
  *
  * @typedef {{ node: any, writable: boolean, size: number, attributes: number,
  *     writesFile?: boolean, protect?: number, maximum?: number,
- *     image?: { bytes: Uint8Array, file: Uint8Array,
+ *     image?: { bytes: Uint8Array, headers: Uint8Array, size: number,
+ *         read: (rva: number, length: number) => Uint8Array,
  *         image: import('../../loader/internal/pe.js').PeImage } }}
  *     Section
  *     `writesFile`: its views' writes reach the file, as a copy-on-write one's do not.
@@ -288,12 +289,19 @@ const COM_DESCRIPTOR = 14;
  * characteristics, machine, whether it holds code and how it is mapped -
  * from the file's own headers.
  *
- * @param {{ bytes: Uint8Array, file: Uint8Array,
+ * Only the file's headers are read, where they lie at the image's start, and
+ * the .NET header from the image where it lies: no file is held for it.
+ *
+ * @param {{ headers: Uint8Array, size: number,
+ *     read: (rva: number, length: number) => Uint8Array,
  *     image: import('../../loader/internal/pe.js').PeImage }} laid
+ *     `headers`: the image's first bytes, at least its headers (the file's
+ *     own up to them); `size`: the file's length, which the mapping does not
+ *     hold; `read`: bytes of the laid-out image by address from its base
  * @returns {Uint8Array}
  */
 export function sectionImageInformation(laid){
-    const { file, image, bytes } = laid;
+    const { headers: file, size: fileSize, image, read } = laid;
     const header = new DataView(file.buffer, file.byteOffset, file.byteLength);
     const coff = header.getUint32(0x3c, true) + 4;
     const optional = coff + 20;
@@ -306,11 +314,13 @@ export function sectionImageInformation(laid){
     // Truncated short of its directories, an optional header has no .NET one.
     const com = image.directories[COM_DESCRIPTOR];
     const cor = com && com.address !== 0 && com.size !== 0 ? com : null;
-    const corAt = cor && cor.size >= 72 && cor.address + 72 <= bytes.length ? cor.address : -1;
-    const corView = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const corFlags = corAt >= 0 ? corView.getUint32(corAt + 16, true) : 0;
-    const runtime = corAt >= 0
-        ? corView.getUint16(corAt + 4, true) * 0x10000 + corView.getUint16(corAt + 6, true) : 0;
+    const corBytes = cor && cor.size >= 72 && cor.address + 72 <= image.sizeOfImage
+        ? read(cor.address, 72) : null;
+    const corView = corBytes
+        ? new DataView(corBytes.buffer, corBytes.byteOffset, corBytes.byteLength) : null;
+    const corFlags = corView ? corView.getUint32(16, true) : 0;
+    const runtime = corView
+        ? corView.getUint16(4, true) * 0x10000 + corView.getUint16(6, true) : 0;
     const ilOnly = (corFlags & COMIMAGE_FLAGS.ilOnly) !== 0 && runtime >= 0x20005;
     const code = sizeOfCode !== 0 || image.entryPointRva !== 0 || flat
         || (image.sections.length === 1 && image.sections[0].executable);
@@ -338,7 +348,7 @@ export function sectionImageInformation(laid){
     out.setUint8(34, code ? 1 : 0);
     out.setUint8(35, flags);
     out.setUint32(36, cor ? 1 : 0, true); // LoaderFlags
-    out.setUint32(40, file.length, true);
+    out.setUint32(40, fileSize, true);
     out.setUint32(44, fileU32(optional + 64), true); // CheckSum
     return info;
 }
@@ -547,7 +557,7 @@ export function createMappingFunctions(host){
                 }
                 // Laid out by the loader, at the image's own base: each view
                 // is moved to where it lands (`imageViewAt`).
-                /** @type {{ bytes: Uint8Array, file: Uint8Array, image: any }} */
+                /** @type {{ bytes: Uint8Array, image: any }} */
                 let laid;
                 try
                 {
@@ -564,7 +574,13 @@ export function createMappingFunctions(host){
                 }
                 return { node, writable: false, size: laid.bytes.length,
                     ...asked !== 0 ? { maximum: asked } : {},
-                    attributes: SEC_FILE | SEC_IMAGE, image: laid, protect: page };
+                    // Its headers and length kept for NtQuerySection, not the
+                    // file: the laid bytes are the section's content.
+                    attributes: SEC_FILE | SEC_IMAGE, protect: page,
+                    image: { bytes: laid.bytes, image: laid.image, size: file.length,
+                        headers: file.slice(0, laid.image.sizeOfHeaders),
+                        read: (/** @type {number} */ rva, /** @type {number} */ count)=>
+                            laid.bytes.subarray(rva, rva + count) } };
             });
         }
         if (asked === 0 && length === 0)

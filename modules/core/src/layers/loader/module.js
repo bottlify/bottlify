@@ -223,7 +223,10 @@ export function createLoaderModule(){
                  * @param {string} [options.name]  Region name, for diagnostics.
                  * @param {32 | 64} [options.bits]  The process's machine; an image
                  *     of the other is refused (`parsePe`). i386 when not given.
-                 * @returns {{ base: number, entryPoint: number, unresolved: string[] }}
+                 * @returns {{ base: number, entryPoint: number, unresolved: string[],
+                 *     unbound: { rva: number, value: Uint8Array }[] }}
+                 *     `unbound`: each import's IAT slot as the file left it, for the
+                 *     caller that wants them once; the loader keeps no copy
                  */
                 load(file, { resolveImport, base, missing, name = 'image', bits = 32 }){
                     const image = buildImage(file, { resolveImport, base, missing, bits });
@@ -252,7 +255,7 @@ export function createLoaderModule(){
                         unresolved: image.unresolved,
                     };
                     loaded.push(record);
-                    return record;
+                    return { ...record, unbound: image.unbound };
                 },
 
                 /**
