@@ -667,7 +667,7 @@ export function createGraphicsModule(){
                     adoptMemory: (address, length)=>memory.adopt(address, length),
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
-                    holdPages: (address, length, until)=>memory.holdPages?.(address, length, until)
+                    holdPages: (address, length, until)=>memory.holdPages(address, length, until)
                         === true,
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.

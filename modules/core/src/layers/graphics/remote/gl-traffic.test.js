@@ -71,8 +71,8 @@ const STAGED = 512 << 10;
 /** @param {any} diagnostics */
 const keptOf = diagnostics=>({ store: diagnostics.keptTexels, held: diagnostics.heldTexels });
 
-test('a load the cache has no room for stages at most its in-flight limit, loses nothing and'
-    + ' draws every texture', async()=>{
+test('a load the cache has no room for goes to the device as it is given: nothing is left'
+    + ' undrawn for the cache, nothing is lost, every texture is drawn', async()=>{
     const refusing = {
         space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
             hold: ()=>null },
@@ -85,7 +85,8 @@ test('a load the cache has no room for stages at most its in-flight limit, loses
         texelCache: refusing });
     const { store, held } = keptOf(traffic.diagnostics);
     assert.ok(LOAD > 4 * STAGED, 'the load is far over the limit');
-    assert.ok(store.offered > 0 && store.deferred > 0, 'some staged, the rest waited');
+    // Each texture went up once the program went on to the next (`levelsGiven`).
+    assert.equal(store.offered, 0, 'no undrawn level waited for the cache');
     assert.ok(store.peakInFlightBytes <= STAGED, `${store.peakInFlightBytes} bytes in flight`);
     assert.ok(store.peakPlainBytes <= STAGED, `${store.peakPlainBytes} plain bytes in the store`);
     assert.equal(store.declined, store.offered, 'every refused offer went back to its level');
@@ -131,4 +132,19 @@ test('lent where they lie, a level\'s texels and buffer data leave the batches: 
     // The dynamic buffer's update is lent too; the mapped bytes and the client arrays are not.
     assert.ok(lent.frameBytes.every(bytes=>bytes < copied.frameBytes[0] - (32 << 10)),
         `${lent.frameBytes} against ${copied.frameBytes}`);
+});
+
+test('after a level\'s uploads, before any draw, the worker holds the texels of none of its'
+    + ' textures but the last one given, and the batches carried none', async()=>{
+    /** @type {any} */
+    let held = null;
+    const traffic = await glTraffic({ textures: 16, frames: 1, lend: true,
+        loaded: diagnostics=>{
+            held = diagnostics()?.heldTexels;
+        } });
+    // The last texture given, a DXT5 level, waits for the program to go on.
+    assert.equal(held.undrawnBytes, 0);
+    assert.ok(held.undrawn <= 1 && held.undrawnBlockBytes <= 256 * 256, JSON.stringify(held));
+    assert.equal(traffic.readsBy.texels ?? 0, 0);
+    assert.equal(traffic.readsBy.buffers ?? 0, 0);
 });

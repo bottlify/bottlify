@@ -75,6 +75,13 @@
  *           A level's RGBA texels read back from the device once what was
  *           recorded before has run (`gpu.js` readLevel): null where the device
  *           holds no such copy of it. Null in a build that draws on the processor.
+ * @property {((texture: import('./objects.js').TextureObject, alive: () => boolean) => void)
+ *             | null} [levelsGiven]
+ *           A texture's levels given or changed by the call: the device takes
+ *           them once the program goes on to another texture, swaps or draws
+ *           (`gpu.js` levelsGiven), so a level's bytes are not held here until a
+ *           draw. `alive` answers whether the texture is still the program's.
+ *           Null in a build that draws on the processor.
  * @property {((texture: import('./objects.js').TextureObject, face?: number) => void)
  *             | null} [generateMipmap]
  *           the levels below the base level made on the device from it, of

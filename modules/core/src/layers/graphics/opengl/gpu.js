@@ -1895,6 +1895,24 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * The texture the last levels were given to (`levelsGiven`), not yet on the device.
+     *
+     * @type {{ context: object, texture: import('./objects.js').TextureObject,
+     *     alive: () => boolean } | null}
+     */
+    let givenTexture = null;
+    /** The texture levels were last given to taken to the device, as a draw would. */
+    const uploadGiven = ()=>{
+        const given = givenTexture;
+        givenTexture = null;
+        if (given && !given.texture.view && given.texture.dirty.size > 0 && given.alive()
+            && drawables.has(given.context))
+        {
+            textureFor(given.texture, recordingOf(given.context));
+        }
+    };
+
+    /**
      * The GPU copy of a texture, uploaded or brought up to date for a command
      * of `recording`.
      *
@@ -5851,6 +5869,24 @@ export function createGpuRenderer(services){
 
         /** @param {object} context */
         attached: context=>drawables.has(context),
+
+        /**
+         * A texture's levels given or changed by a call (`kernel.levelsGiven`):
+         * the texture given before it, now done with, goes to the device, and
+         * the levels it let go of are not held here until a draw samples it.
+         * Levels given one after another to one texture go up together.
+         *
+         * @param {object} context @param {import('./objects.js').TextureObject} texture
+         * @param {() => boolean} alive
+         */
+        levelsGiven(context, texture, alive){
+            if (givenTexture?.texture !== texture)
+            {
+                uploadGiven();
+                givenTexture = { context, texture, alive };
+            }
+        },
+        uploadGiven,
 
         clear,
         blit,

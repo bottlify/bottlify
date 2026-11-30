@@ -24,7 +24,7 @@
 import { GL } from './constants.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
-    BUFFER_ROW, createTextureObject, isTextureComplete, levelKey, markDirty,
+    BUFFER_ROW, createTextureObject, isTextureComplete, levelKey, markDirty as markLevelDirty,
 } from './objects.js';
 import { createMatrixStacks } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
@@ -581,6 +581,22 @@ function createUnit(defaults){
  */
 export function installTextureCalls(context, kernel){
     const { enter, setError, record, setState, diverge, lose } = kernel;
+
+    /**
+     * A level's bytes given or changed: marked for the device copy, and the
+     * renderer told (`levelsGiven`), which takes them to the device once the
+     * program has gone on to another texture rather than holding them here
+     * until a draw samples it.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {number} key
+     * @param {import('./objects.js').DirtyRect | null} rect
+     */
+    const markDirty = (texture, key, rect)=>{
+        markLevelDirty(texture, key, rect);
+        kernel.levelsGiven?.(texture, ()=>(texture.name === 0
+            ? defaults.get(texture.target) === texture
+            : kernel.shareGroup().textures.objects.get(texture.name) === texture));
+    };
 
     /** @type {Map<number, import('./objects.js').TextureObject>} */
     const defaults = new Map(BIND_TARGETS.map(target=>[target,
