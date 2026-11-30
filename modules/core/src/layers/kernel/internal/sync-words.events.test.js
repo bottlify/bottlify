@@ -6,10 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EVENT_WORD, createEventWords } from './event-words.js';
+import { EVENT_WORD, createSyncWords } from './sync-words.js';
 import { EVENT_TAG, MIRROR, createEventMirror } from './event-mirror.js';
 import { createHandleTable } from './handles.js';
-import { createSyncObjects } from './sync.js';
+import { SyncKind, createSyncObjects } from './sync.js';
 
 const BASE = 0x1000;
 const TABLE = 0x10000;
@@ -24,6 +24,8 @@ function machine(){
     const words = new Map();
     const memory = {
         readU32: (/** @type {number} */ at)=>words.get(at) ?? 0,
+        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            void words.set(at, value >>> 0),
         /** @param {number} at @param {number} expected @param {number} value */
         compareExchangeU32: (at, expected, value)=>{
             const was = words.get(at) ?? 0;
@@ -34,14 +36,14 @@ function machine(){
             return was;
         },
     };
-    const events = createEventWords(memory);
+    const events = createSyncWords(memory, ()=>null);
     /** @type {any[]} */
     const blocked = [];
     const scheduler = {
         block: (/** @type {any} */ thread)=>void blocked.push(thread),
         wake(){}, addTimer: ()=>1, removeTimer(){},
     };
-    const sync = createSyncObjects({ scheduler, eventChanged(){}, eventWords: events });
+    const sync = createSyncObjects({ scheduler, eventChanged(){}, words: events });
     return { words, events, sync };
 }
 
@@ -52,7 +54,7 @@ test('an event made before there is room gets its word once there is, in its sta
         const manual = /** @type {any} */ (sync.createEvent({ manualReset: true }));
         assert.equal(auto.word, undefined);
         assert.equal(manual.word, undefined);
-        events.attach(BASE, 4);
+        events.attach(SyncKind.EVENT, BASE, 4);
         assert.equal(auto.word, BASE);
         assert.equal(words.get(BASE), EVENT_WORD.SIGNALLED, 'signalled, and the guest may take it');
         assert.equal(words.get(BASE + 4), EVENT_WORD.MANUAL, 'clear, manual-reset');
@@ -62,7 +64,7 @@ test('an event made before there is room gets its word once there is, in its sta
 test('the host reads what the guest left, keeps the word while a thread is queued, and gives it'
     + ' back in the state it left', ()=>{
     const { words, events, sync } = machine();
-    events.attach(BASE, 4);
+    events.attach(SyncKind.EVENT, BASE, 4);
     const event = /** @type {any} */ (sync.createEvent({ manualReset: true }));
     // The guest set it.
     words.set(BASE, EVENT_WORD.SIGNALLED | EVENT_WORD.MANUAL);
@@ -78,13 +80,14 @@ test('the host reads what the guest left, keeps the word while a thread is queue
     assert.equal(event.waiters.length, 0, 'released');
     assert.equal(words.get(BASE), EVENT_WORD.SIGNALLED | EVENT_WORD.MANUAL,
         'back to the guest, signalled');
-    assert.deepEqual(events.diagnostics(), { words: 1, slots: 4, hostKeeps: 0, detached: false,
+    assert.deepEqual(events.diagnostics().event, { words: 1, slots: 4, hostKeeps: 0,
+        detached: false,
         givenBack: 3, taken: 2 });
 });
 
 test('while the host keeps the word it writes there whether the event is signalled', ()=>{
     const { words, events, sync } = machine();
-    events.attach(BASE, 4);
+    events.attach(SyncKind.EVENT, BASE, 4);
     const event = /** @type {any} */ (sync.createEvent());
     // A thread waits for it with another event that stays clear: the set
     // cannot release it, and the event stays signalled with a waiter queued.
@@ -101,7 +104,7 @@ test('while the host keeps the word it writes there whether the event is signall
 
 test('an auto-reset event taken by the host goes clear in its word', ()=>{
     const { words, events, sync } = machine();
-    events.attach(BASE, 4);
+    events.attach(SyncKind.EVENT, BASE, 4);
     const event = /** @type {any} */ (sync.createEvent());
     words.set(BASE, EVENT_WORD.SIGNALLED);
     assert.equal(sync.poll(event, {}), 0, 'taken');
@@ -110,7 +113,7 @@ test('an auto-reset event taken by the host goes clear in its word', ()=>{
 
 test('an event another process holds has no word, nor one past the room', ()=>{
     const { events, sync } = machine();
-    events.attach(BASE, 1);
+    events.attach(SyncKind.EVENT, BASE, 1);
     const first = /** @type {any} */ (sync.createEvent());
     const second = /** @type {any} */ (sync.createEvent({ signalled: true }));
     assert.equal(first.word, BASE);
@@ -125,7 +128,7 @@ test('detached, the host takes every word the guest has and gives none back unti
     // Switched off as a program runs (`app.debug.handleWords(false)`): an event
     // the guest set at that moment stays set, now in the host's hands.
     const { words, events, sync } = machine();
-    events.attach(BASE, 4);
+    events.attach(SyncKind.EVENT, BASE, 4);
     const set = /** @type {any} */ (sync.createEvent());
     const clear = /** @type {any} */ (sync.createEvent({ manualReset: true }));
     words.set(BASE, EVENT_WORD.SIGNALLED);
@@ -149,7 +152,7 @@ test('a handle onto an event with a word names the word, and one onto another pr
     const mirror = createEventMirror((address, value)=>void table.set(address, value),
         object=>sync.owns(object));
     const handles = createHandleTable({ watch: mirror });
-    events.attach(BASE, 4);
+    events.attach(SyncKind.EVENT, BASE, 4);
     mirror.attach(TABLE, 1024, []);
     /** @param {number} handle */
     const wordOf = handle=>table.get(TABLE + (handle >>> 2) * 4) ?? MIRROR.NONE;
@@ -159,7 +162,7 @@ test('a handle onto an event with a word names the word, and one onto another pr
     // An event another kernel on this thread made, found here by its name: its
     // word is in that process's memory.
     const elsewhere = machine();
-    elsewhere.events.attach(BASE, 4);
+    elsewhere.events.attach(SyncKind.EVENT, BASE, 4);
     const theirs = /** @type {any} */ (elsewhere.sync.createEvent());
     assert.equal(theirs.word, BASE);
     assert.equal(wordOf(handles.open('event', theirs)), MIRROR.NONE);

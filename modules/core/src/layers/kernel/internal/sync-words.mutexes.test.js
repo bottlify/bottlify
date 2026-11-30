@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MUTEX_WORD, createMutexWords } from './mutex-words.js';
+import { MUTEX_WORD, createSyncWords } from './sync-words.js';
+import { SyncKind } from './sync.js';
 
 const BASE = 0x1000;
 
@@ -19,6 +20,8 @@ function machine(){
     const words = new Map();
     const memory = {
         readU32: (/** @type {number} */ at)=>words.get(at) ?? 0,
+        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            void words.set(at, value >>> 0),
         /** @param {number} at @param {number} expected @param {number} value */
         compareExchangeU32: (at, expected, value)=>{
             const was = words.get(at) ?? 0;
@@ -30,7 +33,7 @@ function machine(){
         },
     };
     const threads = [{ id: 0x2c }, { id: 0x30 }];
-    const mutexes = createMutexWords(memory,
+    const mutexes = createSyncWords(memory,
         id=>threads.find(thread=>thread.id === id) ?? null);
     /** A mutex as the kernel makes one. */
     const make = (/** @type {any} */ extra = {})=>{
@@ -46,7 +49,7 @@ test('a mutex made before there is room gets its word once there is, free, the g
     const { words, mutexes, make } = machine();
     const mutex = make();
     assert.equal(mutex.word, undefined);
-    mutexes.attach(BASE, 4);
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
     assert.equal(mutex.word, BASE);
     assert.equal(words.get(BASE), 0, 'free, and the guest may take it');
     assert.equal(mutex.hostKeeps, false);
@@ -54,7 +57,7 @@ test('a mutex made before there is room gets its word once there is, free, the g
 
 test('the host reads what the guest left and keeps the word until nobody waits', ()=>{
     const { words, threads, mutexes, make } = machine();
-    mutexes.attach(BASE, 4);
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
     const mutex = make();
     // The guest took it twice.
     words.set(BASE, (0x2c << MUTEX_WORD.OWNER_SHIFT) | 2);
@@ -75,7 +78,7 @@ test('the host reads what the guest left and keeps the word until nobody waits',
 
 test('an owner the host cannot find left it abandoned, which the host keeps to say', ()=>{
     const { words, mutexes, make } = machine();
-    mutexes.attach(BASE, 4);
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
     const mutex = make();
     words.set(BASE, (0x99 << MUTEX_WORD.OWNER_SHIFT) | 1);
     assert.equal(mutex.owner, null);
@@ -86,7 +89,7 @@ test('an owner the host cannot find left it abandoned, which the host keeps to s
 
 test('a count the word cannot carry, or a mutex another process holds, stays the host\'s', ()=>{
     const { words, threads, mutexes, make } = machine();
-    mutexes.attach(BASE, 4);
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
     const deep = make();
     deep.owner = threads[0];
     deep.recursion = MUTEX_WORD.RECURSION + 1;
@@ -94,12 +97,13 @@ test('a count the word cannot carry, or a mutex another process holds, stays the
     assert.ok(hostKeeps(words, deep.word));
     const shared = make({ remote: 7 });
     assert.equal(shared.word, undefined, 'no word at all');
-    assert.deepEqual(mutexes.diagnostics(), { words: 1, slots: 4, hostKeeps: 1, detached: false });
+    assert.deepEqual(mutexes.diagnostics().mutex, { words: 1, slots: 4, hostKeeps: 1,
+        detached: false, givenBack: 1, taken: 1 });
 });
 
 test('past the room, a mutex has no word and the host keeps it as before', ()=>{
     const { mutexes, make } = machine();
-    mutexes.attach(BASE, 1);
+    mutexes.attach(SyncKind.MUTEX, BASE, 1);
     const first = make();
     const second = make();
     assert.equal(first.word, BASE);
@@ -112,7 +116,7 @@ test('detached, the host takes every word the guest has and gives none back unti
     // Switched off as a program runs (`app.debug.handleWords(false)`): a mutex
     // the guest holds at that moment keeps its owner and count, now the host's.
     const { words, threads, mutexes, make } = machine();
-    mutexes.attach(BASE, 4);
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
     const held = make();
     const free = make();
     words.set(BASE, (0x30 << MUTEX_WORD.OWNER_SHIFT) | 3);
@@ -128,4 +132,14 @@ test('detached, the host takes every word the guest has and gives none back unti
     mutexes.reattach();
     assert.deepEqual([words.get(BASE), words.get(BASE + 4), words.get(made.word)], [0, 0, 0],
         'reattached: each back to the guest, free');
+});
+
+test('a mutex made before there is room, owned past what the word carries, is the host\'s once'
+    + ' it has its word: the guest does not find it free', ()=>{
+    const { words, threads, mutexes, make } = machine();
+    const deep = make({ owner: threads[0], recursion: MUTEX_WORD.RECURSION + 1 });
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
+    assert.equal(deep.word, BASE);
+    assert.ok(hostKeeps(words, BASE), 'the host keeps it, owned');
+    assert.deepEqual([deep.owner, deep.recursion], [threads[0], MUTEX_WORD.RECURSION + 1]);
 });

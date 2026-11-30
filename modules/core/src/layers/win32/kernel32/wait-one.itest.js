@@ -16,8 +16,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { EVENT_TAG, MIRROR, MUTEX_TAG } from '../../kernel/internal/event-mirror.js';
-import { EVENT_WORD } from '../../kernel/internal/event-words.js';
-import { MUTEX_WORD } from '../../kernel/internal/mutex-words.js';
+import { EVENT_WORD, MUTEX_WORD } from '../../kernel/internal/sync-words.js';
 import { EVENT_SLOTS, eventStateCode, releaseMutexCode, waitOneCode } from './wait-one.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 

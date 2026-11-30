@@ -24,7 +24,7 @@ import * as sources from './semaphore-guest.js';
 import { EVENT_SLOTS } from './wait-one.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { EVENT_TAG, MIRROR, MUTEX_TAG, SEMAPHORE_TAG } from '../../kernel/internal/event-mirror.js';
-import { SEMAPHORE_WORD } from '../../kernel/internal/semaphore-words.js';
+import { SEMAPHORE_WORD } from '../../kernel/internal/sync-words.js';
 
 /** The handle table, a few handles' worth, then the semaphores' words, then a previous count. */
 const TABLE = DATA;

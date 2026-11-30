@@ -10,7 +10,7 @@
  *
  * Each handle below SLOTS has a word in the kernel's table (`wait-one.js`); a
  * semaphore's is the address of its own two words with SEMAPHORE_TAG set
- * (`kernel/internal/semaphore-words.js`): its count, with HOST set while the
+ * (`kernel/internal/sync-words.js`): its count, with HOST set while the
  * host keeps it, and its maximum. A wait takes a count there with
  * `lock cmpxchg`, and a poll of a semaphore at zero times out there, whoever
  * keeps it; a release adds its counts there, the previous count written where

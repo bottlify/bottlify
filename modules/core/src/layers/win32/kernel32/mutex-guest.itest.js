@@ -6,7 +6,7 @@
 
 /**
  * Mutexes taken and released in the guest (`wait-one.js`, the kernel's
- * `mutex-words.js`) against the host's own, on one executor and on three.
+ * `sync-words.js`) against the host's own, on one executor and on three.
  *
  * Three threads add to a count that is no atomic word -- a load, a pause, a
  * store -- each holding a mutex, taken twice and given back twice, round

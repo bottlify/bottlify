@@ -6,7 +6,7 @@
 
 /**
  * Semaphores released and taken in the guest (`semaphore-guest.js`, the
- * kernel's `semaphore-words.js`) against the host's own: the gate of the
+ * kernel's `sync-words.js`) against the host's own: the gate of the
  * second path.
  *
  * Seeded random programs of creates (counts at and past their maximum, a

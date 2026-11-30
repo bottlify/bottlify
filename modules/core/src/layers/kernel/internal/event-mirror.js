@@ -44,13 +44,13 @@ export const MIRROR = Object.freeze({
 
 /**
  * A handle onto a mutex of this process has the address of the mutex's own
- * word (`mutex-words.js`) with these low bits set, which no event's word has:
+ * word (`sync-words.js`) with these low bits set, which no event's word has:
  * the guest's WaitForSingleObject and ReleaseMutex take and give it there.
  */
 export const MUTEX_TAG = 2;
 
 /**
- * A handle onto an event with a word of its own (`event-words.js`) has the
+ * A handle onto an event with a word of its own (`sync-words.js`) has the
  * word's address with this low bit set: the event is the word, and the guest
  * sets, resets and takes it there.
  */
@@ -58,7 +58,7 @@ export const EVENT_TAG = 1;
 
 /**
  * A handle onto a semaphore of this process has the address of the
- * semaphore's own words (`semaphore-words.js`) with both low bits set: the
+ * semaphore's own words (`sync-words.js`) with both low bits set: the
  * guest's WaitForSingleObject and ReleaseSemaphore take and add its counts there.
  */
 export const SEMAPHORE_TAG = 3;

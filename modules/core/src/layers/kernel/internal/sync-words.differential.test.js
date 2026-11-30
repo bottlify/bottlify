@@ -1,0 +1,386 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of one ownership protocol for every synchronisation word
+ * (`sync-words.js`): seeded programs of several guest threads -- each a node
+ * worker exchanging words of one shared memory with `Atomics`, as an executor
+ * does with `lock cmpxchg` -- answer alike, step by step, and leave every word
+ * alike, run over the words as they were before (`sync-words.before.fixture.js`)
+ * and over the protocol. A step is the guest's own (its read and its exchange
+ * apart, so the host or another thread can come between them: a lost race),
+ * or the host's: a call that crossed, a wait on several objects, a wait run
+ * out, a thread dying with a mutex in its word or in the host's hands, the
+ * guest's answers switched off and on.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
+import { SyncKind, WaitResult, createSyncObjects } from './sync.js';
+import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD, createSyncWords } from './sync-words.js';
+import { createEventWords, createMutexWords, createSemaphoreWords }
+    from './sync-words.before.fixture.js';
+
+const EVENTS = 0x100;
+const MUTEXES = 0x200;
+const SEMAPHORES = 0x300;
+const SLOTS = 16;
+const THREADS = 4;
+const SEEDS = 40;
+const STEPS = 400;
+
+/**
+ * A guest thread: told an operation on a word, it reads the word (`read`),
+ * and exchanges it as that read decided (`commit`), or both at once. It
+ * answers what the guest answers by itself, or `cross` where the call is the
+ * host's: a word the host keeps, a change the guest leaves to it; `lost` where
+ * the word changed between the two, which crosses too.
+ */
+const GUEST = `
+const { parentPort, workerData } = require('node:worker_threads');
+const words = new Uint32Array(workerData.buffer);
+const { E, M, S } = workerData;
+let plan = null;
+const decide = ({ kind, op, at, n, tid })=>{
+    const was = Atomics.load(words, at >>> 2);
+    const cas = (value, answer)=>({ at, was, value: value >>> 0, answer });
+    if (kind === 'event')
+    {
+        const signalled = (was & E.SIGNALLED) !== 0;
+        if (op === 'set')
+        {
+            return signalled ? { answer: 'done' } : (was & E.HOST) ? { answer: 'cross' }
+                : cas(was | E.SIGNALLED, 'done');
+        }
+        if (op === 'reset')
+        {
+            return !signalled ? { answer: 'done' } : (was & E.HOST) ? { answer: 'cross' }
+                : cas(was & ~E.SIGNALLED, 'done');
+        }
+        if (!signalled)
+        {
+            return { answer: op === 'poll' ? 'timeout' : 'cross' };
+        }
+        return (was & E.HOST) ? { answer: 'cross' }
+            : cas((was & E.MANUAL) ? was : was & ~E.SIGNALLED, 'object0');
+    }
+    if (kind === 'mutex')
+    {
+        if (was & M.HOST)
+        {
+            return { answer: 'cross' };
+        }
+        const owner = was >>> M.OWNER_SHIFT;
+        const count = was & M.RECURSION;
+        if (op === 'release')
+        {
+            return owner !== tid ? { answer: 'cross' }
+                : cas(count === 1 ? 0 : was - 1, 'released');
+        }
+        if (owner === 0)
+        {
+            return cas((tid << M.OWNER_SHIFT) | 1, 'object0');
+        }
+        return owner === tid && count < M.RECURSION ? cas(was + 1, 'object0') : { answer: 'cross' };
+    }
+    const count = was & S.COUNT;
+    if (op === 'release')
+    {
+        const maximum = Atomics.load(words, (at + 4) >>> 2);
+        return (was & S.HOST) || count + n > maximum ? { answer: 'cross' }
+            : cas(was + n, 'previous ' + count);
+    }
+    if (count === 0)
+    {
+        return { answer: op === 'poll' ? 'timeout' : 'cross' };
+    }
+    return (was & S.HOST) ? { answer: 'cross' } : cas(was - 1, 'object0');
+};
+const commit = ()=>{
+    const { at, was, value, answer } = plan;
+    plan = null;
+    if (value === undefined)
+    {
+        return answer;
+    }
+    return Atomics.compareExchange(words, at >>> 2, was, value) === was ? answer : 'lost';
+};
+parentPort.on('message', step=>{
+    if (step.phase !== 'commit')
+    {
+        plan = decide(step);
+    }
+    parentPort.postMessage(step.phase === 'read' ? 'read' : commit());
+});
+`;
+
+/** @param {number} seed */
+const random = seed=>()=>{
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+/**
+ * The words as they were: three tables, settled and switched in the order
+ * the kernel did.
+ *
+ * @param {any} memory @param {(id: number) => any} threadById
+ */
+const before = (memory, threadById)=>{
+    const tables = { [SyncKind.EVENT]: createEventWords(memory),
+        [SyncKind.MUTEX]: createMutexWords(memory, threadById),
+        [SyncKind.SEMAPHORE]: createSemaphoreWords(memory) };
+    const order = [tables.mutex, tables.event, tables.semaphore];
+    return {
+        /** @param {string} kind @param {number} at @param {number} count */
+        attach: (kind, at, count)=>/** @type {any} */ (tables)[kind].attach(at, count),
+        /** @param {any} object */
+        made: object=>/** @type {any} */ (tables)[object.kind]?.made(object),
+        settle: ()=>order.forEach(one=>one.settle()),
+        detach: ()=>order.forEach(one=>one.detach()),
+        reattach: ()=>order.forEach(one=>one.reattach()),
+    };
+};
+
+/**
+ * One seeded program over the words `which` makes: every answer, wake and
+ * word, in order.
+ *
+ * @param {number} seed @param {'before' | 'protocol'} which @param {Worker[]} guests
+ * @param {SharedArrayBuffer} buffer
+ */
+async function run(seed, which, guests, buffer){
+    const next = random(seed);
+    const pick = (/** @type {any[]} */ list)=>list[Math.floor(next() * list.length)];
+    /** Most waits run out some time; the rest wait for ever. */
+    const limit = ()=>(next() < 0.8 ? { deadline: 0 } : undefined);
+    const words = new Uint32Array(buffer);
+    words.fill(0);
+    const memory = {
+        readU32: (/** @type {number} */ at)=>Atomics.load(words, at >>> 2),
+        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            void Atomics.store(words, at >>> 2, value),
+        /** @param {number} at @param {number} expected @param {number} value */
+        compareExchangeU32: (at, expected, value)=>
+            Atomics.compareExchange(words, at >>> 2, expected, value),
+    };
+    /** @type {string[]} */
+    const trace = [];
+    let born = 0;
+    /** A thread on the guest `slot` runs: one that died there is followed by another. */
+    const birth = (/** @type {number} */ slot)=>({ name: `t${born}`, id: 4 + born++ * 4,
+        state: 'ready', waitResult: /** @type {number | null} */ (null), timed: false,
+        pending: /** @type {any} */ (null), suspendCount: 0, guest: guests[slot] });
+    const threads = guests.map((_, slot)=>birth(slot));
+    const threadById = (/** @type {number} */ id)=>threads.find(one=>one.id === id) ?? null;
+    const table = which === 'before' ? before(memory, threadById)
+        : createSyncWords(memory, threadById);
+    /** @type {((thread: any) => void) | null} */
+    let stopWaiting = null;
+    const scheduler = {
+        block: (/** @type {any} */ thread, /** @type {string} */ _, /** @type {any} */ timed)=>{
+            thread.state = 'blocked';
+            thread.timed = timed !== undefined;
+        },
+        wake: (/** @type {any} */ thread)=>{
+            thread.state = 'ready';
+            trace.push(`wake ${thread.name} ${thread.waitResult}`);
+            return true;
+        },
+        onTimeout: (/** @type {(thread: any) => void} */ stop)=>void (stopWaiting = stop),
+    };
+    const sync = createSyncObjects({ scheduler, eventChanged(){}, words: table });
+    /** @type {any[]} */
+    const objects = [];
+    const make = ()=>{
+        objects.push(sync.createEvent({ name: `auto${objects.length}` }),
+            sync.createEvent({ manualReset: true, signalled: next() < 0.5,
+                name: `manual${objects.length}` }),
+            sync.createMutex({ name: `mutex${objects.length}` }),
+            sync.createSemaphore({ initial: Math.floor(next() * 3), maximum: 3,
+                name: `semaphore${objects.length}` }));
+    };
+    // Some made before there is room for their words, some after.
+    make();
+    table.attach(SyncKind.EVENT, EVENTS, SLOTS);
+    table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
+    table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
+    make();
+    let detached = false;
+
+    /** @param {any} thread @param {any} step */
+    const ask = async(thread, step)=>{
+        thread.guest.postMessage(step);
+        const [answer] = await once(thread.guest, 'message');
+        return answer;
+    };
+    /** The host's answer to a call that crossed. @param {any} thread @param {any} call */
+    const host = (thread, call)=>{
+        const { object, op, n } = call;
+        switch (op)
+        {
+            case 'set':
+                return `woke ${sync.setEvent(object).map(one=>one.name).join(',')}`;
+            case 'reset':
+                sync.resetEvent(object);
+                return 'done';
+            case 'poll':
+                return sync.poll(object, thread) ?? 'timeout';
+            case 'wait':
+                return sync.wait(object, thread, limit()) ?? 'blocked';
+            default:
+                if (object.kind === SyncKind.MUTEX)
+                {
+                    return sync.releaseMutex(object, thread) ? 'released' : 'not owner';
+                }
+                // ReleaseSemaphore refuses a release past the maximum before it asks.
+                return object.count + n > object.maximum ? 'past the maximum'
+                    : `previous ${sync.releaseSemaphore(object, n)}`;
+        }
+    };
+    /** @param {any} thread */
+    const finish = async thread=>{
+        const call = thread.pending;
+        thread.pending = null;
+        const answer = await ask(thread, { phase: 'commit' });
+        trace.push(`${thread.name} ${call.op} ${call.object.name}: guest ${answer}`
+            + (answer === 'cross' || answer === 'lost' ? ` host ${host(thread, call)}` : ''));
+    };
+
+    for (let step = 0; step < STEPS; step++)
+    {
+        const ready = threads.filter(one=>one.state === 'ready');
+        const halfway = ready.filter(one=>one.pending !== null);
+        const free = ready.filter(one=>one.pending === null);
+        const timed = threads.filter(one=>one.state === 'blocked' && one.timed);
+        // Where every thread waits, the clock is all that moves.
+        const roll = ready.length === 0 ? 0.4 : next();
+        if (halfway.length > 0 && roll < 0.35)
+        {
+            await finish(pick(halfway));
+        }
+        else if (roll < 0.42 && timed.length > 0)
+        {
+            const thread = pick(timed);
+            /** @type {any} */ (stopWaiting)(thread);
+            thread.state = 'ready';
+            trace.push(`${thread.name} ran out: ${thread.waitResult ?? WaitResult.TIMEOUT}`);
+        }
+        else if (roll < 0.45 && free.length > 0)
+        {
+            // Its mutexes the host saw it take are abandoned now; those in
+            // their words, when the host next reads them.
+            const thread = pick(free);
+            thread.state = 'dead';
+            threads[threads.indexOf(thread)] = birth(guests.indexOf(thread.guest));
+            const seen = next() < 0.5;
+            if (seen)
+            {
+                sync.abandonMutexesOwnedBy(thread);
+            }
+            trace.push(`${thread.name} died${seen ? ', seen' : ''}`);
+        }
+        else if (roll < 0.48)
+        {
+            detached = !detached;
+            if (detached)
+            {
+                table.detach();
+            }
+            else
+            {
+                table.reattach();
+            }
+            trace.push(detached ? 'detached' : 'reattached');
+        }
+        else if (roll < 0.56 && free.length > 0)
+        {
+            const thread = pick(free);
+            const set = [...new Set([pick(objects), pick(objects), pick(objects)])];
+            const all = next() < 0.4;
+            const limited = limit();
+            const answer = all ? sync.waitAll(set, thread, limited)
+                : sync.waitAny(set, thread, limited);
+            trace.push(`${thread.name} wait ${all ? 'all' : 'any'} of`
+                + ` ${set.map(one=>one.name).join(',')}: ${JSON.stringify(answer) ?? 'blocked'}`);
+        }
+        else if (roll < 0.57)
+        {
+            make();
+            trace.push('made four more');
+        }
+        else if (free.length > 0)
+        {
+            const thread = pick(free);
+            const object = pick(objects);
+            const op = pick(object.kind === SyncKind.EVENT ? ['set', 'reset', 'poll', 'wait']
+                : ['release', 'poll', 'wait', 'wait']);
+            const n = 1 + Math.floor(next() * 2);
+            thread.pending = { object, op, n };
+            if (typeof object.word !== 'number')
+            {
+                // No word: every call is the host's.
+                thread.pending = null;
+                trace.push(`${thread.name} ${op} ${object.name}:`
+                    + ` host ${host(thread, { object, op, n })}`);
+                continue;
+            }
+            await ask(thread, { phase: 'read', kind: object.kind, op, at: object.word, n,
+                tid: thread.id });
+            if (next() < 0.6)
+            {
+                await finish(thread);
+            }
+        }
+    }
+    trace.push(`words ${Array.from(words.subarray(EVENTS >>> 2, (SEMAPHORES >>> 2) + SLOTS * 2))
+        .map(one=>one.toString(16)).join(' ')}`);
+    for (const object of objects)
+    {
+        trace.push(`${object.name}: ${JSON.stringify({ signalled: object.signalled,
+            owner: object.owner?.name, recursion: object.recursion, abandoned: object.abandoned,
+            count: object.count, waiters: object.waiters?.map((/** @type {any} */ one)=>one.name),
+            word: object.word, hostKeeps: object.hostKeeps })}`);
+    }
+    return trace;
+}
+
+test('seeded programs of several guest threads answer alike, and leave every word alike, over the'
+    + ' words as they were and over one ownership protocol', async()=>{
+    const buffer = new SharedArrayBuffer(0x1000);
+    const guests = Array.from({ length: THREADS }, ()=>new Worker(GUEST, { eval: true,
+        workerData: { buffer, E: EVENT_WORD, M: MUTEX_WORD, S: SEMAPHORE_WORD } }));
+    try
+    {
+        /** What the programs reached, that a gate which never came there would not prove. */
+        const reached = { lostRaces: 0, crossings: 0, guestAnswers: 0, abandoned: 0, waitAll: 0 };
+        for (let seed = 1; seed <= SEEDS; seed++)
+        {
+            const was = await run(seed, 'before', guests, buffer);
+            const now = await run(seed, 'protocol', guests, buffer);
+            assert.deepEqual(now, was, `seed ${seed}`);
+            const text = now.join('\n');
+            reached.crossings += (text.match(/guest cross host/g) ?? []).length;
+            reached.lostRaces += (text.match(/guest lost host/g) ?? []).length;
+            reached.guestAnswers += (text.match(/guest (?!cross|lost)/g) ?? []).length;
+            const abandoned = new RegExp(`(: |wake \\S+ )${WaitResult.ABANDONED}\\b`, 'g');
+            reached.abandoned += (text.match(abandoned) ?? []).length;
+            reached.waitAll += (text.match(/wait all/g) ?? []).length;
+        }
+        for (const [what, count] of Object.entries(reached))
+        {
+            assert.ok(count > 0, `the programs never reached ${what}`);
+        }
+    }
+    finally
+    {
+        await Promise.all(guests.map(one=>one.terminate()));
+    }
+});

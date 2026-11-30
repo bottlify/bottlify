@@ -93,23 +93,14 @@ export function signalledNow(object){
  * @param {(event: any) => void} [options.eventChanged]  told each time an
  *     event's signalled state is written, for the words the guest reads it by
  *     (`event-mirror.js`)
- * @param {{ made: (mutex: any) => void, settle: () => void,
- *     detach?: () => void } | null} [options.mutexWords]
- *     The words the guest takes and releases mutexes by (`mutex-words.js`): told of
- *     each mutex made, and asked after every call here and every wait run out to
- *     hand back to the guest the words of mutexes nobody waits for
- * @param {{ made: (event: any) => void, settle: () => void,
- *     detach?: () => void } | null} [options.eventWords]
- *     The words the guest sets, resets and takes events by (`event-words.js`), as
- *     `mutexWords` for mutexes
- * @param {{ made: (semaphore: any) => void, settle: () => void,
- *     detach?: () => void } | null}
- *     [options.semaphoreWords]  The words the guest releases and takes
- *     semaphores by (`semaphore-words.js`), the same way
+ * @param {{ made: (object: any) => void, settle: () => void,
+ *     detach?: () => void } | null} [options.words]
+ *     The words the guest answers events, mutexes and semaphores by
+ *     (`sync-words.js`): told of each object made, and asked after every call
+ *     here and every wait run out to hand back to the guest the words of
+ *     objects nobody is queued on
  */
-export function createSyncObjects({ scheduler, remote = null, eventChanged, mutexWords = null,
-    eventWords = null, semaphoreWords = null })
-{
+export function createSyncObjects({ scheduler, remote = null, eventChanged, words = null }){
     /** @type {any[]} */
     const objects = [];
     /** The same, to ask of one whether it was made here (`owns`). @type {WeakSet<any>} */
@@ -215,9 +206,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
         }
         thread.queuedOn = null;
         thread.waitSet = null;
-        mutexWords?.settle();
-        eventWords?.settle();
-        semaphoreWords?.settle();
+        words?.settle();
     };
     scheduler.onTimeout?.(stopWaiting);
 
@@ -333,17 +322,13 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
         {
             case SyncKind.EVENT:
                 plain('signalled');
-                delete object.heldSignalled;
                 break;
             case SyncKind.MUTEX:
                 plain('owner');
                 plain('recursion');
-                delete object.heldOwner;
-                delete object.heldRecursion;
                 break;
             case SyncKind.SEMAPHORE:
                 plain('count');
-                delete object.heldCount;
                 break;
             case SyncKind.TIMER:
                 // Its clock was this process's: it comes due no more.
@@ -355,6 +340,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
                 break;
         }
         delete object.word;
+        delete object.held;
         delete object.hostKeeps;
     };
 
@@ -677,7 +663,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
             objects.push(object);
             made.add(object);
             created[SyncKind.EVENT]++;
-            eventWords?.made(object);
+            words?.made(object);
             return object;
         },
 
@@ -690,7 +676,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
             objects.push(object);
             made.add(object);
             created[SyncKind.MUTEX]++;
-            mutexWords?.made(object);
+            words?.made(object);
             return object;
         },
 
@@ -712,7 +698,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
             objects.push(object);
             made.add(object);
             created[SyncKind.SEMAPHORE]++;
-            semaphoreWords?.made(object);
+            words?.made(object);
             return object;
         },
 
@@ -1152,8 +1138,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
          * This process is gone: every object it made is left as it stands,
          * an object of no process. Another process of the run may still hold
          * one (by name, or a handle duplicated into it), and an object kept
-         * its state in this process's guest memory (`event-words.js` and the
-         * like) and reached its threads and its scheduler: through it a gone
+         * its state in this process's guest memory (`sync-words.js`)
+         * and reached its threads and its scheduler: through it a gone
          * process's whole machine stayed alive, and its memory, handed to the
          * next process built, would have been written by the object. Its
          * threads also leave every queue they are in, another process's too.
@@ -1162,9 +1148,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
          * @param {Iterable<any>} threads  this process's threads
          */
         settleAll(ours, threads){
-            mutexWords?.detach?.();
-            eventWords?.detach?.();
-            semaphoreWords?.detach?.();
+            words?.detach?.();
             for (const thread of threads)
             {
                 for (const object of thread.queuedOn ?? [])
@@ -1246,8 +1230,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
 
     // Every call here may have taken a mutex's, an event's or a semaphore's word
     // for the host; each hands back those nobody waits for once it is done
-    // (`mutex-words.js`, `event-words.js`, `semaphore-words.js`).
-    if (mutexWords !== null || eventWords !== null || semaphoreWords !== null)
+    // (`sync-words.js`).
+    if (words !== null)
     {
         for (const [name, call] of Object.entries(api))
         {
@@ -1261,9 +1245,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, mute
                     }
                     finally
                     {
-                        mutexWords?.settle();
-                        eventWords?.settle();
-                        semaphoreWords?.settle();
+                        words?.settle();
                     }
                 };
             }

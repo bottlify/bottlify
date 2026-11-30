@@ -13,7 +13,7 @@ import { imm32 } from '../../../system/x86.js';
  *
  * Each handle below EVENT_SLOTS has a word in the kernel's table. An event's
  * is the address of the event's own word with EVENT_TAG set
- * (`kernel/internal/event-words.js`): a signalled one is taken there with
+ * (`kernel/internal/sync-words.js`): a signalled one is taken there with
  * `lock cmpxchg` (an auto-reset event goes clear, a manual-reset one stays
  * signalled), a poll -- a zero timeout -- of one that is not times out there,
  * and SetEvent and ResetEvent change it there; while the host keeps the word
@@ -25,7 +25,7 @@ import { imm32 } from '../../../system/x86.js';
  * a poll of one that is not signalled times out here, and SetEvent of a
  * signalled one or ResetEvent of one that is not changes nothing and answers
  * here. A mutex's word is the address of the mutex's own word with MUTEX_TAG
- * set (`kernel/internal/mutex-words.js`): a free mutex, or one the caller owns
+ * set (`kernel/internal/sync-words.js`): a free mutex, or one the caller owns
  * already, is taken there with `lock cmpxchg`, and one the caller owns given
  * back the same way. Everything else goes to the host as the call was made: a
  * timeout to wait, an event or a mutex the host keeps, a mutex another thread
@@ -111,12 +111,12 @@ import { imm32 } from '../../../system/x86.js';
  */
 export const EVENT_SLOTS = 0x4000;
 
-/** Mutexes with a word of their own (`mutex-words.js`): 64 KiB of them. */
+/** Mutexes with a word of their own (`sync-words.js`): 64 KiB of them. */
 export const MUTEX_SLOTS = 0x4000;
 
 /**
- * Events with a word of their own (`event-words.js`) and semaphores with two
- * (`semaphore-words.js`) share one 64 KiB table, the semaphores' at its end:
+ * Events with a word of their own and semaphores with two (`sync-words.js`)
+ * share one 64 KiB table, the semaphores' at its end:
  * the process's arena gives up nothing more for the semaphores, and a game
  * that fills it to the last aligned block finds it as before.
  */
@@ -142,7 +142,7 @@ const TEB_THREAD_ID = 0x24;
 const TEB_LAST_ERROR = 0x34;
 const ERROR_INVALID_HANDLE = 6;
 
-/** An event's own word (`event-words.js`): its state, past which the host keeps it. */
+/** An event's own word (`sync-words.js`): its state, past which the host keeps it. */
 const SIGNALLED = 0x1;
 const MANUAL = 0x2;
 const GUEST_STATES = SIGNALLED | MANUAL;
