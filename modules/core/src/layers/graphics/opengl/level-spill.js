@@ -48,7 +48,7 @@ export function createLevelSpill({ store, kinds }){
     // the next `forget` let them go.
     let names = 0;
     const counts = { levels: 0, bytes: 0, blockBytes: 0, back: 0, backBytes: 0, inPlace: 0,
-        forgotten: 0 };
+        forgotten: 0, deferred: 0, declined: 0 };
     /** The texture each key waiting in the store is a level of, for `forget`. @type {Map<string, object>} */
     const spilledOf = new Map();
 
@@ -116,7 +116,19 @@ export function createLevelSpill({ store, kinds }){
                     continue;
                 }
                 const key = String(++names);
-                store.put(key, bytes);
+                // Over the store's in-flight limit the level stays as it is and is
+                // offered again at the next pass; the cache giving it no room hands
+                // the bytes back, the level its own again.
+                if (!store.offer(key, bytes, back=>{
+                    plain(image, kind.property, kind.made(back, was?.format ?? 0));
+                    kind.names.delete(image);
+                    spilledOf.delete(key);
+                    counts.declined++;
+                }))
+                {
+                    counts.deferred++;
+                    continue;
+                }
                 counts.levels++;
                 counts.bytes += bytes.byteLength;
                 counts.blockBytes += kind.property === 'compressed' ? bytes.byteLength : 0;

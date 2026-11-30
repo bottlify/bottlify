@@ -33,6 +33,7 @@ const floatBits = value=>{
 
 /**
  * @typedef {Object} Traffic
+ * @property {any} diagnostics       the device's, read after the last frame (`gpu.keptTexels`)
  * @property {number} loadBytes        batch bytes the load published
  * @property {number} uploadedBytes    the texels and buffer data the load uploaded
  * @property {number[]} frameBytes     batch bytes each frame published
@@ -50,13 +51,17 @@ const floatBits = value=>{
  * @param {number} [options.stillBytes]  the static buffer's bytes
  * @param {boolean} [options.remote]  false: the contexts draw themselves, no worker
  * @param {() => void | Promise<void>} [options.loaded]  told when the load is published
+ * @param {import('../internal/texel-store.js').TexelCache | null} [options.texelCache]  where the
+ *     played device's levels no draw needs yet wait: the run's cache, whatever its ceiling
+ * @param {number} [options.idleSwaps]  frames swapped between the load and the first draw, so
+ *     the device's periodic spill (`SPILL_SWAPS`) finds the whole load undrawn
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, shared = true, stillBytes = 1 << 20, remote = true,
-        loaded = undefined, drawn = undefined } = options;
+        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0 } = options;
     const size = 64 << 20;
     const bytes = new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
     const view = new DataView(bytes.buffer);
@@ -71,6 +76,8 @@ export async function glTraffic(options = {}){
     let sender = null;
     /** @type {PromiseLike<unknown>[]} */
     const queued = [];
+    /** @type {any} */
+    let playedSide = null;
     const opengl = createOpengl({
         guest: portOver(bytes),
         scratch: { allocate: (/** @type {number} */ length)=>{
@@ -93,7 +100,10 @@ export async function glTraffic(options = {}){
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
             const rings = { calls: createRingMemory(CALLS_BYTES),
                 replies: createRingMemory(REPLIES_BYTES) };
-            const played = playedOpengl(factory, { ...services,
+            const played = playedOpengl(made=>{
+                playedSide = factory(made);
+                return playedSide;
+            }, { ...services, texelCache,
                 writeBack: services.guest.setBytes });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const made = createSender({ rings });
@@ -130,6 +140,9 @@ export async function glTraffic(options = {}){
         {
             const name = view.getUint32(0x3000 + index * 4, true);
             gl('glBindTexture', GL.TEXTURE_2D, name);
+            // One level only: a mipmapped filter would leave the texture incomplete, and a
+            // draw samples nothing of an incomplete texture, so no level would reach the device.
+            gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
             bytes.fill(index + 1, staging, staging + 256 * 256 * 4);
             if (index % 2 === 0)
             {
@@ -161,6 +174,18 @@ export async function glTraffic(options = {}){
         gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
         const loadBytes = published();
         await loaded?.();
+
+        for (let swap = 0; swap < idleSwaps; swap++)
+        {
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+            await gl('wglSwapBuffers', 0x900d);
+            while (queued.length <= swap)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 0));
+            }
+            await queued[swap];
+        }
+        const settled = queued.length;
 
         const clientBytes = 3 * 8 * 1024;
         /** @type {number[]} */
@@ -208,15 +233,16 @@ export async function glTraffic(options = {}){
             gl('glDisableClientState', GL.VERTEX_ARRAY);
             gl('glColor3f', floatBits(1), floatBits(1), floatBits(1));
             await gl('wglSwapBuffers', 0x900d);
-            while (queued.length <= frame)
+            while (queued.length <= settled + frame)
             {
                 await new Promise(resolve=>setTimeout(resolve, 0));
             }
-            await queued[frame];
+            await queued[settled + frame];
             frameBytes.push(published() - before);
         }
         await drawn?.();
-        return { loadBytes, uploadedBytes: uploaded, frameBytes,
+        const diagnostics = playedSide?.diagnostics();
+        return { diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
             shipped: channel?.shippedBytes() ?? {}, readsBy: channel?.readsBy() ?? {},
             methods: channel?.methodBytes() ?? [] };

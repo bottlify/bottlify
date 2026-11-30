@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { glTraffic } from './gl-traffic.fixture.js';
 import { glReadsAs } from './opengl.js';
+import { openRunCache } from '../../../process/run-cache.js';
+import { channelSpace } from '../../cache/module.js';
 
 /** What the fixture's load and frames read of the program's memory, by kind. */
 const TEXTURES = 4;
@@ -60,4 +62,58 @@ test('what a GL call reads for is named by its kind', ()=>{
     assert.equal(glReadsAs('glCallLists'), 'arrays');
     assert.equal(glReadsAs('glShaderSourceARB'), 'programs');
     assert.equal(glReadsAs('glLightfv'), 'other');
+});
+
+/** What the load of 16 levels (2.5 MB) hands the device's store, the cache's ceiling under a level. */
+const LOAD = 8 * (RGBA_LEVEL + DXT5_LEVEL);
+const STAGED = 512 << 10;
+
+/** @param {any} diagnostics */
+const keptOf = diagnostics=>({ store: diagnostics.keptTexels, held: diagnostics.heldTexels });
+
+test('a load the cache has no room for stages at most its in-flight limit, loses nothing and'
+    + ' draws every texture', async()=>{
+    const refusing = {
+        space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
+            hold: ()=>null },
+        ask: async()=>false,
+        put: ()=>false,
+        forgo: ()=>{},
+        inFlightLimit: STAGED,
+    };
+    const traffic = await glTraffic({ textures: 16, frames: 2, idleSwaps: 60,
+        texelCache: refusing });
+    const { store, held } = keptOf(traffic.diagnostics);
+    assert.ok(LOAD > 4 * STAGED, 'the load is far over the limit');
+    assert.ok(store.offered > 0 && store.deferred > 0, 'some staged, the rest waited');
+    assert.ok(store.peakInFlightBytes <= STAGED, `${store.peakInFlightBytes} bytes in flight`);
+    assert.ok(store.peakPlainBytes <= STAGED, `${store.peakPlainBytes} plain bytes in the store`);
+    assert.equal(store.declined, store.offered, 'every refused offer went back to its level');
+    assert.equal(store.lost, 0);
+    assert.equal(held.undrawn, 0, 'every texture reached the device');
+});
+
+test('a load into a cache with a ceiling under a level stays within the in-flight limit and'
+    + ' draws every texture', async()=>{
+    const run = await openRunCache({ budget: 128 << 10 });
+    /** @type {ReturnType<typeof channelSpace> | null} */
+    let names = null;
+    const joined = run.join(message=>names?.adopt(message));
+    names = channelSpace(joined, run.serve('texels'));
+    try
+    {
+        const traffic = await glTraffic({ textures: 16, frames: 2, idleSwaps: 60,
+            texelCache: { ...names, ask: names.ask, put: names.put, forgo: names.forgo,
+                space: names.space, inFlightLimit: STAGED } });
+        const { store, held } = keptOf(traffic.diagnostics);
+        assert.ok(store.peakInFlightBytes <= STAGED, `${store.peakInFlightBytes} bytes in flight`);
+        assert.ok(store.peakPlainBytes <= STAGED, `${store.peakPlainBytes} plain bytes`);
+        assert.equal(store.lost, 0);
+        assert.equal(held.undrawn, 0, 'every texture reached the device');
+    }
+    finally
+    {
+        await names.close();
+        run.close();
+    }
 });

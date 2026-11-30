@@ -190,3 +190,33 @@ test('a body refused room, or with no cache under it, is a loss, said and counte
         assert.deepEqual(said, ['loss'], `cache: ${cache !== null}`);
     }
 });
+
+test('an offer over the in-flight limit is not taken, and one the cache refuses goes back to'
+    + ' its owner: nothing lost, no zeros', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    const refusing = {
+        space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
+            hold: ()=>null },
+        ask: async()=>false,
+        put: ()=>false,
+        forgo: ()=>{},
+        inFlightLimit: 2 * KEPT_FROM,
+    };
+    const store = createTexelStore({ cache: refusing,
+        divergence: (_detail, severity)=>said.push(severity) });
+    /** @type {Uint8Array[]} */
+    const back = [];
+    const kept = [1, 2, 3].map(seed=>bytesOf(KEPT_FROM, seed));
+    const taken = kept.map((bytes, at)=>store.offer(`l${at}`, bytes, own=>back.push(own)));
+    assert.deepEqual(taken, [true, true, false], 'the third is over the limit');
+    assert.equal(store.has('l2'), false, 'and not held');
+    await until(()=>back.length === 2);
+    assert.equal(back[0], kept[0], 'the very bytes come back');
+    assert.deepEqual({ plain: store.figures().plainBytes, lost: store.figures().lost,
+        declined: store.figures().declined, deferred: store.figures().deferred },
+    { plain: 0, lost: 0, declined: 2, deferred: 1 });
+    assert.deepEqual(said, []);
+    // No cache at all: nothing is taken either.
+    assert.equal(createTexelStore().offer('a', kept[0], ()=>{}), false);
+});
