@@ -447,3 +447,40 @@ test('the data the program writes over right after glBufferData and glBufferSubD
     assert.ok(!handed.some(bytes=>bytes.includes(0x33)));
     assert.deepEqual(runs[1], runs[0]);
 });
+
+test('a texture a display list holds is the source as it was at the list\'s compile, the source'
+    + ' written over after it', ()=>{
+    /** @type {string[][]} */
+    const runs = [];
+    for (const lend of [false, true])
+    {
+        const h = harness({ lend });
+        try
+        {
+            const staging = 0x100000;
+            const [name] = textures(h, 1);
+            h.gl('glBindTexture', GL.TEXTURE_2D, name);
+            h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            const list = h.gl('glGenLists', 1);
+            h.write(staging, 128 * 128 * 4, 0x41);
+            h.gl('glNewList', list, GL.COMPILE);
+            h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 128, 128, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, staging);
+            h.gl('glEndList');
+            h.write(staging, 128 * 128 * 4, 0x42);
+            h.gl('glCallList', list);
+            h.write(staging, 128 * 128 * 4, 0x43);
+            drawEach(h, [name]);
+            h.play();
+            runs.push(texelWrites(h).map(one=>one.bytes));
+            assert.deepEqual(h.losses, []);
+        }
+        finally
+        {
+            h.close();
+        }
+    }
+    assert.equal(runs[0].length, 1);
+    assert.ok(Buffer.from(runs[0][0], 'base64').every(byte=>byte === 0x41));
+    assert.deepEqual(runs[1], runs[0]);
+});

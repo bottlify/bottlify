@@ -117,3 +117,18 @@ test('a load into a cache with a ceiling under a level stays within the in-fligh
         run.close();
     }
 });
+
+test('lent where they lie, a level\'s texels and buffer data leave the batches: the load\'s bytes'
+    + ' are its calls, a frame\'s are its dynamic data and arrays', async()=>{
+    const copied = await glTraffic({ textures: 16, frames: 2 });
+    const lent = await glTraffic({ textures: 16, frames: 2, lend: true });
+    assert.ok(copied.loadBytes >= copied.uploadedBytes, 'copied, the load carries its data');
+    assert.ok(lent.loadBytes < 16 << 10, `lent, the load carries ${lent.loadBytes} bytes`);
+    // The load's data, and each frame's update of its dynamic buffer (64 KB).
+    assert.equal((lent.lentBy.texels ?? 0) + (lent.lentBy.buffers ?? 0),
+        lent.uploadedBytes + 2 * (64 << 10));
+    assert.equal(lent.readsBy.texels ?? 0, 0);
+    // The dynamic buffer's update is lent too; the mapped bytes and the client arrays are not.
+    assert.ok(lent.frameBytes.every(bytes=>bytes < copied.frameBytes[0] - (32 << 10)),
+        `${lent.frameBytes} against ${copied.frameBytes}`);
+});
