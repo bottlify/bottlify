@@ -415,6 +415,40 @@ export function createGlContext(options = {}){
     const lose = detail=>options.divergence?.(`lost: ${detail}`, 'loss');
 
     /**
+     * Argument lists for the calls a frame makes most (a vertex, its colour,
+     * its coordinates), filled again by each: `enter` reads one before it
+     * returns and keeps a copy of it (`map`), never the list itself.
+     */
+    /** @type {any[]} */
+    const NO_ARGS = [];
+    /** @type {any[]} */
+    const ARGS1 = [0];
+    /** @type {any[]} */
+    const ARGS3 = [0, 0, 0];
+    /** @type {any[]} */
+    const ARGS4 = [0, 0, 0, 0];
+    /** @param {any} a */
+    const args1 = a=>{
+        ARGS1[0] = a;
+        return ARGS1;
+    };
+    /** @param {any} a @param {any} b @param {any} c */
+    const args3 = (a, b, c)=>{
+        ARGS3[0] = a;
+        ARGS3[1] = b;
+        ARGS3[2] = c;
+        return ARGS3;
+    };
+    /** @param {any} a @param {any} b @param {any} c @param {any} d */
+    const args4 = (a, b, c, d)=>{
+        ARGS4[0] = a;
+        ARGS4[1] = b;
+        ARGS4[2] = c;
+        ARGS4[3] = d;
+        return ARGS4;
+    };
+
+    /**
      * The one place that decides whether a call runs, is recorded, or is
      * refused outright.
      *
@@ -1436,7 +1470,7 @@ export function createGlContext(options = {}){
 
         /** @param {ArrayLike<number>} m 16 elements, column major */
         glLoadMatrixf(m){
-            if (enter('glLoadMatrixf', [m]))
+            if (enter('glLoadMatrixf', args1(m)))
             {
                 currentStack().current = copyOf(m);
             }
@@ -1654,7 +1688,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            if (!enter('glBegin', [mode]))
+            if (!enter('glBegin', args1(mode)))
             {
                 return;
             }
@@ -1667,7 +1701,7 @@ export function createGlContext(options = {}){
         },
 
         glEnd(){
-            if (!enter('glEnd', []))
+            if (!enter('glEnd', NO_ARGS))
             {
                 return;
             }
@@ -1699,7 +1733,7 @@ export function createGlContext(options = {}){
          * @param {number} w
          */
         glVertex4f(x, y, z, w){
-            if (!enter('glVertex4f', [x, y, z, w]))
+            if (!enter('glVertex4f', args4(x, y, z, w)))
             {
                 return;
             }
@@ -1720,7 +1754,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glColor4f(red, green, blue, alpha){
-            if (enter('glColor4f', [red, green, blue, alpha]))
+            if (enter('glColor4f', args4(red, green, blue, alpha)))
             {
                 setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
             }
@@ -1728,7 +1762,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} red @param {number} green @param {number} blue */
         glColor3f(red, green, blue){
-            if (enter('glColor3f', [red, green, blue]))
+            if (enter('glColor3f', args3(red, green, blue)))
             {
                 setState(GL.CURRENT_COLOR, [red, green, blue, 1]);
             }
@@ -1752,7 +1786,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glColor4ub(red, green, blue, alpha){
-            if (enter('glColor4ub', [red, green, blue, alpha]))
+            if (enter('glColor4ub', args4(red, green, blue, alpha)))
             {
                 setState(GL.CURRENT_COLOR, [red / 255, green / 255, blue / 255, alpha / 255]);
             }
@@ -1768,7 +1802,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} x @param {number} y @param {number} z */
         glNormal3f(x, y, z){
-            if (enter('glNormal3f', [x, y, z]))
+            if (enter('glNormal3f', args3(x, y, z)))
             {
                 setState(GL.CURRENT_NORMAL, [x, y, z]);
             }
@@ -1791,7 +1825,7 @@ export function createGlContext(options = {}){
          * @param {number} q
          */
         glTexCoord4f(s, t, r, q){
-            if (enter('glTexCoord4f', [s, t, r, q]))
+            if (enter('glTexCoord4f', args4(s, t, r, q)))
             {
                 kernel.side.texCoords[0] = [s, t, r, q];
             }
@@ -2259,9 +2293,34 @@ export function createGlContext(options = {}){
             secondary: record(GL.CURRENT_SECONDARY_COLOR).values,
             normal: record(GL.CURRENT_NORMAL).values,
             texCoord: side.texCoords[0],
-            texCoords: side.texCoords.slice(),
+            texCoords: texCoordsNow(),
             fogCoord: record(GL.CURRENT_FOG_COORDINATE).values[0],
         };
+    }
+
+    /** The copy `texCoordsNow` handed out last. @type {(readonly number[])[] | null} */
+    let keptTexCoords = null;
+
+    /**
+     * The list of the units' current coordinates, as a reader may keep it:
+     * the copy made last while no unit's entry was replaced since, so the
+     * vertices between two changes share one.
+     *
+     * @returns {readonly (readonly number[])[]}
+     */
+    function texCoordsNow(){
+        const units = kernel.side.texCoords;
+        const last = keptTexCoords;
+        let same = last !== null && last.length === units.length;
+        for (let i = 0; same && i < units.length; i++)
+        {
+            same = /** @type {any[]} */ (last)[i] === units[i];
+        }
+        if (!same)
+        {
+            keptTexCoords = units.slice();
+        }
+        return /** @type {any[]} */ (keptTexCoords);
     }
 
     /**
@@ -2279,7 +2338,7 @@ export function createGlContext(options = {}){
             color: record(GL.CURRENT_COLOR).values,
             secondary: record(GL.CURRENT_SECONDARY_COLOR).values,
             normal: record(GL.CURRENT_NORMAL).values,
-            texCoords: kernel.side.texCoords.slice(),
+            texCoords: texCoordsNow(),
             fogCoord: record(GL.CURRENT_FOG_COORDINATE).values[0],
         };
     }

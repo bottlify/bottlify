@@ -158,8 +158,11 @@ export function ringTrace(count){
     return kept;
 }
 
-/** What a record that names no objects has of them. @type {readonly number[]} */
+/** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
+/** What a run reads between runs: nothing. */
+const EMPTY_WORDS = new Uint32Array(0);
+const EMPTY_BYTES = new Uint8Array(0);
 
 /**
  * A device's command set: its table, and what the seam and the device do
@@ -270,29 +273,75 @@ export function commandSet(slots, table){
      * @returns {number} how many calls were made
      */
     const runCommands = (device, records, objects, refused)=>{
-        const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
-        let made = 0;
-        let at = 0;
-        let next = 0;
-        /** @type {CommandArgs} */
-        const call = {
-            arg: index=>all[at + ARGS + index],
-            object: ()=>objects[next++],
+        // The run's reader is the set's own, made once: a frame drains its
+        // rings many times. A run made from inside another (a call that
+        // drains a ring) gets one of its own.
+        const run = running ? makeRun() : idleRun;
+        running++;
+        try
+        {
+            return playRun(run, device, records, objects, refused);
+        }
+        finally
+        {
+            running--;
+            // Nothing is kept of the records past the run, nor of its objects.
+            run.all = EMPTY_WORDS;
+            run.records = EMPTY_BYTES;
+            run.objects = NO_OBJECTS;
+        }
+    };
+    let running = 0;
+
+    /**
+     * Where a run is and the reader its calls get (`CommandArgs`).
+     */
+    const makeRun = ()=>{
+        const run = {
+            all: EMPTY_WORDS,
+            records: EMPTY_BYTES,
+            objects: NO_OBJECTS,
+            at: 0,
+            next: 0,
+            /** @type {CommandArgs} */
+            call: /** @type {any} */ (null),
+        };
+        run.call = {
+            arg: index=>run.all[run.at + ARGS + index],
+            object: ()=>run.objects[run.next++],
             words,
             floats,
             ints,
             first,
             view: (bytes, offset = 0)=>{
-                const from = records.byteOffset
-                    + (at + ARGS + (bySlot[all[at]]?.args ?? 0)) * 4 + offset;
-                return new Uint8Array(records.buffer, from, bytes);
+                const from = run.records.byteOffset
+                    + (run.at + ARGS + (bySlot[run.all[run.at]]?.args ?? 0)) * 4 + offset;
+                return new Uint8Array(run.records.buffer, from, bytes);
             },
             copy: bytes=>{
-                const from = records.byteOffset
-                    + (at + ARGS + (bySlot[all[at]]?.args ?? 0)) * 4;
-                return new Uint8Array(records.buffer.slice(from, from + bytes));
+                const from = run.records.byteOffset
+                    + (run.at + ARGS + (bySlot[run.all[run.at]]?.args ?? 0)) * 4;
+                return new Uint8Array(run.records.buffer.slice(from, from + bytes));
             },
         };
+        return run;
+    };
+    const idleRun = makeRun();
+
+    /**
+     * @param {ReturnType<typeof makeRun>} run
+     * @param {any} device @param {Uint8Array} records @param {readonly any[]} objects
+     * @param {(name: string, hr: number) => void} refused
+     */
+    const playRun = (run, device, records, objects, refused)=>{
+        const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
+        run.all = all;
+        run.records = records;
+        run.objects = objects;
+        run.next = 0;
+        const call = run.call;
+        let made = 0;
+        let at = 0;
         while (at < all.length)
         {
             const entry = bySlot[all[at]];
@@ -310,6 +359,7 @@ export function commandSet(slots, table){
             {
                 words[i] = all[data + i];
             }
+            run.at = at;
             const hr = entry.make(device, call);
             made++;
             if (traced.limit > 0)
