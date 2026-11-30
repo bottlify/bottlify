@@ -103,8 +103,12 @@ export const SYSTEM_VALUE = Object.freeze({
  * @property {ShaderProgram | null} shader
  */
 
-/** @param {Uint8Array} bytes @param {number} at */
-function u32(bytes, at){
+/**
+ * A dword of a shader's bytes the host holds, not guest memory.
+ *
+ * @param {Uint8Array} bytes @param {number} at
+ */
+function dwordIn(bytes, at){
     return (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
 }
 
@@ -128,8 +132,8 @@ function cString(bytes, at){
  * @returns {SignatureElement[]}
  */
 function parseSignature(chunk, streamed = false, size = 24){
-    const count = u32(chunk, 0);
-    const rows = u32(chunk, 4);
+    const count = dwordIn(chunk, 0);
+    const rows = dwordIn(chunk, 4);
     /** @type {SignatureElement[]} */
     const elements = [];
     for (let index = 0; index < count; index++)
@@ -141,16 +145,16 @@ function parseSignature(chunk, streamed = false, size = 24){
         }
         // A streamed row begins with its stream; the rest is laid out as ever.
         const at = streamed ? start + 4 : start;
-        const masks = u32(chunk, at + 20);
+        const masks = dwordIn(chunk, at + 20);
         elements.push({
-            name: cString(chunk, u32(chunk, at)),
-            index: u32(chunk, at + 4),
-            systemValue: u32(chunk, at + 8),
-            componentType: u32(chunk, at + 12),
-            register: u32(chunk, at + 16),
+            name: cString(chunk, dwordIn(chunk, at)),
+            index: dwordIn(chunk, at + 4),
+            systemValue: dwordIn(chunk, at + 8),
+            componentType: dwordIn(chunk, at + 12),
+            register: dwordIn(chunk, at + 16),
             mask: masks & 0xff,
             readWriteMask: (masks >>> 8) & 0xff,
-            ...(streamed ? { stream: u32(chunk, start) } : {}),
+            ...(streamed ? { stream: dwordIn(chunk, start) } : {}),
         });
     }
     return elements;
@@ -204,8 +208,8 @@ function parseShader(chunk){
     {
         return null;
     }
-    const version = u32(chunk, 0);
-    const length = u32(chunk, 4);
+    const version = dwordIn(chunk, 0);
+    const length = dwordIn(chunk, 4);
     // The length counts dwords including the two of the header; a stream that
     // claims more than the chunk holds is not one that can be decoded.
     if (length * 4 > chunk.length)
@@ -215,7 +219,7 @@ function parseShader(chunk){
     const words = new Uint32Array(length - 2);
     for (let index = 0; index < words.length; index++)
     {
-        words[index] = u32(chunk, 8 + index * 4);
+        words[index] = dwordIn(chunk, 8 + index * 4);
     }
     return {
         kind: version >>> 16,
@@ -230,12 +234,12 @@ function parseShader(chunk){
  * @returns {DxbcContainer | null} null when the bytes are not a container
  */
 export function parseDxbc(bytes){
-    if (!bytes || bytes.length < 32 || u32(bytes, 0) !== MAGIC)
+    if (!bytes || bytes.length < 32 || dwordIn(bytes, 0) !== MAGIC)
     {
         return null;
     }
-    const total = u32(bytes, 24);
-    const chunkCount = u32(bytes, 28);
+    const total = dwordIn(bytes, 24);
+    const chunkCount = dwordIn(bytes, 28);
     if (total > bytes.length || 32 + chunkCount * 4 > bytes.length)
     {
         return null;
@@ -244,13 +248,13 @@ export function parseDxbc(bytes){
     const chunks = new Map();
     for (let index = 0; index < chunkCount; index++)
     {
-        const at = u32(bytes, 32 + index * 4);
+        const at = dwordIn(bytes, 32 + index * 4);
         if (at + 8 > bytes.length)
         {
             return null;
         }
         const name = String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
-        const size = u32(bytes, at + 4);
+        const size = dwordIn(bytes, at + 4);
         if (at + 8 + size > bytes.length)
         {
             return null;

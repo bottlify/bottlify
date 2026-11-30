@@ -78,7 +78,7 @@ function seamed(options = {}){
         writeU32: (address, value)=>{
             new DataView(bytes.buffer).setUint32(address, value >>> 0, true);
         },
-    });
+    }, options.pointerSize ?? 4);
     /** @type {Map<number, any>} */
     const registered = new Map();
     let nextTrap = 1;
@@ -116,7 +116,7 @@ function seamed(options = {}){
             // The bytes themselves, as the engine's window hands them.
             ...options.window ? { windowMemory: (/** @type {number} */ address,
                 /** @type {number} */ length)=>bytes.subarray(address, address + length) } : {},
-        }),
+        }, options.pointerSize ?? 4),
         allocate,
         root: factoryOptions=>{
             const drawing = {

@@ -239,7 +239,7 @@ function seamed(assembly = {}){
      */
     const createDeviceAndSwapChain = (options = {})=>{
         const descAt = box.allocate(DXGI_SWAP_CHAIN_DESC.SIZE);
-        writeSwapChainDesc(box.services, descAt, {
+        writeSwapChainDesc(box.services.guest, descAt, {
             bufferDesc: {
                 width: options.width ?? 8,
                 height: options.height ?? 8,
@@ -1693,7 +1693,7 @@ test('d3d10_1.dll makes an ID3D10Device1 at 10.0, and forwards the rest to d3d10
 
     const chainAt = h.box.place([0xdeadbeef]);
     const swapDesc = h.box.allocate(DXGI_SWAP_CHAIN_DESC.SIZE);
-    writeSwapChainDesc(h.box.services, swapDesc, {
+    writeSwapChainDesc(h.box.services.guest, swapDesc, {
         bufferDesc: { width: 8, height: 8, refreshNumerator: 60, refreshDenominator: 1,
             format: DXGI_FORMAT.R8G8B8A8_UNORM, scanlineOrdering: 0, scaling: 0 },
         sampleDesc: { count: 1, quality: 0 }, bufferUsage: DXGI_USAGE.RENDER_TARGET_OUTPUT,
@@ -2647,7 +2647,7 @@ test('the libraries hand DXGI the window\'s client area for a swap chain asked f
             },
         });
         const descAt = box.allocate(DXGI_SWAP_CHAIN_DESC.SIZE);
-        writeSwapChainDesc(box.services, descAt, {
+        writeSwapChainDesc(box.services.guest, descAt, {
             bufferDesc: { width: 0, height: 0, refreshNumerator: 60, refreshDenominator: 1,
                 format: DXGI_FORMAT.R8G8B8A8_UNORM, scanlineOrdering: 0, scaling: 0 },
             sampleDesc: { count: 1, quality: 0 },
@@ -2856,7 +2856,7 @@ test('a swap chain made GDI-compatible makes its buffers so, and only then hands
     /** @param {number} flags */
     const bufferOf = flags=>{
         const descAt = h.box.allocate(DXGI_SWAP_CHAIN_DESC.SIZE);
-        writeSwapChainDesc(h.box.services, descAt, {
+        writeSwapChainDesc(h.box.services.guest, descAt, {
             bufferDesc: { width: 4, height: 4, refreshNumerator: 60, refreshDenominator: 1,
                 format: DXGI_FORMAT.B8G8R8A8_UNORM, scanlineOrdering: 0, scaling: 0 },
             sampleDesc: { count: 1, quality: 0 },

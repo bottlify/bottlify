@@ -195,7 +195,7 @@ export function executeBuffer({ guest, device, buffer, viewport }){
             {
                 break;
             }
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const view = bufferPort(bytes);
             const next = operands + size * repeat;
             if (opcode === D3DOP.BRANCHFORWARD)
             {
@@ -221,79 +221,79 @@ export function executeBuffer({ guest, device, buffer, viewport }){
      * D3DBRANCH: taken when the status masked equals the value, or when it
      * does not and the branch is negated; an offset of zero ends the run.
      *
-     * @param {DataView} view @param {number} status
+     * @param {import('../../../system/port.js').Port} view @param {number} status
      * @returns {number | null} how far forward from this instruction, or null to go on
      */
     function branch(view, status){
-        const mask = view.getUint32(0, true);
-        const value = view.getUint32(4, true);
-        const negate = view.getUint32(8, true) !== 0;
-        const offset = view.getUint32(12, true);
+        const mask = view.u32(0);
+        const value = view.u32(4);
+        const negate = view.u32(8) !== 0;
+        const offset = view.u32(12);
         return ((status & mask) >>> 0 === value) !== negate ? offset : null;
     }
 
     /**
      * @param {number} opcode @param {number} size @param {number} repeat
-     * @param {DataView} view  The operands.
+     * @param {import('../../../system/port.js').Port} view  The operands.
      * @returns {number} HRESULT
      */
     function perform(opcode, size, repeat, view){
         /** @param {number} k @param {number} offset */
-        const dword = (k, offset)=>view.getUint32(k * size + offset, true);
+        const field32 = (k, offset)=>view.u32(k * size + offset);
         /** @param {number} k @param {number} offset */
-        const word = (k, offset)=>view.getUint16(k * size + offset, true);
+        const field16 = (k, offset)=>view.u16(k * size + offset);
         switch (opcode)
         {
             case D3DOP.STATERENDER:
                 for (let k = 0; k < repeat; k++)
                 {
-                    device.setRenderState(dword(k, 0), dword(k, 4));
+                    device.setRenderState(field32(k, 0), field32(k, 4));
                 }
                 return D3D_OK;
             case D3DOP.STATELIGHT:
                 for (let k = 0; k < repeat; k++)
                 {
-                    device.setLightState(dword(k, 0), dword(k, 4));
+                    device.setLightState(field32(k, 0), field32(k, 4));
                 }
                 return D3D_OK;
             case D3DOP.STATETRANSFORM:
                 for (let k = 0; k < repeat; k++)
                 {
-                    device.bindMatrix(dword(k, 0), dword(k, 4));
+                    device.bindMatrix(field32(k, 0), field32(k, 4));
                 }
                 return D3D_OK;
             case D3DOP.MATRIXLOAD:
                 for (let k = 0; k < repeat; k++)
                 {
-                    const source = device.getMatrix(dword(k, 4));
+                    const source = device.getMatrix(field32(k, 4));
                     if (source)
                     {
-                        device.setMatrix(dword(k, 0), source);
+                        device.setMatrix(field32(k, 0), source);
                     }
                 }
                 return D3D_OK;
             case D3DOP.MATRIXMULTIPLY:
                 for (let k = 0; k < repeat; k++)
                 {
-                    const a = device.getMatrix(dword(k, 4));
-                    const b = device.getMatrix(dword(k, 8));
+                    const a = device.getMatrix(field32(k, 4));
+                    const b = device.getMatrix(field32(k, 8));
                     if (a && b)
                     {
-                        device.setMatrix(dword(k, 0), multiplyMatrices(a, b));
+                        device.setMatrix(field32(k, 0), multiplyMatrices(a, b));
                     }
                 }
                 return D3D_OK;
             case D3DOP.PROCESSVERTICES:
                 for (let k = 0; k < repeat; k++)
                 {
-                    process(dword(k, 0), word(k, 4), word(k, 6), dword(k, 8));
+                    process(field32(k, 0), field16(k, 4), field16(k, 6), field32(k, 8));
                 }
                 return D3D_OK;
             case D3DOP.TEXTURELOAD:
                 for (let k = 0; k < repeat; k++)
                 {
-                    const dest = device.legacy.textures.surfaceOf(dword(k, 0));
-                    const src = device.legacy.textures.surfaceOf(dword(k, 4));
+                    const dest = device.legacy.textures.surfaceOf(field32(k, 0));
+                    const src = device.legacy.textures.surfaceOf(field32(k, 4));
                     loadTexture({ guest, dest, destPoint: null, src, srcRect: null,
                         keepDestinationKey: true });
                 }
@@ -302,8 +302,8 @@ export function executeBuffer({ guest, device, buffer, viewport }){
                 if (repeat > 0)
                 {
                     const status = {
-                        flags: dword(0, 0), status: dword(0, 4),
-                        extent: [0, 1, 2, 3].map(index=>dword(0, 8 + index * 4) | 0),
+                        flags: field32(0, 0), status: field32(0, 4),
+                        extent: [0, 1, 2, 3].map(index=>field32(0, 8 + index * 4) | 0),
                     };
                     buffer.setExecuteData({ ...buffer.getExecuteData(), status });
                     data.status = status;
@@ -311,16 +311,16 @@ export function executeBuffer({ guest, device, buffer, viewport }){
                 return D3D_OK;
             case D3DOP.TRIANGLE:
                 return drawIndexed(D3DPT.TRIANGLELIST, Array.from({ length: repeat * 3 },
-                    (_, index)=>word(Math.floor(index / 3), (index % 3) * 2)));
+                    (_, index)=>field16(Math.floor(index / 3), (index % 3) * 2)));
             case D3DOP.LINE:
                 return drawIndexed(D3DPT.LINELIST, Array.from({ length: repeat * 2 },
-                    (_, index)=>word(index >> 1, (index & 1) * 2)));
+                    (_, index)=>field16(index >> 1, (index & 1) * 2)));
             case D3DOP.POINT: {
                 let hr = D3D_OK;
                 for (let k = 0; k < repeat && hr === D3D_OK; k++)
                 {
-                    const points = word(k, 0);
-                    const first = word(k, 2);
+                    const points = field16(k, 0);
+                    const first = field16(k, 2);
                     hr = drawRange(first, points);
                 }
                 return hr;

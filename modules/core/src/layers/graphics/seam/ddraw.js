@@ -1598,7 +1598,7 @@ export function createDirectDrawSeam(
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                writePixelFormat(memory, out >>> 0, surface.pixelFormat);
+                writePixelFormat(memory.guest, out >>> 0, surface.pixelFormat);
                 return DD_OK;
             },
 
@@ -1618,7 +1618,7 @@ export function createDirectDrawSeam(
                 {
                     described.pixelFormat = pixelFormatForDepth(mode.bitCount);
                 }
-                writeSurfaceDesc(memory, out >>> 0, layout, described);
+                writeSurfaceDesc(memory.guest, out >>> 0, layout, described);
                 return DD_OK;
             },
 
@@ -1659,7 +1659,7 @@ export function createDirectDrawSeam(
                     fields.writeU32(wholeAddress(desc) + lockLayout.lpSurface, 0);
                     return locked.hr;
                 }
-                writeSurfaceDesc(memory, desc >>> 0, lockLayout,
+                writeSurfaceDesc(memory.guest, desc >>> 0, lockLayout,
                     descriptorOf(surface, locked.surfacePointer));
                 fields.writeU32(wholeAddress(desc), given);
                 return whenCurrent([surface], ()=>DD_OK);
@@ -1750,7 +1750,7 @@ export function createDirectDrawSeam(
             SetSurfaceDesc: (surface, [desc, flags])=>{
                 const request = (desc >>> 0) === 0
                     ? null
-                    : readSurfaceDesc(memory, desc >>> 0, layout);
+                    : readSurfaceDesc(memory.guest, desc >>> 0, layout);
                 return request ? surface.setSurfaceDesc(request, flags >>> 0) : DDERR_INVALIDPARAMS;
             },
 
@@ -1830,7 +1830,7 @@ export function createDirectDrawSeam(
             settlesDevices(surface);
             const pointer = publisher.publish(surface, surfaceInterfaces, generation.id);
             const desc = descriptorScratch();
-            writeSurfaceDesc(memory, desc, generation.layout, descriptorOf(surface));
+            writeSurfaceDesc(memory.guest, desc, generation.layout, descriptorOf(surface));
             const answer = await call({
                 entry: callback, args: [pointer, desc, context], thread: asked,
             });
@@ -1851,7 +1851,8 @@ export function createDirectDrawSeam(
      * @returns {(width: number, height: number, depth: number) => boolean}
      */
     const describedMode = (address, layout)=>{
-        const asked = (address >>> 0) === 0 ? null : readSurfaceDesc(memory, address >>> 0, layout);
+        const asked = (address >>> 0) === 0 ? null
+            : readSurfaceDesc(memory.guest, address >>> 0, layout);
         if (!asked)
         {
             return ()=>true;
@@ -1906,7 +1907,7 @@ export function createDirectDrawSeam(
         for (const [width, height] of sizes)
         {
             const desc = descriptorScratch();
-            writeSurfaceDesc(memory, desc, layout, {
+            writeSurfaceDesc(memory.guest, desc, layout, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT,
                 width,
                 height,
@@ -2129,7 +2130,7 @@ export function createDirectDrawSeam(
             }
             const request = (desc >>> 0) === 0
                 ? null
-                : readSurfaceDesc(memory, desc >>> 0, generation.layout);
+                : readSurfaceDesc(memory.guest, desc >>> 0, generation.layout);
             const made = root.createSurface(request, { version, outer: outer >>> 0 });
             if (made.hr !== DD_OK)
             {
@@ -2178,7 +2179,7 @@ export function createDirectDrawSeam(
                             /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
                                 pixelFormatForDepth(depth));
                         const desc = descriptorScratch();
-                        writeSurfaceDesc(memory, desc, generation.layout, {
+                        writeSurfaceDesc(memory.guest, desc, generation.layout, {
                             flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT
                                 | DDSD_REFRESHRATE,
                             width,
@@ -2228,7 +2229,7 @@ export function createDirectDrawSeam(
                 return DD_OK;
             }
             const asked = (desc >>> 0) === 0 ? null
-                : readSurfaceDesc(memory, desc >>> 0, generation.layout);
+                : readSurfaceDesc(memory.guest, desc >>> 0, generation.layout);
             if (creatable)
             {
                 return enumerateCreatable(root, asked, generation.layout, callback >>> 0,
@@ -2296,7 +2297,7 @@ export function createDirectDrawSeam(
             const mode = root.displayMode;
             const pixelFormat = /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
                 pixelFormatForDepth(mode.bitCount));
-            writeSurfaceDesc(memory, out >>> 0, written, {
+            writeSurfaceDesc(memory.guest, out >>> 0, written, {
                 flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT | DDSD_REFRESHRATE,
                 width: mode.width,
                 height: mode.height,

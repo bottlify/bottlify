@@ -12,7 +12,7 @@
  */
 
 import {
-    EAX, EBX, ECX, EDI, EDX, ESI, I386, assemble, dword, laidParts, letHeldGo, prologue, routine,
+    EAX, EBX, ECX, EDI, EDX, ESI, I386, assemble, imm32, laidParts, letHeldGo, prologue, routine,
     takeHeld,
 } from './assemble.js';
 import {
@@ -217,9 +217,9 @@ export function lockCode(at, trap, renameSlot, copyAt, width = I386){
     }
     /** The move onto a spare storage, for a DISCARD alone: the comment's, from `guarded`. */
     const move = renameSlot === undefined ? [{ jcc: 0xeb, to: 'held' }] : [
-        [0x3d, ...dword(D3DLOCK_DISCARD)],                       // cmp eax, 0x2000
+        [0x3d, ...imm32(D3DLOCK_DISCARD)],                       // cmp eax, 0x2000
         { jcc: 0x75, to: 'held' },                               // jne held
-        [0xf7, 0x41, BUFFER.LOCK_FLAGS, ...dword(LOCK_IN_PLACE)], // test dword [ecx+24], imm
+        [0xf7, 0x41, BUFFER.LOCK_FLAGS, ...imm32(LOCK_IN_PLACE)], // test dword [ecx+24], imm
         { jcc: 0x75, to: 'held' },                               // jnz held
         width.arg(EAX, 2),                                       // mov eax, [esp+12]
         [0x85, 0xc0],                                            // test eax, eax
@@ -239,24 +239,24 @@ export function lockCode(at, trap, renameSlot, copyAt, width = I386){
         { jcc: 0x75, to: 'first' },                              // jne first
         [0x83, 0x79, BUFFER.SPARE_FREE + 4, 0x00],               // cmp dword [ecx+52], 0
         { jcc: 0x74, to: 'held' },                               // je held
-        [0xb8, ...dword(4)],                                     // mov eax, 4
+        [0xb8, ...imm32(4)],                                     // mov eax, 4
         { jcc: 0xeb, to: 'move' },                               // jmp move
         { label: 'first' },
         [0x31, 0xc0],                                            // xor eax, eax
         { label: 'move' },
         width.save([EBX, ESI]),                                  // push ebx; push esi
         [0x89, 0xc3],                                            // mov ebx, eax
-        [0x83, 0xba, ...dword(SHADOW.COMMANDS), 0x00],           // cmp dword [edx+disp], 0
+        [0x83, 0xba, ...imm32(SHADOW.COMMANDS), 0x00],           // cmp dword [edx+disp], 0
         { jcc: 0x74, to: 'full' },                               // je full
         { label: 'reserve' },
-        [0x8b, 0x82, ...dword(SHADOW.COMMAND_HEAD)],             // mov eax, [edx+disp]
+        [0x8b, 0x82, ...imm32(SHADOW.COMMAND_HEAD)],             // mov eax, [edx+disp]
         [0x8d, 0x70, COMMAND.ARGS + 8],                          // lea esi, [eax+16]
-        [0x3b, 0xb2, ...dword(SHADOW.COMMAND_BYTES)],            // cmp esi, [edx+disp]
+        [0x3b, 0xb2, ...imm32(SHADOW.COMMAND_BYTES)],            // cmp esi, [edx+disp]
         { jcc: 0x77, to: 'full' },                               // ja full
-        [0xf0, 0x0f, 0xb1, 0xb2, ...dword(SHADOW.COMMAND_HEAD)], // lock cmpxchg [edx+disp], esi
+        [0xf0, 0x0f, 0xb1, 0xb2, ...imm32(SHADOW.COMMAND_HEAD)], // lock cmpxchg [edx+disp], esi
         { jcc: 0x75, to: 'reserve' },                            // jne reserve
-        [0x03, 0x82, ...dword(SHADOW.COMMANDS)],                 // add eax, [edx+disp]
-        [0xc7, 0x40, COMMAND.SLOT, ...dword(renameSlot)],        // mov dword [eax], slot
+        [0x03, 0x82, ...imm32(SHADOW.COMMANDS)],                 // add eax, [edx+disp]
+        [0xc7, 0x40, COMMAND.SLOT, ...imm32(renameSlot)],        // mov dword [eax], slot
         width.arg(ESI, 0, 2),                                    // mov esi, [esp+12]
         [0x89, 0x70, COMMAND.ARGS],                              // mov [eax+8], esi
         [0x8b, 0x74, 0x19, BUFFER.SPARES],                       // mov esi, [ecx+ebx+40]
@@ -264,12 +264,12 @@ export function lockCode(at, trap, renameSlot, copyAt, width = I386){
         [0x87, 0x71, BUFFER.BASE],                               // xchg esi, [ecx+4]
         [0x89, 0x74, 0x19, BUFFER.SPARES],                       // mov [ecx+ebx+40], esi
         width.argOp([0x89], ESI, 0, 2),                          // mov [esp+12], esi
-        [0xc7, 0x44, 0x19, BUFFER.SPARE_FREE, ...dword(0)],      // mov dword [ecx+ebx+48], 0
-        [0xc7, 0x41, BUFFER.LENT, ...dword(0)],                  // mov dword [ecx+32], 0
+        [0xc7, 0x44, 0x19, BUFFER.SPARE_FREE, ...imm32(0)],      // mov dword [ecx+ebx+48], 0
+        [0xc7, 0x41, BUFFER.LENT, ...imm32(0)],                  // mov dword [ecx+32], 0
         // The record whole, published with `xchg` as every record's length is.
-        [0xbe, ...dword(COMMAND.ARGS + 8)],                      // mov esi, 16
+        [0xbe, ...imm32(COMMAND.ARGS + 8)],                      // mov esi, 16
         [0x87, 0x70, COMMAND.BYTES],                             // xchg [eax+4], esi
-        [...width.argOp([0xc7], 0, 4, 2), ...dword(D3DLOCK_NOOVERWRITE)], // [esp+28] = imm
+        [...width.argOp([0xc7], 0, 4, 2), ...imm32(D3DLOCK_NOOVERWRITE)], // [esp+28] = imm
         width.restore([ESI, EBX]),                               // pop esi; pop ebx
         { jcc: 0xeb, to: 'free' },                               // jmp free
         { label: 'full' },
@@ -286,16 +286,16 @@ export function lockCode(at, trap, renameSlot, copyAt, width = I386){
         ...takeHeld(EDX, 'slow'),
         [0x83, 0x79, BUFFER.LOCKED, 0x00],                       // cmp dword [ecx+12], 0
         { jcc: 0x75, to: 'held' },                               // jne held
-        [...width.argOp([0xf7], 0, 4), ...dword(D3DLOCK_READONLY)], // test dword [esp+20], 0x10
+        [...width.argOp([0xf7], 0, 4), ...imm32(D3DLOCK_READONLY)], // test dword [esp+20], 0x10
         { jcc: 0x75, to: 'held' },                               // jnz held
-        [0x83, 0xba, ...dword(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
+        [0x83, 0xba, ...imm32(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
         { jcc: 0x75, to: 'guarded' },                            // jne guarded
         [0x83, 0x79, BUFFER.LENT, 0x00],                         // cmp dword [ecx+32], 0
         { jcc: 0x74, to: 'free' },                               // je free
         { label: 'guarded' },
         width.arg(EAX, 4),                                       // mov eax, [esp+20]
-        [0x25, ...dword(D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)], // and eax, 0x3000
-        [0xa9, ...dword(D3DLOCK_NOOVERWRITE)],                   // test eax, 0x1000
+        [0x25, ...imm32(D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)], // and eax, 0x3000
+        [0xa9, ...imm32(D3DLOCK_NOOVERWRITE)],                   // test eax, 0x1000
         { jcc: 0x75, to: 'free' },                               // jnz free
         ...move,
         { label: 'free' },
@@ -337,21 +337,21 @@ export function lockCode(at, trap, renameSlot, copyAt, width = I386){
         [0x89, 0x51, BUFFER.TO],                                 // mov [ecx+20], edx
         { label: 'merged' },
         width.arg(EBX, 4, 1),                                    // mov ebx, [esp+24]
-        [0xf7, 0xc3, ...dword(D3DLOCK_NOOVERWRITE)],             // test ebx, 0x1000
+        [0xf7, 0xc3, ...imm32(D3DLOCK_NOOVERWRITE)],             // test ebx, 0x1000
         { jcc: 0x74, to: 'inPlace' },                            // jz inPlace
-        [0x81, 0xe3, ...dword(~D3DLOCK_DISCARD >>> 0)],          // and ebx, ~0x2000
+        [0x81, 0xe3, ...imm32(~D3DLOCK_DISCARD >>> 0)],          // and ebx, ~0x2000
         { jcc: 0xeb, to: 'alone' },                              // jmp alone
         { label: 'inPlace' },
-        [0x81, 0xcb, ...dword(LOCK_IN_PLACE)],                   // or ebx, imm
+        [0x81, 0xcb, ...imm32(LOCK_IN_PLACE)],                   // or ebx, imm
         { label: 'alone' },
         [0x09, 0x59, BUFFER.LOCK_FLAGS],                         // or [ecx+24], ebx
         [0x03, 0x41, BUFFER.BASE],                               // add eax, [ecx+4]
-        [0xc7, 0x41, BUFFER.LOCKED, ...dword(1)],                // mov dword [ecx+12], 1
+        [0xc7, 0x41, BUFFER.LOCKED, ...imm32(1)],                // mov dword [ecx+12], 1
         [0x8b, 0x59, BUFFER.DEVICE],                             // mov ebx, [ecx+28]
-        [0x8b, 0x93, ...dword(SHADOW.LOCK_CALLS)],               // mov edx, [ebx+disp]
+        [0x8b, 0x93, ...imm32(SHADOW.LOCK_CALLS)],               // mov edx, [ebx+disp]
         [0x83, 0xe2, SHADOW.LOCK_RING_CAPACITY - 1],             // and edx, 15
-        [0x89, 0x8c, 0x93, ...dword(SHADOW.LOCK_RING)],          // mov [ebx+edx*4+disp], ecx
-        [0xff, 0x83, ...dword(SHADOW.LOCK_CALLS)],               // inc dword [ebx+disp]
+        [0x89, 0x8c, 0x93, ...imm32(SHADOW.LOCK_RING)],          // mov [ebx+edx*4+disp], ecx
+        [0xff, 0x83, ...imm32(SHADOW.LOCK_CALLS)],               // inc dword [ebx+disp]
         letHeldGo(EBX),                                          // mov dword [ebx+HELD], 0
         width.pointer(EBX, 3, 1),                                // mov ebx, [esp+20]
         width.storePointer(EBX, EAX, 0),                         // mov [ebx], eax
@@ -440,9 +440,9 @@ export function moveCopyCode(width = I386){
         width.arg(ESI, 0, 3),                                    // mov esi, [esp+16]
         [0x29, 0xda],                                            // sub edx, ebx
         [0x8b, 0x41, BUFFER.DEVICE],                             // mov eax, [ecx+28]
-        [0xf0, 0x01, 0x90, ...dword(SHADOW.MOVE_COPIED)],        // lock add [eax+disp], edx
+        [0xf0, 0x01, 0x90, ...imm32(SHADOW.MOVE_COPIED)],        // lock add [eax+disp], edx
         { jcc: 0x73, to: 'counted' },                            // jnc counted
-        [0xf0, 0xff, 0x80, ...dword(SHADOW.MOVE_COPIED + 4)],    // lock inc dword [eax+disp]
+        [0xf0, 0xff, 0x80, ...imm32(SHADOW.MOVE_COPIED + 4)],    // lock inc dword [eax+disp]
         { label: 'counted' },
         width.arg(ECX, 1, 3),                                    // mov ecx, [esp+20]
         [0xfc],                                                  // cld
@@ -535,14 +535,14 @@ export function lock7Code(at, trap){
         ...takeHeld(EDX, 'slow'),
         [0x83, 0x79, BUFFER.LOCKED, 0x00],                       // cmp dword [ecx+12], 0
         { jcc: 0x75, to: 'held' },                               // jne held
-        [0xf7, 0x44, 0x24, 0x08, ...dword(D3DLOCK_READONLY)],    // test dword [esp+8], 0x10
+        [0xf7, 0x44, 0x24, 0x08, ...imm32(D3DLOCK_READONLY)],    // test dword [esp+8], 0x10
         { jcc: 0x75, to: 'held' },                               // jnz held
-        [0x83, 0xba, ...dword(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
+        [0x83, 0xba, ...imm32(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
         { jcc: 0x75, to: 'guarded' },                            // jne guarded
         [0x83, 0x79, BUFFER.LENT, 0x00],                         // cmp dword [ecx+32], 0
         { jcc: 0x74, to: 'free' },                               // je free
         { label: 'guarded' },
-        [0xf7, 0x44, 0x24, 0x08, ...dword(D3DLOCK_NOOVERWRITE)], // test dword [esp+8], 0x1000
+        [0xf7, 0x44, 0x24, 0x08, ...imm32(D3DLOCK_NOOVERWRITE)], // test dword [esp+8], 0x1000
         { jcc: 0x74, to: 'held' },                               // jz held
         { label: 'free' },
         [0x83, 0x7c, 0x24, 0x0c, 0x00],                          // cmp dword [esp+12], 0
@@ -553,21 +553,21 @@ export function lock7Code(at, trap){
         { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
         { label: 'take' },
         [0x53],                                                  // push ebx
-        [0xc7, 0x41, BUFFER.FROM, ...dword(0)],                  // mov dword [ecx+16], 0
+        [0xc7, 0x41, BUFFER.FROM, ...imm32(0)],                  // mov dword [ecx+16], 0
         [0x8b, 0x41, BUFFER.LENGTH],                             // mov eax, [ecx+8]
         [0x89, 0x41, BUFFER.TO],                                 // mov [ecx+20], eax
         [0x8b, 0x5c, 0x24, 0x0c],                                // mov ebx, [esp+12]
-        [0xf7, 0xc3, ...dword(D3DLOCK_NOOVERWRITE)],             // test ebx, 0x1000
+        [0xf7, 0xc3, ...imm32(D3DLOCK_NOOVERWRITE)],             // test ebx, 0x1000
         { jcc: 0x74, to: 'alone' },                              // jz alone
-        [0x81, 0xe3, ...dword(~D3DLOCK_DISCARD >>> 0)],          // and ebx, ~0x2000
+        [0x81, 0xe3, ...imm32(~D3DLOCK_DISCARD >>> 0)],          // and ebx, ~0x2000
         { label: 'alone' },
         [0x09, 0x59, BUFFER.LOCK_FLAGS],                         // or [ecx+24], ebx
-        [0xc7, 0x41, BUFFER.LOCKED, ...dword(1)],                // mov dword [ecx+12], 1
+        [0xc7, 0x41, BUFFER.LOCKED, ...imm32(1)],                // mov dword [ecx+12], 1
         [0x8b, 0x59, BUFFER.DEVICE],                             // mov ebx, [ecx+28]
-        [0x8b, 0x93, ...dword(SHADOW.LOCK_CALLS)],               // mov edx, [ebx+disp]
+        [0x8b, 0x93, ...imm32(SHADOW.LOCK_CALLS)],               // mov edx, [ebx+disp]
         [0x83, 0xe2, SHADOW.LOCK_RING_CAPACITY - 1],             // and edx, 15
-        [0x89, 0x8c, 0x93, ...dword(SHADOW.LOCK_RING)],          // mov [ebx+edx*4+disp], ecx
-        [0xff, 0x83, ...dword(SHADOW.LOCK_CALLS)],               // inc dword [ebx+disp]
+        [0x89, 0x8c, 0x93, ...imm32(SHADOW.LOCK_RING)],          // mov [ebx+edx*4+disp], ecx
+        [0xff, 0x83, ...imm32(SHADOW.LOCK_CALLS)],               // inc dword [ebx+disp]
         letHeldGo(EBX),                                          // mov dword [ebx+HELD], 0
         [0x8b, 0x5c, 0x24, 0x14],                                // mov ebx, [esp+20]
         [0x85, 0xdb],                                            // test ebx, ebx
@@ -624,15 +624,15 @@ export function unlockCode(at, trap, width = I386){
         { jcc: 0x74, to: 'held' },                               // je held
         [0x83, 0x79, BUFFER.QUEUED, 0x00],                       // cmp dword [ecx+36], 0
         { jcc: 0x75, to: 'queued' },                             // jne queued
-        [0x8b, 0x82, ...dword(SHADOW.RING_HEAD)],                // mov eax, [edx+disp]
-        [0x3d, ...dword(SHADOW.RING_CAPACITY)],                  // cmp eax, 64
+        [0x8b, 0x82, ...imm32(SHADOW.RING_HEAD)],                // mov eax, [edx+disp]
+        [0x3d, ...imm32(SHADOW.RING_CAPACITY)],                  // cmp eax, 64
         { jcc: 0x73, to: 'held' },                               // jae held
-        [0x89, 0x8c, 0x82, ...dword(SHADOW.RING)],               // mov [edx+eax*4+disp], ecx
-        [0xff, 0x82, ...dword(SHADOW.RING_HEAD)],                // inc dword [edx+disp]
-        [0xc7, 0x41, BUFFER.QUEUED, ...dword(1)],                // mov dword [ecx+36], 1
+        [0x89, 0x8c, 0x82, ...imm32(SHADOW.RING)],               // mov [edx+eax*4+disp], ecx
+        [0xff, 0x82, ...imm32(SHADOW.RING_HEAD)],                // inc dword [edx+disp]
+        [0xc7, 0x41, BUFFER.QUEUED, ...imm32(1)],                // mov dword [ecx+36], 1
         { label: 'queued' },
-        [0xc7, 0x41, BUFFER.LOCKED, ...dword(0)],                // mov dword [ecx+12], 0
-        [0xff, 0x82, ...dword(SHADOW.UNLOCK_CALLS)],             // inc dword [edx+disp]
+        [0xc7, 0x41, BUFFER.LOCKED, ...imm32(0)],                // mov dword [ecx+12], 0
+        [0xff, 0x82, ...imm32(SHADOW.UNLOCK_CALLS)],             // inc dword [edx+disp]
         letHeldGo(EDX),                                          // mov dword [edx+HELD], 0
         [0x31, 0xc0],                                            // xor eax, eax
         width.ret(1),                                            // ret 4
@@ -672,14 +672,14 @@ const findLevel = (find, slow, width)=>[
             width.arg(EAX, 1),                                   // mov eax, [esp+8]
             [0x3b, 0x41, TEXTURE.LEVEL_COUNT],                   // cmp eax, [ecx+4]
             { jcc: 0x73, to: slow },                             // jae slow
-            [0x3d, ...dword(TEXTURE.LEVEL_SLOTS)],               // cmp eax, 16
+            [0x3d, ...imm32(TEXTURE.LEVEL_SLOTS)],               // cmp eax, 16
             { jcc: 0x73, to: slow },                             // jae slow
-            [0x8b, 0x8c, 0x81, ...dword(TEXTURE.LOCKS)],         // mov ecx, [ecx+eax*4+disp]
+            [0x8b, 0x8c, 0x81, ...imm32(TEXTURE.LOCKS)],         // mov ecx, [ecx+eax*4+disp]
         ]
         : [[0x8b, 0x49, SURFACE.LEVEL]]),                        // mov ecx, [ecx+40]
     [0x85, 0xc9],                                                // test ecx, ecx
     { jcc: 0x74, to: slow },                                     // jz slow
-    [0xf7, 0x01, ...dword(FLAG_SLOW_PATH)],                      // test dword [ecx], 1
+    [0xf7, 0x01, ...imm32(FLAG_SLOW_PATH)],                      // test dword [ecx], 1
     { jcc: 0x75, to: slow },                                     // jnz slow
 ];
 
@@ -788,12 +788,12 @@ export function lockLevelCode(at, trap, { find, box = false }, width = I386){
         { jcc: 0x75, to: 'held', near: true },                   // jne held
         [0x83, 0x79, LEVEL.SAMPLED, 0x00],                       // cmp dword [ecx+56], 0
         { jcc: 0x74, to: 'unsampled' },                          // je unsampled
-        [0x83, 0xba, ...dword(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
+        [0x83, 0xba, ...imm32(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
         { jcc: 0x75, to: 'held', near: true },                   // jne held
         { label: 'unsampled' },
         [0x83, 0x79, LEVEL.QUEUED, 0x00],                        // cmp dword [ecx+36], 0
         { jcc: 0x75, to: 'room' },                               // jne room
-        [0x81, 0xba, ...dword(SHADOW.RING_HEAD), ...dword(SHADOW.RING_CAPACITY)], // cmp [edx+d], 64
+        [0x81, 0xba, ...imm32(SHADOW.RING_HEAD), ...imm32(SHADOW.RING_CAPACITY)], // cmp [edx+d], 64
         { jcc: 0x73, to: 'held', near: true },                   // jae held
         { label: 'room' },
         [...width.pointerOp([0x83], 7, out), 0x00],              // cmp dword [esp+out], 0
@@ -839,22 +839,22 @@ export function lockLevelCode(at, trap, { find, box = false }, width = I386){
         ...(box
             ? [...copy(16, LEVEL.BOX + 16), ...copy(20, LEVEL.BOX + 20)]
             : [
-                [0xc7, 0x41, LEVEL.BOX + 16, ...dword(0)],       // mov dword [ecx+80], 0
-                [0xc7, 0x41, LEVEL.BOX + 20, ...dword(1)],       // mov dword [ecx+84], 1
+                [0xc7, 0x41, LEVEL.BOX + 16, ...imm32(0)],       // mov dword [ecx+80], 0
+                [0xc7, 0x41, LEVEL.BOX + 20, ...imm32(1)],       // mov dword [ecx+84], 1
             ]),
-        [0xc7, 0x41, LEVEL.BOXED, ...dword(1)],                  // mov dword [ecx+60], 1
+        [0xc7, 0x41, LEVEL.BOXED, ...imm32(1)],                  // mov dword [ecx+60], 1
         { label: 'take' },
         width.arg(EAX, flags, 3),                                // mov eax, [esp+flags+12]
         [0x89, 0x41, LEVEL.LOCK_FLAGS],                          // mov [ecx+24], eax
-        [0xc7, 0x41, LEVEL.LOCKED, ...dword(1)],                 // mov dword [ecx+12], 1
-        [0xc7, 0x41, LEVEL.TAKEN, ...dword(1)],                  // mov dword [ecx+16], 1
+        [0xc7, 0x41, LEVEL.LOCKED, ...imm32(1)],                 // mov dword [ecx+12], 1
+        [0xc7, 0x41, LEVEL.TAKEN, ...imm32(1)],                  // mov dword [ecx+16], 1
         [0x8b, 0x51, LEVEL.DEVICE],                              // mov edx, [ecx+28]
         [0x83, 0x79, LEVEL.QUEUED, 0x00],                        // cmp dword [ecx+36], 0
         { jcc: 0x75, to: 'queued' },                             // jne queued
-        [0x8b, 0x82, ...dword(SHADOW.RING_HEAD)],                // mov eax, [edx+disp]
-        [0x89, 0x8c, 0x82, ...dword(SHADOW.RING)],               // mov [edx+eax*4+disp], ecx
-        [0xff, 0x82, ...dword(SHADOW.RING_HEAD)],                // inc dword [edx+disp]
-        [0xc7, 0x41, LEVEL.QUEUED, ...dword(1)],                 // mov dword [ecx+36], 1
+        [0x8b, 0x82, ...imm32(SHADOW.RING_HEAD)],                // mov eax, [edx+disp]
+        [0x89, 0x8c, 0x82, ...imm32(SHADOW.RING)],               // mov [edx+eax*4+disp], ecx
+        [0xff, 0x82, ...imm32(SHADOW.RING_HEAD)],                // inc dword [edx+disp]
+        [0xc7, 0x41, LEVEL.QUEUED, ...imm32(1)],                 // mov dword [ecx+36], 1
         { label: 'queued' },
         letHeldGo(EDX),                                          // mov dword [edx+HELD], 0
         [0x89, 0xd8],                                            // mov eax, ebx
@@ -909,14 +909,14 @@ export function unlockLevelCode(at, trap, { find }, width = I386){
         { jcc: 0x74, to: 'held' },                               // je held
         [0x83, 0x79, LEVEL.QUEUED, 0x00],                        // cmp dword [ecx+36], 0
         { jcc: 0x75, to: 'queued' },                             // jne queued
-        [0x8b, 0x82, ...dword(SHADOW.RING_HEAD)],                // mov eax, [edx+disp]
-        [0x3d, ...dword(SHADOW.RING_CAPACITY)],                  // cmp eax, 64
+        [0x8b, 0x82, ...imm32(SHADOW.RING_HEAD)],                // mov eax, [edx+disp]
+        [0x3d, ...imm32(SHADOW.RING_CAPACITY)],                  // cmp eax, 64
         { jcc: 0x73, to: 'held' },                               // jae held
-        [0x89, 0x8c, 0x82, ...dword(SHADOW.RING)],               // mov [edx+eax*4+disp], ecx
-        [0xff, 0x82, ...dword(SHADOW.RING_HEAD)],                // inc dword [edx+disp]
-        [0xc7, 0x41, LEVEL.QUEUED, ...dword(1)],                 // mov dword [ecx+36], 1
+        [0x89, 0x8c, 0x82, ...imm32(SHADOW.RING)],               // mov [edx+eax*4+disp], ecx
+        [0xff, 0x82, ...imm32(SHADOW.RING_HEAD)],                // inc dword [edx+disp]
+        [0xc7, 0x41, LEVEL.QUEUED, ...imm32(1)],                 // mov dword [ecx+36], 1
         { label: 'queued' },
-        [0xc7, 0x41, LEVEL.LOCKED, ...dword(0)],                 // mov dword [ecx+12], 0
+        [0xc7, 0x41, LEVEL.LOCKED, ...imm32(0)],                 // mov dword [ecx+12], 0
         letHeldGo(EDX),                                          // mov dword [edx+HELD], 0
         [0x31, 0xc0],                                            // xor eax, eax
         width.ret(find === 'texture' ? 2 : 1),                   // ret 8 or 4

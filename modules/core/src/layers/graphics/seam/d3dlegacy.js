@@ -1223,7 +1223,7 @@ export function createLegacyDirect3DSeam(
             {
                 const at = scratchBlock();
                 memory.writeMemory(at, new Uint8Array(DDSURFACEDESC.SIZE));
-                writeSurfaceDesc(memory, at, DDSURFACEDESC, {
+                writeSurfaceDesc(memory.guest, at, DDSURFACEDESC, {
                     flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 0, height: 0, pitch: 0,
                     backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_TEXTURE, caps2: 0,
                     pixelFormat: format,

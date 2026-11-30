@@ -128,7 +128,7 @@ export function effectBinary(spec){
         block.push(value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff);
     };
     /** @param {string} text */
-    const stringAt = text=>{
+    const internString = text=>{
         const known = strings.get(text);
         if (known !== undefined)
         {
@@ -154,9 +154,10 @@ export function effectBinary(spec){
         {
             return known;
         }
-        const members = (type.members ?? []).map(member=>[stringAt(member.name),
-            member.semantic ? stringAt(member.semantic) : 0, member.offset, typeAt(member.type)]);
-        const name = stringAt(type.name);
+        const members = (type.members ?? []).map(member=>[internString(member.name),
+            member.semantic ? internString(member.semantic) : 0, member.offset,
+            typeAt(member.type)]);
+        const name = internString(type.name);
         const sizes = type.numeric
             ? numericSizes(type)
             : { packedSize: type.packedSize ?? 0, unpackedSize: type.unpackedSize ?? 0,
@@ -208,10 +209,10 @@ export function effectBinary(spec){
         put([annotations.length]);
         for (const annotation of annotations)
         {
-            put([stringAt(annotation.name), typeAt(annotation.type)]);
+            put([internString(annotation.name), typeAt(annotation.type)]);
             if (annotation.strings)
             {
-                put(annotation.strings.map(stringAt));
+                put(annotation.strings.map(internString));
             }
             else
             {
@@ -228,13 +229,13 @@ export function effectBinary(spec){
             if (assignment.indexVariable !== undefined)
             {
                 kind = 4;
-                data = wordsAt([stringAt(assignment.variable ?? ''),
-                    stringAt(assignment.indexVariable)]);
+                data = wordsAt([internString(assignment.variable ?? ''),
+                    internString(assignment.indexVariable)]);
             }
             else if (assignment.kind === 5)
             {
                 kind = 5;
-                data = wordsAt([stringAt(assignment.variable ?? ''),
+                data = wordsAt([internString(assignment.variable ?? ''),
                     shaderAt(assignment.bytes ?? new Uint8Array(4))]);
             }
             else if (assignment.constant)
@@ -245,12 +246,12 @@ export function effectBinary(spec){
             else if (assignment.variable !== undefined && assignment.element !== undefined)
             {
                 kind = 3;
-                data = wordsAt([stringAt(assignment.variable), assignment.element]);
+                data = wordsAt([internString(assignment.variable), assignment.element]);
             }
             else if (assignment.variable !== undefined)
             {
                 kind = 2;
-                data = stringAt(assignment.variable);
+                data = internString(assignment.variable);
             }
             else if (assignment.kind !== undefined)
             {
@@ -262,7 +263,7 @@ export function effectBinary(spec){
                 kind = 7;
                 const shader = shaderAt(assignment.shader);
                 const streamOutput = assignment.streamOutput
-                    ? stringAt(assignment.streamOutput)
+                    ? internString(assignment.streamOutput)
                     : 0;
                 data = wordsAt([shader, streamOutput]);
             }
@@ -276,22 +277,22 @@ export function effectBinary(spec){
     let numericVariables = 0;
     for (const buffer of buffers)
     {
-        put([stringAt(buffer.name), buffer.size, buffer.textureBuffer ? 1 : 0,
+        put([internString(buffer.name), buffer.size, buffer.textureBuffer ? 1 : 0,
             buffer.variables.length, buffer.bindPoint ?? 0xffffffff]);
         putAnnotations(buffer.annotations);
         for (const variable of buffer.variables)
         {
             numericVariables++;
-            put([stringAt(variable.name), typeAt(variable.type),
-                variable.semantic ? stringAt(variable.semantic) : 0, variable.offset,
+            put([internString(variable.name), typeAt(variable.type),
+                variable.semantic ? internString(variable.semantic) : 0, variable.offset,
                 variable.defaultValue ? wordsAt(variable.defaultValue) : 0, variable.flags ?? 0]);
             putAnnotations(variable.annotations);
         }
     }
     for (const object of objects)
     {
-        put([stringAt(object.name), typeAt(object.type),
-            object.semantic ? stringAt(object.semantic) : 0, object.bindPoint ?? 0xffffffff]);
+        put([internString(object.name), typeAt(object.type),
+            object.semantic ? internString(object.semantic) : 0, object.bindPoint ?? 0xffffffff]);
         const count = Math.max(1, object.type.elements ?? 0);
         for (let index = 0; index < count; index++)
         {
@@ -299,14 +300,14 @@ export function effectBinary(spec){
             switch (object.type.object)
             {
                 case 1:
-                    put([stringAt(element.string ?? '')]);
+                    put([internString(element.string ?? '')]);
                     break;
                 case 5: case 6: case 7:
                     put([shaderAt(element.shader)]);
                     break;
                 case 8:
                     put([shaderAt(element.shader),
-                        element.streamOutput ? stringAt(element.streamOutput) : 0]);
+                        element.streamOutput ? internString(element.streamOutput) : 0]);
                     break;
                 case 2: case 3: case 4: case 21:
                     put([(element.assignments ?? []).length]);
@@ -322,25 +323,25 @@ export function effectBinary(spec){
     let sharedNumeric = 0;
     for (const buffer of sharedBuffers)
     {
-        put([stringAt(buffer.name), buffer.size, 0, buffer.variables.length, 0xffffffff]);
+        put([internString(buffer.name), buffer.size, 0, buffer.variables.length, 0xffffffff]);
         for (const variable of buffer.variables)
         {
             sharedNumeric++;
-            put([stringAt(variable.name), typeAt(variable.type),
-                variable.semantic ? stringAt(variable.semantic) : 0, variable.offset, 0, 0]);
+            put([internString(variable.name), typeAt(variable.type),
+                variable.semantic ? internString(variable.semantic) : 0, variable.offset, 0, 0]);
         }
     }
     for (const object of sharedObjects)
     {
-        put([stringAt(object.name), typeAt(object.type), 0, 0xffffffff]);
+        put([internString(object.name), typeAt(object.type), 0, 0xffffffff]);
     }
     for (const technique of techniques)
     {
-        put([stringAt(technique.name), technique.passes.length]);
+        put([internString(technique.name), technique.passes.length]);
         putAnnotations(technique.annotations);
         for (const pass of technique.passes)
         {
-            put([stringAt(pass.name), (pass.assignments ?? []).length]);
+            put([internString(pass.name), (pass.assignments ?? []).length]);
             putAnnotations(pass.annotations);
             putAssignments(pass.assignments);
         }

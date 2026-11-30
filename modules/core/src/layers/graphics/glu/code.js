@@ -25,8 +25,9 @@
 import { assemble } from '../../win32/msvcrt/guest-code.js';
 import { COMPILED } from './inguest.x86.js';
 
-/** @param {number} value */
-const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
+/** An immediate of the code built here, four bytes. @param {number} value */
+const littleEndian = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff,
+    value >>> 24 & 0xff];
 
 /** A double's high word: 1.0 and -1.0 have nothing in their low one. */
 const ONE_HIGH = 0x3ff00000;
@@ -38,17 +39,17 @@ const MINUS_ONE_HIGH = 0xbff00000;
  * @param {number} at @param {number} count @returns {number[]}
  */
 const pushes = (at, count)=>{
-    const one = at < 0x80 ? [0xff, 0x74, 0x24, at] : [0xff, 0xb4, 0x24, ...dword(at)];
+    const one = at < 0x80 ? [0xff, 0x74, 0x24, at] : [0xff, 0xb4, 0x24, ...littleEndian(at)];
     return Array.from({ length: count }, ()=>one).flat();
 };
 
 /** `sub esp, n` / `add esp, n` @param {number} n */
-const reserve = n=>[0x81, 0xec, ...dword(n)];
-const release = (/** @type {number} */ n)=>[0x81, 0xc4, ...dword(n)];
+const reserve = n=>[0x81, 0xec, ...littleEndian(n)];
+const release = (/** @type {number} */ n)=>[0x81, 0xc4, ...littleEndian(n)];
 /** `lea eax, [esp + n]; push eax`: a pointer to the frame. @param {number} n */
 const pushFrame = n=>[0x8d, 0x44, 0x24, n, 0x50];
 /** `mov eax, target; call eax` @param {number} target */
-const callAt = target=>[0xb8, ...dword(target), 0xff, 0xd0];
+const callAt = target=>[0xb8, ...littleEndian(target), 0xff, 0xd0];
 /** `ret n` @param {number} n */
 const ret = n=>[0xc2, n & 0xff, n >>> 8];
 /** `call helper`, to the compiled function after the routine. */
@@ -155,7 +156,8 @@ export const lookAtCode = gl=>withHelper([
  * @param {GlEntries} gl
  */
 export const ortho2DCode = gl=>withHelper([
-    [0x68, ...dword(ONE_HIGH), 0x6a, 0x00, 0x68, ...dword(MINUS_ONE_HIGH), 0x6a, 0x00],
+    [0x68, ...littleEndian(ONE_HIGH), 0x6a, 0x00, 0x68, ...littleEndian(MINUS_ONE_HIGH),
+        0x6a, 0x00],
     pushes(4 + 16 + 28, 8),
     callAt(gl.glOrtho),
     ret(32),
@@ -229,8 +231,8 @@ export const pickMatrixCode = gl=>withHelper([
  */
 export const unProjectCode = ()=>assemble([
     reserve(32),
-    [0x68, ...dword(ONE_HIGH), 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
-        0x68, ...dword(ONE_HIGH), 0x6a, 0x00],
+    [0x68, ...littleEndian(ONE_HIGH), 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
+        0x68, ...littleEndian(ONE_HIGH), 0x6a, 0x00],
     pushes(36 + 20 + 24, 6),
     pushes(36 + 32 + 48, 3),
     pushFrame(60),

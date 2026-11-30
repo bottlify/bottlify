@@ -33,7 +33,6 @@ import { wholeAddress } from '../../../system/address.js';
  * @property {(body: (context: any) => any) => number} call
  * @property {(result: any) => number} answer
  * @property {(type: string, address: number, count: number) => number[]} readTyped
- * @property {(address: number, values: readonly number[]) => void} writeU32s
  * @property {(address: number, values: number[] | null,
  *     as: 'byte' | 'word' | 'float' | 'double' | 'pointer') => void} writeQuery
  * @property {import('../../../system/port.js').Port} guest
@@ -69,7 +68,7 @@ const asDouble = (low, high)=>{
  * @returns {Record<string, (args: number[]) => number>}
  */
 export function laterEntryPoints(h){
-    const { current, call, answer, readTyped, writeU32s, writeQuery, guest } = h;
+    const { current, call, answer, readTyped, writeQuery, guest } = h;
 
     /** How many values a sampler parameter's vector form reads. @param {number} pname */
     const samplerCount = pname=>((pname >>> 0) === GL.TEXTURE_BORDER_COLOR
@@ -219,7 +218,7 @@ export function laterEntryPoints(h){
      * @param {number} address @param {number} count
      * @returns {number[]}
      */
-    const readPointers = (address, count)=>(count <= 0 || address === 0 ? []
+    const addressList = (address, count)=>(count <= 0 || address === 0 ? []
         : pointersAt(guest, address, count, guest.ptr));
 
     /**
@@ -247,7 +246,7 @@ export function laterEntryPoints(h){
         }
         if ((lengthOut >>> 0) !== 0)
         {
-            writeU32s(lengthOut, [(size | 0) > 0 ? bytes.length - 1 : 0]);
+            guest.set32s(wholeAddress(lengthOut), [(size | 0) > 0 ? bytes.length - 1 : 0]);
         }
     };
 
@@ -260,7 +259,7 @@ export function laterEntryPoints(h){
         const names = gen(context, count | 0);
         if (names.length > 0 && (out >>> 0) !== 0)
         {
-            writeU32s(out, names);
+            guest.set32s(wholeAddress(out), names);
         }
     });
     /** @param {(context: any, names: number[]) => void} remove */
@@ -277,11 +276,11 @@ export function laterEntryPoints(h){
         const kept = names.slice(0, Math.max(0, most | 0));
         if (kept.length > 0 && (out >>> 0) !== 0)
         {
-            writeU32s(out, kept);
+            guest.set32s(wholeAddress(out), kept);
         }
         if ((countOut >>> 0) !== 0)
         {
-            writeU32s(countOut, [kept.length]);
+            guest.set32s(wholeAddress(countOut), [kept.length]);
         }
     });
 
@@ -298,7 +297,7 @@ export function laterEntryPoints(h){
         {
             return null;
         }
-        const pointers = readPointers(strings, count | 0);
+        const pointers = addressList(strings, count | 0);
         const sizes = (lengths >>> 0) !== 0 ? readTyped('i', lengths, count | 0) : null;
         return pointers.map((pointer, k)=>{
             const size = sizes ? sizes[k] : -1;
@@ -463,7 +462,7 @@ export function laterEntryPoints(h){
             }
             if ((length >>> 0) !== 0)
             {
-                writeU32s(length, [values.length]);
+                guest.set32s(wholeAddress(length), [values.length]);
             }
         }),
         glGetProgramResourceLocation: ([program, programInterface, name])=>(current()
@@ -634,7 +633,7 @@ export function laterEntryPoints(h){
                 .slice(0, Math.max(0, size | 0));
             if ((length >>> 0) !== 0)
             {
-                writeU32s(length, [values.length]);
+                guest.set32s(wholeAddress(length), [values.length]);
             }
             writeQuery(out, values, 'word');
         }),
@@ -848,7 +847,7 @@ export function laterEntryPoints(h){
         glMultiDrawElements: ([mode, counts, type, indices, primcount])=>call(context=>{
             const n = Math.max(0, primcount | 0);
             const count = readTyped('i', counts, n);
-            const pointers = readPointers(indices, n);
+            const pointers = addressList(indices, n);
             for (let k = 0; k < n; k++)
             {
                 context.numberedDraw(k, ()=>context.glDrawElements(mode >>> 0, count[k],
@@ -901,7 +900,7 @@ export function laterEntryPoints(h){
             call(context=>{
                 const n = Math.max(0, drawcount | 0);
                 context.glMultiDrawElementsBaseVertex(mode >>> 0, readTyped('i', counts, n),
-                    type >>> 0, readPointers(indices, n), drawcount | 0, readTyped('i', bases, n));
+                    type >>> 0, addressList(indices, n), drawcount | 0, readTyped('i', bases, n));
             }),
         glClipControl: ([origin, depth])=>answer(current()?.glClipControl(origin >>> 0,
             depth >>> 0)),
@@ -975,7 +974,7 @@ export function laterEntryPoints(h){
             const names = context.glCreateQueries(target >>> 0, count | 0);
             if (names.length > 0)
             {
-                writeU32s(out, names);
+                guest.set32s(wholeAddress(out), names);
             }
         }),
         glQueryCounter: ([name, target])=>answer(current()?.glQueryCounter(name >>> 0,
@@ -1054,7 +1053,7 @@ export function laterEntryPoints(h){
         // --- transform feedback ---
 
         glTransformFeedbackVaryings: ([program, count, names, mode])=>answer(current()
-            ?.glTransformFeedbackVaryings(program >>> 0, readPointers(names, Math.max(0,
+            ?.glTransformFeedbackVaryings(program >>> 0, addressList(names, Math.max(0,
                 count | 0)).map(pointer=>h.readName(pointer)), mode >>> 0)),
         glGetTransformFeedbackVarying: args=>active(args, 'glGetTransformFeedbackVarying'),
         glBeginTransformFeedback: ([primitive])=>answer(current()
@@ -1101,10 +1100,10 @@ export function laterEntryPoints(h){
 
         glGetUniformIndices: ([program, count, names, out])=>call(context=>{
             const indices = context.glGetUniformIndices(program >>> 0,
-                readPointers(names, count | 0).map(pointer=>h.readName(pointer)));
+                addressList(names, count | 0).map(pointer=>h.readName(pointer)));
             if (indices && indices.length > 0 && (out >>> 0) !== 0)
             {
-                writeU32s(out, indices);
+                guest.set32s(wholeAddress(out), indices);
             }
         }),
         glGetActiveUniformsiv: ([program, count, indices, pname, out])=>call(context=>{
@@ -1113,7 +1112,7 @@ export function laterEntryPoints(h){
             const values = context.glGetActiveUniformsiv(program >>> 0, list, pname >>> 0);
             if (values && values.length > 0 && (out >>> 0) !== 0)
             {
-                writeU32s(out, values);
+                guest.set32s(wholeAddress(out), values);
             }
         }),
         glGetActiveUniformName: ([program, index, size, length, out])=>call(context=>
@@ -1137,11 +1136,11 @@ export function laterEntryPoints(h){
             answerString(entry.name, size, lengthOut, out);
             if ((sizeOut >>> 0) !== 0)
             {
-                writeU32s(sizeOut, [entry.size]);
+                guest.set32s(wholeAddress(sizeOut), [entry.size]);
             }
             if ((typeOut >>> 0) !== 0)
             {
-                writeU32s(typeOut, [entry.type]);
+                guest.set32s(wholeAddress(typeOut), [entry.type]);
             }
         });
     }
@@ -1248,7 +1247,7 @@ export function laterEntryPoints(h){
  * @returns {Record<string, (args: number[]) => number>}
  */
 function storageAndNamedEntryPoints(h){
-    const { current, call, answer, readTyped, writeU32s, writeQuery, guest } = h;
+    const { current, call, answer, readTyped, writeQuery, guest } = h;
 
     /** @param {number[]} a @param {number} at @returns {import('./texture-levels.js').Box} */
     const boxAt = (a, at)=>({ x: a[at] | 0, y: a[at + 1] | 0, z: a[at + 2] | 0,
@@ -1275,7 +1274,7 @@ function storageAndNamedEntryPoints(h){
         const names = make(context, count | 0);
         if (names.length > 0 && (out >>> 0) !== 0)
         {
-            writeU32s(out, names);
+            guest.set32s(wholeAddress(out), names);
         }
     });
 
@@ -1364,7 +1363,7 @@ function storageAndNamedEntryPoints(h){
             const names = context.glCreateTextures(target >>> 0, count | 0);
             if (names.length > 0 && (out >>> 0) !== 0)
             {
-                writeU32s(out, names);
+                guest.set32s(wholeAddress(out), names);
             }
         }),
         glTextureStorage1D: a=>answer(current()?.textureStorage(1, a[0] >>> 0, a[1] | 0,

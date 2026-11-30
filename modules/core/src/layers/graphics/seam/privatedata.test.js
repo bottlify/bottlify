@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 const GUID = 0x100;
 /** The program's object: its table at 0x200, AddRef at 0x1000, Release at 0x1100. */
@@ -28,6 +29,7 @@ function harness(){
     const bytes = new Uint8Array(0x2000);
     const view = new DataView(bytes.buffer);
     const memory = {
+        guest: portOver(bytes),
         /** @param {number} at @param {number} length */
         readMemory: (at, length)=>bytes.slice(at, at + length),
         /** @param {number} at @param {Uint8Array} data */

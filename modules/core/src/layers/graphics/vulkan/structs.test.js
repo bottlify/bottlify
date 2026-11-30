@@ -442,18 +442,18 @@ test('strings: a fixed field is NUL-padded, and a pointer array reads each name'
     const { bytes, guest } = createMemory();
     bytes.fill(0xaa, 0x100, 0x200);
     S.writeFixedString(guest, 0x100, 'VK_KHR_surface', 256);
-    assert.equal(S.readCString(guest, 0x100), 'VK_KHR_surface');
+    assert.equal(S.utf8Name(guest, 0x100), 'VK_KHR_surface');
     assert.equal(bytes[0x100 + 14], 0);
     assert.equal(bytes[0x1ff], 0, 'the whole field was written');
     // Longer than the field: truncated, and still terminated.
     S.writeFixedString(guest, 0x300, 'abcdefgh', 4);
-    assert.equal(S.readCString(guest, 0x300), 'abc');
+    assert.equal(S.utf8Name(guest, 0x300), 'abc');
 
     bytes.set(new TextEncoder().encode('one\0two\0'), 0x400);
     guest.set32(0x500, 0x400);
     guest.set32(0x504, 0x404);
     assert.deepEqual(S.readStringArray(guest, 2, 0x500), ['one', 'two']);
-    assert.equal(S.readCString(guest, 0), '', 'a null pointer is the empty string');
+    assert.equal(S.utf8Name(guest, 0), '', 'a null pointer is the empty string');
 });
 
 test('a name ending just short of the end of its memory is read without reading past it', ()=>{
@@ -473,7 +473,7 @@ test('a name ending just short of the end of its memory is read without reading 
     const name = new TextEncoder().encode('VK_KHR_win32_surface\0');
     const at = end - 8 - name.length;
     bytes.set(name, at);
-    assert.equal(S.readCString(guest, at), 'VK_KHR_win32_surface');
+    assert.equal(S.utf8Name(guest, at), 'VK_KHR_win32_surface');
 });
 
 test('a rectangle and an extent go through their nested offsets', ()=>{

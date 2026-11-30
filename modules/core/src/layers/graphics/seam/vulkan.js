@@ -26,7 +26,7 @@
  */
 
 import { COMMANDS } from '../vulkan/commands.js';
-import { readCString } from '../vulkan/structs.js';
+import { utf8Name } from '../vulkan/structs.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -79,7 +79,7 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
     const addressOf = name=>traps.get(name) ?? 0;
 
     /** @param {number} pName @returns {string} */
-    const nameAt = pName=>readCString(guest, wholeAddress(pName), 256);
+    const nameAt = pName=>utf8Name(guest, wholeAddress(pName), 256);
 
     /**
      * The two commands that answer with addresses. They are the seam's own,

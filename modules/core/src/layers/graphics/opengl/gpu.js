@@ -5534,15 +5534,15 @@ export function createGpuRenderer(services){
         {
             const results = await readBack().catch(()=>null);
             /** @param {Uint8Array | undefined} bytes */
-            const word = bytes=>(bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4)
+            const sampleWord = bytes=>(bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4)
                 .getUint32(0, true) : 0);
             if (command.written)
             {
-                command.written.samples += word(results?.[0]);
+                command.written.samples += sampleWord(results?.[0]);
             }
             if (command.generated)
             {
-                command.generated.samples += word(results?.[1]);
+                command.generated.samples += sampleWord(results?.[1]);
             }
         }
         if (roomRead)

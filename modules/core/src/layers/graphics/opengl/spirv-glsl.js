@@ -1719,7 +1719,7 @@ function lift(module, options){
      *
      * @param {number} id @returns {string}
      */
-    const pointer = id=>of(id);
+    const pointerExpr = id=>of(id);
 
     /**
      * The functions the entry point reaches, callees first.
@@ -2179,7 +2179,7 @@ function lift(module, options){
                 {
                     refuse('a load of gl_PerVertex whole');
                 }
-                assign(pointer(o[0]));
+                assign(pointerExpr(o[0]));
                 return;
             }
             case Op.Store: {
@@ -2188,11 +2188,11 @@ function lift(module, options){
                 {
                     refuse('a store of an arrayed input or output whole');
                 }
-                out.push(`${pad}${pointer(o[0])} = ${of(o[1])};`);
+                out.push(`${pad}${pointerExpr(o[0])} = ${of(o[1])};`);
                 return;
             }
             case Op.CopyMemory:
-                out.push(`${pad}${pointer(o[0])} = ${pointer(o[1])};`);
+                out.push(`${pad}${pointerExpr(o[0])} = ${pointerExpr(o[1])};`);
                 return;
             case Op.AccessChain:
             case Op.InBoundsAccessChain:
@@ -2572,7 +2572,7 @@ function lift(module, options){
      */
     function atomic(ins, out, pad){
         const o = Array.from(ins.operands);
-        const place = pointer(o[0]);
+        const place = pointerExpr(o[0]);
         const storage = info(/** @type {number} */ (typeOf.get(o[0]))).storage;
         const assign = (/** @type {string} */ text)=>out.push(`${pad}_r${ins.id} = ${text};`);
         if (storage === Storage.AtomicCounter)
@@ -2643,25 +2643,25 @@ function lift(module, options){
         switch (number)
         {
             case 35:
-                assign(`modf(${of(args[0])}, ${pointer(args[1])})`);
+                assign(`modf(${of(args[0])}, ${pointerExpr(args[1])})`);
                 return;
             case 36:
                 out.push(`${pad}_r${ins.id}.m0 = modf(${of(args[0])}, _r${ins.id}.m1);`);
                 return;
             case 51:
-                assign(`frexp(${of(args[0])}, ${pointer(args[1])})`);
+                assign(`frexp(${of(args[0])}, ${pointerExpr(args[1])})`);
                 return;
             case 52:
                 out.push(`${pad}_r${ins.id}.m0 = frexp(${of(args[0])}, _r${ins.id}.m1);`);
                 return;
             case 76:
-                assign(`interpolateAtCentroid(${pointer(args[0])})`);
+                assign(`interpolateAtCentroid(${pointerExpr(args[0])})`);
                 return;
             case 77:
-                assign(`interpolateAtSample(${pointer(args[0])}, ${as(args[1], 'int')})`);
+                assign(`interpolateAtSample(${pointerExpr(args[0])}, ${as(args[1], 'int')})`);
                 return;
             case 78:
-                assign(`interpolateAtOffset(${pointer(args[0])}, ${of(args[1])})`);
+                assign(`interpolateAtOffset(${pointerExpr(args[0])}, ${of(args[1])})`);
                 return;
             default:
                 break;

@@ -75,42 +75,11 @@ const DXGI_SWAP_CHAIN_DESC_64 = Object.freeze({
     SIZE: 0x48,
 });
 
-/** @param {number} [pointerSize] */
-const swapChainLayout = (pointerSize = 4)=>(pointerSize === 8 ? DXGI_SWAP_CHAIN_DESC_64
+/** @param {Port} port  the process's width picks the layout */
+const swapChainLayout = port=>(port.pointerSize === 8 ? DXGI_SWAP_CHAIN_DESC_64
     : DXGI_SWAP_CHAIN_DESC);
 
-/**
- * @typedef {Object} GuestMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, value: number, bytes: 4 | 8) => void} writePointer
- *     a pointer whole (the memory layer's writer)
- */
-
-/**
- * @param {GuestMemory} memory
- * @param {number} address
- * @returns {number} the DWORD at that address, unsigned
- */
-export function readU32(memory, address){
-    const bytes = memory.readMemory(address, 4);
-    return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-}
-
-/**
- * @param {GuestMemory} memory
- * @param {number} address
- * @param {number} value
- */
-export function writeU32(memory, address, value){
-    const word = value >>> 0;
-    memory.writeMemory(address, new Uint8Array([
-        word & 0xff,
-        (word >>> 8) & 0xff,
-        (word >>> 16) & 0xff,
-        (word >>> 24) & 0xff,
-    ]));
-}
+/** @typedef {import('../../../system/port.js').Port} Port */
 
 /**
  * @typedef {Object} SampleFields
@@ -145,101 +114,98 @@ export function writeU32(memory, address, value){
  */
 
 /**
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @returns {SampleFields}
  */
-export function readSampleDesc(memory, address){
+export function readSampleDesc(port, address){
     return {
-        count: readU32(memory, address + DXGI_SAMPLE_DESC.Count),
-        quality: readU32(memory, address + DXGI_SAMPLE_DESC.Quality),
+        count: port.u32(address + DXGI_SAMPLE_DESC.Count),
+        quality: port.u32(address + DXGI_SAMPLE_DESC.Quality),
     };
 }
 
 /**
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {SampleFields} sample
  */
-export function writeSampleDesc(memory, address, sample){
-    writeU32(memory, address + DXGI_SAMPLE_DESC.Count, sample.count);
-    writeU32(memory, address + DXGI_SAMPLE_DESC.Quality, sample.quality);
+export function writeSampleDesc(port, address, sample){
+    port.set32(address + DXGI_SAMPLE_DESC.Count, sample.count);
+    port.set32(address + DXGI_SAMPLE_DESC.Quality, sample.quality);
 }
 
 /**
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @returns {ModeFields}
  */
-export function readModeDesc(memory, address){
+export function readModeDesc(port, address){
     const rate = address + DXGI_MODE_DESC.RefreshRate;
     return {
-        width: readU32(memory, address + DXGI_MODE_DESC.Width),
-        height: readU32(memory, address + DXGI_MODE_DESC.Height),
-        refreshNumerator: readU32(memory, rate + DXGI_RATIONAL.Numerator),
-        refreshDenominator: readU32(memory, rate + DXGI_RATIONAL.Denominator),
-        format: readU32(memory, address + DXGI_MODE_DESC.Format),
-        scanlineOrdering: readU32(memory, address + DXGI_MODE_DESC.ScanlineOrdering),
-        scaling: readU32(memory, address + DXGI_MODE_DESC.Scaling),
+        width: port.u32(address + DXGI_MODE_DESC.Width),
+        height: port.u32(address + DXGI_MODE_DESC.Height),
+        refreshNumerator: port.u32(rate + DXGI_RATIONAL.Numerator),
+        refreshDenominator: port.u32(rate + DXGI_RATIONAL.Denominator),
+        format: port.u32(address + DXGI_MODE_DESC.Format),
+        scanlineOrdering: port.u32(address + DXGI_MODE_DESC.ScanlineOrdering),
+        scaling: port.u32(address + DXGI_MODE_DESC.Scaling),
     };
 }
 
 /**
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {ModeFields} mode
  */
-export function writeModeDesc(memory, address, mode){
+export function writeModeDesc(port, address, mode){
     const rate = address + DXGI_MODE_DESC.RefreshRate;
-    writeU32(memory, address + DXGI_MODE_DESC.Width, mode.width);
-    writeU32(memory, address + DXGI_MODE_DESC.Height, mode.height);
-    writeU32(memory, rate + DXGI_RATIONAL.Numerator, mode.refreshNumerator);
-    writeU32(memory, rate + DXGI_RATIONAL.Denominator, mode.refreshDenominator);
-    writeU32(memory, address + DXGI_MODE_DESC.Format, mode.format);
-    writeU32(memory, address + DXGI_MODE_DESC.ScanlineOrdering, mode.scanlineOrdering);
-    writeU32(memory, address + DXGI_MODE_DESC.Scaling, mode.scaling);
+    port.set32(address + DXGI_MODE_DESC.Width, mode.width);
+    port.set32(address + DXGI_MODE_DESC.Height, mode.height);
+    port.set32(rate + DXGI_RATIONAL.Numerator, mode.refreshNumerator);
+    port.set32(rate + DXGI_RATIONAL.Denominator, mode.refreshDenominator);
+    port.set32(address + DXGI_MODE_DESC.Format, mode.format);
+    port.set32(address + DXGI_MODE_DESC.ScanlineOrdering, mode.scanlineOrdering);
+    port.set32(address + DXGI_MODE_DESC.Scaling, mode.scaling);
 }
 
 /**
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
- * @param {number} [pointerSize]  8 in a 64-bit process (`DXGI_SWAP_CHAIN_DESC_64`)
  * @returns {SwapChainFields}
  */
-export function readSwapChainDesc(memory, address, pointerSize = 4){
-    const layout = swapChainLayout(pointerSize);
+export function readSwapChainDesc(port, address){
+    const layout = swapChainLayout(port);
     return {
-        bufferDesc: readModeDesc(memory, address + layout.BufferDesc),
-        sampleDesc: readSampleDesc(memory, address + layout.SampleDesc),
-        bufferUsage: readU32(memory, address + layout.BufferUsage),
-        bufferCount: readU32(memory, address + layout.BufferCount),
-        outputWindow: readU32(memory, address + layout.OutputWindow),
+        bufferDesc: readModeDesc(port, address + layout.BufferDesc),
+        sampleDesc: readSampleDesc(port, address + layout.SampleDesc),
+        bufferUsage: port.u32(address + layout.BufferUsage),
+        bufferCount: port.u32(address + layout.BufferCount),
+        outputWindow: port.ptr(address + layout.OutputWindow),
         // BOOL is a 32-bit int and any non-zero value is true; a program that
         // sets it from a comparison may well pass something other than one.
-        windowed: readU32(memory, address + layout.Windowed) !== 0,
-        swapEffect: readU32(memory, address + layout.SwapEffect),
-        flags: readU32(memory, address + layout.Flags),
+        windowed: port.u32(address + layout.Windowed) !== 0,
+        swapEffect: port.u32(address + layout.SwapEffect),
+        flags: port.u32(address + layout.Flags),
     };
 }
 
 /**
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {SwapChainFields} desc
- * @param {number} [pointerSize]  8 in a 64-bit process, whose HWND is eight bytes
  */
-export function writeSwapChainDesc(memory, address, desc, pointerSize = 4){
-    const layout = swapChainLayout(pointerSize);
-    writeModeDesc(memory, address + layout.BufferDesc, desc.bufferDesc);
-    writeSampleDesc(memory, address + layout.SampleDesc, desc.sampleDesc);
-    writeU32(memory, address + layout.BufferUsage, desc.bufferUsage);
-    writeU32(memory, address + layout.BufferCount, desc.bufferCount);
-    // An HWND, pointer-sized: written whole by the memory layer's writer.
-    memory.writePointer(address + layout.OutputWindow, desc.outputWindow,
-        pointerSize === 8 ? 8 : 4);
-    writeU32(memory, address + layout.Windowed, desc.windowed ? 1 : 0);
-    writeU32(memory, address + layout.SwapEffect, desc.swapEffect);
-    writeU32(memory, address + layout.Flags, desc.flags);
+export function writeSwapChainDesc(port, address, desc){
+    const layout = swapChainLayout(port);
+    writeModeDesc(port, address + layout.BufferDesc, desc.bufferDesc);
+    writeSampleDesc(port, address + layout.SampleDesc, desc.sampleDesc);
+    port.set32(address + layout.BufferUsage, desc.bufferUsage);
+    port.set32(address + layout.BufferCount, desc.bufferCount);
+    // An HWND, pointer-sized: written whole.
+    port.setPtr(address + layout.OutputWindow, desc.outputWindow);
+    port.set32(address + layout.Windowed, desc.windowed ? 1 : 0);
+    port.set32(address + layout.SwapEffect, desc.swapEffect);
+    port.set32(address + layout.Flags, desc.flags);
 }
 
 /**
@@ -248,16 +214,16 @@ export function writeSwapChainDesc(memory, address, desc, pointerSize = 4){
  * fields: the window is the call's, and a chain with no fullscreen half is
  * windowed.
  *
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address  DXGI_SWAP_CHAIN_DESC1: width, height, format, stereo,
  *     sample count and quality, usage, count, scaling, swap effect, alpha mode, flags
  * @param {number} fullscreenAt  DXGI_SWAP_CHAIN_FULLSCREEN_DESC, or zero: refresh
  *     numerator and denominator, scanline order, scaling, windowed
  * @returns {SwapChainFields}
  */
-export function readSwapChainDesc1(memory, address, fullscreenAt){
-    const word = (/** @type {number} */ at)=>readU32(memory, address + at);
-    const full = (/** @type {number} */ at)=>(fullscreenAt ? readU32(memory, fullscreenAt + at)
+export function readSwapChainDesc1(port, address, fullscreenAt){
+    const word = (/** @type {number} */ at)=>port.u32(address + at);
+    const full = (/** @type {number} */ at)=>(fullscreenAt ? port.u32(fullscreenAt + at)
         : 0);
     return {
         bufferDesc: { width: word(0), height: word(4), refreshNumerator: full(0),
@@ -277,22 +243,22 @@ export function readSwapChainDesc1(memory, address, fullscreenAt){
 }
 
 /**
- * @param {GuestMemory} memory @param {number} address @param {SwapChainFields} desc
+ * @param {Port} port @param {number} address @param {SwapChainFields} desc
  */
-export function writeSwapChainDesc1(memory, address, desc){
+export function writeSwapChainDesc1(port, address, desc){
     [desc.bufferDesc.width, desc.bufferDesc.height, desc.bufferDesc.format, desc.stereo ? 1 : 0,
         desc.sampleDesc.count, desc.sampleDesc.quality, desc.bufferUsage, desc.bufferCount,
         desc.scaling1 ?? 0, desc.swapEffect, desc.alphaMode ?? 0, desc.flags]
-        .forEach((value, index)=>writeU32(memory, address + index * 4, value));
+        .forEach((value, index)=>port.set32(address + index * 4, value));
 }
 
 /**
- * @param {GuestMemory} memory @param {number} address @param {SwapChainFields} desc
+ * @param {Port} port @param {number} address @param {SwapChainFields} desc
  */
-export function writeFullscreenDesc(memory, address, desc){
+export function writeFullscreenDesc(port, address, desc){
     [desc.bufferDesc.refreshNumerator, desc.bufferDesc.refreshDenominator,
         desc.bufferDesc.scanlineOrdering, desc.bufferDesc.scaling, desc.windowed ? 1 : 0]
-        .forEach((value, index)=>writeU32(memory, address + index * 4, value));
+        .forEach((value, index)=>port.set32(address + index * 4, value));
 }
 
 /**
@@ -448,17 +414,17 @@ function viewUnionMembers(union, viewDimension){
  * A view description out of guest memory, with the members of its dimension
  * and no others; a dimension the kind does not have reads as the head alone.
  *
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {ViewUnion} union
  * @returns {Record<string, number>}
  */
-export function readViewDesc(memory, address, union){
-    const ViewDimension = readU32(memory, address + 4);
+export function readViewDesc(port, address, union){
+    const ViewDimension = port.u32(address + 4);
     /** @type {Record<string, number>} */
-    const desc = { Format: readU32(memory, address), ViewDimension };
+    const desc = { Format: port.u32(address), ViewDimension };
     (viewUnionMembers(union, ViewDimension) ?? []).forEach((name, index)=>{
-        desc[name] = readU32(memory, address + 8 + index * 4);
+        desc[name] = port.u32(address + 8 + index * 4);
     });
     return desc;
 }
@@ -468,20 +434,17 @@ export function readViewDesc(memory, address, union){
  * their places, and zeros in the rest of the union, the whole structure and
  * not a byte past it.
  *
- * @param {GuestMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {ViewUnion} union
  * @param {Record<string, number>} desc
  */
-export function writeViewDesc(memory, address, union, desc){
+export function writeViewDesc(port, address, union, desc){
     const words = new Uint32Array(union.size / 4);
     words[0] = desc.Format;
     words[1] = desc.ViewDimension;
     (viewUnionMembers(union, desc.ViewDimension) ?? []).forEach((name, index)=>{
         words[2 + index] = desc[name] ?? 0;
     });
-    const bytes = new Uint8Array(union.size);
-    const view = new DataView(bytes.buffer);
-    words.forEach((word, index)=>view.setUint32(index * 4, word, true));
-    memory.writeMemory(address, bytes);
+    words.forEach((word, index)=>port.set32(address + index * 4, word));
 }

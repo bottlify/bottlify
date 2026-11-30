@@ -11,7 +11,7 @@
  */
 
 import {
-    EAX, EBX, ECX, EDI, EDX, ESI, I386, dword, getterPrologue, invalidTail, letHeldGo, prologue,
+    EAX, EBX, ECX, EDI, EDX, ESI, I386, imm32, getterPrologue, invalidTail, letHeldGo, prologue,
     routine, takeHeld,
 } from './assemble.js';
 import { FLAG_SLOW_PATH, SHADOW, SURFACE, TEXTURE, WORLD_SLOT, WORLD_TYPE } from '../block.js';
@@ -46,14 +46,14 @@ export function getRenderStateCode(at, trap, width = I386){
     return routine(at, trap, [
         ...getterPrologue(width),
         width.arg(EAX, 1),                                       // mov eax, [esp+8]
-        [0x3d, ...dword(SHADOW.RENDER_STATE_COUNT)],             // cmp eax, 256
+        [0x3d, ...imm32(SHADOW.RENDER_STATE_COUNT)],             // cmp eax, 256
         { jcc: 0x73, to: 'slow' },                               // jae slow
-        [0x0f, 0xa3, 0x81, ...dword(SHADOW.RENDER_STATE_VALID)], // bt [ecx+disp], eax
+        [0x0f, 0xa3, 0x81, ...imm32(SHADOW.RENDER_STATE_VALID)], // bt [ecx+disp], eax
         { jcc: 0x73, to: 'slow' },                               // jnc slow
         width.pointer(EDX, 2),                                       // mov edx, [esp+12]
         width.testPointer(EDX),                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
-        [0x8b, 0x84, 0x81, ...dword(SHADOW.RENDER_STATES)],      // mov eax, [ecx+eax*4+disp]
+        [0x8b, 0x84, 0x81, ...imm32(SHADOW.RENDER_STATES)],      // mov eax, [ecx+eax*4+disp]
         [0x89, 0x02],                                            // mov [edx], eax
         [0x31, 0xc0],                                            // xor eax, eax
         width.ret(3),                                            // ret 12
@@ -115,19 +115,19 @@ export function getTransformCode(at, trap, version7 = false, width = I386){
     return routine(at, trap, [
         ...getterPrologue(width),
         width.arg(EAX, 1),                                       // mov eax, [esp+8]
-        [0x3d, ...dword(WORLD_SLOT)],                            // cmp eax, 24
+        [0x3d, ...imm32(WORLD_SLOT)],                            // cmp eax, 24
         { jcc: 0x72, to: 'low' },                                // jb low
         ...(version7 ? [] : [
-            [0x2d, ...dword(WORLD_TYPE - WORLD_SLOT)],           // sub eax, 232
-            [0x3d, ...dword(WORLD_SLOT)],                        // cmp eax, 24
+            [0x2d, ...imm32(WORLD_TYPE - WORLD_SLOT)],           // sub eax, 232
+            [0x3d, ...imm32(WORLD_SLOT)],                        // cmp eax, 24
             { jcc: 0x72, to: 'slow' },                           // jb slow
-            [0x3d, ...dword(SHADOW.TRANSFORM_SLOTS)],            // cmp eax, 28
+            [0x3d, ...imm32(SHADOW.TRANSFORM_SLOTS)],            // cmp eax, 28
             { jcc: 0x73, to: 'slow' },                           // jae slow
             { jcc: 0xeb, to: 'slot' },                           // jmp slot
         ]),
         ...(version7 ? [{ jcc: 0xeb, to: 'slow' }] : []),        // jmp slow
         { label: 'low' },
-        [0xba, ...dword(version7 ? TRANSFORMS_7 : ANSWERED_TRANSFORMS)], // mov edx, imm32
+        [0xba, ...imm32(version7 ? TRANSFORMS_7 : ANSWERED_TRANSFORMS)], // mov edx, imm32
         [0x0f, 0xa3, 0xc2],                                      // bt edx, eax
         { jcc: 0x73, to: 'slow' },                               // jnc slow
         { label: 'slot' },
@@ -138,8 +138,8 @@ export function getTransformCode(at, trap, version7 = false, width = I386){
         width.movePointer(EDI, EDX),                             // mov edi, edx
         [0x89, 0xc6],                                            // mov esi, eax
         [0xc1, 0xe6, 0x06],                                      // shl esi, 6
-        [0x8d, 0xb4, 0x31, ...dword(SHADOW.TRANSFORMS)],         // lea esi, [ecx+esi+disp]
-        [0xb9, ...dword(16)],                                    // mov ecx, 16
+        [0x8d, 0xb4, 0x31, ...imm32(SHADOW.TRANSFORMS)],         // lea esi, [ecx+esi+disp]
+        [0xb9, ...imm32(16)],                                    // mov ecx, 16
         [0xf3, 0xa5],                                            // rep movsd
         width.restore([EDI, ESI]),                               // pop edi; pop esi
         [0x31, 0xc0],                                            // xor eax, eax
@@ -185,20 +185,20 @@ export function getTextureStageStateCode(at, trap, types, width = I386){
     return routine(at, trap, [
         ...getterPrologue(width),
         width.arg(EAX, 2),                                       // mov eax, [esp+12]
-        [0x3d, ...dword(SHADOW.STAGE_STATE_STRIDE)],             // cmp eax, 32
+        [0x3d, ...imm32(SHADOW.STAGE_STATE_STRIDE)],             // cmp eax, 32
         { jcc: 0x73, to: 'slow' },                               // jae slow
-        [0xba, ...dword(types)],                                 // mov edx, imm32
+        [0xba, ...imm32(types)],                                 // mov edx, imm32
         [0x0f, 0xa3, 0xc2],                                      // bt edx, eax
         { jcc: 0x73, to: 'slow' },                               // jnc slow
         width.arg(EAX, 1),                                       // mov eax, [esp+8]
-        [0x3d, ...dword(SHADOW.STAGE_COUNT)],                    // cmp eax, 8
+        [0x3d, ...imm32(SHADOW.STAGE_COUNT)],                    // cmp eax, 8
         { jcc: 0x73, to: 'slow' },                               // jae slow
         [0xc1, 0xe0, 0x05],                                      // shl eax, 5
         width.argOp([0x03], EAX, 2),                             // add eax, [esp+12]
         width.pointer(EDX, 3),                                       // mov edx, [esp+16]
         width.testPointer(EDX),                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
-        [0x8b, 0x84, 0x81, ...dword(SHADOW.STAGE_STATES)],       // mov eax, [ecx+eax*4+disp]
+        [0x8b, 0x84, 0x81, ...imm32(SHADOW.STAGE_STATES)],       // mov eax, [ecx+eax*4+disp]
         [0x89, 0x02],                                            // mov [edx], eax
         [0x31, 0xc0],                                            // xor eax, eax
         width.ret(4),                                       // ret 16
@@ -237,9 +237,9 @@ function copyOutCode(at, trap, from, dwords, width){
         width.testPointer(EDX),                                  // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
         width.save([ESI, EDI]),                                  // push esi; push edi
-        [0x8d, 0xb1, ...dword(from)],                            // lea esi, [ecx+disp]
+        [0x8d, 0xb1, ...imm32(from)],                            // lea esi, [ecx+disp]
         width.movePointer(EDI, EDX),                             // mov edi, edx
-        [0xb9, ...dword(dwords)],                                // mov ecx, dwords
+        [0xb9, ...imm32(dwords)],                                // mov ecx, dwords
         [0xf3, 0xa5],                                            // rep movsd
         width.restore([EDI, ESI]),                               // pop edi; pop esi
         [0x31, 0xc0],                                            // xor eax, eax
@@ -278,7 +278,7 @@ export function getScissorCode(at, trap, width = I386){
  */
 export const shaderMirror = which=>Object.freeze([
     [0x8b, 0x44, 0x24, 0x08],                                    // mov eax, [esp+8]
-    [0x89, 0x81, ...dword(SHADOW.SHADERS + 4 * which)],          // mov [ecx+disp], eax
+    [0x89, 0x81, ...imm32(SHADOW.SHADERS + 4 * which)],          // mov [ecx+disp], eax
 ]);
 
 /**
@@ -303,12 +303,12 @@ export const shaderMirror = which=>Object.freeze([
 export function getShaderCode(at, trap, which, width = I386){
     return routine(at, trap, [
         ...getterPrologue(width),
-        [0x83, 0xb9, ...dword(SHADOW.SHADERS_VALID), 0x00],      // cmp dword [ecx+disp], 0
+        [0x83, 0xb9, ...imm32(SHADOW.SHADERS_VALID), 0x00],      // cmp dword [ecx+disp], 0
         { jcc: 0x74, to: 'slow' },                               // je slow
         width.pointer(EDX, 1),                                       // mov edx, [esp+8]
         width.testPointer(EDX),                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
-        [0x8b, 0x81, ...dword(SHADOW.SHADERS + 4 * which)],      // mov eax, [ecx+disp]
+        [0x8b, 0x81, ...imm32(SHADOW.SHADERS + 4 * which)],      // mov eax, [ecx+disp]
         [0x89, 0x02],                                            // mov [edx], eax
         [0x31, 0xc0],                                            // xor eax, eax
         width.ret(2),                                       // ret 8
@@ -415,11 +415,11 @@ export function getTargetCode(at, trap, { depth, indexed }, width = I386){
         width.testPointer(EDX),                                            // test edx, edx
         { jcc: 0x74, to: 'slow', near: true },                   // jz slow
         ...takeHeld(ECX, 'slow'),
-        [0xf7, 0x81, ...dword(SHADOW.TARGETS_VALID), ...dword(depth ? 2 : 1)], // test [ecx+d], bit
+        [0xf7, 0x81, ...imm32(SHADOW.TARGETS_VALID), ...imm32(depth ? 2 : 1)], // test [ecx+d], bit
         { jcc: 0x74, to: 'held', near: true },                   // jz held
         width.save([EBX]),                                       // push ebx
-        [0x8b, 0x99, ...dword(pair + 4)],                        // mov ebx, [ecx+disp]
-        [0x8b, 0x81, ...dword(pair)],                            // mov eax, [ecx+disp]
+        [0x8b, 0x99, ...imm32(pair + 4)],                        // mov ebx, [ecx+disp]
+        [0x8b, 0x81, ...imm32(pair)],                            // mov eax, [ecx+disp]
         [0x85, 0xc0],                                            // test eax, eax
         { jcc: 0x74, to: depth ? 'none' : 'busy', near: true },  // jz none
         [0x85, 0xdb],                                            // test ebx, ebx
@@ -432,7 +432,7 @@ export function getTargetCode(at, trap, { depth, indexed }, width = I386){
         [0xf0, 0x0f, 0xb1, 0x13],                                // lock cmpxchg [ebx], edx
         { jcc: 0x75, to: 'retry' },                              // jne retry
         { label: 'took' },
-        [0x8b, 0x81, ...dword(pair)],                            // mov eax, [ecx+disp]
+        [0x8b, 0x81, ...imm32(pair)],                            // mov eax, [ecx+disp]
         width.restore([EBX]),                                    // pop ebx
         letHeldGo(ECX),                                          // mov dword [ecx+HELD], 0
         width.pointer(EDX, out),                                 // mov edx, [esp+out]
@@ -444,8 +444,8 @@ export function getTargetCode(at, trap, { depth, indexed }, width = I386){
             width.restore([EBX]),                                // pop ebx
             letHeldGo(ECX),                                      // mov dword [ecx+HELD], 0
             width.pointer(EDX, out),                             // mov edx, [esp+out]
-            [...(width.word === 8 ? [0x48] : []), 0xc7, 0x02, ...dword(0)], // mov [edx], 0
-            [0xb8, ...dword(D3DERR_NOTFOUND)],                   // mov eax, D3DERR_NOTFOUND
+            [...(width.word === 8 ? [0x48] : []), 0xc7, 0x02, ...imm32(0)], // mov [edx], 0
+            [0xb8, ...imm32(D3DERR_NOTFOUND)],                   // mov eax, D3DERR_NOTFOUND
             width.ret(popped / 4),                               // ret n
         ] : []),
         // The first reference of a surface whose first reference is one on
@@ -453,18 +453,18 @@ export function getTargetCode(at, trap, { depth, indexed }, width = I386){
         // first, and back if the count's move fails, as the count's AddRef.
         // In EAX: EDX is where the program's pointer is written, plainly.
         { label: 'first' },
-        [0x8b, 0x81, ...dword(pair)],                            // mov eax, [ecx+disp]
+        [0x8b, 0x81, ...imm32(pair)],                            // mov eax, [ecx+disp]
         [0x8b, 0x40, ownerAt],                                   // mov eax, [eax+owner]
         [0x85, 0xc0],                                            // test eax, eax
         { jcc: 0x74, to: 'busy', near: true },                   // jz busy
         [0x83, 0x38, 0x00],                                      // cmp dword [eax], 0
         { jcc: 0x74, to: 'busy', near: true },                   // je busy
         [0xf0, 0xff, 0x00],                                      // lock inc dword [eax]
-        [0xba, ...dword(1)],                                     // mov edx, 1
+        [0xba, ...imm32(1)],                                     // mov edx, 1
         [0x31, 0xc0],                                            // xor eax, eax
         [0xf0, 0x0f, 0xb1, 0x13],                                // lock cmpxchg [ebx], edx
         { jcc: 0x74, to: 'took', near: true },                   // je took
-        [0x8b, 0x81, ...dword(pair)],                            // mov eax, [ecx+disp]
+        [0x8b, 0x81, ...imm32(pair)],                            // mov eax, [ecx+disp]
         [0x8b, 0x40, ownerAt],                                   // mov eax, [eax+owner]
         [0xf0, 0xff, 0x08],                                      // lock dec dword [eax]
         { jcc: 0xeb, to: 'retry', near: true },                  // jmp retry
@@ -506,7 +506,7 @@ export function getSurfaceDescCode(at, trap, width = I386){
         width.save([ESI, EDI]),                                  // push esi; push edi
         [0x8d, 0x71, SURFACE.DESC],                              // lea esi, [ecx+4]
         width.movePointer(EDI, EDX),                             // mov edi, edx
-        [0xb9, ...dword(SURFACE.DESC_WORDS)],                    // mov ecx, 8
+        [0xb9, ...imm32(SURFACE.DESC_WORDS)],                    // mov ecx, 8
         [0xf3, 0xa5],                                            // rep movsd
         width.restore([EDI, ESI]),                               // pop edi; pop esi
         [0x31, 0xc0],                                            // xor eax, eax
@@ -550,20 +550,20 @@ export function getSamplerStateCode(at, trap, width = I386){
     return routine(at, trap, [
         ...getterPrologue(width),
         width.arg(EAX, 2),                                       // mov eax, [esp+12]
-        [0x3d, ...dword(SHADOW.SAMPLER_STATE_STRIDE)],           // cmp eax, 16
+        [0x3d, ...imm32(SHADOW.SAMPLER_STATE_STRIDE)],           // cmp eax, 16
         { jcc: 0x73, to: 'slow' },                               // jae slow
-        [0xba, ...dword(SAMPLER_STATE_TYPES)],                   // mov edx, imm32
+        [0xba, ...imm32(SAMPLER_STATE_TYPES)],                   // mov edx, imm32
         [0x0f, 0xa3, 0xc2],                                      // bt edx, eax
         { jcc: 0x73, to: 'slow' },                               // jnc slow
         width.arg(EAX, 1),                                       // mov eax, [esp+8]
-        [0x3d, ...dword(SHADOW.SAMPLER_COUNT)],                  // cmp eax, 16
+        [0x3d, ...imm32(SHADOW.SAMPLER_COUNT)],                  // cmp eax, 16
         { jcc: 0x73, to: 'slow' },                               // jae slow
         [0xc1, 0xe0, 0x04],                                      // shl eax, 4
         width.argOp([0x03], EAX, 2),                             // add eax, [esp+12]
         width.pointer(EDX, 3),                                       // mov edx, [esp+16]
         width.testPointer(EDX),                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
-        [0x8b, 0x84, 0x81, ...dword(SHADOW.SAMPLER_STATES)],     // mov eax, [ecx+eax*4+disp]
+        [0x8b, 0x84, 0x81, ...imm32(SHADOW.SAMPLER_STATES)],     // mov eax, [ecx+eax*4+disp]
         [0x89, 0x02],                                            // mov [edx], eax
         [0x31, 0xc0],                                            // xor eax, eax
         width.ret(4),                                       // ret 16
@@ -616,9 +616,9 @@ export function getSurfaceLevelCode(at, trap, width = I386){
         width.arg(EAX, 1),                                       // mov eax, [esp+8]
         [0x3b, 0x41, TEXTURE.LEVEL_COUNT],                       // cmp eax, [ecx+4]
         { jcc: 0x73, to: 'invalid' },                            // jae invalid
-        [0x3d, ...dword(TEXTURE.LEVEL_SLOTS)],                   // cmp eax, 16
+        [0x3d, ...imm32(TEXTURE.LEVEL_SLOTS)],                   // cmp eax, 16
         { jcc: 0x73, to: 'slow' },                               // jae slow
-        [0x8b, 0x94, 0x81, ...dword(TEXTURE.LEVELS)],            // mov edx, [ecx+eax*4+disp]
+        [0x8b, 0x94, 0x81, ...imm32(TEXTURE.LEVELS)],            // mov edx, [ecx+eax*4+disp]
         [0x85, 0xd2],                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
         [0x8b, 0x49, TEXTURE.COUNT],                             // mov ecx, [ecx+8]
@@ -680,15 +680,15 @@ export function getLevelDescCode(at, trap, width = I386){
         width.arg(EAX, 1),                                       // mov eax, [esp+8]
         [0x3b, 0x41, TEXTURE.LEVEL_COUNT],                       // cmp eax, [ecx+4]
         { jcc: 0x73, to: 'invalid' },                            // jae invalid
-        [0x3d, ...dword(TEXTURE.LEVEL_SLOTS)],                   // cmp eax, 16
+        [0x3d, ...imm32(TEXTURE.LEVEL_SLOTS)],                   // cmp eax, 16
         { jcc: 0x73, to: 'slow' },                               // jae slow
-        [0x8b, 0x94, 0x81, ...dword(TEXTURE.LEVELS)],            // mov edx, [ecx+eax*4+disp]
+        [0x8b, 0x94, 0x81, ...imm32(TEXTURE.LEVELS)],            // mov edx, [ecx+eax*4+disp]
         [0x85, 0xd2],                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
         width.blockOf(EDX, EDX),                                 // mov edx, [edx+4]
         [0x85, 0xd2],                                            // test edx, edx
         { jcc: 0x74, to: 'slow' },                               // jz slow
-        [0xf7, 0x02, ...dword(FLAG_SLOW_PATH)],                  // test dword [edx], 1
+        [0xf7, 0x02, ...imm32(FLAG_SLOW_PATH)],                  // test dword [edx], 1
         { jcc: 0x75, to: 'slow' },                               // jnz slow
         width.pointer(EAX, 2),                                       // mov eax, [esp+12]
         width.testPointer(EAX),                                            // test eax, eax
@@ -696,7 +696,7 @@ export function getLevelDescCode(at, trap, width = I386){
         width.save([ESI, EDI]),                                  // push esi; push edi
         [0x8d, 0x72, SURFACE.DESC],                              // lea esi, [edx+4]
         width.movePointer(EDI, EAX),                             // mov edi, eax
-        [0xb9, ...dword(SURFACE.DESC_WORDS)],                    // mov ecx, 8
+        [0xb9, ...imm32(SURFACE.DESC_WORDS)],                    // mov ecx, 8
         [0xf3, 0xa5],                                            // rep movsd
         width.restore([EDI, ESI]),                               // pop edi; pop esi
         [0x31, 0xc0],                                            // xor eax, eax

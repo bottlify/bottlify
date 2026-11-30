@@ -529,7 +529,7 @@ export function createGeometry(services){
         const host = new DataView(backing.bytes.buffer, backing.bytes.byteOffset,
             backing.bytes.byteLength);
         /** @param {number} k */
-        const word = k=>(offset + 4 * k + 4 <= host.byteLength
+        const argument = k=>(offset + 4 * k + 4 <= host.byteLength
             ? host.getUint32(offset + 4 * k, true) : 0);
         /** @param {number} k @returns {number | undefined} */
         const bound = k=>backing.counted?.get(offset + 4 * k);
@@ -541,7 +541,7 @@ export function createGeometry(services){
             diverge(`an indirect draw through a geometry shader whose count no structure count`
                 + ` bounds draws at most ${MOST_INDIRECT_PRIMITIVES} primitives an instance`);
         }
-        const instances = Math.max(1, bound(1) ?? word(1));
+        const instances = Math.max(1, bound(1) ?? argument(1));
         backing.gpu.markRead();
         const limit = scratchOf('indirect-limit', 16);
         const copy = (/** @type {number} */ k, /** @type {number} */ to)=>({ kind: 'copyBuffer',
@@ -552,9 +552,10 @@ export function createGeometry(services){
             copies: [copy(0, 0), copy(1, 4)],
             draw: indexed
                 ? { ...draw, indirect: undefined, indexCount: points, instanceCount: instances,
-                    startIndex: word(2), baseVertex: word(3) | 0, startInstance: word(4) }
+                    startIndex: argument(2), baseVertex: argument(3) | 0,
+                    startInstance: argument(4) }
                 : { ...draw, indirect: undefined, vertexCount: points, instanceCount: instances,
-                    startVertex: word(2), startInstance: word(3) },
+                    startVertex: argument(2), startInstance: argument(3) },
         };
     };
 

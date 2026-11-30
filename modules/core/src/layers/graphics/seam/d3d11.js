@@ -419,7 +419,7 @@ export function createDirect3D11Seam(describe, kit, guests){
                 /** @type {{ desc?: any }} */
                 const held = {};
                 object.GetDesc(held);
-                writeViewDesc(k().memory, out, VIEWS[kind].union, held.desc);
+                writeViewDesc(k().memory.guest, out, VIEWS[kind].union, held.desc);
             },
         };
         return [describe(VIEWS[kind].iid, ID3D11VIEWDESC_SLOTS, methods),
@@ -525,7 +525,7 @@ export function createDirect3D11Seam(describe, kit, guests){
             /** @type {{ view?: any }} */
             const held = {};
             const hr = device[method](k().publisher.objectAt(resourceAt),
-                isNull(descAt) ? null : readViewDesc(k().memory, descAt, VIEWS[kind].union),
+                isNull(descAt) ? null : readViewDesc(k().memory.guest, descAt, VIEWS[kind].union),
                 held);
             return hr === S_OK ? k().handBack(held.view, k().lists[list], VIEWS[kind].iid, out)
                 : failed(out, hr);

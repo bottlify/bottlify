@@ -11,7 +11,7 @@
  * A program's side of every call is a structure in memory and a pointer to
  * it, so the fixture is mostly a way to lay structures out: `put` takes a
  * layout and named fields and returns the address, and a field's width comes
- * from how the value is spelled -- a number is a dword, `u64(n)` two, `f32(x)`
+ * from how the value is spelled -- a number is a dword, `quad(n)` two, `single(x)`
  * the bits of a float. Anything not named is zero, which is what a program's
  * zero-initialised structure has.
  */
@@ -29,9 +29,9 @@ const RAM_SIZE = 4 << 20;
 /** @typedef {{ u64: number } | { f32: number } | number} FieldValue */
 
 /** @param {number} value @returns {{ u64: number }} */
-export const u64 = value=>({ u64: value });
+export const quad = value=>({ u64: value });
 /** @param {number} value @returns {{ f32: number }} */
-export const f32 = value=>({ f32: value });
+export const single = value=>({ f32: value });
 
 /**
  * @param {{ screen?: { width: number, height: number },
@@ -145,7 +145,7 @@ export function createFixture(options = {}){
 
     /**
      * Calls a command as the guest would, with the arguments already split
-     * into stack words: a 64-bit handle is passed as `u64(handle)` and becomes
+     * into stack words: a 64-bit handle is passed as `quad(handle)` and becomes
      * two words.
      *
      * @param {string} name

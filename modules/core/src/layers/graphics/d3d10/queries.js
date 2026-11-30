@@ -40,6 +40,7 @@ import {
     S_FALSE, S_OK,
 } from './constants.js';
 import { levelExtent } from './validity.js';
+import { bufferPort } from '../../../system/port.js';
 
 /** D3D10_ASYNC_GETDATA_DONOTFLUSH: answer from what already reached the GPU. */
 export const D3D10_ASYNC_GETDATA_DONOTFLUSH = 0x1;
@@ -271,38 +272,36 @@ export function createQueryObject(desc, interfaces, services, owner){
      */
     const measure = (from, to, counted)=>{
         const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
-        /** @param {number} at @param {number} value */
-        const u64 = (at, value)=>view.setBigUint64(at, BigInt(Math.max(0, value)), true);
+        const port = bufferPort(bytes);
         const samples = counted ?? to.samples - from.samples;
         switch (kind)
         {
             case D3D10_QUERY.EVENT:
-                view.setUint32(0, 1, true);
+                port.set32(0, 1);
                 break;
             case D3D10_QUERY.OCCLUSION:
-                u64(0, samples);
+                port.set64(0, Math.max(0, samples));
                 break;
             case D3D10_QUERY.OCCLUSION_PREDICATE:
-                view.setUint32(0, samples > 0 ? 1 : 0, true);
+                port.set32(0, samples > 0 ? 1 : 0);
                 break;
             case D3D10_QUERY.TIMESTAMP:
-                view.setBigUint64(0, BigInt(Math.round(services.now() * 1e6)), true);
+                port.set64(0, BigInt(Math.round(services.now() * 1e6)));
                 break;
             case D3D10_QUERY.TIMESTAMP_DISJOINT:
-                view.setBigUint64(0, TIMESTAMP_FREQUENCY, true);
-                view.setUint32(8, 1, true);
+                port.set64(0, TIMESTAMP_FREQUENCY);
+                port.set32(8, 1);
                 break;
             case D3D10_QUERY.PIPELINE_STATISTICS: {
                 const primitives = to.iaPrimitives - from.iaPrimitives;
-                u64(0, to.iaVertices - from.iaVertices);
-                u64(8, primitives);
-                u64(16, to.vsInvocations - from.vsInvocations);
+                port.set64(0, Math.max(0, to.iaVertices - from.iaVertices));
+                port.set64(8, Math.max(0, primitives));
+                port.set64(16, Math.max(0, to.vsInvocations - from.vsInvocations));
                 // GSInvocations and GSPrimitives stay zero: no geometry
                 // shader runs.
-                u64(40, primitives);
-                u64(48, primitives);
-                u64(56, to.psInvocations - from.psInvocations);
+                port.set64(40, Math.max(0, primitives));
+                port.set64(48, Math.max(0, primitives));
+                port.set64(56, Math.max(0, to.psInvocations - from.psInvocations));
                 break;
             }
             default: {
@@ -318,14 +317,14 @@ export function createQueryObject(desc, interfaces, services, owner){
                 if (kind === D3D10_QUERY.SO_STATISTICS || kind % 2 === 0)
                 {
                     const stream = kind === D3D10_QUERY.SO_STATISTICS ? 0 : (kind - 8) / 2;
-                    u64(0, span(stream, 0));
-                    u64(8, span(stream, 1));
+                    port.set64(0, Math.max(0, span(stream, 0)));
+                    port.set64(8, Math.max(0, span(stream, 1)));
                     break;
                 }
                 const streams = kind === D3D10_QUERY.SO_OVERFLOW_PREDICATE ? [0, 1, 2, 3]
                     : [(kind - 9) / 2];
-                view.setUint32(0, streams.some(stream=>span(stream, 1) > span(stream, 0))
-                    ? 1 : 0, true);
+                port.set32(0, streams.some(stream=>span(stream, 1) > span(stream, 0))
+                    ? 1 : 0);
                 break;
             }
         }

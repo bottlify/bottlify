@@ -13,7 +13,7 @@
 
 import { D3DFMT_INDEX, D3DFVF_RESERVED0 } from '../../d3d8/constants.js';
 import {
-    EAX, EBX, ECX, EDI, EDX, ESI, I386, argAt, blockAt, countAt, countLeft, dirtyPrologue, dword,
+    EAX, EBX, ECX, EDI, EDX, ESI, I386, argAt, blockAt, countAt, countLeft, dirtyPrologue, imm32,
     highAt, letHeldGo, movePointerOf, pointerAt, prologue, restoreOf, retOf, routine, saveOf,
     takeHeld, testPointerOf, threadPrologue,
 } from './assemble.js';
@@ -53,15 +53,15 @@ function commandChecks(shape, at){
     if (shape.needs)
     {
         parts.push(
-            [0x8b, 0x81, ...dword(SHADOW.DRAWABLE)],             // mov eax, [ecx+DRAWABLE]
-            [0x25, ...dword(shape.needs)],                       // and eax, needs
-            [0x3d, ...dword(shape.needs)],                       // cmp eax, needs
+            [0x8b, 0x81, ...imm32(SHADOW.DRAWABLE)],             // mov eax, [ecx+DRAWABLE]
+            [0x25, ...imm32(shape.needs)],                       // and eax, needs
+            [0x3d, ...imm32(shape.needs)],                       // cmp eax, needs
             { jcc: 0x75, to: 'out', near: true });               // jne out
     }
     if (shape.refuses)
     {
         parts.push(
-            [0xf7, 0x81, ...dword(SHADOW.DRAWABLE), ...dword(shape.refuses)], // test [..], m
+            [0xf7, 0x81, ...imm32(SHADOW.DRAWABLE), ...imm32(shape.refuses)], // test [..], m
             { jcc: 0x75, to: 'out', near: true });               // jnz out
     }
     (shape.within ?? []).forEach(({ arg, ranges }, index)=>{
@@ -70,8 +70,8 @@ function commandChecks(shape, at){
         {
             parts.push(
                 [0x89, 0xc2],                                    // mov edx, eax
-                [0x81, 0xea, ...dword(low)],                     // sub edx, low
-                [0x81, 0xfa, ...dword((high - low) >>> 0)],      // cmp edx, high-low
+                [0x81, 0xea, ...imm32(low)],                     // sub edx, low
+                [0x81, 0xfa, ...imm32((high - low) >>> 0)],      // cmp edx, high-low
                 { jcc: 0x76, to: `within${index}` });            // jbe within
         }
         parts.push(
@@ -82,9 +82,9 @@ function commandChecks(shape, at){
     {
         const { arg, equals, flagsOf, mask } = shape.refusedWhen;
         parts.push(
-            argAt([0x81], 7, at(arg), dword(equals)),            // cmp dword [esp+arg], equals
+            argAt([0x81], 7, at(arg), imm32(equals)),            // cmp dword [esp+arg], equals
             { jcc: 0x75, to: 'paired' },                         // jne paired
-            argAt([0xf7], 0, at(flagsOf), dword(mask)),          // test dword [esp+flags], mask
+            argAt([0xf7], 0, at(flagsOf), imm32(mask)),          // test dword [esp+flags], mask
             { jcc: 0x75, to: 'out', near: true },                // jnz out
             { label: 'paired' });
     }
@@ -94,14 +94,14 @@ function commandChecks(shape, at){
             argAt([0x8b], EAX, at(shape.span)),                  // mov eax, [esp+start]
             argAt([0x03], EAX, at(shape.count.arg)),             // add eax, [esp+count]
             { jcc: 0x72, to: 'out', near: true },                // jc out
-            [0x3d, ...dword(shape.count.most)],                  // cmp eax, most
+            [0x3d, ...imm32(shape.count.most)],                  // cmp eax, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
     if (shape.below)
     {
         parts.push(
             argAt([0x8b], EAX, at(shape.below.arg)),             // mov eax, [esp+arg]
-            [0x3b, 0x81, ...dword(shape.below.word)],            // cmp eax, [ecx+word]
+            [0x3b, 0x81, ...imm32(shape.below.word)],            // cmp eax, [ecx+word]
             { jcc: 0x73, to: 'out', near: true });               // jae out
     }
     usagesOf(shape).forEach(({ arg, mask, nullable = false }, index)=>{
@@ -115,7 +115,7 @@ function commandChecks(shape, at){
             [0x3b, 0x48, SURFACE.OWNER],                         // cmp ecx, [eax+OWNER]
             { jcc: 0x75, to: 'out', near: true },                // jne out: another device's
             // test dword [eax + DESC + Usage], mask
-            [0xf7, 0x80, ...dword(SURFACE.DESC + 8), ...dword(mask)],
+            [0xf7, 0x80, ...imm32(SURFACE.DESC + 8), ...imm32(mask)],
             { jcc: 0x74, to: 'out', near: true },                // jz out
             { label: `usable${index}` });
     });
@@ -143,9 +143,9 @@ function commandChecks(shape, at){
     {
         parts.push(
             argAt([0x8b], EAX, at(shape.token)),                 // mov eax, [esp+token]
-            [0x3d, ...dword(SHADOW.STATE_BLOCK_TOKENS)],         // cmp eax, 256
+            [0x3d, ...imm32(SHADOW.STATE_BLOCK_TOKENS)],         // cmp eax, 256
             { jcc: 0x73, to: 'out', near: true },                // jae out
-            [0x0f, 0xa3, 0x81, ...dword(SHADOW.STATE_BLOCKS)],   // bt [ecx+STATE_BLOCKS], eax
+            [0x0f, 0xa3, 0x81, ...imm32(SHADOW.STATE_BLOCKS)],   // bt [ecx+STATE_BLOCKS], eax
             { jcc: 0x73, to: 'out', near: true });               // jnc out: none held
     }
     if (shape.vertexRange)
@@ -172,11 +172,11 @@ function commandChecks(shape, at){
         parts.push(argAt([0x8b], EAX, at(arg)));                 // mov eax, [esp+arg]
         pairs.forEach(([flag, bits], index)=>{
             parts.push(
-                [0xa9, ...dword(flag)],                          // test eax, flag
+                [0xa9, ...imm32(flag)],                          // test eax, flag
                 { jcc: 0x74, to: `unflagged${index}`, near: true }, // jz unflagged
-                [0x8b, 0x91, ...dword(SHADOW.DRAWABLE)],         // mov edx, [ecx+DRAWABLE]
-                [0x81, 0xe2, ...dword(bits)],                    // and edx, bits
-                [0x81, 0xfa, ...dword(bits)],                    // cmp edx, bits
+                [0x8b, 0x91, ...imm32(SHADOW.DRAWABLE)],         // mov edx, [ecx+DRAWABLE]
+                [0x81, 0xe2, ...imm32(bits)],                    // and edx, bits
+                [0x81, 0xfa, ...imm32(bits)],                    // cmp edx, bits
                 { jcc: 0x75, to: 'out', near: true },            // jne out
                 { label: `unflagged${index}` });
         });
@@ -185,14 +185,14 @@ function commandChecks(shape, at){
     {
         parts.push(
             argAt([0x8b], EAX, at(shape.validated.arg)),         // mov eax, [esp+arg]
-            [0xa9, ...dword(shape.validated.when)],              // test eax, when
+            [0xa9, ...imm32(shape.validated.when)],              // test eax, when
             { jcc: 0x74, to: 'validated', near: true });         // jz validated
         const table = SHADOW.VALIDATED
             + (shape.validated.table ?? 0) * SHADOW.VALIDATED_SLOTS * 4;
         for (let index = 0; index < SHADOW.VALIDATED_SLOTS; index++)
         {
             parts.push(
-                [0x3b, 0x81, ...dword(table + 4 * index)],       // cmp eax, [ecx+slot]
+                [0x3b, 0x81, ...imm32(table + 4 * index)],       // cmp eax, [ecx+slot]
                 { jcc: 0x74, to: 'validated', near: true });     // je validated
         }
         parts.push(
@@ -338,9 +338,9 @@ const indexBytesOf = (indexed, argIndex, pushed, tag, whole, width)=>[
     argAt([0x8b], EAX, argIndex(indexed.type), [], pushed),      // mov eax, [esp+type]
     argAt([0x8b], EDX, argIndex(indexed.count), [], pushed),     // mov edx, [esp+count]
     ...spannedOf(tag, width),
-    argAt([0x81], 7, argIndex(indexed.format), dword(D3DFMT_INDEX.INDEX16), pushed), // cmp
+    argAt([0x81], 7, argIndex(indexed.format), imm32(D3DFMT_INDEX.INDEX16), pushed), // cmp
     { jcc: 0x74, to: `${tag}narrow` },                           // je narrow
-    argAt([0x81], 7, argIndex(indexed.format), dword(D3DFMT_INDEX.INDEX32), pushed), // cmp
+    argAt([0x81], 7, argIndex(indexed.format), imm32(D3DFMT_INDEX.INDEX32), pushed), // cmp
     { jcc: 0x75, to: 'out', near: true },                        // jne out
     [0xc1, 0xe2, 0x02],                                          // shl edx, 2
     { jcc: 0xeb, to: `${tag}sized` },                            // jmp sized
@@ -441,8 +441,8 @@ export function commandCode(at, trap, shape, width = I386){
     const ragged = count !== undefined && count.shift < 2;
     /** ESI = the record's length, the copy's bytes in EDX: whole dwords, or rounded up. */
     const recordLength = ragged
-        ? [[0x8d, 0xb2, ...dword(header + 3)], [0x83, 0xe6, 0xfc]] // lea esi, [edx+h+3]; and -4
-        : [[0x8d, 0xb2, ...dword(header)]];                    // lea esi, [edx+header]
+        ? [[0x8d, 0xb2, ...imm32(header + 3)], [0x83, 0xe6, 0xfc]] // lea esi, [edx+h+3]; and -4
+        : [[0x8d, 0xb2, ...imm32(header)]];                    // lea esi, [edx+header]
     if (self && (thread || count || choose || vertices || indexed || shape.fvfVertices))
     {
         throw new Error('shadow: a record of the object itself copies no more than a structure');
@@ -484,7 +484,7 @@ export function commandCode(at, trap, shape, width = I386){
             : shape.dirty ? dirtyPrologue(shape.dirty, 'early', width)
                 : prologue('early', fresh ? FLAG_SLOW_PATH | FLAG_DRAW_STALE : FLAG_SLOW_PATH,
                     width)),
-        [0x83, 0xb9, ...dword(SHADOW.COMMANDS), 0x00],           // cmp dword [ecx+disp], 0
+        [0x83, 0xb9, ...imm32(SHADOW.COMMANDS), 0x00],           // cmp dword [ecx+disp], 0
         { jcc: 0x74, to: 'early' },                              // je early
         { jcc: 0xeb, to: 'body' },                               // jmp body
         { label: 'early' },
@@ -507,11 +507,11 @@ export function commandCode(at, trap, shape, width = I386){
     {
         parts.push(
             argAt([0x8b], EAX, argIndex(choose.arg)),               // mov eax, [esp+entry+4c]
-            [0xba, ...dword(choose.otherwise)]);                 // mov edx, otherwise
+            [0xba, ...imm32(choose.otherwise)]);                 // mov edx, otherwise
         choose.cases.forEach(([value, size], index)=>parts.push(
-            [0x3d, ...dword(value)],                             // cmp eax, value
+            [0x3d, ...imm32(value)],                             // cmp eax, value
             { jcc: 0x75, to: `case${index}` },                   // jne next
-            [0xba, ...dword(size)],                              // mov edx, size
+            [0xba, ...imm32(size)],                              // mov edx, size
             { label: `case${index}` }));
     }
     else if (shape.fvfVertices)
@@ -526,7 +526,7 @@ export function commandCode(at, trap, shape, width = I386){
             argAt([0x8b], EDX, argIndex(vertexCount)),              // mov edx, [esp+entry+4c]
             [0x85, 0xd2],                                        // test edx, edx
             { jcc: 0x74, to: 'out', near: true },                // jz out
-            [0x81, 0xfa, ...dword(most)],                        // cmp edx, most
+            [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             [0x83, 0xf8, 0x01],                                  // cmp eax, 1
             { jcc: 0x74, to: 'counted', near: true },            // je counted: points
@@ -549,17 +549,17 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x75, to: 'counted', near: true },            // jne counted
             // A multiple of three: n times the inverse of three modulo 2^32 is
             // at most a third of the range exactly when it is.
-            [0x69, 0xc2, ...dword(0xaaaaaaab)],                  // imul eax, edx, 0xaaaaaaab
-            [0x3d, ...dword(0x55555555)],                        // cmp eax, 0x55555555
+            [0x69, 0xc2, ...imm32(0xaaaaaaab)],                  // imul eax, edx, 0xaaaaaaab
+            [0x3d, ...imm32(0x55555555)],                        // cmp eax, 0x55555555
             { jcc: 0x77, to: 'out', near: true },                // ja out
             { label: 'counted' },
             argAt([0x8b], EAX, argIndex(fvf)));                     // mov eax, [esp+entry+4f]
         for (let index = 0; index < SHADOW.FVF_STRIDE_PAIRS; index++)
         {
             parts.push(
-                [0x3b, 0x81, ...dword(SHADOW.FVF_STRIDES + 8 * index)], // cmp eax, [ecx+fvf i]
+                [0x3b, 0x81, ...imm32(SHADOW.FVF_STRIDES + 8 * index)], // cmp eax, [ecx+fvf i]
                 { jcc: 0x75, to: `stride${index}` },             // jne next
-                [0x8b, 0x81, ...dword(SHADOW.FVF_STRIDES + 8 * index + 4)], // mov eax, [ecx+width]
+                [0x8b, 0x81, ...imm32(SHADOW.FVF_STRIDES + 8 * index + 4)], // mov eax, [ecx+width]
                 { jcc: 0xeb, to: 'strided', near: true },        // jmp strided
                 { label: `stride${index}` });
         }
@@ -570,10 +570,10 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x74, to: 'out', near: true },                // jz out
             [0xa8, 0x03],                                        // test al, 3
             { jcc: 0x75, to: 'out', near: true },                // jnz out
-            [0x3d, ...dword(most)],                              // cmp eax, most
+            [0x3d, ...imm32(most)],                              // cmp eax, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             [0x0f, 0xaf, 0xd0],                                  // imul edx, eax
-            [0x81, 0xfa, ...dword(most)],                        // cmp edx, most
+            [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
     else if (vertices)
@@ -586,18 +586,18 @@ export function commandCode(at, trap, shape, width = I386){
             argAt([0x8b], EDX, argIndex(vertices.count)),           // mov edx, [esp+entry+4c]
             [0x85, 0xd2],                                        // test edx, edx
             { jcc: 0x74, to: 'out', near: true },                // jz out
-            [0x81, 0xfa, ...dword(vertices.most)],               // cmp edx, most
+            [0x81, 0xfa, ...imm32(vertices.most)],               // cmp edx, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             ...spannedOf('', width),
             argAt([0x8b], EAX, argIndex(vertices.stride)),          // mov eax, [esp+entry+4s]
             [0xa8, 0x03],                                        // test al, 3
             { jcc: 0x75, to: 'out', near: true },                // jnz out
-            [0x3d, ...dword(vertices.most)],                     // cmp eax, most
+            [0x3d, ...imm32(vertices.most)],                     // cmp eax, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             [0x0f, 0xaf, 0xd0],                                  // imul edx, eax
             [0x85, 0xd2],                                        // test edx, edx
             { jcc: 0x74, to: 'out', near: true },                // jz out
-            [0x81, 0xfa, ...dword(vertices.most)],               // cmp edx, most
+            [0x81, 0xfa, ...imm32(vertices.most)],               // cmp edx, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
     else if (indexed)
@@ -615,27 +615,27 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x74, to: 'out', near: true },                // jz out
             argAt([0x83], 7, argIndex(indexed.count), [0x00]),   // cmp dword [esp+count], 0
             { jcc: 0x74, to: 'out', near: true },                // je out
-            argAt([0x81], 7, argIndex(indexed.count), dword(most)), // cmp dword [esp+count], most
+            argAt([0x81], 7, argIndex(indexed.count), imm32(most)), // cmp dword [esp+count], most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             ...indexBytesOf(indexed, argIndex, 0, 'indices', true, width),
-            argAt([0xf7], 0, argIndex(indexed.stride), dword(3)), // test dword [esp+stride], 3
+            argAt([0xf7], 0, argIndex(indexed.stride), imm32(3)), // test dword [esp+stride], 3
             { jcc: 0x75, to: 'out', near: true },                // jnz out
             argAt([0x83], 7, argIndex(indexed.stride), [0x00]),  // cmp dword [esp+stride], 0
             { jcc: 0x74, to: 'out', near: true },                // je out
-            argAt([0x81], 7, argIndex(indexed.stride), dword(most)), // cmp dword [esp+stride], most
+            argAt([0x81], 7, argIndex(indexed.stride), imm32(most)), // cmp dword [esp+stride], most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             argAt([0x8b], EAX, argIndex(indexed.minIndex)),      // mov eax, [esp+minIndex]
             argAt([0x03], EAX, argIndex(indexed.vertices)),      // add eax, [esp+vertices]
             { jcc: 0x72, to: 'out', near: true },                // jc out
             [0x85, 0xc0],                                        // test eax, eax
             { jcc: 0x74, to: 'out', near: true },                // jz out
-            [0x3d, ...dword(most)],                              // cmp eax, most
+            [0x3d, ...imm32(most)],                              // cmp eax, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             argAt([0x0f, 0xaf], EAX, argIndex(indexed.stride)),  // imul eax, [esp+stride]
-            [0x3d, ...dword(most)],                              // cmp eax, most
+            [0x3d, ...imm32(most)],                              // cmp eax, most
             { jcc: 0x77, to: 'out', near: true },                // ja out
             [0x01, 0xc2],                                        // add edx, eax
-            [0x81, 0xfa, ...dword(most)],                        // cmp edx, most
+            [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
     else if (count)
@@ -644,13 +644,13 @@ export function commandCode(at, trap, shape, width = I386){
             argAt([0x8b], EDX, argIndex(count.arg)),                // mov edx, [esp+entry+4c]
             [0x85, 0xd2],                                        // test edx, edx
             { jcc: 0x74, to: 'out' },                            // jz out
-            [0x81, 0xfa, ...dword(count.most)],                  // cmp edx, most
+            [0x81, 0xfa, ...imm32(count.most)],                  // cmp edx, most
             { jcc: 0x77, to: 'out' },                            // ja out
             [0xc1, 0xe2, count.shift]);                          // shl edx, shift
     }
     else
     {
-        parts.push([0xba, ...dword(pointer >= 0 ? bytes          // mov edx, bytes
+        parts.push([0xba, ...imm32(pointer >= 0 ? bytes          // mov edx, bytes
             : RECT_BYTES * rects.length)]);
     }
     if (nullable === 'empty' && count)
@@ -689,15 +689,15 @@ export function commandCode(at, trap, shape, width = I386){
         [0x89, 0xcb],                                            // mov ebx, ecx
         ...recordLength,
         { label: 'reserve' },
-        [0x8b, 0x83, ...dword(SHADOW.COMMAND_HEAD)],             // mov eax, [ebx+disp]
+        [0x8b, 0x83, ...imm32(SHADOW.COMMAND_HEAD)],             // mov eax, [ebx+disp]
         [0x8d, 0x3c, 0x30],                                      // lea edi, [eax+esi]
-        [0x3b, 0xbb, ...dword(SHADOW.COMMAND_BYTES)],            // cmp edi, [ebx+disp]
+        [0x3b, 0xbb, ...imm32(SHADOW.COMMAND_BYTES)],            // cmp edi, [ebx+disp]
         { jcc: 0x77, to: 'full', near: true },                   // ja full
-        [0xf0, 0x0f, 0xb1, 0xbb, ...dword(SHADOW.COMMAND_HEAD)], // lock cmpxchg [ebx+disp], edi
+        [0xf0, 0x0f, 0xb1, 0xbb, ...imm32(SHADOW.COMMAND_HEAD)], // lock cmpxchg [ebx+disp], edi
         { jcc: 0x75, to: 'reserve' },                            // jne reserve
-        [0x03, 0x83, ...dword(SHADOW.COMMANDS)],                 // add eax, [ebx+disp]
+        [0x03, 0x83, ...imm32(SHADOW.COMMANDS)],                 // add eax, [ebx+disp]
         [0x89, 0xc7],                                            // mov edi, eax
-        [0xc7, 0x07, ...dword(slot)]);                           // mov dword [edi], slot
+        [0xc7, 0x07, ...imm32(slot)]);                           // mov dword [edi], slot
     for (let arg = 0; arg < args; arg++)
     {
         const rect = rects.indexOf(arg);
@@ -708,19 +708,19 @@ export function commandCode(at, trap, shape, width = I386){
                 pointerAt(EAX, argIndex(arg), 3),                // mov eax, [esp+pushed+4r]
                 testPointerOf(EAX),                              // test eax, eax
                 { jcc: 0x74, to: `noRect${rect}` },              // jz noRect: it stays 0
-                [0x8d, 0x87, ...dword(header + RECT_BYTES * rect)], // lea eax, [edi+copy]
+                [0x8d, 0x87, ...imm32(header + RECT_BYTES * rect)], // lea eax, [edi+copy]
                 { label: `noRect${rect}` });
         }
         else if (indexed && arg === indexed.indices)
         {
-            parts.push([0x8d, 0x87, ...dword(header)]);          // lea eax, [edi+header]
+            parts.push([0x8d, 0x87, ...imm32(header)]);          // lea eax, [edi+header]
         }
         else if (indexed && arg === indexed.data)
         {
             // Past the indices, at the next whole dword.
             parts.push(
                 ...indexBytesOf(indexed, argIndex, 3, 'at', true, width),
-                [0x8d, 0x84, 0x17, ...dword(header)]);           // lea eax, [edi+edx+header]
+                [0x8d, 0x84, 0x17, ...imm32(header)]);           // lea eax, [edi+edx+header]
         }
         else if (arg === pointer && nullable)
         {
@@ -728,13 +728,13 @@ export function commandCode(at, trap, shape, width = I386){
                 pointerAt(EAX, argIndex(arg), 3),                // mov eax, [esp+pushed+4p]
                 testPointerOf(EAX),                              // test eax, eax
                 { jcc: 0x74, to: 'null' },                       // jz null: it stays 0
-                [0x8d, 0x87, ...dword(header)],                  // lea eax, [edi+header]
+                [0x8d, 0x87, ...imm32(header)],                  // lea eax, [edi+header]
                 { label: 'null' });
         }
         else
         {
             parts.push(arg === pointer
-                ? [0x8d, 0x87, ...dword(header)]                 // lea eax, [edi+header]
+                ? [0x8d, 0x87, ...imm32(header)]                 // lea eax, [edi+header]
                 : argAt([0x8b], EAX, argIndex(arg), [], 3));        // mov eax, [esp+pushed+4i]
         }
         parts.push([0x89, 0x47, COMMAND.ARGS + 4 * arg]);        // mov [edi+8+4i], eax
@@ -744,7 +744,7 @@ export function commandCode(at, trap, shape, width = I386){
         parts.push(
             [0x89, 0xf8],                                        // mov eax, edi
             pointerAt(ESI, argIndex(pointer), 3),                // mov esi, [esp+pushed+4p]
-            [0x8d, 0xbf, ...dword(header)],                      // lea edi, [edi+header]
+            [0x8d, 0xbf, ...imm32(header)],                      // lea edi, [edi+header]
             [0x89, 0xd1],                                        // mov ecx, edx
             [0xc1, 0xe9, 0x02],                                  // shr ecx, 2
             [0xf3, 0xa5],                                        // rep movsd
@@ -764,19 +764,19 @@ export function commandCode(at, trap, shape, width = I386){
             ...indexBytesOf(indexed, argIndex, 3, 'copy', false, width),
             [0x89, 0xf8],                                        // mov eax, edi
             pointerAt(ESI, argIndex(indexed.indices), 3),        // mov esi, [esp+indices]
-            [0x8d, 0xbf, ...dword(header)],                      // lea edi, [edi+header]
+            [0x8d, 0xbf, ...imm32(header)],                      // lea edi, [edi+header]
             [0x89, 0xd1],                                        // mov ecx, edx
             [0xf3, 0xa4],                                        // rep movsb
             [0x83, 0xc2, 0x03],                                  // add edx, 3
             [0x83, 0xe2, 0xfc],                                  // and edx, -4
-            [0x8d, 0xbc, 0x10, ...dword(header)],                // lea edi, [eax+edx+header]
+            [0x8d, 0xbc, 0x10, ...imm32(header)],                // lea edi, [eax+edx+header]
             pointerAt(ESI, argIndex(indexed.data), 3),           // mov esi, [esp+data]
             ...vertexBytesOf(indexed, ECX, argIndex, 3),         // ecx = the vertices' bytes
             [0xc1, 0xe9, 0x02],                                  // shr ecx, 2
             [0xf3, 0xa5],                                        // rep movsd
             [0x89, 0xc7],                                        // mov edi, eax
             ...vertexBytesOf(indexed, ESI, argIndex, 3),         // esi = the vertices' bytes
-            [0x8d, 0xb4, 0x16, ...dword(header)]);               // lea esi, [esi+edx+header]
+            [0x8d, 0xb4, 0x16, ...imm32(header)]);               // lea esi, [esi+edx+header]
     }
     rects.forEach((arg, rect)=>{
         parts.push(
@@ -795,14 +795,14 @@ export function commandCode(at, trap, shape, width = I386){
     parts.push([0x87, 0x77, COMMAND.BYTES]);                     // xchg [edi+4], esi
     if (draws)
     {
-        parts.push([0xc7, 0x83, ...dword(SHADOW.DRAWS_PENDING), ...dword(1)]); // mov [ebx+disp], 1
+        parts.push([0xc7, 0x83, ...imm32(SHADOW.DRAWS_PENDING), ...imm32(1)]); // mov [ebx+disp], 1
     }
     if (stale && shape.token !== undefined)
     {
         // As the token's block says: what the draws' checks read too, or not.
         parts.push(
             argAt([0x8b], EAX, argIndex(shape.token), [], 3),       // mov eax, [esp+token]
-            [0x0f, 0xa3, 0x83, ...dword(SHADOW.STATE_BLOCK_DRAWS)], // bt [ebx+disp], eax
+            [0x0f, 0xa3, 0x83, ...imm32(SHADOW.STATE_BLOCK_DRAWS)], // bt [ebx+disp], eax
             [0x19, 0xc0],                                        // sbb eax, eax
             [0x83, 0xe0, FLAG_DRAW_STALE],                       // and eax, 4
             [0x83, 0xc8, FLAG_STALE],                            // or eax, 2
@@ -844,12 +844,12 @@ export function commandCode(at, trap, shape, width = I386){
  * @param {number} disp
  */
 const storeState = disp=>[
-    [0xf7, 0x01, ...dword(FLAG_STALE)],                          // test dword [ecx], 2
+    [0xf7, 0x01, ...imm32(FLAG_STALE)],                          // test dword [ecx], 2
     { jcc: 0x75, to: 'changed' },                                // jnz changed
-    [0x39, 0x94, 0x81, ...dword(disp)],                          // cmp [ecx+eax*4+disp], edx
+    [0x39, 0x94, 0x81, ...imm32(disp)],                          // cmp [ecx+eax*4+disp], edx
     { jcc: 0x74, to: 'same', near: true },                       // je same
     { label: 'changed' },
-    [0x89, 0x94, 0x81, ...dword(disp)],                          // mov [ecx+eax*4+disp], edx
+    [0x89, 0x94, 0x81, ...imm32(disp)],                          // mov [ecx+eax*4+disp], edx
 ];
 
 /**
@@ -859,9 +859,9 @@ const storeState = disp=>[
  */
 export const RENDER_STATE_MIRROR = Object.freeze([
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
-    [0x3d, ...dword(SHADOW.RENDER_STATE_COUNT)],                 // cmp eax, 256
+    [0x3d, ...imm32(SHADOW.RENDER_STATE_COUNT)],                 // cmp eax, 256
     { jcc: 0x73, to: 'out', near: true },                        // jae out
-    [0x0f, 0xa3, 0x81, ...dword(SHADOW.RENDER_STATE_VALID)],     // bt [ecx+disp], eax
+    [0x0f, 0xa3, 0x81, ...imm32(SHADOW.RENDER_STATE_VALID)],     // bt [ecx+disp], eax
     { jcc: 0x73, to: 'out', near: true },                        // jnc out: one the device refuses
     argAt([0x8b], EDX, 2),                                       // mov edx, [esp+12]
     ...storeState(SHADOW.RENDER_STATES),
@@ -870,17 +870,17 @@ export const RENDER_STATE_MIRROR = Object.freeze([
 /** The same for SetTransform: the matrix into its type's slot. */
 export const TRANSFORM_MIRROR = Object.freeze([
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
-    [0x3d, ...dword(WORLD_SLOT)],                                // cmp eax, 24
+    [0x3d, ...imm32(WORLD_SLOT)],                                // cmp eax, 24
     { jcc: 0x72, to: 'low' },                                    // jb low
-    [0x2d, ...dword(WORLD_TYPE - WORLD_SLOT)],                   // sub eax, 232
-    [0x3d, ...dword(WORLD_SLOT)],                                // cmp eax, 24
+    [0x2d, ...imm32(WORLD_TYPE - WORLD_SLOT)],                   // sub eax, 232
+    [0x3d, ...imm32(WORLD_SLOT)],                                // cmp eax, 24
     { jcc: 0x72, to: 'out', near: true },                        // jb out
-    [0x3d, ...dword(SHADOW.TRANSFORM_SLOTS)],                    // cmp eax, 28
+    [0x3d, ...imm32(SHADOW.TRANSFORM_SLOTS)],                    // cmp eax, 28
     { jcc: 0x73, to: 'out', near: true },                        // jae out
     { jcc: 0xeb, to: 'slot' },                                   // jmp slot
     { label: 'low' },
     // A type below WORLD that Direct3D 8 refuses is the host's to refuse.
-    [0xba, ...dword(ANSWERED_TRANSFORMS)],                       // mov edx, imm32
+    [0xba, ...imm32(ANSWERED_TRANSFORMS)],                       // mov edx, imm32
     [0x0f, 0xa3, 0xc2],                                          // bt edx, eax
     { jcc: 0x73, to: 'out', near: true },                        // jnc out
     { label: 'slot' },
@@ -891,9 +891,9 @@ export const TRANSFORM_MIRROR = Object.freeze([
     movePointerOf(ESI, EDX),                                     // mov esi, edx
     [0x89, 0xc7],                                                // mov edi, eax
     [0xc1, 0xe7, 0x06],                                          // shl edi, 6
-    [0x8d, 0xbc, 0x39, ...dword(SHADOW.TRANSFORMS)],             // lea edi, [ecx+edi+disp]
+    [0x8d, 0xbc, 0x39, ...imm32(SHADOW.TRANSFORMS)],             // lea edi, [ecx+edi+disp]
     [0x89, 0xca],                                                // mov edx, ecx
-    [0xb9, ...dword(16)],                                        // mov ecx, 16
+    [0xb9, ...imm32(16)],                                        // mov ecx, 16
     [0xf3, 0xa5],                                                // rep movsd
     [0x89, 0xd1],                                                // mov ecx, edx
     restoreOf([EDI, ESI]),                                       // pop edi; pop esi
@@ -907,9 +907,9 @@ export const TRANSFORM_MIRROR = Object.freeze([
  */
 export const TRANSFORM_MIRROR_7 = Object.freeze([
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
-    [0x3d, ...dword(WORLD_SLOT)],                                // cmp eax, 24
+    [0x3d, ...imm32(WORLD_SLOT)],                                // cmp eax, 24
     { jcc: 0x73, to: 'out', near: true },                        // jae out
-    [0xba, ...dword(TRANSFORMS_7)],                              // mov edx, imm32
+    [0xba, ...imm32(TRANSFORMS_7)],                              // mov edx, imm32
     [0x0f, 0xa3, 0xc2],                                          // bt edx, eax
     { jcc: 0x73, to: 'out', near: true },                        // jnc out
     ...TRANSFORM_MIRROR.slice(TRANSFORM_MIRROR.findIndex(part=>'label' in part
@@ -923,9 +923,9 @@ export const VIEWPORT_MIRROR = Object.freeze([
     { jcc: 0x74, to: 'out', near: true },                        // jz out
     saveOf([ESI, EDI]),                                          // push esi; push edi
     movePointerOf(ESI, EDX),                                     // mov esi, edx
-    [0x8d, 0xb9, ...dword(SHADOW.VIEWPORT)],                     // lea edi, [ecx+disp]
+    [0x8d, 0xb9, ...imm32(SHADOW.VIEWPORT)],                     // lea edi, [ecx+disp]
     [0x89, 0xca],                                                // mov edx, ecx
-    [0xb9, ...dword(6)],                                         // mov ecx, 6
+    [0xb9, ...imm32(6)],                                         // mov ecx, 6
     [0xf3, 0xa5],                                                // rep movsd
     [0x89, 0xd1],                                                // mov ecx, edx
     restoreOf([EDI, ESI]),                                       // pop edi; pop esi
@@ -938,9 +938,9 @@ export const SCISSOR_MIRROR = Object.freeze([
     { jcc: 0x74, to: 'out', near: true },                        // jz out
     saveOf([ESI, EDI]),                                          // push esi; push edi
     movePointerOf(ESI, EDX),                                     // mov esi, edx
-    [0x8d, 0xb9, ...dword(SHADOW.SCISSOR)],                      // lea edi, [ecx+disp]
+    [0x8d, 0xb9, ...imm32(SHADOW.SCISSOR)],                      // lea edi, [ecx+disp]
     [0x89, 0xca],                                                // mov edx, ecx
-    [0xb9, ...dword(4)],                                         // mov ecx, 4
+    [0xb9, ...imm32(4)],                                         // mov ecx, 4
     [0xf3, 0xa5],                                                // rep movsd
     [0x89, 0xd1],                                                // mov ecx, edx
     restoreOf([EDI, ESI]),                                       // pop edi; pop esi
@@ -961,35 +961,35 @@ export const SCISSOR_MIRROR = Object.freeze([
  * @param {number} at
  */
 export const renderTargetMirror = at=>Object.freeze([
-    [0x83, 0xa1, ...dword(SHADOW.TARGETS_VALID), 0xfe],          // and dword [ecx+disp], ~1
+    [0x83, 0xa1, ...imm32(SHADOW.TARGETS_VALID), 0xfe],          // and dword [ecx+disp], ~1
     argAt([0x8b], EAX, at),                                      // mov eax, [esp+at]: the surface
     countAt(EAX, EAX),                                           // mov eax, [eax+8]: its count
     [0x85, 0xc0],                                                // test eax, eax
     { jcc: 0x74, to: 'targetHeld' },                             // jz targetHeld
-    [0x89, 0x81, ...dword(SHADOW.TARGETS + 4)],                  // mov [ecx+pair+4], eax
+    [0x89, 0x81, ...imm32(SHADOW.TARGETS + 4)],                  // mov [ecx+pair+4], eax
     argAt([0x8b], EAX, at),                                      // mov eax, [esp+at]
-    [0x89, 0x81, ...dword(SHADOW.TARGETS)],                      // mov [ecx+pair], eax
-    [0x83, 0x89, ...dword(SHADOW.TARGETS_VALID), 0x01],          // or dword [ecx+disp], 1
+    [0x89, 0x81, ...imm32(SHADOW.TARGETS)],                      // mov [ecx+pair], eax
+    [0x83, 0x89, ...imm32(SHADOW.TARGETS_VALID), 0x01],          // or dword [ecx+disp], 1
     { label: 'targetHeld' },
     argAt([0x8b], EAX, at),                                      // mov eax, [esp+at]: the surface
     blockAt(EAX, EAX),                                           // mov eax, [eax+4]: its block
-    [0x8b, 0x90, ...dword(SURFACE.DESC + 24)],                   // mov edx, [eax+Width]
-    [0x89, 0x91, ...dword(SHADOW.VIEWPORT + 8)],                 // mov [ecx+viewport W], edx
-    [0x89, 0x91, ...dword(SHADOW.TARGET_WIDTH)],                 // mov [ecx+target W], edx
-    [0x8b, 0x90, ...dword(SURFACE.DESC + 28)],                   // mov edx, [eax+Height]
-    [0x89, 0x91, ...dword(SHADOW.VIEWPORT + 12)],                // mov [ecx+viewport H], edx
-    [0x89, 0x91, ...dword(SHADOW.TARGET_HEIGHT)],                // mov [ecx+target H], edx
-    [0xc7, 0x81, ...dword(SHADOW.VIEWPORT), ...dword(0)],        // X 0
-    [0xc7, 0x81, ...dword(SHADOW.VIEWPORT + 4), ...dword(0)],    // Y 0
-    [0xc7, 0x81, ...dword(SHADOW.VIEWPORT + 16), ...dword(0)],   // MinZ 0
-    [0xc7, 0x81, ...dword(SHADOW.VIEWPORT + 20), ...dword(0x3f800000)], // MaxZ 1
+    [0x8b, 0x90, ...imm32(SURFACE.DESC + 24)],                   // mov edx, [eax+Width]
+    [0x89, 0x91, ...imm32(SHADOW.VIEWPORT + 8)],                 // mov [ecx+viewport W], edx
+    [0x89, 0x91, ...imm32(SHADOW.TARGET_WIDTH)],                 // mov [ecx+target W], edx
+    [0x8b, 0x90, ...imm32(SURFACE.DESC + 28)],                   // mov edx, [eax+Height]
+    [0x89, 0x91, ...imm32(SHADOW.VIEWPORT + 12)],                // mov [ecx+viewport H], edx
+    [0x89, 0x91, ...imm32(SHADOW.TARGET_HEIGHT)],                // mov [ecx+target H], edx
+    [0xc7, 0x81, ...imm32(SHADOW.VIEWPORT), ...imm32(0)],        // X 0
+    [0xc7, 0x81, ...imm32(SHADOW.VIEWPORT + 4), ...imm32(0)],    // Y 0
+    [0xc7, 0x81, ...imm32(SHADOW.VIEWPORT + 16), ...imm32(0)],   // MinZ 0
+    [0xc7, 0x81, ...imm32(SHADOW.VIEWPORT + 20), ...imm32(0x3f800000)], // MaxZ 1
     // Direct3D 9's scissor rectangle goes to the whole target with it.
-    [0x8b, 0x90, ...dword(SURFACE.DESC + 24)],                   // mov edx, [eax+Width]
-    [0x89, 0x91, ...dword(SHADOW.SCISSOR + 8)],                  // mov [ecx+scissor right], edx
-    [0x8b, 0x90, ...dword(SURFACE.DESC + 28)],                   // mov edx, [eax+Height]
-    [0x89, 0x91, ...dword(SHADOW.SCISSOR + 12)],                 // mov [ecx+scissor bottom], edx
-    [0xc7, 0x81, ...dword(SHADOW.SCISSOR), ...dword(0)],         // left 0
-    [0xc7, 0x81, ...dword(SHADOW.SCISSOR + 4), ...dword(0)],     // top 0
+    [0x8b, 0x90, ...imm32(SURFACE.DESC + 24)],                   // mov edx, [eax+Width]
+    [0x89, 0x91, ...imm32(SHADOW.SCISSOR + 8)],                  // mov [ecx+scissor right], edx
+    [0x8b, 0x90, ...imm32(SURFACE.DESC + 28)],                   // mov edx, [eax+Height]
+    [0x89, 0x91, ...imm32(SHADOW.SCISSOR + 12)],                 // mov [ecx+scissor bottom], edx
+    [0xc7, 0x81, ...imm32(SHADOW.SCISSOR), ...imm32(0)],         // left 0
+    [0xc7, 0x81, ...imm32(SHADOW.SCISSOR + 4), ...imm32(0)],     // top 0
 ]);
 /**
  * Direct3D 9's SetRenderTarget, of any of the device's four targets: the first as
@@ -1008,9 +1008,9 @@ export const RENDER_TARGET_MIRROR = Object.freeze([
 ]);
 
 /** `or dword [ecx+DRAWABLE], bits`. @param {number} bits */
-const markDrawable = bits=>[0x83, 0x89, ...dword(SHADOW.DRAWABLE), bits];
+const markDrawable = bits=>[0x83, 0x89, ...imm32(SHADOW.DRAWABLE), bits];
 /** `and dword [ecx+DRAWABLE], ~bits`. @param {number} bits */
-const unmarkDrawable = bits=>[0x83, 0xa1, ...dword(SHADOW.DRAWABLE), ~bits & 0xff];
+const unmarkDrawable = bits=>[0x83, 0xa1, ...imm32(SHADOW.DRAWABLE), ~bits & 0xff];
 
 /**
  * What Direct3D 9's StretchRect has to be for the guest to take it: two
@@ -1023,7 +1023,7 @@ const unmarkDrawable = bits=>[0x83, 0xa1, ...dword(SHADOW.DRAWABLE), ~bits & 0xf
  * record (`rects`).
  */
 const STRETCH_SURFACES = Object.freeze([
-    [0x83, 0xb9, ...dword(SHADOW.ELSEWHERE), 0x00],              // cmp dword [ecx+disp], 0
+    [0x83, 0xb9, ...imm32(SHADOW.ELSEWHERE), 0x00],              // cmp dword [ecx+disp], 0
     { jcc: 0x74, to: 'out', near: true },                        // je out
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]: the source
     [0x85, 0xc0],                                                // test eax, eax
@@ -1043,9 +1043,9 @@ const STRETCH_SURFACES = Object.freeze([
     { jcc: 0x75, to: 'out', near: true },                        // jne out
     [0x83, 0x7a, SURFACE.DESC + 12, 0x00],                       // cmp dword [edx+Pool], 0
     { jcc: 0x75, to: 'out', near: true },                        // jne out
-    [0xf7, 0x40, SURFACE.DESC + 8, ...dword(D3DUSAGE_RENDERTARGET)], // test [eax+Usage], RT
+    [0xf7, 0x40, SURFACE.DESC + 8, ...imm32(D3DUSAGE_RENDERTARGET)], // test [eax+Usage], RT
     { jcc: 0x74, to: 'out', near: true },                        // jz out
-    [0xf7, 0x42, SURFACE.DESC + 8, ...dword(D3DUSAGE_RENDERTARGET)], // test [edx+Usage], RT
+    [0xf7, 0x42, SURFACE.DESC + 8, ...imm32(D3DUSAGE_RENDERTARGET)], // test [edx+Usage], RT
     { jcc: 0x74, to: 'out', near: true },                        // jz out
     [0x8b, 0x40, SURFACE.CONTAINER],                             // mov eax, [eax+CONTAINER]
     [0x85, 0xc0],                                                // test eax, eax
@@ -1162,7 +1162,7 @@ export const COPY_GUARD_8 = Object.freeze([
  * @param {number} at
  */
 export const depthStencilMirror = at=>Object.freeze([
-    [0x83, 0xa1, ...dword(SHADOW.TARGETS_VALID), 0xfd],          // and dword [ecx+disp], ~2
+    [0x83, 0xa1, ...imm32(SHADOW.TARGETS_VALID), 0xfd],          // and dword [ecx+disp], ~2
     argAt([0x8b], EAX, at),                                      // mov eax, [esp+at]: the surface
     [0x85, 0xc0],                                                // test eax, eax
     { jcc: 0x74, to: 'depthPair' },                              // jz depthPair: none, zeros
@@ -1170,10 +1170,10 @@ export const depthStencilMirror = at=>Object.freeze([
     [0x85, 0xc0],                                                // test eax, eax
     { jcc: 0x74, to: 'depthHeld' },                              // jz depthHeld
     { label: 'depthPair' },
-    [0x89, 0x81, ...dword(SHADOW.TARGETS + 12)],                 // mov [ecx+pair+4], eax
+    [0x89, 0x81, ...imm32(SHADOW.TARGETS + 12)],                 // mov [ecx+pair+4], eax
     argAt([0x8b], EAX, at),                                      // mov eax, [esp+at]
-    [0x89, 0x81, ...dword(SHADOW.TARGETS + 8)],                  // mov [ecx+pair], eax
-    [0x83, 0x89, ...dword(SHADOW.TARGETS_VALID), 0x02],          // or dword [ecx+disp], 2
+    [0x89, 0x81, ...imm32(SHADOW.TARGETS + 8)],                  // mov [ecx+pair], eax
+    [0x83, 0x89, ...imm32(SHADOW.TARGETS_VALID), 0x02],          // or dword [ecx+disp], 2
     { label: 'depthHeld' },
     unmarkDrawable(DRAW.DEPTH | DRAW.STENCIL),
     argAt([0x8b], EAX, at),                                      // mov eax, [esp+at]: the surface
@@ -1181,7 +1181,7 @@ export const depthStencilMirror = at=>Object.freeze([
     { jcc: 0x74, to: 'depth' },                                  // jz depth
     markDrawable(DRAW.DEPTH),
     blockAt(EAX, EAX),                                           // mov eax, [eax+4]: its block
-    [0x81, 0xb8, ...dword(SURFACE.DESC), ...dword(D3DFMT_D24S8)], // cmp [eax+Format], D24S8
+    [0x81, 0xb8, ...imm32(SURFACE.DESC), ...imm32(D3DFMT_D24S8)], // cmp [eax+Format], D24S8
     { jcc: 0x75, to: 'depth' },                                  // jne depth
     markDrawable(DRAW.STENCIL),
     { label: 'depth' },
@@ -1194,10 +1194,10 @@ export const DEPTH_STENCIL_MIRROR = depthStencilMirror(1);
  */
 export const SAMPLER_STATE_MIRROR = Object.freeze([
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
-    [0x3d, ...dword(SHADOW.SAMPLER_COUNT)],                      // cmp eax, 16
+    [0x3d, ...imm32(SHADOW.SAMPLER_COUNT)],                      // cmp eax, 16
     { jcc: 0x73, to: 'out', near: true },                        // jae out
     argAt([0x8b], EDX, 2),                                       // mov edx, [esp+12]
-    [0x81, 0xfa, ...dword(SHADOW.SAMPLER_STATE_STRIDE)],         // cmp edx, 16
+    [0x81, 0xfa, ...imm32(SHADOW.SAMPLER_STATE_STRIDE)],         // cmp edx, 16
     { jcc: 0x73, to: 'out', near: true },                        // jae out
     [0xc1, 0xe0, 0x04],                                          // shl eax, 4
     [0x01, 0xd0],                                                // add eax, edx
@@ -1229,12 +1229,12 @@ export const VIEWPORT_GUARD_8 = Object.freeze([
     [0x8b, 0x42, 0x08],                                          // mov eax, [edx+8]
     [0x03, 0x02],                                                // add eax, [edx]
     { jcc: 0x72, to: 'out', near: true },                        // jc out
-    [0x3b, 0x81, ...dword(SHADOW.TARGET_WIDTH)],                 // cmp eax, [ecx+disp]
+    [0x3b, 0x81, ...imm32(SHADOW.TARGET_WIDTH)],                 // cmp eax, [ecx+disp]
     { jcc: 0x77, to: 'out', near: true },                        // ja out
     [0x8b, 0x42, 0x0c],                                          // mov eax, [edx+12]
     [0x03, 0x42, 0x04],                                          // add eax, [edx+4]
     { jcc: 0x72, to: 'out', near: true },                        // jc out
-    [0x3b, 0x81, ...dword(SHADOW.TARGET_HEIGHT)],                // cmp eax, [ecx+disp]
+    [0x3b, 0x81, ...imm32(SHADOW.TARGET_HEIGHT)],                // cmp eax, [ecx+disp]
     { jcc: 0x77, to: 'out', near: true },                        // ja out
 ]);
 
@@ -1278,7 +1278,7 @@ export const DRAWABLE_MIRRORS = Object.freeze({
     SetVertexShader8: Object.freeze([
         unmarkDrawable(DRAW.DECLARED),
         argAt([0x8b], EAX, 1),                                   // mov eax, [esp+8]
-        [0xa9, ...dword(D3DFVF_RESERVED0)],                      // test eax, RESERVED0
+        [0xa9, ...imm32(D3DFVF_RESERVED0)],                      // test eax, RESERVED0
         { jcc: 0x75, to: 'declared' },                           // jnz declared
         [0xa8, 0x0e],                                            // test al, 0x0e
         { jcc: 0x74, to: 'drawn' },                              // jz drawn
@@ -1340,13 +1340,13 @@ export const DRAWABLE_MIRRORS = Object.freeze({
  */
 export const stageStateMirror = types=>[
     argAt([0x8b], EAX, 2),                                       // mov eax, [esp+12]
-    [0x3d, ...dword(SHADOW.STAGE_STATE_STRIDE)],                 // cmp eax, 32
+    [0x3d, ...imm32(SHADOW.STAGE_STATE_STRIDE)],                 // cmp eax, 32
     { jcc: 0x73, to: 'out', near: true },                        // jae out
-    [0xba, ...dword(types)],                                     // mov edx, imm32
+    [0xba, ...imm32(types)],                                     // mov edx, imm32
     [0x0f, 0xa3, 0xc2],                                          // bt edx, eax
     { jcc: 0x73, to: 'out', near: true },                        // jnc out
     argAt([0x8b], EAX, 1),                                       // mov eax, [esp+8]
-    [0x3d, ...dword(SHADOW.STAGE_COUNT)],                        // cmp eax, 8
+    [0x3d, ...imm32(SHADOW.STAGE_COUNT)],                        // cmp eax, 8
     { jcc: 0x73, to: 'out', near: true },                        // jae out
     [0xc1, 0xe0, 0x05],                                          // shl eax, 5
     argAt([0x03], EAX, 2),                                       // add eax, [esp+12]

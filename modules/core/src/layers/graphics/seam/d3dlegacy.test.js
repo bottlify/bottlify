@@ -48,6 +48,7 @@ import {
 } from './structs-legacy.js';
 import { D3DPRIMCAPS, D3DVERTEXBUFFERDESC } from './structs.js';
 import { guidBytes } from '../../../system/guid.js';
+import { bufferPort } from '../../../system/port.js';
 import { SHADOW } from './block.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { DDSURFACEDESC, DDSURFACEDESC2, readSurfaceDesc, writeSurfaceDesc }
@@ -287,7 +288,7 @@ function seamed(observe = ()=>null, assembly = {}){
         surface1(ddraw){
             const at = 0x5000;
             box.bytes.fill(0, at, at + DDSURFACEDESC.SIZE);
-            writeSurfaceDesc(box.services, at, DDSURFACEDESC, {
+            writeSurfaceDesc(box.services.guest, at, DDSURFACEDESC, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
                 width: 8, height: 8, pitch: 0, backBufferCount: 0, mipMapCount: 0,
                 caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, caps2: 0, pixelFormat: XRGB32,
@@ -320,7 +321,7 @@ function seamed(observe = ()=>null, assembly = {}){
         surface2(ddraw){
             const at = 0x5000;
             box.bytes.fill(0, at, at + DDSURFACEDESC.SIZE);
-            writeSurfaceDesc(box.services, at, DDSURFACEDESC, {
+            writeSurfaceDesc(box.services.guest, at, DDSURFACEDESC, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
                 width: 8, height: 8, pitch: 0, backBufferCount: 0, mipMapCount: 0,
                 caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, caps2: 0, pixelFormat: XRGB32,
@@ -356,7 +357,7 @@ function seamed(observe = ()=>null, assembly = {}){
         {
             const at = 0x5000;
             box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-            writeSurfaceDesc(box.services, at, DDSURFACEDESC2, {
+            writeSurfaceDesc(box.services.guest, at, DDSURFACEDESC2, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
                 width, height, pitch: 0, backBufferCount: 0, mipMapCount: 0,
                 caps, caps2: 0, pixelFormat: format,
@@ -1168,10 +1169,9 @@ test('IDirect3D2 describes its devices at DirectX 5\'s size, and names formats b
         // looks for alpha in sixteen bits -- 1-5-5-5 or 4-4-4-4 -- finds it.
         const named = h.callbacks.map(call=>{
             const seen = /** @type {Uint8Array} */ (call.seen.at(-1));
-            const guest = { readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-                seen.subarray(at, at + length) };
+            const guest = bufferPort(seen);
             return d3dFormatOf(
-                /** @type {any} */ (readSurfaceDesc(/** @type {any} */ (guest), 0, DDSURFACEDESC)).pixelFormat);
+                /** @type {any} */ (readSurfaceDesc(guest, 0, DDSURFACEDESC)).pixelFormat);
         });
         assert.ok(named.every(format=>format !== null), String(named));
         for (const wanted of [D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5,
@@ -1396,7 +1396,7 @@ test('a surface no device could draw into refuses the device GUID with why (test
     /** @param {number} caps @param {any} [pixelFormat] @returns {number} a new 8x8 surface */
     const surfaceWith = (caps, pixelFormat = XRGB32)=>{
         h.box.bytes.fill(0, at, at + DDSURFACEDESC.SIZE);
-        writeSurfaceDesc(h.box.services, at, DDSURFACEDESC, {
+        writeSurfaceDesc(h.box.services.guest, at, DDSURFACEDESC, {
             flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
             width: 8, height: 8, pitch: 0, backBufferCount: 0, mipMapCount: 0,
             caps, caps2: 0, pixelFormat,

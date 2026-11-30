@@ -197,12 +197,12 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         writeOn(new Uint8Array(own));
     };
     /** @param {number} value */
-    const u8 = value=>{
+    const emit8 = value=>{
         room(1);
         bytes[at++] = value;
     };
     /** @param {number} value */
-    const u32 = value=>{
+    const emit32 = value=>{
         room(4);
         view.setUint32(at, value >>> 0, true);
         at += 4;
@@ -211,11 +211,11 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
      * @param {string} text
      * @returns {number} its number, which may be written for it from here on
      */
-    const string = text=>{
+    const emitString = text=>{
         const id = strings.get(text);
         if (id !== undefined)
         {
-            u32(id);
+            emit32(id);
             return id;
         }
         const numbered = strings.size < most;
@@ -293,17 +293,17 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
                 }
                 return false;
             case 'boolean':
-                u8(item ? TAG.TRUE : TAG.FALSE);
+                emit8(item ? TAG.TRUE : TAG.FALSE);
                 return false;
             case 'undefined':
             case 'symbol':
                 // A symbol is the caller's own mark -- what an out-structure
                 // held before the call -- and means nothing to a device.
-                u8(TAG.UNDEFINED);
+                emit8(TAG.UNDEFINED);
                 return false;
             case 'string':
-                u8(TAG.STRING);
-                string(item);
+                emit8(TAG.STRING);
+                emitString(item);
                 return false;
             case 'object':
                 break;
@@ -313,7 +313,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         }
         if (item === null || depth > 16)
         {
-            u8(TAG.NULL);
+            emit8(TAG.NULL);
             return false;
         }
         if (ArrayBuffer.isView(item))
@@ -326,7 +326,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         {
             if (ref === SERVICE_REF)
             {
-                u8(TAG.SERVICE);
+                emit8(TAG.SERVICE);
             }
             else
             {
@@ -339,8 +339,8 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         }
         if (item instanceof Map || item instanceof Set)
         {
-            u8(item instanceof Map ? TAG.MAP : TAG.SET);
-            u32(item.size);
+            emit8(item instanceof Map ? TAG.MAP : TAG.SET);
+            emit32(item.size);
             for (const entry of item)
             {
                 if (item instanceof Map)
@@ -357,8 +357,8 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         }
         if (Array.isArray(item))
         {
-            u8(TAG.ARRAY);
-            u32(item.length);
+            emit8(TAG.ARRAY);
+            emit32(item.length);
             const element = site ? (site.element ??= createSite()) : undefined;
             for (let index = 0; index < item.length; index++)
             {
@@ -407,7 +407,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             }
             takeBack(start, knownStrings, knownShapes);
         }
-        u8(site ? TAG.NEW_SHAPE : TAG.OBJECT);
+        emit8(site ? TAG.NEW_SHAPE : TAG.OBJECT);
         room(4);
         const counted = at;
         at += 4;
@@ -425,10 +425,10 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
                 // An object with methods that is not the device's own; what
                 // was written of it is taken back.
                 takeBack(start, knownStrings, knownShapes);
-                u8(depth === 0 ? TAG.SERVICE : TAG.NULL);
+                emit8(depth === 0 ? TAG.SERVICE : TAG.NULL);
                 return depth === 0;
             }
-            string(key);
+            emitString(key);
             value(member, refOf, depth + 1, site ? memberSite(site, keys.length) : undefined);
             keys.push(key);
         }
@@ -507,8 +507,8 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
     };
 
     const writer = {
-        u8,
-        u32,
+        u8: emit8,
+        u32: emit32,
         /**
          * A guest address, whole as two dwords: a 64-bit process's memory,
          * shared memory in a wide window too, lies past 4 GiB.
@@ -517,11 +517,11 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
          */
         address(address){
             const whole = wholeAddress(address);
-            u32(whole % 2 ** 32);
-            u32(Math.floor(whole / 2 ** 32));
+            emit32(whole % 2 ** 32);
+            emit32(Math.floor(whole / 2 ** 32));
         },
         value,
-        string,
+        string: emitString,
         /**
          * A call record's head: its object, its method by a number `string`
          * gave, and how many arguments follow.
@@ -671,30 +671,30 @@ export function createReader({ ref, service, owned = false }){
     /** Where in `buffer` the batch begins. */
     let base = 0;
 
-    const u32 = ()=>{
+    const emit32 = ()=>{
         const value = view.getUint32(at, true);
         at += 4;
         return value;
     };
     /** An address the writer's `address` wrote. */
-    const addressOf = ()=>u32() + u32() * 2 ** 32;
+    const addressOf = ()=>emit32() + emit32() * 2 ** 32;
     /** @param {number} length */
     const textAt = length=>{
         const text = textOf(bytes.subarray(at, at + length));
         at += length;
         return text;
     };
-    const string = ()=>{
-        const id = u32();
+    const nextText = ()=>{
+        const id = emit32();
         if (id === INLINE_STRING)
         {
-            return textAt(u32());
+            return textAt(emit32());
         }
         if (id !== NEW_STRING)
         {
             return strings[id];
         }
-        const text = textAt(u32());
+        const text = textAt(emit32());
         strings.push(text);
         return text;
     };
@@ -752,11 +752,11 @@ export function createReader({ ref, service, owned = false }){
             case TAG.NULL: return null;
             case TAG.FALSE: return false;
             case TAG.TRUE: return true;
-            case TAG.STRING: return string();
+            case TAG.STRING: return nextText();
             case TAG.MAP:
             case TAG.SET:
             {
-                const size = u32();
+                const size = emit32();
                 if (tag === TAG.SET)
                 {
                     const out = new Set();
@@ -775,12 +775,12 @@ export function createReader({ ref, service, owned = false }){
                 return out;
             }
             case TAG.BYTES: return typed();
-            case TAG.REF: return ref(u32());
+            case TAG.REF: return ref(emit32());
             case TAG.SERVICE: return service();
-            case TAG.FLAT: return flat(shapes[u32()]);
+            case TAG.FLAT: return flat(shapes[emit32()]);
             case TAG.ARRAY:
             {
-                const length = u32();
+                const length = emit32();
                 const out = new Array(length);
                 for (let index = 0; index < length; index++)
                 {
@@ -791,7 +791,7 @@ export function createReader({ ref, service, owned = false }){
             case TAG.OBJECT:
             case TAG.NEW_SHAPE:
             {
-                const count = u32();
+                const count = emit32();
                 const known = shapes.length;
                 /** @type {Record<string, any>} */
                 const out = {};
@@ -801,7 +801,7 @@ export function createReader({ ref, service, owned = false }){
                 let kinds = [];
                 for (let index = 0; index < count; index++)
                 {
-                    const key = string();
+                    const key = nextText();
                     keys.push(key);
                     const kind = bytes[at];
                     out[key] = value();
@@ -827,7 +827,7 @@ export function createReader({ ref, service, owned = false }){
             }
             case TAG.SHAPE:
             {
-                const { keys } = shapes[u32()];
+                const { keys } = shapes[emit32()];
                 /** @type {Record<string, any>} */
                 const out = {};
                 for (let index = 0; index < keys.length; index++)
@@ -842,7 +842,7 @@ export function createReader({ ref, service, owned = false }){
     };
     /** @returns {{ address: number, bytes: Uint8Array }[]} */
     const memories = ()=>{
-        const count = u32();
+        const count = emit32();
         const out = new Array(count);
         for (let index = 0; index < count; index++)
         {
@@ -884,7 +884,7 @@ export function createReader({ ref, service, owned = false }){
         call.serial = undefined;
         if (op === OP.LENT)
         {
-            const count = u32();
+            const count = emit32();
             if (lends.length < count * 3)
             {
                 lends = new Float64Array(count * 3);
@@ -892,8 +892,8 @@ export function createReader({ ref, service, owned = false }){
             for (let index = 0; index < count * 3; index += 3)
             {
                 lends[index] = addressOf();
-                lends[index + 1] = u32();
-                lends[index + 2] = u32();
+                lends[index + 1] = emit32();
+                lends[index + 2] = emit32();
             }
             call.lent = lends;
             call.lentCount = count;
@@ -909,7 +909,7 @@ export function createReader({ ref, service, owned = false }){
         if (name === NEW_STRING || name === INLINE_STRING)
         {
             at += 4;
-            call.m = string();
+            call.m = nextText();
         }
         else
         {
@@ -942,7 +942,7 @@ export function createReader({ ref, service, owned = false }){
         const sections = bytes[at++];
         if (sections & SECTION.ALLOCS)
         {
-            const allocs = call.allocs = new Array(u32());
+            const allocs = call.allocs = new Array(emit32());
             for (let index = 0; index < allocs.length; index++)
             {
                 allocs[index] = addressOf();
@@ -950,7 +950,7 @@ export function createReader({ ref, service, owned = false }){
         }
         if (sections & SECTION.REPLIES)
         {
-            const replies = call.replies = new Array(u32());
+            const replies = call.replies = new Array(emit32());
             for (let index = 0; index < replies.length; index++)
             {
                 replies[index] = value();
@@ -967,7 +967,7 @@ export function createReader({ ref, service, owned = false }){
         const wait = call.wait = bytes[at++];
         if (wait === WAIT.ANSWER)
         {
-            call.serial = u32();
+            call.serial = emit32();
         }
         return call;
     };

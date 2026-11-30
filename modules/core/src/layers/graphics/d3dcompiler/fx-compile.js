@@ -1301,12 +1301,12 @@ function fieldAssignment(field, index, entry, symbols){
  */
 function packed(type, value, rowMajor){
     /** @param {number} x @param {string} base */
-    const word = (x, base)=>(base === 'float' ? floatBits(x) : base === 'bool' ? (x ? 1 : 0)
+    const dwordOf = (x, base)=>(base === 'float' ? floatBits(x) : base === 'bool' ? (x ? 1 : 0)
         : x >>> 0);
     switch (type.kind)
     {
-        case 'scalar': return [word(value, type.base)];
-        case 'vector': return value.map((/** @type {number} */ x)=>word(x, type.base));
+        case 'scalar': return [dwordOf(value, type.base)];
+        case 'vector': return value.map((/** @type {number} */ x)=>dwordOf(x, type.base));
         case 'matrix': {
             /** @type {number[]} */
             const out = [];
@@ -1316,7 +1316,7 @@ function packed(type, value, rowMajor){
             {
                 for (let b = 0; b < inner; b++)
                 {
-                    out.push(word(rowMajor ? value[a][b] : value[b][a], type.base));
+                    out.push(dwordOf(rowMajor ? value[a][b] : value[b][a], type.base));
                 }
             }
             return out;
@@ -1359,7 +1359,7 @@ function writeEffect(effect){
         block.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24);
     };
     /** @param {string} text */
-    const stringAt = text=>{
+    const internString = text=>{
         const known = strings.get(text);
         if (known !== undefined)
         {
@@ -1411,8 +1411,8 @@ function writeEffect(effect){
         if (inner.kind === 'struct')
         {
             const { rdef } = layoutOf(inner, rowMajor);
-            const members = inner.members.map((m, i)=>[stringAt(m.name),
-                m.semantic ? stringAt(m.semantic) : 0, rdef.members[i].offset,
+            const members = inner.members.map((m, i)=>[internString(m.name),
+                m.semantic ? internString(m.semantic) : 0, rdef.members[i].offset,
                 typeAt(m.type, m.rowMajor ?? rowMajor)]);
             kind = 3;
             tail = [members.length, ...members.flat()];
@@ -1428,7 +1428,7 @@ function writeEffect(effect){
             tail = [layout | (base << 3) | (rows << 8) | (cols << 11)
                 | (inner.kind === 'matrix' && !rowMajor ? 0x4000 : 0)];
         }
-        const name = stringAt(numericTypeName(inner));
+        const name = internString(numericTypeName(inner));
         const at = wordsAt([name, kind, elements, size, stride, packedSize, ...tail]);
         types.set(key, at);
         return at;
@@ -1441,7 +1441,7 @@ function writeEffect(effect){
         {
             return known;
         }
-        const name = stringAt(typeName);
+        const name = internString(typeName);
         const at = wordsAt([name, 2, elements, 0, 0, 0, code]);
         types.set(key, at);
         return at;
@@ -1469,7 +1469,7 @@ function writeEffect(effect){
         put([annotations.length]);
         for (const annotation of annotations)
         {
-            put([stringAt(annotation.name)]);
+            put([internString(annotation.name)]);
             const literal = literalOf(annotation.value);
             let type = fromTypeRef(annotation.type, ()=>null, true);
             if (!type || (type.kind !== 'string' && type.kind !== 'scalar'
@@ -1490,7 +1490,7 @@ function writeEffect(effect){
                 put([objectTypeAt('String', 1, count)]);
                 for (let i = 0; i < Math.max(1, count); i++)
                 {
-                    put([stringAt(texts[i] ?? '')]);
+                    put([internString(texts[i] ?? '')]);
                 }
                 continue;
             }
@@ -1521,11 +1521,11 @@ function writeEffect(effect){
             }
             else if (a.kind === ASSIGN.VARIABLE)
             {
-                data = stringAt(a.variable ?? '');
+                data = internString(a.variable ?? '');
             }
             else if (a.kind === ASSIGN.CONSTANT_INDEX)
             {
-                data = wordsAt([stringAt(a.variable ?? ''), a.element ?? 0]);
+                data = wordsAt([internString(a.variable ?? ''), a.element ?? 0]);
             }
             else if (a.kind === ASSIGN.ANONYMOUS_SHADER)
             {
@@ -1536,18 +1536,18 @@ function writeEffect(effect){
     };
 
     // The first name of the block: a name at offset zero is a name, as fxc writes it.
-    stringAt(effect.buffers[0].name);
+    internString(effect.buffers[0].name);
     let numericVariables = 0;
     for (const buffer of effect.buffers)
     {
-        put([stringAt(buffer.name), buffer.size, buffer.tbuffer ? 1 : 0,
+        put([internString(buffer.name), buffer.size, buffer.tbuffer ? 1 : 0,
             buffer.variables.length, buffer.bindPoint]);
         putAnnotations(buffer.annotations);
         for (const variable of buffer.variables)
         {
             numericVariables++;
-            put([stringAt(variable.name), typeAt(variable.type, variable.rowMajor),
-                variable.semantic ? stringAt(variable.semantic) : 0, variable.offset,
+            put([internString(variable.name), typeAt(variable.type, variable.rowMajor),
+                variable.semantic ? internString(variable.semantic) : 0, variable.offset,
                 variable.defaults ? wordsAt(variable.defaults) : 0, variable.flags]);
             putAnnotations(variable.annotations);
         }
@@ -1558,8 +1558,8 @@ function writeEffect(effect){
     for (const object of effect.objects)
     {
         const n = Math.max(1, object.elements);
-        put([stringAt(object.name), objectTypeAt(object.typeName, object.kind, object.elements),
-            object.semantic ? stringAt(object.semantic) : 0, object.bindPoint]);
+        put([internString(object.name), objectTypeAt(object.typeName, object.kind, object.elements),
+            object.semantic ? internString(object.semantic) : 0, object.bindPoint]);
         for (let i = 0; i < n; i++)
         {
             const element = object.data[i] ?? {};
@@ -1567,7 +1567,7 @@ function writeEffect(effect){
             {
                 case 1:
                     counts.strings++;
-                    put([stringAt(element.string ?? '')]);
+                    put([internString(element.string ?? '')]);
                     break;
                 case 5: case 6: case 7:
                     counts.shaders++;
@@ -1589,11 +1589,11 @@ function writeEffect(effect){
     }
     for (const technique of effect.techniques)
     {
-        put([stringAt(technique.name), technique.passes.length]);
+        put([internString(technique.name), technique.passes.length]);
         putAnnotations(technique.annotations);
         for (const pass of technique.passes)
         {
-            put([stringAt(pass.name), pass.assignments.length]);
+            put([internString(pass.name), pass.assignments.length]);
             putAnnotations(pass.annotations);
             for (const a of pass.assignments)
             {

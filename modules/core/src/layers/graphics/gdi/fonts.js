@@ -37,6 +37,7 @@
 
 import { FACES, FF_MODERN, FF_ROMAN, windowsMetrics } from '../../win32/gdi32/faces.js';
 import { fnv1a } from '../../../system/hash.js';
+import { bufferPort } from '../../../system/port.js';
 
 /**
  * The LOGFONT fields the engine reads. The rest -- escapement, the
@@ -200,17 +201,6 @@ const int16At = (bytes, at)=>((bytes[at] | bytes[at + 1] << 8) << 16) >> 16;
 /** @param {Uint8Array} bytes @param {number} at */
 const uint32At = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16
     | bytes[at + 3] << 24) >>> 0;
-/** @param {Uint8Array} bytes @param {number} at @param {number} value */
-const put16 = (bytes, at, value)=>{
-    bytes[at] = value & 0xff;
-    bytes[at + 1] = (value >> 8) & 0xff;
-};
-/** @param {Uint8Array} bytes @param {number} at @param {number} value */
-const put32 = (bytes, at, value)=>{
-    put16(bytes, at, value & 0xffff);
-    put16(bytes, at + 2, value >>> 16);
-};
-
 /** A glyph bitmap never needs a canvas bigger than this; one is kept and reused. */
 const SCRATCH_SIZE = 256;
 
@@ -455,13 +445,14 @@ export function createFontEngine(options){
             }
         }
         const at = (code % PAGE_CODES) * RECORD;
-        put16(page, at, advance);
-        put16(page, at + 2, left | 0);
-        put16(page, at + 4, face.metrics.ascent - up);
-        put16(page, at + 6, width);
-        put16(page, at + 8, height);
-        put16(page, at + 10, 1);
-        put32(page, at + 12, offset);
+        const record = bufferPort(page);
+        record.set16(at, advance);
+        record.set16(at + 2, left | 0);
+        record.set16(at + 4, face.metrics.ascent - up);
+        record.set16(at + 6, width);
+        record.set16(at + 8, height);
+        record.set16(at + 10, 1);
+        record.set32(at + 12, offset);
         counts.drawn++;
         return page;
     };

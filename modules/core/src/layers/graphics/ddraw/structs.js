@@ -131,36 +131,7 @@ export const DDDEVICEIDENTIFIER2 = Object.freeze({
 });
 export const MAX_DDDEVICEID_STRING = 512;
 
-/**
- * @typedef {Object} DrawMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
- * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- */
-
-/**
- * @param {DrawMemory} memory
- * @param {number} address
- * @returns {number} the DWORD at that address, unsigned
- */
-export function readU32(memory, address){
-    const bytes = memory.readMemory(address, 4);
-    return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-}
-
-/**
- * @param {DrawMemory} memory
- * @param {number} address
- * @param {number} value
- */
-export function writeU32(memory, address, value){
-    const word = value >>> 0;
-    memory.writeMemory(address, new Uint8Array([
-        word & 0xff,
-        (word >>> 8) & 0xff,
-        (word >>> 16) & 0xff,
-        (word >>> 24) & 0xff,
-    ]));
-}
+/** @typedef {import('../../../system/port.js').Port} Port */
 
 /**
  * @typedef {Object} PixelFormatFields
@@ -175,13 +146,13 @@ export function writeU32(memory, address, value){
  */
 
 /**
- * @param {DrawMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @returns {PixelFormatFields}
  */
-export function readPixelFormat(memory, address){
+export function readPixelFormat(port, address){
     /** @param {number} offset */
-    const field = offset=>readU32(memory, address + offset);
+    const field = offset=>port.u32(address + offset);
     return {
         size: field(DDPIXELFORMAT.dwSize),
         flags: field(DDPIXELFORMAT.dwFlags),
@@ -195,19 +166,19 @@ export function readPixelFormat(memory, address){
 }
 
 /**
- * @param {DrawMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {PixelFormatFields} format
  */
-export function writePixelFormat(memory, address, format){
-    writeU32(memory, address + DDPIXELFORMAT.dwSize, DDPIXELFORMAT.SIZE);
-    writeU32(memory, address + DDPIXELFORMAT.dwFlags, format.flags);
-    writeU32(memory, address + DDPIXELFORMAT.dwFourCC, format.fourCC);
-    writeU32(memory, address + DDPIXELFORMAT.dwRGBBitCount, format.bitCount);
-    writeU32(memory, address + DDPIXELFORMAT.dwRBitMask, format.redMask);
-    writeU32(memory, address + DDPIXELFORMAT.dwGBitMask, format.greenMask);
-    writeU32(memory, address + DDPIXELFORMAT.dwBBitMask, format.blueMask);
-    writeU32(memory, address + DDPIXELFORMAT.dwRGBAlphaBitMask, format.alphaMask);
+export function writePixelFormat(port, address, format){
+    port.set32(address + DDPIXELFORMAT.dwSize, DDPIXELFORMAT.SIZE);
+    port.set32(address + DDPIXELFORMAT.dwFlags, format.flags);
+    port.set32(address + DDPIXELFORMAT.dwFourCC, format.fourCC);
+    port.set32(address + DDPIXELFORMAT.dwRGBBitCount, format.bitCount);
+    port.set32(address + DDPIXELFORMAT.dwRBitMask, format.redMask);
+    port.set32(address + DDPIXELFORMAT.dwGBitMask, format.greenMask);
+    port.set32(address + DDPIXELFORMAT.dwBBitMask, format.blueMask);
+    port.set32(address + DDPIXELFORMAT.dwRGBAlphaBitMask, format.alphaMask);
 }
 
 /**
@@ -235,18 +206,18 @@ export function writePixelFormat(memory, address, format){
  * mismatched one would parse into believable values and be wrong only in the
  * tail. Null here is what the caller turns into DDERR_INVALIDPARAMS.
  *
- * @param {DrawMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
  * @returns {SurfaceDescFields | null}
  */
-export function readSurfaceDesc(memory, address, layout){
-    if (readU32(memory, address + layout.dwSize) !== layout.SIZE)
+export function readSurfaceDesc(port, address, layout){
+    if (port.u32(address + layout.dwSize) !== layout.SIZE)
     {
         return null;
     }
     /** @param {number} offset */
-    const field = offset=>readU32(memory, address + offset);
+    const field = offset=>port.u32(address + offset);
     const flags = field(layout.dwFlags);
     /** @param {number} flag @param {number} offset */
     const keyAt = (flag, offset)=>((flags & flag) !== 0
@@ -262,7 +233,7 @@ export function readSurfaceDesc(memory, address, layout){
         zBufferBitDepth: field(layout.dwMipMapCount),
         caps: field(layout.dwCaps),
         caps2: 'dwCaps2' in layout ? field(layout.dwCaps2) : 0,
-        pixelFormat: readPixelFormat(memory, address + layout.ddpfPixelFormat),
+        pixelFormat: readPixelFormat(port, address + layout.ddpfPixelFormat),
         srcColorKey: keyAt(DDSD_CKSRCBLT, layout.ddckCKSrcBlt),
         destColorKey: keyAt(DDSD_CKDESTBLT, layout.ddckCKDestBlt),
         surfacePointer: field(layout.lpSurface),
@@ -278,39 +249,39 @@ export function readSurfaceDesc(memory, address, layout){
  * write would make a partially-filled structure indistinguishable from an
  * untouched one.
  *
- * @param {DrawMemory} memory
+ * @param {Port} port
  * @param {number} address
  * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
  * @param {SurfaceDescFields} desc
  */
-export function writeSurfaceDesc(memory, address, layout, desc){
+export function writeSurfaceDesc(port, address, layout, desc){
     // The older descriptor names a depth buffer's depth beside its pixel
     // format, in the mip count's place (Wine's ddraw1 test_d32_support).
     const depthBits = !('dwCaps2' in layout) && (desc.pixelFormat.flags & DDPF_ZBUFFER) !== 0
         ? desc.pixelFormat.bitCount : 0;
-    writeU32(memory, address + layout.dwSize, layout.SIZE);
-    writeU32(memory, address + layout.dwFlags,
+    port.set32(address + layout.dwSize, layout.SIZE);
+    port.set32(address + layout.dwFlags,
         desc.flags | (depthBits === 0 ? 0 : DDSD_ZBUFFERBITDEPTH));
-    writeU32(memory, address + layout.dwHeight, desc.height);
-    writeU32(memory, address + layout.dwWidth, desc.width);
-    writeU32(memory, address + layout.lPitch, desc.pitch);
-    writeU32(memory, address + layout.dwBackBufferCount, desc.backBufferCount);
-    writeU32(memory, address + layout.dwMipMapCount, depthBits || desc.mipMapCount);
-    writeU32(memory, address + layout.lpSurface, desc.surfacePointer ?? 0);
-    writeU32(memory, address + layout.dwCaps, desc.caps);
+    port.set32(address + layout.dwHeight, desc.height);
+    port.set32(address + layout.dwWidth, desc.width);
+    port.set32(address + layout.lPitch, desc.pitch);
+    port.set32(address + layout.dwBackBufferCount, desc.backBufferCount);
+    port.set32(address + layout.dwMipMapCount, depthBits || desc.mipMapCount);
+    port.set32(address + layout.lpSurface, desc.surfacePointer ?? 0);
+    port.set32(address + layout.dwCaps, desc.caps);
     if ('dwCaps2' in layout)
     {
-        writeU32(memory, address + layout.dwCaps2, desc.caps2);
-        writeU32(memory, address + layout.dwTextureStage, 0);
+        port.set32(address + layout.dwCaps2, desc.caps2);
+        port.set32(address + layout.dwTextureStage, 0);
     }
-    writePixelFormat(memory, address + layout.ddpfPixelFormat, desc.pixelFormat);
+    writePixelFormat(port, address + layout.ddpfPixelFormat, desc.pixelFormat);
     for (const [key, offset] of /** @type {const} */ ([
         [desc.srcColorKey, layout.ddckCKSrcBlt],
         [desc.destColorKey, layout.ddckCKDestBlt],
     ]))
     {
-        writeU32(memory, address + offset, key?.low ?? 0);
-        writeU32(memory, address + offset + 4, key?.high ?? 0);
+        port.set32(address + offset, key?.low ?? 0);
+        port.set32(address + offset + 4, key?.high ?? 0);
     }
 }
 

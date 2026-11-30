@@ -112,6 +112,7 @@ function machine(){
         bytes,
         memory,
         services: {
+            guest: memory.guest,
             /** @param {number} at @param {number} length */
             readMemory: (at, length)=>bytes.slice(at, at + length),
             /** @param {number} at @param {Uint8Array} value */
@@ -321,7 +322,7 @@ function seamed(build = {}){
         createSurface7(ddraw, desc){
             const at = 0x5000;
             box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-            writeSurfaceDesc(box.services, at, DDSURFACEDESC2, {
+            writeSurfaceDesc(box.services.guest, at, DDSURFACEDESC2, {
                 flags: DDSD_CAPS
                     | (desc.width === undefined ? 0 : DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT)
                     | (desc.backBufferCount === undefined ? 0 : DDSD_BACKBUFFERCOUNT)
@@ -425,7 +426,7 @@ test('CreateSurface refuses an out-pointer it could not write through, before ma
         const ddraw = h.box.memory.readU32(0x4100);
         assert.equal(h.box.call(ddraw, slot(IDIRECTDRAW7_SLOTS, 'SetCooperativeLevel'),
             [HWND, DDSCL_NORMAL]), DD_OK);
-        writeSurfaceDesc(h.box.services, 0x5000, DDSURFACEDESC2, {
+        writeSurfaceDesc(h.box.services.guest, 0x5000, DDSURFACEDESC2, {
             flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, width: 8, height: 8, pitch: 0,
             backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_OFFSCREENPLAIN, caps2: 0,
             pixelFormat: { size: 0x20, flags: 0, fourCC: 0, bitCount: 0, redMask: 0,
@@ -451,7 +452,7 @@ test('CreateSurface reads the descriptor its generation takes, after the earlier
         [HWND, DDSCL_NORMAL]), DD_OK);
 
     // The older layout handed to the seventh generation has the wrong size.
-    writeSurfaceDesc(h.box.services, 0x5000, DDSURFACEDESC, {
+    writeSurfaceDesc(h.box.services.guest, 0x5000, DDSURFACEDESC, {
         flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, width: 8, height: 8, pitch: 0,
         backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_OFFSCREENPLAIN, caps2: 0,
         pixelFormat: { size: 0x20, flags: 0, fourCC: 0, bitCount: 0, redMask: 0, greenMask: 0,
@@ -850,7 +851,7 @@ const DDERR_NOCOLORKEYHW = 0x887600dc;
 function createKeyed(h, ddraw, desc){
     const at = 0x5000;
     h.box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-    writeSurfaceDesc(h.box.services, at, DDSURFACEDESC2, {
+    writeSurfaceDesc(h.box.services.guest, at, DDSURFACEDESC2, {
         flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | (desc.flags ?? 0),
         width: desc.width, height: 1, pitch: 0, backBufferCount: 0, mipMapCount: 0,
         caps: desc.caps, caps2: 0,
@@ -974,7 +975,7 @@ const DDPF_ZBUFFER = 0x00000400;
 function createDepth(h, ddraw, width){
     const at = 0x5000;
     h.box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-    writeSurfaceDesc(h.box.services, at, DDSURFACEDESC2, {
+    writeSurfaceDesc(h.box.services.guest, at, DDSURFACEDESC2, {
         flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
         width, height: 1, pitch: 0, backBufferCount: 0, mipMapCount: 0,
         caps: DDSCAPS_ZBUFFER, caps2: 0,
@@ -1459,7 +1460,7 @@ test('a mode set through the first generation is what the seventh reads back', (
 
     // A primary made now is 8x4 at 8 bits, and the presenter is handed the
     // palette to show it with.
-    writeSurfaceDesc(h.box.services, 0x5000, DDSURFACEDESC, {
+    writeSurfaceDesc(h.box.services.guest, 0x5000, DDSURFACEDESC, {
         flags: DDSD_CAPS, width: 0, height: 0, pitch: 0, backBufferCount: 0, mipMapCount: 0,
         caps: DDSCAPS_PRIMARYSURFACE, caps2: 0,
         pixelFormat: { size: 0x20, flags: 0, fourCC: 0, bitCount: 0, redMask: 0, greenMask: 0,
@@ -1842,7 +1843,7 @@ const X8R8G8B8 = Object.freeze({ size: 0x20, flags: DDPF_RGB, fourCC: 0, bitCoun
 function setDesc(h, surface, fields, flags = 0){
     const at = 0x5400;
     h.box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-    writeSurfaceDesc(h.box.services, at, DDSURFACEDESC2, {
+    writeSurfaceDesc(h.box.services.guest, at, DDSURFACEDESC2, {
         flags: fields.flags, width: fields.width ?? 0, height: fields.height ?? 0,
         pitch: fields.pitch ?? 0, backBufferCount: 0, mipMapCount: 0,
         caps: fields.caps ?? 0, caps2: fields.caps2 ?? 0,
@@ -2071,7 +2072,7 @@ test('no surface is an overlay: creating one is refused, and the overlay calls s
     const ddraw = h.create7();
     const at = 0x5000;
     h.box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-    writeSurfaceDesc(h.box.services, at, DDSURFACEDESC2, {
+    writeSurfaceDesc(h.box.services.guest, at, DDSURFACEDESC2, {
         flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT, width: 64, height: 64,
         pitch: 0, backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_OVERLAY, caps2: 0,
         pixelFormat: { size: 0x20, flags: 4, fourCC: 0x59565955, bitCount: 0, redMask: 0,
@@ -2623,7 +2624,7 @@ const DDBLT_WAIT = 0x01000000;
 function systemSurface(h, ddraw, width, height, pixelFormat){
     const at = 0x5000;
     h.box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-    writeSurfaceDesc(h.box.services, at, DDSURFACEDESC2, {
+    writeSurfaceDesc(h.box.services.guest, at, DDSURFACEDESC2, {
         flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
         width, height, pitch: 0, backBufferCount: 0, mipMapCount: 0,
         caps: DDSCAPS_SYSTEMMEMORY | DDSCAPS_TEXTURE, caps2: 0, pixelFormat,
@@ -2780,7 +2781,7 @@ test('a surface\'s interfaces each keep a count of their own, and an older surfa
         const surface = seventh
             ? h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 })
             : (()=>{
-                writeSurfaceDesc(h.box.services, 0x5000, DDSURFACEDESC, {
+                writeSurfaceDesc(h.box.services.guest, 0x5000, DDSURFACEDESC, {
                     flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, width: 8, height: 8, pitch: 0,
                     backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_OFFSCREENPLAIN, caps2: 0,
                     pixelFormat: { size: 0x20, flags: 0, fourCC: 0, bitCount: 0, redMask: 0,
@@ -3019,7 +3020,7 @@ test('blocks in the program\'s memory report no size of their own (test_block_fo
         const ddraw = h.create7();
         const sizeOf = (/** @type {number} */ flags)=>{
             h.box.bytes.fill(0, 0x5000, 0x5000 + DDSURFACEDESC2.SIZE);
-            writeSurfaceDesc(h.box.services, 0x5000, DDSURFACEDESC2, {
+            writeSurfaceDesc(h.box.services.guest, 0x5000, DDSURFACEDESC2, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | flags, width: 8,
                 height: 8, pitch: 32, backBufferCount: 0, mipMapCount: 0,
                 caps: DDSCAPS_TEXTURE | 0x800, caps2: 0, surfacePointer: 0x7000,

@@ -86,6 +86,11 @@ function machine(){
             readMemory: (at, length)=>bytes.slice(at, at + length),
             /** @param {number} at @param {Uint8Array} value */
             writeMemory: (at, value)=>bytes.set(value, at),
+            // A word past the end reads as zero, as the flat space above does.
+            /** @param {number} at */
+            readU32: at=>memory.readU32(at),
+            /** @param {number} at @param {number} value */
+            writeU32: (at, value)=>memory.writeU32(at, value),
         }),
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),

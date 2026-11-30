@@ -17,7 +17,7 @@ import { FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../bloc
 import { relaid } from './volatile.js';
 
 /** @param {number} value @returns {number[]} */
-export const dword = value=>[
+export const imm32 = value=>[
     value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
 ];
 
@@ -103,14 +103,14 @@ export function assemble(parts){
                 continue;
             }
             const opcode = part.jcc === 0xeb ? [0xe9] : [0x0f, part.jcc + 0x10];
-            out.push(...opcode, ...dword(rel | 0));
+            out.push(...opcode, ...imm32(rel | 0));
         }
     }
     return new Uint8Array(out);
 }
 
 /** `jmp rel32` from `from` to `to`. @param {number} from @param {number} to */
-const jump = (from, to)=>[0xe9, ...dword((to - (from + 5)) | 0)];
+const jump = (from, to)=>[0xe9, ...imm32((to - (from + 5)) | 0)];
 
 /**
  * `op reg, [esp+disp]` or `op [esp+disp], reg` (the ModR/M form of `opcode`,
@@ -121,7 +121,7 @@ const jump = (from, to)=>[0xe9, ...dword((to - (from + 5)) | 0)];
  */
 const onStack = (opcode, reg, disp)=>(disp < 0x80
     ? [...opcode, 0x44 | reg << 3, 0x24, disp]
-    : [...opcode, 0x84 | reg << 3, 0x24, ...dword(disp)]);
+    : [...opcode, 0x84 | reg << 3, 0x24, ...imm32(disp)]);
 
 /**
  * The ModR/M bytes of `[base+disp]` with `reg` beside it, the shortest form:
@@ -132,7 +132,7 @@ const onStack = (opcode, reg, disp)=>(disp < 0x80
  */
 const memoryOperand = (reg, base, disp)=>(disp === 0 ? [reg << 3 | base]
     : disp >= -0x80 && disp < 0x80 ? [0x40 | reg << 3 | base, disp & 0xff]
-        : [0x80 | reg << 3 | base, ...dword(disp)]);
+        : [0x80 | reg << 3 | base, ...imm32(disp)]);
 
 /**
  * What a routine's code depends on the process's width for, so that one
@@ -400,7 +400,7 @@ export const prologue = (slow = 'slow', flags = FLAG_SLOW_PATH, width = I386)=>[
     width.blockOf(ECX, ECX),                                 // mov ecx, [ecx+4]
     [0x85, 0xc9],                                            // test ecx, ecx
     { jcc: 0x74, to: slow },                                 // jz slow
-    [0xf7, 0x01, ...dword(flags)],                           // test dword [ecx], flags
+    [0xf7, 0x01, ...imm32(flags)],                           // test dword [ecx], flags
     { jcc: 0x75, to: slow },                                 // jnz slow
 ];
 
@@ -413,7 +413,7 @@ export const prologue = (slow = 'slow', flags = FLAG_SLOW_PATH, width = I386)=>[
  *
  * @param {number} base @param {number} word
  */
-export const countLeft = (base, word)=>[0xf0, 0xff, 0x80 | base, ...dword(word)];
+export const countLeft = (base, word)=>[0xf0, 0xff, 0x80 | base, ...imm32(word)];
 
 /** Each `takeHeld` its own label. */
 let heldSites = 0;
@@ -437,8 +437,8 @@ let heldSites = 0;
 export const takeHeld = (base, busy)=>{
     const got = `held${heldSites++}`;
     return [
-        [0xb8, ...dword(HELD_GUEST)],                        // mov eax, HELD_GUEST
-        [0x87, 0x80 | base, ...dword(SHADOW.HELD)],          // xchg [base+HELD], eax
+        [0xb8, ...imm32(HELD_GUEST)],                        // mov eax, HELD_GUEST
+        [0x87, 0x80 | base, ...imm32(SHADOW.HELD)],          // xchg [base+HELD], eax
         [0x85, 0xc0],                                        // test eax, eax
         { jcc: 0x74, to: got },                              // jz got
         countLeft(base, SHADOW.LEFT_HELD),                   // lock inc dword [base+LEFT_HELD]
@@ -461,7 +461,7 @@ export const takeHeld = (base, busy)=>{
  *
  * @param {number} base
  */
-export const letHeldGo = base=>[0xf0, 0x83, 0xa0 | base, ...dword(SHADOW.HELD), 0x00];
+export const letHeldGo = base=>[0xf0, 0x83, 0xa0 | base, ...imm32(SHADOW.HELD), 0x00];
 
 /** ModR/M register numbers. */
 export const EAX = 0;
@@ -490,10 +490,10 @@ export const getterPrologue = (width = I386)=>prologue('slow', FLAG_SLOW_PATH | 
  * @returns {(number[] | { jcc: number, to: string })[]}
  */
 export const threadPrologue = (slow = 'slow')=>[
-    [0x64, 0x8b, 0x0d, ...dword(TEB_GL_CONTEXT)],            // mov ecx, fs:[disp]
+    [0x64, 0x8b, 0x0d, ...imm32(TEB_GL_CONTEXT)],            // mov ecx, fs:[disp]
     [0x85, 0xc9],                                            // test ecx, ecx
     { jcc: 0x74, to: slow },                                 // jz slow
-    [0xf7, 0x01, ...dword(FLAG_SLOW_PATH)],                  // test dword [ecx], 1
+    [0xf7, 0x01, ...imm32(FLAG_SLOW_PATH)],                  // test dword [ecx], 1
     { jcc: 0x75, to: slow },                                 // jnz slow
 ];
 
@@ -545,7 +545,7 @@ export const dirtyPrologue = (kind, slow, width = I386)=>[
     [0x8b, 0x49, TEXTURE.DEVICE],                            // mov ecx, [ecx+76]
     [0x85, 0xc9],                                            // test ecx, ecx
     { jcc: 0x74, to: slow },                                 // jz slow
-    [0xf7, 0x01, ...dword(FLAG_SLOW_PATH)],                  // test dword [ecx], 1
+    [0xf7, 0x01, ...imm32(FLAG_SLOW_PATH)],                  // test dword [ecx], 1
     { jcc: 0x75, to: slow },                                 // jnz slow
 ];
 
@@ -587,7 +587,7 @@ export const routine = (at, trap, parts, exits = {}, width = I386)=>{
  */
 export const invalidTail = (popped, width = I386)=>[
     { label: 'invalid' },
-    [0xb8, ...dword(D3DERR_INVALIDCALL)],                        // mov eax, D3DERR_INVALIDCALL
+    [0xb8, ...imm32(D3DERR_INVALIDCALL)],                        // mov eax, D3DERR_INVALIDCALL
     width.ret(popped / 4),                                       // ret n
 ];
 

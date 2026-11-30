@@ -567,12 +567,9 @@ export function createDirect3D7Seam(
     };
     const canEnumerate = ()=>callGuest !== undefined && scratchBlock() !== 0;
 
-    /** @param {number} pointer @param {number} count */
-    const readFloats = (pointer, count)=>floatsAt(memory.guest, pointer, count);
-
     /** @param {number} pointer @returns {import('../d3d7/device.js').Material} */
     const readMaterial = pointer=>{
-        const f = readFloats(pointer, 17);
+        const f = floatsAt(memory.guest, pointer, 17);
         const colour = (/** @type {number} */ at)=>(
             { r: f[at], g: f[at + 1], b: f[at + 2], a: f[at + 3] });
         return {
@@ -597,11 +594,11 @@ export function createDirect3D7Seam(
     const readLight = pointer=>{
         const at = pointer >>> 0;
         const colour = (/** @type {number} */ offset)=>{
-            const f = readFloats(at + offset, 4);
+            const f = floatsAt(memory.guest, at + offset, 4);
             return { r: f[0], g: f[1], b: f[2], a: f[3] };
         };
         const vector = (/** @type {number} */ offset)=>{
-            const f = readFloats(at + offset, 3);
+            const f = floatsAt(memory.guest, at + offset, 3);
             return { x: f[0], y: f[1], z: f[2] };
         };
         return {
@@ -797,13 +794,13 @@ export function createDirect3D7Seam(
     };
 
     /** @param {number} pointer @param {string} text NUL-terminated ANSI, as a name travels */
-    const writeString = (pointer, text)=>{
+    const nameField = (pointer, text)=>{
         const bytes = new Uint8Array(text.length + 1);
         for (let index = 0; index < text.length; index++)
         {
             bytes[index] = text.charCodeAt(index) & 0x7f;
         }
-        memory.writeMemory(pointer, bytes);
+        memory.guest.setBytes(wholeAddress(pointer), bytes);
     };
 
     // --- vertex buffer ---
@@ -1097,7 +1094,7 @@ export function createDirect3D7Seam(
                 for (const format of TEXTURE_FORMATS)
                 {
                     const at = scratchBlock();
-                    writePixelFormat(memory, at, format);
+                    writePixelFormat(memory.guest, at, format);
                     const answer = await call({ entry: callback >>> 0,
                         args: [at, context >>> 0], thread: asked });
                     if ((answer >>> 0) === DDENUMRET_CANCEL)
@@ -1161,7 +1158,7 @@ export function createDirect3D7Seam(
         /** @param {any} device @param {number[]} args */
         SetTransform: (device, [type, matrix])=>((matrix >>> 0) === 0
             ? DDERR_INVALIDPARAMS
-            : device.SetTransform(type >>> 0, readFloats(matrix, 16))),
+            : device.SetTransform(type >>> 0, floatsAt(memory.guest, matrix, 16))),
 
         /** @param {any} device @param {number[]} args */
         GetTransform: (device, [type, out])=>{
@@ -1183,7 +1180,7 @@ export function createDirect3D7Seam(
         /** @param {any} device @param {number[]} args */
         MultiplyTransform: (device, [type, matrix])=>((matrix >>> 0) === 0
             ? DDERR_INVALIDPARAMS
-            : device.MultiplyTransform(type >>> 0, readFloats(matrix, 16))),
+            : device.MultiplyTransform(type >>> 0, floatsAt(memory.guest, matrix, 16))),
 
         /** @param {any} device @param {number[]} args */
         SetViewport: (device, [pointer])=>{
@@ -1479,12 +1476,12 @@ export function createDirect3D7Seam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const points = readFloats(centers, (count >>> 0) * 3);
+            const points = floatsAt(memory.guest, centers, (count >>> 0) * 3);
             /** @type {{ results?: number[] }} */
             const held = {};
             const hr = device.ComputeSphereVisibility(
                 Array.from({ length: count >>> 0 }, (_, k)=>[...points.subarray(k * 3, k * 3 + 3)]),
-                [...readFloats(radii, count >>> 0)], held);
+                [...floatsAt(memory.guest, radii, count >>> 0)], held);
             if (hr === D3D_OK)
             {
                 (held.results ?? []).forEach((status, k)=>
@@ -1501,7 +1498,7 @@ export function createDirect3D7Seam(
         /** @param {any} device @param {number[]} args */
         SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
             ? DDERR_INVALIDPARAMS
-            : device.SetClipPlane(index >>> 0, [...readFloats(pointer, 4)])),
+            : device.SetClipPlane(index >>> 0, [...floatsAt(memory.guest, pointer, 4)])),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{
@@ -1560,8 +1557,8 @@ export function createDirect3D7Seam(
                     const description = at + D3DDEVICEDESC7.SIZE;
                     const name = description + 0x80;
                     writeDeviceDescription(at, device.caps);
-                    writeString(description, device.text);
-                    writeString(name, device.name);
+                    nameField(description, device.text);
+                    nameField(name, device.name);
                     const answer = await call({ entry: callback >>> 0,
                         args: [description, name, at, context >>> 0], thread: asked });
                     if ((answer >>> 0) === DDENUMRET_CANCEL)
@@ -1662,7 +1659,7 @@ export function createDirect3D7Seam(
                 for (const depth of [16, 32])
                 {
                     const at = scratchBlock();
-                    writePixelFormat(memory, at, depthFormatForDepth(depth));
+                    writePixelFormat(memory.guest, at, depthFormatForDepth(depth));
                     const answer = await call({ entry: callback >>> 0,
                         args: [at, context >>> 0], thread: asked });
                     if ((answer >>> 0) === DDENUMRET_CANCEL)
@@ -1696,8 +1693,10 @@ export function createDirect3D7Seam(
          * and its vertex buffer is this one under an older table.
          */
         shared: {
-            d3dFor, deviceMethods, bufferMethods, d3dMethods, gatherStrided, readArray, readFloats,
-            strideOf, writeString, textureFormats: TEXTURE_FORMATS, clippedDraw,
+            d3dFor, deviceMethods, bufferMethods, d3dMethods, gatherStrided, readArray,
+            readFloats: (/** @type {number} */ pointer, /** @type {number} */ count)=>
+                floatsAt(memory.guest, pointer, count),
+            strideOf, writeString: nameField, textureFormats: TEXTURE_FORMATS, clippedDraw,
             /**
              * The block and ring of the Direct3D 7 device under a legacy one
              * (`shade`), where there is guest memory for them; null where not.

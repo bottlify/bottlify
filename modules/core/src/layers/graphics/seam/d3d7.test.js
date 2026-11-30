@@ -249,7 +249,7 @@ function seamed(made = {}){
         surface(ddraw, caps = DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN){
             const at = 0x5000;
             box.bytes.fill(0, at, at + DDSURFACEDESC2.SIZE);
-            writeSurfaceDesc(box.services, at, DDSURFACEDESC2, {
+            writeSurfaceDesc(box.services.guest, at, DDSURFACEDESC2, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
                 width: 8,
                 height: 8,

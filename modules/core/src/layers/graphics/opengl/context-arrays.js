@@ -414,7 +414,7 @@ export function installArrayCalls(context, kernel){
      * @param {number} address
      * @param {boolean} [sized]  whether the entry point takes a size at all
      */
-    function setPointer(name, size, type, stride, address, sized = true){
+    function setArrayPointer(name, size, type, stride, address, sized = true){
         if (!enter(POINTER_CALLS[name], [size, type, stride, address]))
         {
             return;
@@ -1576,12 +1576,12 @@ export function installArrayCalls(context, kernel){
          * @param {number} address
          */
         glVertexPointer(size, type, stride, address){
-            setPointer('vertex', size, type, stride, address);
+            setArrayPointer('vertex', size, type, stride, address);
         },
 
         /** @param {number} type @param {number} stride @param {number} address */
         glNormalPointer(type, stride, address){
-            setPointer('normal', 3, type, stride, address, false);
+            setArrayPointer('normal', 3, type, stride, address, false);
         },
 
         /**
@@ -1591,12 +1591,12 @@ export function installArrayCalls(context, kernel){
          * @param {number} address
          */
         glColorPointer(size, type, stride, address){
-            setPointer('color', size, type, stride, address);
+            setArrayPointer('color', size, type, stride, address);
         },
 
         /** @param {number} type @param {number} stride @param {number} address */
         glIndexPointer(type, stride, address){
-            setPointer('index', 1, type, stride, address, false);
+            setArrayPointer('index', 1, type, stride, address, false);
         },
 
         /**
@@ -1606,12 +1606,12 @@ export function installArrayCalls(context, kernel){
          * @param {number} address
          */
         glTexCoordPointer(size, type, stride, address){
-            setPointer('texCoord', size, type, stride, address);
+            setArrayPointer('texCoord', size, type, stride, address);
         },
 
         /** @param {number} stride @param {number} address */
         glEdgeFlagPointer(stride, address){
-            setPointer('edgeFlag', 1, GL.UNSIGNED_BYTE, stride, address, false);
+            setArrayPointer('edgeFlag', 1, GL.UNSIGNED_BYTE, stride, address, false);
         },
 
         /**
@@ -1621,12 +1621,12 @@ export function installArrayCalls(context, kernel){
          * @param {number} address
          */
         glSecondaryColorPointerEXT(size, type, stride, address){
-            setPointer('secondary', size, type, stride, address);
+            setArrayPointer('secondary', size, type, stride, address);
         },
 
         /** @param {number} type @param {number} stride @param {number} address */
         glFogCoordPointerEXT(type, stride, address){
-            setPointer('fogCoord', 1, type, stride, address, false);
+            setArrayPointer('fogCoord', 1, type, stride, address, false);
         },
 
         /** @param {number} cap */
@@ -1716,22 +1716,22 @@ export function installArrayCalls(context, kernel){
             set(GL.TEXTURE_COORD_ARRAY, layout.texCoord !== null);
             if (layout.texCoord)
             {
-                setPointer('texCoord', layout.texCoord.size, GL.FLOAT, step,
+                setArrayPointer('texCoord', layout.texCoord.size, GL.FLOAT, step,
                     address + layout.texCoord.offset);
             }
             set(GL.COLOR_ARRAY, layout.color !== null);
             if (layout.color)
             {
-                setPointer('color', layout.color.size, layout.color.type, step,
+                setArrayPointer('color', layout.color.size, layout.color.type, step,
                     address + layout.color.offset);
             }
             set(GL.NORMAL_ARRAY, layout.normal !== null);
             if (layout.normal)
             {
-                setPointer('normal', 3, GL.FLOAT, step, address + layout.normal.offset, false);
+                setArrayPointer('normal', 3, GL.FLOAT, step, address + layout.normal.offset, false);
             }
             set(GL.VERTEX_ARRAY, true);
-            setPointer('vertex', layout.vertex.size, GL.FLOAT, step,
+            setArrayPointer('vertex', layout.vertex.size, GL.FLOAT, step,
                 address + layout.vertex.offset);
         },
 

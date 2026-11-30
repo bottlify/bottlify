@@ -160,15 +160,23 @@ export const SHADER_TYPE_DESC_FIELDS = Object.freeze([
  * @property {ReflectedParameter[]} outputs
  */
 
-/** @param {Uint8Array} bytes @param {number} at */
-function u32(bytes, at){
+/**
+ * A dword of a shader's bytes the host holds, not guest memory.
+ *
+ * @param {Uint8Array} bytes @param {number} at
+ */
+function dwordIn(bytes, at){
     return at + 4 > bytes.length
         ? 0
         : (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
 }
 
-/** @param {Uint8Array} bytes @param {number} at */
-function u16(bytes, at){
+/**
+ * A word of a shader's bytes the host holds, not guest memory.
+ *
+ * @param {Uint8Array} bytes @param {number} at
+ */
+function wordIn(bytes, at){
     return at + 2 > bytes.length ? 0 : bytes[at] | (bytes[at + 1] << 8);
 }
 
@@ -205,10 +213,10 @@ function located(bytes, chunk, elements){
     {
         return [];
     }
-    const rows = u32(chunk, 4);
+    const rows = dwordIn(chunk, 4);
     const base = offsetIn(bytes, chunk);
     return elements.map((element, index)=>({
-        ...element, nameAt: base + u32(chunk, rows + index * 24),
+        ...element, nameAt: base + dwordIn(chunk, rows + index * 24),
     }));
 }
 
@@ -225,11 +233,11 @@ const RD11 = 0x31314452;
  */
 function entrySizes(chunk){
     const sizes = { variable: 24, type: 16, member: 12 };
-    if (u32(chunk, 28) === RD11)
+    if (dwordIn(chunk, 28) === RD11)
     {
-        sizes.variable = Math.max(u32(chunk, 44), sizes.variable);
-        sizes.type = Math.max(u32(chunk, 48), sizes.type);
-        sizes.member = Math.max(u32(chunk, 52), sizes.member);
+        sizes.variable = Math.max(dwordIn(chunk, 44), sizes.variable);
+        sizes.type = Math.max(dwordIn(chunk, 48), sizes.type);
+        sizes.member = Math.max(dwordIn(chunk, 52), sizes.member);
     }
     return sizes;
 }
@@ -276,22 +284,24 @@ function readVariables(chunk, base, at, count){
         }
         /** @type {ReflectedType} */
         const type = {
-            class: u16(chunk, typeAt), type: u16(chunk, typeAt + 2), rows: u16(chunk, typeAt + 4),
-            columns: u16(chunk, typeAt + 6), elements: u16(chunk, typeAt + 8), members: [],
-            ...(sizes.type >= 36 && u32(chunk, typeAt + 32) > 0
-                ? { nameAt: base + u32(chunk, typeAt + 32) } : {}),
+            class: wordIn(chunk, typeAt), type: wordIn(chunk, typeAt + 2),
+            rows: wordIn(chunk, typeAt + 4), columns: wordIn(chunk, typeAt + 6),
+            elements: wordIn(chunk, typeAt + 8), members: [],
+            ...(sizes.type >= 36 && dwordIn(chunk, typeAt + 32) > 0
+                ? { nameAt: base + dwordIn(chunk, typeAt + 32) } : {}),
         };
         known.set(typeAt, type);
-        const membersAt = u32(chunk, typeAt + 12);
-        const memberCount = entriesIn(chunk, membersAt, u16(chunk, typeAt + 10), sizes.member, 12);
+        const membersAt = dwordIn(chunk, typeAt + 12);
+        const memberCount = entriesIn(chunk, membersAt, wordIn(chunk, typeAt + 10), sizes.member,
+            12);
         for (let index = 0; index < memberCount; index++)
         {
             const entry = membersAt + index * sizes.member;
             type.members.push({
-                name: cString(chunk, u32(chunk, entry)),
-                nameAt: base + u32(chunk, entry),
-                offset: u32(chunk, entry + 8),
-                type: readType(u32(chunk, entry + 4)),
+                name: cString(chunk, dwordIn(chunk, entry)),
+                nameAt: base + dwordIn(chunk, entry),
+                offset: dwordIn(chunk, entry + 8),
+                type: readType(dwordIn(chunk, entry + 4)),
             });
         }
         return type;
@@ -302,16 +312,16 @@ function readVariables(chunk, base, at, count){
     for (let index = 0; index < variableCount; index++)
     {
         const entry = at + index * sizes.variable;
-        const defaultAt = u32(chunk, entry + 20);
+        const defaultAt = dwordIn(chunk, entry + 20);
         variables.push({
-            name: cString(chunk, u32(chunk, entry)),
-            nameAt: base + u32(chunk, entry),
-            startOffset: u32(chunk, entry + 4),
-            size: u32(chunk, entry + 8),
-            flags: u32(chunk, entry + 12),
+            name: cString(chunk, dwordIn(chunk, entry)),
+            nameAt: base + dwordIn(chunk, entry),
+            startOffset: dwordIn(chunk, entry + 4),
+            size: dwordIn(chunk, entry + 8),
+            flags: dwordIn(chunk, entry + 12),
             defaultAt: defaultAt > 0 && defaultAt < chunk.length ? base + defaultAt : -1,
-            type: readType(u32(chunk, entry + 16)),
-            ...(sizes.variable >= 40 ? { bindings: [24, 28, 32, 36].map(field=>u32(chunk,
+            type: readType(dwordIn(chunk, entry + 16)),
+            ...(sizes.variable >= 40 ? { bindings: [24, 28, 32, 36].map(field=>dwordIn(chunk,
                 entry + field)) } : {}),
         });
     }
@@ -329,11 +339,11 @@ function readVariables(chunk, base, at, count){
  */
 function readDefinitions(bytes, chunk){
     const base = offsetIn(bytes, chunk);
-    const bufferCount = u32(chunk, 0);
-    const buffersAt = u32(chunk, 4);
-    const bindingCount = u32(chunk, 8);
-    const bindingsAt = u32(chunk, 12);
-    const creatorAt = u32(chunk, 24);
+    const bufferCount = dwordIn(chunk, 0);
+    const buffersAt = dwordIn(chunk, 4);
+    const bindingCount = dwordIn(chunk, 8);
+    const bindingsAt = dwordIn(chunk, 12);
+    const creatorAt = dwordIn(chunk, 24);
     /** @type {ReflectedConstantBuffer[]} */
     const constantBuffers = [];
     for (let index = 0; index < bufferCount && buffersAt + (index + 1) * 24 <= chunk.length;
@@ -341,13 +351,14 @@ function readDefinitions(bytes, chunk){
     {
         const at = buffersAt + index * 24;
         constantBuffers.push({
-            name: cString(chunk, u32(chunk, at)),
-            nameAt: base + u32(chunk, at),
-            variables: u32(chunk, at + 4),
-            size: u32(chunk, at + 12),
-            flags: u32(chunk, at + 16),
-            type: u32(chunk, at + 20),
-            variableList: readVariables(chunk, base, u32(chunk, at + 8), u32(chunk, at + 4)),
+            name: cString(chunk, dwordIn(chunk, at)),
+            nameAt: base + dwordIn(chunk, at),
+            variables: dwordIn(chunk, at + 4),
+            size: dwordIn(chunk, at + 12),
+            flags: dwordIn(chunk, at + 16),
+            type: dwordIn(chunk, at + 20),
+            variableList: readVariables(chunk, base, dwordIn(chunk, at + 8),
+                dwordIn(chunk, at + 4)),
         });
     }
     /** @type {ReflectedBinding[]} */
@@ -357,19 +368,19 @@ function readDefinitions(bytes, chunk){
     {
         const at = bindingsAt + index * 32;
         bindings.push({
-            name: cString(chunk, u32(chunk, at)),
-            nameAt: base + u32(chunk, at),
-            type: u32(chunk, at + 4),
-            returnType: u32(chunk, at + 8),
-            dimension: u32(chunk, at + 12),
-            sampleCount: u32(chunk, at + 16),
-            bindPoint: u32(chunk, at + 20),
-            bindCount: u32(chunk, at + 24),
-            flags: u32(chunk, at + 28),
+            name: cString(chunk, dwordIn(chunk, at)),
+            nameAt: base + dwordIn(chunk, at),
+            type: dwordIn(chunk, at + 4),
+            returnType: dwordIn(chunk, at + 8),
+            dimension: dwordIn(chunk, at + 12),
+            sampleCount: dwordIn(chunk, at + 16),
+            bindPoint: dwordIn(chunk, at + 20),
+            bindCount: dwordIn(chunk, at + 24),
+            flags: dwordIn(chunk, at + 28),
         });
     }
     return {
-        flags: u32(chunk, 20),
+        flags: dwordIn(chunk, 20),
         creator: creatorAt > 0 && creatorAt < chunk.length ? base + creatorAt : -1,
         constantBuffers,
         bindings,
@@ -418,7 +429,7 @@ export function reflectShader(bytes){
 
     /** @type {Record<string, number>} */
     const desc = {
-        Version: programChunk ? u32(programChunk, 0) : 0,
+        Version: programChunk ? dwordIn(programChunk, 0) : 0,
         Creator: definitions.creator,
         Flags: definitions.flags,
         ConstantBuffers: definitions.constantBuffers.length,
@@ -429,14 +440,14 @@ export function reflectShader(bytes){
         GSMaxOutputVertexCount: geometry.vertices,
     };
     STATISTICS.forEach((field, index)=>{
-        desc[field] = u32(statistics, index * 4);
+        desc[field] = dwordIn(statistics, index * 4);
     });
     return {
         desc,
         hasDefinitions: container.chunks.has('RDEF'),
         constantBuffers: definitions.constantBuffers,
         bindings: definitions.bindings,
-        statistics: Array.from({ length: statistics.length >> 2 }, (_, i)=>u32(statistics,
+        statistics: Array.from({ length: statistics.length >> 2 }, (_, i)=>dwordIn(statistics,
             i * 4)),
         inputs: located(bytes, container.chunks.get('ISGN'), container.inputs),
         outputs: located(bytes, container.chunks.get('OSGN'), container.outputs),

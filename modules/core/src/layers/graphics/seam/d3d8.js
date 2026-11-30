@@ -1334,9 +1334,6 @@ export function createDirect3D8Seam(
         : fields.readStruct(pointer >>> 0, { left: 0, top: 4, right: 8, bottom: 12 }));
 
     const { guest } = memory;
-    /** @param {number} pointer @param {number} count */
-    const readFloats = (pointer, count)=>floatsAt(guest, pointer, count);
-
     /**
      * Bytes a drawing call reads straight out of the program's own arrays.
      *
@@ -1356,11 +1353,6 @@ export function createDirect3D8Seam(
      *
      * @param {number} address @param {ArrayLike<number>} values
      */
-    const writeFloats = (address, values)=>fields.writeFloats(address, values);
-
-    /** @param {number} pointer @param {number} count */
-    const readDwords = (pointer, count)=>dwordsAt(guest, pointer, count);
-
     /**
      * A shader function's tokens, read to its end token: the stream carries no
      * length, so it is walked an instruction at a time (`functionLength`).
@@ -1413,7 +1405,7 @@ export function createDirect3D8Seam(
     };
 
     /** @param {number} pointer */
-    const readMaterial = pointer=>materialOf(readFloats(pointer, 17));
+    const readMaterial = pointer=>materialOf(floatsAt(guest, pointer, 17));
 
     /** @param {number} address @param {any} material */
     const writeMaterial = (address, material)=>{
@@ -1736,7 +1728,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            const hr = device.SetTransform(type >>> 0, readFloats(matrix, 16));
+            const hr = device.SetTransform(type >>> 0, floatsAt(guest, matrix, 16));
             // A set the host makes -- the routine kept as a trap, or the slow
             // path up -- is one the guest's GetTransform reads too.
             shadowOf(device)?.refreshTransform(type >>> 0);
@@ -2152,7 +2144,7 @@ export function createDirect3D8Seam(
             const hr = device.GetTransform(type >>> 0, held);
             if (hr === D3D_OK && held.matrix)
             {
-                writeFloats(out >>> 0, held.matrix);
+                fields.writeFloats(out >>> 0, held.matrix);
             }
             return hr;
         },
@@ -2163,7 +2155,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            const hr = device.MultiplyTransform(type >>> 0, readFloats(matrix, 16));
+            const hr = device.MultiplyTransform(type >>> 0, floatsAt(guest, matrix, 16));
             // The product is the device's own, and the block holds the matrix
             // before it.
             shadowOf(device)?.refreshTransform(type >>> 0);
@@ -2228,7 +2220,7 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
             ? D3DERR_INVALIDCALL
-            : device.SetClipPlane(index >>> 0, readFloats(pointer, 4))),
+            : device.SetClipPlane(index >>> 0, floatsAt(guest, pointer, 4))),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{
@@ -2241,7 +2233,7 @@ export function createDirect3D8Seam(
             const hr = device.GetClipPlane(index >>> 0, held);
             if (hr === D3D_OK && held.plane)
             {
-                writeFloats(out >>> 0, held.plane);
+                fields.writeFloats(out >>> 0, held.plane);
             }
             return hr;
         },
@@ -2516,7 +2508,7 @@ export function createDirect3D8Seam(
             }
             /** @type {{ handle?: number }} */
             const held = {};
-            const hr = device.CreateVertexShader(readDwords(declaration, length), tokens,
+            const hr = device.CreateVertexShader(dwordsAt(guest, declaration, length), tokens,
                 held);
             if (hr === D3D_OK)
             {
@@ -2538,7 +2530,7 @@ export function createDirect3D8Seam(
         SetVertexShaderConstant: (device, [register, data, count])=>((data >>> 0) === 0
             ? D3DERR_INVALIDCALL
             // No more is read than the file holds; a count past it is refused.
-            : device.SetVertexShaderConstant(register >>> 0, readFloats(data,
+            : device.SetVertexShaderConstant(register >>> 0, floatsAt(guest, data,
                 Math.min(count >>> 0, device.caps.maxVertexShaderConst ?? 0) * 4), count >>> 0)),
 
         /** @param {any} device @param {number[]} args */
@@ -2552,7 +2544,7 @@ export function createDirect3D8Seam(
             const hr = device.GetVertexShaderConstant(register >>> 0, count >>> 0, held);
             if (hr === D3D_OK && held.values)
             {
-                writeFloats(data >>> 0, held.values);
+                fields.writeFloats(data >>> 0, held.values);
             }
             return hr;
         },
@@ -2601,7 +2593,7 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         SetPixelShaderConstant: (device, [register, data, count])=>((data >>> 0) === 0
             ? D3DERR_INVALIDCALL
-            : device.SetPixelShaderConstant(register >>> 0, readFloats(data,
+            : device.SetPixelShaderConstant(register >>> 0, floatsAt(guest, data,
                 Math.min(count >>> 0, PIXEL_SHADER_CONSTANTS) * 4), count >>> 0)),
 
         /** @param {any} device @param {number[]} args */
@@ -2615,7 +2607,7 @@ export function createDirect3D8Seam(
             const hr = device.GetPixelShaderConstant(register >>> 0, count >>> 0, held);
             if (hr === D3D_OK && held.values)
             {
-                writeFloats(data >>> 0, held.values);
+                fields.writeFloats(data >>> 0, held.values);
             }
             return hr;
         },

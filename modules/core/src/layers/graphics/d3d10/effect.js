@@ -331,7 +331,7 @@ function readEffect(chunk){
         return value;
     };
     /** @param {number} offset */
-    const word = offset=>{
+    const unstructuredU32 = offset=>{
         if (offset + 4 > unstructured.length)
         {
             throw new NotAnEffect(`an offset 0x${offset.toString(16)} past the unstructured block`);
@@ -370,16 +370,16 @@ function readEffect(chunk){
         {
             return known;
         }
-        const kindCode = word(offset + 4);
+        const kindCode = unstructuredU32(offset + 4);
         /** @type {FxType} */
         const type = {
-            name: string(word(offset)),
-            nameAt: word(offset),
+            name: string(unstructuredU32(offset)),
+            nameAt: unstructuredU32(offset),
             kind: kindCode === 1 ? 'numeric' : kindCode === 2 ? 'object' : 'struct',
-            elements: word(offset + 8),
-            unpackedSize: word(offset + 12),
-            stride: word(offset + 16),
-            packedSize: word(offset + 20),
+            elements: unstructuredU32(offset + 8),
+            unpackedSize: unstructuredU32(offset + 12),
+            stride: unstructuredU32(offset + 16),
+            packedSize: unstructuredU32(offset + 20),
             svc: D3D10_SVC.OBJECT,
             svt: D3D10_SVT.VOID,
             rows: 0,
@@ -391,7 +391,7 @@ function readEffect(chunk){
         types.set(offset, type);
         if (kindCode === 1)
         {
-            const info = word(offset + 24);
+            const info = unstructuredU32(offset + 24);
             const layout = info & 0x7;
             type.svt = NUMERIC_BASE[(info >>> 3) & 0x1f] ?? D3D10_SVT.VOID;
             type.rows = (info >>> 8) & 0x7;
@@ -415,7 +415,7 @@ function readEffect(chunk){
         }
         else if (kindCode === 2)
         {
-            const code = word(offset + 24);
+            const code = unstructuredU32(offset + 24);
             const object = FX_OBJECT[code];
             if (!object)
             {
@@ -428,18 +428,18 @@ function readEffect(chunk){
         else if (kindCode === 3)
         {
             type.svc = D3D10_SVC.STRUCT;
-            const count = word(offset + 24);
+            const count = unstructuredU32(offset + 24);
             for (let index = 0; index < count; index++)
             {
                 const entry = offset + 28 + index * 16;
-                const semanticAt = word(entry + 4);
+                const semanticAt = unstructuredU32(entry + 4);
                 type.members.push({
-                    name: string(word(entry)),
-                    nameAt: word(entry),
+                    name: string(unstructuredU32(entry)),
+                    nameAt: unstructuredU32(entry),
                     semantic: semanticAt ? string(semanticAt) : null,
                     semanticAt: semanticAt || -1,
-                    bufferOffset: word(entry + 8),
-                    type: readType(word(entry + 12)),
+                    bufferOffset: unstructuredU32(entry + 8),
+                    type: readType(unstructuredU32(entry + 12)),
                 });
             }
         }
@@ -486,7 +486,7 @@ function readEffect(chunk){
         {
             return null;
         }
-        const size = word(offset);
+        const size = unstructuredU32(offset);
         return {
             at: offset + 4,
             bytecode: bytesAt(offset + 4, size),
@@ -510,13 +510,13 @@ function readEffect(chunk){
             switch (kind)
             {
                 case ASSIGNMENT.CONSTANT: {
-                    const values = word(offset);
+                    const values = unstructuredU32(offset);
                     assignment.constants = [];
                     for (let value = 0; value < values; value++)
                     {
                         assignment.constants.push({
-                            type: word(offset + 4 + value * 8),
-                            bits: word(offset + 8 + value * 8),
+                            type: unstructuredU32(offset + 4 + value * 8),
+                            bits: unstructuredU32(offset + 8 + value * 8),
                         });
                     }
                     break;
@@ -525,24 +525,25 @@ function readEffect(chunk){
                     assignment.variable = string(offset);
                     break;
                 case ASSIGNMENT.CONSTANT_INDEX:
-                    assignment.variable = string(word(offset));
-                    assignment.element = word(offset + 4);
+                    assignment.variable = string(unstructuredU32(offset));
+                    assignment.element = unstructuredU32(offset + 4);
                     break;
                 case ASSIGNMENT.ANONYMOUS_SHADER:
-                    assignment.shader = readShader(word(offset), word(offset + 4));
+                    assignment.shader = readShader(unstructuredU32(offset),
+                        unstructuredU32(offset + 4));
                     break;
                 case ASSIGNMENT.VARIABLE_INDEX:
-                    assignment.variable = string(word(offset));
-                    assignment.indexVariable = string(word(offset + 4));
+                    assignment.variable = string(unstructuredU32(offset));
+                    assignment.indexVariable = string(unstructuredU32(offset + 4));
                     break;
                 case ASSIGNMENT.INDEX_EXPRESSION: {
-                    assignment.variable = string(word(offset));
-                    const sized = word(offset + 4);
-                    assignment.expression = bytesAt(sized + 4, word(sized));
+                    assignment.variable = string(unstructuredU32(offset));
+                    const sized = unstructuredU32(offset + 4);
+                    assignment.expression = bytesAt(sized + 4, unstructuredU32(sized));
                     break;
                 }
                 case ASSIGNMENT.VALUE_EXPRESSION:
-                    assignment.expression = bytesAt(offset + 4, word(offset));
+                    assignment.expression = bytesAt(offset + 4, unstructuredU32(offset));
                     break;
                 default:
                     throw new NotAnEffect(`an assignment of kind ${kind}`);

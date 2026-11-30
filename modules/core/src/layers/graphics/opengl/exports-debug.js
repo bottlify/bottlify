@@ -25,7 +25,6 @@ const SYNC_FENCE = 0x9116;
  * @property {(body: (context: any) => any) => number} call
  * @property {(value: any) => number} answer
  * @property {(type: string, address: number, count: number) => number[]} readTyped
- * @property {(address: number, values: number[]) => void} writeU32s
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number) => string} readText  to its terminator
  * @property {((call: { entry: number, args: number[] }) => Promise<number>) | undefined}
@@ -41,7 +40,7 @@ const SYNC_FENCE = 0x9116;
  *     waiting: Record<string, (args: number[]) => number | Promise<number>> }}
  */
 export function debugEntryPoints(h){
-    const { current, call, answer, readTyped, writeU32s, guest } = h;
+    const { current, call, answer, readTyped, guest } = h;
 
     /** @param {number} address @param {number} length  negative: to its terminator */
     const textAt = (address, length)=>{
@@ -115,7 +114,7 @@ export function debugEntryPoints(h){
         }
         if ((lengthOut >>> 0) !== 0)
         {
-            writeU32s(lengthOut, [(out >>> 0) === 0 ? text.length : kept.length]);
+            guest.set32s(wholeAddress(lengthOut), [(out >>> 0) === 0 ? text.length : kept.length]);
         }
     };
 
@@ -139,7 +138,7 @@ export function debugEntryPoints(h){
             const fill = (address, pick)=>{
                 if ((address >>> 0) !== 0 && messages.length > 0)
                 {
-                    writeU32s(address, messages.map(pick));
+                    guest.set32s(wholeAddress(address), messages.map(pick));
                 }
             };
             fill(sources, m=>m.source);

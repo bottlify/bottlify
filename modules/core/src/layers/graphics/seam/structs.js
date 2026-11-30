@@ -570,34 +570,11 @@ const wideKind = (layout, name)=>{
  * bookkeeping whether it carries four bytes or sixty-four, so a matrix
  * written a float at a time paid for sixteen.
  *
- * @param {any} memory  readMemory/writeMemory, as the graphics services give them.
+ * @param {{ guest: import('../../../system/port.js').Port, [service: string]: any }} memory
+ *     the graphics services: the run's memory port and the pointer reader and writer.
  */
 export function createFields(memory){
-    /** @param {number} address */
-    const readU32 = address=>{
-        // The memory layer reads a dword in place where it can; every field a
-        // call reads went through a four-byte copy otherwise.
-        if (typeof memory.readU32 === 'function')
-        {
-            return memory.readU32(wholeAddress(address)) >>> 0;
-        }
-        const bytes = memory.readMemory(wholeAddress(address), 4);
-        return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-    };
-
-    /** @param {number} address @param {number} value */
-    const writeU32 = (address, value)=>{
-        // In place too, where the memory layer offers it: every out-parameter
-        // a call answers through went through a four-byte array otherwise.
-        if (typeof memory.writeU32 === 'function')
-        {
-            memory.writeU32(wholeAddress(address), value >>> 0);
-            return;
-        }
-        memory.writeMemory(wholeAddress(address), new Uint8Array([
-            value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-        ]));
-    };
+    const guest = /** @type {import('../../../system/port.js').Port} */ (memory.guest);
 
     /** A float shares its four bytes with a dword; only the reading differs. */
     const scratch = new DataView(new ArrayBuffer(4));
@@ -627,13 +604,15 @@ export function createFields(memory){
      * @param {number} address @param {number} count @param {number} [from]  The first dword.
      */
     const writeStaged = (address, count, from = 0)=>{
-        memory.writeMemory(wholeAddress(address),
+        guest.setBytes(wholeAddress(address),
             outgoing.bytes.subarray(from * 4, (from + count) * 4));
     };
 
     return {
-        readU32,
-        writeU32,
+        /** @param {number} address */
+        readU32: address=>guest.u32(wholeAddress(address)),
+        /** @param {number} address @param {number} value */
+        writeU32: (address, value)=>guest.set32(wholeAddress(address), value),
         /**
          * A pointer of `bytes` (4 or 8), whole, through the memory service's
          * reader and writer (the memory layer's): never a dword and a zero
@@ -685,7 +664,7 @@ export function createFields(memory){
         },
         /** @param {number} address */
         readF32(address){
-            scratch.setUint32(0, readU32(address), true);
+            scratch.setUint32(0, guest.u32(wholeAddress(address)), true);
             return scratch.getFloat32(0, true);
         },
 
@@ -703,7 +682,7 @@ export function createFields(memory){
         /** @param {number} address @param {number} value */
         writeF32(address, value){
             scratch.setFloat32(0, value, true);
-            writeU32(address, scratch.getUint32(0, true));
+            guest.set32(wholeAddress(address), scratch.getUint32(0, true));
         },
 
         /**
@@ -724,8 +703,8 @@ export function createFields(memory){
                     continue;
                 }
                 out[name] = floats.includes(name)
-                    ? scratchFloat(readU32(address + offset))
-                    : readU32(address + offset);
+                    ? scratchFloat(guest.u32(wholeAddress(address + offset)))
+                    : guest.u32(wholeAddress(address + offset));
             }
             return out;
         },
@@ -758,16 +737,16 @@ export function createFields(memory){
                     if (floats.includes(name))
                     {
                         scratch.setFloat32(0, value, true);
-                        writeU32(address + offset, scratch.getUint32(0, true));
+                        guest.set32(wholeAddress(address + offset), scratch.getUint32(0, true));
                     }
                     else
                     {
-                        writeU32(address + offset, value);
+                        guest.set32(wholeAddress(address + offset), value);
                     }
                     const wide = wideKind(layout, name);
                     if (wide)
                     {
-                        writeU32(address + offset + 4, highOf(value, wide));
+                        guest.set32(wholeAddress(address + offset + 4), highOf(value, wide));
                     }
                 }
                 return;

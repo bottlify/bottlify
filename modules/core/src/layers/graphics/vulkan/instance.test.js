@@ -22,9 +22,9 @@ import {
     VkExtensionProperties, VkFormatProperties, VkInstanceCreateInfo, VkMemoryHeap, VkMemoryType,
     VkPhysicalDeviceFeatures, VkPhysicalDeviceLimits, VkPhysicalDeviceMemoryProperties,
     VkPhysicalDeviceProperties, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
-    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, readCString,
+    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, utf8Name,
 } from './structs.js';
-import { createFixture, u64 } from './fixture.js';
+import { createFixture, quad } from './fixture.js';
 
 /**
  * An instance with the given extensions, and its physical device.
@@ -70,7 +70,7 @@ test('extension enumeration: the count, then the array, then VK_INCOMPLETE when 
     assert.equal(f.call('vkEnumerateInstanceExtensionProperties', 0, count, one),
         VkResult.INCOMPLETE);
     assert.equal(f.u32(count), 1);
-    assert.equal(readCString(f.guest, one + VkExtensionProperties.extensionName),
+    assert.equal(utf8Name(f.guest, one + VkExtensionProperties.extensionName),
         'VK_KHR_surface');
     assert.equal(f.u32(one + VkExtensionProperties.specVersion), 25);
 
@@ -79,7 +79,7 @@ test('extension enumeration: the count, then the array, then VK_INCOMPLETE when 
     assert.equal(f.call('vkEnumerateInstanceExtensionProperties', 0, count, two),
         VkResult.SUCCESS);
     assert.equal(f.u32(count), 2);
-    assert.equal(readCString(f.guest,
+    assert.equal(utf8Name(f.guest,
         two + VkExtensionProperties.SIZE + VkExtensionProperties.extensionName),
     'VK_KHR_win32_surface');
 
@@ -158,7 +158,7 @@ test('the physical device properties land at their 32-bit offsets', ()=>{
 
     const P = VkPhysicalDeviceProperties;
     assert.equal(f.u32(at + P.apiVersion), VK_API_VERSION_1_0);
-    assert.equal(readCString(f.guest, at + P.deviceName), 'the recording device');
+    assert.equal(utf8Name(f.guest, at + P.deviceName), 'the recording device');
     const limits = at + P.limits;
     const L = VkPhysicalDeviceLimits;
     assert.equal(f.u32(limits + L.maxImageDimension2D), 8192);
@@ -221,7 +221,7 @@ test('one queue family that does everything, and the memory a discrete card has'
     assert.equal(f.u32(memory + M.memoryTypes + VkMemoryType.SIZE + VkMemoryType.propertyFlags),
         VkMemoryPropertyFlagBits.HOST_VISIBLE | VkMemoryPropertyFlagBits.HOST_COHERENT);
     assert.equal(f.u32(memory + M.memoryTypes + VkMemoryType.SIZE + VkMemoryType.heapIndex), 1);
-    // The heap array starts eight-aligned, and each heap's size is a qword.
+    // The heap array starts eight-aligned, and each heap's size is a quad.
     assert.equal(M.memoryHeaps % 8, 0);
     assert.equal(f.u64(memory + M.memoryHeaps + VkMemoryHeap.size), 1024 * 1024 * 1024);
     assert.equal(f.u32(memory + M.memoryHeaps + VkMemoryHeap.SIZE + VkMemoryHeap.flags), 0);
@@ -323,7 +323,7 @@ test('device extensions and layers enumerate like the instance ones', ()=>{
     const one = f.alloc(VkExtensionProperties.SIZE);
     assert.equal(f.call('vkEnumerateDeviceExtensionProperties', physicalDevice, 0, count, one),
         VkResult.SUCCESS);
-    assert.equal(readCString(f.guest, one), 'VK_KHR_swapchain');
+    assert.equal(utf8Name(f.guest, one), 'VK_KHR_swapchain');
     assert.equal(f.u32(one + VkExtensionProperties.specVersion), 70);
     assert.equal(f.call('vkEnumerateDeviceExtensionProperties', physicalDevice, f.str('L'),
         count, 0), VkResult.ERROR_LAYER_NOT_PRESENT);
@@ -394,12 +394,12 @@ test('a surface is the screen: its capabilities, formats and present modes', ()=
     assert.equal(f.call('vkGetPhysicalDeviceWin32PresentationSupportKHR', physicalDevice, 1),
         VK_FALSE);
     const supported = f.out();
-    assert.equal(f.call('vkGetPhysicalDeviceSurfaceSupportKHR', physicalDevice, 0, u64(surface),
+    assert.equal(f.call('vkGetPhysicalDeviceSurfaceSupportKHR', physicalDevice, 0, quad(surface),
         supported), VkResult.SUCCESS);
     assert.equal(f.u32(supported), VK_TRUE);
 
     const caps = f.alloc(VkSurfaceCapabilitiesKHR.SIZE);
-    assert.equal(f.call('vkGetPhysicalDeviceSurfaceCapabilitiesKHR', physicalDevice, u64(surface),
+    assert.equal(f.call('vkGetPhysicalDeviceSurfaceCapabilitiesKHR', physicalDevice, quad(surface),
         caps), VkResult.SUCCESS);
     const C = VkSurfaceCapabilitiesKHR;
     assert.equal(f.u32(caps + C.minImageCount), 2);
@@ -409,28 +409,28 @@ test('a surface is the screen: its capabilities, formats and present modes', ()=
     assert.equal(f.u32(caps + C.maxImageArrayLayers), 1);
 
     const count = f.out();
-    assert.equal(f.call('vkGetPhysicalDeviceSurfaceFormatsKHR', physicalDevice, u64(surface),
+    assert.equal(f.call('vkGetPhysicalDeviceSurfaceFormatsKHR', physicalDevice, quad(surface),
         count, 0), VkResult.SUCCESS);
     assert.equal(f.u32(count), 4);
     const formats = f.alloc(VkSurfaceFormatKHR.SIZE * 4);
-    assert.equal(f.call('vkGetPhysicalDeviceSurfaceFormatsKHR', physicalDevice, u64(surface),
+    assert.equal(f.call('vkGetPhysicalDeviceSurfaceFormatsKHR', physicalDevice, quad(surface),
         count, formats), VkResult.SUCCESS);
     assert.equal(f.u32(formats + VkSurfaceFormatKHR.format), VkFormat.B8G8R8A8_UNORM);
     assert.equal(f.u32(formats + VkSurfaceFormatKHR.SIZE + VkSurfaceFormatKHR.format),
         VkFormat.B8G8R8A8_SRGB);
 
     assert.equal(f.call('vkGetPhysicalDeviceSurfacePresentModesKHR', physicalDevice,
-        u64(surface), count, 0), VkResult.SUCCESS);
+        quad(surface), count, 0), VkResult.SUCCESS);
     assert.equal(f.u32(count), 1);
     const modes = f.out();
-    f.call('vkGetPhysicalDeviceSurfacePresentModesKHR', physicalDevice, u64(surface), count,
+    f.call('vkGetPhysicalDeviceSurfacePresentModesKHR', physicalDevice, quad(surface), count,
         modes);
     assert.equal(f.u32(modes), VkPresentModeKHR.FIFO_KHR);
 
     // A stale surface is reported as lost, and named in the divergence.
-    f.call('vkDestroySurfaceKHR', instance, u64(surface), 0);
+    f.call('vkDestroySurfaceKHR', instance, quad(surface), 0);
     assert.equal(f.call('vkGetPhysicalDeviceSurfaceCapabilitiesKHR', physicalDevice,
-        u64(surface), caps), VkResult.ERROR_SURFACE_LOST_KHR);
+        quad(surface), caps), VkResult.ERROR_SURFACE_LOST_KHR);
     assert.ok(f.divergences.some(each=>each.includes('not a VkSurfaceKHR')));
 });
 

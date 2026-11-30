@@ -428,7 +428,7 @@ export function joinU64(low, high){
  * @param {Port} guest @param {number} address @param {number} [max]
  * @returns {string}
  */
-export function readCString(guest, address, max = 256){
+export function utf8Name(guest, address, max = 256){
     if (address === 0)
     {
         return '';
@@ -460,7 +460,7 @@ export function readStringArray(guest, count, array){
     const names = [];
     for (let index = 0; index < count; index++)
     {
-        names.push(readCString(guest, guest.ptr(array + index * guest.pointerSize)));
+        names.push(utf8Name(guest, guest.ptr(array + index * guest.pointerSize)));
     }
     return names;
 }

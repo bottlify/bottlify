@@ -77,6 +77,14 @@ const wordsOf = bytes=>((bytes.byteOffset & 3) === 0
         bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
 
 /**
+ * `words` dwords at a guest address, read in place through the port's view.
+ *
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {number} at @param {number} words
+ */
+const wordsAt = (guest, at, words)=>wordsOf(guest.view(at, words * 4));
+
+/**
  * Writes an empty command ring into a block: `ring` is pages of its own,
  * zeroed so that a length is only ever a finished record's.
  *
@@ -593,8 +601,6 @@ export function createShadow(deps){
     let taking = false;
 
     const { guest } = deps;
-    /** @param {number} at @param {number} words */
-    const readWords = (at, words)=>wordsOf(guest.view(at, words * 4));
     /** @param {number} bytes @returns {number} a page-aligned span, or 0 */
     const allocatePage = bytes=>{
         // Two pages, so that a whole page is ours whichever boundary the
@@ -955,7 +961,7 @@ export function createShadow(deps){
             levels.delete(block);
             return;
         }
-        const words = readWords(block, LEVEL.SIZE / 4);
+        const words = wordsAt(guest, block, LEVEL.SIZE / 4);
         const locked = words[LEVEL.LOCKED / 4] !== 0;
         if (words[LEVEL.TAKEN / 4] !== 0)
         {
@@ -996,7 +1002,7 @@ export function createShadow(deps){
      */
     const leftBehind = (block, left)=>{
         moved.made++;
-        const slot = readWords(block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(left);
+        const slot = wordsAt(guest, block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(left);
         if (slot >= 0)
         {
             guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
@@ -1017,7 +1023,7 @@ export function createShadow(deps){
         {
             return;
         }
-        const slot = readWords(block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(0);
+        const slot = wordsAt(guest, block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(0);
         if (slot < 0)
         {
             return;
@@ -1122,7 +1128,7 @@ export function createShadow(deps){
             renamedPending.add(block);
             return;
         }
-        const words = readWords(block, BUFFER.SIZE / 4);
+        const words = wordsAt(guest, block, BUFFER.SIZE / 4);
         const locked = words[BUFFER.LOCKED / 4] !== 0;
         const from = words[BUFFER.FROM / 4];
         const to = words[BUFFER.TO / 4];
@@ -1207,7 +1213,7 @@ export function createShadow(deps){
             // unlock reads what is written so far, as one locked again does
             // (Wine's d3d9 test_draw_mapped_buffer): from here on it is one
             // the guest locks itself.
-            const ring = readWords(address + SHADOW.LOCK_RING, SHADOW.LOCK_RING_CAPACITY);
+            const ring = wordsAt(guest, address + SHADOW.LOCK_RING, SHADOW.LOCK_RING_CAPACITY);
             for (let n = heldSince; n !== locks; n = (n + 1) >>> 0)
             {
                 const block = ring[n & (SHADOW.LOCK_RING_CAPACITY - 1)];
@@ -1278,7 +1284,7 @@ export function createShadow(deps){
         {
             return true;
         }
-        const words = readWords(block, BUFFER.SIZE / 4);
+        const words = wordsAt(guest, block, BUFFER.SIZE / 4);
         const flags = words[BUFFER.LOCK_FLAGS / 4];
         if (((entry.buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0
             && (flags & (D3DLOCK_DISCARD | LOCK_IN_PLACE)) === 0)
@@ -1337,7 +1343,7 @@ export function createShadow(deps){
      */
     const settleUnlocked = heads=>{
         const count = Math.min(heads, SHADOW.RING_CAPACITY);
-        const read = readWords(address + SHADOW.LOCK_CALLS, 3 + count);
+        const read = wordsAt(guest, address + SHADOW.LOCK_CALLS, 3 + count);
         if (read.length < 3 + count)
         {
             // No memory to read -- a machine that has stopped.

@@ -1241,8 +1241,12 @@ function putColour(block, at, colour){
     put4(block, at, colour.r, colour.g, colour.b, colour.a);
 }
 
-/** A D3DCOLOR into a block, as four floats. @param {Float32Array} block @param {number} at @param {number} dword */
-function putDword(block, at, dword){
+/**
+ * A D3DCOLOR into a block, as four floats.
+ *
+ * @param {Float32Array} block @param {number} at @param {number} dword
+ */
+function putD3DColor(block, at, dword){
     putColour(block, at, colorToFloats(dword));
 }
 
@@ -1352,8 +1356,8 @@ export function uniformBlock(values, take = floats=>new Float32Array(floats)){
     block.set(asFloats(values.world ?? IDENTITY_FLOATS), at.world);
     block.set(values.viewport.offset, at.viewportOffset);
     block.set(values.viewport.scale, at.viewportScale);
-    putDword(block, at.textureFactor, values.textureFactor);
-    putDword(block, at.fogColor, values.fogColor);
+    putD3DColor(block, at.textureFactor, values.textureFactor);
+    putD3DColor(block, at.fogColor, values.fogColor);
     // Start, end and density, which is everything the three fog curves need,
     // and which depth table fog runs over; which curve is in force shaped the
     // shader and is not carried here.
@@ -1364,7 +1368,7 @@ export function uniformBlock(values, take = floats=>new Float32Array(floats)){
     putColour(block, at.materialAmbient, material.Ambient);
     putColour(block, at.materialSpecular, material.Specular);
     putColour(block, at.materialEmissive, material.Emissive);
-    putDword(block, at.ambient, values.ambient ?? 0);
+    putD3DColor(block, at.ambient, values.ambient ?? 0);
     // The specular power rides in the eye row: it is one float, and a row of
     // its own would cost sixteen bytes to carry four.
     const eye = values.eye ?? [0, 0, 0];
@@ -8171,7 +8175,7 @@ export function createRenderer(options){
             {
                 putColour(floats, at + (HYBRID_LIGHTING.MATERIAL + index) * 4, colour);
             }
-            putDword(floats, at + HYBRID_LIGHTING.AMBIENT * 4, rs('AMBIENT'));
+            putD3DColor(floats, at + HYBRID_LIGHTING.AMBIENT * 4, rs('AMBIENT'));
             const eye = (model.renderStates.get(D3DRS.LOCALVIEWER) ?? 1) === 0
                 ? viewerDirection(view) : eyePosition(view);
             put4(floats, at + HYBRID_LIGHTING.EYE * 4, eye[0], eye[1], eye[2], material.Power);

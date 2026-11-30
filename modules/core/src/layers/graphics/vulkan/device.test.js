@@ -35,7 +35,7 @@ import {
     VkShaderModuleCreateInfo, VkSubmitInfo,
     VkSubpassDescription, VkSwapchainCreateInfoKHR, VkWin32SurfaceCreateInfoKHR,
 } from './structs.js';
-import { createFixture, f32, u64 } from './fixture.js';
+import { createFixture, single, quad } from './fixture.js';
 import { Op, SPIRV_MAGIC } from './spirv.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
@@ -84,7 +84,7 @@ function bootstrap(options = {}){
 
     const format = options.format ?? VkFormat.B8G8R8A8_UNORM;
     const swapchainInfo = f.put(VkSwapchainCreateInfoKHR, {
-        surface: u64(surface),
+        surface: quad(surface),
         minImageCount: options.images ?? 2,
         imageFormat: format,
         imageExtent: width,
@@ -97,18 +97,18 @@ function bootstrap(options = {}){
         VkResult.SUCCESS);
     const swapchain = f.u64(out);
 
-    assert.equal(f.call('vkGetSwapchainImagesKHR', device, u64(swapchain), count, 0),
+    assert.equal(f.call('vkGetSwapchainImagesKHR', device, quad(swapchain), count, 0),
         VkResult.SUCCESS);
     const imageCount = f.u32(count);
     const imagesAt = f.alloc(imageCount * 8);
-    assert.equal(f.call('vkGetSwapchainImagesKHR', device, u64(swapchain), count, imagesAt),
+    assert.equal(f.call('vkGetSwapchainImagesKHR', device, quad(swapchain), count, imagesAt),
         VkResult.SUCCESS);
     const images = Array.from({ length: imageCount }, (unused, index)=>f.u64(imagesAt + index * 8));
 
     /** @param {number} image @param {number} viewFormat */
     const view = (image, viewFormat)=>{
         const info = f.put(VkImageViewCreateInfo, {
-            image: u64(image), viewType: 1, format: viewFormat, subresourceRange: 1,
+            image: quad(image), viewType: 1, format: viewFormat, subresourceRange: 1,
         });
         f.guest.set32(info + VkImageViewCreateInfo.subresourceRange + 8, 1);
         f.guest.set32(info + VkImageViewCreateInfo.subresourceRange + 16, 1);
@@ -177,7 +177,7 @@ function bootstrap(options = {}){
     /** @param {number} pass @param {number[]} views */
     const framebuffer = (pass, views)=>{
         const info = f.put(VkFramebufferCreateInfo, {
-            renderPass: u64(pass),
+            renderPass: quad(pass),
             attachmentCount: views.length,
             pAttachments: f.u64s(views),
             width,
@@ -195,7 +195,7 @@ function bootstrap(options = {}){
     /** @param {number} [n] */
     const commandBuffers = (n = 1)=>{
         const info = f.put(VkCommandBufferAllocateInfo, {
-            commandPool: u64(pool), level: 0, commandBufferCount: n,
+            commandPool: quad(pool), level: 0, commandBufferCount: n,
         });
         const buffers = f.alloc(n * 4);
         assert.equal(f.call('vkAllocateCommandBuffers', device, info, buffers), VkResult.SUCCESS);
@@ -219,8 +219,8 @@ function bootstrap(options = {}){
         f.guest.set32(values + VkClearValue.SIZE + 4, what.stencil ?? 0);
         const [x, y, w, h] = what.area ?? [0, 0, width, height];
         const begin = f.put(VkRenderPassBeginInfo, {
-            renderPass: u64(what.pass),
-            framebuffer: u64(what.framebuffer),
+            renderPass: quad(what.pass),
+            framebuffer: quad(what.framebuffer),
             renderArea: x,
             clearValueCount: 2,
             pClearValues: values,
@@ -254,8 +254,8 @@ function bootstrap(options = {}){
     /** @param {number} [sem] @param {number} [fenceHandle] */
     const acquire = (sem = 0, fenceHandle = 0)=>{
         const index = f.out();
-        assert.equal(f.call('vkAcquireNextImageKHR', device, u64(swapchain), u64(0xffffffff),
-            u64(sem), u64(fenceHandle), index), VkResult.SUCCESS);
+        assert.equal(f.call('vkAcquireNextImageKHR', device, quad(swapchain), quad(0xffffffff),
+            quad(sem), quad(fenceHandle), index), VkResult.SUCCESS);
         return f.u32(index);
     };
 
@@ -268,7 +268,7 @@ function bootstrap(options = {}){
             signalSemaphoreCount: signal.length,
             pSignalSemaphores: f.u64s(signal),
         });
-        return f.call('vkQueueSubmit', queue, 1, info, u64(sync.fence ?? 0));
+        return f.call('vkQueueSubmit', queue, 1, info, quad(sync.fence ?? 0));
     };
 
     /** @param {number} index @param {{ results?: boolean }} [asked] */
@@ -434,15 +434,15 @@ test('a depth attachment reaches the GPU with its own load ops, stencil only whe
         const image = b.f.u64(out);
         // The memory dance, as a program does it before it may use the image.
         const requirements = b.f.alloc(VkMemoryRequirements.SIZE);
-        b.f.call('vkGetImageMemoryRequirements', b.device, u64(image), requirements);
+        b.f.call('vkGetImageMemoryRequirements', b.device, quad(image), requirements);
         assert.equal(b.f.u64(requirements + VkMemoryRequirements.size), b.width * b.height * 4);
         assert.equal(b.f.u32(requirements + VkMemoryRequirements.memoryTypeBits) & 1, 1);
         const allocation = b.f.put(VkMemoryAllocateInfo, {
-            allocationSize: u64(b.f.u64(requirements)), memoryTypeIndex: 0,
+            allocationSize: quad(b.f.u64(requirements)), memoryTypeIndex: 0,
         });
         assert.equal(b.f.call('vkAllocateMemory', b.device, allocation, 0, out), VkResult.SUCCESS);
-        assert.equal(b.f.call('vkBindImageMemory', b.device, u64(image), u64(b.f.u64(out)),
-            u64(0)), VkResult.SUCCESS);
+        assert.equal(b.f.call('vkBindImageMemory', b.device, quad(image), quad(b.f.u64(out)),
+            quad(0)), VkResult.SUCCESS);
         return image;
     };
 
@@ -489,9 +489,9 @@ test('fences and semaphores are signalled by the work that names them', ()=>{
     const b = bootstrap();
     const fence = b.fence();
     const fences = b.f.u64s([fence]);
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(fence)), VkResult.NOT_READY);
-    assert.equal(b.f.call('vkWaitForFences', b.device, 1, fences, 1, u64(0)), VkResult.TIMEOUT);
-    assert.equal(b.f.call('vkWaitForFences', b.device, 1, fences, 1, u64(1000000)),
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(fence)), VkResult.NOT_READY);
+    assert.equal(b.f.call('vkWaitForFences', b.device, 1, fences, 1, quad(0)), VkResult.TIMEOUT);
+    assert.equal(b.f.call('vkWaitForFences', b.device, 1, fences, 1, quad(1000000)),
         VkResult.TIMEOUT, 'nothing will signal it later either');
 
     const pass = b.renderPass();
@@ -502,25 +502,25 @@ test('fences and semaphores are signalled by the work that names them', ()=>{
     });
     const done = b.semaphore();
     assert.equal(b.submit([buffer], { fence, signal: [done] }), VkResult.SUCCESS);
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(fence)), VkResult.SUCCESS);
-    assert.equal(b.f.call('vkWaitForFences', b.device, 1, fences, 1, u64(0)), VkResult.SUCCESS);
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(fence)), VkResult.SUCCESS);
+    assert.equal(b.f.call('vkWaitForFences', b.device, 1, fences, 1, quad(0)), VkResult.SUCCESS);
     assert.equal(b.f.call('vkResetFences', b.device, 1, fences), VkResult.SUCCESS);
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(fence)), VkResult.NOT_READY);
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(fence)), VkResult.NOT_READY);
 
     // A fence made signalled starts that way, and an acquire signals too.
     const ready = b.fence(true);
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(ready)), VkResult.SUCCESS);
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(ready)), VkResult.SUCCESS);
     const acquired = b.fence();
     b.acquire(0, acquired);
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(acquired)), VkResult.SUCCESS);
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(acquired)), VkResult.SUCCESS);
 
     // Waiting on a semaphore with the fence commands is the wrong kind, and is said.
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(done)), VkResult.ERROR_DEVICE_LOST);
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(done)), VkResult.ERROR_DEVICE_LOST);
     assert.ok(b.f.divergences.some(each=>
         each.includes('expected a "fence" handle and was given a "semaphore" one')));
-    b.f.call('vkDestroyFence', b.device, u64(fence), 0);
-    b.f.call('vkDestroySemaphore', b.device, u64(done), 0);
-    assert.equal(b.f.call('vkGetFenceStatus', b.device, u64(fence)), VkResult.ERROR_DEVICE_LOST);
+    b.f.call('vkDestroyFence', b.device, quad(fence), 0);
+    b.f.call('vkDestroySemaphore', b.device, quad(done), 0);
+    assert.equal(b.f.call('vkGetFenceStatus', b.device, quad(fence)), VkResult.ERROR_DEVICE_LOST);
 });
 
 test('what the first cut refuses is said by name, and never drawn as nothing', ()=>{
@@ -588,7 +588,7 @@ test('what the first cut refuses is said by name, and never drawn as nothing', (
 
     // A swapchain in a format the surface did not offer.
     const chain = b.f.put(VkSwapchainCreateInfoKHR, {
-        surface: u64(b.surface), minImageCount: 2, imageFormat: VkFormat.R32_SFLOAT,
+        surface: quad(b.surface), minImageCount: 2, imageFormat: VkFormat.R32_SFLOAT,
         imageExtent: 4,
     });
     assert.equal(b.f.call('vkCreateSwapchainKHR', b.device, chain, 0, out),
@@ -600,26 +600,26 @@ test('a swapchain replaced through oldSwapchain is out of date, and its images a
     const b = bootstrap();
     const out = b.f.out();
     const info = b.f.put(VkSwapchainCreateInfoKHR, {
-        surface: u64(b.surface), minImageCount: 2, imageFormat: b.format, imageExtent: 4,
-        imageArrayLayers: 1, oldSwapchain: u64(b.swapchain),
+        surface: quad(b.surface), minImageCount: 2, imageFormat: b.format, imageExtent: 4,
+        imageArrayLayers: 1, oldSwapchain: quad(b.swapchain),
     });
     b.f.guest.set32(info + VkSwapchainCreateInfoKHR.imageExtent + 4, 4);
     assert.equal(b.f.call('vkCreateSwapchainKHR', b.device, info, 0, out), VkResult.SUCCESS);
     const replacement = b.f.u64(out);
     const index = b.f.out();
-    assert.equal(b.f.call('vkAcquireNextImageKHR', b.device, u64(b.swapchain), u64(0), u64(0),
-        u64(0), index), VkResult.ERROR_OUT_OF_DATE_KHR);
-    assert.equal(b.f.call('vkAcquireNextImageKHR', b.device, u64(replacement), u64(0), u64(0),
-        u64(0), index), VkResult.SUCCESS);
+    assert.equal(b.f.call('vkAcquireNextImageKHR', b.device, quad(b.swapchain), quad(0), quad(0),
+        quad(0), index), VkResult.ERROR_OUT_OF_DATE_KHR);
+    assert.equal(b.f.call('vkAcquireNextImageKHR', b.device, quad(replacement), quad(0), quad(0),
+        quad(0), index), VkResult.SUCCESS);
     // The old chain presents as out of date too, and says so per swapchain.
     const { result, written } = b.present(0, { results: true });
     assert.equal(result, VkResult.ERROR_OUT_OF_DATE_KHR);
     assert.equal(written, VkResult.ERROR_OUT_OF_DATE_KHR);
 
     // A swapchain image cannot be destroyed on its own.
-    b.f.call('vkDestroyImage', b.device, u64(b.images[0]), 0);
+    b.f.call('vkDestroyImage', b.device, quad(b.images[0]), 0);
     assert.ok(b.f.divergences.some(each=>each.includes('owned by a swapchain')));
-    b.f.call('vkDestroySwapchainKHR', b.device, u64(b.swapchain), 0);
+    b.f.call('vkDestroySwapchainKHR', b.device, quad(b.swapchain), 0);
     assert.equal(b.f.vulkan.diagnostics().objects.image, 2, 'the replacement\'s two remain');
     assert.equal(VK_UNUSED, 0xffffffff);
 });
@@ -642,7 +642,7 @@ test('vkDeviceWaitIdle submits an open frame without presenting; a later present
     assert.equal(b.f.presented.length, 1);
     assert.equal(b.f.presented[0].surface.label, 'swapchain[0]');
     assert.equal(b.f.call('vkQueueWaitIdle', b.queue), VkResult.SUCCESS);
-    assert.equal(f32(1).f32, 1);
+    assert.equal(single(1).f32, 1);
 });
 
 test('a shader module is decoded at creation, and what it declares is said there', ()=>{
@@ -675,6 +675,6 @@ test('a shader module is decoded at creation, and what it declares is said there
         VkResult.ERROR_INITIALIZATION_FAILED);
     assert.ok(b.f.divergences.some(each=>each.includes('refused 8 bytes')));
 
-    b.f.call('vkDestroyShaderModule', b.device, u64(fine), 0);
+    b.f.call('vkDestroyShaderModule', b.device, quad(fine), 0);
     assert.equal(b.f.vulkan.diagnostics().objects.shaderModule, 1);
 });

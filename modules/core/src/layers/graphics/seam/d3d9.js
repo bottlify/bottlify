@@ -291,6 +291,11 @@ export function createDirect3D9Seam(
     const { guestsBut, deviceGroup } = createGuestSelection(traps, GUEST_GETTERS);
     const fields = createFields(memory);
     const long = pointerSize === 8;
+    if (memory.guest.pointerSize !== pointerSize)
+    {
+        throw new Error(`the seam was told of ${pointerSize}-byte pointers over a port of ${
+            memory.guest.pointerSize}`);
+    }
     /** What the guest routines are built for: the process's width (`routines/assemble.js`). */
     const routineWidth = long ? X64 : I386;
     /**
@@ -313,7 +318,6 @@ export function createDirect3D9Seam(
      *
      * @param {number} address @param {number} value
      */
-    const writePointer = (address, value)=>fields.writePointer(address, value, long ? 8 : 4);
     const PRESENT_PARAMETERS = long ? D3DPRESENT_PARAMETERS9_64 : D3DPRESENT_PARAMETERS9;
     const CREATION_PARAMETERS = long ? D3DDEVICE_CREATION_PARAMETERS64
         : D3DDEVICE_CREATION_PARAMETERS;
@@ -411,7 +415,7 @@ export function createDirect3D9Seam(
     const clearAndRefuse = (out, hr)=>{
         if ((out >>> 0) !== 0)
         {
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
         }
         return hr;
     };
@@ -443,7 +447,7 @@ export function createDirect3D9Seam(
      */
     const handBack = (object, interfaces, id, out, failure = E_OUTOFMEMORY, owner = null)=>{
         const pointer = publishOwned(object, interfaces, id, owner);
-        writePointer(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer === 0 ? failure : D3D_OK;
     };
 
@@ -558,7 +562,7 @@ export function createDirect3D9Seam(
             return D3DERR_INVALIDCALL;
         }
         device.addRef();
-        writePointer(out >>> 0,
+        guest.setPtr(out >>> 0,
             publisher.publish(device, deviceInterfaces, IID_IDirect3DDevice9));
         return D3D_OK;
     };
@@ -588,22 +592,9 @@ export function createDirect3D9Seam(
         : fields.readStruct(pointer >>> 0, RECT));
 
     const { guest } = memory;
-    /** @param {number} pointer @param {number} count */
-    const readFloats = (pointer, count)=>floatsAt(guest, pointer, count);
-    /** @param {number} pointer @param {number} count */
-    const readInts = (pointer, count)=>intsAt(guest, pointer, count);
-    /** @param {number} pointer @param {number} count */
-    const readDwords = (pointer, count)=>dwordsAt(guest, pointer, count);
-
     // An answer of several dwords is put together in the fields' own buffer
     // and written as one block, not made into an array of its own first:
     // asking a small array for its buffer moves it off the heap.
-    /** @param {number} address @param {ArrayLike<number>} values */
-    const writeDwords = (address, values)=>fields.writeDwords(address, values);
-
-    /** @param {number} address @param {ArrayLike<number>} values */
-    const writeFloats = (address, values)=>fields.writeFloats(address, values);
-
     /**
      * Bytes a drawing call reads straight out of the program's own arrays.
      * Nothing is copied when the count comes out empty or the pointer is null.
@@ -616,7 +607,7 @@ export function createDirect3D9Seam(
 
     /** A colour in a material is four floats, and a material is four of those plus a power. */
     const readMaterial = (/** @type {number} */ pointer)=>{
-        const f = readFloats(pointer, 17);
+        const f = floatsAt(guest, pointer, 17);
         const colour = (/** @type {number} */ at)=>(
             { r: f[at], g: f[at + 1], b: f[at + 2], a: f[at + 3] });
         return {
@@ -856,7 +847,7 @@ export function createDirect3D9Seam(
             const answer = hr=>{
                 if (hr === D3D_OK)
                 {
-                    writePointer(out >>> 0, held.dc ?? 0);
+                    guest.setPtr(out >>> 0, held.dc ?? 0);
                     // Every level's lock is the host's while it is held.
                     shadowOf(owners.get(surface) ?? owners.get(surface.container))
                         ?.familyBusy(surface.container ?? surface, true);
@@ -1118,7 +1109,7 @@ export function createDirect3D9Seam(
         }
         else
         {
-            writePointer((out >>> 0) + LOCKED_BOX.pBits, 0);
+            guest.setPtr((out >>> 0) + LOCKED_BOX.pBits, 0);
         }
         return hr;
     };
@@ -1233,7 +1224,7 @@ export function createDirect3D9Seam(
             {
                 // Cleared on a refusal: a program that reads the pointer
                 // rather than the result writes through whatever was there.
-                writePointer(out >>> 0, hr === D3D_OK ? locked.pBits ?? 0 : 0);
+                guest.setPtr(out >>> 0, hr === D3D_OK ? locked.pBits ?? 0 : 0);
             }
             return hr;
         },
@@ -1362,7 +1353,7 @@ export function createDirect3D9Seam(
             fields.writeU32(wholeAddress(size), held.bytes ?? 0);
             if (hr === D3D_OK && held.tokens)
             {
-                writeDwords(data >>> 0, held.tokens);
+                fields.writeDwords(data >>> 0, held.tokens);
             }
             return hr;
         },
@@ -1856,7 +1847,7 @@ export function createDirect3D9Seam(
                 // The object that made the device, as it was made: one made by
                 // Direct3DCreate9Ex is handed back as its IDirect3D9Ex, whose
                 // table begins with IDirect3D9's, as Windows hands it back.
-                writePointer(out >>> 0, exRoots.has(held.direct3D)
+                guest.setPtr(out >>> 0, exRoots.has(held.direct3D)
                     ? publisher.publish(held.direct3D, rootExInterfaces, IID_IDirect3D9Ex)
                     : publisher.publish(held.direct3D, rootInterfaces, IID_IDirect3D9));
             }
@@ -1960,7 +1951,7 @@ export function createDirect3D9Seam(
                 held);
             if (hr !== D3D_OK || !held.swapChain)
             {
-                writePointer(out >>> 0, 0);
+                guest.setPtr(out >>> 0, 0);
                 return hr;
             }
             writePresentParameters(parameters >>> 0, wanted);
@@ -1984,7 +1975,7 @@ export function createDirect3D9Seam(
                 return handBack(held.swapChain, chainInterfacesOf(device), IID_IDirect3DSwapChain9,
                     out >>> 0, E_OUTOFMEMORY, device);
             }
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return hr;
         },
         /** @param {any} device */
@@ -2063,7 +2054,7 @@ export function createDirect3D9Seam(
             // A refusal clears the pointer (Wine's d3d9 test_swapchain).
             if (hr !== D3D_OK && (out >>> 0) !== 0)
             {
-                writePointer(out >>> 0, 0);
+                guest.setPtr(out >>> 0, 0);
             }
             return hr;
         },
@@ -2376,7 +2367,7 @@ export function createDirect3D9Seam(
             // test_get_rt); one past the indices leaves it as it was.
             if ((hr >>> 0) === D3DERR_NOTFOUND)
             {
-                writePointer(out >>> 0, 0);
+                guest.setPtr(out >>> 0, 0);
             }
             return hr;
         },
@@ -2405,7 +2396,7 @@ export function createDirect3D9Seam(
             // Cleared when there is nothing to hand back: this call is how a
             // program asks whether the device has a depth buffer, and it
             // tests the pointer rather than the HRESULT.
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return hr;
         },
 
@@ -2432,7 +2423,7 @@ export function createDirect3D9Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            const hr = device.SetTransform(type >>> 0, readFloats(matrix, 16));
+            const hr = device.SetTransform(type >>> 0, floatsAt(guest, matrix, 16));
             // A set the host makes -- the routine kept as a trap, or the slow
             // path up -- is one the guest's GetTransform reads too.
             shadowOf(device)?.refreshTransform(type >>> 0);
@@ -2450,7 +2441,7 @@ export function createDirect3D9Seam(
             const hr = device.GetTransform(type >>> 0, held);
             if (hr === D3D_OK && held.matrix)
             {
-                writeFloats(out >>> 0, held.matrix);
+                fields.writeFloats(out >>> 0, held.matrix);
             }
             return hr;
         },
@@ -2461,7 +2452,7 @@ export function createDirect3D9Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            const hr = device.MultiplyTransform(type >>> 0, readFloats(matrix, 16));
+            const hr = device.MultiplyTransform(type >>> 0, floatsAt(guest, matrix, 16));
             shadowOf(device)?.refreshTransform(type >>> 0);
             return hr;
         },
@@ -2561,7 +2552,7 @@ export function createDirect3D9Seam(
         /** @param {any} device @param {number[]} args */
         SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
             ? D3DERR_INVALIDCALL
-            : device.SetClipPlane(index >>> 0, readFloats(pointer, 4))),
+            : device.SetClipPlane(index >>> 0, floatsAt(guest, pointer, 4))),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{
@@ -2574,7 +2565,7 @@ export function createDirect3D9Seam(
             const hr = device.GetClipPlane(index >>> 0, held);
             if (hr === D3D_OK && held.plane)
             {
-                writeFloats(out >>> 0, held.plane);
+                fields.writeFloats(out >>> 0, held.plane);
             }
             return hr;
         },
@@ -2680,7 +2671,7 @@ export function createDirect3D9Seam(
                 // Written whichever way it went: a stage with nothing bound
                 // answers a null pointer rather than leaving the caller's
                 // variable holding the texture it last read.
-                writePointer(out >>> 0, held.texture
+                guest.setPtr(out >>> 0, held.texture
                     ? publisher.publish(held.texture, textureInterfacesFor(held.texture),
                         textureInterfacesFor(held.texture)[0].id)
                     : 0);
@@ -2909,7 +2900,7 @@ export function createDirect3D9Seam(
                 {
                     owners.set(held.declaration, device);
                 }
-                writePointer(out >>> 0, held.declaration
+                guest.setPtr(out >>> 0, held.declaration
                     ? publisher.publish(held.declaration, declarationInterfaces,
                         IID_IDirect3DVertexDeclaration9)
                     : 0);
@@ -2951,7 +2942,7 @@ export function createDirect3D9Seam(
                 return handBack(held.shader, vertexShaderInterfaces, IID_IDirect3DVertexShader9,
                     out >>> 0, E_OUTOFMEMORY, device);
             }
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return hr;
         },
         /** @param {any} device @param {number[]} args */
@@ -2967,19 +2958,19 @@ export function createDirect3D9Seam(
             const hr = device.GetVertexShader(held);
             if (hr === D3D_OK)
             {
-                writePointer(out >>> 0, held.shader
+                guest.setPtr(out >>> 0, held.shader
                     ? publisher.publish(held.shader, vertexShaderInterfaces,
                         IID_IDirect3DVertexShader9)
                     : 0);
             }
             return hr;
         },
-        SetVertexShaderConstantF: constantSetter('SetVertexShaderConstantF', readFloats, 4),
-        GetVertexShaderConstantF: constantGetter('GetVertexShaderConstantF', writeFloats),
-        SetVertexShaderConstantI: constantSetter('SetVertexShaderConstantI', readInts, 4),
-        GetVertexShaderConstantI: constantGetter('GetVertexShaderConstantI', writeDwords),
-        SetVertexShaderConstantB: constantSetter('SetVertexShaderConstantB', readDwords, 1),
-        GetVertexShaderConstantB: constantGetter('GetVertexShaderConstantB', writeDwords),
+        SetVertexShaderConstantF: constantSetter('SetVertexShaderConstantF', (/** @type {number} */ pointer, /** @type {number} */ count)=>floatsAt(guest, pointer, count), 4),
+        GetVertexShaderConstantF: constantGetter('GetVertexShaderConstantF', fields.writeFloats),
+        SetVertexShaderConstantI: constantSetter('SetVertexShaderConstantI', (/** @type {number} */ pointer, /** @type {number} */ count)=>intsAt(guest, pointer, count), 4),
+        GetVertexShaderConstantI: constantGetter('GetVertexShaderConstantI', fields.writeDwords),
+        SetVertexShaderConstantB: constantSetter('SetVertexShaderConstantB', (/** @type {number} */ pointer, /** @type {number} */ count)=>dwordsAt(guest, pointer, count), 1),
+        GetVertexShaderConstantB: constantGetter('GetVertexShaderConstantB', fields.writeDwords),
 
         /** @param {any} device @param {number[]} args */
         CreatePixelShader: (device, [tokens, out])=>{
@@ -2995,7 +2986,7 @@ export function createDirect3D9Seam(
                 return handBack(held.shader, pixelShaderInterfaces, IID_IDirect3DPixelShader9,
                     out >>> 0, E_OUTOFMEMORY, device);
             }
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return hr;
         },
         /** @param {any} device @param {number[]} args */
@@ -3011,19 +3002,19 @@ export function createDirect3D9Seam(
             const hr = device.GetPixelShader(held);
             if (hr === D3D_OK)
             {
-                writePointer(out >>> 0, held.shader
+                guest.setPtr(out >>> 0, held.shader
                     ? publisher.publish(held.shader, pixelShaderInterfaces,
                         IID_IDirect3DPixelShader9)
                     : 0);
             }
             return hr;
         },
-        SetPixelShaderConstantF: constantSetter('SetPixelShaderConstantF', readFloats, 4),
-        GetPixelShaderConstantF: constantGetter('GetPixelShaderConstantF', writeFloats),
-        SetPixelShaderConstantI: constantSetter('SetPixelShaderConstantI', readInts, 4),
-        GetPixelShaderConstantI: constantGetter('GetPixelShaderConstantI', writeDwords),
-        SetPixelShaderConstantB: constantSetter('SetPixelShaderConstantB', readDwords, 1),
-        GetPixelShaderConstantB: constantGetter('GetPixelShaderConstantB', writeDwords),
+        SetPixelShaderConstantF: constantSetter('SetPixelShaderConstantF', (/** @type {number} */ pointer, /** @type {number} */ count)=>floatsAt(guest, pointer, count), 4),
+        GetPixelShaderConstantF: constantGetter('GetPixelShaderConstantF', fields.writeFloats),
+        SetPixelShaderConstantI: constantSetter('SetPixelShaderConstantI', (/** @type {number} */ pointer, /** @type {number} */ count)=>intsAt(guest, pointer, count), 4),
+        GetPixelShaderConstantI: constantGetter('GetPixelShaderConstantI', fields.writeDwords),
+        SetPixelShaderConstantB: constantSetter('SetPixelShaderConstantB', (/** @type {number} */ pointer, /** @type {number} */ count)=>dwordsAt(guest, pointer, count), 1),
+        GetPixelShaderConstantB: constantGetter('GetPixelShaderConstantB', fields.writeDwords),
 
         // --- streams ---
 
@@ -3042,7 +3033,7 @@ export function createDirect3D9Seam(
             const hr = device.GetStreamSource(index >>> 0, held);
             if (hr === D3D_OK)
             {
-                writePointer(out >>> 0, held.buffer
+                guest.setPtr(out >>> 0, held.buffer
                     ? publisher.publish(held.buffer, vertexBufferInterfaces,
                         IID_IDirect3DVertexBuffer9)
                     : 0);
@@ -3090,7 +3081,7 @@ export function createDirect3D9Seam(
             const hr = device.GetIndices(held);
             if (hr === D3D_OK)
             {
-                writePointer(out >>> 0, held.buffer
+                guest.setPtr(out >>> 0, held.buffer
                     ? publisher.publish(held.buffer, indexBufferInterfaces,
                         IID_IDirect3DIndexBuffer9)
                     : 0);
@@ -3651,12 +3642,12 @@ export function createDirect3D9Seam(
             || (parameters >>> 0) === 0
             || processing === 0 || (processing & (processing - 1)) !== 0)
         {
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return D3DERR_INVALIDCALL;
         }
         if (fullScreenUnlikeAnyMode(parameters >>> 0))
         {
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return D3DERR_INVALIDCALL;
         }
         const wanted = readPresentParameters(parameters >>> 0, focus >>> 0);
@@ -3669,7 +3660,7 @@ export function createDirect3D9Seam(
         }, exRoots.has(root));
         if (hr !== D3D_OK || !held.device)
         {
-            writePointer(out >>> 0, 0);
+            guest.setPtr(out >>> 0, 0);
             return hr;
         }
         writePresentParameters(parameters >>> 0, wanted);
@@ -3824,7 +3815,7 @@ export function createDirect3D9Seam(
             {
                 if ((out >>> 0) !== 0)
                 {
-                    writePointer(out >>> 0, 0);
+                    guest.setPtr(out >>> 0, 0);
                 }
                 return D3DERR_INVALIDCALL;
             }
@@ -3912,7 +3903,7 @@ export function createDirect3D9Seam(
             }
             if (!root)
             {
-                writePointer(out >>> 0, 0);
+                guest.setPtr(out >>> 0, 0);
                 return D3DERR_NOTAVAILABLE;
             }
             exRoots.add(root);

@@ -1010,7 +1010,7 @@ export function resourceDefinitions(spec){
     /** @type {Map<string, number>} */
     const strings = new Map();
     /** @param {string} text */
-    const stringAt = text=>{
+    const internString = text=>{
         if (!strings.has(text))
         {
             strings.set(text, stringsAt);
@@ -1032,7 +1032,7 @@ export function resourceDefinitions(spec){
     /** @param {number} count */
     const zeros = count=>put(new Array(count / 4).fill(0));
 
-    const creator = spec.creator === undefined ? 0 : stringAt(spec.creator);
+    const creator = spec.creator === undefined ? 0 : internString(spec.creator);
     put([buffers.length, buffers.length ? buffersAt : 0, bindings.length, bindingsAt, spec.target,
         spec.flags, creator]);
     if (spec.model5)
@@ -1041,16 +1041,16 @@ export function resourceDefinitions(spec){
     }
     for (const entry of bindings)
     {
-        put([stringAt(entry.name), entry.type, entry.returnType ?? 0, entry.dimension ?? 0,
+        put([internString(entry.name), entry.type, entry.returnType ?? 0, entry.dimension ?? 0,
             entry.samples ?? 0, entry.bindPoint, entry.bindCount ?? 1, entry.flags ?? 0]);
     }
     buffers.forEach((buffer, index)=>{
-        put([stringAt(buffer.name), listOf(buffer).length || Number(buffer.variables),
+        put([internString(buffer.name), listOf(buffer).length || Number(buffer.variables),
             variablesAt[index], buffer.size, buffer.flags ?? 0, buffer.type ?? 0]);
     });
     for (const variable of buffers.flatMap(listOf))
     {
-        put([stringAt(variable.name), variable.offset, variable.size, variable.flags ?? 0,
+        put([internString(variable.name), variable.offset, variable.size, variable.flags ?? 0,
             typeAt(variable.type), defaults.get(variable) ?? 0]);
         zeros(sizes.variable - 24);
     }
@@ -1061,7 +1061,7 @@ export function resourceDefinitions(spec){
     });
     for (const member of types.flatMap(type=>type.members ?? []))
     {
-        put([stringAt(member.name), typeAt(member.type), member.offset]);
+        put([internString(member.name), typeAt(member.type), member.offset]);
     }
     for (const words of defaults.keys())
     {

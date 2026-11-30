@@ -24,35 +24,28 @@ import {
     bytesPerPixel,
     readPixelFormat,
     readSurfaceDesc,
-    readU32,
     writePixelFormat,
     writeSurfaceDesc,
-    writeU32,
 } from './structs.js';
+import { bufferPort } from '../../../system/port.js';
 
 const DESC = 0x20000;
 
 /** Fills a buffer so that "wrote nothing" is distinguishable from "wrote zero". */
 const UNTOUCHED = 0xa5a5a5a5;
 
-/**
- * Guest memory as a flat array. The real memory layer hands back copies, so
- * this one does too: a fake that hands out a window onto its own bytes invents
- * aliasing bugs rather than finding them.
- */
+/** Guest memory as a flat array, behind the port the readers take. */
 function fakeMemory(size = 0x21000){
     const bytes = new Uint8Array(size);
+    const port = bufferPort(bytes);
     return {
         bytes,
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>bytes.slice(address, address + length),
-        /** @param {number} address @param {Uint8Array} data */
-        writeMemory: (address, data)=>bytes.set(data, address),
+        port,
         /** @param {number} address @param {number} count */
         fill(address, count){
             for (let index = 0; index < count; index++)
             {
-                writeU32(this, address + (index * 4), UNTOUCHED);
+                port.set32(address + (index * 4), UNTOUCHED);
             }
         },
     };
@@ -65,28 +58,28 @@ function fakeMemory(size = 0x21000){
  */
 function putDesc(memory, layout, options = {}){
     memory.fill(DESC, layout.SIZE / 4);
-    writeU32(memory, DESC + layout.dwSize, options.size ?? layout.SIZE);
-    writeU32(memory, DESC + layout.dwFlags, DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT
+    memory.port.set32(DESC + layout.dwSize, options.size ?? layout.SIZE);
+    memory.port.set32(DESC + layout.dwFlags, DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT
         | DDSD_PIXELFORMAT);
-    writeU32(memory, DESC + layout.dwWidth, 128);
-    writeU32(memory, DESC + layout.dwHeight, 64);
-    writeU32(memory, DESC + layout.lPitch, 512);
-    writeU32(memory, DESC + layout.dwBackBufferCount, 3);
-    writeU32(memory, DESC + layout.dwMipMapCount, 5);
-    writeU32(memory, DESC + layout.dwCaps, DDSCAPS_OFFSCREENPLAIN);
+    memory.port.set32(DESC + layout.dwWidth, 128);
+    memory.port.set32(DESC + layout.dwHeight, 64);
+    memory.port.set32(DESC + layout.lPitch, 512);
+    memory.port.set32(DESC + layout.dwBackBufferCount, 3);
+    memory.port.set32(DESC + layout.dwMipMapCount, 5);
+    memory.port.set32(DESC + layout.dwCaps, DDSCAPS_OFFSCREENPLAIN);
     if ('dwCaps2' in layout)
     {
-        writeU32(memory, DESC + layout.dwCaps2, DDSCAPS2_TEXTUREMANAGE);
+        memory.port.set32(DESC + layout.dwCaps2, DDSCAPS2_TEXTUREMANAGE);
     }
 
     const format = DESC + layout.ddpfPixelFormat;
-    writeU32(memory, format + DDPIXELFORMAT.dwSize, DDPIXELFORMAT.SIZE);
-    writeU32(memory, format + DDPIXELFORMAT.dwFlags, DDPF_RGB);
-    writeU32(memory, format + DDPIXELFORMAT.dwRGBBitCount, 16);
-    writeU32(memory, format + DDPIXELFORMAT.dwRBitMask, 0xf800);
-    writeU32(memory, format + DDPIXELFORMAT.dwGBitMask, 0x07e0);
-    writeU32(memory, format + DDPIXELFORMAT.dwBBitMask, 0x001f);
-    writeU32(memory, format + DDPIXELFORMAT.dwRGBAlphaBitMask, 0);
+    memory.port.set32(format + DDPIXELFORMAT.dwSize, DDPIXELFORMAT.SIZE);
+    memory.port.set32(format + DDPIXELFORMAT.dwFlags, DDPF_RGB);
+    memory.port.set32(format + DDPIXELFORMAT.dwRGBBitCount, 16);
+    memory.port.set32(format + DDPIXELFORMAT.dwRBitMask, 0xf800);
+    memory.port.set32(format + DDPIXELFORMAT.dwGBitMask, 0x07e0);
+    memory.port.set32(format + DDPIXELFORMAT.dwBBitMask, 0x001f);
+    memory.port.set32(format + DDPIXELFORMAT.dwRGBAlphaBitMask, 0);
 }
 
 test('the two descriptor layouts differ where they are documented to', ()=>{
@@ -128,7 +121,7 @@ test('both layouts read back the values they were given', ()=>{
     for (const layout of [DDSURFACEDESC, DDSURFACEDESC2])
     {
         putDesc(memory, layout);
-        const desc = readSurfaceDesc(memory, DESC, layout);
+        const desc = readSurfaceDesc(memory.port, DESC, layout);
         assert.ok(desc);
         assert.equal(desc.width, 128);
         assert.equal(desc.height, 64);
@@ -142,7 +135,7 @@ test('both layouts read back the values they were given', ()=>{
     }
 
     putDesc(memory, DDSURFACEDESC);
-    assert.equal(readSurfaceDesc(memory, DESC, DDSURFACEDESC)?.caps2, 0,
+    assert.equal(readSurfaceDesc(memory.port, DESC, DDSURFACEDESC)?.caps2, 0,
         'the older layout has no second caps word and reports none');
 });
 
@@ -154,25 +147,25 @@ test('a size that is not exactly the layout\'s own is refused', ()=>{
         for (const size of [layout.SIZE - 1, layout.SIZE + 1, 0])
         {
             putDesc(memory, layout, { size });
-            assert.equal(readSurfaceDesc(memory, DESC, layout), null);
+            assert.equal(readSurfaceDesc(memory.port, DESC, layout), null);
         }
     }
 
     // The two layouts share their first 0x68 bytes, so each other's size is
     // exactly the mistake that would otherwise parse into believable values.
     putDesc(memory, DDSURFACEDESC, { size: DDSURFACEDESC2.SIZE });
-    assert.equal(readSurfaceDesc(memory, DESC, DDSURFACEDESC), null);
+    assert.equal(readSurfaceDesc(memory.port, DESC, DDSURFACEDESC), null);
     putDesc(memory, DDSURFACEDESC2, { size: DDSURFACEDESC.SIZE });
-    assert.equal(readSurfaceDesc(memory, DESC, DDSURFACEDESC2), null);
+    assert.equal(readSurfaceDesc(memory.port, DESC, DDSURFACEDESC2), null);
 });
 
 test('the second caps word is read from the offset the newer layout gave it', ()=>{
     const memory = fakeMemory();
     putDesc(memory, DDSURFACEDESC2);
 
-    const desc = readSurfaceDesc(memory, DESC, DDSURFACEDESC2);
+    const desc = readSurfaceDesc(memory.port, DESC, DDSURFACEDESC2);
     assert.equal(desc?.caps2, DDSCAPS2_TEXTUREMANAGE);
-    assert.equal(readU32(memory, DESC + 0x6c), DDSCAPS2_TEXTUREMANAGE,
+    assert.equal(memory.port.u32(DESC + 0x6c), DDSCAPS2_TEXTUREMANAGE,
         'which is four bytes past the first, not four bytes past the end');
 });
 
@@ -180,7 +173,7 @@ test('writing a descriptor fills the fields a reader will look at', ()=>{
     const memory = fakeMemory();
     memory.fill(DESC, DDSURFACEDESC2.SIZE / 4 + 1);
 
-    writeSurfaceDesc(memory, DESC, DDSURFACEDESC2, {
+    writeSurfaceDesc(memory.port, DESC, DDSURFACEDESC2, {
         flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
         width: 320,
         height: 200,
@@ -202,16 +195,16 @@ test('writing a descriptor fills the fields a reader will look at', ()=>{
         },
     });
 
-    const readBack = readSurfaceDesc(memory, DESC, DDSURFACEDESC2);
+    const readBack = readSurfaceDesc(memory.port, DESC, DDSURFACEDESC2);
     assert.ok(readBack, 'the size it wrote is the one the reader demands');
     assert.equal(readBack.width, 320);
     assert.equal(readBack.height, 200);
     assert.equal(readBack.caps2, DDSCAPS2_TEXTUREMANAGE);
     assert.equal(readBack.pixelFormat.flags, DDPF_PALETTEINDEXED8);
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC2.lpSurface), 0x40001000);
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC2.dwTextureStage), 0,
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC2.lpSurface), 0x40001000);
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC2.dwTextureStage), 0,
         'the texture stage is written as the first one (test_surface_desc_size)');
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC2.SIZE), UNTOUCHED,
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC2.SIZE), UNTOUCHED,
         'and it stops where the structure it was asked for stops');
 });
 
@@ -228,11 +221,11 @@ test('a pixel format survives a round trip through guest memory', ()=>{
         alphaMask: 0,
     };
 
-    writePixelFormat(memory, DESC, zBuffer);
-    assert.deepEqual(readPixelFormat(memory, DESC), zBuffer);
-    assert.equal(readU32(memory, DESC + DDPIXELFORMAT.dwZBufferBitDepth), 16,
+    writePixelFormat(memory.port, DESC, zBuffer);
+    assert.deepEqual(readPixelFormat(memory.port, DESC), zBuffer);
+    assert.equal(memory.port.u32(DESC + DDPIXELFORMAT.dwZBufferBitDepth), 16,
         'a depth written as a bit count is read back under its own name');
-    assert.equal(readU32(memory, DESC + DDPIXELFORMAT.dwZBitMask), 0x0000ffff);
+    assert.equal(memory.port.u32(DESC + DDPIXELFORMAT.dwZBitMask), 0x0000ffff);
 });
 
 test('a format that names no bit count has no bytes per pixel to give', ()=>{
@@ -264,11 +257,11 @@ test('the older descriptor of a depth buffer names its depth in the mip count\'s
         greenMask: 0xffffffff, blueMask: 0, alphaMask: 0 };
     const fields = { flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 64, height: 64, pitch: 256,
         backBufferCount: 0, mipMapCount: 0, caps: 0x20000, caps2: 0, pixelFormat: depth };
-    writeSurfaceDesc(memory, DESC, DDSURFACEDESC, fields);
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC.dwFlags),
+    writeSurfaceDesc(memory.port, DESC, DDSURFACEDESC, fields);
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC.dwFlags),
         DDSD_CAPS | DDSD_PIXELFORMAT | 0x40);
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC.dwZBufferBitDepth), 32);
-    writeSurfaceDesc(memory, DESC, DDSURFACEDESC2, fields);
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC2.dwFlags), DDSD_CAPS | DDSD_PIXELFORMAT);
-    assert.equal(readU32(memory, DESC + DDSURFACEDESC2.dwMipMapCount), 0);
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC.dwZBufferBitDepth), 32);
+    writeSurfaceDesc(memory.port, DESC, DDSURFACEDESC2, fields);
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC2.dwFlags), DDSD_CAPS | DDSD_PIXELFORMAT);
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC2.dwMipMapCount), 0);
 });

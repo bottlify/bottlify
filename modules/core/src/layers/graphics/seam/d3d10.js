@@ -72,6 +72,7 @@ import {
 import { STATE_BLOCK_MASK_SIZE, createStateBlock, stateBlockMask } from '../d3d10/stateblock.js';
 import { createCompilerSeam } from './d3dcompiler.js';
 import { wholeAddress } from '../../../system/address.js';
+import { readToTerminator } from '../../win32/common/scan-windows.js';
 
 /**
  * A method here may answer nothing: the setters of this API are `void`, and
@@ -809,6 +810,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         ? memory.windowMemory(address, length)
         : memory.readMemory(address, length));
     const long = pointerSize === 8;
+    if (memory.guest.pointerSize !== pointerSize)
+    {
+        throw new Error(`the seam was told of ${pointerSize}-byte pointers over a port of ${
+            memory.guest.pointerSize}`);
+    }
     /**
      * An interface, an address or a handle written to an out parameter: in a
      * 64-bit process the parameter is eight bytes and its high half is written
@@ -817,7 +823,6 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      *
      * @param {number} address @param {number} value
      */
-    const writePointer = (address, value)=>fields.writePointer(address, value, long ? 8 : 4);
     const SUBRESOURCE_DATA = long ? D3D10_SUBRESOURCE_DATA_64 : D3D10_SUBRESOURCE_DATA;
     const INPUT_ELEMENT_DESC = long ? D3D10_INPUT_ELEMENT_DESC_64 : D3D10_INPUT_ELEMENT_DESC;
     const ADAPTER_DESC = long ? DXGI_ADAPTER_DESC_64 : DXGI_ADAPTER_DESC;
@@ -1014,20 +1019,20 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     /** @param {number} address @param {number} count @returns {number[]} */
-    const readPointers = (address, count)=>{
+    const pointerList = (address, count)=>{
         /** @type {number[]} */
         const pointers = [];
         for (let index = 0; index < count; index++)
         {
             // A pointer's low half: every object the seam publishes lies below 4 GiB.
             pointers.push((address >>> 0) === 0 ? 0
-                : fields.readU32(address + index * pointerSize));
+                : memory.guest.u32(wholeAddress(address + index * pointerSize)));
         }
         return pointers;
     };
 
     /** @param {number} address @param {number} count @returns {any[]} */
-    const readObjects = (address, count)=>readPointers(address, count)
+    const readObjects = (address, count)=>pointerList(address, count)
         .map(pointer=>publisher.objectAt(pointer));
 
     /**
@@ -1048,10 +1053,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
     const { guest } = memory;
     /** @param {number} address @param {number} count */
-    const readDwords = (address, count)=>valuesAt(guest.u32, address, count);
+    const dwordList = (address, count)=>valuesAt(guest.u32, address, count);
     /** @param {number} address @param {number} count */
-    const readFloats = (address, count)=>valuesAt(guest.f32, address, count);
-
+    const floatList = (address, count)=>valuesAt(guest.f32, address, count);
 
     /**
      * Objects an API `Get` handed back, written as published pointers. Each
@@ -1072,7 +1076,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             return;
         }
         objects.forEach((object, index)=>{
-            writePointer(address + index * pointerSize,
+            guest.setPtr(address + index * pointerSize,
                 object ? publisher.publish(object, interfaces, id) : 0);
         });
     };
@@ -1093,7 +1097,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         // count is touched on the host.
         object.settleGuestRefs ??= syncRings;
         const pointer = publisher.publish(object, interfaces, id);
-        writePointer(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer === 0 ? E_INVALIDARG : S_OK;
     };
 
@@ -1187,16 +1191,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         return handBack(held.parent, interfaces, id, out);
     };
 
-    /** @param {number} address @param {string} text @param {number} capacity in wide characters */
-    const writeWide = (address, text, capacity)=>{
-        const bytes = new Uint8Array(capacity * 2);
+    /** A fixed-width UTF-16 field, zero-padded. @param {number} address @param {string} text @param {number} capacity in wide characters */
+    const wideField = (address, text, capacity)=>{
+        const field = wholeAddress(address);
+        memory.guest.fill(field, 0, capacity * 2);
         for (let index = 0; index < Math.min(text.length, capacity - 1); index++)
         {
-            const code = text.charCodeAt(index);
-            bytes[index * 2] = code & 0xff;
-            bytes[index * 2 + 1] = code >>> 8;
+            memory.guest.set16(field + index * 2, text.charCodeAt(index));
         }
-        memory.writeMemory(address, bytes);
     };
 
     /**
@@ -1261,7 +1263,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         const room = fields.readU32(countAt);
         modes.slice(0, room).forEach((mode, index)=>{
             const at = listAt + index * (DXGI_MODE_DESC.SIZE + 4);
-            writeModeDesc(memory, at, mode);
+            writeModeDesc(memory.guest, at, mode);
             fields.writeU32(at + DXGI_MODE_DESC.SIZE, 0);
         });
         if (room < modes.length)
@@ -1290,13 +1292,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             {
                 return hr;
             }
-            writeWide(out + OUTPUT_DESC.DeviceName, held.desc.DeviceName, 32);
+            wideField(out + OUTPUT_DESC.DeviceName, held.desc.DeviceName, 32);
             fields.writeStruct(out + OUTPUT_DESC.DesktopCoordinates, RECT,
                 held.desc.DesktopCoordinates);
             fields.writeU32(out + OUTPUT_DESC.AttachedToDesktop,
                 held.desc.AttachedToDesktop ? 1 : 0);
             fields.writeU32(out + OUTPUT_DESC.Rotation, held.desc.Rotation);
-            writePointer(out + OUTPUT_DESC.Monitor, held.desc.Monitor);
+            guest.setPtr(out + OUTPUT_DESC.Monitor, held.desc.Monitor);
             return S_OK;
         },
         /**
@@ -1319,7 +1321,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
             const room = fields.readU32(countAt);
             modes.slice(0, room).forEach((/** @type {any} */ mode, /** @type {number} */ index)=>{
-                writeModeDesc(memory, listAt + index * DXGI_MODE_DESC.SIZE, mode);
+                writeModeDesc(memory.guest, listAt + index * DXGI_MODE_DESC.SIZE, mode);
             });
             if (room < modes.length)
             {
@@ -1336,11 +1338,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
             /** @type {{ mode?: any }} */
             const held = {};
-            const hr = output.FindClosestMatchingMode(readModeDesc(memory, wantedAt),
+            const hr = output.FindClosestMatchingMode(readModeDesc(memory.guest, wantedAt),
                 (device >>> 0) !== 0, held);
             if (hr === S_OK)
             {
-                writeModeDesc(memory, closestAt, held.mode);
+                writeModeDesc(memory.guest, closestAt, held.mode);
             }
             return hr;
         },
@@ -1366,11 +1368,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
             /** @type {{ mode?: any }} */
             const held = {};
-            const hr = output.FindClosestMatchingMode(readModeDesc(memory, wantedAt),
+            const hr = output.FindClosestMatchingMode(readModeDesc(memory.guest, wantedAt),
                 (device >>> 0) !== 0, held);
             if (hr === S_OK)
             {
-                writeModeDesc(memory, closestAt, held.mode);
+                writeModeDesc(memory.guest, closestAt, held.mode);
                 fields.writeU32(closestAt + DXGI_MODE_DESC.SIZE, 0);
             }
             return hr;
@@ -1442,13 +1444,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             {
                 return hr;
             }
-            writeWide(out + OUTPUT_DESC.DeviceName, held.desc.DeviceName, 32);
+            wideField(out + OUTPUT_DESC.DeviceName, held.desc.DeviceName, 32);
             fields.writeStruct(out + OUTPUT_DESC.DesktopCoordinates, RECT,
                 held.desc.DesktopCoordinates);
             fields.writeU32(out + OUTPUT_DESC.AttachedToDesktop,
                 held.desc.AttachedToDesktop ? 1 : 0);
             fields.writeU32(out + OUTPUT_DESC.Rotation, held.desc.Rotation);
-            writePointer(out + OUTPUT_DESC.Monitor, held.desc.Monitor);
+            guest.setPtr(out + OUTPUT_DESC.Monitor, held.desc.Monitor);
             const after = out + DXGI_OUTPUT_DESC.SIZE;
             fields.writeU32(after, 8);
             fields.writeU32(after + 4, 0);
@@ -1472,7 +1474,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         {
             return hr === S_OK ? E_INVALIDARG : hr;
         }
-        writeWide(out + ADAPTER_DESC.Description, held.desc.Description, 128);
+        wideField(out + ADAPTER_DESC.Description, held.desc.Description, 128);
         const memories = {
             DedicatedVideoMemory: videoMemory?.() ?? REPORTED_VIDEO_MEMORY,
             DedicatedSystemMemory: 0,
@@ -1491,7 +1493,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         // halves too in a 64-bit process.
         for (const [field, bytes] of Object.entries(memories))
         {
-            writePointer(out + ADAPTER_DESC[/** @type {keyof typeof memories} */ (field)], bytes);
+            guest.setPtr(out + ADAPTER_DESC[/** @type {keyof typeof memories} */ (field)], bytes);
         }
         return S_OK;
     };
@@ -1706,7 +1708,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @type {{ swapChain?: any }} */
             const held = {};
             const hr = factory.CreateSwapChain(device,
-                sized(readSwapChainDesc(memory, descAt, pointerSize)),
+                sized(readSwapChainDesc(memory.guest, descAt)),
                 held);
             if (hr !== S_OK)
             {
@@ -1733,7 +1735,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @type {{ swapChain?: any }} */
             const held = {};
             const hr = factory.CreateSwapChainForHwnd(device, window >>> 0,
-                readSwapChainDesc1(memory, descAt >>> 0, fullscreenAt >>> 0),
+                readSwapChainDesc1(memory.guest, descAt >>> 0, fullscreenAt >>> 0),
                 (restrictAt >>> 0) === 0 ? null : publisher.objectAt(restrictAt), held);
             if (hr !== S_OK)
             {
@@ -1932,7 +1934,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = swapChain.GetDesc(held);
             if (hr === S_OK && (out >>> 0) !== 0)
             {
-                writeSwapChainDesc(memory, out, held.desc, pointerSize);
+                writeSwapChainDesc(memory.guest, out, held.desc);
             }
             return hr;
         },
@@ -1942,7 +1944,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         /** @param {any} swapChain @param {number[]} args */
         ResizeTarget: (swapChain, [mode])=>swapChain.ResizeTarget((mode >>> 0) === 0
             ? null
-            : readModeDesc(memory, mode >>> 0)),
+            : readModeDesc(memory.guest, mode >>> 0)),
         /** @param {any} swapChain @param {number[]} args */
         GetContainingOutput: (swapChain, [out])=>{
             if ((out >>> 0) === 0)
@@ -1970,7 +1972,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @type {{ desc?: any }} */
             const held = {};
             swapChain.GetDesc1(held);
-            writeSwapChainDesc1(memory, out, held.desc);
+            writeSwapChainDesc1(memory.guest, out, held.desc);
             return S_OK;
         },
         /** @param {any} swapChain @param {number[]} args */
@@ -1982,7 +1984,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @type {{ desc?: any }} */
             const held = {};
             swapChain.GetDesc(held);
-            writeFullscreenDesc(memory, out, held.desc);
+            writeFullscreenDesc(memory.guest, out, held.desc);
             return S_OK;
         },
         /** @param {any} swapChain @param {number[]} args */
@@ -1994,7 +1996,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @type {{ desc?: any }} */
             const held = {};
             swapChain.GetDesc(held);
-            writePointer(out, held.desc.outputWindow);
+            guest.setPtr(out, held.desc.outputWindow);
             return S_OK;
         },
         // A window's swap chain has no core window.
@@ -2030,7 +2032,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         },
         /** @param {any} swapChain @param {number[]} args */
         SetBackgroundColor: (swapChain, [rgbaAt])=>swapChain.SetBackgroundColor(
-            (rgbaAt >>> 0) === 0 ? null : readFloats(rgbaAt, 4)),
+            (rgbaAt >>> 0) === 0 ? null : valuesAt(guest.f32, rgbaAt, 4)),
         /** @param {any} swapChain @param {number[]} args */
         GetBackgroundColor: (swapChain, [out])=>{
             if ((out >>> 0) === 0)
@@ -2559,7 +2561,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 {
                     return mapped.hr;
                 }
-                writePointer(out, mapped.address);
+                guest.setPtr(out, mapped.address);
                 if (pitches)
                 {
                     fields.writeU32(out + pointerSize, mapped.rowPitch);
@@ -2580,7 +2582,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             return mapInto(buffer, 0, mapType >>> 0, flags >>> 0, mapped=>{
                 if (mapped.hr === S_OK && (out >>> 0) !== 0)
                 {
-                    writePointer(out, mapped.address);
+                    guest.setPtr(out, mapped.address);
                 }
                 return mapped.hr;
             });
@@ -2638,7 +2640,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 {
                     return mapped.hr;
                 }
-                writePointer(out, mapped.address);
+                guest.setPtr(out, mapped.address);
                 fields.writeU32(out + pointerSize, mapped.rowPitch);
                 fields.writeU32(out + pointerSize + 4, mapped.depthPitch);
                 return S_OK;
@@ -2697,14 +2699,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @type {{ desc?: any }} */
             const held = {};
             view.GetDesc(held);
-            writeViewDesc(memory, out, union, held.desc);
+            writeViewDesc(memory.guest, out, union, held.desc);
         },
         /** @param {any} view @param {number[]} args */
         GetDesc1: (view, [out])=>{
             /** @type {{ desc?: any }} */
             const held = {};
             view.GetDesc(held);
-            writeViewDesc(memory, out, union1, held.desc);
+            writeViewDesc(memory.guest, out, union1, held.desc);
         },
     });
 
@@ -2977,7 +2979,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      */
     const readViewDescAt = (address, union)=>((address >>> 0) === 0
         ? null
-        : readViewDesc(memory, address, union));
+        : readViewDesc(memory.guest, address, union));
 
     /**
      * @param {number} address
@@ -2993,7 +2995,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 INPUT_ELEMENT_DESC);
             elements.push({
                 ...raw,
-                SemanticName: raw.SemanticName === 0 ? '' : readCString(raw.SemanticName),
+                SemanticName: raw.SemanticName === 0 ? '' : guestName(raw.SemanticName),
             });
         }
         return elements;
@@ -3023,7 +3025,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const bytes = fields.readU32(named + pointerSize + 4);
             return {
                 Stream: streamed ? fields.readU32(entry) : 0,
-                SemanticName: name === 0 ? null : readCString(name),
+                SemanticName: name === 0 ? null : guestName(name),
                 SemanticIndex: fields.readU32(named + pointerSize),
                 StartComponent: bytes & 0xff,
                 ComponentCount: (bytes >>> 8) & 0xff,
@@ -3032,24 +3034,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         });
     };
 
-    /** @param {number} address */
-    const readCString = address=>{
-        let text = '';
-        for (let at = address; ; at++)
-        {
-            const byte = memory.readMemory(at, 1)[0];
-            if (byte === 0 || text.length > 255)
-            {
-                return text;
-            }
-            text += String.fromCharCode(byte);
-        }
-    };
+    /** A name, at most 256 bytes of it, one character a byte. @param {number} address */
+    const guestName = address=>String.fromCharCode(
+        ...readToTerminator(memory.guest, wholeAddress(address), 1, 256).bytes);
 
     /** @param {number} address @returns {any} */
     const readBlendDesc = address=>{
         const raw = fields.readStruct(address, D3D10_BLEND_DESC);
-        const enables = readDwords(address + D3D10_BLEND_DESC.BlendEnable, 8);
+        const enables = valuesAt(guest.u32, address + D3D10_BLEND_DESC.BlendEnable, 8);
         const masks = memory.readMemory(address + D3D10_BLEND_DESC.RenderTargetWriteMask, 8);
         return {
             ...raw,
@@ -3113,7 +3105,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @param {number} address @returns {any} */
     const readSamplerDesc = address=>({
         ...fields.readStruct(address, D3D10_SAMPLER_DESC, ['MipLODBias', 'MinLOD', 'MaxLOD']),
-        BorderColor: readFloats(address + D3D10_SAMPLER_DESC.BorderColor, 4),
+        BorderColor: valuesAt(guest.f32, address + D3D10_SAMPLER_DESC.BorderColor, 4),
     });
 
     /** @param {number} address */
@@ -3418,7 +3410,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @param {any} device @param {number[]} args */
             IASetVertexBuffers: (device, [start, count, buffers, strides, offsets])=>{
                 device.IASetVertexBuffers(start >>> 0, readObjects(buffers, count >>> 0),
-                    readDwords(strides, count >>> 0), readDwords(offsets, count >>> 0));
+                    valuesAt(guest.u32, strides, count >>> 0),
+                    valuesAt(guest.u32, offsets, count >>> 0));
             },
             /** @param {any} device @param {number[]} args */
             IAGetVertexBuffers: (device, [start, count, buffers, strides, offsets])=>{
@@ -3502,7 +3495,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @param {any} device @param {number[]} args */
             OMSetBlendState: (device, [state, factorAt, mask])=>{
                 device.OMSetBlendState(publisher.objectAt(state),
-                    (factorAt >>> 0) === 0 ? null : readFloats(factorAt, 4), mask >>> 0);
+                    (factorAt >>> 0) === 0 ? null : valuesAt(guest.f32, factorAt, 4), mask >>> 0);
             },
             /** @param {any} device @param {number[]} args */
             OMGetBlendState: (device, [out, factorAt, maskAt])=>{
@@ -3540,7 +3533,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @param {any} device @param {number[]} args */
             SOSetTargets: (device, [count, buffers, offsets])=>{
                 device.SOSetTargets(readObjects(buffers, count >>> 0),
-                    readDwords(offsets, count >>> 0));
+                    valuesAt(guest.u32, offsets, count >>> 0));
             },
             /** @param {any} device @param {number[]} args */
             SOGetTargets: (device, [count, buffers, offsets])=>{
@@ -3668,7 +3661,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             /** @param {any} device @param {number[]} args */
             ClearRenderTargetView: (device, [view, colorAt])=>{
                 device.ClearRenderTargetView(publisher.objectAt(view),
-                    (colorAt >>> 0) === 0 ? null : readFloats(colorAt, 4));
+                    (colorAt >>> 0) === 0 ? null : valuesAt(guest.f32, colorAt, 4));
             },
             /** @param {any} device @param {number[]} args */
             ClearDepthStencilView: (device, [view, flags, depth, stencil])=>{
@@ -4051,8 +4044,12 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** What Direct3D 11's half of the seam reads of this one, when its calls run. */
     /** @type {import('./d3d11.js').Direct3D11Kit} */
     const kit = {
-        publisher, memory, fields, handBack, writeObjects, readObjects, readDwords, readFloats,
-        pointerSize, writePointer, privateDataMethods, readInitialData, readTexture2DDesc,
+        publisher, memory, fields, handBack, writeObjects, readObjects,
+        readDwords: dwordList,
+        readFloats: floatList,
+        pointerSize,
+        writePointer: (/** @type {number} */ address, /** @type {number} */ value)=>guest.setPtr(address, value),
+        privateDataMethods, readInitialData, readTexture2DDesc,
         readStreamOutput,
         readTexture1DDesc: address=>fields.readStruct(address, D3D10_TEXTURE1D_DESC),
         readTexture3DDesc: address=>fields.readStruct(address, D3D10_TEXTURE3D_DESC),
@@ -4087,7 +4084,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         pairSwapChain: (swapChain, device)=>{
             swapChainDevices.set(swapChain, device);
         },
-        readSwapChainDesc: address=>sized(readSwapChainDesc(memory, address, pointerSize)),
+        readSwapChainDesc: address=>sized(readSwapChainDesc(memory.guest, address)),
         root,
         floatResult,
         diverge: detail=>divergence?.('Direct3D 11', detail),
@@ -4237,7 +4234,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     /** A name the program passed, or null for a null pointer. @param {number} address */
-    const nameArgument = address=>((address >>> 0) === 0 ? null : readCString(address >>> 0));
+    const nameArgument = address=>((address >>> 0) === 0 ? null : guestName(address >>> 0));
 
     /**
      * The reflection's constant buffers, variables and types, whose tables
@@ -4664,7 +4661,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     const compiler = createCompilerSeam({ fields, memory, allocate, free, report, blobInto,
-        readCString, callGuest, currentThread, reflect: reflectInto });
+        readCString: guestName, callGuest, currentThread, reflect: reflectInto });
 
     /** @param {string[]} chunks */
     const signatureEntry = chunks=>({
@@ -4711,8 +4708,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
     const effects = createEffectSeam({
         sync: syncRings,
-        publisher, fields, memory, allocate, free, report, constantString, readCString, handBack,
-        writeObjects, readDwords, deviceInterfaces: ()=>deviceInterfaces,
+        publisher, fields, memory, allocate, free, report, constantString,
+        readCString: guestName, handBack,
+        writeObjects, readDwords: dwordList, deviceInterfaces: ()=>deviceInterfaces,
         children: {
             buffer: [bufferInterfaces, IID.ID3D10Buffer],
             shaderResourceView: [shaderResourceViewInterfaces, IID.ID3D10ShaderResourceView],
@@ -4826,7 +4824,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             out = deviceAt;
             hr = root().CreateDeviceAndSwapChain(adapter, driverType >>> 0, softwareModule,
                 flags >>> 0, sdkVersion >>> 0,
-                (descAt >>> 0) === 0 ? null : sized(readSwapChainDesc(memory, descAt, pointerSize)),
+                (descAt >>> 0) === 0 ? null : sized(readSwapChainDesc(memory.guest, descAt)),
                 chainOut, deviceOut);
             if ((chainAt >>> 0) !== 0)
             {
@@ -4892,7 +4890,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         const hr = withSwapChain
             ? root().CreateDeviceAndSwapChain1(adapter, driverType >>> 0, softwareModule,
                 flags >>> 0, featureLevel >>> 0, sdkVersion >>> 0,
-                (descAt >>> 0) === 0 ? null : sized(readSwapChainDesc(memory, descAt, pointerSize)),
+                (descAt >>> 0) === 0 ? null : sized(readSwapChainDesc(memory.guest, descAt)),
                 chainOut,
                 deviceOut)
             : root().CreateDevice1(adapter, driverType >>> 0, softwareModule, flags >>> 0,

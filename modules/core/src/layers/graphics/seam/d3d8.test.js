@@ -839,13 +839,15 @@ test('a getter answers a structure as one write of every byte of it', ()=>{
     const viewport = put(0x8400, [2, 4, 32, 16, f(0.25), f(0.75)]);
     assert.equal(h.device(device, 'SetViewport', [0x8400]), D3D_OK);
 
-    const writeMemory = h.box.services.writeMemory;
+    const { guest } = h.box.services;
+    const setBytes = guest.setBytes;
     /** @type {[number, number][]} */
     const writes = [];
-    h.box.services.writeMemory = (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
+    guest.setBytes = (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
         writes.push([at, bytes.length]);
-        writeMemory(at, bytes);
+        setBytes(at, bytes);
     };
+
     /** @type {[string, number[], Uint8Array][]} */
     const getters = [
         ['GetTransform', [D3DTS.WORLD], matrix],
@@ -857,14 +859,14 @@ test('a getter answers a structure as one write of every byte of it', ()=>{
     for (const [name, args, expected] of getters)
     {
         const out = 0x9000;
-        writeMemory(out, new Uint8Array(expected.length).fill(0xcd));
+        h.box.services.writeMemory(out, new Uint8Array(expected.length).fill(0xcd));
         writes.length = 0;
         assert.equal(h.device(device, name, [...args, out]), D3D_OK);
         assert.deepEqual(writes, [[out, expected.length]], `${name}: one write, the whole answer`);
         assert.deepEqual(h.box.memory.readBytes(out, expected.length), expected,
             `${name}: the bytes the setter took`);
     }
-    h.box.services.writeMemory = writeMemory;
+    guest.setBytes = setBytes;
 });
 
 test('state a program reads back is written at the offsets it reads', ()=>{

@@ -10,13 +10,13 @@ import { DXGI_FORMAT, DXGI_MODE_SCALING, DXGI_MODE_SCANLINE_ORDER, DXGI_SWAP_EFF
     DXGI_USAGE } from './constants.js';
 import {
     DXGI_MODE_DESC, DXGI_SAMPLE_DESC, DXGI_SWAP_CHAIN_DESC, VIEW_UNION, readModeDesc,
-    readSampleDesc, readSwapChainDesc, readU32, readViewDesc, writeModeDesc, writeSampleDesc,
-    writeSwapChainDesc, writeU32, writeViewDesc,
+    readSampleDesc, readSwapChainDesc, readViewDesc, writeModeDesc, writeSampleDesc,
+    writeSwapChainDesc, writeViewDesc,
 } from './structs.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 
-/** @param {number} [size] */
-function createMemory(size = 0x400){
+/** @param {number} [size] @param {4 | 8} [pointerSize] */
+function createMemory(size = 0x400, pointerSize = 4){
     const bytes = new Uint8Array(size);
     return withPointers({
         bytes,
@@ -24,7 +24,7 @@ function createMemory(size = 0x400){
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} source */
         writeMemory: (address, source)=>bytes.set(source, address),
-    });
+    }, pointerSize);
 }
 
 test('the sample description is two counts and nothing else', ()=>{
@@ -63,16 +63,16 @@ test('the swap chain description begins with a whole mode description', ()=>{
 
 test('a DWORD round trips, and the high bit stays unsigned', ()=>{
     const memory = createMemory();
-    writeU32(memory, 0x40, 0xdeadbeef);
-    assert.equal(readU32(memory, 0x40), 0xdeadbeef);
-    writeU32(memory, 0x40, 0xffffffff);
-    assert.equal(readU32(memory, 0x40), 4294967295);
+    memory.guest.set32(0x40, 0xdeadbeef);
+    assert.equal(memory.guest.u32(0x40), 0xdeadbeef);
+    memory.guest.set32(0x40, 0xffffffff);
+    assert.equal(memory.guest.u32(0x40), 4294967295);
 });
 
 test('a sample description round trips', ()=>{
     const memory = createMemory();
-    writeSampleDesc(memory, 0x20, { count: 4, quality: 2 });
-    assert.deepEqual(readSampleDesc(memory, 0x20), { count: 4, quality: 2 });
+    writeSampleDesc(memory.guest, 0x20, { count: 4, quality: 2 });
+    assert.deepEqual(readSampleDesc(memory.guest, 0x20), { count: 4, quality: 2 });
 });
 
 test('a mode description round trips, refresh rate included', ()=>{
@@ -86,13 +86,13 @@ test('a mode description round trips, refresh rate included', ()=>{
         scanlineOrdering: DXGI_MODE_SCANLINE_ORDER.PROGRESSIVE,
         scaling: DXGI_MODE_SCALING.STRETCHED,
     };
-    writeModeDesc(memory, 0x80, mode);
-    assert.deepEqual(readModeDesc(memory, 0x80), mode);
+    writeModeDesc(memory.guest, 0x80, mode);
+    assert.deepEqual(readModeDesc(memory.guest, 0x80), mode);
 
     // The format really is at 0x10, not at 0x08 where a reader who took the
     // rational for one field would look for it.
-    assert.equal(readU32(memory, 0x80 + 0x10), DXGI_FORMAT.R8G8B8A8_UNORM);
-    assert.equal(readU32(memory, 0x80 + 0x08), 60);
+    assert.equal(memory.guest.u32(0x80 + 0x10), DXGI_FORMAT.R8G8B8A8_UNORM);
+    assert.equal(memory.guest.u32(0x80 + 0x08), 60);
 });
 
 test('a swap chain description round trips through guest memory', ()=>{
@@ -115,12 +115,12 @@ test('a swap chain description round trips through guest memory', ()=>{
         swapEffect: DXGI_SWAP_EFFECT.SEQUENTIAL,
         flags: 0,
     };
-    writeSwapChainDesc(memory, 0x100, desc);
-    assert.deepEqual(readSwapChainDesc(memory, 0x100), desc);
+    writeSwapChainDesc(memory.guest, 0x100, desc);
+    assert.deepEqual(readSwapChainDesc(memory.guest, 0x100), desc);
 });
 
 test('a 64-bit swap chain description has its window on an eight-byte boundary', ()=>{
-    const memory = createMemory();
+    const memory = createMemory(0x400, 8);
     const desc = {
         bufferDesc: { width: 800, height: 600, refreshNumerator: 0, refreshDenominator: 0,
             format: DXGI_FORMAT.B8G8R8A8_UNORM, scanlineOrdering: 0, scaling: 0 },
@@ -128,17 +128,17 @@ test('a 64-bit swap chain description has its window on an eight-byte boundary',
         bufferCount: 2, outputWindow: 0x00010004, windowed: true,
         swapEffect: DXGI_SWAP_EFFECT.DISCARD, flags: 2,
     };
-    writeSwapChainDesc(memory, 0x100, desc, 8);
-    assert.equal(readU32(memory, 0x100 + 0x30), 0x00010004, 'OutputWindow at 0x30');
-    assert.equal(readU32(memory, 0x100 + 0x34), 0, 'its high half');
-    assert.equal(readU32(memory, 0x100 + 0x38), 1, 'Windowed at 0x38');
-    assert.equal(readU32(memory, 0x100 + 0x40), 2, 'Flags at 0x40');
-    assert.deepEqual(readSwapChainDesc(memory, 0x100, 8), desc);
+    writeSwapChainDesc(memory.guest, 0x100, desc);
+    assert.equal(memory.guest.u32(0x100 + 0x30), 0x00010004, 'OutputWindow at 0x30');
+    assert.equal(memory.guest.u32(0x100 + 0x34), 0, 'its high half');
+    assert.equal(memory.guest.u32(0x100 + 0x38), 1, 'Windowed at 0x38');
+    assert.equal(memory.guest.u32(0x100 + 0x40), 2, 'Flags at 0x40');
+    assert.deepEqual(readSwapChainDesc(memory.guest, 0x100), desc);
 });
 
 test('a windowed flag is a BOOL, so any non-zero value means true', ()=>{
     const memory = createMemory();
-    writeSwapChainDesc(memory, 0x100, {
+    writeSwapChainDesc(memory.guest, 0x100, {
         bufferDesc: {
             width: 640,
             height: 480,
@@ -156,19 +156,19 @@ test('a windowed flag is a BOOL, so any non-zero value means true', ()=>{
         swapEffect: DXGI_SWAP_EFFECT.DISCARD,
         flags: 0,
     });
-    assert.equal(readSwapChainDesc(memory, 0x100).windowed, false);
+    assert.equal(readSwapChainDesc(memory.guest, 0x100).windowed, false);
 
-    writeU32(memory, 0x100 + DXGI_SWAP_CHAIN_DESC.Windowed, 0xffffffff);
-    assert.equal(readSwapChainDesc(memory, 0x100).windowed, true);
-    writeU32(memory, 0x100 + DXGI_SWAP_CHAIN_DESC.Windowed, 2);
-    assert.equal(readSwapChainDesc(memory, 0x100).windowed, true);
+    memory.guest.set32(0x100 + DXGI_SWAP_CHAIN_DESC.Windowed, 0xffffffff);
+    assert.equal(readSwapChainDesc(memory.guest, 0x100).windowed, true);
+    memory.guest.set32(0x100 + DXGI_SWAP_CHAIN_DESC.Windowed, 2);
+    assert.equal(readSwapChainDesc(memory.guest, 0x100).windowed, true);
 });
 
 test('writing a description touches nothing outside it', ()=>{
     const memory = createMemory();
     const base = 0x100;
     memory.bytes.fill(0xcd);
-    writeSwapChainDesc(memory, base, {
+    writeSwapChainDesc(memory.guest, base, {
         bufferDesc: {
             width: 1,
             height: 1,
@@ -200,43 +200,43 @@ test('a view description is read and written by the members of its own dimension
     const memory = createMemory();
     const STALE = 0xcdcdcdcd;
     /** @param {number} at @param {number[]} words */
-    const place = (at, words)=>words.forEach((word, index)=>writeU32(memory, at + index * 4,
+    const place = (at, words)=>words.forEach((word, index)=>memory.guest.set32(at + index * 4,
         word));
     /** @param {number} at @param {number} count */
-    const words = (at, count)=>Array.from({ length: count }, (_, index)=>readU32(memory,
-        at + index * 4));
+    const words = (at, count)=>Array.from({ length: count },
+        (_, index)=>memory.guest.u32(at + index * 4));
 
     place(0, [28, 4, 3, STALE, STALE]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.RENDER_TARGET),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.RENDER_TARGET),
         { Format: 28, ViewDimension: 4, MipSlice: 3 }, 'TEXTURE2D: one mip slice');
     place(0, [28, 7, 1, 2, STALE]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.RENDER_TARGET),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.RENDER_TARGET),
         { Format: 28, ViewDimension: 7, FirstArraySlice: 1, ArraySize: 2 }, 'TEXTURE2DMSARRAY');
     place(0, [28, 8, 1, 2, 3]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.RENDER_TARGET),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.RENDER_TARGET),
         { Format: 28, ViewDimension: 8, MipSlice: 1, FirstWSlice: 2, WSize: 3 }, 'TEXTURE3D');
     place(0, [45, 6, 1, 2, 3]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.DEPTH_STENCIL),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.DEPTH_STENCIL),
         { Format: 45, ViewDimension: 6, FirstArraySlice: 1, ArraySize: 2 },
         'a depth view\'s TEXTURE2DMSARRAY is 6');
     place(0, [28, 9, 1, 2, STALE, STALE]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.SHADER_RESOURCE),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.SHADER_RESOURCE),
         { Format: 28, ViewDimension: 9, MostDetailedMip: 1, MipLevels: 2 }, 'TEXTURECUBE');
     place(0, [2, 1, 4, 8, STALE, STALE]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.SHADER_RESOURCE),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.SHADER_RESOURCE),
         { Format: 2, ViewDimension: 1, ElementOffset: 4, ElementWidth: 8 }, 'BUFFER');
     place(0, [28, 10, 1, 2, 3, 4]);
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.SHADER_RESOURCE),
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.SHADER_RESOURCE),
         { Format: 28, ViewDimension: 10 }, 'no cube array before Direct3D 10.1');
-    assert.deepEqual(readViewDesc(memory, 0, VIEW_UNION.SHADER_RESOURCE1), { Format: 28,
+    assert.deepEqual(readViewDesc(memory.guest, 0, VIEW_UNION.SHADER_RESOURCE1), { Format: 28,
         ViewDimension: 10, MostDetailedMip: 1, MipLevels: 2, First2DArrayFace: 3, NumCubes: 4 });
 
     place(0, Array(7).fill(STALE));
-    writeViewDesc(memory, 0, VIEW_UNION.RENDER_TARGET,
+    writeViewDesc(memory.guest, 0, VIEW_UNION.RENDER_TARGET,
         { Format: 28, ViewDimension: 7, FirstArraySlice: 1, ArraySize: 2 });
     assert.deepEqual(words(0, 6), [28, 7, 1, 2, 0, STALE],
         'twenty bytes, the range first, nothing past the structure');
-    writeViewDesc(memory, 0, VIEW_UNION.SHADER_RESOURCE,
+    writeViewDesc(memory.guest, 0, VIEW_UNION.SHADER_RESOURCE,
         { Format: 28, ViewDimension: 5, MostDetailedMip: 1, MipLevels: 2, FirstArraySlice: 3,
             ArraySize: 4 });
     assert.deepEqual(words(0, 7), [28, 5, 1, 2, 3, 4, STALE], 'twenty-four bytes');

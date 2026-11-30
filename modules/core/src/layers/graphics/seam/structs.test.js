@@ -19,6 +19,7 @@ import {
     intsOf, lockRectInto, putLight,
 } from './structs.js';
 import { D3DDEVICE_CREATION_PARAMETERS64 } from '../d3d8/structs.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
  * What the readers answered before the staging buffer: a fresh array, its
@@ -71,37 +72,19 @@ test('each answer is an array of its own: the next read does not reach one kept'
         [1, 0, 0, 0]);
 });
 
-test('a dword field is written in place where the memory offers it, and as bytes otherwise', ()=>{
+test('a dword field is written as a dword stores it, modulo 2^32, a float by its bits', ()=>{
     const bytes = new Uint8Array(64);
-    /** @type {string[]} */
-    const paths = [];
-    const byBytes = {
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.slice(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>{
-            paths.push('bytes');
-            bytes.set(value, at);
-        },
-    };
-    const inPlace = {
-        ...byBytes,
-        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>{
-            paths.push('dword');
-            new DataView(bytes.buffer).setUint32(at, value, true);
-        },
-    };
+    const fields = createFields({ guest: portOver(bytes) });
     for (const value of [0, 1, 0x12345678, 0xffffffff, -1, -2, 2 ** 32 + 5, 1.75])
     {
         bytes.fill(0xcd);
-        createFields(byBytes).writeU32(8, value);
-        const expected = [...bytes];
-        bytes.fill(0xcd);
-        createFields(inPlace).writeU32(8, value);
-        assert.deepEqual([...bytes], expected, `the same four bytes for ${value}`);
+        fields.writeU32(8, value);
+        assert.equal(new DataView(bytes.buffer).getUint32(8, true), value >>> 0,
+            `the same four bytes for ${value}`);
+        assert.equal(bytes[7], 0xcd, 'nothing before it');
+        assert.equal(bytes[12], 0xcd, 'nothing after it');
     }
-    assert.deepEqual([...new Set(paths)], ['bytes', 'dword']);
-    // A float field is a dword with a float's bits, by either path.
-    createFields(inPlace).writeF32(16, 1.5);
+    fields.writeF32(16, 1.5);
     assert.equal(new DataView(bytes.buffer).getFloat32(16, true), 1.5);
 });
 
@@ -114,8 +97,18 @@ function recording(size = 1024){
     const bytes = new Uint8Array(size).fill(0xcd);
     /** @type {[number, number][]} */
     const writes = [];
+    const guest = portOver(bytes, {
+        writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>{
+            writes.push([at, value.length]);
+            bytes.set(value, at);
+        },
+        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>{
+            writes.push([at, 4]);
+            new DataView(bytes.buffer).setUint32(at, value >>> 0, true);
+        },
+    });
     return {
-        bytes, writes,
+        bytes, writes, guest,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.slice(at, at + length),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>{
@@ -181,13 +174,7 @@ test('floats and dwords are written as one block, however many', ()=>{
 test('a light is read as the fields read it, and the same dwords again are the same light', ()=>{
     const bytes = new Uint8Array(256);
     const view = new DataView(bytes.buffer);
-    const memory = {
-        /** @param {number} address @param {number} length */
-        readMemory: (address, length)=>bytes.slice(address, address + length),
-        /** @param {number} address */
-        readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
-    };
-    const fields = createFields(memory);
+    const fields = createFields({ guest: portOver(bytes) });
     const read = createLightReader(fields);
     const words = new Uint32Array(D3DLIGHT7.SIZE >>> 2);
     const floats = new Float32Array(words.buffer);
@@ -317,13 +304,13 @@ test('fields read and write a 64-bit program\'s memory past 4 GiB where it lies'
     const dwords = new Map([[0x120000010, 0xb000]]);
     /** @type {[number, number][]} */
     const writes = [];
-    const fields = createFields({
+    const fields = createFields({ guest: portOver(new Uint8Array(0), {
         readU32: (/** @type {number} */ at)=>dwords.get(at) ?? 0,
-        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>writes.push([at, value]),
-        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
+        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>void writes.push([at, value]),
+        readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
             new Uint8Array(length).fill(at >= 2 ** 32 ? 1 : 0),
-        writeMemory: (/** @type {number} */ at)=>writes.push([at, -1]),
-    });
+        writeBytes: (/** @type {number} */ at)=>void writes.push([at, -1]),
+    }) });
     assert.equal(fields.readU32(0x120000010), 0xb000);
     fields.writeU32(0x120000020, 7);
     assert.deepEqual(writes, [[0x120000020, 7]]);

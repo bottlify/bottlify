@@ -790,7 +790,7 @@ export function createOpengl(services){
      * than a copy, because every one of these is consumed before the handler
      * returns, and floats straight into the array through the port's
      * `f32s`. The result is always a fresh array -- a
-     * caller that keeps it (`glDeleteBuffersARB(readU32s(...))`) still gets
+     * caller that keeps it (`glDeleteBuffersARB(readTyped('ui', ...))`) still gets
      * one nothing else writes.
      *
      * @param {string} type
@@ -833,25 +833,6 @@ export function createOpengl(services){
         }
         return answerDataView;
     };
-
-    /** @param {number} address @param {readonly number[]} values */
-    const writeU32s = (address, values)=>{
-        const view = answerView(values.length * 4);
-        for (let index = 0; index < values.length; index++)
-        {
-            view.setUint32(index * 4, values[index] >>> 0, true);
-        }
-        guest.setBytes(wholeAddress(address), answerBytes.subarray(0, values.length * 4));
-    };
-
-    /** @param {number} address @param {number} count @returns {number[]} */
-    const readU32s = (address, count)=>readTyped('ui', address, count);
-    /** @param {number} address @param {number} count @returns {number[]} */
-    const readF32s = (address, count)=>readTyped('f', address, count);
-    /** @param {number} address @param {number} count @returns {number[]} */
-    const readF64s = (address, count)=>readTyped('d', address, count);
-    /** @param {number} address @param {number} count @returns {number[]} */
-    const readI32s = (address, count)=>readTyped('i', address, count);
 
     /** Reused decode targets for the two fixed-count float vectors below. */
     const floatScratch4 = new Float32Array(4);
@@ -919,7 +900,7 @@ export function createOpengl(services){
      *
      * @param {number} address @returns {string}
      */
-    const readCString = address=>new TextDecoder().decode(
+    const readName = address=>new TextDecoder().decode(
         readToTerminator(guest, address, 1, 256).bytes);
 
     /**
@@ -1407,7 +1388,7 @@ export function createOpengl(services){
         current()?.glTexGenfv(coord >>> 0, parameter >>> 0, [asDouble(low, high)]));
     implemented.glTexGendv = ([coord, parameter, address])=>answer(
         current()?.glTexGenfv(coord >>> 0, parameter >>> 0,
-            readF64s(address, (parameter >>> 0) === GL.TEXTURE_GEN_MODE ? 1 : 4)));
+            readTyped('d', address, (parameter >>> 0) === GL.TEXTURE_GEN_MODE ? 1 : 4)));
 
     /**
      * A typed getter pair: `glGetLightfv` and `glGetLightiv`, where the
@@ -1471,7 +1452,7 @@ export function createOpengl(services){
         {
             return 0;
         }
-        const wanted = readU32s(attributes, count | 0);
+        const wanted = readTyped('ui', attributes, count | 0);
         const format = PIXEL_FORMATS[(index | 0) - 1];
         const answers = wanted.map(attribute=>(attribute === WGL.NUMBER_PIXEL_FORMATS_ARB
             ? PIXEL_FORMATS.length
@@ -1684,7 +1665,7 @@ export function createOpengl(services){
             {
                 return 0;
             }
-            const wanted = readCString(name);
+            const wanted = readName(name);
             return wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
         },
 
@@ -1753,7 +1734,7 @@ export function createOpengl(services){
             const readPairs = (address, valueAt)=>{
                 for (let at = address >>> 0; at !== 0; at += 8)
                 {
-                    const [attribute] = readI32s(at, 1);
+                    const [attribute] = readTyped('i', at, 1);
                     if (attribute === 0)
                     {
                         break;
@@ -1761,8 +1742,8 @@ export function createOpengl(services){
                     pairs.push([attribute, valueAt(at + 4)]);
                 }
             };
-            readPairs(intAttributes, at=>readI32s(at, 1)[0]);
-            readPairs(floatAttributes, at=>readF32s(at, 1)[0]);
+            readPairs(intAttributes, at=>readTyped('i', at, 1)[0]);
+            readPairs(floatAttributes, at=>readTyped('f', at, 1)[0]);
             const { formats, unknown } = choosePixelFormatsARB(pairs);
             if (unknown.length > 0)
             {
@@ -1771,8 +1752,8 @@ export function createOpengl(services){
                 } are not known here and match every format`);
             }
             const found = formats.slice(0, maxFormats >>> 0);
-            writeU32s(out, found);
-            writeU32s(outCount, [found.length]);
+            guest.set32s(wholeAddress(out), found);
+            guest.set32s(wholeAddress(outCount), [found.length]);
             return 1;
         },
 
@@ -1871,7 +1852,7 @@ export function createOpengl(services){
         glColorMaterial: ([face, mode])=>
             answer(current()?.glColorMaterial(face >>> 0, mode >>> 0)),
         glClipPlane: ([plane, equation])=>
-            answer(current()?.glClipPlane(plane >>> 0, readF64s(equation, 4))),
+            answer(current()?.glClipPlane(plane >>> 0, readTyped('d', equation, 4))),
 
         // --- the matrix stacks ---
 
@@ -1881,10 +1862,10 @@ export function createOpengl(services){
         glLoadIdentity: ()=>answer(current()?.glLoadIdentity()),
         glLoadMatrixf: ([m])=>answer(
             current()?.glLoadMatrixf(readF32Vector(m, floatScratch16))),
-        glLoadMatrixd: ([m])=>answer(current()?.glLoadMatrixf(readF64s(m, 16))),
+        glLoadMatrixd: ([m])=>answer(current()?.glLoadMatrixf(readTyped('d', m, 16))),
         glMultMatrixf: ([m])=>answer(
             current()?.glMultMatrixf(readF32Vector(m, floatScratch16))),
-        glMultMatrixd: ([m])=>answer(current()?.glMultMatrixf(readF64s(m, 16))),
+        glMultMatrixd: ([m])=>answer(current()?.glMultMatrixf(readTyped('d', m, 16))),
         glTranslatef: ([x, y, z])=>
             answer(current()?.glTranslatef(asFloat(x), asFloat(y), asFloat(z))),
         glTranslated: a=>answer(current()?.glTranslatef(
@@ -1911,16 +1892,16 @@ export function createOpengl(services){
             const names = context.glGenTextures(count | 0);
             if (names.length > 0 && (out >>> 0) !== 0)
             {
-                writeU32s(out, names);
+                guest.set32s(wholeAddress(out), names);
             }
         }),
         glDeleteTextures: ([count, list])=>answer(current()?.glDeleteTextures(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readU32s(list, count | 0) : [])),
+            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : [])),
         glBindTexture: ([target, name])=>
             answer(current()?.glBindTexture(target >>> 0, name >>> 0)),
         glIsTexture: ([name])=>current()?.glIsTexture(name >>> 0) ?? GL.FALSE,
         glAreTexturesResident: ([count, list, out])=>call(context=>{
-            const names = (count | 0) > 0 ? readU32s(list, count | 0) : [];
+            const names = (count | 0) > 0 ? readTyped('ui', list, count | 0) : [];
             const all = context.glAreTexturesResident(names);
             if (all === GL.TRUE && (out >>> 0) !== 0)
             {
@@ -1930,7 +1911,7 @@ export function createOpengl(services){
         }),
         glPrioritizeTextures: ([count, list, priorities])=>answer(
             current()?.glPrioritizeTextures(
-                readU32s(list, count | 0), readF32s(priorities, count | 0))),
+                readTyped('ui', list, count | 0), readTyped('f', priorities, count | 0))),
         glTexImage2D: a=>answer(current()?.glTexImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] >>> 0,
             a[8] >>> 0)),
@@ -2012,10 +1993,10 @@ export function createOpengl(services){
             answer(current()?.glEdgeFlag(guest.view(wholeAddress(address), 1)[0])),
         glFogCoordfEXT: ([coord])=>answer(current()?.glFogCoordfEXT(asFloat(coord))),
         glFogCoordfvEXT: ([address])=>
-            answer(current()?.glFogCoordfEXT(readF32s(address, 1)[0])),
+            answer(current()?.glFogCoordfEXT(readTyped('f', address, 1)[0])),
         glFogCoorddEXT: ([low, high])=>answer(current()?.glFogCoordfEXT(asDouble(low, high))),
         glFogCoorddvEXT: ([address])=>
-            answer(current()?.glFogCoordfEXT(readF64s(address, 1)[0])),
+            answer(current()?.glFogCoordfEXT(readTyped('d', address, 1)[0])),
 
         // --- vertex arrays ---
 
@@ -2057,11 +2038,11 @@ export function createOpengl(services){
             const names = context.glGenBuffersARB(count | 0);
             if (names.length > 0 && (out >>> 0) !== 0)
             {
-                writeU32s(out, names);
+                guest.set32s(wholeAddress(out), names);
             }
         }),
         glDeleteBuffersARB: ([count, list])=>answer(current()?.glDeleteBuffersARB(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readU32s(list, count | 0) : [])),
+            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : [])),
         glBindBufferARB: ([target, name])=>
             answer(current()?.glBindBufferARB(target >>> 0, name >>> 0)),
         glIsBufferARB: ([name])=>current()?.glIsBufferARB(name >>> 0) ?? GL.FALSE,
@@ -2083,11 +2064,11 @@ export function createOpengl(services){
             const names = context.glGenProgramsARB(count | 0);
             if (names.length > 0 && (out >>> 0) !== 0)
             {
-                writeU32s(out, names);
+                guest.set32s(wholeAddress(out), names);
             }
         }),
         glDeleteProgramsARB: ([count, list])=>answer(current()?.glDeleteProgramsARB(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readU32s(list, count | 0) : [])),
+            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : [])),
         glIsProgramARB: ([name])=>current()?.glIsProgramARB(name >>> 0) ?? GL.FALSE,
         glBindProgramARB: ([target, name])=>
             answer(current()?.glBindProgramARB(target >>> 0, name >>> 0)),
@@ -2105,7 +2086,8 @@ export function createOpengl(services){
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),
                 asDouble(a[8], a[9])])),
         glProgramEnvParameter4dvARB: ([target, index, address])=>answer(
-            current()?.glProgramEnvParameter4fARB(target >>> 0, index >>> 0, readF64s(address, 4))),
+            current()?.glProgramEnvParameter4fARB(
+                target >>> 0, index >>> 0, readTyped('d', address, 4))),
         glProgramLocalParameter4fARB: ([target, index, x, y, z, w])=>answer(
             current()?.glProgramLocalParameter4fARB(target >>> 0, index >>> 0,
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
@@ -2118,7 +2100,7 @@ export function createOpengl(services){
                 asDouble(a[8], a[9])])),
         glProgramLocalParameter4dvARB: ([target, index, address])=>answer(
             current()?.glProgramLocalParameter4fARB(target >>> 0, index >>> 0,
-                readF64s(address, 4))),
+                readTyped('d', address, 4))),
 
         glGetProgramEnvParameterfvARB: ([target, index, out])=>call(context=>writeQuery(
             out, context.glGetProgramEnvParameterfvARB(target >>> 0, index >>> 0), 'float')),
@@ -2182,9 +2164,9 @@ export function createOpengl(services){
     };
     Object.assign(implemented, handlers);
     Object.assign(implemented, laterEntryPoints({
-        current, call, answer, readTyped, writeU32s, writeQuery,
+        current, call, answer, readTyped, writeQuery,
         guest,
-        readName: readCString,
+        readName,
         readText: address=>{
             const bytes = readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes;
             let text = '';
@@ -2197,7 +2179,7 @@ export function createOpengl(services){
     }));
     Object.assign(implemented, legacyEntryPoints({ current, answer, readTyped }));
     const debug = debugEntryPoints({
-        current, call, answer, readTyped, writeU32s,
+        current, call, answer, readTyped,
         guest,
         readText: address=>new TextDecoder('latin1').decode(
             readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes),
