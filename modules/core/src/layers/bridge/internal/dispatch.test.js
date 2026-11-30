@@ -1994,6 +1994,20 @@ test('an undeclared address past 4 GiB a handler takes as its low dword is a los
             + ' ones, a half read whole and one declared are none');
     });
 
+test('an address cut after a float is a loss: the float\'s own dword alone is skipped',
+    ()=>{
+        /** @type {string[][]} */
+        const said = [];
+        const { dispatcher } = machine64({
+            registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0n, r9: 0n },
+            divergence: (api, detail, kind)=>said.push([api, detail, kind ?? '']) });
+        dispatcher.register(1, { name: 'X!AfterFloat', ...STDCALL, argBytes: 8,
+            floats: { 0: 'f32' }, handler: ()=>0 });
+        dispatcher.dispatch(1);
+        assert.deepEqual(said, [['X!AfterFloat', 'argument 1, 0x120000000, an address past'
+            + ' 4 GiB taken as its low dword', 'loss']]);
+    });
+
 test('a call that waits says whether its answer is an address, for the resume to widen it', ()=>{
     // An allocation that waits (a file mapped once its blocks are fetched):
     // the answer comes after the dispatcher has gone on, and RAX must take it

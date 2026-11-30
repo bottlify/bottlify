@@ -1,0 +1,204 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * An x86-64 call's arguments decoded by their declared kind, one parameter at
+ * a time, into what every handler takes: the dwords of the 32-bit signature
+ * (`args`) and each slot's high dword beside its first (`args.high`).
+ *
+ * A function's declaration says what its arguments are beyond a dword
+ * (`quadwords`, `floats`, `structs`, `addresses`, `sizes`; the last from the
+ * signature comments, system/signature.js); `argumentPlan` turns it into one
+ * kind per x64 slot once, at registration, and `readLongArguments` reads each
+ * slot as its kind reads: the one place a 64-bit argument is decoded, which
+ * the dispatcher, and every test that calls a handler as a 64-bit caller does,
+ * goes through.
+ */
+
+/**
+ * The kinds a slot is read as. `WORD` is a dword the declaration says nothing
+ * more of: its slot's low dword with its sign, the high one beside it.
+ */
+export const ArgumentKind = Object.freeze({
+    WORD: 0,
+    /** An address: whole where its high half names one past 4 GiB. */
+    PTR: 1,
+    /** An unsigned pointer-sized size: the largest dword where it is past one. */
+    SIZE: 2,
+    /** Eight bytes in one slot - an integer or a structure that small: two dwords. */
+    QUAD: 3,
+    F32: 4,
+    F64: 5,
+    /** A structure wider than eight bytes: the slot points at the caller's copy. */
+    STRUCT: 6,
+});
+
+/**
+ * A function's slots, in order: each one's kind, the first of its dwords in
+ * the 32-bit signature, and how many those are.
+ *
+ * @typedef {{ kinds: Uint8Array, word: Uint16Array, words: Uint8Array,
+ *     count: number }} ArgumentPlan
+ */
+
+/**
+ * What a function declares of its arguments (`HostFunction`), its dwords the
+ * 32-bit signature's count.
+ *
+ * @typedef {{ quadwords?: number[] | null, floats?: Record<number, 'f32' | 'f64'> | null,
+ *     structs?: Record<number, number> | null, addresses?: number[] | null,
+ *     sizes?: number[] | null }} Declared
+ */
+
+/**
+ * The slots of a signature of `count` dwords, by what it declares: a
+ * quadword or a double one slot of two dwords, a structure one slot holding a
+ * pointer to it, any other dword a slot of its own.
+ *
+ * @param {number} count @param {Declared} declared
+ * @returns {ArgumentPlan}
+ */
+export function argumentPlan(count, declared){
+    const { quadwords, floats, structs, addresses, sizes } = declared;
+    /** @type {number[][]} */
+    const slots = [];
+    for (let word = 0; word < count;)
+    {
+        const float = floats?.[word];
+        const struct = structs?.[word];
+        const [kind, words] = struct !== undefined ? [ArgumentKind.STRUCT, struct]
+            : float === 'f64' ? [ArgumentKind.F64, 2]
+                : float === 'f32' ? [ArgumentKind.F32, 1]
+                    : quadwords?.includes(word) ? [ArgumentKind.QUAD, 2]
+                        : addresses?.includes(word) ? [ArgumentKind.PTR, 1]
+                            : sizes?.includes(word) ? [ArgumentKind.SIZE, 1]
+                                : [ArgumentKind.WORD, 1];
+        slots.push([kind, word, words]);
+        word += words;
+    }
+    return {
+        kinds: Uint8Array.from(slots, slot=>slot[0]),
+        word: Uint16Array.from(slots, slot=>slot[1]),
+        words: Uint8Array.from(slots, slot=>slot[2]),
+        count,
+    };
+}
+
+/** The high halves an address can have: user space ends below 2^53 (and Windows' below 2^47). */
+export const ADDRESS_HIGH = 2 ** 21;
+
+/**
+ * Where an x86-64 call's first four arguments are when the trap reads them:
+ * RCX, RDX -- which the stub keeps in R11 before it spends DX -- R8 and R9.
+ */
+const REGISTERS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
+
+/**
+ * An address as a slot holds it: whole where its high half names one past
+ * 4 GiB, its low dword where the high half is zero, a sign's ones or an
+ * integer's leftover - what every handler has always had.
+ *
+ * @param {number} low @param {number} high
+ */
+const addressOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH
+    ? high * 2 ** 32 + (low >>> 0) : low | 0);
+
+/**
+ * A pointer the bridge follows itself, unsigned: whole past 4 GiB as
+ * `addressOf` takes one.
+ *
+ * @param {number} low  unsigned @param {number} high
+ */
+const pointerOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH ? high * 2 ** 32 + low : low);
+
+/**
+ * Reads an x86-64 call's arguments as the x64 convention passes them - the
+ * first four slots in RCX, RDX (kept in R11), R8 and R9, a float among them in
+ * its XMM register, the rest on the stack past the return address and the 32
+ * bytes of home space - each slot by its kind (`argumentPlan`), into `args`
+ * and its high dwords into `high`. An XMM register and a structure's copy
+ * leave `high` as it was: they have no general register's high half.
+ *
+ * @param {ArgumentPlan} plan
+ * @param {{ readReg64(name: string): bigint, readXmm(index: number): ArrayLike<number> }} cpu
+ * @param {{ readU32(address: number): number }} memory
+ * @param {number} rsp  the trap's RSP, its return address there
+ * @param {number[]} args @param {number[]} high
+ */
+export function readLongArguments(plan, cpu, memory, rsp, args, high){
+    const { kinds, word: first, words: sizes, count } = plan;
+    for (let slot = 0; slot < kinds.length; slot++)
+    {
+        const kind = kinds[slot];
+        const word = first[slot];
+        const words = sizes[slot];
+        const stack = rsp + 8 + 0x20 + (slot - 4) * 8;
+        if (kind === ArgumentKind.STRUCT)
+        {
+            // The caller's copy, wherever its address is: a stack lies below
+            // 4 GiB, and a copy the caller keeps past it is read there.
+            const value = slot < 4 ? cpu.readReg64(REGISTERS[slot]) : null;
+            const at = value !== null
+                ? pointerOf(Number(BigInt.asUintN(32, value)),
+                    Number(BigInt.asUintN(32, value >> 32n)))
+                : pointerOf(memory.readU32(stack) >>> 0, memory.readU32(stack + 4) >>> 0);
+            for (let k = 0; k < words && word + k < count; k++)
+            {
+                args[word + k] = at === 0 ? 0 : memory.readU32(at + k * 4) | 0;
+            }
+            continue;
+        }
+        let low;
+        let upper;
+        if (slot < 4 && (kind === ArgumentKind.F32 || kind === ArgumentKind.F64))
+        {
+            const lanes = cpu.readXmm(slot);
+            args[word] = lanes[0] | 0;
+            if (words === 2 && word + 1 < count)
+            {
+                args[word + 1] = lanes[1] | 0;
+            }
+            continue;
+        }
+        if (slot < 4)
+        {
+            const value = cpu.readReg64(REGISTERS[slot]);
+            low = Number(BigInt.asIntN(32, value));
+            upper = Number(BigInt.asUintN(32, value >> 32n));
+        }
+        else
+        {
+            low = memory.readU32(stack) | 0;
+            upper = memory.readU32(stack + 4) >>> 0;
+        }
+        high[word] = upper;
+        args[word] = kind === ArgumentKind.PTR ? addressOf(low, upper)
+            // A size past a dword is the largest one: a handler clamps, never wraps.
+            : kind === ArgumentKind.SIZE && upper !== 0 ? -1 : low;
+        if (words === 2 && word + 1 < count)
+        {
+            args[word + 1] = upper | 0;
+        }
+    }
+}
+
+/**
+ * Makes each declared address argument whole where its high half names an
+ * address past 4 GiB: for a caller that lays out `args` and `high` itself, as
+ * a test that calls a handler as a 64-bit caller does.
+ *
+ * @param {number[] | null} addresses @param {any[]} args @param {number[]} high
+ */
+export const wholeAddresses = (addresses, args, high)=>{
+    for (const at of addresses ?? [])
+    {
+        const upper = high[at];
+        if (upper !== 0 && upper < ADDRESS_HIGH)
+        {
+            args[at] = upper * 2 ** 32 + (args[at] >>> 0);
+        }
+    }
+};

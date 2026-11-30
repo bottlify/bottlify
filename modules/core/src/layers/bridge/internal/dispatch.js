@@ -5,6 +5,7 @@
  */
 
 import { calleeCleanup, registerArgumentCount } from './conventions.js';
+import { ADDRESS_HIGH, ArgumentKind, argumentPlan, readLongArguments } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 
@@ -147,9 +148,8 @@ import { isDriven } from './drive.js';
  * @property {number[] | null} addresses  Of `fn`, checked; null for none.
  * @property {number[] | null} sizes  Of `fn`, checked; null for none.
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
- * @property {LongSlot[] | null} longSlots  Where each x64 slot's argument goes
- *     in `args`, for a function with quadwords or floating-point arguments;
- *     null when every slot is one dword.
+ * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
+ *     dwords of `args` it fills (`argumentPlan`).
  * @property {number[] | null} highs  A 64-bit call's high halves, by dword (`args.high`).
  * @property {Set<number> | null} cutSkip  Its dwords that are no address of their own
  *     (`skippedWords`), made at its first watched call.
@@ -304,45 +304,6 @@ const estimatedMs = (ms, timed, calls)=>(timed === 0 ? null : ms * calls / timed
 const CALLERS_KEPT = 64;
 
 /**
- * Where an x86-64 call's first four arguments are when the trap reads them:
- * RCX, RDX -- which the stub keeps in R11 before it spends DX -- R8 and R9.
- */
-const LONG_ARGUMENT_REGISTERS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
-
-/**
- * One x64 argument slot of a function: the first of its dwords in the 32-bit
- * signature, how many it is there, whether an XMM register carries it when it
- * is among the first four, and whether it is a pointer to a structure the
- * signature has inline (`ref`).
- *
- * @typedef {{ word: number, words: number, xmm: boolean, ref: boolean }} LongSlot
- */
-
-/**
- * The x64 slots of a signature of `count` dwords: one per argument, an
- * argument of two dwords -- a quadword or a double -- one slot, and a
- * structure passed by value one slot holding a pointer to it.
- *
- * @param {number} count @param {number[] | null} quadwords
- * @param {Record<number, 'f32' | 'f64'> | null} floats
- * @param {Record<number, number> | null} [structs]
- * @returns {LongSlot[]}
- */
-const longSlotsOf = (count, quadwords, floats, structs = null)=>{
-    /** @type {LongSlot[]} */
-    const slots = [];
-    for (let word = 0; word < count;)
-    {
-        const kind = floats?.[word];
-        const struct = structs?.[word];
-        const words = struct ?? (quadwords?.includes(word) || kind === 'f64' ? 2 : 1);
-        slots.push({ word, words, xmm: kind !== undefined, ref: struct !== undefined });
-        word += words;
-    }
-    return slots;
-};
-
-/**
  * A function's sampled frame chains as text and counts: "0xA<0xB", the first
  * return address alone where the chain had one, "" where it had none.
  *
@@ -353,62 +314,27 @@ const chainCounts = chains=>[...chains].flatMap(([first, below])=>[...below].map
     ([second, count])=>/** @type {[string, number]} */ ([first === 0 ? ''
         : `0x${first.toString(16)}${second === 0 ? '' : `<0x${second.toString(16)}`}`, count])));
 
-/** The high halves an address can have: user space ends below 2^53 (and Windows' below 2^47). */
-const ADDRESS_HIGH = 2 ** 21;
-
 /**
- * Makes each declared address argument whole where its high half names an
- * address past 4 GiB (`Entry.addresses`): any other - zero, a sign's ones, an
- * integer's leftover - leaves the dword as every handler has always had it.
- *
- * @param {number[] | null} addresses @param {any[]} args @param {number[]} high
- */
-export const wholeAddresses = (addresses, args, high)=>{
-    if (addresses === null)
-    {
-        return;
-    }
-    for (let i = 0; i < addresses.length; i++)
-    {
-        const at = addresses[i];
-        const upper = high[at];
-        if (upper !== 0 && upper < ADDRESS_HIGH)
-        {
-            args[at] = upper * 2 ** 32 + (args[at] >>> 0);
-        }
-    }
-};
-
-/**
- * The dwords of a 64-bit call that are not an address in their own slot: the
- * declared addresses and sizes, and a quadword's, a float's or a structure's
- * slot, which hold their high half or their bits as their own.
+ * The dwords of a 64-bit call that are not an address in their own slot: every
+ * dword of a slot declared as more than a dword - an address or a size read
+ * as one, a quadword's, a float's or a structure's, which hold their high half
+ * or their bits as their own. The slot after one is its own.
  *
  * @param {Entry} entry
  * @returns {Set<number>}
  */
-const skippedWords = entry=>new Set([...entry.addresses ?? [], ...entry.sizes ?? [],
-    ...(entry.longSlots ?? []).filter(slot=>slot.words !== 1 || slot.xmm || slot.ref)
-        .flatMap(slot=>[slot.word, slot.word + 1])]);
-
-/**
- * Makes each declared size argument the largest dword where a 64-bit caller's
- * is past one (`HostFunction.sizes`).
- *
- * @param {number[] | null} sizes @param {any[]} args @param {number[]} high
- */
-const largestSizes = (sizes, args, high)=>{
-    if (sizes === null)
+const skippedWords = entry=>{
+    const { kinds, word, words } = entry.plan;
+    /** @type {Set<number>} */
+    const skipped = new Set();
+    for (let slot = 0; slot < kinds.length; slot++)
     {
-        return;
-    }
-    for (let i = 0; i < sizes.length; i++)
-    {
-        if (high[sizes[i]] !== 0)
+        for (let k = 0; kinds[slot] !== ArgumentKind.WORD && k < words[slot]; k++)
         {
-            args[sizes[i]] = -1;
+            skipped.add(word[slot] + k);
         }
     }
+    return skipped;
 };
 
 /**
@@ -1219,86 +1145,10 @@ class Dispatcher {
      */
     readLongCall(entry, rsp){
         const args = entry.args;
-        const count = entry.registerArgs + entry.stackWords;
-        const registers = LONG_ARGUMENT_REGISTERS;
-        const slots = entry.longSlots;
-        const high = entry.highs ??= argumentArray(count);
+        const high = entry.highs ??= argumentArray(entry.plan.count);
         /** @type {any} */ (args).high = high;
-        if (slots === null)
-        {
-            for (let i = 0; i < count; i++)
-            {
-                if (i < 4)
-                {
-                    const whole = this.cpu.readReg64(registers[i]);
-                    args[i] = Number(BigInt.asIntN(32, whole));
-                    high[i] = Number(BigInt.asUintN(32, whole >> 32n));
-                }
-                else
-                {
-                    const at = rsp + 8 + 0x20 + (i - 4) * 8;
-                    args[i] = this.memory.readU32(at) | 0;
-                    high[i] = this.memory.readU32(at + 4) >>> 0;
-                }
-            }
-            wholeAddresses(entry.addresses, args, high);
-            largestSizes(entry.sizes, args, high);
-            this.watchCut(entry, args, high, count);
-            return this.longReturn(rsp);
-        }
-        // An argument the signature counts as two dwords is one slot here,
-        // both its halves: the slots after it come one earlier. A float or a
-        // double among the first four is in the XMM register of its slot, and
-        // on the stack past them as any other slot is.
-        for (let slot = 0; slot < slots.length; slot++)
-        {
-            const { word, words, xmm, ref } = slots[slot];
-            if (ref)
-            {
-                // A structure passed by value: the slot is a pointer to the
-                // caller's copy, whose dwords the 32-bit signature has inline.
-                const at = slot < 4
-                    ? Number(BigInt.asUintN(32, this.cpu.readReg64(registers[slot])))
-                    : this.memory.readU32(rsp + 8 + 0x20 + (slot - 4) * 8) >>> 0;
-                for (let k = 0; k < words && word + k < count; k++)
-                {
-                    args[word + k] = at === 0 ? 0 : this.memory.readU32(at + k * 4) | 0;
-                }
-                continue;
-            }
-            if (slot >= 4)
-            {
-                const at = rsp + 8 + 0x20 + (slot - 4) * 8;
-                args[word] = this.memory.readU32(at) | 0;
-                high[word] = this.memory.readU32(at + 4) >>> 0;
-                if (words === 2 && word + 1 < count)
-                {
-                    args[word + 1] = this.memory.readU32(at + 4) | 0;
-                }
-            }
-            else if (xmm)
-            {
-                const lanes = this.cpu.readXmm(slot);
-                args[word] = lanes[0] | 0;
-                if (words === 2 && word + 1 < count)
-                {
-                    args[word + 1] = lanes[1] | 0;
-                }
-            }
-            else
-            {
-                const whole = this.cpu.readReg64(registers[slot]);
-                args[word] = Number(BigInt.asIntN(32, whole));
-                high[word] = Number(BigInt.asUintN(32, whole >> 32n));
-                if (words === 2 && word + 1 < count)
-                {
-                    args[word + 1] = Number(BigInt.asIntN(32, whole >> 32n));
-                }
-            }
-        }
-        wholeAddresses(entry.addresses, args, high);
-        largestSizes(entry.sizes, args, high);
-        this.watchCut(entry, args, high, count);
+        readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        this.watchCut(entry, args, high, entry.plan.count);
         return this.longReturn(rsp);
     }
 
@@ -2007,8 +1857,7 @@ class Dispatcher {
             addresses,
             sizes,
             zeroExtends: zeroExtendsOf(fn),
-            longSlots: quadwords || floats || structs
-                ? longSlotsOf(words, quadwords, floats, structs) : null,
+            plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,

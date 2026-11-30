@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSeh64 } from './seh64.js';
 import { createUnwinder } from './unwind.js';
-import { wholeAddresses } from '../../bridge/internal/dispatch.js';
+import { wholeAddresses } from '../../bridge/internal/arguments.js';
 import { declareAddresses } from '../common/pointers.js';
 import { POINTER_ARGUMENTS } from '../common/pointer-arguments.js';
 

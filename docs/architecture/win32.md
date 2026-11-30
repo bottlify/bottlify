@@ -85,7 +85,7 @@ There every argument is one slot (RCX, RDX, R8, R9, then the stack), so an argum
 dword says so in its table entry, by the dword it starts at: `quadwords` for an eight-byte integer or
 a POINT by value (two dwords here, one slot there), `floats` for a float or a double (an XMM
 register among the first four), `structs` for a structure wider than eight bytes by value, a GUID or
-a VARIANT (a pointer to the caller's copy there). `IStream::Seek` is
+a VARIANT (a pointer to the caller's copy there, read where it lies, past 4 GiB too). One decode reads a 64-bit call by these kinds, a slot at a time, for the dispatcher and for every test that calls a handler as a 64-bit caller ([`bridge/internal/arguments.js`](../../modules/core/src/layers/bridge/internal/arguments.js)); its gate holds it to the decode it replaced on seeded registers and stacks. `IStream::Seek` is
 `{ name: 'Seek', argBytes: 20, quadwords: [1] }`, counting `this` as 0. `npm run check:boundaries`
 runs `tools/checks/check-wide-arguments.mjs`, which holds each entry to the signature comment
 above it.
