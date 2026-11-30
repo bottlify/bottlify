@@ -105,7 +105,7 @@ event, an error. Neither stops the program.
 - An import nothing implements returns 0 when its argument size is known (a decorated name, a cdecl
   library, a library the program brought). Otherwise the program stops with `unimplemented import`
   and the function's name.
-- The run's memory is one account, bounded by `machineMemory` where it is named
+- The run's memory is one account, bounded by `machineMemory` where it is named, otherwise by the bottle's RAM (`memorySize`); a 32-bit process's memory never grows past that RAM plus the engine's own range, and a commit past it fails with `ERROR_COMMITMENT_LIMIT`
   ([configuration.md](../configuration.md#memory-zones)). Not every pool of the engine's own heaps
   is in it yet: the zones' table names each, by its bytes or `not measured`, under `notAccounted`.
 

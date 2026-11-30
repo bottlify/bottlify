@@ -1288,3 +1288,16 @@ test('a held page the program closes stays closed when the hold ends, and a hold
     held.runSlice(100);
     assert.equal(held.fault()?.address, 0x100010);
 });
+
+test('a 32-bit memory\'s maximum is the RAM and the engine\'s area, not the 2 GiB window; a'
+    + ' commit past it is refused', ()=>{
+    const MIB = 1 << 20;
+    const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB };
+    const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
+    assert.equal(h.growing(), true);
+    const top = h.growTo(2 ** 31);
+    assert.ok(top <= 512 * MIB + 28 * MIB, `the memory grew to ${top}, past the RAM and the area`);
+    assert.equal(top, 512 * MIB, 'a power of two under RAM + area, the wrap mask\'s');
+    assert.ok(h.growTo(512 * MIB + 1) < 512 * MIB + 1, 'a reach past the RAM is refused');
+    assert.ok(h.ramView().buffer.byteLength <= 512 * MIB + 28 * MIB + 0x20000);
+});

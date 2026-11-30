@@ -2887,3 +2887,12 @@ test('of the large spans the lowest is handed out first, whatever their sizes', 
         `blocks from the bottom while the span below has room: 0x${small.toString(16)},`
         + ` 0x${large.toString(16)}`);
 });
+
+test('GlobalMemoryStatusEx answers the bottle RAM as ullTotalPhys', ()=>{
+    const host = { ...fakeHost(ARENA), physicalMemory: 512 * 1024 * 1024 };
+    const fns = createHeapFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    view.setUint32(0x100, 64, true);
+    assert.equal(fns.GlobalMemoryStatusEx.handler([0x100]), 1);
+    assert.equal(view.getBigUint64(0x108, true), 512n * 1024n * 1024n);
+});
