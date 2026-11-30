@@ -968,13 +968,13 @@ function describeCork(cork, say){
         + ' a turn later');
     if (cork.store)
     {
-        // The store's opening: what it found, what it kept, what the cap left out.
-        const { opened: o, records, bytes } = cork.store;
+        // The store's records, bodies of the run's cache: what it opened with and counted.
+        const { opened: o, records, bytes, hits, misses, refused, unreadable, brokenBy }
+            = cork.store;
         const mb = (/** @type {number} */ n)=>(n / 1048576).toFixed(0);
         say(`    store: ${records} records, ${mb(bytes)} MB; opened with ${o.records} records,`
-            + ` ${mb(o.bytes)} MB, kept ${o.kept} (${mb(o.keptBytes)} MB), ${mb(o.overCap)} MB past`
-            + ` the cap, ${o.orphans} regions without their module,`
-            + ` ${o.compacted ? 'copied' : 'not copied'} in ${o.ms.toFixed(0)} ms;`
+            + ` ${o.warmed} raised ahead; ${hits} hits, ${misses} misses, ${refused} refused for`
+            + ` room, ${unreadable} unreadable${brokenBy ? `, broken by ${brokenBy}` : ''};`
             + ` this run emitted ${mb(cork.moduleBytes ?? 0)} MB of modules`);
     }
     if (cork.staleRegions)
