@@ -6,7 +6,8 @@
 
 /**
  * What the page sends the engine, through a ring rather than the event loop:
- * the inbound channel with `concurrency` above 1.
+ * the inbound channel, read between turns with `concurrency` above 1 and as
+ * its bell moves the signal word otherwise.
  *
  * A message posted to a worker is delivered only when the worker returns to
  * its event loop, so a thread running a program has had to give itself away
@@ -324,6 +325,8 @@ export function createInboundReader(memory, receive){
         bell: ring.bell,
         /** Ends the ring: the page's writes after it go nowhere, and its reader is rung. */
         close: ()=>ring.close(),
+        /** Whether either side ended the ring. */
+        closed: ()=>ring.closed(),
         /** @returns {number} how many messages there were */
         drain: ()=>ring.drain(bytes=>receive(decodeInbound(bytes))),
     };
