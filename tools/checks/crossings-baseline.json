@@ -60,6 +60,23 @@
     "reason": "the one 'open' message to the graphics worker"
    }
   },
+  "core/src/host/inbound.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per input or visibility message: ring record encoded as JSON"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per inbound ring record on drain"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   }
+  },
   "core/src/host/keeper.js": {
    "postMessage": {
     "count": 5,
