@@ -1,6 +1,6 @@
 # One machine: RAM and a page file, as Windows has
 
-Status: plan, no code. 2026-11-30, rewritten after the owner's review the same day (the first
+Status: plan, partly done. 2026-12-01 (MMU), 2026-11-30, rewritten after the owner's review the same day (the first
 version carved a separate "shell region" out of the buffer - wrong: Windows has no such region).
 Numbers marked *measured* are Doom 3 in Chrome, bottle 512 MB, hot = private working set; the rest
 are not measured.
@@ -67,13 +67,40 @@ This is also why "RAM = the keeper's own segments" is worse: each segment is a s
 4. The launcher passing the bottle as the RAM (`memorySize` and `machineMemory`) and the page file's
    size.
 
+## The MMU (owner's decision, 2026-12-01)
+
+A guest address is today an offset in the guest memory, so the memory must reach the highest address
+a program uses, and programs place them widely (DLLs at fixed bases, `MEM_TOP_DOWN`, sparse reserves,
+4 GB for a large-address-aware one). A browser reserves the whole maximum (an iPhone's Safari refused
+2 GiB, then a 16 MiB segment beside 1 GiB), so the RAM cannot be the bottle without translating
+addresses. The machine gets an MMU: a page table (64 KiB frames, one u32 each, 256 KiB for 4 GiB)
+maps a virtual frame to a physical one in the RAM; the RAM is exactly the bottle, the address space is
+Windows's, a page paged in lands in any free frame, and one physical frame may be mapped twice (a
+section viewed twice, a file-cache body mapped into the program without a copy).
+
+Cost, measured with cork's stand in the browser (Chrome 158, macOS, 12 cores, 32 GiB; 5 runs of 7
+rounds; base 7aa21ddb6; probes on a throwaway branch, not in the tree):
+- every access through the table (shift, mask, load, add; probe f812f6628): 1.2x the base's time
+  typically, up to 1.6x (vcall-x87 1.64, str-x87 1.48, sort-x87 1.39-1.49, tree-x64 1.46-1.63);
+- one add an access, the delta loaded once a region (the lower bound; probe 05d809431): 0.97-1.15x
+  (str 1.08-1.12, vcall 1.07-1.15, crc 1.06-1.13, game 1.04-1.08, the rest within 1.06), owner:
+  "terpimo" - accepted for every program.
+
+The real cost lies between: a group of accesses off one register (a frame, a struct, an array; cork's
+access groups, `emit/memory.js`) translates once at its check and adds a delta at each access; an
+access no group takes (a pointer chased) looks the table up itself. Reads are untested today and take
+no group, so the work in cork is: groups for reads, the delta at a group's check (a window whose two
+frames are not adjacent physically takes the per-access path, as a flagged window does now), the
+lookup on the rest, and the far table of 64-bit windows folded into the same table.
+
 ## What to do, in order
 
 | # | Where | Task |
 | --- | --- | --- |
 | 1 | core | Done 2026-11-30 (0346423): inventory of every buffer site and `check-machine-buffer` (baseline only shrinks). |
 | 2 | core + launcher | The RAM is the bottle: guest memory `maximum` = bottle (round to 64 KiB), never the guest ceiling; the run account's limit = bottle; the launcher passes both. The program's address space above the RAM stays reserved-not-backed (`VirtualAlloc` refuses commit past RAM + page file as Windows does). |
-| 3 | Cellar | The pager: a page table in a region of the given memory, page states and a clock, `evict(page)` writing to the keeper's cold disk, `pageIn(page)` reading back, both keyed by page number; no memory of its own. Tests in Cellar with a plain shared memory. |
+| 2b | cork | The MMU above: read groups, a delta per group, the lookup elsewhere, one table for 32 and 64 bits; gated against the identity table (seeded programs down both, as the access groups' gate), measured on the stand at 32 and 64 bits against the lower bound. Then the memory's `maximum` is the RAM. |
+| 3 | Cellar | Done in Cellar `dev` (1.2, not released): the keeper inside one given memory (arena, index, segments, `{ memory, root }` to a thread), `evict` / `evictAll` / `restore` / `drop`. Open there: the account in the memory, the SAB-count test, docs, `segmentAlign`. |
 | 4 | core (cpu, memory) | Program pages under the pager: a cold page closed with cork's page flags, a fault on it pages it in (synchronous, on the faulting thread, as GLDRIVER's held pages wait); VirtualAlloc/commit take pages from the pager; free returns them. |
 | 5 | core (kernel) | The kernel pool: one allocator over pages of the RAM in the kernel half; move every baselined site of plan inventory task 6 (rings, links, journals, tables, bells, window cells, the scheduler's table, file-sharing table) onto it. The validator's baseline shrinks with each. |
 | 6 | core (filesystem, cpu) | The file cache in RAM pages: bundle blocks and file reads as pages of the RAM (clean, dropped not paged out); the translation store's records as file data read on demand, not held. The run cache's own segments and its 224 MiB limit go. |
