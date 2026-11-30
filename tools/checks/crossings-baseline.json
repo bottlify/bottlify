@@ -118,8 +118,8 @@
    },
    "postMessage": {
     "count": 4,
-    "repeating": 3,
-    "reason": "per frame sent, per message through bind senders; close at teardown"
+    "repeating": 1,
+    "reason": "per region compiled for the run's store: a compiled WebAssembly.Module only a message carries (store-link post); once each: a frame memory, close, exited"
    }
   },
   "core/src/host/remote.js": {
@@ -382,16 +382,16 @@
   },
   "core/src/layers/graphics/remote/connect.js": {
    "postMessage": {
-    "count": 9,
-    "repeating": 4,
-    "reason": "generic port wrapper, cache-join messages, per-frame 'shown' ack (K15c); the rest setup, start, memory growth"
+    "count": 8,
+    "repeating": 0,
+    "reason": "once each: a root and its port, the backend lent, the frame line given, frames as bytes asked, the guest's memory grown, a cache segment made or let go"
    }
   },
   "core/src/layers/graphics/remote/ring.js": {
    "postMessage": {
     "count": 1,
     "repeating": 1,
-    "reason": "MessageChannel yield per scheduler turn"
+    "reason": "per scheduler turn where there is no scheduler.yield: a message to this thread itself, to yield to its event loop - no other thread"
    }
   },
   "core/src/layers/graphics/remote/wire.js": {
@@ -403,9 +403,9 @@
   },
   "core/src/layers/graphics/remote/worker.js": {
    "postMessage": {
-    "count": 20,
-    "repeating": 3,
-    "reason": "per-frame 'frame' messages (K15c); the rest open, lost, refused, snap, dump, pick, captured"
+    "count": 19,
+    "repeating": 1,
+    "reason": "per picture frame: an ImageBitmap only a message carries (the worker drawing on a canvas the page transfers would end it - a browser's to verify); the rest once: open, lost, refused, unshown, a frame memory, snap, dump, pick, captured"
    }
   },
   "core/src/layers/graphics/vulkan/fixture.js": {

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { plainOf, sendFrames } from './process.worker.js';
 import { connectGraphicsWorker, portEnd } from '../layers/graphics/remote/connect.js';
+import { createFrameLine, openFrameLineIn } from '../layers/graphics/remote/frame-line.js';
 import { testCache } from '../layers/cache/testing.fixture.js';
 
 test('a report that cannot be read as data says why, rather than nothing', ()=>{
@@ -25,16 +26,19 @@ test('a report that cannot be read as data says why, rather than nothing', ()=>{
 });
 
 test('a process\'s frames are held in the run\'s cache, read in place by the run\'s thread, '
-    + 'and let go of as its answers come back; one with no room is said', async t=>{
+    + 'and let go of as its answers come back, none of them a message; one with no room is said',
+async t=>{
     const channel = new MessageChannel();
     /** @type {Uint8Array[]} */
     const written = [];
+    // WebGPU copies the data as the call is made: so does this.
+    /** @type {(texture: any, data: Uint8Array, layout: { offset: number,
+     *     bytesPerRow: number }, size: number[]) => void} */
+    const writeTexture = (_texture, data, layout, size)=>void written.push(
+        data.slice(layout.offset, layout.offset + layout.bytesPerRow * size[1]));
     const device = {
         createTexture: ()=>({ createView: ()=>({}), destroy: ()=>{} }),
-        // WebGPU copies the data as the call is made: so does this.
-        queue: { writeTexture: (/** @type {any} */ _texture, /** @type {Uint8Array} */ data)=>{
-            written.push(data.slice());
-        } },
+        queue: { writeTexture },
     };
     const end = connectGraphicsWorker({ worker: portEnd(channel.port2), device,
         presentTo: ()=>{} });
@@ -42,7 +46,15 @@ test('a process\'s frames are held in the run\'s cache, read in place by the run
     const cache = await testCache({ budget: 1 << 16, segmentBytes: 1 << 16 });
     /** @type {string[]} */
     const lost = [];
-    const display = sendFrames(channel.port1, cache.space('frames').hold ?? null,
+    // Every message the process's side posts, counted: a memory announced, no frame.
+    /** @type {any[]} */
+    const posted = [];
+    const post = channel.port1.postMessage.bind(channel.port1);
+    channel.port1.postMessage = (/** @type {any} */ message, /** @type {any} */ transfer)=>{
+        posted.push(message);
+        post(message, transfer);
+    };
+    const display = sendFrames(channel.port1, end.frameLine(), cache.space('frames').hold ?? null,
         detail=>lost.push(detail));
     try
     {
@@ -68,10 +80,18 @@ test('a process\'s frames are held in the run\'s cache, read in place by the run
         cache.idle(0);
         assert.equal(cache.keeper.under('frames/').bodies, 0, 'the memory the cache\'s again');
         assert.equal(lost.length, 0, 'nothing lost');
+        assert.deepEqual(posted.map(message=>message.type), ['frameMemory'],
+            `${frames} frames, and one message: the segment they lie in, once`);
         // Frames never answered hold their memory: past the segment, a frame is not sent.
         const unanswered = new MessageChannel();
-        t.after(()=>unanswered.port1.close());
-        const stuck = sendFrames(unanswered.port1, cache.space('stuck').hold ?? null,
+        const nobody = createFrameLine();
+        // Closed at the end, as the showing thread would: the wait for an answer ends.
+        t.after(()=>{
+            unanswered.port1.close();
+            openFrameLineIn(nobody, ()=>{}).close();
+        });
+        const stuck = sendFrames(unanswered.port1, nobody,
+            cache.space('stuck').hold ?? null,
             detail=>lost.push(detail));
         let refusedAt = -1;
         for (let frame = 0; frame < 8 && refusedAt < 0; frame++)

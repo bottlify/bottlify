@@ -31,6 +31,8 @@ import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { ringPacing } from './ring-pacing.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 import { portEnd } from '../layers/graphics/remote/connect.js';
+import { FRAME, openFrameLineOut } from '../layers/graphics/remote/frame-line.js';
+import { sharedNow } from '../layers/graphics/remote/channel.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
@@ -65,32 +67,47 @@ const heapNow = ()=>{
 };
 
 /**
- * The pictures of this process's surfaces, sent on `port` for the thread with
- * the GPU to show: each written into memory held in the run's cache (`hold`),
- * whose view the message carries for that thread to read in place, and let go
- * of at its answer, which is not waited on - this thread blocks while it idles.
+ * The pictures of this process's surfaces, for the thread with the GPU to
+ * show: each written into memory held in the run's cache (`hold`), and
+ * written on the frame line that thread gave (`frame-line.js`), which it
+ * reads in place, and let go of once that thread says on the line it was
+ * shown, which is not waited on - this thread blocks while it idles. A
+ * memory a picture lies in crosses once, on `port`, the first time one does.
  * A frame in flight is held under the lowest free `frame/<n>`, so a run of
  * frames names as many as are in flight at once, not one each; the room a
  * shown one let go of is the keeper's again at the next hold. One with no
  * room is not sent, and said once (`lost`).
  *
  * @param {MessagePort} port
+ * @param {import('../layers/graphics/remote/frame-line.js').FrameLine} line
  * @param {import('../layers/cache/scratch.js').Hold | null} hold  the process's frame names
  * @param {(detail: string) => void} lost
  */
-export const sendFrames = (port, hold, lost)=>{
-    /** The frames sent and not yet shown, the oldest first. @type {{ slot: number, release: () => void }[]} */
+export const sendFrames = (port, line, hold, lost)=>{
+    /**
+     * The frames sent and not yet shown, the oldest first, by the serial
+     * their answers name.
+     *
+     * @type {{ slot: number, release: () => void, serial: number }[]}
+     */
     const shown = [];
     /** @type {{ slot: number, release: () => void, bytes: Uint8Array } | null} */
     let writing = null;
     let frameIndex = 0;
     let refused = 0;
-    port.onmessage = ({ data })=>{
-        if (data?.type === 'shown')
-        {
-            shown.shift()?.release();
-        }
-    };
+    const out = openFrameLineOut(line, {
+        shown: serial=>{
+            while (shown.length > 0 && ((serial - shown[0].serial) | 0) >= 0)
+            {
+                /** @type {{ release: () => void }} */ (shown.shift()).release();
+            }
+            if (shown.length > 0)
+            {
+                out.watch(shown[0].serial);
+            }
+        },
+        announce: (number, memory)=>port.postMessage({ type: 'frameMemory', number, memory }),
+    });
     return {
         /** @param {number} length @returns {Uint8Array | null} */
         bytes: length=>{
@@ -112,12 +129,43 @@ export const sendFrames = (port, hold, lost)=>{
         /** @param {{ pixels: Uint8Array, width: number, height: number, bytesPerRow: number,
          *     format: string }} frame */
         send: frame=>{
-            shown.push(/** @type {NonNullable<typeof writing>} */ (writing));
+            const sending = /** @type {NonNullable<typeof writing>} */ (writing);
             writing = null;
-            port.postMessage({ type: 'frame', ...frame, frameIndex: ++frameIndex });
+            frameIndex++;
+            const { record } = out;
+            record.serial = frameIndex;
+            record.frameIndex = frameIndex;
+            record.source = -1;
+            record.dropped = 0;
+            record.width = frame.width;
+            record.height = frame.height;
+            record.bytesPerRow = frame.bytesPerRow;
+            record.format = frame.format;
+            record.bytes = frame.pixels;
+            record.sentAt = sharedNow();
+            record.waitedMs = 0;
+            shown.push({ slot: sending.slot, release: sending.release, serial: frameIndex });
+            out.write(FRAME.PIXELS);
+            if (shown.length === 1)
+            {
+                out.watch(frameIndex);
+            }
         },
         figures: ()=>({ held: shown.length, refused }),
     };
+};
+
+/**
+ * The frame line a display port's pictures go on, which comes with it.
+ *
+ * @param {import('../layers/graphics/remote/frame-line.js').FrameLine | null} line
+ */
+const displayLineOf = line=>{
+    if (!line)
+    {
+        throw new Error('a display port came with no frame line (displayLine) for its pictures');
+    }
+    return line;
 };
 
 /**
@@ -144,7 +192,9 @@ export const plainOf = (read, failed = ()=>null)=>{
  * @param {{ end: import('@bottlify/cellar').LinkEnd,
  *     volume?: import('../layers/filesystem/internal/volume-link.js').VolumeMemory | null,
  *     graphics?: MessagePort | null,
- *     display?: MessagePort | null, options: any, run?: any,
+ *     display?: MessagePort | null,
+ *     displayLine?: import('../layers/graphics/remote/frame-line.js').FrameLine | null,
+ *     options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
  *     cache: { shared: any, segments: (SharedArrayBuffer | null)[] } }} start
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
@@ -155,8 +205,8 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     plain data, or null
  */
 export async function serveProcess(start){
-    const { end, volume, graphics, display, options, run, windowCells = null,
-        memories = [], cache } = start;
+    const { end, volume, graphics, display, displayLine = null, options, run,
+        windowCells = null, memories = [], cache } = start;
     /** @type {Record<string, Record<string, (...args: any[]) => any>>} */
     const handlers = {};
     const link = openLink(end, handlers);
@@ -307,7 +357,8 @@ export async function serveProcess(start){
                 handle=>ask('inherited', 'position', [handle]),
                 (handle, at)=>ask('inherited', 'setPosition', [handle, at])),
             graphics: { ...options.graphics, worker: graphics ? portEnd(graphics) : undefined,
-                display: display ? sendFrames(display, frames?.space.hold ?? null,
+                display: display ? sendFrames(display, displayLineOf(displayLine),
+                    frames?.space.hold ?? null,
                     detail=>link.call('events', 'emit', ['loss', { api: 'graphics', detail }])
                         .catch(()=>{})) : undefined },
             system,

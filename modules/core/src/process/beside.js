@@ -332,7 +332,8 @@ export function processesBeside(deps){
          * failed half-way - its worker refused - leaves nothing standing either.
          *
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
-         *     sound: { giveBack: () => void } | null, shown: { dispose: () => void } | null,
+         *     sound: { giveBack: () => void } | null,
+         *     shown: import('../layers/graphics/remote/connect.js').GraphicsWorkerEnd | null,
          *     display: MessageChannel | null, asked: any, holder?: number,
          *     cache: { shared: any, segments: (SharedArrayBuffer | null)[],
          *         leave: () => void } | null }}
@@ -467,6 +468,8 @@ export function processesBeside(deps){
                     cache: { shared: joined.shared, segments: joined.segments },
                     graphics: graphics?.port1 ?? null,
                     display: display?.port2 ?? null,
+                    // Where its pictures go and their answers come back, in place.
+                    displayLine: held.shown?.frameLine() ?? null,
                     options: {
                         ...portableOptions(options),
                         ...held.holder === undefined ? {} : { memoryHolder: held.holder },

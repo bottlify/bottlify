@@ -10,6 +10,7 @@ import { connectGraphicsWorker } from './connect.js';
 import { SAID_STRINGS, createSender, sharedNow } from './channel.js';
 import { KIND, createRingMemory, openRingIn, openRingOut } from './ring.js';
 import { WAIT } from './wire.js';
+import { FRAME, openFrameLineOut } from './frame-line.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -97,105 +98,148 @@ test('a frame the worker found no room for in the run\'s cache is a loss here', 
     end.dispose();
 });
 
-test('a frame the worker sends back is presented as one drawn here, its texture kept', ()=>{
-    const worker = fakeWorker();
-    const device = fakeDevice();
-    /** @type {any[]} */
-    const shown = [];
-    const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame) });
-    const pixels = new Uint8Array(256 * 2);
-    worker.answer({ type: 'frame', pixels, bytesPerRow: 256, width: 2, height: 2, frameIndex: 4,
-        format: 'bgra8unorm' });
-    let closed = false;
-    worker.answer({ type: 'frame', bitmap: { width: 2, height: 2, close: ()=>{
-        closed = true;
-    } }, frameIndex: 5, format: 'bgra8unorm' });
-    assert.deepEqual(shown.map(frame=>frame.frameIndex), [4, 5]);
-    assert.equal(shown[0].surface, shown[1].surface, 'one texture for frames of one size');
-    assert.equal(shown[0].surface.format, 'bgra8unorm');
-    assert.deepEqual(device.calls.map(call=>call[0]), ['writeTexture', 'copyExternal']);
-    assert.ok(closed, 'the picture is given back once copied');
-    end.dispose();
-    assert.ok(device.calls.includes('destroy'));
-});
+/**
+ * The producing side of the frame line a connection gave the worker: what
+ * the worker writes its frames on, the memories it announces said as the
+ * worker says them, and every answer it reads.
+ *
+ * @param {ReturnType<typeof fakeWorker>} worker
+ */
+function producerOn(worker){
+    const given = worker.posted.filter(message=>message.type === 'showing');
+    assert.equal(given.length, 1, 'the line is given once, as the worker is joined');
+    /** @type {number[]} */
+    const answers = [];
+    const out = openFrameLineOut(given[0].line, {
+        shown: serial=>answers.push(serial),
+        announce: (number, memory)=>worker.answer({ type: 'frameMemory', number, memory }),
+    });
+    /** Frame bytes in shared memory, as the run's cache holds them. */
+    const memory = new Uint8Array(new SharedArrayBuffer(4096));
+    let serial = 0;
+    return {
+        line: given[0].line,
+        answers,
+        /**
+         * A frame read back, written on the line; its answer watched.
+         *
+         * @param {Record<string, any>} [fields]
+         */
+        pixels(fields = {}){
+            const { record } = out;
+            Object.assign(record, { serial: ++serial, frameIndex: serial, source: -1, dropped: 0,
+                width: 2, height: 2, bytesPerRow: 256, format: 'bgra8unorm',
+                bytes: memory.subarray(512, 1024), sentAt: sharedNow(), waitedMs: 0 }, fields);
+            out.write(FRAME.PIXELS);
+            out.watch(record.serial);
+            return record.serial;
+        },
+        /** @param {number} frameIndex @param {number} source */
+        count(frameIndex, source){
+            out.record.frameIndex = frameIndex;
+            out.record.source = source;
+            out.write(FRAME.COUNT);
+        },
+        /** The serial the showing thread published last. */
+        shown: ()=>out.shownSerial(),
+        nextSerial: ()=>++serial,
+    };
+}
+
+test('a frame the worker sends back is presented as one drawn here, its texture kept',
+    async()=>{
+        const worker = fakeWorker();
+        const device = fakeDevice();
+        /** @type {any[]} */
+        const shown = [];
+        const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame) });
+        const producer = producerOn(worker);
+        producer.pixels({ frameIndex: 4 });
+        await delivered();
+        let closed = false;
+        worker.answer({ type: 'frame', bitmap: { width: 2, height: 2, close: ()=>{
+            closed = true;
+        } }, frameIndex: 5, format: 'bgra8unorm', serial: producer.nextSerial() });
+        assert.deepEqual(shown.map(frame=>frame.frameIndex), [4, 5]);
+        assert.equal(shown[0].surface, shown[1].surface, 'one texture for frames of one size');
+        assert.equal(shown[0].surface.format, 'bgra8unorm');
+        assert.deepEqual(device.calls.map(call=>call[0]), ['writeTexture', 'copyExternal']);
+        assert.equal(device.calls[0][3].offset, 512, 'the bytes read where they lie');
+        assert.ok(closed, 'the picture is given back once copied');
+        assert.equal(producer.shown(), 2, 'both answered on the line');
+        end.dispose();
+        assert.ok(device.calls.includes('destroy'));
+    });
 
 test('a frame\'s way from the worker is timed: waiting there, coming here, shown, answered',
-    ()=>{
+    async()=>{
         const worker = fakeWorker();
         const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
-        /** @param {Record<string, any>} times */
-        const frame = times=>worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2),
-            bytesPerRow: 256, width: 2, height: 2, frameIndex: 1, format: 'bgra8unorm', ...times });
+        const producer = producerOn(worker);
         assert.equal(end.diagnostics().handoff, null, 'no frame yet: not measured');
-        frame({});
-        assert.equal(end.diagnostics().handoff, null, 'a frame without its times says none');
-        frame({ sentAt: sharedNow() - 7, waitedMs: 3, back: { count: 1, ms: 2, maxMs: 2 } });
+        const before = sharedNow();
+        producer.pixels({ sentAt: sharedNow() - 7, waitedMs: 3,
+            back: { count: 1, ms: 2, maxMs: 2, early: 0 } });
+        await delivered();
         const handoff = end.diagnostics().handoff;
         assert.equal(handoff?.frames, 1);
         assert.equal(handoff?.waitedMs, 3);
         assert.ok((handoff?.thereMs ?? 0) >= 7, 'from when it went to when it came');
         assert.ok((handoff?.showMs ?? -1) >= 0);
-        assert.deepEqual(handoff?.back, { count: 1, ms: 2, maxMs: 2 });
-        const answers = worker.posted.filter(message=>message.type === 'shown');
-        assert.equal(answers.length, 2);
-        assert.ok(answers.every(message=>typeof message.at === 'number'),
-            'every answer says when it went, for the worker to time its way back');
+        assert.deepEqual(handoff?.back, { count: 1, ms: 2, maxMs: 2, early: 0 });
+        assert.deepEqual(producer.answers, [1], 'the worker reads the answer on the line');
+        assert.ok(new Float64Array(producer.line.words.buffer)[2] >= before,
+            'which says when it went, for the worker to time its way back');
         end.dispose();
     });
 
-test('a frame shown is written into the word the worker reads, before its answer goes', ()=>{
-    // The answer waits on a busy worker behind the batches it has yet to
-    // play; the word is read at its next present.
-    const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
-    try
-    {
-        const given = worker.posted.filter(message=>message.type === 'showing');
-        assert.equal(given.length, 1, 'given once, as the worker is joined');
-        const { word } = given[0];
-        assert.ok(word instanceof Int32Array && word.buffer instanceof SharedArrayBuffer);
-        /** @type {number[]} */
-        const read = [];
-        const post = worker.postMessage;
-        worker.postMessage = (/** @type {any} */ message)=>{
-            if (message.type === 'shown')
-            {
-                read.push(Atomics.load(word, 0));
-            }
-            post.call(worker, message);
-        };
-        worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2), bytesPerRow: 256,
-            width: 2, height: 2, frameIndex: 4, format: 'bgra8unorm', serial: 7 });
-        assert.deepEqual(read, [7], 'the word says it before the answer goes');
-        assert.equal(worker.posted.at(-1).serial, 7, 'and the answer names the frame');
-        const second = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
-        assert.equal(worker.posted.filter(message=>message.type === 'showing').length, 1,
-            'a second process on the worker shares the word, as it shares the picture');
-        second.dispose();
-    }
-    finally
-    {
-        end.dispose();
-    }
-});
+test('a frame shown is answered on the line, which a second process on the worker shares',
+    async()=>{
+        const worker = fakeWorker();
+        const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
+        try
+        {
+            const producer = producerOn(worker);
+            assert.ok(producer.line.words.buffer instanceof SharedArrayBuffer);
+            const serial = producer.pixels();
+            await delivered();
+            assert.equal(producer.shown(), serial, 'the word says it');
+            const second = connectGraphicsWorker({ worker, device: fakeDevice(),
+                presentTo: ()=>{} });
+            assert.equal(worker.posted.filter(message=>message.type === 'showing').length, 1,
+                'a second process on the worker shares the line, as it shares the picture');
+            assert.equal(second.frameLine(), producer.line);
+            second.dispose();
+            assert.ok(!worker.posted.some(message=>message.type === 'shown'),
+                'no answer is a message');
+        }
+        finally
+        {
+            end.dispose();
+        }
+    });
 
-test('a frame the worker counted is presented with no picture, and nothing is drawn', ()=>{
-    const worker = fakeWorker();
-    const device = fakeDevice();
-    /** @type {any[]} */
-    const shown = [];
-    const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame),
-        source: 3 });
-    worker.answer({ type: 'frame', frameIndex: 9, source: 3 });
-    assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 }]);
-    assert.deepEqual(device.calls, [], 'no texture made or written');
-    assert.deepEqual(worker.posted.filter(message=>message.type === 'shown').length, 1,
-        'and the worker told it was taken');
-    end.dispose();
-});
+test('a frame the worker counted is presented with no picture, and nothing is drawn',
+    async()=>{
+        const worker = fakeWorker();
+        const device = fakeDevice();
+        /** @type {any[]} */
+        const shown = [];
+        const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame),
+            source: 3 });
+        const producer = producerOn(worker);
+        producer.count(9, 3);
+        producer.count(10, 3);
+        await delivered();
+        assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 },
+            { surface: null, frameIndex: 10, source: 3 }]);
+        assert.deepEqual(device.calls, [], 'no texture made or written');
+        assert.equal(producer.shown(), 0, 'and nothing to answer');
+        end.dispose();
+    });
 
 test('a picture this thread\'s device refuses has the worker send bytes from the next frame on',
-    ()=>{
+    async()=>{
         const worker = fakeWorker();
         const device = fakeDevice();
         const refusal = Object.assign(new Error('External image state is not valid'),
@@ -206,25 +250,28 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         /** @type {any[]} */
         const shown = [];
         const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame) });
+        const producer = producerOn(worker);
         let closed = false;
         const bitmap = { width: 2, height: 2, close: ()=>{
             closed = true;
         } };
-        worker.answer({ type: 'frame', bitmap, frameIndex: 1, format: 'bgra8unorm' });
+        worker.answer({ type: 'frame', bitmap, frameIndex: 1, format: 'bgra8unorm',
+            serial: producer.nextSerial() });
         assert.equal(shown.length, 0, 'the refused frame is not shown');
         assert.ok(closed, 'and its picture is given back');
         const told = worker.posted.filter(message=>message.type !== 'showing');
-        assert.deepEqual(told.map(message=>message.type), ['frames', 'shown']);
+        assert.deepEqual(told.map(message=>message.type), ['frames']);
         assert.equal(told[0].frames, 'pixels');
-        worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2), bytesPerRow: 256,
-            width: 2, height: 2, frameIndex: 2, format: 'bgra8unorm' });
+        assert.equal(producer.shown(), 1, 'answered all the same, for the next to go');
+        producer.pixels({ frameIndex: 2 });
+        await delivered();
         assert.deepEqual(shown.map(frame=>frame.frameIndex), [2]);
         assert.equal(worker.posted.filter(message=>message.type === 'frames').length, 1,
             'asked once');
         end.dispose();
     });
 
-test('two processes on one graphics worker show its frame once, and say so once', ()=>{
+test('two processes on one graphics worker show its frame once, and say so once', async()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const shown = [];
@@ -234,25 +281,26 @@ test('two processes on one graphics worker show its frame once, and say so once'
         presentTo: ()=>shown.push(who), lost: ()=>lost++ });
     const parent = connect('parent');
     const child = connect('child');
-    /** @param {number} frameIndex */
-    const frame = frameIndex=>worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2),
-        bytesPerRow: 256, width: 2, height: 2, frameIndex, format: 'bgra8unorm' });
-    frame(1);
+    const producer = producerOn(worker);
+    producer.pixels();
+    await delivered();
     assert.deepEqual(shown, ['child'], 'the newest process shows it, the other does not');
-    assert.equal(worker.posted.filter(message=>message.type === 'shown').length, 1,
-        'the worker is told once, so it sends the next once');
+    assert.deepEqual(producer.answers, [1], 'the worker is told once, so it sends the next once');
     worker.answer({ type: 'lost', reason: 'unknown' });
     assert.equal(lost, 2, 'every process loses what it drew there');
     child.dispose();
-    frame(2);
+    producer.pixels();
+    await delivered();
     assert.deepEqual(shown, ['child', 'parent'], 'once the child is gone the parent shows them');
-    assert.equal(worker.posted.filter(message=>message.type === 'shown').length, 2);
+    assert.deepEqual(producer.answers, [1, 2]);
     parent.dispose();
-    frame(3);
+    producer.pixels();
+    await delivered();
     assert.equal(shown.length, 2, 'nothing listens once both are gone');
+    assert.equal(producer.shown(), 2, 'and nothing answers: the line is closed');
 });
 
-test('a process that drew on the worker shows its frames over one that did not', ()=>{
+test('a process that drew on the worker shows its frames over one that did not', async()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const shown = [];
@@ -264,8 +312,8 @@ test('a process that drew on the worker shows its frames over one that did not',
     const helper = connect('helper');
     try
     {
-        worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2), bytesPerRow: 256,
-            width: 2, height: 2, frameIndex: 1, format: 'bgra8unorm' });
+        producerOn(worker).pixels();
+        await delivered();
         assert.deepEqual(shown, ['game']);
     }
     finally
