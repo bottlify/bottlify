@@ -336,6 +336,9 @@ export async function serveProcess(start){
                 macrotask: createMacrotask(), now: ()=>performance.now(), intervalMs: YIELD_MS,
                 posted }),
         });
+        // Its machine stands: what only a process answers (a report) can now be asked.
+        // A link closed under it means the process is ending, which settles it too.
+        link.call('process', 'built', []).catch(()=>{});
     }
     catch (e){
         madeNow();

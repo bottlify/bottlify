@@ -292,16 +292,35 @@ export async function buildSystemHost(deps){
     /** The run's own program: the first process standing. */
     const first = ()=>across()[0] ?? null;
     /**
-     * What only a process has, asked of the run's own program.
+     * What only a process has, asked of the run's own program: the first process
+     * standing, which is the one that replaced it where it has gone.
      *
      * @param {string} path  a member of its machine, `debug.read`
      * @param {any[]} [args]
      */
-    const ask = (path, args = [])=>{
-        const process = first();
-        return process
-            ? process.link.call('facade', 'call', [path, args]).then(eventFrom)
-            : Promise.reject(new Error(`${path}: no process of the run stands`));
+    const ask = async(path, args = [])=>{
+        for (;;)
+        {
+            const process = first();
+            if (!process)
+            {
+                throw new Error(`${path}: no process of the run stands`);
+            }
+            try
+            {
+                // A worker still building its machine answers nothing yet.
+                await process.ready;
+                return eventFrom(await process.link.call('facade', 'call', [path, args]));
+            }
+            catch (e){
+                // A launcher gone while its game runs: the run's program is the
+                // process that stands now, and the one that went answers nothing.
+                if (across().includes(process))
+                {
+                    throw e;
+                }
+            }
+        }
     };
     /** Every process standing, told the same. @param {string} method */
     const tellAll = method=>{

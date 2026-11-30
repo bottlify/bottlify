@@ -641,6 +641,56 @@ test('a launcher in a worker of its own that starts its game and exits leaves th
         assert.deepEqual(started, [['C:\\launcher.exe', true], ['C:\\game.exe', true]]);
     });
 
+test('a report asked while the game of an exited launcher runs answers the game',
+    { timeout: 120000 }, async t=>{
+        const gamePath = 'C:\\game.exe';
+        const launcher = buildExe({
+            imports: { 'KERNEL32.dll': ['CreateProcessA', 'ExitProcess'] },
+            data: {
+                command: [...Buffer.from(gamePath), 0],
+                startup: [...u32(68), ...new Array(64).fill(0)],
+                info: new Array(16).fill(0),
+            },
+            codeSize: 0x60,
+            code: ({ iat, at })=>[
+                0x68, ...u32(at('info')), 0x68, ...u32(at('startup')),
+                0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0,
+                0x68, ...u32(at('command')), 0x6a, 0,
+                0xff, 0x15, ...u32(iat('CreateProcessA')),
+                0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
+            ],
+        });
+        // Sleep(4000); ExitProcess(9)
+        const game = buildExe({
+            imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+            code: ({ iat })=>[0x68, ...u32(12000), 0xff, 0x15, ...u32(iat('Sleep')),
+                0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        const app = await createApp({
+            executable: launcher,
+            imagePath: 'C:\\launcher.exe',
+            concurrency: 2,
+            watchBuffers: true,
+            storage: { load: async()=>({ files: [{ path: gamePath, bytes: game }] }) },
+        });
+        t.after(()=>app.dispose());
+        const started = new Set();
+        app.on('process-started', (/** @type {any} */ event)=>started.add(event.image));
+        const running = app.run({ timeoutMs: 90_000 });
+        const deadline = Date.now() + 30_000;
+        while (!started.has(gamePath) && Date.now() < deadline)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 20));
+        }
+        assert.ok(started.has(gamePath), 'the game started');
+        // The launcher exits right after it starts the game; the game sleeps on.
+        await new Promise(resolve=>setTimeout(resolve, 1500));
+        const report = await app.report();
+        assert.ok(Array.isArray(report.diagnostics), 'the report came');
+        assert.equal(report.buffers?.status, 'ready', 'with the buffers of the run');
+        assert.equal(await running, 9);
+    });
+
 test('a program in a worker of its own that is stopped leaves the run its tables as they stood',
     { timeout: 120000 }, async t=>{
         // jmp $: it never ends by itself.

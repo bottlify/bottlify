@@ -256,6 +256,8 @@ export function processesBeside(deps){
         const windowsAcross = new Set();
         // Its owners of the run's cache, numbered here and let go of with it.
         const cacheAcross = runCache.across();
+        /** Settled once its worker has built its machine, or has ended without. */
+        const built = settled();
         const link = openLink(memory.a, {
             ...systemHandlers(/** @type {any} */ (system),
                 (target, method, args)=>link.ask(target, method, args), windowsAcross),
@@ -269,6 +271,7 @@ export function processesBeside(deps){
             process: {
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
+                built: ()=>built.settle(),
             },
             // Everything else that happens to it, for the page subscribed here.
             events: {
@@ -390,6 +393,7 @@ export function processesBeside(deps){
             })).catch(()=>{});
             // The page's input reaches it as the run routes it (`routedInput`).
             const asked = { image: request.imagePath, id: request.id, link,
+                ready: built.promise,
                 diagnostics: ()=>link.call('report', 'diagnostics', []),
                 frames: (/** @type {number} */ count)=>link.call('report', 'frames', [count]),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
@@ -516,6 +520,10 @@ export function processesBeside(deps){
             // its memory - and the sound span lent, for the rest of the run.
             // The worker goes first.
             await teardown([
+                // Listed no longer before it stops answering: a report asked of
+                // the first process standing never meets a worker going down.
+                ()=>standingAcross.delete(held.asked),
+                ()=>built.settle(),
                 ()=>held.worker?.terminate(),
                 ()=>held.cache?.leave(),
                 // A worker ended without saying so: what it held goes with it.
@@ -534,7 +542,6 @@ export function processesBeside(deps){
                         processEvents.setEvent(listed.exited);
                     }
                 },
-                ()=>standingAcross.delete(held.asked),
                 ()=>{
                     translationPool?.removeProcess(request.id);
                     for (const id of lentBeside)
