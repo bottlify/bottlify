@@ -666,6 +666,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-copies.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core make a new copy of bytes the machine already holds: a guest block read into a new array and handed on, kept beside guest memory in a field, read for one value, or a typed array duplicated into a message or a GPU write?",
+   "command": "node tools/checks/check-copies.mjs [--write] [--list [--under layers/graphics]]",
+   "tests": [
+    "tools/checks/check-copies.test.js"
+   ],
+   "parts": [
+    "tools/checks/copies-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-crossings.mjs",
    "category": "checks",
    "kind": "check",
