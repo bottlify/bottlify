@@ -1424,8 +1424,7 @@ export function createThreadingFunctions(host){
                         return host.park(thread);
                     }
                     // A child's exit is an event of its own: set when it
-                    // ends, set already for one the engine answered for -- a
-                    // redistributable installer it stands in for -- and waited
+                    // ends, set already for one the engine answered for, and waited
                     // on as any other object is, timed or not.
                     if (wait === 0)
                     {

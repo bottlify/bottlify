@@ -32,8 +32,7 @@ export const STILL_ACTIVE = 259;
  * @property {string} commandLine   What the child will believe it was started with.
  * @property {boolean} suspended    CREATE_SUSPENDED: its first thread waits for ResumeThread.
  * @property {boolean} completed
- *           The child already ran and exited: a redistributable installer the
- *           engine itself plays the role of, so the request is answered as
+ *           The child already ran and exited, so the request is answered as
  *           though it had run and left exit code 0. It is never handed over.
  * @property {boolean} started      Its machine has been asked for; no longer pending.
  * @property {number} exitCode
@@ -87,10 +86,8 @@ export function createProcessTable(ids = { process: FIRST_ID }){
          * @param {string} options.commandLine
          * @param {boolean} [options.suspended]
          * @param {boolean} [options.completed]
-         *        The child has already run and exited 0. Used for a
-         *        redistributable installer the engine answers for: a title
-         *        starting `oalinst.exe` gets a process that is over, not a
-         *        replacement.
+         *        The child has already run and exited 0: a process
+         *        that is over, not a replacement.
          * @returns {ProcessRecord}
          */
         create({ imagePath, commandLine, suspended = false, completed = false }){

@@ -179,36 +179,6 @@ const PROCESS_INFORMATION64 = Object.freeze({ process: 0, thread: 8, processId: 
 const isQualified = path=>/^[A-Za-z]:[\\/]/.test(path) || /^[\\/]/.test(path);
 
 /**
- * The redistributables whose job the engine already does.
- *
- * On a real machine OpenAL's installer puts its runtime into `system32` and
- * the registry; the engine answers for it itself, so there is nothing for the
- * child to install. The request is answered as a process that has run and
- * exited 0, which is the same decision already made for a shortcut.
- *
- * The .NET Framework's setups are not among them: the engine carries no
- * runtime of its own, and a bottle has the Framework only as its setup
- * installs it. Nor are the Visual C++ redistributable and the DirectX
- * End-User Runtime's `DXSETUP`. The engine carries only the older C runtimes
- * (`msvcrt`, `MSVCR71`, `MSVCR80`, `ucrtbase`); `MSVCR100`, `MSVCP100` and the
- * rest, the `d3dx` helpers and the shader compilers are Microsoft's code it
- * does not carry, so the setup a title brings runs like any other child and
- * puts them in `system32`, where the loader finds them.
- *
- * The name is what the child is, and never the title that started it, so an
- * installer is treated the same whatever bundle it came in.
- */
-const REDISTRIBUTABLE = /(^|[\\/])oalinst\.exe$/i;
-
-/**
- * @param {string} path
- * @returns {boolean}
- */
-export function isRedistributableInstaller(path){
-    return REDISTRIBUTABLE.test(path);
-}
-
-/**
  * Where CreateProcess looks for a bare name after the program's own directory
  * and the current one, in its documented order: the system directory, the
  * 16-bit system directory, the Windows directory.
@@ -463,10 +433,6 @@ export function createSpawner(host){
                 // quoted, for the reason in this file's header.
                 commandLine: childLine.trim() === '' ? `"${path}"` : childLine,
                 suspended: (flags & CREATE_SUSPENDED) !== 0,
-                // A redistributable installer is a process the engine itself
-                // stands in for: it is answered as already run and exited 0, so
-                // it is never what this process hands over to.
-                completed: isRedistributableInstaller(path),
             });
             // Every spelling of "start a program" hands both out: a parent
             // waits on the process and resumes, suspends or reads the thread,

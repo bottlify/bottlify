@@ -1606,8 +1606,8 @@ export function createSystemFunctions(host){
          *
          * STILL_ACTIVE for the running process and for a child that takes this
          * process's place, which never reports anything else while its parent
-         * can look. A child the engine itself answered for -- a redistributable
-         * installer, already run and exited 0 -- reports its own code, because
+         * can look. A child the engine itself answered for, already run and
+         * exited 0, reports its own code, because
          * saying it is still running would make a caller that waits on it wait
          * for ever.
          */

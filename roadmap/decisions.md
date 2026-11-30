@@ -1849,6 +1849,12 @@ Reconsidered for Visual C++: the engine carries only the older C runtimes (`msvc
 an answer of "installed" and left a program whose `MSVCR100`/`MSVCP100` imports nothing could
 bind. The Visual C++ redistributable now runs as the child it is and installs its libraries into
 `system32`; .NET and OpenAL's installer are still answered as already run. *2026-11-07.*
+Reconsidered for OpenAL: a rule on the file name `oalinst.exe` is a per-program branch, and it
+left `OpenAL32.dll` out of `system32` for a game that looks for it there. No setup is answered as
+already run by its name now: `oalinst.exe` runs as the child it is, as the Visual C++ and DirectX
+setups do. The one setup the engine plays itself is the .NET Framework 4's, which is known by its
+version block and not its name, and is A249's (`programs/netfx.js`), not a spawn rule.
+*2026-11-30.*
 
 **A constant table entry whose name another entry in a different register set shares is set
 with it.** fxc compiles a model 3 loop over an `int` uniform to `rep i#` and lists the uniform
