@@ -11,6 +11,7 @@ import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';
+import { shapeOf } from '../../system/signature.js';
 
 /**
  * bridge — the boundary a call crosses in either direction.
@@ -521,7 +522,11 @@ export function createBridgeModule(){
                  * @param {string} name        Which import this is, for diagnostics.
                  * @param {Object} fn
                  * @param {string} [fn.convention]
-                 * @param {number} fn.argBytes
+                 * @param {string} [fn.sig]  The signature, `RET Name(params)`, that
+                 *     declares `argBytes`, `quadwords`, `floats`, `structs`, `addresses`,
+                 *     `sizes` and `returns` (`shapeOf`, system/signature.js); a field
+                 *     named beside it takes its place.
+                 * @param {number} [fn.argBytes]
                  * @param {Function} fn.handler
                  * @param {boolean} [fn.preserveResult]
                  *     For a stub a `ret` lands on rather than a `call`: whatever
@@ -554,13 +559,18 @@ export function createBridgeModule(){
                  *     one in.
                  */
                 register(
-                    name,
-                    {
-                        convention = Convention.STDCALL, argBytes, handler,
-                        preserveResult = false, lastError = true, quadwords, floats, structs,
-                        returns, addresses, sizes,
-                    })
+                    name, spec)
                 {
+                    const {
+                        convention = Convention.STDCALL, handler,
+                        preserveResult = false, lastError = true,
+                    } = spec;
+                    const { argBytes, quadwords, floats, structs, returns, addresses, sizes } =
+                        shapeOf(spec, { thiscall: convention === Convention.THISCALL });
+                    if (argBytes === undefined)
+                    {
+                        throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                    }
                     if (convention === Convention.FASTCALL)
                     {
                         // Only `hook`'s stub pushes EDX before it traps; a

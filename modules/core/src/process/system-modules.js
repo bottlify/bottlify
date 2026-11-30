@@ -15,6 +15,7 @@
 
 import { imagePlacementOf, installedHeaders } from '../layers/loader/internal/synth.js';
 import { FNV_OFFSET, fnv1aString } from '../system/hash.js';
+import { argBytesOf } from '../system/signature.js';
 
 /**
  * @typedef {Object} SystemModulesHost
@@ -90,7 +91,7 @@ export function shapeOf(table){
     {
         hash = fnv1aString(`;${exported}:${fn.code ? 'c' : ''}${fn.long ? 'l' : ''}`
             + `${fn.data ? 'd' : ''}${fn.handler ? 'h' : ''}${fn.guest ? 'g' : ''}`
-            + `${fn.guestLong ? 'G' : ''}${fn.argBytes ?? ''}`, hash);
+            + `${fn.guestLong ? 'G' : ''}${argBytesOf(fn) ?? ''}`, hash);
     }
     return hash.toString(16);
 }

@@ -505,3 +505,156 @@ export function resultKindOf(written){
     const bare = written.replace(NOT_TYPE, ' ').trim();
     return bare === 'void' || bare === 'VOID' ? 'void' : kindOf(bare);
 }
+
+/**
+ * What a declaration says of a call, each field of it the bridge reads
+ * (`bridge/internal/dispatch.js`'s `shape`).
+ *
+ * @typedef {Object} Shape
+ * @property {number} argBytes  The bytes of the stack the callee pops.
+ * @property {number[]} quadwords  Each eight-byte integer's first dword.
+ * @property {Record<number, 'f32' | 'f64'>} floats  Each float's first dword that a 64-bit
+ *     caller keeps apart.
+ * @property {Record<number, number>} structs  Each wide structure's first dword and size.
+ * @property {number[]} addresses  The dwords that hold an address, taken whole.
+ * @property {number[]} sizes  The dwords that hold a `size_t`, taken whole.
+ * @property {string} [returns]  `'pointer'` where the result is an address.
+ */
+
+/** The fields of a `Shape`, as a spec may name them beside its `sig`. */
+export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
+    'addresses', 'sizes', 'returns']);
+
+/**
+ * A signature in its parts: the result's type as written, the name, and the
+ * text between the parentheses (a comment's line breaks and their stars out).
+ *
+ * @param {string} sig  `RET Name(params)`
+ * @returns {{ result: string, name: string, params: string }}
+ */
+export function partsOf(sig){
+    const open = sig.indexOf('(');
+    let depth = 0;
+    let close = -1;
+    for (let at = open; at >= 0 && at < sig.length; at++)
+    {
+        if (sig[at] === '(')
+        {
+            depth++;
+        }
+        else if (sig[at] === ')' && --depth === 0)
+        {
+            close = at;
+            break;
+        }
+    }
+    const head = open < 0 ? '' : sig.slice(0, open).trimEnd();
+    const named = /[\w$:~]+(?:\/\w+)*$/.exec(head);
+    if (close < 0 || !named || named.index === 0)
+    {
+        throw new SyntaxError(`not a signature, \`RET Name(params)\`: ${sig}`);
+    }
+    return { result: head.slice(0, named.index).trim(), name: named[0],
+        params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
+}
+
+/** @type {Map<string, Shape>} */
+const shapes = new Map();
+
+/**
+ * A signature's call, as the 32-bit stack lays it out: what a spec declared
+ * once by `sig` needs no field for. A C++ method's `this` (`method`: on the
+ * stack, in `argBytes`; `thiscall`: in ECX, not) is dword 0 and moves every
+ * parameter one dword on.
+ *
+ * A method's addresses and sizes are not derived: its interface pointer and
+ * out-pointers are the COM layer's to place.
+ *
+ * @param {string} sig
+ * @param {{ method?: boolean, thiscall?: boolean }} [form]
+ * @returns {Shape}
+ */
+export function declarationOf(sig, { method = false, thiscall = false } = {}){
+    const key = `${method ? 'm' : thiscall ? 't' : 'f'}|${sig}`;
+    const known = shapes.get(key);
+    if (known)
+    {
+        return known;
+    }
+    const { result, params } = partsOf(sig);
+    const shift = method || thiscall ? 1 : 0;
+    const layout = layoutOf(params);
+    const quadwords = layout.quad.map(word=>word + shift);
+    /** @type {Record<number, 'f32' | 'f64'>} */
+    const floats = {};
+    for (const [word, kind] of Object.entries(layout.floats))
+    {
+        // A double is two dwords for a 64-bit caller and one slot; a float is in
+        // an XMM register among the first four slots, and past them its stack
+        // slot's low dword, which needs no word.
+        if (kind === 'f64' || layout.slots[Number(word)] + shift < 4)
+        {
+            floats[Number(word) + shift] = kind;
+        }
+    }
+    /** @type {Record<number, number>} */
+    const structs = {};
+    for (const [word, size] of Object.entries(layout.structs))
+    {
+        structs[Number(word) + shift] = size;
+    }
+    /** @param {number[]} places */
+    const placed = places=>places.map(word=>word + shift).filter(at=>!quadwords.includes(at)
+        && !quadwords.includes(at - 1) && floats[at] === undefined
+        && !Object.entries(structs).some(([from, size])=>at >= Number(from)
+            && at < Number(from) + size));
+    /** @type {Shape} */
+    const shape = {
+        argBytes: (parametersOf(params).reduce((words, one)=>words + one.words, 0)
+            + (method ? 1 : 0)) * 4,
+        quadwords,
+        floats,
+        structs,
+        addresses: method ? [] : placed(pointersOf(params, { addresses: true })),
+        sizes: method ? [] : placed(pointersOf(params, { sizes: true })),
+    };
+    if (resultOf(result) === 'address')
+    {
+        shape.returns = 'pointer';
+    }
+    shapes.set(key, Object.freeze(shape));
+    return shape;
+}
+
+/**
+ * A spec's call: its `sig`'s declaration, each field a spec names beside it
+ * taking that field's place (what a signature cannot say, as a variadic's
+ * count). A spec with no `sig` has only what it names.
+ *
+ * @param {{ sig?: string } & Partial<Shape>} spec
+ * @param {{ method?: boolean, thiscall?: boolean }} [form]
+ * @returns {Partial<Shape>}
+ */
+export function shapeOf(spec, form){
+    const derived = spec.sig === undefined ? {} : declarationOf(spec.sig, form);
+    /** @type {Record<string, unknown>} */
+    const shape = { ...derived };
+    for (const field of SHAPE_FIELDS)
+    {
+        const own = /** @type {Record<string, unknown>} */ (spec)[field];
+        if (own !== undefined)
+        {
+            shape[field] = own;
+        }
+    }
+    return /** @type {Partial<Shape>} */ (shape);
+}
+
+/**
+ * The bytes of stack a spec's callee pops: its `sig`'s, or the `argBytes` it
+ * names. Undefined where it has neither (a site hook).
+ *
+ * @param {{ sig?: string, argBytes?: number }} spec
+ * @param {{ method?: boolean, thiscall?: boolean }} [form]
+ */
+export const argBytesOf = (spec, form)=>shapeOf(spec, form).argBytes;

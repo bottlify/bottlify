@@ -7,7 +7,8 @@ or an answer is, and where that is decided.
 
 ## One type parse
 
-Every function's signature is written as a comment over its spec, `RET Name(params)`.
+Every function's signature is written once, as the `sig` of its spec, `RET Name(params)`; a
+COM method's is its parameters without the interface pointer, which comes first.
 [`system/signature.js`](../../modules/core/src/system/signature.js) reads it, once for every tool
 and layer:
 
@@ -21,6 +22,12 @@ and layer:
 - `parametersOf` gives each parameter its kind and the dwords it fills in the 32-bit layout;
   `layoutOf`, `pointersOf` and `outsOf` count from the same parse.
 - `resultKindOf` gives a result's kind, `void` among them.
+- `declarationOf` derives from a signature what the bridge reads of a call: `argBytes`,
+  `quadwords`, `floats`, `structs`, `addresses`, `sizes` and `returns` (`'pointer'` for an
+  address). `shapeOf` is a spec's: its `sig`'s declaration, a field the spec names beside it
+  taking that field's place - what a signature cannot say, as a variadic's count. `bridge.register`
+  and the COM tables read every spec through it, so a field the signature derives is never
+  written twice.
 
 The checks read signatures through it (`tools/checks/check-wide-arguments.mjs`,
 `check-wide-addresses.mjs`, `check-pointer-outs.mjs`), and `check-pointer-arguments.mjs` writes

@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { kindOf, parametersOf, pointersOf, resultKindOf } from './signature.js';
+import {
+    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf, shapeOf,
+} from './signature.js';
 
 test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
     const params = parametersOf('HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,'
@@ -30,4 +32,46 @@ test('a result has a kind too, void its own', ()=>{
 
 test('the address places count each wide parameter before them as the stack has it', ()=>{
     assert.deepEqual(pointersOf('REFERENCE_TIME a, LPVOID p, GUID g, void *q'), [2, 7]);
+});
+
+test('a signature comment is read in its parts, its line breaks and their stars out', ()=>{
+    assert.deepEqual(partsOf('BOOL BitBlt(HDC hdc, int x,\n *             int y)'),
+        { result: 'BOOL', name: 'BitBlt', params: 'HDC hdc, int x,              int y' });
+    assert.equal(partsOf('const char * WINAPI Name(void)').result, 'const char * WINAPI');
+    assert.throws(()=>partsOf('not a signature'), /not a signature/);
+});
+
+test('a signature declares the call of a function: bytes, wide arguments, addresses', ()=>{
+    const call = declarationOf('LPVOID MapIt(HANDLE h, LARGE_INTEGER offset, SIZE_T size,'
+        + ' LPCSTR name, double d, float f)');
+    assert.equal(call.argBytes, 4 * (1 + 2 + 1 + 1 + 2 + 1));
+    assert.deepEqual(call.quadwords, [1]);
+    // A double is two dwords here and a slot there; the float is the sixth slot, past the
+    // registers, where it is its stack slot's low dword and needs no word.
+    assert.deepEqual(call.floats, { 5: 'f64' });
+    assert.deepEqual(call.addresses, [4]);
+    assert.deepEqual(call.sizes, [3]);
+    assert.equal(call.returns, 'pointer');
+    assert.equal(declarationOf('DWORD GetIt(void)').returns, undefined);
+    assert.equal(declarationOf('int printf(const char *fmt, ...)').argBytes, 4);
+});
+
+test('a method has its interface pointer first: on the stack it is a dword of argBytes', ()=>{
+    const method = declarationOf('HRESULT Seek(LARGE_INTEGER move, DWORD origin,'
+        + ' ULARGE_INTEGER *pos)', { method: true });
+    assert.equal(method.argBytes, 4 * (1 + 2 + 1 + 1));
+    assert.deepEqual(method.quadwords, [1]);
+    assert.deepEqual(method.addresses, [], 'the COM layer places addresses');
+    const thiscall = declarationOf('void Set(double d, int n)', { thiscall: true });
+    assert.equal(thiscall.argBytes, 12, 'this is in ECX');
+    assert.deepEqual(thiscall.floats, { 1: 'f64' });
+});
+
+test('a spec names a field beside its sig, and that is its own', ()=>{
+    const spec = { sig: 'int Name(int a, int b)', argBytes: 12 };
+    assert.equal(argBytesOf(spec), 12);
+    assert.equal(argBytesOf({ sig: spec.sig }), 8);
+    assert.equal(argBytesOf({ argBytes: 4 }), 4);
+    assert.equal(argBytesOf({}), undefined);
+    assert.deepEqual(shapeOf({ quadwords: [0] }), { quadwords: [0] });
 });
