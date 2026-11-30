@@ -407,12 +407,39 @@ const SECOND_SOURCE_FACTORS = new Set([GL.SRC1_COLOR, GL.SRC1_ALPHA, GL.ONE_MINU
  * @returns {boolean}
  */
 export function blendsBySecondSource(state){
-    // A draw buffer's `true` is the draw's own blend.
-    return [state.blend, ...(state.targets ?? []).map(target=>target.blend)].some(blend=>
-        typeof blend === 'object' && blend !== null
-            && [blend.src, blend.dst, blend.srcAlpha, blend.dstAlpha].some(factor=>
-                factor !== undefined && SECOND_SOURCE_FACTORS.has(factor)));
+    // Loops, not a list of the blends: this runs on every draw. A draw
+    // buffer's `true` is the draw's own blend.
+    if (blendBySecondSource(state.blend))
+    {
+        return true;
+    }
+    const targets = state.targets ?? NO_TARGETS;
+    for (let i = 0; i < targets.length; i++)
+    {
+        if (blendBySecondSource(targets[i].blend))
+        {
+            return true;
+        }
+    }
+    return false;
 }
+
+/** A state's draw buffers when it names none. @type {readonly any[]} */
+const NO_TARGETS = Object.freeze([]);
+
+/** @param {unknown} blend  a state's or a draw buffer's */
+const blendBySecondSource = blend=>{
+    if (typeof blend !== 'object' || blend === null)
+    {
+        return false;
+    }
+    const { src, dst, srcAlpha, dstAlpha } = /** @type {Record<string, number | undefined>} */ (
+        blend);
+    return SECOND_SOURCE_FACTORS.has(/** @type {number} */ (src))
+        || SECOND_SOURCE_FACTORS.has(/** @type {number} */ (dst))
+        || SECOND_SOURCE_FACTORS.has(/** @type {number} */ (srcAlpha))
+        || SECOND_SOURCE_FACTORS.has(/** @type {number} */ (dstAlpha));
+};
 
 /** GL blend equation → WebGPU blend operation. */
 const BLEND_OPERATION = Object.freeze({

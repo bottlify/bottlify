@@ -4116,11 +4116,12 @@ test('recorded: a frame of a match prepares once per state change, not once per 
     assert.equal(draws.length, DRAWS);
 
     // The repeat path allocates nothing it can share: the draws of one state
-    // hold the same state, bindings and pipeline entry, and differ only in the
-    // block each took from the frame arena.
+    // hold the same state and bindings, and differ only in the block each took
+    // from the frame arena; the states, which want one pipeline, name one entry
+    // of the frame's list, which the replay waits on once.
     const runs = new Set(draws.map((/** @type {any} */ command)=>command.state));
     assert.equal(runs.size, states);
-    assert.equal(new Set(draws.map((/** @type {any} */ command)=>command.pipeline)).size, states);
+    assert.equal(new Set(draws.map((/** @type {any} */ command)=>command.pipeline)).size, 1);
     assert.equal(new Set(draws.map((/** @type {any} */ command)=>command.uniforms)).size, DRAWS);
 });
 

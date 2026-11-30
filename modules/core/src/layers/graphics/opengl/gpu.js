@@ -128,6 +128,9 @@ const BOUND_TARGETS = Object.freeze({
  *     UniformBlockBinding
  */
 
+/** How many recent draws keep their state and key to be named again (`keyOf`). */
+const RECENT_DRAWS = 4;
+
 /** @type {readonly UniformBlockBinding[]} */
 const NO_BLOCKS = Object.freeze([]);
 
@@ -760,6 +763,8 @@ export function createGpuRenderer(services){
         // way: built fresh, or the previous draw's block handed back because
         // nothing it depends on has moved.
         uniformsBuilt: 0, uniformsReused: 0,
+        // A draw's pipeline key: built, or a recent draw's named again.
+        keysBuilt: 0, keysReused: 0,
         programUniformsBuilt: 0, programUniformsReused: 0,
         glslUniformsBuilt: 0, glslUniformsReused: 0,
         // Blits between framebuffers, and mipmap levels made on the device.
@@ -3136,12 +3141,40 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The state and key of the draw before: most draws keep both, and the key
-     * is a long string to build.
+     * The states and keys of the last few draws: most draws keep the state of
+     * one just before -- a frame alternates a few, an immediate-mode quad and
+     * an array draw, a lit and an unlit -- and the key is a long string to
+     * build. Slots written over in turn, so naming one makes no object.
      *
-     * @type {{ state: import('./wgsl.js').DrawState, key: string } | null}
+     * @type {{ state: import('./wgsl.js').DrawState | null, key: string }[]}
      */
-    let lastDraw = null;
+    const recentDraws = Array.from({ length: RECENT_DRAWS }, ()=>({ state: null, key: '' }));
+    let recentNext = 0;
+
+    /**
+     * The key of a draw's state: a recent draw's when the state is the same
+     * (`sameKeyInputs`), otherwise built and remembered.
+     *
+     * @param {import('./wgsl.js').DrawState} state
+     * @returns {string}
+     */
+    const keyOf = state=>{
+        for (let back = 1; back <= RECENT_DRAWS; back++)
+        {
+            const recent = recentDraws[(recentNext - back + RECENT_DRAWS) % RECENT_DRAWS];
+            if (recent.state !== null && sameKeyInputs(state, recent.state))
+            {
+                stats.keysReused++;
+                return recent.key;
+            }
+        }
+        stats.keysBuilt++;
+        const slot = recentDraws[recentNext];
+        slot.state = state;
+        slot.key = drawKey(state);
+        recentNext = (recentNext + 1) % RECENT_DRAWS;
+        return slot.key;
+    };
 
     /**
      * The numbers a draw by arrays gives gl_BaseVertex, gl_BaseInstance and
@@ -3237,9 +3270,7 @@ export function createGpuRenderer(services){
                 return;
             }
         }
-        const key = lastDraw !== null && sameKeyInputs(state, lastDraw.state)
-            ? lastDraw.key : drawKey(state);
-        lastDraw = { state, key };
+        const key = keyOf(state);
         const generated = generatedFor(key, state);
         const recording = recordingOf(context);
         if (generated.programs?.error)

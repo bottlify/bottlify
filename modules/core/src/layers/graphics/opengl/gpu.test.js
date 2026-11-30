@@ -332,6 +332,37 @@ test('the uniform block carries the matrices, the current colour and the unit co
     assert.equal(block[UNIFORM.misc], 0.5);
 });
 
+test('draws alternating between two states build the pipeline key of each state once', async()=>{
+    const r = rig();
+    const { context } = r;
+    const draw = ()=>{
+        context.glBegin(GL.TRIANGLES);
+        context.glVertex2f(0, 0);
+        context.glVertex2f(8, 0);
+        context.glVertex2f(8, 8);
+        context.glEnd();
+    };
+    // A game's frame alternates a few states, draw by draw: the key, a
+    // string of a hundred-odd characters, is built for the first draw of
+    // each and named again after.
+    for (let i = 0; i < 6; i++)
+    {
+        if (i % 2 === 0)
+        {
+            context.glEnable(GL.BLEND);
+        }
+        else
+        {
+            context.glDisable(GL.BLEND);
+        }
+        draw();
+    }
+    await r.swap();
+    const diag = r.renderer.diagnostics();
+    assert.equal(diag.keysBuilt, 2, 'one key a state');
+    assert.equal(diag.keysReused, 4, 'the other draws name one already built');
+});
+
 test('two draws with unchanged state share the fixed uniform block; a changed one rebuilds it',
     async()=>{
         const r = rig();

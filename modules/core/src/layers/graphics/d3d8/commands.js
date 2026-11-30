@@ -158,6 +158,9 @@ export function ringTrace(count){
     return kept;
 }
 
+/** What a record that names no objects has of them. @type {readonly number[]} */
+const NO_OBJECTS = Object.freeze([]);
+
 /**
  * A device's command set: its table, and what the seam and the device do
  * with a run of records.
@@ -191,6 +194,8 @@ export function commandSet(slots, table){
         /** @type {any[]} */
         const objects = [];
         let at = 0;
+        // One reader for the run, not one a record: a frame's run is hundreds.
+        const argAt = (/** @type {number} */ index)=>all[at + ARGS + index];
         while (at < all.length)
         {
             const entry = bySlot[all[at]];
@@ -199,11 +204,12 @@ export function commandSet(slots, table){
             {
                 break;
             }
-            for (const index of entry.objects ?? [])
+            const named = entry.objects ?? NO_OBJECTS;
+            for (let k = 0; k < named.length; k++)
             {
-                objects.push(objectAt(all[at + ARGS + index]) ?? null);
+                objects.push(objectAt(all[at + ARGS + named[k]]) ?? null);
             }
-            const copied = entry.copiedObjects?.(index=>all[at + ARGS + index]) ?? 0;
+            const copied = entry.copiedObjects?.(argAt) ?? 0;
             for (let index = 0; index < copied; index++)
             {
                 objects.push(objectAt(all[at + ARGS + entry.args + index]) ?? null);

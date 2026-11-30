@@ -318,81 +318,141 @@ function lookUp(table, value, what){
  * @returns {string}
  */
 export function pipelineKey(state){
+    // Parts pushed into lists kept from call to call and joined once, with no
+    // spread or map: a new preparation asks for its pipeline by this key, and
+    // a state that changes every draw (a texture factor, a fog colour) makes
+    // one a draw.
     // Stages are joined with a separator that cannot occur inside one, so two
     // different stage lists cannot flatten to the same string.
-    const stages = state.stages
-        .map(stage=>[
-            stage.colorOp, stage.colorArg1, stage.colorArg2,
-            stage.alphaOp, stage.alphaArg1, stage.alphaArg2,
-            stage.texCoordIndex, stage.transform ?? 0,
-            ...(stage.colorArg0 === undefined && stage.alphaArg0 === undefined ? []
-                : [`a${stage.colorArg0 ?? 1}/${stage.alphaArg0 ?? 1}`]),
-            ...(stage.colorKey === undefined ? [] : [`k${stage.colorKey}`]),
-            // That a stage bumps, not by how much: the matrix and luminance
-            // are the block's, so every value draws through one pipeline.
-            ...(stage.bump === undefined ? [] : ['b']),
-            ...(stage.dimension === undefined ? [] : [stage.dimension]),
-            ...(stage.ones === undefined ? [] : [`o${stage.ones}`]),
-            ...(stage.lodBias === undefined ? [] : [`l${stage.lodBias}`]),
-            ...(stage.mirrorOnce === undefined ? [] : [`m${stage.mirrorOnce}`]),
-            ...(stage.resultArg === undefined ? [] : [`t${stage.resultArg}`]),
-            ...(stage.border === undefined ? []
-                : [`r${stage.border.mask}/${stage.border.colour}`]),
-        ].join(','))
-        .join(';');
-
-    return [
-        state.fvf,
-        state.vertexShader,
-        state.pixelShader,
-        state.targetFormat,
+    const stageKeys = STAGE_KEYS;
+    stageKeys.length = 0;
+    for (let i = 0; i < state.stages.length; i++)
+    {
+        stageKeys.push(stageKey(state.stages[i]));
+    }
+    const parts = KEY_PARTS;
+    parts.length = 0;
+    parts.push(state.fvf, state.vertexShader, state.pixelShader, state.targetFormat,
         state.depthFormat === undefined ? '-' : state.depthFormat,
         state.sampleCount === undefined ? 1 : state.sampleCount,
         state.topology === undefined ? 'triangle-list' : state.topology,
-        state.depthTest ? 1 : 0,
-        state.depthWrite ? 1 : 0,
-        state.depthFunc,
-        ...(state.depthBias || state.depthBiasSlopeScale
-            ? [`bias${state.depthBias ?? 0}/${state.depthBiasSlopeScale ?? 0}`] : []),
-        state.cullMode,
-        state.blend ? 1 : 0,
-        state.srcBlend,
-        state.destBlend,
-        state.blendOp,
-        state.srcBlendAlpha === undefined ? '-'
+        state.depthTest ? 1 : 0, state.depthWrite ? 1 : 0, state.depthFunc);
+    if (state.depthBias || state.depthBiasSlopeScale)
+    {
+        parts.push(`bias${state.depthBias ?? 0}/${state.depthBiasSlopeScale ?? 0}`);
+    }
+    parts.push(state.cullMode, state.blend ? 1 : 0, state.srcBlend, state.destBlend,
+        state.blendOp, state.srcBlendAlpha === undefined ? '-'
             : `${state.srcBlendAlpha}/${state.destBlendAlpha}/${state.blendOpAlpha}`,
-        state.colorWrite,
-        ...(state.extraTargets?.length ? [`x${state.extraTargets.map(target=>(target
-            ? `${target.format}:${target.colorWrite}` : '-')).join('+')}`] : []),
-        state.alphaTest ? 1 : 0,
-        state.alphaFunc,
+        state.colorWrite);
+    if (state.extraTargets?.length)
+    {
+        parts.push(`x${state.extraTargets.map(target=>(target
+            ? `${target.format}:${target.colorWrite}` : '-')).join('+')}`);
+    }
+    parts.push(state.alphaTest ? 1 : 0, state.alphaFunc,
         `${fogSourceOf(state)}/${state.fogMode}`,
         // The separator is what keeps two stage lists apart; the count in front
         // is for reading a key in a diagnostic, not for correctness. Said
         // plainly because the first version of this comment claimed the count
         // prevented a collision, and a mutation showed it prevents none: with
         // the count removed every test still passed.
-        `${state.stages.length}[${stages}]`,
-        state.specularEnable ? 1 : 0,
-        lightingKey(state.lighting),
-        // Only a layout the format cannot spell adds a part, so every key of a
-        // formatted draw reads as it always has; the same for the states below,
-        // each named so that no two optional parts can be read as each other.
-        ...(state.vertexLayoutKey === undefined ? [] : [state.vertexLayoutKey]),
-        ...(state.normalizeNormals ? ['normalize'] : []),
-        ...(state.srgbWrite ? ['srgb'] : []),
-        ...(state.luminance ? ['lum'] : []),
-        ...(state.flatShading ? ['flat'] : []),
-        ...(state.rangeFog ? ['range'] : []),
-        ...(state.points
-            ? [`points${state.points.sprite ? 's' : ''}${state.points.scale ? 'd' : ''}`] : []),
-        ...(state.clipPlanes ? [`clip${state.clipPlanes}${state.clipDistances ? 'd' : 'v'}`] : []),
-        ...(state.clipsBehindEye ? ['eye'] : []),
-        ...(state.stencil ? [`stencil${[state.stencil.func, state.stencil.fail,
-            state.stencil.zfail, state.stencil.pass, state.stencil.ccwFunc, state.stencil.ccwFail,
-            state.stencil.ccwZfail, state.stencil.ccwPass, state.stencil.readMask & 0xff,
-            state.stencil.writeMask & 0xff].join(',')}`] : []),
-    ].join('|');
+        `${state.stages.length}[${stageKeys.join(';')}]`,
+        state.specularEnable ? 1 : 0, lightingKey(state.lighting));
+    // Only a layout the format cannot spell adds a part, so every key of a
+    // formatted draw reads as it always has; the same for the states below,
+    // each named so that no two optional parts can be read as each other.
+    if (state.vertexLayoutKey !== undefined)
+    {
+        parts.push(state.vertexLayoutKey);
+    }
+    pushIf(parts, state.normalizeNormals, 'normalize');
+    pushIf(parts, state.srgbWrite, 'srgb');
+    pushIf(parts, state.luminance, 'lum');
+    pushIf(parts, state.flatShading, 'flat');
+    pushIf(parts, state.rangeFog, 'range');
+    if (state.points)
+    {
+        parts.push(`points${state.points.sprite ? 's' : ''}${state.points.scale ? 'd' : ''}`);
+    }
+    if (state.clipPlanes)
+    {
+        parts.push(`clip${state.clipPlanes}${state.clipDistances ? 'd' : 'v'}`);
+    }
+    pushIf(parts, state.clipsBehindEye, 'eye');
+    const stencil = state.stencil;
+    if (stencil)
+    {
+        parts.push(`stencil${[stencil.func, stencil.fail, stencil.zfail, stencil.pass,
+            stencil.ccwFunc, stencil.ccwFail, stencil.ccwZfail, stencil.ccwPass,
+            stencil.readMask & 0xff, stencil.writeMask & 0xff].join(',')}`);
+    }
+    return parts.join('|');
+}
+
+/** The lists `pipelineKey` fills and joins, kept between calls. @type {unknown[]} */
+const KEY_PARTS = [];
+/** @type {string[]} */
+const STAGE_KEYS = [];
+/** @type {unknown[]} */
+const STAGE_PARTS = [];
+
+/** @param {unknown[]} parts @param {unknown} on @param {string} name */
+const pushIf = (parts, on, name)=>{
+    if (on)
+    {
+        parts.push(name);
+    }
+};
+
+/**
+ * One stage of a key: its fields joined by commas, an optional one only when set.
+ *
+ * @param {StageKey} stage
+ * @returns {string}
+ */
+function stageKey(stage){
+    const parts = STAGE_PARTS;
+    parts.length = 0;
+    parts.push(stage.colorOp, stage.colorArg1, stage.colorArg2,
+        stage.alphaOp, stage.alphaArg1, stage.alphaArg2,
+        stage.texCoordIndex, stage.transform ?? 0);
+    if (stage.colorArg0 !== undefined || stage.alphaArg0 !== undefined)
+    {
+        parts.push(`a${stage.colorArg0 ?? 1}/${stage.alphaArg0 ?? 1}`);
+    }
+    if (stage.colorKey !== undefined)
+    {
+        parts.push(`k${stage.colorKey}`);
+    }
+    // That a stage bumps, not by how much: the matrix and luminance are the
+    // block's, so every value draws through one pipeline.
+    pushIf(parts, stage.bump !== undefined, 'b');
+    if (stage.dimension !== undefined)
+    {
+        parts.push(stage.dimension);
+    }
+    if (stage.ones !== undefined)
+    {
+        parts.push(`o${stage.ones}`);
+    }
+    if (stage.lodBias !== undefined)
+    {
+        parts.push(`l${stage.lodBias}`);
+    }
+    if (stage.mirrorOnce !== undefined)
+    {
+        parts.push(`m${stage.mirrorOnce}`);
+    }
+    if (stage.resultArg !== undefined)
+    {
+        parts.push(`t${stage.resultArg}`);
+    }
+    if (stage.border !== undefined)
+    {
+        parts.push(`r${stage.border.mask}/${stage.border.colour}`);
+    }
+    return parts.join(',');
 }
 
 /**

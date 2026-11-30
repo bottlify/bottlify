@@ -6348,6 +6348,10 @@ export function createRenderer(options){
             arena.reset();
             recording = {
                 commands: [], pipelines: [], pass: null, viewport: null, scissor: '', arena,
+                // Where each pipeline asked for is in `pipelines`: preparations
+                // that differ in no pipeline state share one entry, which the
+                // replay waits on once.
+                pipelineIndices: /** @type {Map<any, number>} */ (new Map()),
                 // The keys of its uploads' texels in the store, let go of with the arena.
                 texels: /** @type {string[]} */ ([]),
                 drawsTaken: 0, cut: /** @type {number | undefined} */ (undefined), parked: false,
@@ -8610,6 +8614,22 @@ export function createRenderer(options){
     }
 
     /**
+     * An unindexed draw's geometry and the vertices it reaches, written over
+     * for each draw rather than made: `record` copies what it keeps, and a
+     * frame is hundreds of draws.
+     */
+    const plainVertices = { gpu: /** @type {any} */ (null), offset: 0 };
+    const plainDraw = { vertices: /** @type {any} */ (null), indices: null, count: 0, first: 0 };
+    const plainSpan = { first: 0, count: 0 };
+    /** @param {any} vertices @param {number} count @param {number} first */
+    const plainGeometry = (vertices, count, first)=>{
+        plainDraw.vertices = vertices;
+        plainDraw.count = count;
+        plainDraw.first = first;
+        return plainDraw;
+    };
+
+    /**
      * Records one draw against the pass the model's targets name.
      *
      * The pipeline is asked for once per prepared state and then named by the
@@ -8699,11 +8719,18 @@ export function createRenderer(options){
         const holder = prepared.program?.held ?? prepared;
         if (holder.pipelineFrame !== frame)
         {
-            holder.pipelineIndex = frame.pipelines.length;
-            holder.pipelineFrame = frame;
-            frame.pipelines.push(prepared.program
+            const pipeline = prepared.program
                 ? programs.get(prepared.state, prepared.program.source)
-                : backend.pipelineFor(prepared.state));
+                : backend.pipelineFor(prepared.state);
+            let index = frame.pipelineIndices.get(pipeline);
+            if (index === undefined)
+            {
+                index = frame.pipelines.length;
+                frame.pipelines.push(pipeline);
+                frame.pipelineIndices.set(pipeline, index);
+            }
+            holder.pipelineIndex = index;
+            holder.pipelineFrame = frame;
         }
         prepared.pipelineIndex = holder.pipelineIndex;
         // The draw commands of a frame are kept with its arena and written
@@ -11181,12 +11208,15 @@ export function createRenderer(options){
                 }
             }
             streamBuffer?.markRead(from, from + count * stream.stride);
-            record(model, prepared, {
-                vertices: { gpu: streamBuffer?.gpu ?? zeroBuffer().gpu, offset: start },
-                ...(rewrite
-                    ? ascendingGeometry(type, count, startVertex, fill)
-                    : { indices: null, count, first: startVertex }),
-            }, true, streamZeroBias(model), { first: startVertex, count });
+            const source = plainVertices;
+            source.gpu = streamBuffer?.gpu ?? zeroBuffer().gpu;
+            source.offset = start;
+            plainSpan.first = startVertex;
+            plainSpan.count = count;
+            record(model, prepared, rewrite
+                ? { vertices: source, ...ascendingGeometry(type, count, startVertex, fill) }
+                : plainGeometry(source, count, startVertex),
+            true, streamZeroBias(model), plainSpan);
             verifySpan = null;
             if (dumping() && prepared.program)
             {
@@ -11393,10 +11423,9 @@ export function createRenderer(options){
                 return;
             }
             const vertices = scratchVertices.write(vertexData.subarray(0, count * stride));
-            const geometry = rewrite
-                ? ascendingGeometry(type, count, 0, fill)
-                : { indices: null, count, first: 0 };
-            record(model, prepared, { vertices, ...geometry });
+            record(model, prepared, rewrite
+                ? { vertices, ...ascendingGeometry(type, count, 0, fill) }
+                : plainGeometry(vertices, count, 0));
             if (dumping() && prepared.program)
             {
                 dumpProgram(model, prepared, count);

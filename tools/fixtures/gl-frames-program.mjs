@@ -10,10 +10,13 @@
  * glLoadMatrixf, glColor4f, glBindTexture, a triangle between glBegin and
  * glEnd of three glTexCoord2f and glVertex3f, and glDrawArrays of two
  * triangles over a client vertex array, then SwapBuffers; `frames` frames,
- * then ExitProcess(0). The calls an OpenGL game makes most a frame, for a node
- * run that measures what they cost (`tools/run/allocations.mjs`).
+ * then ExitProcess(0). The swap interval is set to 0 (wglSwapIntervalEXT,
+ * through wglGetProcAddress) unless `vsync`: no vertical blank holds the
+ * frames, which then measure the frame's own work, not the waits for it.
+ * The calls an OpenGL game makes most a frame, for a node run that measures
+ * what they cost (`tools/run/allocations.mjs`).
  *
- *     node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS]
+ *     node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]
  *
  * writes the program. Dev tooling, like `make-pe.mjs`: never imported by a package.
  */
@@ -33,21 +36,23 @@ const GL = {
 };
 
 /**
- * @param {{ frames?: number, draws?: number }} [shape]
+ * @param {{ frames?: number, draws?: number, vsync?: boolean }} [shape]
  * @returns {Uint8Array}
  */
-export function glFramesProgram({ frames = 600, draws = 100 } = {}){
+export function glFramesProgram({ frames = 600, draws = 100, vsync = false } = {}){
     const f = floatBits;
     return buildExe({
         imports: importsWith({
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
-                'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures'],
+                'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures',
+                'wglGetProcAddress'],
         }),
         codeSize: 0x800,
         data: {
             ...setupData(),
             frames: u32(frames),
+            swapInterval: [...Buffer.from('wglSwapIntervalEXT'), 0],
             texture: u32(0),
             matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.25, 0.5, 0, 1].flatMap(v=>u32(f(v))),
             vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
@@ -77,6 +82,9 @@ export function glFramesProgram({ frames = 600, draws = 100 } = {}){
             ];
             return [
                 ...setupCode(iat, at),
+                // wglSwapIntervalEXT(0): a missing function is a call to 0, a fault.
+                ...(vsync ? [] : [...call(iat, 'wglGetProcAddress', [at('swapInterval')]),
+                    0x6a, 0x00, 0xff, 0xd0]), //                        push 0; call eax
                 ...call(iat, 'glGenTextures', [1, at('texture')]),
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),
@@ -91,11 +99,13 @@ export function glFramesProgram({ frames = 600, draws = 100 } = {}){
 
 if (isMain(import.meta.url))
 {
-    const [out, frames = '600', draws = '100'] = process.argv.slice(2);
+    const [out, frames = '600', draws = '100', vsync = ''] = process.argv.slice(2);
     if (!out)
     {
-        console.error('usage: node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS]');
+        console.error('usage: node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS]'
+            + ' [vsync]');
         process.exit(2);
     }
-    writeFileSync(out, glFramesProgram({ frames: Number(frames), draws: Number(draws) }));
+    writeFileSync(out, glFramesProgram({ frames: Number(frames), draws: Number(draws),
+        vsync: vsync === 'vsync' }));
 }
