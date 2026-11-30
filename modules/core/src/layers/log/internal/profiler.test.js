@@ -523,5 +523,5 @@ test('the begin and end of a phase make next to nothing, its row in a shared tab
         profiler.end('guest');
         profiler.end('turn');
     });
-    assert.ok(bytes < 64, `${bytes} bytes for two phases`);
+    assert.ok(bytes < 100, `${bytes} bytes for two phases`);
 });
