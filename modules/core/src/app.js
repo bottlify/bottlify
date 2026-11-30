@@ -49,7 +49,7 @@ import {
     createSharingMemory, openSharedSharing,
 } from './layers/filesystem/internal/shared-sharing.js';
 import { createPageFile } from './layers/filesystem/internal/page-file.js';
-import { openRunFolder } from './layers/filesystem/internal/run-folder.js';
+import { openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
 import { resolveTranslationStore } from './layers/cpu/internal/translation-store.js';
 import { createClassTable } from './layers/win32/ole32/remote.js';
 import { remoteClassTable } from './com-link.js';
@@ -1305,6 +1305,18 @@ async function openRunFolderOf(options, events){
             onFailure: error=>events.emit('loss', { api: 'filesystem', detail: 'the run\'s folder'
                 + ` did not open (${error?.message ?? error}): its page file and cache have no`
                 + ' disk, and keep all they hold in memory, within the cache\'s budget' }) });
+}
+
+/**
+ * Where the origin's store is made (`run-cache.js`), the directory the run's
+ * own folder is made in too: the origin's file system where this thread
+ * holds synchronous files there, a directory of the caller's, or none.
+ *
+ * @param {AppOptions} options
+ */
+async function storeRootOf(options){
+    const spec = options.pageFile ?? 'local';
+    return spec === false ? null : spec === 'local' ? originRoot() : spec.root;
 }
 
 /**
@@ -4019,8 +4031,10 @@ export async function createApp(options){
     // through a reader there (`processesBeside`). A process joined to a run
     // across a link is handed the run's reader (`options.cache`).
     // Both keep what they let go of from memory in the run's own folder.
-    const runFolder = options.system ? null : await openRunFolderOf(options, events);
-    const runCache = options.system ? null : await openRunCache({ runFolder,
+    const runCache = options.system ? null : await openRunCache({
+        store: await storeRootOf(options),
+        // Opened only where the origin's store is not the cache's disk.
+        runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
         // An owner that went (a graphics root) leaving bodies under its names

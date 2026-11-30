@@ -34,6 +34,25 @@ const lockOf = name=>`bottlify-run:${name}`;
  */
 
 /**
+ * The origin's private file system where this thread can hold synchronous
+ * files in it, or null: none there, or a page's own thread, which has the
+ * folders and no synchronous handles (checked first, as the check costs
+ * nothing and a folder opened for nothing does).
+ *
+ * @returns {Promise<any>}
+ */
+export async function originRoot(){
+    const nav = /** @type {any} */ (globalThis).navigator;
+    const Handle = /** @type {any} */ (globalThis).FileSystemFileHandle;
+    if (typeof nav?.storage?.getDirectory !== 'function'
+        || typeof Handle?.prototype?.createSyncAccessHandle !== 'function')
+    {
+        return null;
+    }
+    return nav.storage.getDirectory();
+}
+
+/**
  * Opens a folder of its own for a run, or answers null where there is none to
  * be had for synchronous files: no origin file system, or a thread with no
  * synchronous access handles (a page's own thread). One the origin has and
@@ -46,18 +65,10 @@ const lockOf = name=>`bottlify-run:${name}`;
  */
 export async function openRunFolder({ root, onFailure = ()=>{} } = {}){
     const nav = /** @type {any} */ (globalThis).navigator;
-    let base = root;
+    const base = root ?? await originRoot();
     if (!base)
     {
-        // A page's own thread has the folders and no synchronous handles; the
-        // check costs a folder opened for nothing, so it is made first.
-        const Handle = /** @type {any} */ (globalThis).FileSystemFileHandle;
-        if (typeof nav?.storage?.getDirectory !== 'function'
-            || typeof Handle?.prototype?.createSyncAccessHandle !== 'function')
-        {
-            return null;
-        }
-        base = await nav.storage.getDirectory();
+        return null;
     }
     const locks = nav?.locks;
     const name = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;

@@ -481,3 +481,77 @@ test('its segments are listed with the caches whose bodies they hold while buffe
             stop();
         }
     });
+
+test('a body kept in the origin\'s store is the next run\'s; one the only copy for this run is not',
+    async()=>{
+        const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+        const { STORE_FOLDER } = await import('./run-cache.js');
+        const opfs = fakeOpfs();
+        const first = await openRunCache({ budget: 16 << 20, store: opfs.root,
+            onLoss: detail=>assert.fail(detail) });
+        assert.equal(first.persistent, true);
+        const kept = new Uint8Array(70_000).map((_, i)=>i * 13);
+        assert.ok(first.reader.put('kept/a', kept, reserveFlags({ disk: 'kept', idle: 'stay' })));
+        assert.ok(first.reader.put('run/b', new Uint8Array(5000).fill(9),
+            reserveFlags({ onlyCopy: true, disk: 'run' })));
+        assert.equal(first.save(), true);
+        first.close();
+        assert.ok(opfs.names(STORE_FOLDER).some(file=>file.startsWith('pack')));
+
+        const second = await openRunCache({ budget: 16 << 20, store: opfs.root,
+            onLoss: detail=>assert.fail(detail) });
+        try
+        {
+            assert.equal(second.reader.look('kept/a'), 'cold', 'named in the first run\'s index');
+            assert.equal(second.reader.with('kept/a', (/** @type {Uint8Array} */ body)=>
+                body.every((byte, i)=>byte === kept[i]), { wait: true }), true, 'read back whole');
+            assert.equal(second.reader.look('run/b'), null, 'the first run\'s alone');
+        }
+        finally
+        {
+            second.close();
+        }
+    });
+
+test('a store another run holds: the cache\'s disk is the run\'s own folder, and it is said',
+    async()=>{
+        const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+        const { openRunFolder } = await import('../layers/filesystem/internal/run-folder.js');
+        const opfs = fakeOpfs();
+        const holder = await openRunCache({ budget: 16 << 20, store: opfs.root });
+        /** @type {string[]} */
+        const lost = [];
+        let folders = 0;
+        const second = await openRunCache({ budget: 16 << 20, store: opfs.root,
+            runFolder: ()=>{
+                folders++;
+                return openRunFolder({ root: opfs.root });
+            },
+            onLoss: detail=>lost.push(detail) });
+        try
+        {
+            assert.equal(lost.length, 1);
+            assert.match(lost[0],
+                /the origin's store did not open \(.*in use.*\): nothing this run keeps/);
+            assert.equal(second.persistent, false);
+            assert.match(String(second.figures().storeLost), /in use/);
+            assert.equal(folders, 1, 'the run\'s folder opened, as the store did not');
+            assert.equal(second.figures().diskLost, null, 'and its disk is there');
+        }
+        finally
+        {
+            second.close();
+            holder.close();
+        }
+    });
+
+test('the store\'s other versions go as it opens', async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const { STORE_FOLDER } = await import('./run-cache.js');
+    const opfs = fakeOpfs();
+    await opfs.root.getDirectoryHandle('bottlify-cache.v0', { create: true });
+    await opfs.root.getDirectoryHandle('bottlify-runs', { create: true });
+    const run = await openRunCache({ budget: 16 << 20, store: opfs.root });
+    run.close();
+    assert.deepEqual(opfs.names('').sort(), ['bottlify-runs', STORE_FOLDER].sort());
+});

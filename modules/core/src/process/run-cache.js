@@ -25,10 +25,19 @@
  * machine's memory every process of the run takes its own from: a take there
  * that does not fit has the keeper let cold bodies go for it (`room`).
  *
- * Its disk is a folder in the run's own (`run-folder.js`), for the bodies that
- * are the only copy for this run (texels the GPU was given, `disk: 'run'`): a
- * body that can be made again is never written there (`disk: 'never'`, the
- * cache layer's default), and the next run finds nothing in it.
+ * Its disk is the origin's store (`bottlify-cache.v<n>` in the origin's
+ * private file system, `store`), one for every run: a body each run may read
+ * again (a bundle's blocks, a translation, `disk: 'kept'`) goes cold there and
+ * is named in the index the keeper saves for the next run; one that is the
+ * only copy for this run (texels the GPU was given, `disk: 'run'`) goes there
+ * for room and is let go of by the next run's open; one that can be made
+ * again is never written (`disk: 'never'`, the cache layer's default). Cellar
+ * keeps the packs, the index and their compaction.
+ *
+ * One keeper manages the store at a time: another run holding it (a second
+ * tab), the cache's disk is a folder in the run's own (`run-folder.js`),
+ * gone with the run, and the run says that nothing it keeps is there for the
+ * next.
  */
 
 import { answerKeeper, createChannel, createReader, keeperWords, linkCarrier,
@@ -53,6 +62,22 @@ const SEGMENT_BYTES = 16 * MIB;
  * words, and as many out at once as a process nests or sends unwaited.
  */
 export const CACHE_CALLS = Object.freeze({ words: 256, slots: 8 });
+
+/**
+ * The origin's store's folder: its name, and the version of the names and
+ * bodies it holds - a run of another version opens a store of its own, and
+ * the one it does not read goes (`openRunCache`).
+ */
+const STORE_NAME = 'bottlify-cache';
+export const STORE_VERSION = 1;
+export const STORE_FOLDER = `${STORE_NAME}.v${STORE_VERSION}`;
+
+/**
+ * How often, at most, what the run kept is written out with an index naming
+ * it (`persist`): a run killed loses what it kept since, which the next run
+ * makes again.
+ */
+const SAVE_MS = 2000;
 
 /** A body idle so long goes: the reads kept before were let go after as long. */
 const IDLE_MS = 30_000;
@@ -88,22 +113,28 @@ export function joinedScratches(joined){
 
 /**
  * @param {{ account?: import('@bottlify/cellar').AccountMemory, budget?: number,
- *     runFolder?: import('../layers/filesystem/internal/run-folder.js').RunFolder | null,
+ *     store?: any,
+ *     runFolder?: import('../layers/filesystem/internal/run-folder.js').RunFolder | null
+ *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, sweepMs?: number }} [opened]
  *     `account`: the run's (`createRunAccount`), by default one with no limit
  *     and the cache's segments at most `budget`;
- *     `runFolder`: where the cache's disk is made; none, a cache in memory alone;
+ *     `store`: the directory the origin's store is made in (`originRoot`, a
+ *     test's), the cache's disk where it opens;
+ *     `runFolder`: where the cache's disk is made where the store is none or
+ *     does not open, or what opens it then; neither, a cache in memory alone;
  *     `onTail`: an owner that went left bodies under its names past what it held;
- *     `onLoss`: the disk in the run's folder did not open, said once;
+ *     `onLoss`: the store did not open, or the disk in the run's folder did
+ *     not, each said once;
  *     `sweepMs`: how often the keeper sweeps, `SWEEP_MS` by default; Infinity,
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give
  */
 export async function openRunCache(opened = {}){
-    const { budget, runFolder = null, onTail = ()=>{}, onLoss = ()=>{}, sweepMs = SWEEP_MS }
-        = opened;
+    const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
+        sweepMs = SWEEP_MS } = opened;
     const account = opened.account ?? createRunAccount({ cacheBytes: budget });
     /** What each thread reading is told of a segment made or let go. @type {Set<(message: any) => void>} */
     const told = new Set();
@@ -134,16 +165,36 @@ export async function openRunCache(opened = {}){
     let letGo = ()=>{};
     /** Why a folder was given and the cache has no disk in it; null where it has one, or none was given. */
     let diskLost = /** @type {string | null} */ (null);
-    let keeper;
-    if (runFolder === null)
+    /** Why a store was given and the cache's disk is not in it; null where it is, or none was given. */
+    let storeLost = /** @type {string | null} */ (null);
+    /** @type {import('@bottlify/cellar').Keeper | null} */
+    let keeper = null;
+    if (store !== null)
+    {
+        keeper = await openStore(store, open).catch((/** @type {any} */ error)=>{
+            storeLost = String(error?.message ?? error);
+            onLoss(`the origin's store did not open (${storeLost}): nothing this run keeps is`
+                + ' there for the next, and it reads nothing an earlier run kept');
+            return null;
+        });
+    }
+    // The run's own folder is opened only where the store is not the disk.
+    const folder = keeper !== null ? null
+        : typeof runFolder === 'function' ? await runFolder() : runFolder;
+    if (keeper !== null)
+    {
+        // A run that puts and saves at once has its first pack open.
+        await keeper.ready();
+    }
+    else if (folder === null)
     {
         keeper = await open(null);
     }
     else
     {
-        letGo = runFolder.use();
-        const disk = await runFolder.folder.getDirectoryHandle('cache', { create: true })
-            .then((/** @type {any} */ folder)=>opfsDisk(folder), (/** @type {any} */ error)=>{
+        letGo = folder.use();
+        const disk = await folder.folder.getDirectoryHandle('cache', { create: true })
+            .then((/** @type {any} */ cache)=>opfsDisk(cache), (/** @type {any} */ error)=>{
                 // The bodies that are the only copy for the run have nowhere
                 // to go: those the budget has no room for are refused.
                 diskLost = String(error?.message ?? error);
@@ -305,7 +356,49 @@ export async function openRunCache(opened = {}){
             placedBytesPeak: peak.placedBytes, roundingBytesPeak: peak.roundingBytes,
             spacesPeak: peak.spaces, owners, ownerTails: { ...tails },
             // Threads joined but this one's own reader, and owners' channels open.
-            joined: told.size - 1, served: served.size, diskLost };
+            joined: told.size - 1, served: served.size, diskLost, storeLost,
+            persistent, saves: { ...saves } };
+    };
+    /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
+    const persistent = storeLost === null && store !== null;
+    /** The saves asked for and those the keeper said were not whole. */
+    const saves = { made: 0, partial: 0 };
+    /** Writes every hot body with no copy on the disk, and the index naming the kept ones. */
+    const save = ()=>{
+        saves.made++;
+        const whole = keeper.save();
+        if (!whole)
+        {
+            saves.partial++;
+        }
+        return whole;
+    };
+    let savedAt = -Infinity;
+    /** A save put off for the last one's sake, to come at its time. @type {any} */
+    let later = null;
+    let closed = false;
+    /**
+     * What was kept since the last save is written out with an index naming
+     * it, every `SAVE_MS` at most: one kept sooner is saved when they are up,
+     * so the last of a run is on the disk however the run ends.
+     */
+    const persist = ()=>{
+        if (!persistent || closed || later !== null)
+        {
+            return;
+        }
+        const wait = savedAt + SAVE_MS - performance.now();
+        if (wait > 0)
+        {
+            later = setTimeout(()=>{
+                later = null;
+                persist();
+            }, wait);
+            later.unref?.();
+            return;
+        }
+        savedAt = performance.now();
+        save();
     };
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
@@ -377,6 +470,20 @@ export async function openRunCache(opened = {}){
         },
 
         own,
+
+        /**
+         * Whether a body kept (`disk: 'kept'`) is the next run's: the cache's
+         * disk is the origin's store.
+         */
+        persistent,
+
+        /**
+         * Writes every hot body with no copy on the disk and saves the index
+         * of the kept ones now: false where some stayed in memory alone.
+         */
+        save,
+
+        persist,
 
         /**
          * Room in the run's account for `bytes` more of another kind, cold
@@ -471,6 +578,8 @@ export async function openRunCache(opened = {}){
 
         close(){
             closing = true;
+            closed = true;
+            clearTimeout(later);
             runRooms?.rooms.releaseAll();
             runRooms?.owner.close();
             runRooms = null;
@@ -486,13 +595,51 @@ export async function openRunCache(opened = {}){
             clearInterval(sweeping);
             told.clear();
             unlist();
-            keeper.close();
+            if (!keeper.close() && persistent)
+            {
+                onLoss(`the run's cache did not save whole as it closed: `
+                    + `${keeper.figures().lostAtClose} bodies lost, the next run makes them again`);
+            }
             letGo();
         },
     };
 }
 
 /** @typedef {Awaited<ReturnType<typeof openRunCache>>} RunCache */
+
+/**
+ * Opens the keeper on the origin's store, `STORE_FOLDER` under `root`, the
+ * folders of the store's other versions taken away first: what this run
+ * cannot read goes. One another run holds stays, and goes at a later open.
+ *
+ * @param {any} root
+ * @param {(disk: import('@bottlify/cellar').Disk | null) => Promise<import('@bottlify/cellar').Keeper>} open
+ */
+async function openStore(root, open){
+    if (typeof root?.getDirectoryHandle !== 'function')
+    {
+        throw new TypeError('the store is not a directory');
+    }
+    if (typeof root.entries === 'function')
+    {
+        /** @type {string[]} */
+        const others = [];
+        for await (const [name] of root.entries())
+        {
+            if (name !== STORE_FOLDER && name.startsWith(`${STORE_NAME}.v`))
+            {
+                others.push(name);
+            }
+        }
+        for (const name of others)
+        {
+            // Files another run of that version holds open refuse the removal.
+            await root.removeEntry(name, { recursive: true }).catch(()=>{});
+        }
+    }
+    const folder = await root.getDirectoryHandle(STORE_FOLDER, { create: true });
+    return open(opfsDisk(folder));
+}
 
 /**
  * Lets go of every name of one owner's in the keeper (Cellar's `release`,

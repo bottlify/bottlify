@@ -76,6 +76,17 @@ export function opfsDisk(directory, { onQuota = ()=>{} } = {}){
             return opened;
         },
         remove: name=>directory.removeEntry(name),
+        // A store every run opens: a pack a killed run opened and never named
+        // in a save is let go of as the next keeper opens, not kept forever.
+        ...typeof directory.entries === 'function' ? { async names(){
+            /** @type {string[]} */
+            const names = [];
+            for await (const [name] of directory.entries())
+            {
+                names.push(name);
+            }
+            return names;
+        } } : {},
         async settled(){
             while (opening.size > 0)
             {
