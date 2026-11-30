@@ -175,6 +175,8 @@ export async function createRemoteApp(wiring){
     let frame = { width: canvas?.width ?? 0, height: canvas?.height ?? 0 };
     let frames = 0;
     let gone = false;
+    /** Why the worker went, told to every request after it, not only those waiting then. */
+    let goneWhy = '';
 
     /**
      * @param {string} method
@@ -185,7 +187,7 @@ export async function createRemoteApp(wiring){
     const request = (method, args = [], handOver = [])=>new Promise((resolve, reject)=>{
         if (gone)
         {
-            reject(new Error(`${method}: the worker is gone`));
+            reject(new Error(`${method}: the worker is gone (${goneWhy})`));
             return;
         }
         const id = nextId++;
@@ -205,6 +207,13 @@ export async function createRemoteApp(wiring){
     /** @param {Error} why */
     const abandon = why=>{
         gone = true;
+        goneWhy = why.message;
+        if (!/disposed/.test(why.message))
+        {
+            // The engine's own thread failed while the page goes on: said, not only
+            // handed to whatever request happened to be waiting.
+            console.error(why);
+        }
         for (const [id, waiting] of pending)
         {
             pending.delete(id);
