@@ -50,11 +50,13 @@ const floatBits = value=>{
  * @param {number} [options.stillBytes]  the static buffer's bytes
  * @param {boolean} [options.remote]  false: the contexts draw themselves, no worker
  * @param {() => void | Promise<void>} [options.loaded]  told when the load is published
+ * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
+ *     both sides still open
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, shared = true, stillBytes = 1 << 20, remote = true,
-        loaded = undefined } = options;
+        loaded = undefined, drawn = undefined } = options;
     const size = 64 << 20;
     const bytes = new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
     const view = new DataView(bytes.buffer);
@@ -195,6 +197,14 @@ export async function glTraffic(options = {}){
             gl('glBindBufferARB', GL.ARRAY_BUFFER, still);
             gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
             gl('glDrawArrays', GL.TRIANGLES, 0, 3 * 64);
+            // Every texture drawn, so each level reaches the device.
+            gl('glEnable', GL.TEXTURE_2D);
+            for (let index = 0; index < textures; index++)
+            {
+                gl('glBindTexture', GL.TEXTURE_2D, view.getUint32(0x3000 + index * 4, true));
+                gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+            }
+            gl('glDisable', GL.TEXTURE_2D);
             gl('glDisableClientState', GL.VERTEX_ARRAY);
             gl('glColor3f', floatBits(1), floatBits(1), floatBits(1));
             await gl('wglSwapBuffers', 0x900d);
@@ -205,6 +215,7 @@ export async function glTraffic(options = {}){
             await queued[frame];
             frameBytes.push(published() - before);
         }
+        await drawn?.();
         return { loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
             shipped: channel?.shippedBytes() ?? {}, readsBy: channel?.readsBy() ?? {},
