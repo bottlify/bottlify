@@ -563,8 +563,17 @@ export function createCorkHost(config){
     // grow to its whole RAM's (wasm's 4 GiB at most).
     const pages = growing ? (ramFloor + engine.WRAP_SLACK) / 65536
         : fixedPages + Math.ceil(farBytes / 65536);
+    // The memory's ceiling is the bottle's RAM, not the window's: the program's RAM
+    // (`ramLimit`) and the engine's own range inside it, in a power of two (the wrap
+    // mask) rounded down so it never passes them, and never under what the memory
+    // always holds. The space above stays the program's to reserve, not backed
+    // (a commit there is refused, `growTo`). A wide window is its own layout.
+    const ramCeiling = !growing || !Number.isFinite(ramLimit) ? memorySize
+        : Math.min(memorySize, Math.max(ramFloor,
+            2 ** Math.floor(Math.log2(ramLimit + (engineArea.to - engineArea.from)
+                + (othersArea.to - othersArea.from)))));
     const maximumPages = growing
-        ? Math.min(65536, (memorySize + engine.WRAP_SLACK) / 65536) : pages;
+        ? Math.min(65536, (ramCeiling + engine.WRAP_SLACK) / 65536) : pages;
     if (given !== undefined && given.buffer.byteLength < pages * 65536)
     {
         throw new Error(`cpu: a memory of ${given.buffer.byteLength} bytes has no room for`
@@ -1369,11 +1378,11 @@ export function createCorkHost(config){
             return held;
         }
         let want = held;
-        while (want < end && want < memorySize)
+        while (want < end && want < ramCeiling)
         {
             want *= 2;
         }
-        want = Math.min(want, memorySize);
+        want = Math.min(want, ramCeiling);
         const wantPages = Math.min(65536, (want + engine.WRAP_SLACK) / 65536);
         const havePages = memory.buffer.byteLength / 65536;
         // The machine's memory first: a grow it cannot cover is the guest's

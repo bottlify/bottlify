@@ -1435,6 +1435,10 @@ heard. The sound comes that much later than it was written. A DirectSound voice 
 from its copy and keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
+### A0 (ONE2). The bottle is the RAM: a 32-bit memory's maximum and the run account's limit
+
+The guest memory's `maximum` is the bottle's RAM (`memorySize`, the program's RAM) plus the engine's own range inside it, rounded down to a power of two because the wrap mask needs one; the 2 GiB window above it is reserved, not backed, and a commit there is refused as Windows refuses one past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The run account limits at `machineMemory`, else `memorySize`. A wide window keeps its own layout. The holes in the layout (module gap, stack pool) count against the RAM until the page manager of the one-machine plan.
+
 ## B. From measured optimisation work
 
 **The vendored full-system emulator is replaced by a user-mode x86 → wasm translator of this

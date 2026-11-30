@@ -3894,13 +3894,13 @@ export async function createApp(options){
     // The run's account (`createRunAccount`): the machine's memory, made once
     // by the run and carried to every process it starts, here or in a worker
     // of its own, its cache's segments one kind of it. Bounded where named,
-    // not yet the RAM asked for by default: a run of several processes (an
-    // installer, its services, a compiler's workers) finds no room at two
-    // gigabytes until the engine's own parts give back under pressure.
+    // the bottle's RAM where none is named: the bottle is the machine, and what
+    // its processes are given is bounded by it, as Windows's by its RAM.
     const tabMemory = options.machineMemory;
     if (options.memoryBudget === undefined)
     {
-        const memoryBudget = createRunAccount({ machineMemory: tabMemory,
+        const memoryBudget = createRunAccount({
+            machineMemory: tabMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
             cacheBytes: options.cache?.budget });
         const run = openAccount(memoryBudget);
         // In a tab, the tab's own: the page, the engine's thread, the graphics
