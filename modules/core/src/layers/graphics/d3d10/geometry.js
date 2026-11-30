@@ -529,8 +529,7 @@ export function createGeometry(services){
         const host = new DataView(backing.bytes.buffer, backing.bytes.byteOffset,
             backing.bytes.byteLength);
         /** @param {number} k */
-        const argument = k=>(offset + 4 * k + 4 <= host.byteLength
-            ? host.getUint32(offset + 4 * k, true) : 0);
+        const argument = k=>host.getUint32(offset + 4 * k, true);
         /** @param {number} k @returns {number | undefined} */
         const bound = k=>backing.counted?.get(offset + 4 * k);
         const vertices = TOPOLOGY_VERTICES[topology] ?? 3;

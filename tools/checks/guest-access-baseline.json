@@ -1,8 +1,4 @@
 {
  "about": "Local guest memory accessors, string helpers and reads copied again in the layers today (check-guest-access.mjs). Only shrinks: move a file onto the memory port (memory.port, host.guest), then --write.",
- "files": {
-  "graphics/d3d10/structs.js": {
-   "accessor word": 1
-  }
- }
+ "files": {}
 }

@@ -222,23 +222,23 @@ export function writeSwapChainDesc(port, address, desc){
  * @returns {SwapChainFields}
  */
 export function readSwapChainDesc1(port, address, fullscreenAt){
-    const word = (/** @type {number} */ at)=>port.u32(address + at);
     const full = (/** @type {number} */ at)=>(fullscreenAt ? port.u32(fullscreenAt + at)
         : 0);
     return {
-        bufferDesc: { width: word(0), height: word(4), refreshNumerator: full(0),
-            refreshDenominator: full(4), format: word(8), scanlineOrdering: full(8),
+        bufferDesc: { width: port.u32(address), height: port.u32(address + 4),
+            refreshNumerator: full(0), refreshDenominator: full(4), format: port.u32(address + 8),
+            scanlineOrdering: full(8),
             scaling: full(12) },
-        sampleDesc: { count: word(16), quality: word(20) },
-        bufferUsage: word(24),
-        bufferCount: word(28),
+        sampleDesc: { count: port.u32(address + 16), quality: port.u32(address + 20) },
+        bufferUsage: port.u32(address + 24),
+        bufferCount: port.u32(address + 28),
         outputWindow: 0,
         windowed: fullscreenAt ? full(16) !== 0 : true,
-        swapEffect: word(36),
-        flags: word(44),
-        stereo: word(12) !== 0,
-        scaling1: word(32),
-        alphaMode: word(40),
+        swapEffect: port.u32(address + 36),
+        flags: port.u32(address + 44),
+        stereo: port.u32(address + 12) !== 0,
+        scaling1: port.u32(address + 32),
+        alphaMode: port.u32(address + 40),
     };
 }
 
