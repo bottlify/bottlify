@@ -573,7 +573,8 @@ export function createMfObjects(kit, host){
 
     /** @param {'time' | 'duration'} field @param {number} missing */
     const timeGetter = (field, missing)=>(/** @type {any} */ object,
-        /** @type {number[]} */ [out])=>{
+        /** @type {number[]} */ [out])=>
+    {
         if (object.state[field] === null)
         {
             return missing;

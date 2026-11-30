@@ -790,7 +790,8 @@ export function createAudioClients(host, endpoint){
             } },
         { sig: 'HRESULT UnregisterAudioSessionNotification(IAudioSessionEvents *NewNotifications)',
             name: 'UnregisterAudioSessionNotification', invoke: ({ state: { session } },
-                [events])=>{
+                [events])=>
+            {
                 if ((events >>> 0) === 0)
                 {
                     return E_NULL_REFERENCE;
@@ -1303,19 +1304,22 @@ export function createAudioClients(host, endpoint){
                     }
                     return handOutSession([...sessions.values()], [sessionEnumerator], out);
                 } },
-            { sig: 'HRESULT RegisterSessionNotification(IAudioSessionNotification *SessionNotification)',
-                name: 'RegisterSessionNotification', invoke: (_,
-                    [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
-            { sig: 'HRESULT UnregisterSessionNotification(IAudioSessionNotification *SessionNotification)',
-                name: 'UnregisterSessionNotification', invoke: (_,
-                    [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+            { sig: 'HRESULT RegisterSessionNotification(IAudioSessionNotification *Sess'
+                + 'ionNotification)',
+            name: 'RegisterSessionNotification', invoke: (_,
+                [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+            { sig: 'HRESULT UnregisterSessionNotification(IAudioSessionNotification *Sess'
+                + 'ionNotification)',
+            name: 'UnregisterSessionNotification', invoke: (_,
+                [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
             { sig: 'HRESULT RegisterDuckNotification(LPCWSTR sessionID, '
                   + 'IAudioVolumeDuckNotification *)',
             name: 'RegisterDuckNotification', invoke: (_, [,
                 sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
-            { sig: 'HRESULT UnregisterDuckNotification(IAudioVolumeDuckNotification *duckNotification)',
-                name: 'UnregisterDuckNotification', invoke: (_,
-                    [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+            { sig: 'HRESULT Unregis'
+                + 'terDuckNotification(IAudioVolumeDuckNotification *duckNotification)',
+            name: 'UnregisterDuckNotification', invoke: (_,
+                [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
         ],
     };
 

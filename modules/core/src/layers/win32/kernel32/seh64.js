@@ -1507,9 +1507,10 @@ export function createSeh64(host){
              * Called with any other context, the search goes on.
              */
             __C_specific_handler: {
-                sig: 'EXCEPTION_DISPOSITION __C_specific_handler( struct _EXCEPTION_RECORD *ExceptionRecord, '
-                    + 'void *EstablisherFrame, struct _CONTEXT *ContextRecord, '
-                    + 'struct _DISPATCHER_CONTEXT *DispatcherContext)',
+                sig: 'EXCEPTION_DISPOSITION __C_specific_handler( s'
+                    + 'truct _EXCEPTION_RECORD *ExceptionRecord, void *EstablisherFrame, s'
+                    + 'truct _CONTEXT *ContextRecord, struct _DISPATCHER_CONTEXT *Dis'
+                    + 'patcherContext)',
                 lastError: false,
                 /** @param {number[]} args */
                 handler: ([, , , dispatcher])=>{
@@ -1607,7 +1608,8 @@ export function createSeh64(host){
             },
 
             SetUnhandledExceptionFilter: {
-                sig: 'LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter( LPTOP_LEVEL_EXCEPTION_FILTER)',
+                sig: 'LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter( '
+                    + 'LPTOP_LEVEL_EXCEPTION_FILTER)',
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;

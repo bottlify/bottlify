@@ -165,7 +165,8 @@ export function createStringTableFunctions(host){
      */
     const stdcall = (argBytes, handler)=>({ argBytes, handler });
 
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number,
+    /** @type {Record<string, { argBytes?: number,
+        * sig?: string, handler: (args: number[]) => number,
         returns?: string }>} */
     const calls = {
         StringTableInitialize: signed(

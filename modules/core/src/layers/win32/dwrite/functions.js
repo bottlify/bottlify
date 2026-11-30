@@ -1605,7 +1605,8 @@ export function createDwriteFunctions(host){
                     : give(out, newParams([1.8, 0.5, 1, 1, 0]), IID.RENDERING_PARAMS)) },
         { sig: 'HRESULT CreateMonitorRenderingParams(HMONITOR, IDWriteRenderingParams**)',
             name: 'CreateMonitorRenderingParams', argBytes: bytes(2), invoke: (_o, [monitor,
-                out])=>{
+                out])=>
+            {
                 if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;

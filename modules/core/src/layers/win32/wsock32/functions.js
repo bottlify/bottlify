@@ -2926,7 +2926,8 @@ export function createWinsockFunctions(host){
 
                 const shape = { socktype, protocol };
                 const reply = (/** @type {number[]} */ addresses,
-                    /** @type {string | null} */ name)=>{
+                    /** @type {string | null} */ name)=>
+                {
                     const list = writeAddrinfo(addresses, port, shape,
                         (flags & AI_CANONNAME) !== 0 ? name : null);
                     if (list === 0)

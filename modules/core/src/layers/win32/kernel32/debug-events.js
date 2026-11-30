@@ -1094,8 +1094,8 @@ export function createDebuggerFunctions(host){
                      * is unsuccessful.
                      */
                     DbgUiConvertStateChangeStructure: {
-                        sig: 'NTSTATUS DbgUiConvertStateChangeStructure( PDBGUI_WAIT_STATE_CHANGE StateChange, '
-                            + 'LPDEBUG_EVENT DebugEvent)',
+                        sig: 'NTSTATUS DbgUiConvertStateChangeStructure( '
+                            + 'PDBGUI_WAIT_STATE_CHANGE StateChange, LPDEBUG_EVENT DebugEvent)',
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
                             const event = convertStateChange(

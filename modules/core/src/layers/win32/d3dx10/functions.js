@@ -860,7 +860,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             'HRESULT D3DX10CreateAsyncTextureProcessor(ID3D10Device*, '
                 + 'D3DX10_IMAGE_LOAD_INFO*, ID3DX10DataProcessor**)',
             Object.fromEntries([false, true].map(view=>{
-                const api = `${prefix}CreateAsync${view ? 'ShaderResourceView' : 'Texture'}Processor`;
+                const api = `${prefix}CreateAsync${view ? 'ShaderResourceView' : 'Texture'}`
+                    + 'Processor';
                 return [api, { argBytes: 12, handler: (/** @type {number[]} */ [device, info,
                     out])=>
                     (device === 0 || out === 0 || !host.heap ? E_INVALIDARG

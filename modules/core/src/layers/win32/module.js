@@ -4772,9 +4772,10 @@ export function createWin32Module(){
                     // unwind data; the dispatcher reads its scope table rather
                     // than running it (`seh64.js`).
                     ...seh64 ? { __C_specific_handler: signed(
-                        'EXCEPTION_DISPOSITION __C_specific_handler( struct _EXCEPTION_RECORD *ExceptionRecord, '
-                            + 'void *EstablisherFrame, struct _CONTEXT *ContextRecord, '
-                            + 'struct _DISPATCHER_CONTEXT *DispatcherContext)',
+                        'EXCEPTION_DISPOSITION __C_specific_handler( s'
+                            + 'truct _EXCEPTION_RECORD *ExceptionRecord, void *Establis'
+                            + 'herFrame, struct _CONTEXT *ContextRecord, s'
+                            + 'truct _DISPATCHER_CONTEXT *DispatcherContext)',
                         seh64.table.__C_specific_handler) } : {},
                     // And the C++ machinery at 64 bits (`msvcrt/eh64.js`), whose
                     // tables and funclets are not the 32-bit handler's.

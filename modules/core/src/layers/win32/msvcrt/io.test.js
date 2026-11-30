@@ -185,7 +185,8 @@ test('_read copies what it reads once: binary straight to the buffer, text folde
     const answered = [];
     const plain = files.read;
     files.read = (/** @type {string} */ node, /** @type {number} */ at,
-        /** @type {number} */ length)=>{
+        /** @type {number} */ length)=>
+    {
         const bytes = /** @type {Uint8Array<ArrayBuffer>} */ (plain(node, at, length));
         answered.push(bytes);
         return bytes;

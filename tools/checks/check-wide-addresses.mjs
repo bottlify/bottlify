@@ -782,9 +782,10 @@ export async function compare(low, high, only = null, rebuild = null){
                     const theirs = hi.libraries[library]?.[name];
                     // The arguments as the bridge hands them: each the function
                     // declares an address (`addresses`) whole past 4 GiB.
-                    const own = mine?.[ORIGINAL_EXPORT] ?? mine;
-                    const whole = own ? shapeOf(own, { thiscall: own.convention === 'thiscall',
-                        name }).addresses ?? null : null;
+                    const owned = mine?.[ORIGINAL_EXPORT] ?? mine;
+                    const whole = owned
+                        ? shapeOf(owned, { thiscall: owned.convention === 'thiscall',
+                            name }).addresses ?? null : null;
                     const bridged = (/** @type {any[]} */ args)=>{
                         wholeAddresses(whole, args, args.high);
                         return args;

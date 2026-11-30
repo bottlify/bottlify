@@ -33,5 +33,6 @@ export async function longCall(spec, values){
     wholeAddresses(shapeOf(spec, { thiscall: spec.convention === 'thiscall' }).addresses ?? null,
         args, high);
     const result = await spec.handler(Object.assign(args, { high }));
-    return longAnswer(result ?? 0, null, zeroExtendsOf(shapeOf(spec, { thiscall: spec.convention === 'thiscall' })));
+    return longAnswer(result ?? 0, null, zeroExtendsOf(shapeOf(spec,
+        { thiscall: spec.convention === 'thiscall' })));
 }

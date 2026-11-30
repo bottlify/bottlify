@@ -590,20 +590,21 @@ export function registerMmDevApiClasses(host){
                             clients.push(client >>> 0);
                             return S_OK;
                         } },
-                    { sig: 'HRESULT UnregisterEndpointNotificationCallback(IMMNotificationClient *)',
-                        name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
-                            if ((client >>> 0) === 0)
-                            {
-                                return E_POINTER;
-                            }
-                            const at = clients.indexOf(client >>> 0);
-                            if (at < 0)
-                            {
-                                return E_NOTFOUND;
-                            }
-                            clients.splice(at, 1);
-                            return S_OK;
-                        } },
+                    { sig: 'HRESULT Unregis'
+                        + 'terEndpointNotificationCallback(IMMNotificationClient *)',
+                    name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
+                        if ((client >>> 0) === 0)
+                        {
+                            return E_POINTER;
+                        }
+                        const at = clients.indexOf(client >>> 0);
+                        if (at < 0)
+                        {
+                            return E_NOTFOUND;
+                        }
+                        clients.splice(at, 1);
+                        return S_OK;
+                    } },
                 ],
             }],
         };

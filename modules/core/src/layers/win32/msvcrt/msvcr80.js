@@ -243,7 +243,8 @@ export function createMsvcr80Functions(crt, host){
                 argBytes: 20,
                 /** @param {number[]} args */
                 handler: ([buffer, size, count, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || wholeAddress(format) === 0)
+                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
+                        || wholeAddress(format) === 0)
                     {
                         fail(EINVAL);
                         return -1;
@@ -303,7 +304,8 @@ export function createMsvcr80Functions(crt, host){
          * documented failure (decisions.md A255).
          */
         _set_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _set_invalid_parameter_handler( _invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler _set_invalid_parameter_handler('
+                + ' _invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.set(handler),
@@ -435,7 +437,8 @@ export function createMsvcr80Functions(crt, host){
                 argBytes: 16,
                 /** @param {number[]} args */
                 handler: ([buffer, size, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || wholeAddress(format) === 0)
+                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
+                        || wholeAddress(format) === 0)
                     {
                         fail(EINVAL);
                         return -1;

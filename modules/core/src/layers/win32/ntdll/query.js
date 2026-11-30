@@ -895,8 +895,9 @@ export function createQueryFunctions(host){
          * ask with nothing, allocate, ask again.
          */
         NtQuerySystemInformation: {
-            sig: 'NTSTATUS NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS SystemInformationClass, '
-                + 'PVOID SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength)',
+            sig: 'NTSTATUS NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS Sys'
+                + 'temInformationClass, PVOID SystemInformation, ULONG Sys'
+                + 'temInformationLength, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([infoClass, buffer, length, returnLength])=>{
                 // The kernel probes the buffer for a ULONG's alignment before it

@@ -1791,13 +1791,15 @@ export function createPropertySheetFunctions(host){
 
     return {
         CreatePropertySheetPageA: {
-            sig: 'HPROPSHEETPAGE CreatePropertySheetPageA(LPCPROPSHEETPAGEA constPropSheetPagePointer)',
+            sig: 'HPROPSHEETPAGE CreatePropertySheetPageA(LPCPROPSHEETPAGEA cons'
+                + 'tPropSheetPagePointer)',
             /** @param {number[]} args */
             handler: ([description])=>createPage(description, false, host.callerThread?.()),
         },
 
         CreatePropertySheetPageW: {
-            sig: 'HPROPSHEETPAGE CreatePropertySheetPageW(LPCPROPSHEETPAGEW constPropSheetPagePointer)',
+            sig: 'HPROPSHEETPAGE CreatePropertySheetPageW(LPCPROPSHEETPAGEW cons'
+                + 'tPropSheetPagePointer)',
             /** @param {number[]} args */
             handler: ([description])=>createPage(description, true, host.callerThread?.()),
         },

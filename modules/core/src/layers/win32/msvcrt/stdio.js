@@ -988,7 +988,8 @@ export function createStdioFunctions(host){
         _fcloseall: signed(
             'int _fcloseall(void)',
             cdecl(0, ()=>{
-                const opened = [...streams.values()].filter(stream=>standardIndex(stream.record) < 0);
+                const opened = [...streams.values()]
+                    .filter(stream=>standardIndex(stream.record) < 0);
                 opened.forEach(release);
                 return opened.length;
             })),
@@ -1306,7 +1307,8 @@ export function createStdioFunctions(host){
                 {
                     fail(EINVAL);
                 }
-                if (!stream || wholeAddress(buffer) === 0 || (count | 0) <= 0 || narrowRefused(stream))
+                if (!stream || wholeAddress(buffer) === 0 || (count | 0) <= 0
+                    || narrowRefused(stream))
                 {
                     return 0;
                 }

@@ -659,7 +659,8 @@ test('RedrawWindow invalidates, validates and updates as its flags say', ()=>{
 
 /** The update rectangle GetUpdateRect reports, or null for none. */
 function updateRectOf(/** @type {any} */ memory, /** @type {any} */ fns,
-    /** @type {number} */ hwnd){
+    /** @type {number} */ hwnd)
+{
     return fns.GetUpdateRect.handler([hwnd, OUT_BUFFER, 0]) === 0
         ? null
         : [RECT.left, RECT.top, RECT.right, RECT.bottom].map(at=>memory.u32(OUT_BUFFER + at));

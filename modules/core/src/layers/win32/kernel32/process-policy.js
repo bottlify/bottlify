@@ -1517,7 +1517,8 @@ export function createProcessPolicyFunctions(host){
          * zones, so the system is never short of it on the program's behalf.
          */
         CreateMemoryResourceNotification: {
-            sig: 'HANDLE CreateMemoryResourceNotification( MEMORY_RESOURCE_NOTIFICATION_TYPE NotificationType)',
+            sig: 'HANDLE CreateMemoryRes'
+                + 'ourceNotification( MEMORY_RESOURCE_NOTIFICATION_TYPE NotificationType)',
             /** @param {number[]} args */
             handler: ([type])=>{
                 const kind = type >>> 0;

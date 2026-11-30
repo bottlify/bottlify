@@ -143,7 +143,8 @@ export function createWinhttpFunctions(host){
          * them empty.
          */
         WinHttpGetIEProxyConfigForCurrentUser: {
-            sig: 'BOOL WinHttpGetIEProxyConfigForCurrentUser( WINHTTP_CURRENT_USER_IE_PROXY_CONFIG *pProxyConfig)',
+            sig: 'BOOL WinHttpGetIEProxyConfigForCurrentUs'
+                + 'er( WINHTTP_CURRENT_USER_IE_PROXY_CONFIG *pProxyConfig)',
             /** @param {number[]} args */
             handler: ([config])=>{
                 if (!config)

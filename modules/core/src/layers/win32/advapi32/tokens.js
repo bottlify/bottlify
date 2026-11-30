@@ -3285,14 +3285,14 @@ export function createTokenFunctions(host){
          * exists, and text that names no descriptor is ERROR_INVALID_PARAMETER.
          */
         ConvertStringSecurityDescriptorToSecurityDescriptorA: signed(
-            'BOOL ConvertStringSecurityDescriptorToSecurityDescriptorA(LPCSTR StringSecurityDescriptor, '
-                + 'DWORD StringSDRevision, PSECURITY_DESCRIPTOR *SecurityDescriptor, '
-                + 'PULONG SecurityDescriptorSize)',
+            'BOOL ConvertStringSecurityDescriptorToSecurityDescriptorA(LPCSTR StringSecurityDes'
+                + 'criptor, DWORD StringSDRevision, PSECURITY_DESCRIPTOR *SecurityDes'
+                + 'criptor, PULONG SecurityDescriptorSize)',
             convertDescriptor(false)),
         ConvertStringSecurityDescriptorToSecurityDescriptorW: signed(
-            'BOOL ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCSTR StringSecurityDescriptor, '
-                + 'DWORD StringSDRevision, PSECURITY_DESCRIPTOR *SecurityDescriptor, '
-                + 'PULONG SecurityDescriptorSize)',
+            'BOOL ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCSTR StringSecurityDes'
+                + 'criptor, DWORD StringSDRevision, PSECURITY_DESCRIPTOR *SecurityDes'
+                + 'criptor, PULONG SecurityDescriptorSize)',
             convertDescriptor(true)),
 
         ConvertSidToStringSidA: signed(

@@ -298,7 +298,8 @@ export function createStreams(host){
      */
     const published = new Map();
 
-    /** @type {readonly { name: string, argBytes?: number, sig?: string, builtin?: string, quadwords?: number[],
+    /** @type {readonly { name: string, argBytes?: number, sig?: string, builtin?: string,
+     *     quadwords?: number[],
      *     invoke?: (object: any, args: number[]) => number | Promise<number> }[]} */
     const methods = Object.freeze([
         ...IUNKNOWN_METHODS,

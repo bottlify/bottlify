@@ -414,7 +414,8 @@ export function createTextFunctions(kit, deps){
                 }
                 const laid = layout(call.text, call.font, call.em, call.box, call.format);
                 const [, , w, h] = call.box;
-                const clip = (call.format.flags & NoClip) !== 0 || w <= 0 || h <= 0 ? null : call.box;
+                const clip = (call.format.flags & NoClip) !== 0 || w <= 0 || h <= 0 ? null
+                    : call.box;
                 return drawRuns(g, call.font, call.em, laid.lines.map(line=>({
                     text: laid.text.slice(line.start, line.end).replace(/[\r\n]/g, ''), x: line.x,
                     y: line.y })), brush, clip);

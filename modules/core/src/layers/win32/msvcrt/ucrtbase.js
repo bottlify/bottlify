@@ -604,7 +604,8 @@ export function createUcrtbaseFunctions(crt, host){
          * the process ends (decisions.md A255).
          */
         _set_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _set_invalid_parameter_handler( _invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler _s'
+                + 'et_invalid_parameter_handler( _invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.set(handler),
@@ -622,7 +623,8 @@ export function createUcrtbaseFunctions(crt, host){
          *     thread's own, asked before the process's.
          */
         _set_thread_local_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler _s'
+                + 'et_thread_local_invalid_parameter_handler(_invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.setThread?.(handler) ?? 0,

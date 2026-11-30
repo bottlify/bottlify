@@ -1144,8 +1144,8 @@ export function createSystemFunctions(host){
          * extended form expect).
          */
         GetLogicalProcessorInformation: {
-            sig: 'BOOL GetLogicalProcessorInformation( PSYSTEM_LOGICAL_PROCESSOR_INFORMATION Buffer, '
-                + 'PDWORD ReturnedLength)',
+            sig: 'BOOL GetLogicalProcessorInformation( PSYSTEM_LOGICAL_PROCESSOR_INFORMATION '
+                + 'Buffer, PDWORD ReturnedLength)',
             /** @param {number[]} args */
             handler: ([buffer, returned])=>{
                 if (wholeAddress(returned) === 0)

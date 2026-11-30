@@ -702,7 +702,8 @@ export function activeScript(host, language){
                   + 'DWORD dwSourceContextCookie, ULONG ulStartingLineNumber, DWORD dwFlags, '
                   + 'VARIANT *pvarResult, EXCEPINFO *pexcepinfo)',
             name: 'ParseScriptText', invoke: async(_object, [code, item, , , cookie, line, flags,
-                result, excepinfo])=>{
+                result, excepinfo])=>
+            {
                 bridge.enter();
                 if (!initialized || closed)
                 {

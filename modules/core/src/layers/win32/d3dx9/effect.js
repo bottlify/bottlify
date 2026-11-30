@@ -3174,7 +3174,8 @@ export function createEffects(host, helpers, options = {}){
             name: 'BeginPass', invoke: (object, [index])=>{
                 const effect = stateOf(object);
                 const t = currentOf(effect);
-                if (!startedOf(effect) || !t || (index >>> 0) >= t.passes.length || activeOf(effect))
+                if (!startedOf(effect) || !t || (index >>> 0) >= t.passes.length
+                    || activeOf(effect))
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -3672,7 +3673,8 @@ export function createEffects(host, helpers, options = {}){
                   + 'LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs, '
                   + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
             name: 'CompileShader', invoke: (object, [fn, target, flags, shaderOut, errorsOut,
-                tableOut])=>{
+                tableOut])=>
+            {
                 for (const out of [shaderOut, errorsOut, tableOut])
                 {
                     if ((out >>> 0) !== 0)

@@ -494,8 +494,8 @@ export function createWintrustFunctions(host){
          * -- is NULL rather than the fault it would be on Windows.
          */
         WTHelperGetProvSignerFromChain: {
-            sig: 'CRYPT_PROVIDER_SGNR *WTHelperGetProvSignerFromChain( CRYPT_PROVIDER_DATA *pProvData, '
-                + 'DWORD idxSigner, BOOL fCounterSigner, DWORD idxCounterSigner)',
+            sig: 'CRYPT_PROVIDER_SGNR *WTHelperGetProvSignerFromChain( CRYPT_PROVIDER_DATA '
+                + '*pProvData, DWORD idxSigner, BOOL fCounterSigner, DWORD idxCounterSigner)',
             /** @param {number[]} args */
             handler: ([data, index, counter, counterIndex])=>{
                 if (!data)

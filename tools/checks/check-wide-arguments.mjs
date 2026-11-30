@@ -224,7 +224,7 @@ function helperBody(text, name){
  * @returns {{ name: string, line: number, problem: string | null, trusted: boolean }[]}
  */
 /** A spec that has its `sig` (an object that begins with it, or `signed(...)`). */
-const SIGNED_SPEC = /^\s*[\w$'"#]+\s*:\s*(?:signed(?:All)?\(|\{\s*sig\s*:)/;
+const SIGNED_SPEC = /^\s*[\w$'"#]+\s*:\s*(?:signed\w*\(|\{\s*sig\s*:)/;
 
 export function checkText(text){
     const found = [];

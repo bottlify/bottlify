@@ -1319,7 +1319,8 @@ export function createSeh(host){
 
             /** Answers with the one it replaces, because a caller chains to it. */
             SetUnhandledExceptionFilter: {
-                sig: 'LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter( LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter)',
+                sig: 'LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter( '
+                    + 'LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter)',
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;

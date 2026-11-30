@@ -1003,10 +1003,10 @@ export function createProcessFunctions(host){
          * command line is the image's path; the rest are empty.
          */
         RtlCreateProcessParameters: {
-            sig: 'NTSTATUS RtlCreateProcessParameters(PRTL_USER_PROCESS_PARAMETERS *pProcessParameters, '
-                + 'PUNICODE_STRING ImagePathName, PUNICODE_STRING DllPath, '
-                + 'PUNICODE_STRING CurrentDirectory, PUNICODE_STRING CommandLine, '
-                + 'PWSTR Environment, PUNICODE_STRING WindowTitle, PUNICODE_STRING DesktopInfo, '
+            sig: 'NTSTATUS RtlCreateProcessParameters(PRTL_USER_PROCESS_PARAMETERS '
+                + '*pProcessParameters, PUNICODE_STRING ImagePathName, PUNICODE_STRING DllPath, '
+                + 'PUNICODE_STRING CurrentDirectory, PUNICODE_STRING CommandLine, PWSTR '
+                + 'Environment, PUNICODE_STRING WindowTitle, PUNICODE_STRING DesktopInfo, '
                 + 'PUNICODE_STRING ShellInfo, PUNICODE_STRING RuntimeData)',
             /** @param {number[]} args */
             handler: args=>createParameters(args, false),
@@ -1018,8 +1018,8 @@ export function createProcessFunctions(host){
          * process's are.
          */
         RtlCreateProcessParametersEx: {
-            sig: 'NTSTATUS RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *pProcessParameters, '
-                + '..., PUNICODE_STRING RuntimeData, ULONG Flags)',
+            sig: 'NTSTATUS RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *pProcess'
+                + 'Parameters, ..., PUNICODE_STRING RuntimeData, ULONG Flags)',
             argBytes: 44,
             /** @param {number[]} args */
             handler: args=>createParameters(args.slice(0, 10),

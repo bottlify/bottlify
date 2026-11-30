@@ -168,7 +168,7 @@ function literalText(sig, column, indent){
     const lines = [];
     let line = '';
     let start = column + 'sig: '.length;
-    for (const word of sig.split(/(?<=, )/))
+    for (const word of sig.split(/(?<=\s)/))
     {
         if (line && start + `${quote(line + word)} +`.length > WIDTH)
         {

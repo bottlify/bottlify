@@ -133,7 +133,8 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
         }
     };
 
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number,
+    /** @type {Record<string, { argBytes?: number,
+        * sig?: string, handler: (args: number[]) => number,
      *                          guest: (builder: GuestBuilder) => number }>} */
     const library = {};
     for (const [name, entry] of Object.entries(table))

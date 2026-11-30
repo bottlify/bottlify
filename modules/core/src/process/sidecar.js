@@ -65,7 +65,8 @@ export async function bindSidecar(deps){
             const result = loader.bindHooks(
                 spec,
                 target,
-                /** @param {{ name: string, argBytes?: number, sig?: string, target: number, handler: Function,
+                /** @param {{ name: string, argBytes?: number, sig?: string, target: number,
+     *     handler: Function,
                  *   site?: undefined }
                  *   | { name: string, site: true, trampoline: number, resume: number,
                  *   stackAdjust: number, handler: Function }} hookOptions */
@@ -217,9 +218,11 @@ export function createGuestView(memory){
         /** A `Uint8Array` window over `count` bytes at `at`, bounds-checked once. */
         u8s: (/** @type {number} */ at, /** @type {number} */ count)=>memory.window(at, count),
         /** An `Int32Array` view over `count` dwords at `at`, bounds-checked once. */
-        i32s: (/** @type {number} */ at, /** @type {number} */ count)=>typedView(at, count, 4, Int32Array),
+        i32s: (/** @type {number} */ at, /** @type {number} */ count)=>typedView(at, count, 4,
+            Int32Array),
         /** A `Float32Array` view over `count` floats at `at`, bounds-checked once. */
-        f32s: (/** @type {number} */ at, /** @type {number} */ count)=>typedView(at, count, 4, Float32Array),
+        f32s: (/** @type {number} */ at, /** @type {number} */ count)=>typedView(at, count, 4,
+            Float32Array),
     };
 }
 

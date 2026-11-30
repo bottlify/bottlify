@@ -1061,7 +1061,8 @@ export function createTypeLibraryObjects(host){
               + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, '
               + 'UINT *puArgErr)',
         name: 'Invoke', invoke: (object, [instance, memid, flags, params, result, excepInfo,
-            argErr])=>{
+            argErr])=>
+        {
             /** @type {TypeInfoState} */
             const state = object.state;
             const type = state.description;

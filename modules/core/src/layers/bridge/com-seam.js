@@ -46,8 +46,9 @@ export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
 /** The head of every COM vtable, in the only order it is ever in. */
 export const IUNKNOWN_METHODS = Object.freeze([
-    Object.freeze({ name: 'QueryInterface', sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
-        builtin: 'queryInterface' }),
+    Object.freeze({ name: 'QueryInterface', sig: 'HRESULT QueryInterface(REFIID riid, void '
+        + '**ppvObject)',
+    builtin: 'queryInterface' }),
     Object.freeze({ name: 'AddRef', sig: 'ULONG AddRef(void)', builtin: 'addRef' }),
     Object.freeze({ name: 'Release', sig: 'ULONG Release(void)', builtin: 'release' }),
 ]);

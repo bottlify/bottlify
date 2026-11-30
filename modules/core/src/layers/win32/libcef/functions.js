@@ -217,7 +217,8 @@ export function createLibcefFunctions(host){
         },
     });
 
-    /** @type {Record<string, { convention: 'cdecl', argBytes?: number, sig?: string, handler: Function,
+    /** @type {Record<string, { convention: 'cdecl', argBytes?: number,
+        * sig?: string, handler: Function,
         returns?: string }>} */
     const answered = {
         cef_api_hash: { sig: 'const char* cef_api_hash(int entry)',

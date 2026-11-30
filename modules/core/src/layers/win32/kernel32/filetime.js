@@ -1068,8 +1068,9 @@ export function createFileTimeFunctions(host){
          * week is computed afresh, as the conversion through a FILETIME does.
          */
         SystemTimeToTzSpecificLocalTime: {
-            sig: 'BOOL SystemTimeToTzSpecificLocalTime( const TIME_ZONE_INFORMATION *lpTimeZoneInformation, '
-                + 'const SYSTEMTIME *lpUniversalTime, LPSYSTEMTIME lpLocalTime)',
+            sig: 'BOOL SystemTimeToTzSpecificLocalTime( cons'
+                + 't TIME_ZONE_INFORMATION *lpTimeZoneInformation, const SYSTEMTIME *lpUnivers'
+                + 'alTime, LPSYSTEMTIME lpLocalTime)',
             /** @param {number[]} args */
             handler: ([zone, universal, local])=>{
                 if (universal === 0 || local === 0)
@@ -1100,8 +1101,9 @@ export function createFileTimeFunctions(host){
          * Windows takes them (kernel32's time tests pin both).
          */
         TzSpecificLocalTimeToSystemTime: {
-            sig: 'BOOL TzSpecificLocalTimeToSystemTime( const TIME_ZONE_INFORMATION *lpTimeZoneInformation, '
-                + 'const SYSTEMTIME *lpLocalTime, LPSYSTEMTIME lpUniversalTime)',
+            sig: 'BOOL TzSpecificLocalTimeToSystemTime( cons'
+                + 't TIME_ZONE_INFORMATION *lpTimeZoneInformation, cons'
+                + 't SYSTEMTIME *lpLocalTime, LPSYSTEMTIME lpUniversalTime)',
             /** @param {number[]} args */
             handler: ([zone, local, universal])=>{
                 if (local === 0 || universal === 0)

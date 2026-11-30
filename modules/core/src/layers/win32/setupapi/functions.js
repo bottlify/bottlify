@@ -4171,7 +4171,8 @@ export function createSetupapiFunctions(host){
                 /** @param {number[]} args */
                 handler: ([spec, search, buffer, size, required])=>{
                     const control = wholeAddress(search);
-                    if (control < INFINFO_INF_SPEC_IS_HINF || control > INFINFO_INF_PATH_LIST_SEARCH)
+                    if (control < INFINFO_INF_SPEC_IS_HINF
+                        || control > INFINFO_INF_PATH_LIST_SEARCH)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
@@ -6274,7 +6275,8 @@ export function createSetupapiFunctions(host){
                     }
                     const held = driverLists.get(found.owner);
                     const selected = held?.selected ?? null;
-                    const driver = selected ? held?.lists.get(selected.type)?.[selected.index] : null;
+                    const driver = selected
+                        ? held?.lists.get(selected.type)?.[selected.index] : null;
                     if (!selected || !driver)
                     {
                         return fail(ERROR_NO_DRIVER_SELECTED);

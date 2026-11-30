@@ -377,7 +377,8 @@ for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8,
             let breaks = [];
             const source = h.guestObject([
                 (/** @type {number} */ position, /** @type {number} */ to,
-                    /** @type {number} */ length)=>{
+                    /** @type {number} */ length)=>
+                {
                     g.setPtr(to, position < text.length ? textAt + position * 2 : 0);
                     g.set32(length, Math.max(0, text.length - position));
                     return S_OK;

@@ -339,7 +339,8 @@ export function createIjlLibrary({ guest, allocate, warn }){
         }
     };
 
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number,
+    /** @type {Record<string, { argBytes?: number,
+        * sig?: string, handler: (args: number[]) => number,
         returns?: string }>} */
     const library = {
         ijlGetLibVersion: {

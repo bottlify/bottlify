@@ -921,7 +921,8 @@ export function createPathFunctions(host, { A, W }){
             'void PathUnquoteSpacesA(LPSTR lpszPath)',
             both('PathUnquoteSpaces', 4, (width, [pointer])=>{
                 const path = width.read(pointer);
-                if (path !== null && path.startsWith('"') && (path.length === 1 || path.endsWith('"')))
+                if (path !== null && path.startsWith('"')
+                    && (path.length === 1 || path.endsWith('"')))
                 {
                     write(pointer, width, path.slice(1, Math.max(1, path.length - 1)));
                 }
