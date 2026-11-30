@@ -51,6 +51,7 @@ import { fileAttributes, msToFileTime } from '../kernel32/filetime.js';
 import { WIN32_FIND_DATAA } from '../kernel32/files.js';
 import { urlOfShortcut } from './internet-shortcut.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -1271,8 +1272,6 @@ export function createShellFunctions(host){
     });
 
     /**
-     * LPWSTR *CommandLineToArgvW(LPCWSTR lpCmdLine, int *pNumArgs)
-     *
      * The arguments (`commandline.js`) in one block: the array of pointers,
      * ended by a null one, and the strings after it, so that the LocalFree
      * the caller is documented to call frees all of it. An empty line is the
@@ -1554,10 +1553,6 @@ export function createShellFunctions(host){
 
     const table = {
         /**
-         * HINSTANCE ShellExecuteA(HWND, LPCSTR lpOperation, LPCSTR lpFile,
-         *                         LPCSTR lpParameters, LPCSTR lpDirectory,
-         *                         INT nShowCmd)
-         *
          * An executable is started, through the same machinery CreateProcess
          * uses: the file is its own handler, so the launch needs none of the
          * registry the shell would otherwise consult. A document is refused as
@@ -1568,16 +1563,18 @@ export function createShellFunctions(host){
          * The window is not made the child's owner and nShowCmd is not carried:
          * how a program first shows its window is its own business once it runs,
          * which is what kernel32's WinExec does with the same argument.
-         *
-         * HINSTANCE ShellExecuteW(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT)
          */
-        ShellExecuteA: { ...shellExecute(false), returns: 'pointer' },
-        ShellExecuteW: shellExecute(true),
+        ShellExecuteA: {
+            sig: 'HINSTANCE ShellExecuteA(HWND, LPCSTR lpOperation, LPCSTR lpFile, '
+                + 'LPCSTR lpParameters, LPCSTR lpDirectory, INT nShowCmd)',
+            ...shellExecute(false),
+        },
+        ShellExecuteW: signed(
+            'HINSTANCE ShellExecuteW(HWND, LPCWSTR, LPCWSTR, LPCWSTR, '
+                + 'LPCWSTR, INT)',
+            shellExecute(true)),
 
         /**
-         * HINSTANCE FindExecutableA(LPCSTR lpFile, LPCSTR lpDirectory,
-         *                           LPSTR lpResult)
-         *
          * An executable is associated with itself -- the shell runs it directly
          * and needs no handler registry for it -- so a file whose extension is
          * one of those resolves to its qualified path and succeeds. Anything
@@ -1587,18 +1584,23 @@ export function createShellFunctions(host){
          * caller reads it whatever the return says and its own stack left there
          * would be read as a path.
          */
-        FindExecutableA: { ...findExecutable(false), returns: 'pointer' },
-        /** HINSTANCE FindExecutableW(LPCWSTR lpFile, LPCWSTR lpDirectory, LPWSTR lpResult) */
-        FindExecutableW: { ...findExecutable(true), returns: 'pointer' },
+        FindExecutableA: {
+            sig: 'HINSTANCE FindExecutableA(LPCSTR lpFile, LPCSTR lpDirectory, '
+                + 'LPSTR lpResult)',
+            ...findExecutable(false),
+        },
+        FindExecutableW: {
+            sig: 'HINSTANCE FindExecutableW(LPCWSTR lpFile, LPCWSTR lpDirectory, '
+                + 'LPWSTR lpResult)',
+            ...findExecutable(true),
+        },
 
         /**
-         * void DragAcceptFiles(HWND hWnd, BOOL fAccept)
-         *
          * The window's WS_EX_ACCEPTFILES, set or cleared, which is all the
          * call is (Wine's test_DragQueryFile reads it back); user32 keeps it.
          */
         DragAcceptFiles: {
-            argBytes: 8,
+            sig: 'void DragAcceptFiles(HWND hWnd, BOOL fAccept)',
             /** @param {number[]} args */
             handler: ([window, accept])=>{
                 const user32 = host.library?.('USER32.dll');
@@ -1618,39 +1620,35 @@ export function createShellFunctions(host){
         },
 
         /**
-         * PIDLIST_ABSOLUTE SHBrowseForFolderA(LPBROWSEINFOA lpbi)
-         * PIDLIST_ABSOLUTE SHBrowseForFolderW(LPBROWSEINFOW lpbi)
-         *
          * Needs a person to choose a folder. Null is what a caller checks for
          * and means the browse was cancelled, which is true.
          */
         SHBrowseForFolderA: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PIDLIST_ABSOLUTE SHBrowseForFolderA(LPBROWSEINFOA lpbi)',
             handler: ()=>0,
         },
         SHBrowseForFolderW: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PIDLIST_ABSOLUTE SHBrowseForFolderW(LPBROWSEINFOW lpbi)',
             handler: ()=>0,
         },
 
         /**
-         * BOOL SHGetPathFromIDListA(PCIDLIST_ABSOLUTE pidl, LPSTR pszPath)
-         * BOOL SHGetPathFromIDListW(PCIDLIST_ABSOLUTE pidl, LPWSTR pszPath)
-         *
          * A list made here carries its path, and one the program combined
          * from several of ours ends in the item that does; the computer's
          * list, and any other -- the browse above never makes one -- has none,
          * and the buffer is cleared so a caller that reads it regardless reads
          * an empty path.
          */
-        SHGetPathFromIDListA: pathFromList(false),
-        SHGetPathFromIDListW: pathFromList(true),
+        SHGetPathFromIDListA: signed(
+            'BOOL SHGetPathFromIDListA(PCIDLIST_ABSOLUTE pidl, '
+                + 'LPSTR pszPath)',
+            pathFromList(false)),
+        SHGetPathFromIDListW: signed(
+            'BOOL SHGetPathFromIDListW(PCIDLIST_ABSOLUTE pidl, '
+                + 'LPWSTR pszPath)',
+            pathFromList(true)),
 
         /**
-         * HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)
-         *
          * The shell of Windows XP Service Pack 3, 6.0.2900.5512, on the NT
          * platform. The caller says which structure it passed by its first
          * field -- DLLVERSIONINFO, 20 bytes, or DLLVERSIONINFO2, 32, which adds
@@ -1658,7 +1656,7 @@ export function createShellFunctions(host){
          * refused.
          */
         DllGetVersion: {
-            argBytes: 4,
+            sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 if (wholeAddress(info) === 0)
@@ -1687,13 +1685,11 @@ export function createShellFunctions(host){
         },
 
         /**
-         * BOOL SHGetSpecialFolderPathA(HWND, LPSTR pszPath, int csidl, BOOL fCreate)
-         *
          * The folder is not made on the volume: a program that asks to create
          * it goes on to write into it, and the write makes it then.
          */
         SHGetSpecialFolderPathA: {
-            argBytes: 16,
+            sig: 'BOOL SHGetSpecialFolderPathA(HWND, LPSTR pszPath, int csidl, BOOL fCreate)',
             /** @param {number[]} args */
             handler: ([, path, csidl])=>{
                 const folder = folderOf(csidl | 0);
@@ -1702,9 +1698,8 @@ export function createShellFunctions(host){
             },
         },
 
-        /** BOOL SHGetSpecialFolderPathW(HWND, LPWSTR pszPath, int csidl, BOOL fCreate) */
         SHGetSpecialFolderPathW: {
-            argBytes: 16,
+            sig: 'BOOL SHGetSpecialFolderPathW(HWND, LPWSTR pszPath, int csidl, BOOL fCreate)',
             /** @param {number[]} args */
             handler: ([, path, csidl])=>{
                 const folder = folderOf(csidl | 0);
@@ -1714,14 +1709,12 @@ export function createShellFunctions(host){
         },
 
         /**
-         * HRESULT SHGetFolderPathA(HWND, int csidl, HANDLE hToken, DWORD dwFlags,
-         *                          LPSTR pszPath)
-         *
          * The later spelling of the same question; the token is the caller's
          * own, which is the only one there is.
          */
         SHGetFolderPathA: {
-            argBytes: 20,
+            sig: 'HRESULT SHGetFolderPathA(HWND, int csidl, HANDLE hToken, DWORD dwFlags, '
+                + 'LPSTR pszPath)',
             /** @param {number[]} args */
             handler: ([, csidl, , , path])=>{
                 const folder = folderOf(csidl | 0);
@@ -1730,9 +1723,8 @@ export function createShellFunctions(host){
             },
         },
 
-        /** HRESULT SHGetFolderPathW(HWND, int csidl, HANDLE, DWORD, LPWSTR) */
         SHGetFolderPathW: {
-            argBytes: 20,
+            sig: 'HRESULT SHGetFolderPathW(HWND, int csidl, HANDLE, DWORD, LPWSTR)',
             /** @param {number[]} args */
             handler: ([, csidl, , , path])=>{
                 const folder = folderOf(csidl | 0);
@@ -1741,19 +1733,13 @@ export function createShellFunctions(host){
             },
         },
 
-        /**
-         * BOOL IsUserAnAdmin(void)
-         *
-         * Shell32's ordinal 680. The one user is the administrator.
-         */
+        /** Shell32's ordinal 680. The one user is the administrator. */
         IsUserAnAdmin: {
-            argBytes: 0,
+            sig: 'BOOL IsUserAnAdmin(void)',
             handler: ()=>1,
         },
 
         /**
-         * HRESULT SHGetMalloc(IMalloc **ppMalloc)
-         *
          * The task allocator, the same object CoGetMalloc hands out. A
          * program takes it at start-up and releases it on the way out
          * without looking at the HRESULT, so a refusal here is a call
@@ -1762,7 +1748,7 @@ export function createShellFunctions(host){
          * one a caller can see.
          */
         SHGetMalloc: {
-            argBytes: 4,
+            sig: 'HRESULT SHGetMalloc(IMalloc **ppMalloc)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -1776,9 +1762,6 @@ export function createShellFunctions(host){
         },
 
         /**
-         * BOOL ShellExecuteExA(SHELLEXECUTEINFOA *pExecInfo)
-         * BOOL ShellExecuteExW(SHELLEXECUTEINFOW *pExecInfo)
-         *
          * The same launch, read out of a record and answered into it: hInstApp
          * carries what ShellExecute would have returned, and the BOOL says only
          * whether that was a success. A caller that asked to keep the process
@@ -1789,55 +1772,58 @@ export function createShellFunctions(host){
          * rather than read as one. A record that cannot be read at all names no
          * file, which is the access refusal a caller of this one already reads.
          */
-        ShellExecuteExA: shellExecuteEx(false),
-        ShellExecuteExW: shellExecuteEx(true),
+        ShellExecuteExA: signed(
+            'BOOL ShellExecuteExA(SHELLEXECUTEINFOA *pExecInfo)',
+            shellExecuteEx(false)),
+        ShellExecuteExW: signed(
+            'BOOL ShellExecuteExW(SHELLEXECUTEINFOW *pExecInfo)',
+            shellExecuteEx(true)),
 
         /**
-         * int SHFileOperationA(LPSHFILEOPSTRUCTA lpFileOp)
-         * int SHFileOperationW(LPSHFILEOPSTRUCTW lpFileOp)
-         *
          * A copy, move, rename or delete of a list of files, on the volume.
          * A build with no volume to work on refuses it as not implemented and
          * says nothing it asked for was done. The undecorated name is the
          * ANSI one, as shell32.dll exports it.
          */
-        SHFileOperation: fileOperation(false),
-        SHFileOperationA: fileOperation(false),
-        SHFileOperationW: fileOperation(true),
+        SHFileOperation: signed(
+            'int SHFileOperationA(LPSHFILEOPSTRUCTA lpFileOp)',
+            fileOperation(false)),
+        SHFileOperationA: signed(
+            'int SHFileOperationA(LPSHFILEOPSTRUCTA lpFileOp)',
+            fileOperation(false)),
+        SHFileOperationW: signed(
+            'int SHFileOperationW(LPSHFILEOPSTRUCTW lpFileOp)',
+            fileOperation(true)),
+
+        /** Every directory of a full path that is not there yet. */
+        SHCreateDirectoryExA: signed(
+            'int SHCreateDirectoryExA(HWND hwnd, LPCSTR pszPath, '
+                + 'const SECURITY_ATTRIBUTES *psa)',
+            createDirectory(false)),
+        SHCreateDirectoryExW: signed(
+            'int SHCreateDirectoryExW(HWND, LPCWSTR, '
+                + 'const SECURITY_ATTRIBUTES *)',
+            createDirectory(true)),
 
         /**
-         * int SHCreateDirectoryExA(HWND hwnd, LPCSTR pszPath,
-         *                          const SECURITY_ATTRIBUTES *psa)
-         * int SHCreateDirectoryExW(HWND, LPCWSTR, const SECURITY_ATTRIBUTES *)
-         *
-         * Every directory of a full path that is not there yet.
-         */
-        SHCreateDirectoryExA: createDirectory(false),
-        SHCreateDirectoryExW: createDirectory(true),
-
-        /**
-         * int SHCreateDirectory(HWND hwnd, LPCWSTR pszPath)
-         *
          * The same, with no security attributes, and exported by number
          * alone (SHELL32_ORDINALS).
          */
-        SHCreateDirectory: createDirectory(true, 8),
+        SHCreateDirectory: signed(
+            'int SHCreateDirectory(HWND hwnd, LPCWSTR pszPath)',
+            createDirectory(true, 8)),
 
         /**
-         * void SHChangeNotify(LONG wEventId, UINT uFlags, LPCVOID dwItem1, LPCVOID dwItem2)
-         *
          * Tells the shell a file or a folder changed so its windows repaint.
          * There are no shell windows; the notice has nobody to reach.
          */
         SHChangeNotify: {
-            argBytes: 16,
+            sig: 'void SHChangeNotify(LONG wEventId, UINT uFlags, LPCVOID dwItem1, '
+                + 'LPCVOID dwItem2)',
             handler: ()=>0,
         },
 
         /**
-         * BOOL Shell_NotifyIconA(DWORD dwMessage, NOTIFYICONDATAA *lpData)
-         * BOOL Shell_NotifyIconW(DWORD dwMessage, NOTIFYICONDATAW *lpData)
-         *
          * The notification area's icons, each named by its window and id,
          * which both spellings of the record keep after its size -- a size
          * that is wrong still names the icon (Wine's test_cbsize). An icon is
@@ -1845,15 +1831,16 @@ export function createShellFunctions(host){
          * that is not fails with E_FAIL as the last error. Nothing draws them:
          * there is no taskbar to show them on.
          */
-        Shell_NotifyIconA: notifyIcon,
-        Shell_NotifyIconW: notifyIcon,
+        Shell_NotifyIconA: signed(
+            'BOOL Shell_NotifyIconA(DWORD dwMessage, '
+                + 'NOTIFYICONDATAA *lpData)',
+            notifyIcon),
+        Shell_NotifyIconW: signed(
+            'BOOL Shell_NotifyIconW(DWORD dwMessage, '
+                + 'NOTIFYICONDATAW *lpData)',
+            notifyIcon),
 
         /**
-         * DWORD_PTR SHGetFileInfoA(LPCSTR pszPath, DWORD dwFileAttributes,
-         *                          SHFILEINFOA *psfi, UINT cbFileInfo, UINT uFlags)
-         * DWORD_PTR SHGetFileInfoW(LPCWSTR pszPath, DWORD dwFileAttributes,
-         *                          SHFILEINFOW *psfi, UINT cbFileInfo, UINT uFlags)
-         *
          * Icons, type names and display names come from the shell's namespace,
          * which this build does not have. Zero is failure, and the record is
          * left as the caller filled it -- in either spelling, so the two
@@ -1861,20 +1848,19 @@ export function createShellFunctions(host){
          * written at all.
          */
         SHGetFileInfoA: {
+            sig: 'DWORD_PTR SHGetFileInfoA(LPCSTR pszPath, DWORD dwFileAttributes, '
+                + 'SHFILEINFOA *psfi, UINT cbFileInfo, UINT uFlags)',
             returns: 'pointer',
-            argBytes: 20,
             handler: ()=>0,
         },
         SHGetFileInfoW: {
+            sig: 'DWORD_PTR SHGetFileInfoW(LPCWSTR pszPath, DWORD dwFileAttributes, '
+                + 'SHFILEINFOW *psfi, UINT cbFileInfo, UINT uFlags)',
             returns: 'pointer',
-            argBytes: 20,
             handler: ()=>0,
         },
 
         /**
-         * HICON ExtractIconA(HINSTANCE hInst, LPCSTR pszExeFileName, UINT nIconIndex)
-         * HICON ExtractIconW(HINSTANCE hInst, LPCWSTR pszExeFileName, UINT nIconIndex)
-         *
          * An icon a file carries (`icons.js`), as an icon handle the caller
          * destroys. An index of 0xFFFFFFFF asks how many there are: an
          * executable's or a library's icon groups, or one for an icon file.
@@ -1883,29 +1869,37 @@ export function createShellFunctions(host){
          * them -- the 1 the documentation promises for a file that is not an
          * image is not what Windows returns.
          */
-        ExtractIconA: extractIcon(false),
-        ExtractIconW: extractIcon(true),
+        ExtractIconA: signed(
+            'HICON ExtractIconA(HINSTANCE hInst, LPCSTR pszExeFileName, '
+                + 'UINT nIconIndex)',
+            extractIcon(false)),
+        ExtractIconW: signed(
+            'HICON ExtractIconW(HINSTANCE hInst, LPCWSTR pszExeFileName, '
+                + 'UINT nIconIndex)',
+            extractIcon(true)),
 
-        CommandLineToArgvW: commandLineToArgv,
+        CommandLineToArgvW: signed(
+            'LPWSTR * CommandLineToArgvW(LPCWSTR lpCmdLine, '
+                + 'int *pNumArgs)',
+            commandLineToArgv),
 
         /**
-         * HRESULT SHPathPrepareForWriteA(HWND hwnd, IUnknown *punkEnableModless,
-         *                                LPCSTR pszPath, DWORD dwFlags)
-         * HRESULT SHPathPrepareForWriteW(HWND, IUnknown *, LPCWSTR, DWORD)
-         *
          * S_OK for a directory that is there; a file where the directory
          * should be is ERROR_DIRECTORY, and one that is not there is
          * ERROR_PATH_NOT_FOUND unless the caller asked for it to be made.
          * There is no removable medium to ask for, so the window and the
          * object whose modelessness a prompt would switch play no part.
          */
-        SHPathPrepareForWriteA: prepareForWrite(false),
-        SHPathPrepareForWriteW: prepareForWrite(true),
+        SHPathPrepareForWriteA: signed(
+            'HRESULT SHPathPrepareForWriteA(HWND hwnd, '
+                + 'IUnknown *punkEnableModless, LPCSTR pszPath, DWORD dwFlags)',
+            prepareForWrite(false)),
+        SHPathPrepareForWriteW: signed(
+            'HRESULT SHPathPrepareForWriteW(HWND, IUnknown *, '
+                + 'LPCWSTR, DWORD)',
+            prepareForWrite(true)),
 
         /**
-         * HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl,
-         *   LPITEMIDLIST *ppidl)
-         *
          * The folders this machine has, as the registry's Shell Folders key
          * also reports them: an installer asks here for Program Files and
          * the Start Menu before it proposes a destination or writes a
@@ -1914,7 +1908,7 @@ export function createShellFunctions(host){
          * have is E_INVALIDARG with a null where the list would go.
          */
         SHGetSpecialFolderLocation: {
-            argBytes: 12,
+            sig: 'HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *ppidl)',
             /** @param {number[]} args */
             handler: ([, csidl, out])=>{
                 const virtual = ((csidl | 0) & ~CSIDL_FLAG_MASK);
@@ -1933,8 +1927,6 @@ export function createShellFunctions(host){
         },
 
         /**
-         * HRESULT SHGetDesktopFolder(IShellFolder **ppshf)
-         *
          * The root of the shell namespace, which a folder browser walks: the
          * computer under it, the drives under that, the volume's directories
          * under those. Without a volume there is none: E_FAIL, and a null
@@ -1942,7 +1934,7 @@ export function createShellFunctions(host){
          * fails on a null it can see.
          */
         SHGetDesktopFolder: {
-            argBytes: 4,
+            sig: 'HRESULT SHGetDesktopFolder(IShellFolder **ppshf)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -1960,49 +1952,44 @@ export function createShellFunctions(host){
             },
         },
 
-        /**
-         * UINT ExtractIconExA(LPCSTR lpszFile, int nIconIndex, HICON *phiconLarge,
-         *                     HICON *phiconSmall, UINT nIcons)
-         * UINT ExtractIconExW(LPCWSTR, int, HICON *, HICON *, UINT)
-         */
-        ExtractIconExA: extractIconEx(false),
-        ExtractIconExW: extractIconEx(true),
+        ExtractIconExA: signed(
+            'UINT ExtractIconExA(LPCSTR lpszFile, int nIconIndex, '
+                + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIcons)',
+            extractIconEx(false)),
+        ExtractIconExW: signed(
+            'UINT ExtractIconExW(LPCWSTR, int, HICON *, HICON *, UINT)',
+            extractIconEx(true)),
 
-        /**
-         * HICON ExtractAssociatedIconExA(HINSTANCE hInst, LPSTR pszIconPath,
-         *                                LPWORD piIconIndex, LPWORD piIconId)
-         * HICON ExtractAssociatedIconExW(HINSTANCE, LPWSTR, LPWORD, LPWORD)
-         */
-        ExtractAssociatedIconExA: extractAssociatedIconEx(false),
-        ExtractAssociatedIconExW: extractAssociatedIconEx(true),
+        ExtractAssociatedIconExA: signed(
+            'HICON ExtractAssociatedIconExA(HINSTANCE hInst, '
+                + 'LPSTR pszIconPath, LPWORD piIconIndex, LPWORD piIconId)',
+            extractAssociatedIconEx(false)),
+        ExtractAssociatedIconExW: signed(
+            'HICON ExtractAssociatedIconExW(HINSTANCE, LPWSTR, '
+                + 'LPWORD, LPWORD)',
+            extractAssociatedIconEx(true)),
 
-        /**
-         * HICON ExtractAssociatedIconA(HINSTANCE hInst, LPSTR pszIconPath, LPWORD piIcon)
-         *
-         * ExtractAssociatedIconEx without the resource id.
-         */
+        /** ExtractAssociatedIconEx without the resource id. */
         ExtractAssociatedIconA: {
-            argBytes: 12,
+            sig: 'HICON ExtractAssociatedIconA(HINSTANCE hInst, LPSTR pszIconPath, LPWORD piIcon)',
             /** @param {number[]} args */
             handler: ([instance, path, index])=>
                 extractAssociatedIconEx(false).handler([instance, path, index, 0]),
         },
         ExtractAssociatedIconW: {
-            argBytes: 12,
+            sig: 'HICON ExtractAssociatedIconW(HINSTANCE hInst, LPSTR pszIconPath, LPWORD piIcon)',
             /** @param {number[]} args */
             handler: ([instance, path, index])=>
                 extractAssociatedIconEx(true).handler([instance, path, index, 0]),
         },
 
         /**
-         * HRESULT SHDefExtractIconA(LPCSTR pszIconFile, int iIndex, UINT uFlags,
-         *     HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)
-         *
          * ExtractIconEx's icon at the index: S_OK when there is one, S_FALSE
          * when the file has none there; nowhere to put one asks for nothing.
          */
         SHDefExtractIconA: {
-            argBytes: 24,
+            sig: 'HRESULT SHDefExtractIconA(LPCSTR pszIconFile, int iIndex, UINT uFlags, '
+                + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)',
             /** @param {number[]} args */
             handler: ([file, index, , large, small])=>{
                 if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
@@ -2014,7 +2001,8 @@ export function createShellFunctions(host){
             },
         },
         SHDefExtractIconW: {
-            argBytes: 24,
+            sig: 'HRESULT SHDefExtractIconW(LPCSTR pszIconFile, int iIndex, UINT uFlags, '
+                + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)',
             /** @param {number[]} args */
             handler: ([file, index, , large, small])=>{
                 if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
@@ -2027,14 +2015,12 @@ export function createShellFunctions(host){
         },
 
         /**
-         * HRESULT SHBindToObject(IShellFolder *psf, PCUIDLIST_RELATIVE pidl, IBindCtx *pbc,
-         *                        REFIID riid, void **ppv)
-         *
          * The object the list names under the folder, the desktop for none:
          * the folder's own BindToObject.
          */
         SHBindToObject: {
-            argBytes: 20,
+            sig: 'HRESULT SHBindToObject(IShellFolder *psf, PCUIDLIST_RELATIVE pidl, '
+                + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([folder, list, , riid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -2061,9 +2047,6 @@ export function createShellFunctions(host){
         },
 
         /**
-         * HRESULT SHBindToParent(PCIDLIST_ABSOLUTE pidl, REFIID riid, void **ppv,
-         *                        PCUITEMID_CHILD *ppidlLast)
-         *
          * The folder the list's last item is in, as IShellFolder, and a
          * pointer to that item inside the caller's own list, not a copy; an
          * empty list is the desktop and itself (Wine's shlfolder tests). No
@@ -2072,7 +2055,8 @@ export function createShellFunctions(host){
          * Without a namespace the bind fails as SHGetDesktopFolder's does.
          */
         SHBindToParent: {
-            argBytes: 16,
+            sig: 'HRESULT SHBindToParent(PCIDLIST_ABSOLUTE pidl, REFIID riid, void **ppv, '
+                + 'PCUITEMID_CHILD *ppidlLast)',
             /** @param {number[]} args */
             handler: ([list, riid, out, last])=>{
                 if (wholeAddress(last) !== 0)
@@ -2104,26 +2088,26 @@ export function createShellFunctions(host){
         },
 
         /**
-         * HRESULT SHGetDataFromIDListA(IShellFolder *psf, PCUITEMID_CHILD pidl,
-         *                              int nFormat, void *pv, int cb)
-         * HRESULT SHGetDataFromIDListW(IShellFolder *, PCUITEMID_CHILD, int, void *, int)
-         *
          * A list made here carries its whole path, so the folder it is
          * relative to plays no part.
          */
-        SHGetDataFromIDListA: dataFromList(false),
-        SHGetDataFromIDListW: dataFromList(true),
+        SHGetDataFromIDListA: signed(
+            'HRESULT SHGetDataFromIDListA(IShellFolder *psf, '
+                + 'PCUITEMID_CHILD pidl, int nFormat, void *pv, int cb)',
+            dataFromList(false)),
+        SHGetDataFromIDListW: signed(
+            'HRESULT SHGetDataFromIDListW(IShellFolder *, '
+                + 'PCUITEMID_CHILD, int, void *, int)',
+            dataFromList(true)),
 
         /**
-         * HRESULT SHGetFolderLocation(HWND hwndOwner, int nFolder, HANDLE hToken,
-         *                             DWORD dwReserved, PIDLIST_ABSOLUTE *ppidl)
-         *
          * SHGetSpecialFolderLocation's answer under the later name; the token
          * is the caller's own, the only one there is. The reserved word must
          * be zero.
          */
         SHGetFolderLocation: {
-            argBytes: 20,
+            sig: 'HRESULT SHGetFolderLocation(HWND hwndOwner, int nFolder, HANDLE hToken, '
+                + 'DWORD dwReserved, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([window, csidl, , reserved, out])=>{
                 if (wholeAddress(out) === 0)

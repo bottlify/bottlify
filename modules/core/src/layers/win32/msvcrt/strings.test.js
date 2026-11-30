@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createStringFunctions } from './strings.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
@@ -391,7 +392,7 @@ test('isleadbyte: the "C" locale has no lead bytes', ()=>{
     {
         assert.equal(table.isleadbyte.handler([code]), 0);
     }
-    assert.equal(table.isleadbyte.argBytes, 4);
+    assert.equal(argBytesOf(table.isleadbyte), 4);
 });
 
 test('_tolower and _toupper move the case without asking whether it is a letter', ()=>{

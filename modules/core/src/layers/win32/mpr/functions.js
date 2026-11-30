@@ -21,6 +21,8 @@
  * pops what it was pushed.
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** NO_ERROR: the enumeration is open, or closed. */
 const NO_ERROR = 0;
 /** WN_BAD_HANDLE: not an enumeration this library opened, or one already closed. */
@@ -180,88 +182,94 @@ export function createNetworkFunctions(host){
     };
 
     return {
-        WNetGetConnectionA: getConnection,
-        WNetGetConnectionW: getConnection,
+        WNetGetConnectionA: signed(
+            'DWORD WNetGetConnectionA(LPCTSTR lpLocalName, '
+                + 'LPTSTR lpRemoteName, LPDWORD lpnLength)',
+            getConnection),
+        WNetGetConnectionW: signed(
+            'DWORD WNetGetConnectionW(LPCTSTR lpLocalName, '
+                + 'LPTSTR lpRemoteName, LPDWORD lpnLength)',
+            getConnection),
 
-        /**
-         * DWORD WNetGetUserA(LPCSTR lpName, LPSTR lpUserName, LPDWORD lpnLength)
-         *
-         * A network user is the provider's to name, and there is none.
-         */
+        /** A network user is the provider's to name, and there is none. */
         WNetGetUserA: {
-            argBytes: 12,
+            sig: 'DWORD WNetGetUserA(LPCSTR lpName, LPSTR lpUserName, LPDWORD lpnLength)',
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
 
-        WNetOpenEnumA: openEnum,
-        WNetOpenEnumW: openEnum,
-        WNetEnumResourceA: enumResource,
-        WNetEnumResourceW: enumResource,
+        WNetOpenEnumA: signed(
+            'DWORD WNetOpenEnumA(DWORD dwScope, DWORD dwType, '
+                + 'DWORD dwUsage, LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
+            openEnum),
+        WNetOpenEnumW: signed(
+            'DWORD WNetOpenEnumW(DWORD dwScope, DWORD dwType, '
+                + 'DWORD dwUsage, LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
+            openEnum),
+        WNetEnumResourceA: signed(
+            'DWORD WNetEnumResourceA(HANDLE hEnum, LPDWORD lpcCount, '
+                + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
+            enumResource),
+        WNetEnumResourceW: signed(
+            'DWORD WNetEnumResourceW(HANDLE hEnum, LPDWORD lpcCount, '
+                + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
+            enumResource),
 
-        /**
-         * DWORD WNetCloseEnum(HANDLE hEnum)
-         *
-         * Closed once; a second close is a handle that is no longer one.
-         */
+        /** Closed once; a second close is a handle that is no longer one. */
         WNetCloseEnum: {
-            argBytes: 4,
+            sig: 'DWORD WNetCloseEnum(HANDLE hEnum)',
             /** @param {number[]} args */
             handler: ([handle])=>(enumerations.delete(handle) ? NO_ERROR
                 : answer(ERROR_INVALID_HANDLE)),
         },
 
-        WNetGetUniversalNameA: getUniversalName,
-        WNetGetUniversalNameW: getUniversalName,
+        WNetGetUniversalNameA: signed(
+            'DWORD WNetGetUniversalNameA(LPCTSTR lpLocalPath, '
+                + 'DWORD dwInfoLevel, LPVOID lpBuffer, LPDWORD lpBufferSize)',
+            getUniversalName),
+        WNetGetUniversalNameW: signed(
+            'DWORD WNetGetUniversalNameW(LPCTSTR lpLocalPath, '
+                + 'DWORD dwInfoLevel, LPVOID lpBuffer, LPDWORD lpBufferSize)',
+            getUniversalName),
 
         /**
-         * DWORD WNetCancelConnectionA(LPCSTR lpName, BOOL fForce)
-         *
          * Nothing is connected, so whatever is named -- a drive letter or a
          * share -- is not a connection to cancel.
          */
         WNetCancelConnectionA: {
-            argBytes: 8,
+            sig: 'DWORD WNetCancelConnectionA(LPCSTR lpName, BOOL fForce)',
             /** @param {number[]} args */
             handler: ([name])=>answer(!name ? ERROR_INVALID_ADDRESS
                 : ERROR_NOT_CONNECTED),
         },
 
-        /**
-         * DWORD WNetUseConnectionA(HWND, LPNETRESOURCEA lpNetResource,
-         *   LPCSTR lpPassword, LPCSTR lpUserId, DWORD dwFlags, LPSTR lpAccessName,
-         *   LPDWORD lpBufferSize, LPDWORD lpResult)
-         *
-         * Making a connection is a provider's work, and there is no provider.
-         */
+        /** Making a connection is a provider's work, and there is no provider. */
         WNetUseConnectionA: {
-            argBytes: 32,
+            sig: 'DWORD WNetUseConnectionA(HWND, LPNETRESOURCEA lpNetResource, '
+                + 'LPCSTR lpPassword, LPCSTR lpUserId, DWORD dwFlags, LPSTR lpAccessName, '
+                + 'LPDWORD lpBufferSize, LPDWORD lpResult)',
             /** @param {number[]} args */
             handler: ([, resource])=>answer(!resource ? ERROR_INVALID_ADDRESS
                 : ERROR_NO_NETWORK),
         },
 
         /**
-         * DWORD WNetConnectionDialog(HWND hwnd, DWORD dwType)
-         *
          * The dialog browses what the providers offer, and with none it is not
          * shown: there is no network, rather than a dialog the user cancelled.
          * A type that is neither disk nor print is refused first.
          */
         WNetConnectionDialog: {
-            argBytes: 8,
+            sig: 'DWORD WNetConnectionDialog(HWND hwnd, DWORD dwType)',
             /** @param {number[]} args */
             handler: ([, type])=>answer((type >>> 0) === 0 || ((type >>> 0) & ~RESOURCE_TYPES) !== 0
                 ? ERROR_INVALID_PARAMETER : ERROR_NO_NETWORK),
         },
 
         /**
-         * DWORD WNetRestoreConnectionW(HWND hwndParent, LPCWSTR lpDevice)
-         *
          * Restoring a remembered connection asks its provider to make it
          * again; with no provider there is no network to restore it on.
          */
         WNetRestoreConnectionW: {
-            argBytes: 8,
+            sig: 'DWORD WNetRestoreConnectionW(HWND hwndParent, LPCWSTR lpDevice)',
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
     };

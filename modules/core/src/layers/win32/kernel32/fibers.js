@@ -193,25 +193,20 @@ export function createFiberFunctions(host){
     };
 
     return {
-        /** LPVOID ConvertThreadToFiber(LPVOID lpParameter) */
         ConvertThreadToFiber: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPVOID ConvertThreadToFiber(LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([parameter])=>convert(parameter),
         },
 
-        /** LPVOID ConvertThreadToFiberEx(LPVOID lpParameter, DWORD dwFlags) */
         ConvertThreadToFiberEx: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPVOID ConvertThreadToFiberEx(LPVOID lpParameter, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([parameter])=>convert(parameter),
         },
 
-        /** BOOL ConvertFiberToThread(void) */
         ConvertFiberToThread: {
-            argBytes: 0,
+            sig: 'BOOL ConvertFiberToThread(void)',
             handler: ()=>{
                 const thread = host.currentThread();
                 const fiber = converted.get(thread);
@@ -230,40 +225,34 @@ export function createFiberFunctions(host){
             },
         },
 
-        /** LPVOID CreateFiber(SIZE_T dwStackSize, LPFIBER_START_ROUTINE lpStartAddress, LPVOID lpParameter) */
         CreateFiber: {
-            returns: 'pointer',
-            argBytes: 12,
-            sizes: [0],
+            sig: 'LPVOID CreateFiber(SIZE_T dwStackSize, LPFIBER_START_ROUTINE lpStartAddress, '
+                + 'LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([size, start, parameter])=>create(size >>> 0, 0, wholeAddress(start),
                 parameter),
         },
 
         /**
-         * LPVOID CreateFiberEx(SIZE_T dwStackCommitSize, SIZE_T dwStackReserveSize,
-         *     DWORD dwFlags, LPFIBER_START_ROUTINE lpStartAddress, LPVOID lpParameter)
-         *
          * FIBER_FLAG_FLOAT_SWITCH asks for the floating-point state to be
          * switched too; it is not (ponytail: x87 and SSE control words stay the
          * thread's, switch them in SwitchToFiber when a program is seen to rely on it).
          */
         CreateFiberEx: {
-            returns: 'pointer',
-            argBytes: 20,
-            sizes: [0, 1],
+            sig: 'LPVOID CreateFiberEx(SIZE_T dwStackCommitSize, SIZE_T dwStackReserveSize, '
+                + 'DWORD dwFlags, LPFIBER_START_ROUTINE lpStartAddress, LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([commit, reserve, , start, parameter])=>
                 create(commit >>> 0, reserve >>> 0, wholeAddress(start), parameter),
         },
 
         /**
-         * VOID DeleteFiber(LPVOID lpFiber) -- the running fiber's own deletion
+         * The running fiber's own deletion
          * ends the thread. Its fibre-local values are called back first, on
          * the calling thread.
          */
         DeleteFiber: {
-            argBytes: 4,
+            sig: 'VOID DeleteFiber(LPVOID lpFiber)',
             /** @param {number[]} args */
             handler: ([fiber])=>{
                 const at = wholeAddress(fiber);
@@ -291,15 +280,13 @@ export function createFiberFunctions(host){
             },
         },
 
-        /** BOOL IsThreadAFiber(void) */
         IsThreadAFiber: {
-            argBytes: 0,
+            sig: 'BOOL IsThreadAFiber(void)',
             handler: ()=>(current() !== 0 ? 1 : 0),
         },
 
-        /** VOID SwitchToFiber(LPVOID lpFiber) */
         SwitchToFiber: {
-            argBytes: 4,
+            sig: 'VOID SwitchToFiber(LPVOID lpFiber)',
             /**
              * @param {number[]} args
              * @param {{ restingStack: number, hostReturn: number }} [frame]

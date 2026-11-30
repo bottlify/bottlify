@@ -12,6 +12,7 @@ import { createActivationContexts } from './actctx.js';
 import { testProcessors } from '../kernel.fixture.js';
 import { childThread } from './cross-process.js';
 import { KEPT, random, runCode } from '../../../../scripts/guest-code/equivalence.mjs';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -234,7 +235,7 @@ test('GetLogicalProcessorInformation says what it needs of a buffer too small, '
     assert.equal(fns.GetLogicalProcessorInformation.handler([0x200, 0]), 0);
     assert.deepEqual(host.errors, [ERROR_INSUFFICIENT_BUFFER, ERROR_INSUFFICIENT_BUFFER,
         ERROR_INVALID_PARAMETER]);
-    assert.equal(fns.GetLogicalProcessorInformation.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetLogicalProcessorInformation), 8);
 });
 
 test('GetCurrentProcessorNumber is the processor the kernel has the caller on', ()=>{
@@ -244,7 +245,7 @@ test('GetCurrentProcessorNumber is the processor the kernel has the caller on', 
         processorOf: (/** @type {any} */ thread)=>(thread === host.self ? 3 : 0),
     }) });
     assert.equal(fns.GetCurrentProcessorNumber.handler(), 3);
-    assert.equal(fns.GetCurrentProcessorNumber.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetCurrentProcessorNumber), 0);
     assert.equal(createSystemFunctions(fakeHost()).GetCurrentProcessorNumber.handler(), 0,
         'one processor, the first');
 });
@@ -563,7 +564,7 @@ test('a string pointer is bad when its terminator is not in mapped memory', ()=>
     assert.equal(fns.IsBadStringPtrA.handler([0xf00, 0xffffffff]), 1);
     assert.equal(fns.IsBadStringPtrA.handler([0, 0xffffffff]), 1);
     assert.equal(fns.IsBadStringPtrW.handler([0x10, 4]), 1);
-    assert.deepEqual([fns.IsBadStringPtrA.argBytes, fns.IsBadStringPtrW.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(fns.IsBadStringPtrA), argBytesOf(fns.IsBadStringPtrW)], [8, 8]);
 });
 
 test('a running process reports that it is still running', ()=>{
@@ -598,7 +599,7 @@ test('the native machine is the one GetSystemInfo reports, with no 64-bit system
         fns.GetSystemInfo.handler([0x200]);
         fns.GetNativeSystemInfo.handler([0x280]);
         assert.deepEqual(host.bytes.slice(0x280, 0x2a4), host.bytes.slice(0x200, 0x224));
-        assert.equal(fns.GetNativeSystemInfo.argBytes, 4);
+        assert.equal(argBytesOf(fns.GetNativeSystemInfo), 4);
     });
 
 test('IsWow64Process answers FALSE for this process and a child, and fails a stranger', ()=>{
@@ -613,7 +614,7 @@ test('IsWow64Process answers FALSE for this process and a child, and fails a str
     assert.equal(host.view.getUint32(0x200, true), 0);
     assert.equal(fns.IsWow64Process.handler([0x10, 0x200]), 0);
     assert.deepEqual(host.errors, [ERROR_INVALID_HANDLE]);
-    assert.equal(fns.IsWow64Process.argBytes, 8);
+    assert.equal(argBytesOf(fns.IsWow64Process), 8);
 });
 
 test('IsWow64Process2: no process is a WOW64 one, on an i386 machine', ()=>{
@@ -634,7 +635,7 @@ test('IsWow64Process2: no process is a WOW64 one, on an i386 machine', ()=>{
     assert.equal(host.view.getUint16(0x202, true), 0xdead);
     assert.equal(fns.IsWow64Process2.handler([0x10, 0x200, 0x202]), 0);
     assert.deepEqual(host.errors, [ERROR_INVALID_HANDLE]);
-    assert.equal(fns.IsWow64Process2.argBytes, 12);
+    assert.equal(argBytesOf(fns.IsWow64Process2), 12);
 });
 
 test('a 32-bit system has no WOW64 directory, and says the call is not implemented', ()=>{
@@ -645,7 +646,7 @@ test('a 32-bit system has no WOW64 directory, and says the call is not implement
     {
         assert.equal(call.handler([0x200, 0x80]), 0);
         assert.equal(call.handler([0, 0]), 0, 'sized or not');
-        assert.equal(call.argBytes, 8);
+        assert.equal(argBytesOf(call), 8);
     }
     assert.deepEqual(host.errors, [120, 120, 120, 120], 'ERROR_CALL_NOT_IMPLEMENTED');
     assert.ok(host.bytes.subarray(0x200, 0x300).every(byte=>byte === 0x55), 'nothing written');
@@ -768,14 +769,14 @@ test('terminating some other process fails instead of exiting this one', ()=>{
 test('argument sizes match what the guest compiled against', ()=>{
     const fns = createSystemFunctions(fakeHost());
 
-    assert.equal(fns.GetSystemInfo.argBytes, 4);
-    assert.equal(fns.MulDiv.argBytes, 12);
-    assert.equal(fns.SystemTimeToFileTime.argBytes, 8);
-    assert.equal(fns.GetFileType.argBytes, 4);
-    assert.equal(fns.IsBadReadPtr.argBytes, 8);
-    assert.equal(fns.IsBadCodePtr.argBytes, 4);
-    assert.equal(fns.TerminateProcess.argBytes, 8);
-    assert.equal(fns.GetExitCodeProcess.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetSystemInfo), 4);
+    assert.equal(argBytesOf(fns.MulDiv), 12);
+    assert.equal(argBytesOf(fns.SystemTimeToFileTime), 8);
+    assert.equal(argBytesOf(fns.GetFileType), 4);
+    assert.equal(argBytesOf(fns.IsBadReadPtr), 8);
+    assert.equal(argBytesOf(fns.IsBadCodePtr), 4);
+    assert.equal(argBytesOf(fns.TerminateProcess), 8);
+    assert.equal(argBytesOf(fns.GetExitCodeProcess), 8);
 });
 
 test('the processor features answered are the ones a 32-bit x86 with SSE2 has', ()=>{
@@ -829,7 +830,7 @@ test('a thread reports STILL_ACTIVE until it has exited, then the code it left w
     const worker = { kind: 'thread', priority: 0, exitCode: null };
     host.handles.set(0x40, worker);
 
-    assert.equal(fns.GetExitCodeThread.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetExitCodeThread), 8);
     assert.equal(fns.GetExitCodeThread.handler([0x40, 0x200]), 1);
     assert.equal(host.view.getUint32(0x200, true), STILL_ACTIVE);
 
@@ -914,7 +915,7 @@ test('lstrcmpW compares wide strings in the word sort, by sign, folded or not', 
     assert.equal(fns.lstrcmpW.handler([0, 0x200]), -1, 'NULL first');
     assert.equal(fns.lstrcmpW.handler([0x200, 0]), 1);
     assert.equal(fns.lstrcmpW.handler([0, 0]), 0);
-    assert.equal(fns.lstrcmpW.argBytes, 8);
+    assert.equal(argBytesOf(fns.lstrcmpW), 8);
 });
 
 test('the lstr family reads a string to the edge of mapped memory', ()=>{
@@ -1107,7 +1108,7 @@ test('FormatMessageW formats in UTF-16, a bare insert wide and a capital S narro
     host.writeMemory(0x250, Uint8Array.from([...'narrow', '\0'].map(c=>c.charCodeAt(0))));
     host.writeMemory(0x280, new Uint8Array(Uint32Array.from([0x240, 0x250, -7]).buffer));
 
-    assert.equal(fns.FormatMessageW.argBytes, 28);
+    assert.equal(argBytesOf(fns.FormatMessageW), 28);
     assert.equal(fns.FormatMessageW.handler([0x400 | 0x2000, 0x200, 0, 0, 0x300, 0x40, 0x280]), 12);
     assert.equal(readBack(0x300, 13), 'W\u00e9 narrow -7\0');
     assert.equal(fns.FormatMessageW.handler([0x400 | 0x2000, 0x200, 0, 0, 0x300, 12, 0x280]), 0,
@@ -1191,7 +1192,7 @@ test('the priority boost a thread disables is the one it reads back', ()=>{
     const host = fakeHost();
     const fns = /** @type {any} */ (createSystemFunctions(host));
     const CURRENT_THREAD = 0xfffffffe;
-    assert.equal(fns.SetThreadPriorityBoost.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetThreadPriorityBoost), 8);
     assert.equal(fns.GetThreadPriorityBoost.handler([CURRENT_THREAD, 0x200]), 1);
     assert.equal(host.view.getUint32(0x200, true), 0, 'boosted until asked otherwise');
     assert.equal(fns.SetThreadPriorityBoost.handler([CURRENT_THREAD, 1]), 1);

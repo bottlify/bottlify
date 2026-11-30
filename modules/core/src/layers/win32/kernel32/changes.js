@@ -21,6 +21,7 @@
 import { createRefusals } from '../common/refusal.js';
 import { untagged } from './handle-tags.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -164,15 +165,21 @@ export function createChangeNotifications(host){
     });
 
     return {
-        FindFirstChangeNotificationA: findFirst(false),
-        FindFirstChangeNotificationW: findFirst(true),
+        FindFirstChangeNotificationA: signed(
+            'HANDLE FindFirstChangeNotificationA(LPCSTR lpPathName, '
+                + 'BOOL bWatchSubtree, DWORD dwNotifyFilter)',
+            findFirst(false)),
+        FindFirstChangeNotificationW: signed(
+            'HANDLE FindFirstChangeNotificationW(LPCSTR lpPathName, '
+                + 'BOOL bWatchSubtree, DWORD dwNotifyFilter)',
+            findFirst(true)),
 
         /**
-         * BOOL FindNextChangeNotification(HANDLE hChangeHandle): waiting for
+         * Waiting for
          * the next change, which a change that already came answers at once.
          */
         FindNextChangeNotification: {
-            argBytes: 4,
+            sig: 'BOOL FindNextChangeNotification(HANDLE hChangeHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = eventOf(handle);
@@ -193,12 +200,12 @@ export function createChangeNotifications(host){
         },
 
         /**
-         * BOOL FindCloseChangeNotification(HANDLE hChangeHandle): the watch
+         * The watch
          * ended and the handle closed. CloseHandle closes it too; the volume
          * then drops the watch the next time a change would reach it.
          */
         FindCloseChangeNotification: {
-            argBytes: 4,
+            sig: 'BOOL FindCloseChangeNotification(HANDLE hChangeHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = eventOf(handle);

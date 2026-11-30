@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWininetFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -63,7 +64,7 @@ function setup({ transport = null, now } = {}){
     const errors = [];
     /** @type {string[]} */
     const said = [];
-    const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         createWininetFunctions({
             guest: guestOver(bytes),
             setLastError: code=>errors.push(code),
@@ -164,7 +165,7 @@ test('the A and W twins are declared with the stack their signatures take', ()=>
     };
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.equal(fns[name]?.argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
     }
 });
 
@@ -732,7 +733,7 @@ test('InternetCheckConnection reaches a URL host only with a transport', ()=>{
     assert.equal(fx.last(), ERROR_NOT_CONNECTED);
     assert.equal(fx.call('InternetCheckConnectionA', [fx.ansi(B, 'not a url'), 0, 0]), 0);
     assert.equal(fx.last(), ERROR_NOT_CONNECTED);
-    assert.equal(fx.fns.InternetCheckConnectionW.argBytes, 12);
+    assert.equal(argBytesOf(fx.fns.InternetCheckConnectionW), 12);
 });
 
 test('past 4 GiB a 64-bit process gets the pointers in its structures whole', async()=>{

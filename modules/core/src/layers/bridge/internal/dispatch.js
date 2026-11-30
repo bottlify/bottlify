@@ -52,7 +52,7 @@ import { isDriven } from './drive.js';
  *     process in 4 GiB sees what it always saw. A handler that declares one
  *     must not cut it with `>>> 0` or `| 0`. The win32 layer declares each
  *     function's from its signature comment where its spec does not
- *     (`declareAddresses`).
+ *     (`shapeOf`, from a spec's `sig`).
  * @property {number[]} [sizes]  The dwords that carry a `size_t` / `SIZE_T`: a
  *     64-bit caller's is eight bytes, and one past a dword is handed as the
  *     largest dword (0xFFFFFFFF) - a request no handler can meet, which it

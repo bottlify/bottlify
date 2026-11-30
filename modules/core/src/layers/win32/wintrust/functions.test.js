@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWintrustFunctions } from './functions.js';
 import { certificates, NOW, SIGNED, signedCabinet } from './fixtures.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const TRUST_E_NOSIGNATURE = 0x800b0100;
 const TRUST_E_SUBJECT_FORM_UNKNOWN = 0x800b0003;
@@ -134,7 +135,7 @@ test('a signed cabinet chaining to a configured root is trusted, and says so in 
         m.setLastError(0xdeadbeef);
         assert.equal(m.verify('C:\\DirectX\\signed.cab'), 0);
         assert.equal(m.lastError(), 0);
-        assert.equal(m.fns.WinVerifyTrust.argBytes, 12);
+        assert.equal(argBytesOf(m.fns.WinVerifyTrust), 12);
     });
 
 test('the default store holds Microsoft\'s root and nothing a test made', ()=>{
@@ -226,7 +227,7 @@ test('WTHelperProvDataFromStateData has no provider data to hand back for a veri
     m.file('C:\\signed.cab', signedCabinet());
     assert.equal(m.verify('C:\\signed.cab', { state: WTD_STATEACTION_VERIFY }), 0);
     const entry = m.fns.WTHelperProvDataFromStateData;
-    assert.equal(entry.argBytes, 4);
+    assert.equal(argBytesOf(entry), 4);
     assert.equal(entry.handler([m.stateHandle()]), 0, 'no CRYPT_PROVIDER_DATA is laid out');
     assert.equal(entry.handler([m.stateHandle()]), 0);
     assert.equal(m.divergences.length, 1, 'said once');
@@ -251,7 +252,7 @@ test('WTHelperGetProvSignerFromChain and WTHelperGetProvCertFromChain index the 
     m.view.setUint32(signers + 16, 0x4000, true);
     const signer = m.fns.WTHelperGetProvSignerFromChain;
     const cert = m.fns.WTHelperGetProvCertFromChain;
-    assert.deepEqual([signer.argBytes, cert.argBytes], [16, 8]);
+    assert.deepEqual([argBytesOf(signer), argBytesOf(cert)], [16, 8]);
     assert.equal(signer.handler([data, 0, 0, 0]), signers);
     assert.equal(signer.handler([data, 1, 0, 7]), signers + 44, 'the index ignored unasked');
     assert.equal(signer.handler([data, 2, 0, 0]), 0, 'past the signers');

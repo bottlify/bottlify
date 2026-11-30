@@ -36,6 +36,7 @@
 import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import { NDR_LOCAL_DATA_REPRESENTATION, RPC_MESSAGE, STUB_DESC, STUB_MESSAGE } from './ndr.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const RPC_S_OK = 0;
 const RPC_S_OUT_OF_MEMORY = 14;
@@ -759,29 +760,29 @@ export function createMidl(host){
     };
 
     return {
-        /**
-         * RPC_STATUS RpcServerUseProtseqEpA(RPC_CSTR Protseq, unsigned int MaxCalls,
-         *     RPC_CSTR Endpoint, void *SecurityDescriptor)
-         */
-        RpcServerUseProtseqEpA: useEndpoint(false),
-        RpcServerUseProtseqEpW: useEndpoint(true),
+        RpcServerUseProtseqEpA: signed(
+            'RPC_STATUS RpcServerUseProtseqEpA(RPC_CSTR Protseq, '
+                + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)',
+            useEndpoint(false)),
+        RpcServerUseProtseqEpW: signed(
+            'RPC_STATUS RpcServerUseProtseqEpW(RPC_CSTR Protseq, '
+                + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)',
+            useEndpoint(true)),
 
         /**
-         * RPC_STATUS RpcServerRegisterIf(RPC_IF_HANDLE IfSpec, UUID *MgrTypeUuid, void *MgrEpv)
-         *
          * With no manager type UUID, the interface's own manager is the one
          * its stubs call.
          */
-        RpcServerRegisterIf: registerIf,
+        RpcServerRegisterIf: signed(
+            'RPC_STATUS RpcServerRegisterIf(RPC_IF_HANDLE IfSpec, '
+                + 'UUID *MgrTypeUuid, void *MgrEpv)',
+            registerIf),
         RpcServerRegisterIfEx: registerIfEx,
         RpcServerRegisterIf2: { ...registerIfEx, argBytes: 28 },
 
-        /**
-         * RPC_STATUS RpcServerUnregisterIf(RPC_IF_HANDLE IfSpec, UUID *MgrTypeUuid,
-         *     unsigned int WaitForCallsToComplete)
-         */
         RpcServerUnregisterIf: {
-            argBytes: 12,
+            sig: 'RPC_STATUS RpcServerUnregisterIf(RPC_IF_HANDLE IfSpec, UUID *MgrTypeUuid, '
+                + 'unsigned int WaitForCallsToComplete)',
             /** @param {number[]} args */
             handler: ([spec, managerType])=>{
                 if ((spec >>> 0) === 0)
@@ -804,14 +805,12 @@ export function createMidl(host){
         },
 
         /**
-         * RPC_STATUS RpcServerListen(unsigned int MinimumCallThreads,
-         *     unsigned int MaxCalls, unsigned int DontWait)
-         *
          * The calling thread is the one that runs the stubs, until the server
          * is stopped.
          */
         RpcServerListen: {
-            argBytes: 12,
+            sig: 'RPC_STATUS RpcServerListen(unsigned int MinimumCallThreads, '
+                + 'unsigned int MaxCalls, unsigned int DontWait)',
             /** @param {number[]} args */
             handler: ([, , dontWait])=>{
                 if (bound.size === 0)
@@ -842,13 +841,11 @@ export function createMidl(host){
         },
 
         /**
-         * RPC_STATUS RpcMgmtStopServerListening(RPC_BINDING_HANDLE Binding)
-         *
          * This process's server, for no binding; another process's is not
          * stopped from here.
          */
         RpcMgmtStopServerListening: {
-            argBytes: 4,
+            sig: 'RPC_STATUS RpcMgmtStopServerListening(RPC_BINDING_HANDLE Binding)',
             /** @param {number[]} args */
             handler: ([binding])=>{
                 if ((binding >>> 0) !== 0)
@@ -867,9 +864,8 @@ export function createMidl(host){
             },
         },
 
-        /** RPC_STATUS RpcMgmtWaitServerListen(void) */
         RpcMgmtWaitServerListen: {
-            argBytes: 0,
+            sig: 'RPC_STATUS RpcMgmtWaitServerListen(void)',
             handler: ()=>{
                 if (!listening)
                 {
@@ -881,10 +877,9 @@ export function createMidl(host){
             },
         },
 
-        /** unsigned char *NdrServerInitializeNew(PRPC_MESSAGE pRpcMsg, PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor) */
         NdrServerInitializeNew: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'unsigned char *NdrServerInitializeNew(PRPC_MESSAGE pRpcMsg, '
+                + 'PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor])=>{
                 initialize(wholeAddress(rpc), wholeAddress(message), wholeAddress(descriptor),
@@ -895,13 +890,11 @@ export function createMidl(host){
         },
 
         /**
-         * RPC_STATUS I_RpcGetBuffer(RPC_MESSAGE *Message)
-         *
          * A buffer of BufferLength bytes in the message, for a stub to marshal
          * its reply into; the request's is given back with the call.
          */
         I_RpcGetBuffer: {
-            argBytes: 4,
+            sig: 'RPC_STATUS I_RpcGetBuffer(RPC_MESSAGE *Message)',
             /** @param {number[]} args */
             handler: ([message])=>{
                 const buffer = allocateBuffer(u32(wholeAddress(message)
@@ -915,9 +908,8 @@ export function createMidl(host){
             },
         },
 
-        /** RPC_STATUS I_RpcFreeBuffer(RPC_MESSAGE *Message) */
         I_RpcFreeBuffer: {
-            argBytes: 4,
+            sig: 'RPC_STATUS I_RpcFreeBuffer(RPC_MESSAGE *Message)',
             /** @param {number[]} args */
             handler: ([message])=>{
                 freeBuffer(u32(wholeAddress(message) + RPC_MESSAGE.BUFFER));
@@ -926,24 +918,29 @@ export function createMidl(host){
             },
         },
 
-        /**
-         * RPC_STATUS RpcStringBindingComposeA(RPC_CSTR ObjUuid, RPC_CSTR ProtSeq,
-         *     RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options,
-         *     RPC_CSTR *StringBinding)
-         */
-        RpcStringBindingComposeA: compose(false),
-        RpcStringBindingComposeW: compose(true),
+        RpcStringBindingComposeA: signed(
+            'RPC_STATUS RpcStringBindingComposeA(RPC_CSTR ObjUuid, '
+                + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
+                + 'RPC_CSTR *StringBinding)',
+            compose(false)),
+        RpcStringBindingComposeW: signed(
+            'RPC_STATUS RpcStringBindingComposeW(RPC_CSTR ObjUuid, '
+                + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
+                + 'RPC_CSTR *StringBinding)',
+            compose(true)),
 
-        /**
-         * RPC_STATUS RpcBindingFromStringBindingA(RPC_CSTR StringBinding,
-         *     RPC_BINDING_HANDLE *Binding)
-         */
-        RpcBindingFromStringBindingA: fromString(false),
-        RpcBindingFromStringBindingW: fromString(true),
+        RpcBindingFromStringBindingA: signed(
+            'RPC_STATUS RpcBindingFromStringBindingA(RPC_CSTR StringBinding, '
+                + 'RPC_BINDING_HANDLE *Binding)',
+            fromString(false)),
+        RpcBindingFromStringBindingW: signed(
+            'RPC_STATUS RpcBindingFromStringBindingW(RPC_CSTR StringBinding, '
+                + 'RPC_BINDING_HANDLE *Binding)',
+            fromString(true)),
 
-        /** RPC_STATUS RpcBindingFree(RPC_BINDING_HANDLE *Binding) -- freed, and the handle cleared. */
+        /** Freed, and the handle cleared. */
         RpcBindingFree: {
-            argBytes: 4,
+            sig: 'RPC_STATUS RpcBindingFree(RPC_BINDING_HANDLE *Binding)',
             /** @param {number[]} args */
             handler: ([slot])=>{
                 if (wholeAddress(slot) === 0)
@@ -960,12 +957,10 @@ export function createMidl(host){
             },
         },
 
-        /**
-         * void NdrClientInitializeNew(PRPC_MESSAGE pRpcMessage, PMIDL_STUB_MESSAGE pStubMsg,
-         *     PMIDL_STUB_DESC pStubDescriptor, unsigned int ProcNum)
-         */
         NdrClientInitializeNew: {
-            argBytes: 16,
+            sig: 'void NdrClientInitializeNew(PRPC_MESSAGE pRpcMessage, '
+                + 'PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor, '
+                + 'unsigned int ProcNum)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor, procedure])=>{
                 guest.fill(rpc, 0, RPC_MESSAGE.SIZE);
@@ -980,13 +975,9 @@ export function createMidl(host){
             },
         },
 
-        /**
-         * unsigned char *NdrGetBuffer(PMIDL_STUB_MESSAGE pStubMsg, unsigned long BufferLength,
-         *     RPC_BINDING_HANDLE Handle)
-         */
         NdrGetBuffer: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'unsigned char *NdrGetBuffer(PMIDL_STUB_MESSAGE pStubMsg, '
+                + 'unsigned long BufferLength, RPC_BINDING_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([message, length, handle])=>{
                 const rpc = u32(wholeAddress(message) + STUB_MESSAGE.RPC_MESSAGE);
@@ -1003,14 +994,12 @@ export function createMidl(host){
         },
 
         /**
-         * unsigned char *NdrSendReceive(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *pBufferEnd)
-         *
          * What the stub wrote is the request; the reply is where it reads
          * from after.
          */
         NdrSendReceive: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'unsigned char *NdrSendReceive(PMIDL_STUB_MESSAGE pStubMsg, '
+                + 'unsigned char *pBufferEnd)',
             /** @param {number[]} args */
             handler: ([message, end])=>{
                 const thread = host.callerThread();
@@ -1029,9 +1018,8 @@ export function createMidl(host){
             },
         },
 
-        /** void NdrFreeBuffer(PMIDL_STUB_MESSAGE pStubMsg) */
         NdrFreeBuffer: {
-            argBytes: 4,
+            sig: 'void NdrFreeBuffer(PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([message])=>{
                 const rpc = u32(wholeAddress(message) + STUB_MESSAGE.RPC_MESSAGE);

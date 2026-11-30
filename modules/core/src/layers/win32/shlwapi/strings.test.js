@@ -11,6 +11,7 @@ import { roomy } from '../../cache/testing.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { createLocaleFunctions } from '../kernel32/locale.js';
 import { byteSize, kbSize, timeInterval } from './strings.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005;
@@ -273,7 +274,7 @@ test('each string function declares the arguments it pops', ()=>{
     });
     for (const [name, bytes] of Object.entries(expected))
     {
-        assert.equal(fns[name].argBytes, bytes, name);
+        assert.equal(argBytesOf(fns[name]), bytes, name);
     }
 });
 
@@ -290,7 +291,7 @@ test('StrCSpn counts the characters before one of the set, StrCSpnI ignoring cas
         assert.equal(call('StrCSpnI', 'D'), 0);
         assert.equal(call('StrCSpn', ''), 13);
         assert.equal(m.fns[`StrCSpnI${suffix}`].handler([0, text]), 0);
-        assert.equal(m.fns[`StrCSpnI${suffix}`].argBytes, 8);
+        assert.equal(argBytesOf(m.fns[`StrCSpnI${suffix}`]), 8);
     }
 });
 
@@ -466,7 +467,7 @@ test('wvnsprintf formats as wnsprintf does, its arguments read from the list it 
     const list = m.put('', false, 0x40);
     m.view.setUint32(list, 42, true);
     m.view.setUint32(list + 4, m.put('x', false), true);
-    assert.equal(m.fns.wvnsprintfA.argBytes, 16);
+    assert.equal(argBytesOf(m.fns.wvnsprintfA), 16);
     assert.equal(m.fns.wvnsprintfA.handler([buffer, 0x40, m.put('%d-%s', false), list]), 4);
     assert.equal(m.read(buffer, false), '42-x');
     assert.equal(m.fns.wvnsprintfA.handler([buffer, 3, m.put('%d-%s', false), list]), -1);

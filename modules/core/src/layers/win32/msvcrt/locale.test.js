@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createLocaleFunctions } from './locale.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {{ currentThread?: () => any, divergence?: (api: string, detail: string) => void }}
  *     [extra] */
@@ -75,7 +76,7 @@ test('__crtCompareStringA answers as CompareString, in the bytes\' order', ()=>{
         /** @type {string} */ b, /** @type {number} */ bCount, flags = 0)=>
         table.__crtCompareStringA.handler([0, flags, memory.put(a), aCount, memory.put(b), bCount,
             0]);
-    assert.equal(table.__crtCompareStringA.argBytes, 28);
+    assert.equal(argBytesOf(table.__crtCompareStringA), 28);
     assert.equal(compare('abc', -1, 'abd', -1), 1);
     assert.equal(compare('abc', -1, 'abc', -1), 2);
     assert.equal(compare('b', -1, 'abc', -1), 3);
@@ -94,7 +95,7 @@ test('__crtLCMapStringA changes case, makes a key, and measures as LCMapString d
     const map = (/** @type {number} */ flags, /** @type {number} */ count,
         /** @type {number} */ room)=>table.__crtLCMapStringA.handler([0, flags, source, count,
         out, room, 0, 0]);
-    assert.equal(table.__crtLCMapStringA.argBytes, 32);
+    assert.equal(argBytesOf(table.__crtLCMapStringA), 32);
     assert.equal(map(0x100, -1, 0), 6, 'the bytes needed, the terminator with them');
     assert.equal(map(0x100, -1, 16), 6);
     assert.equal(memory.text(out), 'mixed');

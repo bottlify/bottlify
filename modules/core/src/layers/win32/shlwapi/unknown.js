@@ -15,6 +15,7 @@
 import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -130,16 +131,14 @@ export function createUnknownFunctions(host){
         return S_OK;
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const table = {
         /**
-         * void IUnknown_AtomicRelease(IUnknown **ppunk)
-         *
          * The pointer cleared first and the object released after, so nothing
          * that runs while it goes finds it still there.
          */
         IUnknown_AtomicRelease: {
-            argBytes: 4,
+            sig: 'void IUnknown_AtomicRelease(IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: async([slot])=>{
                 const object =
@@ -154,13 +153,11 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * void IUnknown_Set(IUnknown **ppunk, IUnknown *punk)
-         *
          * The slot takes the new object, a reference added, and lets the old
          * one go after.
          */
         IUnknown_Set: {
-            argBytes: 8,
+            sig: 'void IUnknown_Set(IUnknown **ppunk, IUnknown *punk)',
             /** @param {number[]} args */
             handler: async([slot, object])=>{
                 const thread = host.callerThread();
@@ -183,14 +180,12 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * HRESULT SHCreateThreadRef(LONG *pcRef, IUnknown **ppunk)
-         *
          * An object whose count is the caller's LONG: set to one, raised and
          * lowered by AddRef and Release, which answer it, so the thread that
          * owns the LONG sees when the last holder let go.
          */
         SHCreateThreadRef: {
-            argBytes: 8,
+            sig: 'HRESULT SHCreateThreadRef(LONG *pcRef, IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: ([count, out])=>{
                 if (wholeAddress(count) === 0 || wholeAddress(out) === 0)
@@ -237,13 +232,11 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * HRESULT SHSetThreadRef(IUnknown *punk)
-         *
          * The reference the calling thread holds, kept as it is given - no
          * reference added; NULL clears it.
          */
         SHSetThreadRef: {
-            argBytes: 4,
+            sig: 'HRESULT SHSetThreadRef(IUnknown *punk)',
             /** @param {number[]} args */
             handler: ([object])=>{
                 threadReferences.set(host.callerThread(), wholeAddress(object));
@@ -252,26 +245,22 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * HRESULT SHGetThreadRef(IUnknown **ppunk)
-         *
          * The calling thread's reference with one more on it, or NULL and
          * E_NOINTERFACE when it holds none.
          */
         SHGetThreadRef: {
-            argBytes: 4,
+            sig: 'HRESULT SHGetThreadRef(IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: ([out])=>handOut(threadReferences.get(host.callerThread()) ?? 0, out,
                 E_NOINTERFACE),
         },
 
         /**
-         * HRESULT SHReleaseThreadRef(void)
-         *
          * The calling thread's reference released and forgotten; E_FAIL when
          * it holds none.
          */
         SHReleaseThreadRef: {
-            argBytes: 0,
+            sig: 'HRESULT SHReleaseThreadRef(void)',
             handler: async()=>{
                 const thread = host.callerThread();
                 const held = threadReferences.get(thread) ?? 0;
@@ -286,13 +275,11 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * void SetProcessReference(IUnknown *punk)
-         *
          * The reference the process holds - Explorer's in Explorer - kept as
          * it is given; shell32's SHSetInstanceExplorer.
          */
         SetProcessReference: {
-            argBytes: 4,
+            sig: 'void SetProcessReference(IUnknown *punk)',
             /** @param {number[]} args */
             handler: ([object])=>{
                 processReference = wholeAddress(object);
@@ -301,22 +288,17 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * HRESULT GetProcessReference(IUnknown **ppunk)
-         *
          * The process's reference with one more on it; E_FAIL and NULL until
          * one was set, which in a process that is not Explorer is every time
          * unless the program set its own. shell32's SHGetInstanceExplorer.
          */
         GetProcessReference: {
-            argBytes: 4,
+            sig: 'HRESULT GetProcessReference(IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: ([out])=>handOut(processReference, out, E_FAIL),
         },
 
         /**
-         * HRESULT IUnknown_QueryService(IUnknown *punk, REFGUID guidService,
-         *   REFIID riid, void **ppvOut)
-         *
          * The object's IServiceProvider asked for the service, and let go
          * after: whatever QueryInterface or QueryService answers is the
          * answer, and E_FAIL with no object or nowhere to put one, NULL
@@ -324,7 +306,8 @@ export function createUnknownFunctions(host){
          * tests have it.
          */
         IUnknown_QueryService: {
-            argBytes: 16,
+            sig: 'HRESULT IUnknown_QueryService(IUnknown *punk, REFGUID guidService, '
+                + 'REFIID riid, void **ppvOut)',
             /** @param {number[]} args */
             handler: async([object, service, interfaceId, out])=>{
                 if (wholeAddress(out) === 0)
@@ -367,15 +350,8 @@ export function createUnknownFunctions(host){
             },
         },
 
+        /** The process's reference, as GetProcessReference hands it out. */
         /**
-         * HRESULT _SHGetInstanceExplorer(IUnknown **lppUnknown)
-         *
-         * The process's reference, as GetProcessReference hands it out.
-         */
-        /**
-         * BOOL SHCreateThread(LPTHREAD_START_ROUTINE pfnThreadProc, void *pData,
-         *     DWORD dwFlags, LPTHREAD_START_ROUTINE pfnCallback)
-         *
          * The routine on a thread of its own, made by kernel32's CreateThread;
          * where none can be made, run here with CTF_INSIST and FALSE without.
          * The callback runs first and is answered before the thread starts,
@@ -384,7 +360,8 @@ export function createUnknownFunctions(host){
          * caller's: both said once.
          */
         SHCreateThread: {
-            argBytes: 16,
+            sig: 'BOOL SHCreateThread(LPTHREAD_START_ROUTINE pfnThreadProc, void *pData, '
+                + 'DWORD dwFlags, LPTHREAD_START_ROUTINE pfnCallback)',
             /** @param {number[]} args */
             handler: async args=>{
                 const [routine, , flags, callback] = args;
@@ -423,107 +400,101 @@ export function createUnknownFunctions(host){
         },
 
         _SHGetInstanceExplorer: {
-            argBytes: 4,
+            sig: 'HRESULT _SHGetInstanceExplorer(IUnknown **lppUnknown)',
             /** @param {number[]} args */
             handler: ([out])=>handOut(processReference, out, E_FAIL),
         },
 
         /**
-         * HRESULT IUnknown_SetSite(IUnknown *obj, IUnknown *site)
-         *
          * IObjectWithSite::SetSite, or where the object has none,
          * IInternetSecurityManager::SetSecuritySite.
          */
-        IUnknown_SetSite: forward([IID_IOBJECTWITHSITE, IID_IINTERNETSECURITYMANAGER], 3, 8,
-            ([, site])=>[site]),
+        IUnknown_SetSite: signed(
+            'HRESULT IUnknown_SetSite(IUnknown *obj, IUnknown *site)',
+            forward([IID_IOBJECTWITHSITE, IID_IINTERNETSECURITYMANAGER], 3, 8,
+                ([, site])=>[site])),
 
-        /**
-         * HRESULT IUnknown_GetSite(LPUNKNOWN lpUnknown, REFIID iid, PVOID *lppSite)
-         *
-         * IObjectWithSite::GetSite; NULL written first.
-         */
-        IUnknown_GetSite: forward([IID_IOBJECTWITHSITE], 4, 12, ([, iid, out])=>[iid, out], 2),
+        /** IObjectWithSite::GetSite; NULL written first. */
+        IUnknown_GetSite: signed(
+            'HRESULT IUnknown_GetSite(LPUNKNOWN lpUnknown, REFIID iid, '
+                + 'PVOID *lppSite)',
+            forward([IID_IOBJECTWITHSITE], 4, 12, ([, iid, out])=>[iid, out], 2)),
 
-        /**
-         * HRESULT IUnknown_GetWindow(IUnknown *lpUnknown, HWND *lphWnd)
-         *
-         * IOleWindow::GetWindow, or IInternetSecurityMgrSite's.
-         */
-        IUnknown_GetWindow: forward([IID_IOLEWINDOW, IID_IINTERNETSECURITYMGRSITE], 3, 8,
-            ([, out])=>[out], 1),
+        /** IOleWindow::GetWindow, or IInternetSecurityMgrSite's. */
+        IUnknown_GetWindow: signed(
+            'HRESULT IUnknown_GetWindow(IUnknown *lpUnknown, '
+                + 'HWND *lphWnd)',
+            forward([IID_IOLEWINDOW, IID_IINTERNETSECURITYMGRSITE], 3, 8,
+                ([, out])=>[out], 1)),
 
-        /** HRESULT IUnknown_SetOwner(IUnknown *iface, IUnknown *pUnk): IShellService::SetOwner. */
-        IUnknown_SetOwner: forward([IID_ISHELLSERVICE], 3, 8, ([, owner])=>[owner]),
+        /** IShellService::SetOwner. */
+        IUnknown_SetOwner: signed(
+            'HRESULT IUnknown_SetOwner(IUnknown *iface, IUnknown *pUnk)',
+            forward([IID_ISHELLSERVICE], 3, 8, ([, owner])=>[owner])),
 
-        /**
-         * HRESULT IUnknown_QueryStatus(IUnknown *lpUnknown, REFGUID pguidCmdGroup,
-         *     ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)
-         */
-        IUnknown_QueryStatus: forward([IID_IOLECOMMANDTARGET], 3, 20, ([, ...rest])=>rest),
+        IUnknown_QueryStatus: signed(
+            'HRESULT IUnknown_QueryStatus(IUnknown *lpUnknown, '
+                + 'REFGUID pguidCmdGroup, ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)',
+            forward([IID_IOLECOMMANDTARGET], 3, 20, ([, ...rest])=>rest)),
 
-        /**
-         * HRESULT IUnknown_Exec(IUnknown *lpUnknown, REFGUID pguidCmdGroup, DWORD nCmdID,
-         *     DWORD nCmdexecopt, VARIANT *pvaIn, VARIANT *pvaOut)
-         */
-        IUnknown_Exec: forward([IID_IOLECOMMANDTARGET], 4, 24, ([, ...rest])=>rest),
+        IUnknown_Exec: signed(
+            'HRESULT IUnknown_Exec(IUnknown *lpUnknown, '
+                + 'REFGUID pguidCmdGroup, DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, '
+                + 'VARIANT *pvaOut)',
+            forward([IID_IOLECOMMANDTARGET], 4, 24, ([, ...rest])=>rest)),
 
-        /**
-         * HRESULT MayQSForward(IUnknown *lpUnknown, PVOID lpReserved, REFGUID riidCmdGrp,
-         *     ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)
-         *
-         * IUnknown_QueryStatus, the reserved word passed over.
-         */
-        MayQSForward: forward([IID_IOLECOMMANDTARGET], 3, 24, ([, , ...rest])=>rest),
+        /** IUnknown_QueryStatus, the reserved word passed over. */
+        MayQSForward: signed(
+            'HRESULT MayQSForward(IUnknown *lpUnknown, PVOID lpReserved, '
+                + 'REFGUID riidCmdGrp, ULONG cCmds, OLECMD *prgCmds, OLECMDTEXT *pCmdText)',
+            forward([IID_IOLECOMMANDTARGET], 3, 24, ([, , ...rest])=>rest)),
 
-        /**
-         * HRESULT MayExecForward(IUnknown *lpUnknown, INT iUnk, REFGUID pguidCmdGroup,
-         *     DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, VARIANT *pvaOut)
-         */
-        MayExecForward: forward([IID_IOLECOMMANDTARGET], 4, 28, ([, , ...rest])=>rest),
+        MayExecForward: signed(
+            'HRESULT MayExecForward(IUnknown *lpUnknown, INT iUnk, '
+                + 'REFGUID pguidCmdGroup, DWORD nCmdID, DWORD nCmdexecopt, VARIANT *pvaIn, '
+                + 'VARIANT *pvaOut)',
+            forward([IID_IOLECOMMANDTARGET], 4, 28, ([, , ...rest])=>rest)),
 
-        /** HRESULT IUnknown_UIActivateIO(IUnknown *unknown, BOOL activate, LPMSG msg) */
-        IUnknown_UIActivateIO: forward([IID_IINPUTOBJECT], 3, 12, ([, ...rest])=>rest),
-        /** HRESULT IUnknown_HasFocusIO(IUnknown *lpUnknown) */
-        IUnknown_HasFocusIO: forward([IID_IINPUTOBJECT], 4, 4, ()=>[]),
-        /** HRESULT IUnknown_TranslateAcceleratorIO(IUnknown *lpUnknown, LPMSG lpMsg) */
-        IUnknown_TranslateAcceleratorIO: forward([IID_IINPUTOBJECT], 5, 8, ([, ...rest])=>rest),
+        IUnknown_UIActivateIO: signed(
+            'HRESULT IUnknown_UIActivateIO(IUnknown *unknown, '
+                + 'BOOL activate, LPMSG msg)',
+            forward([IID_IINPUTOBJECT], 3, 12, ([, ...rest])=>rest)),
+        IUnknown_HasFocusIO: signed(
+            'HRESULT IUnknown_HasFocusIO(IUnknown *lpUnknown)',
+            forward([IID_IINPUTOBJECT], 4, 4, ()=>[])),
+        IUnknown_TranslateAcceleratorIO: signed(
+            'HRESULT IUnknown_TranslateAcceleratorIO(IUnknown *lpUnknown, '
+                + 'LPMSG lpMsg)',
+            forward([IID_IINPUTOBJECT], 5, 8, ([, ...rest])=>rest)),
 
-        /**
-         * HRESULT IUnknown_OnFocusChangeIS(LPUNKNOWN lpUnknown, LPUNKNOWN pFocusObject,
-         *     BOOL bFocus)
-         */
-        IUnknown_OnFocusChangeIS: forward([IID_IINPUTOBJECTSITE], 3, 12, ([, ...rest])=>rest),
+        IUnknown_OnFocusChangeIS: signed(
+            'HRESULT IUnknown_OnFocusChangeIS(LPUNKNOWN lpUnknown, '
+                + 'LPUNKNOWN pFocusObject, BOOL bFocus)',
+            forward([IID_IINPUTOBJECTSITE], 3, 12, ([, ...rest])=>rest)),
 
-        /**
-         * HRESULT IUnknown_TranslateAcceleratorOCS(IUnknown *lpUnknown, LPMSG lpMsg,
-         *     DWORD dwModifiers)
-         */
-        IUnknown_TranslateAcceleratorOCS: forward([IID_IOLECONTROLSITE], 7, 12,
-            ([, ...rest])=>rest),
-        /** HRESULT IUnknown_OnFocusOCS(IUnknown *lpUnknown, BOOL fGotFocus) */
-        IUnknown_OnFocusOCS: forward([IID_IOLECONTROLSITE], 8, 8, ([, ...rest])=>rest),
+        IUnknown_TranslateAcceleratorOCS: signed(
+            'HRESULT IUnknown_TranslateAcceleratorOCS(IUnknown *lpUnknown, '
+                + 'LPMSG lpMsg, DWORD dwModifiers)',
+            forward([IID_IOLECONTROLSITE], 7, 12,
+                ([, ...rest])=>rest)),
+        IUnknown_OnFocusOCS: signed(
+            'HRESULT IUnknown_OnFocusOCS(IUnknown *lpUnknown, '
+                + 'BOOL fGotFocus)',
+            forward([IID_IOLECONTROLSITE], 8, 8, ([, ...rest])=>rest)),
 
-        /**
-         * HRESULT SHLoadFromPropertyBag(IUnknown *lpUnknown, IPropertyBag *lpPropBag)
-         *
-         * IPersistPropertyBag::Load with no error log.
-         */
+        /** IPersistPropertyBag::Load with no error log. */
         SHLoadFromPropertyBag: {
-            argBytes: 8,
+            sig: 'HRESULT SHLoadFromPropertyBag(IUnknown *lpUnknown, IPropertyBag *lpPropBag)',
             /** @param {number[]} args */
             handler: args=>(wholeAddress(args[0]) === 0 || wholeAddress(args[1]) === 0
                 ? E_INVALIDARG
                 : forward([IID_IPERSISTPROPERTYBAG], 5, 8, ([, bag])=>[bag, 0]).handler(args)),
         },
 
-        /**
-         * HRESULT IUnknown_QueryServiceForWebBrowserApp(IUnknown *lpUnknown, REFGUID riid,
-         *     LPVOID *lppOut)
-         *
-         * IUnknown_QueryService for SID_SWebBrowserApp.
-         */
+        /** IUnknown_QueryService for SID_SWebBrowserApp. */
         IUnknown_QueryServiceForWebBrowserApp: {
-            argBytes: 12,
+            sig: 'HRESULT IUnknown_QueryServiceForWebBrowserApp(IUnknown *lpUnknown, '
+                + 'REFGUID riid, LPVOID *lppOut)',
             /** @param {number[]} args */
             handler: async([object, iid, out])=>{
                 const block = host.allocate(16);
@@ -543,27 +514,19 @@ export function createUnknownFunctions(host){
             },
         },
 
-        /**
-         * HRESULT IShellFolder_EnumObjects(LPSHELLFOLDER lpFolder, HWND hwnd, SHCONTF flags,
-         *     IEnumIDList **ppenum)
-         *
-         * The folder's own EnumObjects.
-         */
+        /** The folder's own EnumObjects. */
         IShellFolder_EnumObjects: {
-            argBytes: 16,
+            sig: 'HRESULT IShellFolder_EnumObjects(LPSHELLFOLDER lpFolder, HWND hwnd, '
+                + 'SHCONTF flags, IEnumIDList **ppenum)',
             /** @param {number[]} args */
             handler: ([folder, ...rest])=>(wholeAddress(folder) === 0 ? E_INVALIDARG
                 : callMethod(wholeAddress(folder), 4, rest.map(wholeAddress),
                     host.callerThread())),
         },
 
-        /**
-         * BOOL SHIsSameObject(IUnknown *lpInt1, IUnknown *lpInt2)
-         *
-         * The same object: their IUnknowns are one pointer.
-         */
+        /** The same object: their IUnknowns are one pointer. */
         SHIsSameObject: {
-            argBytes: 8,
+            sig: 'BOOL SHIsSameObject(IUnknown *lpInt1, IUnknown *lpInt2)',
             /** @param {number[]} args */
             handler: async([first, second])=>{
                 if (wholeAddress(first) === 0 || wholeAddress(second) === 0)
@@ -578,14 +541,12 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * HRESULT QISearch(void *base, const QITAB *table, REFIID riid, void **ppv)
-         *
          * The table's entry for the interface asked - its offset from the
          * object's base - with a reference added; IUnknown is the first
          * entry's. NULL and E_NOINTERFACE for one the table does not have.
          */
         QISearch: {
-            argBytes: 16,
+            sig: 'HRESULT QISearch(void *base, const QITAB *table, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: async([base, entries, iid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -618,14 +579,12 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * HRESULT SHWeakQueryInterface(IUnknown *pUnk, IUnknown *pInner, IID *riid,
-         *     LPVOID *ppv)
-         *
          * The inner object asked, and the outer one released when it answers:
          * an aggregate's weak reference to its outer object.
          */
         SHWeakQueryInterface: {
-            argBytes: 16,
+            sig: 'HRESULT SHWeakQueryInterface(IUnknown *pUnk, IUnknown *pInner, IID *riid, '
+                + 'LPVOID *ppv)',
             /** @param {number[]} args */
             handler: async([outer, inner, iid, out])=>{
                 if (wholeAddress(outer) === 0 || wholeAddress(inner) === 0)
@@ -644,13 +603,11 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * VOID SHWeakReleaseInterface(IUnknown *lpDest, IUnknown **lppUnknown)
-         *
          * The reference given back to the outer object and the pointer
          * cleared.
          */
         SHWeakReleaseInterface: {
-            argBytes: 8,
+            sig: 'VOID SHWeakReleaseInterface(IUnknown *lpDest, IUnknown **lppUnknown)',
             /** @param {number[]} args */
             handler: async([outer, slot])=>{
                 const held = wholeAddress(slot) === 0 ? 0 : guest.ptr(slot);
@@ -666,13 +623,11 @@ export function createUnknownFunctions(host){
         },
 
         /**
-         * BOOL SHSkipJunction(IBindCtx *pbc, const CLSID *pclsid)
-         *
          * Whether the bind context names this class as the junction to skip:
          * its "Skip Binding CLSID" object's class.
          */
         SHSkipJunction: {
-            argBytes: 8,
+            sig: 'BOOL SHSkipJunction(IBindCtx *pbc, const CLSID *pclsid)',
             /** @param {number[]} args */
             handler: async([context, clsid])=>{
                 if (wholeAddress(context) === 0 || wholeAddress(clsid) === 0)

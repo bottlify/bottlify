@@ -311,12 +311,7 @@ export function createTextureLoader(host){
         return D3D_OK;
     };
 
-    /**
-     * HRESULT D3DXGetImageInfoFromFileInMemory(LPCVOID pSrcData, UINT SrcDataSize,
-     *     D3DXIMAGE_INFO *pSrcInfo)
-     *
-     * @param {number[]} args
-     */
+    /** @param {number[]} args */
     const imageInfo = ([data, size, info])=>{
         const bytes = sources.memory(data, size);
         return bytes ? described(read('D3DXGetImageInfoFromFileInMemory', bytes), info)
@@ -580,12 +575,6 @@ export function createTextureLoader(host){
         return build(api, device, found(), ask, cube, host.currentThread?.());
     };
 
-    /**
-     * HRESULT D3DXCreateTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice, LPCVOID pSrcData,
-     *     UINT SrcDataSize, UINT Width, UINT Height, UINT MipLevels, DWORD Usage,
-     *     D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, DWORD MipFilter, D3DCOLOR ColorKey,
-     *     D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette, LPDIRECT3DTEXTURE9 *ppTexture)
-     */
     const fromMemory = loader('D3DXCreateTextureFromFileInMemoryEx', false,
         ([device, data, size, ...rest])=>({ device, given: data !== 0 && size !== 0,
             found: ()=>sources.memory(data, size), ask: askOf(rest) }));
@@ -963,11 +952,6 @@ export function createTextureLoader(host){
     };
 
     /**
-     * HRESULT D3DXLoadSurfaceFromSurface(LPDIRECT3DSURFACE9 pDestSurface,
-     *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect,
-     *     LPDIRECT3DSURFACE9 pSrcSurface, const PALETTEENTRY *pSrcPalette,
-     *     const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey)
-     *
      * The source's rectangle is read through its lock, brought to the
      * destination's format and the size of its rectangle, and written through
      * the destination's lock. A surface that cannot be locked -- a render
@@ -1002,12 +986,6 @@ export function createTextureLoader(host){
     };
 
     /**
-     * HRESULT D3DXLoadSurfaceFromMemory(LPDIRECT3DSURFACE9 pDestSurface,
-     *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect,
-     *     LPCVOID pSrcMemory, D3DFORMAT SrcFormat, UINT SrcPitch,
-     *     const PALETTEENTRY *pSrcPalette, const RECT *pSrcRect, DWORD Filter,
-     *     D3DCOLOR ColorKey)
-     *
      * pSrcMemory is the top-left corner of the whole source image, its rows
      * SrcPitch bytes apart -- rows of 4x4 blocks for a compressed format -- and
      * pSrcRect, which may not be null, the part of it read. The rest is
@@ -1102,65 +1080,93 @@ export function createTextureLoader(host){
         return surfaceFromImage(api, dest, destRect, found(), sourceRect, colorKey, info);
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const exports = {
-        D3DXCreateTextureFromFileInMemoryEx: { argBytes: 60, handler: fromMemory },
-        /**
-         * HRESULT D3DXCreateTextureFromFileInMemory(LPDIRECT3DDEVICE9 pDevice, LPCVOID pSrcData,
-         *     UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)
-         */
-        D3DXCreateTextureFromFileInMemory: { argBytes: 16,
+        D3DXCreateTextureFromFileInMemoryEx: {
+            sig: 'HRESULT D3DXCreateTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice, '
+                + 'LPCVOID pSrcData, UINT SrcDataSize, '
+                + 'UINT Width, UINT Height, UINT MipLevels, '
+                + 'DWORD Usage, D3DFORMAT Format, '
+                + 'D3DPOOL Pool, DWORD Filter, '
+                + 'DWORD MipFilter, D3DCOLOR ColorKey, '
+                + 'D3DXIMAGE_INFO *pSrcInfo, '
+                + 'PALETTEENTRY *pPalette, '
+                + 'LPDIRECT3DTEXTURE9 *ppTexture)',
+            handler: fromMemory,
+        },
+        D3DXCreateTextureFromFileInMemory: {
+            sig: 'HRESULT D3DXCreateTextureFromFileInMemory(LPDIRECT3DDEVICE9 pDevice, '
+            + 'LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)',
             handler: loader('D3DXCreateTextureFromFileInMemory', false, ([device, data, size,
                 out])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: plainAsk(out) })) },
-        /**
-         * HRESULT D3DXCreateCubeTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice,
-         *     LPCVOID pSrcData, UINT SrcDataSize, UINT Size, UINT MipLevels, DWORD Usage,
-         *     D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, DWORD MipFilter,
-         *     D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette,
-         *     LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
-         */
-        D3DXCreateCubeTextureFromFileInMemoryEx: { argBytes: 56,
+                found: ()=>sources.memory(data, size), ask: plainAsk(out) })),
+        },
+        D3DXCreateCubeTextureFromFileInMemoryEx: {
+            sig: 'HRESULT D3DXCreateCubeTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice, '
+            + 'LPCVOID pSrcData, UINT SrcDataSize, UINT Size, UINT MipLevels, DWORD Usage, '
+            + 'D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, DWORD MipFilter, D3DCOLOR ColorKey, '
+            + 'D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette, '
+            + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
             handler: loader('D3DXCreateCubeTextureFromFileInMemoryEx', true, ([device, data,
                 size, edge, ...rest])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: askOf([edge, edge, ...rest]) })) },
+                found: ()=>sources.memory(data, size), ask: askOf([edge, edge, ...rest]) })),
+        },
         /** The same without Ex: (pDevice, pSrcData, SrcDataSize, ppCubeTexture). */
         D3DXCreateCubeTextureFromFileInMemory: { argBytes: 16,
             handler: loader('D3DXCreateCubeTextureFromFileInMemory', true, ([device, data,
                 size, out])=>({ device, given: data !== 0 && size !== 0,
                 found: ()=>sources.memory(data, size), ask: plainAsk(out) })) },
-        D3DXGetImageInfoFromFileInMemory: { argBytes: 12, handler: imageInfo },
-        /**
-         * HRESULT D3DXCreateVolumeTextureFromFileInMemory(LPDIRECT3DDEVICE9 pDevice,
-         *     LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)
-         */
-        D3DXCreateVolumeTextureFromFileInMemory: { argBytes: 16,
+        D3DXGetImageInfoFromFileInMemory: {
+            sig: 'HRESULT D3DXGetImageInfoFromFileInMemory(LPCVOID pSrcData, '
+                + 'UINT SrcDataSize, D3DXIMAGE_INFO *pSrcInfo)',
+            handler: imageInfo,
+        },
+        D3DXCreateVolumeTextureFromFileInMemory: {
+            sig: 'HRESULT D3DXCreateVolumeTextureFromFileInMemory(LPDIRECT3DDEVICE9 pDevice, '
+            + 'LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             handler: volumeLoader('D3DXCreateVolumeTextureFromFileInMemory', ([device, data,
                 size, out])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: plainVolumeAsk(out) })) },
-        /**
-         * HRESULT D3DXCreateVolumeTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice,
-         *     LPCVOID pSrcData, UINT SrcDataSize, UINT Width, UINT Height, UINT Depth,
-         *     UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, DWORD Filter,
-         *     DWORD MipFilter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo,
-         *     PALETTEENTRY *pPalette, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)
-         */
-        D3DXCreateVolumeTextureFromFileInMemoryEx: { argBytes: 64,
+                found: ()=>sources.memory(data, size), ask: plainVolumeAsk(out) })),
+        },
+        D3DXCreateVolumeTextureFromFileInMemoryEx: {
+            sig: 'HRESULT D3DXCreateVolumeTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice, '
+            + 'LPCVOID pSrcData, UINT SrcDataSize, UINT Width, UINT Height, UINT Depth, '
+            + 'UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, '
+            + 'DWORD MipFilter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, '
+            + 'PALETTEENTRY *pPalette, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             handler: volumeLoader('D3DXCreateVolumeTextureFromFileInMemoryEx', ([device, data,
                 size, ...rest])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: volumeAskOf(rest) })) },
-        /**
-         * HRESULT D3DXLoadSurfaceFromFileInMemory(LPDIRECT3DSURFACE9 pDestSurface,
-         *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect, LPCVOID pSrcData,
-         *     UINT SrcData, const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey,
-         *     D3DXIMAGE_INFO *pSrcInfo)
-         */
-        D3DXLoadSurfaceFromFileInMemory: { argBytes: 36,
+                found: ()=>sources.memory(data, size), ask: volumeAskOf(rest) })),
+        },
+        D3DXLoadSurfaceFromFileInMemory: {
+            sig: 'HRESULT D3DXLoadSurfaceFromFileInMemory(LPDIRECT3DSURFACE9 pDestSurface, '
+            + 'const PALETTEENTRY *pDestPalette, const RECT *pDestRect, LPCVOID pSrcData, '
+            + 'UINT SrcData, const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey, '
+            + 'D3DXIMAGE_INFO *pSrcInfo)',
             handler: surfaceLoader('D3DXLoadSurfaceFromFileInMemory', ([, , , data, size,
                 sourceRect, , colorKey, info])=>({ given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), sourceRect, colorKey, info })) },
-        D3DXLoadSurfaceFromSurface: { argBytes: 32, handler: loadSurface },
-        D3DXLoadSurfaceFromMemory: { argBytes: 40, handler: loadSurfaceFromMemory },
+                found: ()=>sources.memory(data, size), sourceRect, colorKey, info })),
+        },
+        D3DXLoadSurfaceFromSurface: {
+            sig: 'HRESULT D3DXLoadSurfaceFromSurface(LPDIRECT3DSURFACE9 pDestSurface, '
+                + 'const PALETTEENTRY *pDestPalette, '
+                + 'const RECT *pDestRect, '
+                + 'LPDIRECT3DSURFACE9 pSrcSurface, '
+                + 'const PALETTEENTRY *pSrcPalette, '
+                + 'const RECT *pSrcRect, DWORD Filter, '
+                + 'D3DCOLOR ColorKey)',
+            handler: loadSurface,
+        },
+        D3DXLoadSurfaceFromMemory: {
+            sig: 'HRESULT D3DXLoadSurfaceFromMemory(LPDIRECT3DSURFACE9 pDestSurface, '
+                + 'const PALETTEENTRY *pDestPalette, '
+                + 'const RECT *pDestRect, LPCVOID pSrcMemory, '
+                + 'D3DFORMAT SrcFormat, UINT SrcPitch, '
+                + 'const PALETTEENTRY *pSrcPalette, '
+                + 'const RECT *pSrcRect, DWORD Filter, '
+                + 'D3DCOLOR ColorKey)',
+            handler: loadSurfaceFromMemory,
+        },
     };
     for (const suffix of ['A', 'W'])
     {

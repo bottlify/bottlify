@@ -27,6 +27,7 @@ import { blobBytes, certificateLayout, usagesAt } from './certificates.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 import { utf8 } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_INVALID_DATA = 13;
@@ -544,27 +545,28 @@ export function createEncodingFunctions(host){
     });
 
     const functions = {
-        /**
-         * BOOL CryptStringToBinaryA(LPCSTR pszString, DWORD cchString, DWORD dwFlags,
-         *     BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, DWORD *pdwFlags)
-         */
-        CryptStringToBinaryA: stringToBinaryCall(false),
-        CryptStringToBinaryW: stringToBinaryCall(true),
+        CryptStringToBinaryA: signed(
+            'BOOL CryptStringToBinaryA(LPCSTR pszString, DWORD cchString, DWORD dwFlags, '
+                + 'BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, DWORD *pdwFlags)',
+            stringToBinaryCall(false)),
+        CryptStringToBinaryW: signed(
+            'BOOL CryptStringToBinaryW(LPCSTR pszString, DWORD cchString, DWORD dwFlags, '
+                + 'BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, DWORD *pdwFlags)',
+            stringToBinaryCall(true)),
 
-        /**
-         * BOOL CryptBinaryToStringA(const BYTE *pbBinary, DWORD cbBinary, DWORD dwFlags,
-         *     LPSTR pszString, DWORD *pcchString)
-         */
-        CryptBinaryToStringA: binaryToStringCall(false),
-        CryptBinaryToStringW: binaryToStringCall(true),
+        CryptBinaryToStringA: signed(
+            'BOOL CryptBinaryToStringA(const BYTE *pbBinary, '
+                + 'DWORD cbBinary, DWORD dwFlags, LPSTR pszString, DWORD *pcchString)',
+            binaryToStringCall(false)),
+        CryptBinaryToStringW: signed(
+            'BOOL CryptBinaryToStringW(const BYTE *pbBinary, '
+                + 'DWORD cbBinary, DWORD dwFlags, LPSTR pszString, DWORD *pcchString)',
+            binaryToStringCall(true)),
 
-        /**
-         * BOOL CryptHashCertificate2(LPCWSTR pwszCNGHashAlgid, DWORD dwFlags,
-         *     void *pvReserved, const BYTE *pbEncoded, DWORD cbEncoded,
-         *     BYTE *pbComputedHash, DWORD *pcbComputedHash)
-         */
         CryptHashCertificate2: {
-            argBytes: 28,
+            sig: 'BOOL CryptHashCertificate2(LPCWSTR pwszCNGHashAlgid, DWORD dwFlags, '
+                + 'void *pvReserved, const BYTE *pbEncoded, DWORD cbEncoded, '
+                + 'BYTE *pbComputedHash, DWORD *pcbComputedHash)',
             /** @param {number[]} args */
             handler: ([algorithm, , , pointer, length, out, size])=>{
                 if (!algorithm || !size)
@@ -586,21 +588,23 @@ export function createEncodingFunctions(host){
             },
         },
 
-        /** BOOL CryptProtectMemory(LPVOID pDataIn, DWORD cbDataIn, DWORD dwFlags) */
-        CryptProtectMemory: sealMemory(),
-        /** BOOL CryptUnprotectMemory(LPVOID pDataIn, DWORD cbDataIn, DWORD dwFlags) */
-        CryptUnprotectMemory: sealMemory(),
+        CryptProtectMemory: signed(
+            'BOOL CryptProtectMemory(LPVOID pDataIn, DWORD cbDataIn, '
+                + 'DWORD dwFlags)',
+            sealMemory()),
+        CryptUnprotectMemory: signed(
+            'BOOL CryptUnprotectMemory(LPVOID pDataIn, '
+                + 'DWORD cbDataIn, DWORD dwFlags)',
+            sealMemory()),
 
         /**
-         * BOOL CryptDecodeObjectEx(DWORD dwCertEncodingType, LPCSTR lpszStructType,
-         *     const BYTE *pbEncoded, DWORD cbEncoded, DWORD dwFlags,
-         *     PCRYPT_DECODE_PARA pDecodePara, void *pvStructInfo, DWORD *pcbStructInfo)
-         *
          * With CRYPT_DECODE_ALLOC_FLAG the structure is a LocalAlloc block
          * whose address goes to pvStructInfo.
          */
         CryptDecodeObjectEx: {
-            argBytes: 32,
+            sig: 'BOOL CryptDecodeObjectEx(DWORD dwCertEncodingType, LPCSTR lpszStructType, '
+                + 'const BYTE *pbEncoded, DWORD cbEncoded, DWORD dwFlags, '
+                + 'PCRYPT_DECODE_PARA pDecodePara, void *pvStructInfo, DWORD *pcbStructInfo)',
             /** @param {number[]} args */
             handler: ([, structType, pointer, length, flags, , out, size])=>{
                 if (!pointer || !size && ((flags >>> 0)
@@ -657,13 +661,10 @@ export function createEncodingFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptEncodeObjectEx(DWORD dwCertEncodingType, LPCSTR lpszStructType,
-         *     const void *pvStructInfo, DWORD dwFlags, PCRYPT_ENCODE_PARA pEncodePara,
-         *     void *pvEncoded, DWORD *pcbEncoded)
-         */
         CryptEncodeObjectEx: {
-            argBytes: 28,
+            sig: 'BOOL CryptEncodeObjectEx(DWORD dwCertEncodingType, LPCSTR lpszStructType, '
+                + 'const void *pvStructInfo, DWORD dwFlags, PCRYPT_ENCODE_PARA pEncodePara, '
+                + 'void *pvEncoded, DWORD *pcbEncoded)',
             /** @param {number[]} args */
             handler: ([, structType, info, flags, , out, size])=>{
                 if (!info)
@@ -697,26 +698,26 @@ export function createEncodingFunctions(host){
             },
         },
 
-        /**
-         * BOOL CertStrToNameA(DWORD dwCertEncodingType, LPCSTR pszX500, DWORD dwStrType,
-         *     void *pvReserved, BYTE *pbEncoded, DWORD *pcbEncoded, LPCSTR *ppszError)
-         */
-        CertStrToNameA: strToName(false),
-        CertStrToNameW: strToName(true),
+        CertStrToNameA: signed(
+            'BOOL CertStrToNameA(DWORD dwCertEncodingType, '
+                + 'LPCSTR pszX500, DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, '
+                + 'DWORD *pcbEncoded, LPCSTR *ppszError)',
+            strToName(false)),
+        CertStrToNameW: signed(
+            'BOOL CertStrToNameW(DWORD dwCertEncodingType, '
+                + 'LPCSTR pszX500, DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, '
+                + 'DWORD *pcbEncoded, LPCSTR *ppszError)',
+            strToName(true)),
     };
 
     return {
         ...functions,
 
-        /**
-         * BOOL CryptDecodeObject(DWORD dwCertEncodingType, LPCSTR lpszStructType,
-         *     const BYTE *pbEncoded, DWORD cbEncoded, DWORD dwFlags, void *pvStructInfo,
-         *     DWORD *pcbStructInfo)
-         *
-         * CryptDecodeObjectEx into the caller's buffer, never allocating.
-         */
+        /** CryptDecodeObjectEx into the caller's buffer, never allocating. */
         CryptDecodeObject: {
-            argBytes: 28,
+            sig: 'BOOL CryptDecodeObject(DWORD dwCertEncodingType, LPCSTR lpszStructType, '
+                + 'const BYTE *pbEncoded, DWORD cbEncoded, DWORD dwFlags, void *pvStructInfo, '
+                + 'DWORD *pcbStructInfo)',
             /** @param {number[]} args */
             handler: ([encoding, structType, pointer, length, flags, out, size])=>
                 functions.CryptDecodeObjectEx.handler([encoding, structType, pointer, length,
@@ -724,15 +725,13 @@ export function createEncodingFunctions(host){
         },
 
         /**
-         * BOOL CryptHashPublicKeyInfo(HCRYPTPROV_LEGACY hCryptProv, ALG_ID Algid,
-         *     DWORD dwFlags, DWORD dwCertEncodingType, PCERT_PUBLIC_KEY_INFO pInfo,
-         *     BYTE *pbComputedHash, DWORD *pcbComputedHash)
-         *
          * The digest of the key's DER encoding, SubjectPublicKeyInfo: SHA-1
          * when no algorithm is named, MD5 or SHA-256 when one is.
          */
         CryptHashPublicKeyInfo: {
-            argBytes: 28,
+            sig: 'BOOL CryptHashPublicKeyInfo(HCRYPTPROV_LEGACY hCryptProv, ALG_ID Algid, '
+                + 'DWORD dwFlags, DWORD dwCertEncodingType, PCERT_PUBLIC_KEY_INFO pInfo, '
+                + 'BYTE *pbComputedHash, DWORD *pcbComputedHash)',
             /** @param {number[]} args */
             handler: ([, algorithm, , , info, out, size])=>{
                 if (!info || !size)

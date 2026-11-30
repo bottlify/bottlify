@@ -30,7 +30,7 @@ const CEF_STRING = struct([['str', 'ptr'], ['length', 'ptr'], ['dtor', 'ptr']]);
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
- * @property {(name: string, fn: { convention: 'cdecl', argBytes: number,
+ * @property {(name: string, fn: { convention: 'cdecl', argBytes?: number, sig?: string,
  *     handler: (args: number[]) => any }) => number} register
  */
 

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDpnhpastFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('dpnhpast is a COM server that makes no class, says so, and leaves *ppv NULL', ()=>{
     const memory = new Uint8Array(0x100).fill(0xcc);
@@ -19,7 +20,7 @@ test('dpnhpast is a COM server that makes no class, says so, and leaves *ppv NUL
     });
     assert.deepEqual(Object.keys(fns).sort(), ['DllCanUnloadNow', 'DllGetClassObject',
         'DllRegisterServer', 'DllUnregisterServer']);
-    assert.equal(fns.DllGetClassObject.argBytes, 12);
+    assert.equal(argBytesOf(fns.DllGetClassObject), 12);
     assert.equal(fns.DllGetClassObject.handler([0x10, 0x20, 0x40]), 0x80040111,
         'CLASS_E_CLASSNOTAVAILABLE');
     assert.deepEqual([...memory.subarray(0x40, 0x44)], [0, 0, 0, 0]);

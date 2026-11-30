@@ -24,6 +24,7 @@
 
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
+import { signed } from '../../../system/signature.js';
 
 const SEC_E_OK = 0;
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
@@ -159,34 +160,42 @@ export function createSecur32Functions(host){
         EnumerateSecurityPackagesA: enumeratePackages,
         EnumerateSecurityPackagesW: enumeratePackages,
 
-        /** BOOLEAN GetUserNameExA/W(EXTENDED_NAME_FORMAT NameFormat, LPSTR lpNameBuffer, PULONG nSize) */
-        GetUserNameExA: userNameEx(false),
-        GetUserNameExW: userNameEx(true),
+        GetUserNameExA: signed(
+            'BOOLEAN GetUserNameExA(EXTENDED_NAME_FORMAT NameFormat, '
+                + 'LPSTR lpNameBuffer, PULONG nSize)',
+            userNameEx(false)),
+        GetUserNameExW: signed(
+            'BOOLEAN GetUserNameExW(EXTENDED_NAME_FORMAT NameFormat, '
+                + 'LPSTR lpNameBuffer, PULONG nSize)',
+            userNameEx(true)),
 
         /**
-         * BOOLEAN GetComputerObjectNameA/W(EXTENDED_NAME_FORMAT NameFormat,
-         *     LPSTR lpNameBuffer, PULONG nSize)
-         *
          * The computer's name in the directory: a machine in no domain has no
          * object there, in any format, as GetUserNameEx's directory formats.
          */
-        GetComputerObjectNameA: { argBytes: 12, handler: ()=>{
-            host.setLastError(ERROR_NONE_MAPPED);
-            return 0;
-        } },
-        GetComputerObjectNameW: { argBytes: 12, handler: ()=>{
-            host.setLastError(ERROR_NONE_MAPPED);
-            return 0;
-        } },
+        GetComputerObjectNameA: {
+            sig: 'BOOLEAN GetComputerObjectNameA/W(EXTENDED_NAME_FORMAT NameFormat, '
+            + 'LPSTR lpNameBuffer, PULONG nSize)',
+            handler: ()=>{
+                host.setLastError(ERROR_NONE_MAPPED);
+                return 0;
+            },
+        },
+        GetComputerObjectNameW: {
+            sig: 'BOOLEAN GetComputerObjectNameA/W(EXTENDED_NAME_FORMAT NameFormat, '
+            + 'LPSTR lpNameBuffer, PULONG nSize)',
+            handler: ()=>{
+                host.setLastError(ERROR_NONE_MAPPED);
+                return 0;
+            },
+        },
 
         /**
-         * NTSTATUS LsaConnectUntrusted(PHANDLE LsaHandle)
-         *
          * The local authority, which anyone may connect to; it knows no
          * authentication package, so a logon through it is refused.
          */
         LsaConnectUntrusted: {
-            argBytes: 4,
+            sig: 'NTSTATUS LsaConnectUntrusted(PHANDLE LsaHandle)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 lsaOpen = true;
@@ -195,9 +204,8 @@ export function createSecur32Functions(host){
             },
         },
 
-        /** NTSTATUS LsaDeregisterLogonProcess(HANDLE LsaHandle) */
         LsaDeregisterLogonProcess: {
-            argBytes: 4,
+            sig: 'NTSTATUS LsaDeregisterLogonProcess(HANDLE LsaHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!lsaOpen || handle !== LSA_HANDLE)
@@ -209,12 +217,16 @@ export function createSecur32Functions(host){
             },
         },
 
-        /** NTSTATUS LsaLookupAuthenticationPackage(HANDLE, PLSA_STRING, PULONG) */
-        LsaLookupAuthenticationPackage: answers(12, STATUS_NO_SUCH_PACKAGE),
+        LsaLookupAuthenticationPackage: signed(
+            'NTSTATUS LsaLookupAuthenticationPackage(HANDLE, '
+                + 'PLSA_STRING, PULONG)',
+            answers(12, STATUS_NO_SUCH_PACKAGE)),
         /** NTSTATUS LsaLogonUser(...), fourteen arguments: no package to log on through. */
         LsaLogonUser: answers(56, STATUS_NO_SUCH_PACKAGE),
-        /** NTSTATUS LsaFreeReturnBuffer(PVOID): nothing is ever returned to free. */
-        LsaFreeReturnBuffer: answers(4, STATUS_SUCCESS),
+        /** Nothing is ever returned to free. */
+        LsaFreeReturnBuffer: signed(
+            'NTSTATUS LsaFreeReturnBuffer(PVOID)',
+            answers(4, STATUS_SUCCESS)),
     };
 }
 
@@ -226,14 +238,10 @@ export function createSecur32Functions(host){
  */
 export function createNcryptFunctions(host){
     return {
-        /**
-         * SECURITY_STATUS NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *phProvider,
-         *   LPCWSTR pszProviderName, DWORD dwFlags)
-         *
-         * Not supported: zero written where the handle would go.
-         */
+        /** Not supported: zero written where the handle would go. */
         NCryptOpenStorageProvider: {
-            argBytes: 12,
+            sig: 'SECURITY_STATUS NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *phProvider, '
+                + 'LPCWSTR pszProviderName, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (!out)

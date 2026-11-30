@@ -306,67 +306,62 @@ export function createMfObjects(kit, host){
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const mediaTypeMethods = [
         ...attributes.methods,
-        /** HRESULT GetMajorType(GUID *major) */
-        { name: 'GetMajorType', argBytes: 8, invoke: (object, [out])=>{
-            const item = object.state.items.get(KEY.MAJOR_TYPE);
-            if (!item)
-            {
-                return MF_E_ATTRIBUTENOTFOUND;
-            }
-            if (item.vt !== TYPE.GUID)
-            {
-                return MF_E_INVALIDTYPE;
-            }
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putGuid(out, item.value);
-            return S_OK;
-        } },
-        /** HRESULT IsCompressedFormat(BOOL *compressed) */
-        { name: 'IsCompressedFormat', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const independent = object.state.items.get(KEY.ALL_SAMPLES_INDEPENDENT);
-            putU32s(out, [independent?.vt === TYPE.UINT32 && independent.value !== 0 ? 0 : 1]);
-            return S_OK;
-        } },
-        /** HRESULT IsEqual(IMFMediaType *theirs, DWORD *flags) */
-        { name: 'IsEqual', argBytes: 12, invoke: (object, [theirs, out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putU32s(out, [0]);
-            if ((theirs >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return drive((function* (){
-                const other = yield attributes.itemsOf(theirs, host.callerThread?.());
-                const flags = equalFlags(object.state.items, other);
-                if (flags === null)
+        { sig: 'HRESULT GetMajorType(GUID *major)',
+            name: 'GetMajorType', invoke: (object, [out])=>{
+                const item = object.state.items.get(KEY.MAJOR_TYPE);
+                if (!item)
+                {
+                    return MF_E_ATTRIBUTENOTFOUND;
+                }
+                if (item.vt !== TYPE.GUID)
+                {
+                    return MF_E_INVALIDTYPE;
+                }
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                putGuid(out, item.value);
+                return S_OK;
+            } },
+        { sig: 'HRESULT IsCompressedFormat(BOOL *compressed)',
+            name: 'IsCompressedFormat', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                const independent = object.state.items.get(KEY.ALL_SAMPLES_INDEPENDENT);
+                putU32s(out, [independent?.vt === TYPE.UINT32 && independent.value !== 0 ? 0 : 1]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT IsEqual(IMFMediaType *theirs, DWORD *flags)',
+            name: 'IsEqual', invoke: (object, [theirs, out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                putU32s(out, [0]);
+                if ((theirs >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                putU32s(out, [flags]);
-                return flags === 15 ? S_OK : S_FALSE;
-            })());
-        } },
-        /** HRESULT GetRepresentation(GUID representation, void **out) */
-        { name: 'GetRepresentation', argBytes: 24, structs: { 1: 4 },
-            invoke: (object, [a, b, c, d, out])=>
+                return drive((function* (){
+                    const other = yield attributes.itemsOf(theirs, host.callerThread?.());
+                    const flags = equalFlags(object.state.items, other);
+                    if (flags === null)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    putU32s(out, [flags]);
+                    return flags === 15 ? S_OK : S_FALSE;
+                })());
+            } },
+        { sig: 'HRESULT GetRepresentation(GUID representation, void **out)',
+            name: 'GetRepresentation', invoke: (object, [a, b, c, d, out])=>
                 representation(object, [a, b, c, d], out) },
-        /**
-         * HRESULT FreeRepresentation(GUID representation, void *record)
-         *
-         * Whatever the GUID: GetRepresentation makes only one kind.
-         */
-        { name: 'FreeRepresentation', argBytes: 24, structs: { 1: 4 },
-            invoke: (object, [, , , , record])=>{
+        /** Whatever the GUID: GetRepresentation makes only one kind. */
+        { sig: 'HRESULT FreeRepresentation(GUID representation, void *record)',
+            name: 'FreeRepresentation', invoke: (object, [, , , , record])=>{
                 if ((record >>> 0) !== 0)
                 {
                     host.heap.free(u32(record + 68));
@@ -379,28 +374,25 @@ export function createMfObjects(kit, host){
     const mediaTypeInterface = { id: IID.MEDIA_TYPE, methods: mediaTypeMethods };
     const audioInterface = { id: IID.AUDIO_MEDIA_TYPE, methods: [
         ...mediaTypeMethods,
-        /**
-         * const WAVEFORMATEX *GetAudioFormat(void)
-         *
-         * Kept by the media type until it is asked again or goes.
-         */
-        { name: 'GetAudioFormat', returns: 'pointer', argBytes: 4, invoke: (/** @type {any} */ object)=>{
-            host.heap.free(object.state.audioFormat);
-            const format = waveFormatOf(object.state.items);
-            object.state.audioFormat = format ? kit.taskCopy(format) : 0;
-            return object.state.audioFormat;
-        } },
+        /** Kept by the media type until it is asked again or goes. */
+        { sig: 'const WAVEFORMATEX *GetAudioFormat(void)',
+            name: 'GetAudioFormat', invoke: (/** @type {any} */ object)=>{
+                host.heap.free(object.state.audioFormat);
+                const format = waveFormatOf(object.state.items);
+                object.state.audioFormat = format ? kit.taskCopy(format) : 0;
+                return object.state.audioFormat;
+            } },
     ] };
     const videoInterface = { id: IID.VIDEO_MEDIA_TYPE, methods: [
         ...mediaTypeMethods,
-        /** const MFVIDEOFORMAT *GetVideoFormat(void) */
-        { name: 'GetVideoFormat', returns: 'pointer', argBytes: 4, invoke: ()=>{
-            kit.sayOnce('IMFVideoMediaType::GetVideoFormat', 'no MFVIDEOFORMAT is made: NULL');
-            return 0;
-        } },
-        /** HRESULT GetVideoRepresentation(GUID representation, void **out, LONG stride) */
-        { name: 'GetVideoRepresentation', argBytes: 28, structs: { 1: 4 },
-            invoke: (/** @type {any} */ object, /** @type {number[]} */ [a, b, c, d, out])=>
+        { sig: 'const MFVIDEOFORMAT *GetVideoFormat(void)',
+            name: 'GetVideoFormat', invoke: ()=>{
+                kit.sayOnce('IMFVideoMediaType::GetVideoFormat', 'no MFVIDEOFORMAT is made: NULL');
+                return 0;
+            } },
+        { sig: 'HRESULT GetVideoRepresentation(GUID representation, void **out, LONG stride)',
+            name: 'GetVideoRepresentation', invoke: (/** @type {any} */ object,
+                /** @type {number[]} */ [a, b, c, d, out])=>
                 representation(object, [a, b, c, d], out) },
     ] };
 
@@ -422,52 +414,52 @@ export function createMfObjects(kit, host){
 
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const bufferMethods = [
-        /** HRESULT Lock(BYTE **data, DWORD *max, DWORD *current) */
-        { name: 'Lock', argBytes: 16, invoke: (object, [data, max, current])=>{
-            if ((data >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            putU32s(data, [object.state.data]);
-            if ((max >>> 0) !== 0)
-            {
-                putU32s(max, [object.state.max]);
-            }
-            if ((current >>> 0) !== 0)
-            {
-                putU32s(current, [object.state.current]);
-            }
-            return S_OK;
-        } },
-        /** HRESULT Unlock(void): the memory never moves, so nothing is held. */
-        { name: 'Unlock', argBytes: 4, invoke: ()=>S_OK },
-        /** HRESULT GetCurrentLength(DWORD *current) */
-        { name: 'GetCurrentLength', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            putU32s(out, [object.state.current]);
-            return S_OK;
-        } },
-        /** HRESULT SetCurrentLength(DWORD current) */
-        { name: 'SetCurrentLength', argBytes: 8, invoke: (object, [current])=>{
-            if ((current >>> 0) > object.state.max)
-            {
-                return E_INVALIDARG;
-            }
-            object.state.current = current >>> 0;
-            return S_OK;
-        } },
-        /** HRESULT GetMaxLength(DWORD *max) */
-        { name: 'GetMaxLength', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            putU32s(out, [object.state.max]);
-            return S_OK;
-        } },
+        { sig: 'HRESULT Lock(BYTE **data, DWORD *max, DWORD *current)',
+            name: 'Lock', invoke: (object, [data, max, current])=>{
+                if ((data >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                putU32s(data, [object.state.data]);
+                if ((max >>> 0) !== 0)
+                {
+                    putU32s(max, [object.state.max]);
+                }
+                if ((current >>> 0) !== 0)
+                {
+                    putU32s(current, [object.state.current]);
+                }
+                return S_OK;
+            } },
+        /** The memory never moves, so nothing is held. */
+        { sig: 'HRESULT Unlock(void)', name: 'Unlock', invoke: ()=>S_OK },
+        { sig: 'HRESULT GetCurrentLength(DWORD *current)',
+            name: 'GetCurrentLength', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                putU32s(out, [object.state.current]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT SetCurrentLength(DWORD current)',
+            name: 'SetCurrentLength', invoke: (object, [current])=>{
+                if ((current >>> 0) > object.state.max)
+                {
+                    return E_INVALIDARG;
+                }
+                object.state.current = current >>> 0;
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetMaxLength(DWORD *max)',
+            name: 'GetMaxLength', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                putU32s(out, [object.state.max]);
+                return S_OK;
+            } },
     ];
     const bufferInterface = { id: IID.MEDIA_BUFFER, methods: bufferMethods };
 
@@ -580,7 +572,8 @@ export function createMfObjects(kit, host){
     };
 
     /** @param {'time' | 'duration'} field @param {number} missing */
-    const timeGetter = (field, missing)=>(/** @type {any} */ object, /** @type {number[]} */ [out])=>{
+    const timeGetter = (field, missing)=>(/** @type {any} */ object,
+        /** @type {number[]} */ [out])=>{
         if (object.state[field] === null)
         {
             return missing;
@@ -601,164 +594,162 @@ export function createMfObjects(kit, host){
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const sampleMethods = [
         ...attributes.methods,
-        /** HRESULT GetSampleFlags(DWORD *flags) */
-        { name: 'GetSampleFlags', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putU32s(out, [object.state.flags]);
-            return S_OK;
-        } },
-        /** HRESULT SetSampleFlags(DWORD flags) */
-        { name: 'SetSampleFlags', argBytes: 8, invoke: (object, [flags])=>{
-            object.state.flags = flags >>> 0;
-            return S_OK;
-        } },
-        /** HRESULT GetSampleTime(LONGLONG *time) */
-        { name: 'GetSampleTime', argBytes: 8,
-            invoke: timeGetter('time', MF_E_NO_SAMPLE_TIMESTAMP) },
-        /** HRESULT SetSampleTime(LONGLONG time) */
-        { name: 'SetSampleTime', argBytes: 12, quadwords: [1], invoke: timeSetter('time') },
-        /** HRESULT GetSampleDuration(LONGLONG *duration) */
-        { name: 'GetSampleDuration', argBytes: 8,
-            invoke: timeGetter('duration', MF_E_NO_SAMPLE_DURATION) },
-        /** HRESULT SetSampleDuration(LONGLONG duration) */
-        { name: 'SetSampleDuration', argBytes: 12, quadwords: [1], invoke: timeSetter('duration') },
-        /** HRESULT GetBufferCount(DWORD *count) */
-        { name: 'GetBufferCount', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            putU32s(out, [object.state.buffers.length]);
-            return S_OK;
-        } },
-        /** HRESULT GetBufferByIndex(DWORD index, IMFMediaBuffer **buffer) */
-        { name: 'GetBufferByIndex', argBytes: 12, invoke: (object, [index, out])=>{
-            const pointer = object.state.buffers[index >>> 0];
-            if (pointer === undefined || (out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                yield kit.addRef(pointer, thread);
-                putU32s(out, [pointer]);
-                return S_OK;
-            })());
-        } },
-        /** HRESULT ConvertToContiguousBuffer(IMFMediaBuffer **buffer) */
-        { name: 'ConvertToContiguousBuffer', argBytes: 8, invoke: (object, [out])=>{
-            const { buffers } = object.state;
-            if (buffers.length === 0)
-            {
-                return E_UNEXPECTED;
-            }
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                if (buffers.length > 1)
+        { sig: 'HRESULT GetSampleFlags(DWORD *flags)',
+            name: 'GetSampleFlags', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
                 {
-                    const total = yield* totalOf(object, thread);
-                    const joined = createBuffer(total);
-                    if (!joined)
-                    {
-                        return E_OUTOFMEMORY;
-                    }
-                    const pointer = host.vtables?.publish(joined, joined.clsid) ?? 0;
-                    if (pointer === 0)
-                    {
-                        joined.release();
-                        return E_OUTOFMEMORY;
-                    }
-                    yield* gather(object, joined.state.data, thread);
-                    joined.state.current = total;
-                    const old = buffers.splice(0, buffers.length, pointer);
-                    for (const before of old)
-                    {
-                        yield kit.release(before, thread);
-                    }
+                    return E_POINTER;
                 }
-                if ((out >>> 0) !== 0)
-                {
-                    yield kit.addRef(buffers[0], thread);
-                    putU32s(out, [buffers[0]]);
-                }
-                return yield kit.settle(S_OK, thread);
-            })());
-        } },
-        /** HRESULT AddBuffer(IMFMediaBuffer *buffer) */
-        { name: 'AddBuffer', argBytes: 8, invoke: (object, [pointer])=>{
-            if ((pointer >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                yield kit.addRef(pointer, thread);
-                object.state.buffers.push(pointer >>> 0);
+                putU32s(out, [object.state.flags]);
                 return S_OK;
-            })());
-        } },
-        /** HRESULT RemoveBufferByIndex(DWORD index) */
-        { name: 'RemoveBufferByIndex', argBytes: 8, invoke: (object, [index])=>{
-            if ((index >>> 0) >= object.state.buffers.length)
-            {
-                return E_INVALIDARG;
-            }
-            const [pointer] = object.state.buffers.splice(index >>> 0, 1);
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                yield kit.release(pointer, thread);
-                return yield kit.settle(S_OK, thread);
-            })());
-        } },
-        /** HRESULT RemoveAllBuffers(void) */
-        { name: 'RemoveAllBuffers', argBytes: 4, invoke: object=>{
-            const old = object.state.buffers.splice(0);
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                for (const pointer of old)
+            } },
+        { sig: 'HRESULT SetSampleFlags(DWORD flags)',
+            name: 'SetSampleFlags', invoke: (object, [flags])=>{
+                object.state.flags = flags >>> 0;
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetSampleTime(LONGLONG *time)',
+            name: 'GetSampleTime', invoke: timeGetter('time', MF_E_NO_SAMPLE_TIMESTAMP) },
+        { sig: 'HRESULT SetSampleTime(LONGLONG time)', name: 'SetSampleTime',
+            invoke: timeSetter('time') },
+        { sig: 'HRESULT GetSampleDuration(LONGLONG *duration)',
+            name: 'GetSampleDuration', invoke: timeGetter('duration', MF_E_NO_SAMPLE_DURATION) },
+        { sig: 'HRESULT SetSampleDuration(LONGLONG duration)', name: 'SetSampleDuration',
+            invoke: timeSetter('duration') },
+        { sig: 'HRESULT GetBufferCount(DWORD *count)',
+            name: 'GetBufferCount', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
                 {
+                    return E_INVALIDARG;
+                }
+                putU32s(out, [object.state.buffers.length]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetBufferByIndex(DWORD index, IMFMediaBuffer **buffer)',
+            name: 'GetBufferByIndex', invoke: (object, [index, out])=>{
+                const pointer = object.state.buffers[index >>> 0];
+                if (pointer === undefined || (out >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    yield kit.addRef(pointer, thread);
+                    putU32s(out, [pointer]);
+                    return S_OK;
+                })());
+            } },
+        { sig: 'HRESULT ConvertToContiguousBuffer(IMFMediaBuffer **buffer)',
+            name: 'ConvertToContiguousBuffer', invoke: (object, [out])=>{
+                const { buffers } = object.state;
+                if (buffers.length === 0)
+                {
+                    return E_UNEXPECTED;
+                }
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    if (buffers.length > 1)
+                    {
+                        const total = yield* totalOf(object, thread);
+                        const joined = createBuffer(total);
+                        if (!joined)
+                        {
+                            return E_OUTOFMEMORY;
+                        }
+                        const pointer = host.vtables?.publish(joined, joined.clsid) ?? 0;
+                        if (pointer === 0)
+                        {
+                            joined.release();
+                            return E_OUTOFMEMORY;
+                        }
+                        yield* gather(object, joined.state.data, thread);
+                        joined.state.current = total;
+                        const old = buffers.splice(0, buffers.length, pointer);
+                        for (const before of old)
+                        {
+                            yield kit.release(before, thread);
+                        }
+                    }
+                    if ((out >>> 0) !== 0)
+                    {
+                        yield kit.addRef(buffers[0], thread);
+                        putU32s(out, [buffers[0]]);
+                    }
+                    return yield kit.settle(S_OK, thread);
+                })());
+            } },
+        { sig: 'HRESULT AddBuffer(IMFMediaBuffer *buffer)',
+            name: 'AddBuffer', invoke: (object, [pointer])=>{
+                if ((pointer >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    yield kit.addRef(pointer, thread);
+                    object.state.buffers.push(pointer >>> 0);
+                    return S_OK;
+                })());
+            } },
+        { sig: 'HRESULT RemoveBufferByIndex(DWORD index)',
+            name: 'RemoveBufferByIndex', invoke: (object, [index])=>{
+                if ((index >>> 0) >= object.state.buffers.length)
+                {
+                    return E_INVALIDARG;
+                }
+                const [pointer] = object.state.buffers.splice(index >>> 0, 1);
+                const thread = host.callerThread?.();
+                return drive((function* (){
                     yield kit.release(pointer, thread);
-                }
-                return yield kit.settle(S_OK, thread);
-            })());
-        } },
-        /** HRESULT GetTotalLength(DWORD *length) */
-        { name: 'GetTotalLength', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                putU32s(out, [yield* totalOf(object, thread)]);
-                return S_OK;
-            })());
-        } },
-        /** HRESULT CopyToBuffer(IMFMediaBuffer *buffer) */
-        { name: 'CopyToBuffer', argBytes: 8, invoke: (object, [pointer])=>{
-            if ((pointer >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                const destination = bufferOps(pointer, thread);
-                const total = yield* totalOf(object, thread);
-                if (total > (yield destination.max()))
+                    return yield kit.settle(S_OK, thread);
+                })());
+            } },
+        { sig: 'HRESULT RemoveAllBuffers(void)',
+            name: 'RemoveAllBuffers', invoke: object=>{
+                const old = object.state.buffers.splice(0);
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    for (const pointer of old)
+                    {
+                        yield kit.release(pointer, thread);
+                    }
+                    return yield kit.settle(S_OK, thread);
+                })());
+            } },
+        { sig: 'HRESULT GetTotalLength(DWORD *length)',
+            name: 'GetTotalLength', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
                 {
-                    yield destination.setCurrent(0);
-                    return MF_E_BUFFERTOOSMALL;
+                    return E_POINTER;
                 }
-                const data = yield destination.lock();
-                yield* gather(object, data, thread);
-                yield destination.unlock();
-                yield destination.setCurrent(total);
-                return S_OK;
-            })());
-        } },
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    putU32s(out, [yield* totalOf(object, thread)]);
+                    return S_OK;
+                })());
+            } },
+        { sig: 'HRESULT CopyToBuffer(IMFMediaBuffer *buffer)',
+            name: 'CopyToBuffer', invoke: (object, [pointer])=>{
+                if ((pointer >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    const destination = bufferOps(pointer, thread);
+                    const total = yield* totalOf(object, thread);
+                    if (total > (yield destination.max()))
+                    {
+                        yield destination.setCurrent(0);
+                        return MF_E_BUFFERTOOSMALL;
+                    }
+                    const data = yield destination.lock();
+                    yield* gather(object, data, thread);
+                    yield destination.unlock();
+                    yield destination.setCurrent(total);
+                    return S_OK;
+                })());
+            } },
     ];
     const sampleInterface = { id: IID.SAMPLE, methods: sampleMethods };
 
@@ -780,46 +771,46 @@ export function createMfObjects(kit, host){
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const eventMethods = [
         ...attributes.methods,
-        /** HRESULT GetType(MediaEventType *type) */
-        { name: 'GetType', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putU32s(out, [object.state.type]);
-            return S_OK;
-        } },
-        /** HRESULT GetExtendedType(GUID *type) */
-        { name: 'GetExtendedType', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putGuid(out, object.state.extended);
-            return S_OK;
-        } },
-        /** HRESULT GetStatus(HRESULT *status) */
-        { name: 'GetStatus', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putU32s(out, [object.state.status]);
-            return S_OK;
-        } },
-        /** HRESULT GetValue(PROPVARIANT *value) */
-        { name: 'GetValue', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            if (!host.propVariant)
-            {
-                host.guest.fill(wholeAddress(out), 0, 16);
+        { sig: 'HRESULT GetType(MediaEventType *type)',
+            name: 'GetType', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                putU32s(out, [object.state.type]);
                 return S_OK;
-            }
-            return host.propVariant.copy(out >>> 0, object.state.value);
-        } },
+            } },
+        { sig: 'HRESULT GetExtendedType(GUID *type)',
+            name: 'GetExtendedType', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                putGuid(out, object.state.extended);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetStatus(HRESULT *status)',
+            name: 'GetStatus', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                putU32s(out, [object.state.status]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetValue(PROPVARIANT *value)',
+            name: 'GetValue', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                if (!host.propVariant)
+                {
+                    host.guest.fill(wholeAddress(out), 0, 16);
+                    return S_OK;
+                }
+                return host.propVariant.copy(out >>> 0, object.state.value);
+            } },
     ];
     const eventInterface = { id: IID.MEDIA_EVENT, methods: eventMethods };
 

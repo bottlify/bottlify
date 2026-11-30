@@ -9,6 +9,7 @@ import test from 'node:test';
 
 import { createHidFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function setup(){
     const bytes = new Uint8Array(0x100);
@@ -38,7 +39,7 @@ test('with no HID device, a call on a device fails as one on a handle that is no
     assert.equal(fns.HidD_SetFeature.handler(), 0);
     assert.deepEqual(errors, [6, 6, 6, 6], 'ERROR_INVALID_HANDLE each time');
     assert.equal(fns.HidP_GetCaps.handler(), 0xc0110001, 'HIDP_STATUS_INVALID_PREPARSED_DATA');
-    assert.equal(fns.HidD_GetProductString.argBytes, 12);
+    assert.equal(argBytesOf(fns.HidD_GetProductString), 12);
 });
 
 test('every name hid.dll exports that a HID library binds at once resolves, each failing as on a'
@@ -51,7 +52,7 @@ test('every name hid.dll exports that a HID library binds at once resolves, each
         ['HidD_SetNumInputBuffers', 8], ['HidD_FlushQueue', 4]]);
     for (const [name, argBytes] of names)
     {
-        assert.equal(fns[name]?.argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
         assert.equal(fns[name].handler(), 0, name);
     }
     assert.deepEqual(errors, names.map(()=>6), 'ERROR_INVALID_HANDLE each time');

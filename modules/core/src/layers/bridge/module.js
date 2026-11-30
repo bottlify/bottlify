@@ -559,14 +559,16 @@ export function createBridgeModule(){
                  *     one in.
                  */
                 register(
-                    name, spec)
+                    name, /** @type {any} */ spec)
                 {
                     const {
                         convention = Convention.STDCALL, handler,
                         preserveResult = false, lastError = true,
                     } = spec;
                     const { argBytes, quadwords, floats, structs, returns, addresses, sizes } =
-                        shapeOf(spec, { thiscall: convention === Convention.THISCALL });
+                        shapeOf(spec, { thiscall: convention === Convention.THISCALL,
+                            // `library!export`: a C++ export's decorated name is a declaration.
+                            name: name.slice(name.indexOf('!') + 1) });
                     if (argBytes === undefined)
                     {
                         throw new Error(`bridge: ${name} declares neither sig nor argBytes`);

@@ -27,6 +27,7 @@ import { win32Module } from './module.js';
 import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
+import { argBytesOf } from '../../system/signature.js';
 
 /** SM_CXSCREEN and SM_CYSCREEN, the two a program sizes itself from. */
 const SM_CXSCREEN = 0;
@@ -142,7 +143,7 @@ test('WINMM\'s ordinal 2 is PlaySoundA, as winmm.spec numbers it', async()=>{
     // twelve.
     const api = await win32Module.create({ screen: SCREEN }, stubHost());
     assert.equal(api.ordinals()['WINMM.dll'][2], 'PlaySoundA');
-    assert.equal(api.libraries()['WINMM.dll'].PlaySoundA.argBytes, 12);
+    assert.equal(argBytesOf(api.libraries()['WINMM.dll'].PlaySoundA), 12);
     await win32Module.dispose();
 });
 
@@ -166,7 +167,7 @@ test('dsetup is a library here, so an autorun that loads it by name finds Direct
     const dsetup = api.libraries()['DSETUP.dll'];
     assert.ok(dsetup, 'in the table of libraries the loader synthesises');
     assert.deepEqual(['DirectXSetupA', 'DirectXSetupGetVersion']
-        .map(name=>dsetup[name]?.argBytes), [12, 8]);
+        .map(name=>argBytesOf(dsetup[name])), [12, 8]);
     await win32Module.dispose();
 });
 
@@ -266,7 +267,7 @@ test('the runtime\'s _sleep is Sleep, wired to kernel32', async()=>{
     const sleep = api.libraries()['msvcrt.dll']._sleep;
     assert.ok(sleep, 'exported');
     assert.equal(sleep.convention, 'cdecl');
-    assert.equal(sleep.argBytes, 4);
+    assert.equal(argBytesOf(sleep), 4);
 
     await win32Module.dispose();
 });

@@ -17,6 +17,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INTERNET_UNRECOGNIZED_SCHEME = 12006;
@@ -61,65 +62,149 @@ export function createFtpFunctions(host){
 
     return {
         /** HINTERNET FtpFindFirstFile(HINTERNET, LPCTSTR, LPWIN32_FIND_DATA, DWORD, DWORD_PTR) */
-        FtpFindFirstFileA: ftp('FtpFindFirstFileA', 20),
-        FtpFindFirstFileW: ftp('FtpFindFirstFileW', 20),
+        FtpFindFirstFileA: signed(
+            'HINTERNET FtpFindFirstFileA(HINTERNET, LPCTSTR, '
+                + 'LPWIN32_FIND_DATA, DWORD, DWORD_PTR)',
+            ftp('FtpFindFirstFileA', 20)),
+        FtpFindFirstFileW: signed(
+            'HINTERNET FtpFindFirstFileW(HINTERNET, LPCTSTR, '
+                + 'LPWIN32_FIND_DATA, DWORD, DWORD_PTR)',
+            ftp('FtpFindFirstFileW', 20)),
         /** HINTERNET FtpOpenFile(HINTERNET, LPCTSTR, DWORD dwAccess, DWORD dwFlags, DWORD_PTR) */
-        FtpOpenFileA: ftp('FtpOpenFileA', 20),
-        FtpOpenFileW: ftp('FtpOpenFileW', 20),
+        FtpOpenFileA: signed(
+            'HINTERNET FtpOpenFileA(HINTERNET, LPCTSTR, DWORD dwAccess, '
+                + 'DWORD dwFlags, DWORD_PTR)',
+            ftp('FtpOpenFileA', 20)),
+        FtpOpenFileW: signed(
+            'HINTERNET FtpOpenFileW(HINTERNET, LPCTSTR, DWORD dwAccess, '
+                + 'DWORD dwFlags, DWORD_PTR)',
+            ftp('FtpOpenFileW', 20)),
         /** BOOL FtpCreateDirectory(HINTERNET, LPCTSTR) */
-        FtpCreateDirectoryA: ftp('FtpCreateDirectoryA', 8),
-        FtpCreateDirectoryW: ftp('FtpCreateDirectoryW', 8),
+        FtpCreateDirectoryA: signed(
+            'BOOL FtpCreateDirectoryA(HINTERNET, LPCTSTR)',
+            ftp('FtpCreateDirectoryA', 8)),
+        FtpCreateDirectoryW: signed(
+            'BOOL FtpCreateDirectoryW(HINTERNET, LPCTSTR)',
+            ftp('FtpCreateDirectoryW', 8)),
         /** BOOL FtpRemoveDirectory(HINTERNET, LPCTSTR) */
-        FtpRemoveDirectoryA: ftp('FtpRemoveDirectoryA', 8),
-        FtpRemoveDirectoryW: ftp('FtpRemoveDirectoryW', 8),
+        FtpRemoveDirectoryA: signed(
+            'BOOL FtpRemoveDirectoryA(HINTERNET, LPCTSTR)',
+            ftp('FtpRemoveDirectoryA', 8)),
+        FtpRemoveDirectoryW: signed(
+            'BOOL FtpRemoveDirectoryW(HINTERNET, LPCTSTR)',
+            ftp('FtpRemoveDirectoryW', 8)),
         /** BOOL FtpSetCurrentDirectory(HINTERNET, LPCTSTR) */
-        FtpSetCurrentDirectoryA: ftp('FtpSetCurrentDirectoryA', 8),
-        FtpSetCurrentDirectoryW: ftp('FtpSetCurrentDirectoryW', 8),
+        FtpSetCurrentDirectoryA: signed(
+            'BOOL FtpSetCurrentDirectoryA(HINTERNET, LPCTSTR)',
+            ftp('FtpSetCurrentDirectoryA', 8)),
+        FtpSetCurrentDirectoryW: signed(
+            'BOOL FtpSetCurrentDirectoryW(HINTERNET, LPCTSTR)',
+            ftp('FtpSetCurrentDirectoryW', 8)),
         /** BOOL FtpGetCurrentDirectory(HINTERNET, LPTSTR, LPDWORD) */
-        FtpGetCurrentDirectoryA: ftp('FtpGetCurrentDirectoryA', 12),
-        FtpGetCurrentDirectoryW: ftp('FtpGetCurrentDirectoryW', 12),
+        FtpGetCurrentDirectoryA: signed(
+            'BOOL FtpGetCurrentDirectoryA(HINTERNET, LPTSTR, '
+                + 'LPDWORD)',
+            ftp('FtpGetCurrentDirectoryA', 12)),
+        FtpGetCurrentDirectoryW: signed(
+            'BOOL FtpGetCurrentDirectoryW(HINTERNET, LPTSTR, '
+                + 'LPDWORD)',
+            ftp('FtpGetCurrentDirectoryW', 12)),
         /** BOOL FtpDeleteFile(HINTERNET, LPCTSTR) */
-        FtpDeleteFileA: ftp('FtpDeleteFileA', 8),
-        FtpDeleteFileW: ftp('FtpDeleteFileW', 8),
+        FtpDeleteFileA: signed('BOOL FtpDeleteFileA(HINTERNET, LPCTSTR)', ftp('FtpDeleteFileA', 8)),
+        FtpDeleteFileW: signed('BOOL FtpDeleteFileW(HINTERNET, LPCTSTR)', ftp('FtpDeleteFileW', 8)),
         /** BOOL FtpRenameFile(HINTERNET, LPCTSTR lpszExisting, LPCTSTR lpszNew) */
-        FtpRenameFileA: ftp('FtpRenameFileA', 12),
-        FtpRenameFileW: ftp('FtpRenameFileW', 12),
+        FtpRenameFileA: signed(
+            'BOOL FtpRenameFileA(HINTERNET, LPCTSTR lpszExisting, '
+                + 'LPCTSTR lpszNew)',
+            ftp('FtpRenameFileA', 12)),
+        FtpRenameFileW: signed(
+            'BOOL FtpRenameFileW(HINTERNET, LPCTSTR lpszExisting, '
+                + 'LPCTSTR lpszNew)',
+            ftp('FtpRenameFileW', 12)),
         /**
          * BOOL FtpGetFile(HINTERNET, LPCTSTR lpszRemoteFile, LPCTSTR lpszNewFile,
          *   BOOL fFailIfExists, DWORD dwFlagsAndAttributes, DWORD dwFlags, DWORD_PTR)
          */
-        FtpGetFileA: ftp('FtpGetFileA', 28),
-        FtpGetFileW: ftp('FtpGetFileW', 28),
+        FtpGetFileA: signed(
+            'BOOL FtpGetFileA(HINTERNET, LPCTSTR lpszRemoteFile, '
+                + 'LPCTSTR lpszNewFile, BOOL fFailIfExists, DWORD dwFlagsAndAttributes, '
+                + 'DWORD dwFlags, DWORD_PTR)',
+            ftp('FtpGetFileA', 28)),
+        FtpGetFileW: signed(
+            'BOOL FtpGetFileW(HINTERNET, LPCTSTR lpszRemoteFile, '
+                + 'LPCTSTR lpszNewFile, BOOL fFailIfExists, DWORD dwFlagsAndAttributes, '
+                + 'DWORD dwFlags, DWORD_PTR)',
+            ftp('FtpGetFileW', 28)),
         /** BOOL FtpPutFile(HINTERNET, LPCTSTR lpszLocalFile, LPCTSTR lpszNewRemoteFile, DWORD, DWORD_PTR) */
-        FtpPutFileA: ftp('FtpPutFileA', 20),
-        FtpPutFileW: ftp('FtpPutFileW', 20),
+        FtpPutFileA: signed(
+            'BOOL FtpPutFileA(HINTERNET, LPCTSTR lpszLocalFile, '
+                + 'LPCTSTR lpszNewRemoteFile, DWORD, DWORD_PTR)',
+            ftp('FtpPutFileA', 20)),
+        FtpPutFileW: signed(
+            'BOOL FtpPutFileW(HINTERNET, LPCTSTR lpszLocalFile, '
+                + 'LPCTSTR lpszNewRemoteFile, DWORD, DWORD_PTR)',
+            ftp('FtpPutFileW', 20)),
         /**
          * BOOL FtpCommand(HINTERNET, BOOL fExpectResponse, DWORD dwFlags,
          *   LPCTSTR lpszCommand, DWORD_PTR, HINTERNET *phFtpCommand)
          */
-        FtpCommandA: ftp('FtpCommandA', 24),
-        FtpCommandW: ftp('FtpCommandW', 24),
+        FtpCommandA: signed(
+            'BOOL FtpCommandA(HINTERNET, BOOL fExpectResponse, '
+                + 'DWORD dwFlags, LPCTSTR lpszCommand, DWORD_PTR, HINTERNET *phFtpCommand)',
+            ftp('FtpCommandA', 24)),
+        FtpCommandW: signed(
+            'BOOL FtpCommandW(HINTERNET, BOOL fExpectResponse, '
+                + 'DWORD dwFlags, LPCTSTR lpszCommand, DWORD_PTR, HINTERNET *phFtpCommand)',
+            ftp('FtpCommandW', 24)),
 
         /** BOOL InternetFindNextFile(HINTERNET hFind, LPVOID lpvFindData): no find was opened */
-        InternetFindNextFileA: ftp('InternetFindNextFileA', 8),
-        InternetFindNextFileW: ftp('InternetFindNextFileW', 8),
+        InternetFindNextFileA: signed(
+            'BOOL InternetFindNextFileA(HINTERNET hFind, '
+                + 'LPVOID lpvFindData)',
+            ftp('InternetFindNextFileA', 8)),
+        InternetFindNextFileW: signed(
+            'BOOL InternetFindNextFileW(HINTERNET hFind, '
+                + 'LPVOID lpvFindData)',
+            ftp('InternetFindNextFileW', 8)),
 
         /**
          * HINTERNET GopherFindFirstFile(HINTERNET, LPCTSTR lpszLocator,
          *   LPCTSTR lpszSearchString, LPGOPHER_FIND_DATA, DWORD, DWORD_PTR)
          */
-        GopherFindFirstFileA: gopher('GopherFindFirstFileA', 24),
-        GopherFindFirstFileW: gopher('GopherFindFirstFileW', 24),
+        GopherFindFirstFileA: signed(
+            'HINTERNET GopherFindFirstFileA(HINTERNET, '
+                + 'LPCTSTR lpszLocator, LPCTSTR lpszSearchString, LPGOPHER_FIND_DATA, DWORD, '
+                + 'DWORD_PTR)',
+            gopher('GopherFindFirstFileA', 24)),
+        GopherFindFirstFileW: signed(
+            'HINTERNET GopherFindFirstFileW(HINTERNET, '
+                + 'LPCTSTR lpszLocator, LPCTSTR lpszSearchString, LPGOPHER_FIND_DATA, DWORD, '
+                + 'DWORD_PTR)',
+            gopher('GopherFindFirstFileW', 24)),
         /** HINTERNET GopherOpenFile(HINTERNET, LPCTSTR lpszLocator, LPCTSTR lpszView, DWORD, DWORD_PTR) */
-        GopherOpenFileA: gopher('GopherOpenFileA', 20),
-        GopherOpenFileW: gopher('GopherOpenFileW', 20),
+        GopherOpenFileA: signed(
+            'HINTERNET GopherOpenFileA(HINTERNET, LPCTSTR lpszLocator, '
+                + 'LPCTSTR lpszView, DWORD, DWORD_PTR)',
+            gopher('GopherOpenFileA', 20)),
+        GopherOpenFileW: signed(
+            'HINTERNET GopherOpenFileW(HINTERNET, LPCTSTR lpszLocator, '
+                + 'LPCTSTR lpszView, DWORD, DWORD_PTR)',
+            gopher('GopherOpenFileW', 20)),
         /**
          * BOOL GopherGetAttribute(HINTERNET, LPCTSTR lpszLocator,
          *   LPCTSTR lpszAttributeName, LPBYTE, DWORD, LPDWORD,
          *   GOPHER_ATTRIBUTE_ENUMERATOR, DWORD_PTR)
          */
-        GopherGetAttributeA: gopher('GopherGetAttributeA', 32),
-        GopherGetAttributeW: gopher('GopherGetAttributeW', 32),
+        GopherGetAttributeA: signed(
+            'BOOL GopherGetAttributeA(HINTERNET, '
+                + 'LPCTSTR lpszLocator, LPCTSTR lpszAttributeName, LPBYTE, DWORD, LPDWORD, '
+                + 'GOPHER_ATTRIBUTE_ENUMERATOR, DWORD_PTR)',
+            gopher('GopherGetAttributeA', 32)),
+        GopherGetAttributeW: signed(
+            'BOOL GopherGetAttributeW(HINTERNET, '
+                + 'LPCTSTR lpszLocator, LPCTSTR lpszAttributeName, LPBYTE, DWORD, LPDWORD, '
+                + 'GOPHER_ATTRIBUTE_ENUMERATOR, DWORD_PTR)',
+            gopher('GopherGetAttributeW', 32)),
 
         /**
          * BOOL GopherCreateLocator(LPCTSTR lpszHost, INTERNET_PORT nServerPort,
@@ -130,9 +215,17 @@ export function createFtpFunctions(host){
          * this library does not speak Gopher: the scheme is one it does not
          * recognise, as on a system whose WinInet has dropped the protocol.
          */
-        GopherCreateLocatorA: refuse('GopherCreateLocatorA', { argBytes: 28, answer: 0,
-            lastError: ERROR_INTERNET_UNRECOGNIZED_SCHEME, why: NO_GOPHER }),
-        GopherCreateLocatorW: refuse('GopherCreateLocatorW', { argBytes: 28, answer: 0,
-            lastError: ERROR_INTERNET_UNRECOGNIZED_SCHEME, why: NO_GOPHER }),
+        GopherCreateLocatorA: signed(
+            'BOOL GopherCreateLocatorA(LPCTSTR lpszHost, INTERNET_PORT nServerPort, '
+                + 'LPCTSTR lpszDisplayString, LPCTSTR lpszSelectorString, DWORD dwGopherType, '
+                + 'LPTSTR lpszLocator, LPDWORD lpdwBufferLength)',
+            refuse('GopherCreateLocatorA', { argBytes: 28, answer: 0,
+                lastError: ERROR_INTERNET_UNRECOGNIZED_SCHEME, why: NO_GOPHER })),
+        GopherCreateLocatorW: signed(
+            'BOOL GopherCreateLocatorW(LPCTSTR lpszHost, INTERNET_PORT nServerPort, '
+                + 'LPCTSTR lpszDisplayString, LPCTSTR lpszSelectorString, DWORD dwGopherType, '
+                + 'LPTSTR lpszLocator, LPDWORD lpdwBufferLength)',
+            refuse('GopherCreateLocatorW', { argBytes: 28, answer: 0,
+                lastError: ERROR_INTERNET_UNRECOGNIZED_SCHEME, why: NO_GOPHER })),
     };
 }

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -56,9 +57,6 @@ const baseName = path=>path.slice(Math.max(path.lastIndexOf('\\'), path.lastInde
  */
 export function createSfcFunctions(host){
     /**
-     * BOOL SRSetRestorePoint(PRESTOREPOINTINFO pRestorePtSpec,
-     *                        PSTATEMGRSTATUS pSMgrStatus)
-     *
      * FALSE, with ERROR_SERVICE_DISABLED in nStatus. The block is packed, a
      * DWORD then the INT64 sequence number at 4, which only a point made
      * receives.
@@ -102,13 +100,20 @@ export function createSfcFunctions(host){
     };
 
     return {
-        SRSetRestorePoint: setRestorePoint,
-        SRSetRestorePointA: setRestorePoint,
-        SRSetRestorePointW: setRestorePoint,
+        SRSetRestorePoint: signed(
+            'BOOL SRSetRestorePoint(PRESTOREPOINTINFO pRestorePtSpec, '
+                + 'PSTATEMGRSTATUS pSMgrStatus)',
+            setRestorePoint),
+        SRSetRestorePointA: signed(
+            'BOOL SRSetRestorePointA(PRESTOREPOINTINFO pRestorePtSpec, '
+                + 'PSTATEMGRSTATUS pSMgrStatus)',
+            setRestorePoint),
+        SRSetRestorePointW: signed(
+            'BOOL SRSetRestorePointW(PRESTOREPOINTINFO pRestorePtSpec, '
+                + 'PSTATEMGRSTATUS pSMgrStatus)',
+            setRestorePoint),
 
         /**
-         * DWORD SfpInstallCatalog(LPCSTR pszCatalog, LPCSTR pszDependency)
-         *
          * Undocumented, and called by ordinal: the shape is what its callers
          * push and read back -- two strings popped by the callee, and an
          * error code, zero for success. The catalog at the path is copied
@@ -116,7 +121,7 @@ export function createSfcFunctions(host){
          * changes nothing here.
          */
         SfpInstallCatalog: {
-            argBytes: 8,
+            sig: 'DWORD SfpInstallCatalog(LPCSTR pszCatalog, LPCSTR pszDependency)',
             /** @param {number[]} args */
             handler: ([catalog])=>{
                 const files = host.files;
@@ -141,13 +146,9 @@ export function createSfcFunctions(host){
             },
         },
 
-        /**
-         * DWORD SfpDeleteCatalog(LPCSTR pszCatalogName)
-         *
-         * The installed catalog of that name leaves the store.
-         */
+        /** The installed catalog of that name leaves the store. */
         SfpDeleteCatalog: {
-            argBytes: 4,
+            sig: 'DWORD SfpDeleteCatalog(LPCSTR pszCatalogName)',
             /** @param {number[]} args */
             handler: ([catalog])=>{
                 const name = baseName(text(catalog));

@@ -1532,12 +1532,9 @@ export function createPropertySetFunctions(env){
         /** The methods an IStorage of ours answers IPropertySetStorage with. */
         storageMethods: ON_STORAGE,
 
-        /**
-         * HRESULT StgCreatePropSetStg(IStorage *pStorage, DWORD dwReserved,
-         *     IPropertySetStorage **ppPropSetStg)
-         */
         StgCreatePropSetStg: {
-            argBytes: 12,
+            sig: 'HRESULT StgCreatePropSetStg(IStorage *pStorage, DWORD dwReserved, '
+                + 'IPropertySetStorage **ppPropSetStg)',
             /** @param {number[]} args */
             handler: async([storage, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -1586,14 +1583,10 @@ export function createPropertySetFunctions(env){
             },
         },
 
-        /**
-         * HRESULT StgCreatePropStg(IUnknown *pUnk, REFFMTID fmtid, const CLSID *pclsid,
-         *     DWORD grfFlags, DWORD dwReserved, IPropertyStorage **ppPropStg)
-         *
-         * A new set written into the caller's stream.
-         */
+        /** A new set written into the caller's stream. */
         StgCreatePropStg: {
-            argBytes: 24,
+            sig: 'HRESULT StgCreatePropStg(IUnknown *pUnk, REFFMTID fmtid, const CLSID *pclsid, '
+                + 'DWORD grfFlags, DWORD dwReserved, IPropertyStorage **ppPropStg)',
             /** @param {number[]} args */
             handler: async([unknown, fmtid, clsid, flags, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -1627,12 +1620,9 @@ export function createPropertySetFunctions(env){
             },
         },
 
-        /**
-         * HRESULT StgOpenPropStg(IUnknown *pUnk, REFFMTID fmtid, DWORD grfFlags,
-         *     DWORD dwReserved, IPropertyStorage **ppPropStg)
-         */
         StgOpenPropStg: {
-            argBytes: 20,
+            sig: 'HRESULT StgOpenPropStg(IUnknown *pUnk, REFFMTID fmtid, DWORD grfFlags, '
+                + 'DWORD dwReserved, IPropertyStorage **ppPropStg)',
             /** @param {number[]} args */
             handler: async([unknown, fmtid, flags, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -1660,7 +1650,7 @@ export function createPropertySetFunctions(env){
         },
 
         FmtIdToPropStgName: {
-            argBytes: 8,
+            sig: 'HRESULT FmtIdToPropStgName(const FMTID *pfmtid, LPOLESTR oszName)',
             /**
              * HRESULT FmtIdToPropStgName(const FMTID *pfmtid, LPOLESTR oszName)
              *
@@ -1680,7 +1670,7 @@ export function createPropertySetFunctions(env){
         },
 
         PropStgNameToFmtId: {
-            argBytes: 8,
+            sig: 'HRESULT PropStgNameToFmtId(const LPOLESTR oszName, FMTID *pfmtid)',
             /**
              * HRESULT PropStgNameToFmtId(const LPOLESTR oszName, FMTID *pfmtid)
              *

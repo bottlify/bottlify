@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createMmioFunctions } from './mmio.js';
 import { fakeVolume } from '../msvcrt/stdio.test.js';
 import { fakeHandles, fakeMemory } from '../msvcrt/harness.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const MMIO_READ = 0;
 const MMIO_WRITE = 1;
@@ -1107,6 +1108,6 @@ test('every entry pops what the guest pushed', ()=>{
             'mmioAdvance', 'mmioStringToFOURCCA', 'mmioInstallIOProcA', 'mmioSetBuffer',
             'mmioFlush', 'mmioStringToFOURCCW', 'mmioInstallIOProcW', 'mmioSendMessage',
             'mmioRenameA', 'mmioRenameW']
-            .map(name=>fns[name].argBytes),
+            .map(name=>argBytesOf(fns[name])),
         [12, 12, 8, 12, 12, 12, 16, 12, 12, 12, 12, 12, 8, 12, 16, 8, 8, 12, 16, 16, 16]);
 });

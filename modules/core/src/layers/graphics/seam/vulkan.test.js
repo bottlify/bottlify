@@ -11,15 +11,16 @@ import { COMMANDS } from '../vulkan/commands.js';
 import { VkResult } from '../vulkan/constants.js';
 import { VkInstanceCreateInfo } from '../vulkan/structs.js';
 import { createFixture } from '../vulkan/fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** A builder that hands out addresses the way the assembling caller's does. */
 function createBuilder(){
-    /** @type {Map<number, { label: string, argBytes: number, handler: Function }>} */
+    /** @type {Map<number, { label: string, argBytes?: number, sig?: string, handler: Function }>} */
     const placed = new Map();
     let next = 0x0e100000;
     return {
         placed,
-        /** @param {string} label @param {{ argBytes: number, handler: Function }} trap */
+        /** @param {string} label @param {{ argBytes?: number, sig?: string, handler: Function }} trap */
         register(label, trap){
             const address = next;
             next += 16;
@@ -52,10 +53,10 @@ test('every command is exported with the argument size the ABI table declares', 
     assert.deepEqual(Object.keys(seam.library).sort(), Object.keys(COMMANDS).sort());
     for (const [name, abi] of Object.entries(COMMANDS))
     {
-        assert.equal(seam.library[name].argBytes, abi.argBytes, name);
+        assert.equal(argBytesOf(seam.library[name]), argBytesOf(abi), name);
     }
-    assert.equal(seam.library.vkAcquireNextImageKHR.argBytes, 40);
-    assert.equal(seam.library.vkGetInstanceProcAddr.argBytes, 8);
+    assert.equal(argBytesOf(seam.library.vkAcquireNextImageKHR), 40);
+    assert.equal(argBytesOf(seam.library.vkGetInstanceProcAddr), 8);
 });
 
 test('one trap per command, placed once, and the export targets it', ()=>{

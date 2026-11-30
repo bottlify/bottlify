@@ -205,7 +205,7 @@ export function gdiPixels(host, system){
  * The exports, and the classes registered with COM.
  *
  * @param {import('./kit.js').CodecsHost} host
- * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
  */
 export function createWindowscodecs(host){
     const codecs = createCodecs(host);
@@ -245,7 +245,7 @@ export function createWindowscodecs(host){
         };
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const exports = {};
     for (const [iface, names] of Object.entries(PROXIES))
     {
@@ -270,23 +270,31 @@ export function createWindowscodecs(host){
 
     return {
         ...exports,
-        /** HRESULT WICCreateImagingFactory_Proxy(UINT SDKVersion, IWICImagingFactory **) */
-        WICCreateImagingFactory_Proxy: { argBytes: 8,
+        WICCreateImagingFactory_Proxy: {
+            sig: 'HRESULT WICCreateImagingFactory_Proxy(UINT SDKVersion, '
+            + 'IWICImagingFactory **)',
             handler: (/** @type {number[]} */ [, out])=>kit.hand(codecs.makeFactory(),
-                'IWICImagingFactory', wholeAddress(out)) },
-        /** HRESULT WICConvertBitmapSource(REFWICPixelFormatGUID, IWICBitmapSource *, IWICBitmapSource **) */
-        WICConvertBitmapSource: { argBytes: 12,
-            handler: (/** @type {number[]} */ [format, source, out])=>
-                codecs.convertBitmapSource(wholeAddress(format), wholeAddress(source),
-                    wholeAddress(out)) },
-        WICCreateBitmapFromSection: { argBytes: 28,
-            handler: (/** @type {number[]} */ args)=>codecs.bitmapFromSection(args.map(a=>a >>> 0)) },
-        WICCreateBitmapFromSectionEx: { argBytes: 32,
-            handler: (/** @type {number[]} */ args)=>codecs.bitmapFromSection(args.map(a=>a >>> 0)) },
-        /** HRESULT WICCreateColorContext_Proxy(IWICImagingFactory *, IWICColorContext **) */
-        WICCreateColorContext_Proxy: { argBytes: 8,
+                'IWICImagingFactory', wholeAddress(out)),
+        },
+        WICConvertBitmapSource: { sig: 'HRESULT WICConvertBitmapSource(REFWICPixelFormatGUID, '
+                                      + 'IWICBitmapSource *, IWICBitmapSource **)',
+        handler: (/** @type {number[]} */ [format, source, out])=>
+            codecs.convertBitmapSource(wholeAddress(format), wholeAddress(source),
+                wholeAddress(out)) },
+        WICCreateBitmapFromSection: {
+            argBytes: 28,
+            handler: (/** @type {number[]} */ args)=>codecs.bitmapFromSection(args.map(a=>a >>> 0)),
+        },
+        WICCreateBitmapFromSectionEx: {
+            argBytes: 32,
+            handler: (/** @type {number[]} */ args)=>codecs.bitmapFromSection(args.map(a=>a >>> 0)),
+        },
+        WICCreateColorContext_Proxy: {
+            sig: 'HRESULT WICCreateColorContext_Proxy(IWICImagingFactory *, '
+            + 'IWICColorContext **)',
             handler: (/** @type {number[]} */ [factory, out])=>(factory === 0 ? 0x80070057 | 0
-                : kit.hand(codecs.makeColorContext(), 'IWICColorContext', wholeAddress(out))) },
+                : kit.hand(codecs.makeColorContext(), 'IWICColorContext', wholeAddress(out))),
+        },
         WICMapGuidToShortName: refused('WICMapGuidToShortName', 16),
         WICMapSchemaToName: refused('WICMapSchemaToName', 20),
         WICMapShortNameToGuid: refused('WICMapShortNameToGuid', 8),

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createAcmFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** A flat guest and a callback that records what the manager hands it. */
 function fixture(){
@@ -52,12 +53,12 @@ function writeFormat(view, at, format){
 test('every export pops its stack, and the version is the manager\'s own', ()=>{
     const { fns } = fixture();
     assert.equal(fns.acmGetVersion.handler([]), 0x04000000);
-    assert.equal(fns.acmStreamOpen.argBytes, 32, 'eight dwords');
-    assert.equal(fns.acmFormatEnumA.argBytes, 20);
+    assert.equal(argBytesOf(fns.acmStreamOpen), 32, 'eight dwords');
+    assert.equal(argBytesOf(fns.acmFormatEnumA), 20);
     assert.equal(Object.keys(fns).length, 42);
     for (const [name, entry] of Object.entries(fns))
     {
-        assert.ok(Number.isInteger(entry.argBytes), `${name} declares its stack width`);
+        assert.ok(Number.isInteger(argBytesOf(entry)), `${name} declares its stack width`);
     }
 });
 

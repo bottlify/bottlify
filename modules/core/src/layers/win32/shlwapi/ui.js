@@ -13,6 +13,7 @@
 
 import { u32Of } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signedAll } from '../../../system/signature.js';
 
 const MF_BYPOSITION = 0x400;
 const MF_ENABLED = 0x0;
@@ -165,23 +166,22 @@ export function createUiFunctions(host, { A, W }){
     };
 
     return {
-        /**
-         * INT GetMenuPosFromID(HMENU hMenu, UINT wID)
-         * UINT SHMenuIndexFromID(HMENU hMenu, UINT uID)
-         *
-         * The position of the item with that command id, or -1.
-         */
-        GetMenuPosFromID: { argBytes: 8, handler: positionOf },
-        SHMenuIndexFromID: { argBytes: 8, handler: positionOf },
+        /** The position of the item with that command id, or -1. */
+        GetMenuPosFromID: {
+            sig: 'INT GetMenuPosFromID(HMENU hMenu, UINT wID)',
+            handler: positionOf,
+        },
+        SHMenuIndexFromID: {
+            sig: 'UINT SHMenuIndexFromID(HMENU hMenu, UINT uID)',
+            handler: positionOf,
+        },
 
         /**
-         * DWORD SHRemoveAllSubMenus(HMENU hMenu)
-         *
          * Every item that opens a submenu deleted with its submenu; the count
          * the menu had is answered.
          */
         SHRemoveAllSubMenus: {
-            argBytes: 4,
+            sig: 'DWORD SHRemoveAllSubMenus(HMENU hMenu)',
             /** @param {number[]} args */
             handler: ([menu])=>{
                 const count = user32('GetMenuItemCount', [menu]) | 0;
@@ -196,29 +196,23 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /** UINT SHEnableMenuItem(HMENU hMenu, UINT wItemID, BOOL bEnable) */
         SHEnableMenuItem: {
-            argBytes: 12,
+            sig: 'UINT SHEnableMenuItem(HMENU hMenu, UINT wItemID, BOOL bEnable)',
             /** @param {number[]} args */
             handler: ([menu, id, enable])=>user32('EnableMenuItem', [menu, id,
                 (enable | 0) !== 0 ? MF_ENABLED : MF_GRAYED]),
         },
 
-        /** DWORD SHCheckMenuItem(HMENU hMenu, UINT uID, BOOL bCheck) */
         SHCheckMenuItem: {
-            argBytes: 12,
+            sig: 'DWORD SHCheckMenuItem(HMENU hMenu, UINT uID, BOOL bCheck)',
             /** @param {number[]} args */
             handler: ([menu, id, check])=>user32('CheckMenuItem', [menu, id,
                 (check | 0) !== 0 ? MF_CHECKED : MF_UNCHECKED]),
         },
 
-        /**
-         * HMENU SHGetMenuFromID(HMENU hMenu, UINT uID)
-         *
-         * The submenu the item with that command id opens, or NULL.
-         */
+        /** The submenu the item with that command id opens, or NULL. */
         SHGetMenuFromID: {
-            argBytes: 8,
+            sig: 'HMENU SHGetMenuFromID(HMENU hMenu, UINT uID)',
             /** @param {number[]} args */
             handler: ([menu, id])=>scratch(MENUITEMINFO_SIZE, at=>{
                 guest.fill(at, 0, MENUITEMINFO_SIZE);
@@ -230,13 +224,11 @@ export function createUiFunctions(host, { A, W }){
         },
 
         /**
-         * BOOL SHLoadMenuPopup(HINSTANCE hInst, LPCWSTR szName)
-         *
          * TRUE when the menu resource loads; its first popup is taken out of
          * it and the menu destroyed, as Windows does.
          */
         SHLoadMenuPopup: {
-            argBytes: 8,
+            sig: 'BOOL SHLoadMenuPopup(HINSTANCE hInst, LPCWSTR szName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>{
                 const menu = user32('LoadMenuW', [instance, name]);
@@ -254,27 +246,23 @@ export function createUiFunctions(host, { A, W }){
         },
 
         /**
-         * BOOL SHIsChildOrSelf(HWND hParent, HWND hChild)
-         *
          * FALSE when the child is the parent or beneath it, TRUE otherwise -
          * the sense Windows answers in.
          */
         SHIsChildOrSelf: {
-            argBytes: 8,
+            sig: 'BOOL SHIsChildOrSelf(HWND hParent, HWND hChild)',
             /** @param {number[]} args */
             handler: ([parent, child])=>((parent >>> 0) !== 0 && ((parent >>> 0) === (child >>> 0)
                 || user32('IsChild', [parent, child]) !== 0) ? 0 : 1),
         },
 
         /**
-         * void SHPropagateMessage(HWND hWnd, UINT uiMsgId, WPARAM wParam, LPARAM lParam,
-         *     BOOL bSend)
-         *
          * The message sent, or posted, to every window beneath, in the
          * encoding each window's procedure reads.
          */
         SHPropagateMessage: {
-            argBytes: 20,
+            sig: 'void SHPropagateMessage(HWND hWnd, UINT uiMsgId, WPARAM wParam, LPARAM lParam, '
+                + 'BOOL bSend)',
             /** @param {number[]} args */
             handler: ([window, message, wParam, lParam, send])=>{
                 eachDescendant(window, child=>{
@@ -287,26 +275,20 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /**
-         * LRESULT SHDefWindowProc(HWND hWnd, UINT uMessage, WPARAM wParam, LPARAM lParam)
-         *
-         * DefWindowProc in the encoding the window's procedure reads.
-         */
+        /** DefWindowProc in the encoding the window's procedure reads. */
         SHDefWindowProc: {
-            argBytes: 16,
+            sig: 'LRESULT SHDefWindowProc(HWND hWnd, UINT uMessage, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>user32(user32('IsWindowUnicode', [args[0]]) !== 0 ? 'DefWindowProcW'
                 : 'DefWindowProcA', args),
         },
 
         /**
-         * COLORREF SHFillRectClr(HDC hDC, LPCRECT pRect, COLORREF cRef)
-         *
          * The rectangle filled with the colour as ExtTextOut's opaque
          * background, the context's own colour put back; that colour answered.
          */
         SHFillRectClr: {
-            argBytes: 12,
+            sig: 'COLORREF SHFillRectClr(HDC hDC, LPCRECT pRect, COLORREF cRef)',
             /** @param {number[]} args */
             handler: ([hdc, rect, colour])=>{
                 const before = /** @type {number} */ (call('GDI32.dll', 'SetBkColor',
@@ -317,9 +299,9 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /** DWORD SHGetCurColorRes(void): the screen's bits a pixel. */
+        /** The screen's bits a pixel. */
         SHGetCurColorRes: {
-            argBytes: 0,
+            sig: 'DWORD SHGetCurColorRes(void)',
             handler: ()=>{
                 const hdc = user32('GetDC', [0]);
                 const bits = /** @type {number} */ (call('GDI32.dll', 'GetDeviceCaps',
@@ -330,75 +312,67 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /**
-         * DWORD SHSendMessageBroadcastA(UINT uMsg, WPARAM wParam, LPARAM lParam)
-         *
-         * The message to every top-level window, one that hangs passed over.
-         */
-        ...['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHSendMessageBroadcast${suffix}`]: {
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [message, wParam, lParam])=>scratch(8, at=>{
-                // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
-                guest.fill(at, 0, 8);
-                user32(`SendMessageTimeout${suffix}`, [HWND_BROADCAST, message, wParam, lParam,
-                    SMTO_ABORTIFHUNG, 15000, at]);
-                return guest.u32(at);
-            }, 0),
-        } }), {}),
-
-        /**
-         * ATOM SHRegisterClassA(WNDCLASSA *wndclass)
-         *
-         * The class registered unless the instance has it already.
-         */
-        ...['A', 'W'].reduce((all, suffix)=>({ ...all,
-            [`SHRegisterClass${suffix}`]: {
-                argBytes: 4,
+        /** The message to every top-level window, one that hangs passed over. */
+        ...signedAll(
+            'DWORD SHSendMessageBroadcastA(UINT uMsg, WPARAM wParam, LPARAM lParam)',
+            ['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHSendMessageBroadcast${suffix}`]: {
+                argBytes: 12,
                 /** @param {number[]} args */
-                handler: (/** @type {number[]} */ [wndclass])=>{
-                    if ((wndclass >>> 0) === 0)
+                handler: (/** @type {number[]} */ [message, wParam, lParam])=>scratch(8, at=>{
+                // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
+                    guest.fill(at, 0, 8);
+                    user32(`SendMessageTimeout${suffix}`, [HWND_BROADCAST, message, wParam, lParam,
+                        SMTO_ABORTIFHUNG, 15000, at]);
+                    return guest.u32(at);
+                }, 0),
+            } }), {})),
+
+        /** The class registered unless the instance has it already. */
+        ...signedAll(
+            'ATOM SHRegisterClassA(WNDCLASSA *wndclass)',
+            ['A', 'W'].reduce((all, suffix)=>({ ...all,
+                [`SHRegisterClass${suffix}`]: {
+                    argBytes: 4,
+                    /** @param {number[]} args */
+                    handler: (/** @type {number[]} */ [wndclass])=>{
+                        if ((wndclass >>> 0) === 0)
+                        {
+                            return 0;
+                        }
+                        // WNDCLASS: hInstance at 16, lpszClassName at 36.
+                        const fields = guest.snapshot(wndclass, 40);
+                        const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
+                            [u32Of(fields, 16), u32Of(fields, 36), at]), 0);
+                        return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
+                    },
+                } }), {})),
+
+        ...signedAll(
+            'void SHUnregisterClassesA(HINSTANCE hInst, LPCSTR *lppClasses, '
+                + 'INT iCount)',
+            ['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHUnregisterClasses${suffix}`]: {
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [instance, list, count])=>{
+                    if ((list >>> 0) === 0)
                     {
                         return 0;
                     }
-                    // WNDCLASS: hInstance at 16, lpszClassName at 36.
-                    const fields = guest.snapshot(wndclass, 40);
-                    const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
-                        [u32Of(fields, 16), u32Of(fields, 36), at]), 0);
-                    return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
-                },
-            } }), {}),
-
-        /**
-         * void SHUnregisterClassesA(HINSTANCE hInst, LPCSTR *lppClasses, INT iCount)
-         */
-        ...['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHUnregisterClasses${suffix}`]: {
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [instance, list, count])=>{
-                if ((list >>> 0) === 0)
-                {
-                    return 0;
-                }
-                for (let at = 0; at < (count | 0); at++)
-                {
-                    user32(`UnregisterClass${suffix}`, [guest.ptr(wholeAddress(list)
+                    for (let at = 0; at < (count | 0); at++)
+                    {
+                        user32(`UnregisterClass${suffix}`, [guest.ptr(wholeAddress(list)
                         + at * guest.pointerSize), instance]);
-                }
-                return 0;
-            },
-        } }), {}),
+                    }
+                    return 0;
+                },
+            } }), {})),
 
-        /** DWORD WhichPlatform(void): a shell integrated with the browser. */
-        WhichPlatform: { argBytes: 0, handler: ()=>PLATFORM_INTEGRATED },
+        /** A shell integrated with the browser. */
+        WhichPlatform: { sig: 'DWORD WhichPlatform(void)', handler: ()=>PLATFORM_INTEGRATED },
 
-        /**
-         * DWORD GetUIVersion(void)
-         *
-         * The major version of the shell, shell32's DllGetVersion's.
-         */
+        /** The major version of the shell, shell32's DllGetVersion's. */
         GetUIVersion: {
-            argBytes: 0,
+            sig: 'DWORD GetUIVersion(void)',
             handler: ()=>scratch(20, at=>{
                 guest.fill(at, 0, 20);
                 guest.set32(at, 20);
@@ -408,13 +382,11 @@ export function createUiFunctions(host, { A, W }){
         },
 
         /**
-         * BOOL IsOS(DWORD feature)
-         *
          * The questions an NT workstation of the machine's version says yes
          * to (`OS_YES`).
          */
         IsOS: {
-            argBytes: 4,
+            sig: 'BOOL IsOS(DWORD feature)',
             /** @param {number[]} args */
             handler: ([feature])=>{
                 const span = OS_YES.get(feature >>> 0);
@@ -428,9 +400,9 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /** HANDLE SHGlobalCounterCreate(REFGUID guid): a counter named by the GUID. */
+        /** A counter named by the GUID. */
         SHGlobalCounterCreate: {
-            argBytes: 4,
+            sig: 'HANDLE SHGlobalCounterCreate(REFGUID guid)',
             /** @param {number[]} args */
             handler: ([guid])=>{
                 if ((guid >>> 0) === 0)
@@ -443,28 +415,26 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /** HANDLE SHGlobalCounterCreateNamedA(LPCSTR lpszName, DWORD iInitial) */
         SHGlobalCounterCreateNamedA: {
-            argBytes: 8,
+            sig: 'HANDLE SHGlobalCounterCreateNamedA(LPCSTR lpszName, DWORD iInitial)',
             /** @param {number[]} args */
             handler: ([name, initial])=>createCounter(A, A.read(name), initial),
         },
         SHGlobalCounterCreateNamedW: {
-            argBytes: 8,
+            sig: 'HANDLE SHGlobalCounterCreateNamedW(LPCSTR lpszName, DWORD iInitial)',
             /** @param {number[]} args */
             handler: ([name, initial])=>createCounter(W, W.read(name), initial),
         },
 
-        /** LONG SHGlobalCounterGetValue(HANDLE hSem) */
         SHGlobalCounterGetValue: {
-            argBytes: 4,
+            sig: 'LONG SHGlobalCounterGetValue(HANDLE hSem)',
             /** @param {number[]} args */
             handler: ([handle])=>counterValue(handle),
         },
 
-        /** LONG SHGlobalCounterIncrement(HANDLE hSem): the count after. */
+        /** The count after. */
         SHGlobalCounterIncrement: {
-            argBytes: 4,
+            sig: 'LONG SHGlobalCounterIncrement(HANDLE hSem)',
             /** @param {number[]} args */
             handler: ([handle])=>scratch(4, at=>{
                 guest.set32(at, 0);
@@ -473,23 +443,20 @@ export function createUiFunctions(host, { A, W }){
             }, 0),
         },
 
-        /** DWORD SHGlobalCounterDecrement(HANDLE hSem): the count after, held at 0. */
+        /** The count after, held at 0. */
         SHGlobalCounterDecrement: {
-            argBytes: 4,
+            sig: 'DWORD SHGlobalCounterDecrement(HANDLE hSem)',
             /** @param {number[]} args */
             handler: ([handle])=>(kernel32('WaitForSingleObject', [handle, 0]) === WAIT_OBJECT_0
                 ? counterValue(handle) : 0),
         },
 
         /**
-         * PVOID SHInterlockedCompareExchange(PVOID *dest, PVOID xchg, PVOID compare)
-         *
          * The pointer replaced when it is the one compared; the one it was
          * answered either way.
          */
         SHInterlockedCompareExchange: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'PVOID SHInterlockedCompareExchange(PVOID *dest, PVOID xchg, PVOID compare)',
             /** @param {number[]} args */
             handler: ([destination, exchange, compare])=>{
                 if (wholeAddress(destination) === 0)
@@ -505,85 +472,77 @@ export function createUiFunctions(host, { A, W }){
             },
         },
 
-        /** DWORD GetPerfTime(void): milliseconds since the machine started. */
-        GetPerfTime: { argBytes: 0, handler: ()=>kernel32('GetTickCount', []) >>> 0 },
+        /** Milliseconds since the machine started. */
+        GetPerfTime: {
+            sig: 'DWORD GetPerfTime(void)',
+            handler: ()=>kernel32('GetTickCount', []) >>> 0,
+        },
 
-        /** DWORD SHGetAppCompatFlags(DWORD dwUnknown): no compatibility flags for any program. */
-        SHGetAppCompatFlags: { argBytes: 4, handler: ()=>0 },
+        /** No compatibility flags for any program. */
+        SHGetAppCompatFlags: { sig: 'DWORD SHGetAppCompatFlags(DWORD dwUnknown)', handler: ()=>0 },
 
-        /** DWORD SHGetMachineInfo(DWORD dwFlags): not a docked laptop. */
-        SHGetMachineInfo: { argBytes: 4, handler: ()=>0 },
+        /** Not a docked laptop. */
+        SHGetMachineInfo: { sig: 'DWORD SHGetMachineInfo(DWORD dwFlags)', handler: ()=>0 },
 
-        /**
-         * HRESULT SHCoCreateInstanceAC(REFCLSID rclsid, LPUNKNOWN pUnkOuter,
-         *     DWORD dwClsContext, REFIID iid, LPVOID *ppv)
-         */
         SHCoCreateInstanceAC: {
-            argBytes: 20,
+            sig: 'HRESULT SHCoCreateInstanceAC(REFCLSID rclsid, LPUNKNOWN pUnkOuter, '
+                + 'DWORD dwClsContext, REFIID iid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: args=>call('ole32.dll', 'CoCreateInstance', args) ?? E_FAIL,
         },
 
-        /**
-         * HMODULE MLLoadLibraryA(LPCSTR new_mod, HMODULE inst_hwnd, DWORD dwCrossCodePage)
-         *
-         * The resource library loaded by its name, as LoadLibrary finds it.
-         */
+        /** The resource library loaded by its name, as LoadLibrary finds it. */
         MLLoadLibraryA: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'HMODULE MLLoadLibraryA(LPCSTR new_mod, HMODULE inst_hwnd, DWORD dwCrossCodePage)',
             /** @param {number[]} args */
             handler: ([name])=>call('KERNEL32.dll', 'LoadLibraryA', [name]) ?? 0,
         },
         MLLoadLibraryW: {
-            argBytes: 12,
+            sig: 'HMODULE MLLoadLibraryW(LPCSTR new_mod, HMODULE inst_hwnd, DWORD dwCrossCodePage)',
             /** @param {number[]} args */
             handler: ([name])=>call('KERNEL32.dll', 'LoadLibraryW', [name]) ?? 0,
         },
-        /** BOOL MLFreeLibrary(HMODULE hModule) */
         MLFreeLibrary: {
-            argBytes: 4,
+            sig: 'BOOL MLFreeLibrary(HMODULE hModule)',
             /** @param {number[]} args */
             handler: args=>call('KERNEL32.dll', 'FreeLibrary', args) ?? 0,
         },
-        /** BOOL MLIsMLHInstance(HINSTANCE hInst): no instance is a language library here. */
-        MLIsMLHInstance: { argBytes: 4, handler: ()=>0 },
+        /** No instance is a language library here. */
+        MLIsMLHInstance: { sig: 'BOOL MLIsMLHInstance(HINSTANCE hInst)', handler: ()=>0 },
 
-        /**
-         * HRESULT MLBuildResURLA(LPCSTR lpszLibName, HMODULE hMod, DWORD dwFlags,
-         *     LPCSTR lpszRes, LPSTR lpszDest, DWORD dwDestLen)
-         *
-         * "res://", the library's path and "/", then the resource's name.
-         */
-        ...[['A', A], ['W', W]].reduce((all, [suffix, width])=>({ ...all,
-            [`MLBuildResURL${suffix}`]: {
-                argBytes: 24,
-                /** @param {number[]} args */
-                handler: (/** @type {number[]} */ [library, module, , resource, out, room])=>{
-                    const w = /** @type {import('./text.js').Width} */ (width);
-                    const name = w.read(resource);
-                    if (name === null || (out >>> 0) === 0 || (room >>> 0) === 0)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    const handle = (module >>> 0) !== 0 ? wholeAddress(module)
-                        : kernel32(`GetModuleHandle${suffix}`, [library]);
-                    const path = handle === 0 ? null : scratch(520, at=>{
-                        const length = kernel32('GetModuleFileNameW', [handle, at, 260]);
-                        return length > 0 ? W.read(at) : null;
-                    }, null);
-                    if (path === null)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    const url = `res://${path}/${name}`;
-                    if (url.length >= (room >>> 0))
-                    {
-                        return E_INVALIDARG;
-                    }
-                    guest.setBytes(out, w.sz(url));
-                    return S_OK;
-                },
-            } }), {}),
+        /** "res://", the library's path and "/", then the resource's name. */
+        ...signedAll(
+            'HRESULT MLBuildResURLA(LPCSTR lpszLibName, HMODULE hMod, '
+                + 'DWORD dwFlags, LPCSTR lpszRes, LPSTR lpszDest, DWORD dwDestLen)',
+            [['A', A], ['W', W]].reduce((all, [suffix, width])=>({ ...all,
+                [`MLBuildResURL${suffix}`]: {
+                    argBytes: 24,
+                    /** @param {number[]} args */
+                    handler: (/** @type {number[]} */ [library, module, , resource, out, room])=>{
+                        const w = /** @type {import('./text.js').Width} */ (width);
+                        const name = w.read(resource);
+                        if (name === null || (out >>> 0) === 0 || (room >>> 0) === 0)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        const handle = (module >>> 0) !== 0 ? wholeAddress(module)
+                            : kernel32(`GetModuleHandle${suffix}`, [library]);
+                        const path = handle === 0 ? null : scratch(520, at=>{
+                            const length = kernel32('GetModuleFileNameW', [handle, at, 260]);
+                            return length > 0 ? W.read(at) : null;
+                        }, null);
+                        if (path === null)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        const url = `res://${path}/${name}`;
+                        if (url.length >= (room >>> 0))
+                        {
+                            return E_INVALIDARG;
+                        }
+                        guest.setBytes(out, w.sz(url));
+                        return S_OK;
+                    },
+                } }), {})),
     };
 }

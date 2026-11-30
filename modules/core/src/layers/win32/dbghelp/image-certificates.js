@@ -168,12 +168,9 @@ export function createImageCertificateFunctions(host){
     };
 
     return {
-        /**
-         * BOOL ImageEnumerateCertificates(HANDLE FileHandle, WORD TypeFilter,
-         *     PDWORD CertificateCount, PDWORD Indices, DWORD IndexCount)
-         */
         ImageEnumerateCertificates: {
-            argBytes: 20,
+            sig: 'BOOL ImageEnumerateCertificates(HANDLE FileHandle, WORD TypeFilter, '
+                + 'PDWORD CertificateCount, PDWORD Indices, DWORD IndexCount)',
             handler: (/** @type {number[]} */ [handle, filter, countAt, indices, room])=>
                 withImage(handle, (_file, _bytes, table)=>{
                     if (!countAt)
@@ -193,12 +190,9 @@ export function createImageCertificateFunctions(host){
                 }),
         },
 
-        /**
-         * BOOL ImageGetCertificateData(HANDLE FileHandle, DWORD CertificateIndex,
-         *     LPWIN_CERTIFICATE Certificate, PDWORD RequiredLength)
-         */
         ImageGetCertificateData: {
-            argBytes: 16,
+            sig: 'BOOL ImageGetCertificateData(HANDLE FileHandle, DWORD CertificateIndex, '
+                + 'LPWIN_CERTIFICATE Certificate, PDWORD RequiredLength)',
             handler: (/** @type {number[]} */ [handle, index, out, lengthAt])=>
                 withImage(handle, (_file, _bytes, table)=>{
                     const certificate = table.certificates[index >>> 0];
@@ -217,12 +211,9 @@ export function createImageCertificateFunctions(host){
                 }),
         },
 
-        /**
-         * BOOL ImageAddCertificate(HANDLE FileHandle, LPWIN_CERTIFICATE Certificate,
-         *     PDWORD Index)
-         */
         ImageAddCertificate: {
-            argBytes: 12,
+            sig: 'BOOL ImageAddCertificate(HANDLE FileHandle, LPWIN_CERTIFICATE Certificate, '
+                + 'PDWORD Index)',
             handler: (/** @type {number[]} */ [handle, certificate, indexAt])=>
                 withImage(handle, (file, bytes, table)=>{
                     if (!file.write)
@@ -245,9 +236,8 @@ export function createImageCertificateFunctions(host){
                 }),
         },
 
-        /** BOOL ImageRemoveCertificate(HANDLE FileHandle, DWORD Index) */
         ImageRemoveCertificate: {
-            argBytes: 8,
+            sig: 'BOOL ImageRemoveCertificate(HANDLE FileHandle, DWORD Index)',
             handler: (/** @type {number[]} */ [handle, index])=>
                 withImage(handle, (file, bytes, table)=>{
                     if (!file.write)

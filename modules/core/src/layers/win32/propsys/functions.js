@@ -478,12 +478,9 @@ export function createPropsysFunctions(host){
     };
 
     return {
-        /**
-         * INT PropVariantCompareEx(REFPROPVARIANT, REFPROPVARIANT,
-         *     PROPVAR_COMPARE_UNIT, PROPVAR_COMPARE_FLAGS)
-         */
-        PropVariantCompareEx: { argBytes: 16,
-            handler: (/** @type {number[]} */ [a, b, , flags])=>compare(a, b, flags) },
+        PropVariantCompareEx: { sig: 'INT PropVariantCompareEx(REFPROPVARIANT, REFPROPVARIANT, '
+                                    + 'PROPVAR_COMPARE_UNIT, PROPVAR_COMPARE_FLAGS)',
+        handler: (/** @type {number[]} */ [a, b, , flags])=>compare(a, b, flags) },
 
         PropVariantToInt16: toInteger(RANGE.I16, 2),
         PropVariantToUInt16: toInteger(RANGE.U16, 2),
@@ -494,48 +491,50 @@ export function createPropsysFunctions(host){
         PropVariantToInt32WithDefault: withDefault(RANGE.I32),
         PropVariantToUInt32WithDefault: withDefault(RANGE.U32),
 
-        /** HRESULT PropVariantToDouble(REFPROPVARIANT, DOUBLE *) */
-        PropVariantToDouble: { argBytes: 8, handler: (/** @type {number[]} */ [pv, out])=>{
-            if (!pv || !out)
-            {
-                return E_INVALIDARG;
-            }
-            const held = valueOf(pv);
-            /** @type {number | null} */
-            let value = null;
-            if (held && 'integer' in held)
-            {
-                value = Number(held.integer);
-            }
-            else if (held && 'real' in held)
-            {
-                value = held.real;
-            }
-            else if (held && 'string' in held && held.string !== null
+        PropVariantToDouble: { sig: 'HRESULT PropVariantToDouble(REFPROPVARIANT, DOUBLE *)',
+            handler: (/** @type {number[]} */ [pv, out])=>{
+                if (!pv || !out)
+                {
+                    return E_INVALIDARG;
+                }
+                const held = valueOf(pv);
+                /** @type {number | null} */
+                let value = null;
+                if (held && 'integer' in held)
+                {
+                    value = Number(held.integer);
+                }
+                else if (held && 'real' in held)
+                {
+                    value = held.real;
+                }
+                else if (held && 'string' in held && held.string !== null
                 && /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/.test(held.string))
-            {
-                value = Number(held.string);
-            }
-            if (value === null)
-            {
-                return DISP_E_TYPEMISMATCH;
-            }
-            guest.setF64(out, value);
-            return S_OK;
-        } },
+                {
+                    value = Number(held.string);
+                }
+                if (value === null)
+                {
+                    return DISP_E_TYPEMISMATCH;
+                }
+                guest.setF64(out, value);
+                return S_OK;
+            } },
 
-        /** HRESULT PropVariantToBoolean(REFPROPVARIANT, BOOL *): FALSE on any failure. */
-        PropVariantToBoolean: { argBytes: 8, handler: (/** @type {number[]} */ [pv, out])=>{
-            if (!pv || !out)
-            {
-                return E_INVALIDARG;
-            }
-            const { hr, value } = booleanOf(pv);
-            guest.set32(out, value ? 1 : 0);
-            return hr;
-        } },
-        /** BOOL PropVariantToBooleanWithDefault(REFPROPVARIANT, BOOL) */
-        PropVariantToBooleanWithDefault: { argBytes: 8,
+        /** FALSE on any failure. */
+        PropVariantToBoolean: { sig: 'HRESULT PropVariantToBoolean(REFPROPVARIANT, BOOL *)',
+            handler: (/** @type {number[]} */ [pv, out])=>{
+                if (!pv || !out)
+                {
+                    return E_INVALIDARG;
+                }
+                const { hr, value } = booleanOf(pv);
+                guest.set32(out, value ? 1 : 0);
+                return hr;
+            } },
+        PropVariantToBooleanWithDefault: {
+            sig: 'BOOL PropVariantToBooleanWithDefault(REFPROPVARIANT, '
+            + 'BOOL)',
             handler: (/** @type {number[]} */ [pv, fallback])=>{
                 if (!pv)
                 {
@@ -543,14 +542,17 @@ export function createPropsysFunctions(host){
                 }
                 const { hr, value } = booleanOf(pv);
                 return hr === S_OK ? (value ? 1 : 0) : fallback;
-            } },
+            },
+        },
 
         /**
          * HRESULT PropVariantToString(REFPROPVARIANT, PWSTR buffer, UINT cch):
          * a string that does not fit is cut to the buffer, NUL-ended, and
          * answered STRSAFE_E_INSUFFICIENT_BUFFER.
          */
-        PropVariantToString: { argBytes: 12, handler: (/** @type {number[]} */ [pv, buffer, cch])=>{
+        PropVariantToString: { sig: 'HRESULT PropVariantToString(REFPROPVARIANT, PWSTR buffer, '
+                                   + 'UINT cch)',
+        handler: (/** @type {number[]} */ [pv, buffer, cch])=>{
             if (!pv || !buffer || (cch >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -564,8 +566,9 @@ export function createPropsysFunctions(host){
             guest.setText(buffer, value, true, cch >>> 0);
             return value.length < (cch >>> 0) ? S_OK : INSUFFICIENT_BUFFER;
         } },
-        /** HRESULT PropVariantToStringAlloc(REFPROPVARIANT, PWSTR *) */
-        PropVariantToStringAlloc: { argBytes: 8, handler: (/** @type {number[]} */ [pv, out])=>{
+        PropVariantToStringAlloc: { sig: 'HRESULT PropVariantToStringAlloc(REFPROPVARIANT, '
+                                        + 'PWSTR *)',
+        handler: (/** @type {number[]} */ [pv, out])=>{
             if (!pv || !out)
             {
                 return E_INVALIDARG;
@@ -581,47 +584,50 @@ export function createPropsysFunctions(host){
             return copy === 0 ? E_OUTOFMEMORY : S_OK;
         } },
 
-        /** HRESULT InitPropVariantFromGUIDAsString(REFGUID, PROPVARIANT *) */
-        InitPropVariantFromGUIDAsString: { argBytes: 8,
-            handler: (/** @type {number[]} */ [guid, out])=>{
-                if (!guid)
-                {
-                    return E_FAIL;
-                }
-                return recordOf(out, VT.LPWSTR, taskText(guest.guid(guid)));
-            } },
-        /** HRESULT InitVariantFromGUIDAsString(REFGUID, VARIANT *) */
-        InitVariantFromGUIDAsString: { argBytes: 8,
-            handler: (/** @type {number[]} */ [guid, out])=>{
-                if (!guid)
-                {
-                    return E_FAIL;
-                }
-                const made = host.bstr?.(guest.guid(guid)) ?? 0;
-                return recordOf(out, VT.BSTR, made);
-            } },
-        /** HRESULT InitPropVariantFromBuffer(const void *, UINT, PROPVARIANT *) */
-        InitPropVariantFromBuffer: { argBytes: 12,
-            handler: (/** @type {number[]} */ [data, size, out])=>{
-                const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                    : guest.snapshot(data, size >>> 0);
-                return recordOf(out, VT.VECTOR | VT.UI1, taskCopy(bytes), bytes.length);
-            } },
-        /** HRESULT InitVariantFromBuffer(const void *, UINT, VARIANT *) */
-        InitVariantFromBuffer: { argBytes: 12,
-            handler: (/** @type {number[]} */ [data, size, out])=>{
-                const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                    : guest.snapshot(data, size >>> 0);
-                return recordOf(out, VT.ARRAY | VT.UI1, host.byteArray?.(bytes) ?? 0);
-            } },
-        /** HRESULT InitPropVariantFromCLSID(REFCLSID, PROPVARIANT *) */
-        InitPropVariantFromCLSID: { argBytes: 8, handler: (/** @type {number[]} */ [clsid, out])=>
+        InitPropVariantFromGUIDAsString: { sig: 'HRESULT InitPropVariantFromGUIDAsString(REFGUID, '
+                                               + 'PROPVARIANT *)',
+        handler: (/** @type {number[]} */ [guid, out])=>{
+            if (!guid)
+            {
+                return E_FAIL;
+            }
+            return recordOf(out, VT.LPWSTR, taskText(guest.guid(guid)));
+        } },
+        InitVariantFromGUIDAsString: { sig: 'HRESULT InitVariantFromGUIDAsString(REFGUID, '
+                                           + 'VARIANT *)',
+        handler: (/** @type {number[]} */ [guid, out])=>{
+            if (!guid)
+            {
+                return E_FAIL;
+            }
+            const made = host.bstr?.(guest.guid(guid)) ?? 0;
+            return recordOf(out, VT.BSTR, made);
+        } },
+        InitPropVariantFromBuffer: { sig: 'HRESULT InitPropVariantFromBuffer(const void *, UINT, '
+                                         + 'PROPVARIANT *)',
+        handler: (/** @type {number[]} */ [data, size, out])=>{
+            const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
+                : guest.snapshot(data, size >>> 0);
+            return recordOf(out, VT.VECTOR | VT.UI1, taskCopy(bytes), bytes.length);
+        } },
+        InitVariantFromBuffer: { sig: 'HRESULT InitVariantFromBuffer(const void *, UINT, '
+                                     + 'VARIANT *)',
+        handler: (/** @type {number[]} */ [data, size, out])=>{
+            const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
+                : guest.snapshot(data, size >>> 0);
+            return recordOf(out, VT.ARRAY | VT.UI1, host.byteArray?.(bytes) ?? 0);
+        } },
+        InitPropVariantFromCLSID: { sig: 'HRESULT InitPropVariantFromCLSID(REFCLSID, '
+                                        + 'PROPVARIANT *)',
+        handler: (/** @type {number[]} */ [clsid, out])=>
             recordOf(out, VT.CLSID, taskCopy(guest.snapshot(clsid, 16))) },
         /**
          * HRESULT InitPropVariantFromStringVector(PCWSTR *strings, ULONG count, PROPVARIANT *):
          * each string copied, the vector a pointer even when it is empty.
          */
-        InitPropVariantFromStringVector: { argBytes: 12,
+        InitPropVariantFromStringVector: {
+            sig: 'HRESULT InitPropVariantFromStringVector(PCWSTR *strings, '
+            + 'ULONG count, PROPVARIANT *)',
             handler: (/** @type {number[]} */ [strings, count, out])=>{
                 const n = count >>> 0;
                 const step = guest.pointerSize;
@@ -645,12 +651,15 @@ export function createPropsysFunctions(host){
                 }
                 copies.forEach((copy, i)=>guest.setPtr(vector + i * step, copy));
                 return recordOf(out, VT.VECTOR | VT.LPWSTR, vector, n);
-            } },
+            },
+        },
         /**
-         * HRESULT InitVariantFromFileTime(const FILETIME *, VARIANT *): a
+         * A
          * FILETIME with no date leaves the VARIANT empty, E_INVALIDARG.
          */
-        InitVariantFromFileTime: { argBytes: 8, handler: (/** @type {number[]} */ [time, out])=>{
+        InitVariantFromFileTime: { sig: 'HRESULT InitVariantFromFileTime(const FILETIME *, '
+                                       + 'VARIANT *)',
+        handler: (/** @type {number[]} */ [time, out])=>{
             /** @param {number | null} date */
             const write = date=>{
                 if (date === null)

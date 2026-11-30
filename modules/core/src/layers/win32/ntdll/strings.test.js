@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { COUNTED_STRING, createCountedStringFunctions } from './strings.js';
 import { STATUS } from './status.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** Where each test puts its descriptors and its characters. */
 const DESTINATION = 0x10;
@@ -276,7 +277,7 @@ test('RtlFreeOemString frees an OEM_STRING as RtlFreeAnsiString frees its twin',
     const host = fakeHost();
     const fns = createCountedStringFunctions(host);
     putDescriptor(host, DESTINATION, { length: 6, maximumLength: 8, buffer: BUFFER });
-    assert.equal(fns.RtlFreeOemString.argBytes, 4);
+    assert.equal(argBytesOf(fns.RtlFreeOemString), 4);
     fns.RtlFreeOemString.handler([DESTINATION]);
     assert.deepEqual(host.released, [BUFFER]);
     assert.deepEqual(descriptorAt(host, DESTINATION), { length: 0, maximumLength: 0, buffer: 0 });
@@ -285,13 +286,13 @@ test('RtlFreeOemString frees an OEM_STRING as RtlFreeAnsiString frees its twin',
 test('argument sizes match what the guest compiled against', ()=>{
     const fns = createCountedStringFunctions(fakeHost());
 
-    assert.equal(fns.RtlInitAnsiString.argBytes, 8);
-    assert.equal(fns.RtlInitString.argBytes, 8);
-    assert.equal(fns.RtlInitUnicodeString.argBytes, 8);
-    assert.equal(fns.RtlAnsiStringToUnicodeString.argBytes, 12);
-    assert.equal(fns.RtlUnicodeStringToAnsiString.argBytes, 12);
-    assert.equal(fns.RtlFreeAnsiString.argBytes, 4);
-    assert.equal(fns.RtlFreeUnicodeString.argBytes, 4);
+    assert.equal(argBytesOf(fns.RtlInitAnsiString), 8);
+    assert.equal(argBytesOf(fns.RtlInitString), 8);
+    assert.equal(argBytesOf(fns.RtlInitUnicodeString), 8);
+    assert.equal(argBytesOf(fns.RtlAnsiStringToUnicodeString), 12);
+    assert.equal(argBytesOf(fns.RtlUnicodeStringToAnsiString), 12);
+    assert.equal(argBytesOf(fns.RtlFreeAnsiString), 4);
+    assert.equal(argBytesOf(fns.RtlFreeUnicodeString), 4);
 });
 
 test('RtlCreateUnicodeString copies into a buffer of its own, terminated, for freeing', ()=>{
@@ -309,7 +310,7 @@ test('RtlCreateUnicodeStringFromAsciiz widens into a buffer of its own, for free
     const host = fakeHost();
     const fns = createCountedStringFunctions(host);
     putAnsi(host, TEXT, 'testlib.dll');
-    assert.equal(fns.RtlCreateUnicodeStringFromAsciiz.argBytes, 8);
+    assert.equal(argBytesOf(fns.RtlCreateUnicodeStringFromAsciiz), 8);
     assert.equal(fns.RtlCreateUnicodeStringFromAsciiz.handler([DESTINATION, TEXT]), 1);
     const made = descriptorAt(host, DESTINATION);
     assert.deepEqual({ ...made, buffer: 0 }, { length: 22, maximumLength: 24, buffer: 0 });

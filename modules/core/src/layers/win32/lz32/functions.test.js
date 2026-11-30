@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createLzFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const OF_READ = 0x0000;
 const OF_CREATE = 0x1000;
@@ -149,6 +150,6 @@ test('LZOpenFileW opens a UTF-16 name as LZOpenFileA does, its OFSTRUCT path in 
 test('every function declares the stack its arguments occupy', ()=>{
     const { fns } = setup({});
     assert.deepEqual(
-        Object.fromEntries(Object.entries(fns).map(([name, entry])=>[name, entry.argBytes])),
+        Object.fromEntries(Object.entries(fns).map(([name, entry])=>[name, argBytesOf(entry)])),
         { LZOpenFileA: 12, LZOpenFileW: 12, LZCopy: 8, LZClose: 4, GetExpandedNameA: 8 });
 });

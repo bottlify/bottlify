@@ -10,6 +10,7 @@ import { createStdioFunctions } from './stdio.js';
 import { createDescriptors, createIoFunctions } from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 // The volume fake lives with the rest of the harness; other layers' tests
 // import it from here.
@@ -112,7 +113,7 @@ test('every entry is cdecl with the argument count it reads', ()=>{
     for (const [name, argBytes] of Object.entries(expected))
     {
         assert.equal(fns[name].convention, 'cdecl', name);
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
     }
 });
 
@@ -229,7 +230,7 @@ test('putchar writes to stdout and getchar reads stdin, through their records', 
 
     assert.equal(fns.getchar.handler([]), -1, 'the console has nothing to type');
     assert.equal(memory.u32(IOB + 12) & 0x10, 0x10, 'and stdin\'s record says it is at its end');
-    assert.deepEqual([fns.getchar.argBytes, fns.putchar.argBytes], [0, 4]);
+    assert.deepEqual([argBytesOf(fns.getchar), argBytesOf(fns.putchar)], [0, 4]);
 });
 
 test('getchar and putchar are EOF before the runtime\'s streams are placed', ()=>{
@@ -1104,7 +1105,7 @@ test('getwchar and putwchar are fgetwc on stdin and fputwc on stdout', ()=>{
     const stdin = IOB;
     fns.freopen.handler([memory.put('C:\\in.txt'), memory.put('r'), stdin]);
     assert.deepEqual([0, 1, 2].map(()=>fns.getwchar.handler([])), [0x61, 0x0a, WEOF]);
-    assert.deepEqual([fns.getwchar.argBytes, fns.putwchar.argBytes], [0, 4]);
+    assert.deepEqual([argBytesOf(fns.getwchar), argBytesOf(fns.putwchar)], [0, 4]);
 });
 
 test('the stream calls are cdecl with the argument count each reads', ()=>{
@@ -1118,7 +1119,7 @@ test('the stream calls are cdecl with the argument count each reads', ()=>{
     };
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.deepEqual([fns[name].convention, fns[name].argBytes], ['cdecl', argBytes], name);
+        assert.deepEqual([fns[name].convention, argBytesOf(fns[name])], ['cdecl', argBytes], name);
     }
 });
 
@@ -1177,7 +1178,7 @@ test('_fsopen and _wfsopen are fopen and _wfopen with a share flag that changes 
     fns.fclose.handler([out]);
     assert.equal(text('C:\\out.txt'), 'hi');
     assert.equal(fns._fsopen.handler([memory.put('C:\\none.txt'), memory.put('r'), 0x40]), 0);
-    assert.deepEqual([fns._fsopen.argBytes, fns._wfsopen.argBytes], [12, 12]);
+    assert.deepEqual([argBytesOf(fns._fsopen), argBytesOf(fns._wfsopen)], [12, 12]);
 });
 
 test('tmpfile opens a new file for update in binary, each its own, removed when it closes', ()=>{

@@ -26,6 +26,7 @@
 
 import { COMMENT_OPCODE, END_TOKEN, MOST_TOKENS, tokensAfter } from '../common/shader-tokens.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const OP_DCL = 31;
 const OP_DEFB = 47;
@@ -158,7 +159,7 @@ export function createShaderSemantics(host){
     const D3DXERR_INVALIDDATA = 0x88760b59;
     /**
      * @param {boolean} output
-     * @returns {{ argBytes: number, handler: (args: number[]) => number }}
+     * @returns {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }}
      */
     const entry = output=>({
         argBytes: 12,
@@ -190,24 +191,20 @@ export function createShaderSemantics(host){
         },
     });
     return {
+        D3DXGetShaderInputSemantics: signed(
+            'HRESULT D3DXGetShaderInputSemantics(const DWORD *pFunction, '
+                + 'D3DXSEMANTIC *pSemantics, UINT *pCount)',
+            entry(false)),
+        D3DXGetShaderOutputSemantics: signed(
+            'HRESULT D3DXGetShaderOutputSemantics(const DWORD *pFunction, '
+                + 'D3DXSEMANTIC *pSemantics, UINT *pCount)',
+            entry(true)),
         /**
-         * HRESULT D3DXGetShaderInputSemantics(const DWORD *pFunction,
-         *     D3DXSEMANTIC *pSemantics, UINT *pCount)
-         */
-        D3DXGetShaderInputSemantics: entry(false),
-        /**
-         * HRESULT D3DXGetShaderOutputSemantics(const DWORD *pFunction,
-         *     D3DXSEMANTIC *pSemantics, UINT *pCount)
-         */
-        D3DXGetShaderOutputSemantics: entry(true),
-        /**
-         * DWORD D3DXGetShaderVersion(const DWORD *pFunction)
-         *
          * The version token, the bytecode's first word, as it stands: it is not
          * checked to be a shader, and a null pointer answers 0 rather than faulting.
          */
         D3DXGetShaderVersion: {
-            argBytes: 4,
+            sig: 'DWORD D3DXGetShaderVersion(const DWORD *pFunction)',
             /** @param {number[]} args */
             handler: ([code])=>(wholeAddress(code) === 0 ? 0 : guest.u32(wholeAddress(code))),
         },

@@ -26,10 +26,9 @@ export function createCrtdllFunctions(crt){
         _fmode_dll: { data: ()=>new Uint8Array(4) },
         _commode_dll: { data: ()=>new Uint8Array(4) },
 
-        /** void __GetMainArgs(int *argc, char ***argv, char ***envp, int expand) */
         __GetMainArgs: {
+            sig: 'void __GetMainArgs(int *argc, char ***argv, char ***envp, int expand)',
             convention: 'cdecl',
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([argc, argv, env, expand])=>
                 crt.__getmainargs.handler([argc, argv, env, expand, 0]),

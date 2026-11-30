@@ -74,7 +74,7 @@ function machine(images, { room = Infinity } = {}){
     const memory = new Uint8Array(0x10000);
     let free = 0x1000;
     let left = room;
-    /** @type {Record<string, { argBytes: number, handler: Function }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */
     const traps = {};
     const calls = createThreadCalls({
         register: (name, fn)=>{

@@ -17,6 +17,7 @@ import {
     pathClose, pathFigure, pathLineTo, pathMoved, widened,
 } from './paths.js';
 import { painted, pens } from './fixtures.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_CAN_NOT_COMPLETE = 1003;
 const ERROR_INVALID_PARAMETER = 87;
@@ -208,11 +209,11 @@ test('the path calls answer as Windows does with no path, an open one and a clos
     for (const name of ['BeginPath', 'EndPath', 'AbortPath', 'CloseFigure', ...calls,
         'PathToRegion'])
     {
-        assert.equal(fns[name].argBytes, 4, name);
+        assert.equal(argBytesOf(fns[name]), 4, name);
         assert.equal(fns[name].handler([0x7777]), 0, `${name}: not a DC`);
     }
-    assert.equal(fns.SelectClipPath.argBytes, 8);
-    assert.equal(fns.GetPath.argBytes, 16);
+    assert.equal(argBytesOf(fns.SelectClipPath), 8);
+    assert.equal(argBytesOf(fns.GetPath), 16);
 });
 
 test('a rectangle in a path runs from its top right corner, its far edges left out', ()=>{
@@ -412,8 +413,8 @@ test('Polygon and PolyPolygon fill by the DC\'s mode and outline with the pen', 
     assert.equal(fns.Polygon.handler([dc, POINTS, 1]), 0, 'one point');
     view.setInt32(COUNTS + 4, 1, true);
     assert.equal(fns.PolyPolygon.handler([dc, POINTS, COUNTS, 2]), 0, 'a polygon of one point');
-    assert.equal(fns.Polygon.argBytes, 12);
-    assert.equal(fns.PolyPolygon.argBytes, 16);
+    assert.equal(argBytesOf(fns.Polygon), 12);
+    assert.equal(argBytesOf(fns.PolyPolygon), 16);
 });
 
 test('PolyPolyline, PolyBezier and AngleArc draw with the pen', ()=>{
@@ -453,9 +454,9 @@ test('PolyPolyline, PolyBezier and AngleArc draw with the pen', ()=>{
     assert.deepEqual([rows(machine)[6][1], rows(machine)[2][6], rows(machine)[9][6]],
         ['b', 'b', '.'], 'the line to its start, and the top half, counterclockwise');
     assert.equal(fns.AngleArc.handler([dc, 6, 6, -1, 0, 0]), 0, 'a negative radius');
-    assert.equal(fns.AngleArc.argBytes, 24);
-    assert.equal(fns.PolyBezier.argBytes, 12);
-    assert.equal(fns.PolyPolyline.argBytes, 16);
+    assert.equal(argBytesOf(fns.AngleArc), 24);
+    assert.equal(argBytesOf(fns.PolyBezier), 12);
+    assert.equal(argBytesOf(fns.PolyPolyline), 16);
 });
 
 test('text drawn into a path adds nothing to it', ()=>{

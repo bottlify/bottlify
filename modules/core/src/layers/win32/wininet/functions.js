@@ -35,6 +35,7 @@ import { createCacheFunctions } from './cache.js';
 import { createFtpFunctions } from './ftp.js';
 import { createRefusals } from '../common/refusal.js';
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -1643,9 +1644,6 @@ export function createWininetFunctions(host){
     };
 
     /**
-     * INTERNET_STATUS_CALLBACK InternetSetStatusCallback(HINTERNET,
-     *     INTERNET_STATUS_CALLBACK lpfnInternetCallback)
-     *
      * Kept, and returned when it is replaced, which is the whole of its
      * contract for a handle that completes its work synchronously. Nothing
      * calls it, and that is correct rather than unfinished: WinInet notifies
@@ -1850,106 +1848,143 @@ export function createWininetFunctions(host){
 
     return {
         /**
-         * HINTERNET InternetOpenA(LPCSTR lpszAgent, DWORD dwAccessType,
-         *                         LPCSTR lpszProxy, LPCSTR lpszProxyBypass,
-         *                         DWORD dwFlags)
-         *
          * The proxy arguments are read and kept but never acted on: whatever
          * reaches the network is the transport's, and a proxy is its business.
          */
         InternetOpenA: {
-            argBytes: 20,
+            sig: 'HINTERNET InternetOpenA(LPCSTR lpszAgent, DWORD dwAccessType, '
+                + 'LPCSTR lpszProxy, LPCSTR lpszProxyBypass, DWORD dwFlags)',
             handler: openSession(readText),
         },
 
-        /** HINTERNET InternetOpenW(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD): InternetOpenA in UTF-16 */
+        /** InternetOpenA in UTF-16 */
         InternetOpenW: {
-            argBytes: 20,
+            sig: 'HINTERNET InternetOpenW(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD)',
             handler: openSession(textW),
         },
 
-        /**
-         * HINTERNET InternetOpenUrlA(HINTERNET hInternet, LPCSTR lpszUrl,
-         *                            LPCSTR lpszHeaders, DWORD dwHeadersLength,
-         *                            DWORD dwFlags, DWORD_PTR dwContext)
-         */
         InternetOpenUrlA: {
-            argBytes: 24,
+            sig: 'HINTERNET InternetOpenUrlA(HINTERNET hInternet, LPCSTR lpszUrl, '
+                + 'LPCSTR lpszHeaders, DWORD dwHeadersLength, DWORD dwFlags, DWORD_PTR dwContext)',
             handler: openUrl(false),
         },
 
-        /** HINTERNET InternetOpenUrlW(...): InternetOpenUrlA in UTF-16 */
+        /** InternetOpenUrlA in UTF-16 */
         InternetOpenUrlW: {
+            sig: 'HINTERNET InternetOpenUrlW(HINTERNET hInternet, LPCSTR lpszUrl, '
+                + 'LPCSTR lpszHeaders, DWORD dwHeadersLength, DWORD dwFlags, '
+                + 'DWORD_PTR dwContext)',
             argBytes: 24,
             handler: openUrl(true),
         },
 
-        /**
-         * HINTERNET InternetConnectA(HINTERNET, LPCSTR lpszServerName,
-         *                            INTERNET_PORT nServerPort, LPCSTR lpszUserName,
-         *                            LPCSTR lpszPassword, DWORD dwService,
-         *                            DWORD dwFlags, DWORD_PTR dwContext)
-         */
-        InternetConnectA: { argBytes: 32, handler: connect(false) },
-        InternetConnectW: { argBytes: 32, handler: connect(true) },
+        InternetConnectA: {
+            sig: 'HINTERNET InternetConnectA(HINTERNET, LPCSTR lpszServerName, '
+                + 'INTERNET_PORT nServerPort, LPCSTR lpszUserName, '
+                + 'LPCSTR lpszPassword, DWORD dwService, DWORD dwFlags, '
+                + 'DWORD_PTR dwContext)',
+            handler: connect(false),
+        },
+        InternetConnectW: {
+            sig: 'HINTERNET InternetConnectW(HINTERNET, LPCSTR lpszServerName, '
+                + 'INTERNET_PORT nServerPort, LPCSTR lpszUserName, '
+                + 'LPCSTR lpszPassword, DWORD dwService, DWORD dwFlags, '
+                + 'DWORD_PTR dwContext)',
+            handler: connect(true),
+        },
+
+        HttpOpenRequestA: {
+            sig: 'HINTERNET HttpOpenRequestA(HINTERNET, LPCSTR lpszVerb, '
+                + 'LPCSTR lpszObjectName, LPCSTR lpszVersion, '
+                + 'LPCSTR lpszReferrer, LPCSTR *lplpszAcceptTypes, '
+                + 'DWORD dwFlags, DWORD_PTR dwContext)',
+            handler: openRequest(false),
+        },
+        HttpOpenRequestW: {
+            sig: 'HINTERNET HttpOpenRequestW(HINTERNET, LPCSTR lpszVerb, '
+                + 'LPCSTR lpszObjectName, LPCSTR lpszVersion, '
+                + 'LPCSTR lpszReferrer, LPCSTR *lplpszAcceptTypes, '
+                + 'DWORD dwFlags, DWORD_PTR dwContext)',
+            handler: openRequest(true),
+        },
 
         /**
-         * HINTERNET HttpOpenRequestA(HINTERNET, LPCSTR lpszVerb, LPCSTR lpszObjectName,
-         *                            LPCSTR lpszVersion, LPCSTR lpszReferrer,
-         *                            LPCSTR *lplpszAcceptTypes, DWORD dwFlags,
-         *                            DWORD_PTR dwContext)
-         */
-        HttpOpenRequestA: { argBytes: 32, handler: openRequest(false) },
-        HttpOpenRequestW: { argBytes: 32, handler: openRequest(true) },
-
-        /**
-         * BOOL HttpSendRequestA(HINTERNET, LPCSTR lpszHeaders, DWORD dwHeadersLength,
-         *                       LPVOID lpOptional, DWORD dwOptionalLength)
-         *
          * A length of -1 means the headers are terminated, which is what a
          * client that has a string rather than a buffer passes; a length of
          * zero with headers is refused in the ANSI form and means "terminated"
          * in the wide one.
          */
-        HttpSendRequestA: { argBytes: 20, handler: sendRequest(false) },
-        HttpSendRequestW: { argBytes: 20, handler: sendRequest(true) },
+        HttpSendRequestA: {
+            sig: 'BOOL HttpSendRequestA(HINTERNET, LPCSTR lpszHeaders, '
+                + 'DWORD dwHeadersLength, LPVOID lpOptional, '
+                + 'DWORD dwOptionalLength)',
+            handler: sendRequest(false),
+        },
+        HttpSendRequestW: {
+            sig: 'BOOL HttpSendRequestW(HINTERNET, LPCSTR lpszHeaders, '
+                + 'DWORD dwHeadersLength, LPVOID lpOptional, '
+                + 'DWORD dwOptionalLength)',
+            handler: sendRequest(true),
+        },
+
+        HttpSendRequestExA: {
+            sig: 'BOOL HttpSendRequestExA(HINTERNET, '
+                + 'LPINTERNET_BUFFERSA lpBuffersIn, '
+                + 'LPINTERNET_BUFFERSA lpBuffersOut, DWORD, DWORD_PTR)',
+            handler: sendRequestEx(false),
+        },
+        HttpSendRequestExW: {
+            sig: 'BOOL HttpSendRequestExW(HINTERNET, '
+                + 'LPINTERNET_BUFFERSA lpBuffersIn, '
+                + 'LPINTERNET_BUFFERSA lpBuffersOut, DWORD, DWORD_PTR)',
+            handler: sendRequestEx(true),
+        },
+
+        HttpEndRequestA: {
+            sig: 'BOOL HttpEndRequest(HINTERNET, LPINTERNET_BUFFERS lpBuffersOut, '
+                + 'DWORD, DWORD_PTR)',
+            handler: endRequest,
+        },
+        HttpEndRequestW: {
+            sig: 'BOOL HttpEndRequestW(HINTERNET, '
+                + 'LPINTERNET_BUFFERS lpBuffersOut, DWORD, DWORD_PTR)',
+            handler: endRequest,
+        },
+
+        HttpAddRequestHeadersA: {
+            sig: 'BOOL HttpAddRequestHeaders(HINTERNET, '
+                + 'LPCTSTR lpszHeaders, DWORD dwHeadersLength, '
+                + 'DWORD dwModifiers)',
+            handler: addRequestHeaders(false),
+        },
+        HttpAddRequestHeadersW: {
+            sig: 'BOOL HttpAddRequestHeadersW(HINTERNET, '
+                + 'LPCTSTR lpszHeaders, DWORD dwHeadersLength, '
+                + 'DWORD dwModifiers)',
+            handler: addRequestHeaders(true),
+        },
+
+        HttpQueryInfoA: {
+            sig: 'BOOL HttpQueryInfoA(HINTERNET, DWORD dwInfoLevel, '
+                + 'LPVOID lpBuffer, LPDWORD lpdwBufferLength, LPDWORD lpdwIndex)',
+            handler: queryInfo(false),
+        },
+
+        /** HttpQueryInfoA, its text in UTF-16 */
+        HttpQueryInfoW: {
+            sig: 'BOOL HttpQueryInfoW(HINTERNET, DWORD dwInfoLevel, '
+            + 'LPVOID lpBuffer, LPDWORD lpdwBufferLength, LPDWORD lpdwIndex)',
+            argBytes: 20,
+            handler: queryInfo(true),
+        },
 
         /**
-         * BOOL HttpSendRequestExA(HINTERNET, LPINTERNET_BUFFERSA lpBuffersIn,
-         *                         LPINTERNET_BUFFERSA lpBuffersOut, DWORD, DWORD_PTR)
-         */
-        HttpSendRequestExA: { argBytes: 20, handler: sendRequestEx(false) },
-        HttpSendRequestExW: { argBytes: 20, handler: sendRequestEx(true) },
-
-        /** BOOL HttpEndRequest(HINTERNET, LPINTERNET_BUFFERS lpBuffersOut, DWORD, DWORD_PTR) */
-        HttpEndRequestA: { argBytes: 16, handler: endRequest },
-        HttpEndRequestW: { argBytes: 16, handler: endRequest },
-
-        /**
-         * BOOL HttpAddRequestHeaders(HINTERNET, LPCTSTR lpszHeaders,
-         *                            DWORD dwHeadersLength, DWORD dwModifiers)
-         */
-        HttpAddRequestHeadersA: { argBytes: 16, handler: addRequestHeaders(false) },
-        HttpAddRequestHeadersW: { argBytes: 16, handler: addRequestHeaders(true) },
-
-        /**
-         * BOOL HttpQueryInfoA(HINTERNET, DWORD dwInfoLevel, LPVOID lpBuffer,
-         *                     LPDWORD lpdwBufferLength, LPDWORD lpdwIndex)
-         */
-        HttpQueryInfoA: { argBytes: 20, handler: queryInfo(false) },
-
-        /** BOOL HttpQueryInfoW(...): HttpQueryInfoA, its text in UTF-16 */
-        HttpQueryInfoW: { argBytes: 20, handler: queryInfo(true) },
-
-        /**
-         * BOOL InternetReadFile(HINTERNET, LPVOID lpBuffer, DWORD dwNumberOfBytesToRead,
-         *                       LPDWORD lpdwNumberOfBytesRead)
-         *
          * End of the body is zero bytes and success, not a failure: that is how
          * a client's read loop terminates.
          */
         InternetReadFile: {
-            argBytes: 16,
+            sig: 'BOOL InternetReadFile(HINTERNET, LPVOID lpBuffer, DWORD dwNumberOfBytesToRead, '
+                + 'LPDWORD lpdwNumberOfBytesRead)',
             /** @param {number[]} args */
             handler: ([handle, buffer, wanted, readPointer])=>{
                 const request = resolve(handle, 'request');
@@ -1964,16 +1999,14 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * BOOL InternetReadFileExA(HINTERNET, LPINTERNET_BUFFERSA lpBuffersOut,
-         *                          DWORD dwFlags, DWORD_PTR dwContext)
-         *
          * The same read, through a structure rather than three arguments. What
          * makes it worth its own entry is that the structure carries the answer
          * as well as the request: dwBufferLength is the capacity going in and
          * the count coming out.
          */
         InternetReadFileExA: {
-            argBytes: 16,
+            sig: 'BOOL InternetReadFileExA(HINTERNET, LPINTERNET_BUFFERSA lpBuffersOut, '
+                + 'DWORD dwFlags, DWORD_PTR dwContext)',
             /** @param {number[]} args */
             handler: ([handle, buffers])=>{
                 if (buffers === 0)
@@ -1998,15 +2031,13 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * BOOL InternetQueryDataAvailable(HINTERNET, LPDWORD lpdwNumberOfBytesAvailable,
-         *                                 DWORD dwFlags, DWORD_PTR dwContext)
-         *
          * Everything arrived with the response, so what is available is what
          * has not been read. A request with no response, or read from a
          * position past its end, is in no state to say.
          */
         InternetQueryDataAvailable: {
-            argBytes: 16,
+            sig: 'BOOL InternetQueryDataAvailable(HINTERNET, LPDWORD lpdwNumberOfBytesAvailable, '
+                + 'DWORD dwFlags, DWORD_PTR dwContext)',
             /** @param {number[]} args */
             handler: ([handle, available])=>{
                 const request = requestOf(handle);
@@ -2030,9 +2061,6 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * DWORD InternetSetFilePointer(HINTERNET, LONG lDistanceToMove,
-         *   PVOID pReserved, DWORD dwMoveMethod, DWORD_PTR dwContext)
-         *
          * Moves the read position in a response that is kept -- one whose
          * request was not opened with NO_CACHE_WRITE. FILE_BEGIN takes the
          * distance as written, even past the end; the other two refuse to land
@@ -2040,7 +2068,8 @@ export function createWininetFunctions(host){
          * last error on success, since a position of 0xFFFFFFFF is legal.
          */
         InternetSetFilePointer: {
-            argBytes: 20,
+            sig: 'DWORD InternetSetFilePointer(HINTERNET, LONG lDistanceToMove, PVOID pReserved, '
+                + 'DWORD dwMoveMethod, DWORD_PTR dwContext)',
             /** @param {number[]} args */
             handler: ([handle, distance, , method])=>{
                 const INVALID_SET_FILE_POINTER = 0xffffffff;
@@ -2078,15 +2107,13 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * BOOL InternetWriteFile(HINTERNET, LPCVOID lpBuffer,
-         *   DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)
-         *
          * The body of a request begun by HttpSendRequestEx, kept until
          * HttpEndRequest sends it all. A request not begun that way has no
          * body to add to.
          */
         InternetWriteFile: {
-            argBytes: 16,
+            sig: 'BOOL InternetWriteFile(HINTERNET, LPCVOID lpBuffer, '
+                + 'DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)',
             /** @param {number[]} args */
             handler: ([handle, buffer, count, written])=>{
                 const request = requestOf(handle);
@@ -2108,45 +2135,82 @@ export function createWininetFunctions(host){
             },
         },
 
-        /**
-         * BOOL InternetCrackUrlA(LPCSTR lpszUrl, DWORD dwUrlLength, DWORD dwFlags,
-         *                        LPURL_COMPONENTSA lpUrlComponents)
-         */
-        InternetCrackUrlA: { argBytes: 16, handler: crack(false) },
-        InternetCrackUrlW: { argBytes: 16, handler: crack(true) },
+        InternetCrackUrlA: {
+            sig: 'BOOL InternetCrackUrlA(LPCSTR lpszUrl, DWORD dwUrlLength, '
+                + 'DWORD dwFlags, LPURL_COMPONENTSA lpUrlComponents)',
+            handler: crack(false),
+        },
+        InternetCrackUrlW: {
+            sig: 'BOOL InternetCrackUrlW(LPCSTR lpszUrl, DWORD dwUrlLength, '
+                + 'DWORD dwFlags, LPURL_COMPONENTSA lpUrlComponents)',
+            handler: crack(true),
+        },
 
-        /**
-         * BOOL InternetCreateUrlA(LPURL_COMPONENTSA, DWORD dwFlags, LPSTR lpszUrl,
-         *                         LPDWORD lpdwUrlLength)
-         */
-        InternetCreateUrlA: { argBytes: 16, handler: create(false) },
-        InternetCreateUrlW: { argBytes: 16, handler: create(true) },
+        InternetCreateUrlA: {
+            sig: 'BOOL InternetCreateUrlA(LPURL_COMPONENTSA, DWORD dwFlags, '
+                + 'LPSTR lpszUrl, LPDWORD lpdwUrlLength)',
+            handler: create(false),
+        },
+        InternetCreateUrlW: {
+            sig: 'BOOL InternetCreateUrlW(LPURL_COMPONENTSA, DWORD dwFlags, '
+                + 'LPSTR lpszUrl, LPDWORD lpdwUrlLength)',
+            handler: create(true),
+        },
 
-        /**
-         * BOOL InternetCanonicalizeUrlA(LPCSTR lpszUrl, LPSTR lpszBuffer,
-         *                               LPDWORD lpdwBufferLength, DWORD dwFlags)
-         */
-        InternetCanonicalizeUrlA: { argBytes: 16, handler: canonicalize(false) },
-        InternetCanonicalizeUrlW: { argBytes: 16, handler: canonicalize(true) },
+        InternetCanonicalizeUrlA: {
+            sig: 'BOOL InternetCanonicalizeUrlA(LPCSTR lpszUrl, '
+                + 'LPSTR lpszBuffer, LPDWORD lpdwBufferLength, '
+                + 'DWORD dwFlags)',
+            handler: canonicalize(false),
+        },
+        InternetCanonicalizeUrlW: {
+            sig: 'BOOL InternetCanonicalizeUrlW(LPCSTR lpszUrl, '
+                + 'LPSTR lpszBuffer, LPDWORD lpdwBufferLength, '
+                + 'DWORD dwFlags)',
+            handler: canonicalize(true),
+        },
 
-        /** BOOL InternetQueryOption(HINTERNET, DWORD dwOption, LPVOID, LPDWORD) */
-        InternetQueryOptionA: { argBytes: 16, handler: queryOption(false) },
-        InternetQueryOptionW: { argBytes: 16, handler: queryOption(true) },
+        InternetQueryOptionA: {
+            sig: 'BOOL InternetQueryOption(HINTERNET, DWORD dwOption, '
+                + 'LPVOID, LPDWORD)',
+            handler: queryOption(false),
+        },
+        InternetQueryOptionW: {
+            sig: 'BOOL InternetQueryOptionW(HINTERNET, DWORD dwOption, '
+                + 'LPVOID, LPDWORD)',
+            handler: queryOption(true),
+        },
 
-        /** BOOL InternetSetOption(HINTERNET, DWORD dwOption, LPVOID, DWORD) */
-        InternetSetOptionA: { argBytes: 16, handler: setOption(false) },
-        InternetSetOptionW: { argBytes: 16, handler: setOption(true) },
-        /** BOOL InternetSetOptionEx(HINTERNET, DWORD, LPVOID, DWORD, DWORD dwFlags) */
-        InternetSetOptionExA: { argBytes: 20, handler: setOption(false) },
-        InternetSetOptionExW: { argBytes: 20, handler: setOption(true) },
+        InternetSetOptionA: {
+            sig: 'BOOL InternetSetOption(HINTERNET, DWORD dwOption, LPVOID, '
+                + 'DWORD)',
+            handler: setOption(false),
+        },
+        InternetSetOptionW: {
+            sig: 'BOOL InternetSetOptionW(HINTERNET, DWORD dwOption, LPVOID, '
+                + 'DWORD)',
+            handler: setOption(true),
+        },
+        InternetSetOptionExA: {
+            sig: 'BOOL InternetSetOptionEx(HINTERNET, DWORD, LPVOID, DWORD, '
+                + 'DWORD dwFlags)',
+            handler: setOption(false),
+        },
+        InternetSetOptionExW: {
+            sig: 'BOOL InternetSetOptionExW(HINTERNET, DWORD, LPVOID, DWORD, '
+                + 'DWORD dwFlags)',
+            handler: setOption(true),
+        },
 
-        InternetSetStatusCallback: setStatusCallback,
+        InternetSetStatusCallback: signed(
+            'INTERNET_STATUS_CALLBACK InternetSetStatusCallback(HINTERNET, '
+                + 'INTERNET_STATUS_CALLBACK lpfnInternetCallback)',
+            setStatusCallback),
         InternetSetStatusCallbackA: setStatusCallback,
         InternetSetStatusCallbackW: setStatusCallback,
 
-        /** BOOL InternetGetConnectedState(LPDWORD lpdwFlags, DWORD dwReserved) */
         InternetGetConnectedState: {
-            argBytes: 8,
+            sig: 'BOOL InternetGetConnectedState(LPDWORD lpdwFlags, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([flagsPointer])=>{
                 writeDwordIf(flagsPointer, connectedFlags());
@@ -2155,63 +2219,99 @@ export function createWininetFunctions(host){
             },
         },
 
-        /**
-         * BOOL InternetGetConnectedStateEx(LPDWORD lpdwFlags, LPTSTR lpszConnectionName,
-         *   DWORD dwNameLen, DWORD dwReserved): exported as the ANSI form too.
-         */
-        InternetGetConnectedStateEx: { argBytes: 16, handler: connectedStateEx(false) },
-        InternetGetConnectedStateExA: { argBytes: 16, handler: connectedStateEx(false) },
-        InternetGetConnectedStateExW: { argBytes: 16, handler: connectedStateEx(true) },
+        /** Exported as the ANSI form too. */
+        InternetGetConnectedStateEx: {
+            sig: 'BOOL InternetGetConnectedStateEx(LPDWORD lpdwFlags, '
+                + 'LPTSTR lpszConnectionName, DWORD dwNameLen, '
+                + 'DWORD dwReserved)',
+            handler: connectedStateEx(false),
+        },
+        InternetGetConnectedStateExA: {
+            sig: 'BOOL InternetGetConnectedStateEx(LPDWORD lpdwFlags, '
+                + 'LPTSTR lpszConnectionName, DWORD dwNameLen, '
+                + 'DWORD dwReserved)',
+            handler: connectedStateEx(false),
+        },
+        InternetGetConnectedStateExW: {
+            sig: 'BOOL InternetGetConnectedStateEx(LPDWORD lpdwFlags, '
+                + 'LPTSTR lpszConnectionName, DWORD dwNameLen, '
+                + 'DWORD dwReserved)',
+            handler: connectedStateEx(true),
+        },
 
         /**
-         * BOOL InternetCheckConnection(LPCTSTR lpszUrl, DWORD dwFlags, DWORD dwReserved)
-         *
          * Whether the URL's server can be reached. No URL asks the server
          * database, which holds nothing here; a URL with no host names no
          * server. Either way, and offline, ERROR_NOT_CONNECTED.
          */
-        InternetCheckConnectionA: { argBytes: 12, handler: checkConnection(false) },
-        InternetCheckConnectionW: { argBytes: 12, handler: checkConnection(true) },
+        InternetCheckConnectionA: {
+            sig: 'BOOL InternetCheckConnection(LPCTSTR lpszUrl, '
+                + 'DWORD dwFlags, DWORD dwReserved)',
+            handler: checkConnection(false),
+        },
+        InternetCheckConnectionW: {
+            sig: 'BOOL InternetCheckConnectionW(LPCTSTR lpszUrl, '
+                + 'DWORD dwFlags, DWORD dwReserved)',
+            handler: checkConnection(true),
+        },
 
         /**
-         * DWORD InternetAttemptConnect(DWORD dwReserved)
-         *
          * The connection is the transport, so there is one to attempt only
          * when there is a transport. Answers with its error, not the last one.
          */
         InternetAttemptConnect: {
-            argBytes: 4,
+            sig: 'DWORD InternetAttemptConnect(DWORD dwReserved)',
             handler: ()=>(online() ? ERROR_SUCCESS : ERROR_INTERNET_CANNOT_CONNECT),
         },
 
-        /** BOOL InternetAutodial(DWORD dwFlags, HWND hwndParent): nothing to dial, only to have */
+        /** Nothing to dial, only to have */
         InternetAutodial: {
-            argBytes: 8,
+            sig: 'BOOL InternetAutodial(DWORD dwFlags, HWND hwndParent)',
             handler: ()=>(online() ? TRUE : fail(ERROR_INTERNET_CANNOT_CONNECT)),
         },
 
         /**
-         * BOOL InternetGoOnlineW(LPCWSTR lpszURL, HWND hwndParent, DWORD dwFlags)
-         *
          * Online already, it is; offline, the dialog that would offer to
          * connect has nothing to connect with.
          */
         InternetGoOnlineW: {
-            argBytes: 12,
+            sig: 'BOOL InternetGoOnlineW(LPCWSTR lpszURL, HWND hwndParent, DWORD dwFlags)',
             handler: ()=>(online() ? TRUE : fail(ERROR_INTERNET_CANNOT_CONNECT)),
         },
 
-        /** DWORD InternetErrorDlg(HWND, HINTERNET, DWORD dwError, DWORD dwFlags, LPVOID *) */
-        InternetErrorDlg: { argBytes: 20, handler: errorDialog },
+        InternetErrorDlg: {
+            sig: 'DWORD InternetErrorDlg(HWND, HINTERNET, DWORD dwError, '
+                + 'DWORD dwFlags, LPVOID *)',
+            handler: errorDialog,
+        },
 
-        /** BOOL InternetGetLastResponseInfo(LPDWORD lpdwError, LPTSTR, LPDWORD lpdwBufferLength) */
-        InternetGetLastResponseInfoA: { argBytes: 12, handler: lastResponseInfo(false) },
-        InternetGetLastResponseInfoW: { argBytes: 12, handler: lastResponseInfo(true) },
+        InternetGetLastResponseInfoA: {
+            sig: 'BOOL InternetGetLastResponseInfo(LPDWORD lpdwError, '
+                + 'LPTSTR, LPDWORD lpdwBufferLength)',
+            handler: lastResponseInfo(false),
+        },
+        InternetGetLastResponseInfoW: {
+            sig: 'BOOL InternetGetLastResponseInfoW(LPDWORD lpdwError, '
+                + 'LPTSTR, LPDWORD lpdwBufferLength)',
+            handler: lastResponseInfo(true),
+        },
 
-        /** BOOL InternetTimeToSystemTime(LPCTSTR, SYSTEMTIME *, DWORD): exported bare too */
-        InternetTimeToSystemTime: { argBytes: 12, handler: timeToSystemTime(false) },
-        InternetTimeToSystemTimeA: { argBytes: 12, handler: timeToSystemTime(false) },
-        InternetTimeToSystemTimeW: { argBytes: 12, handler: timeToSystemTime(true) },
+        /** Exported bare too */
+        InternetTimeToSystemTime: {
+            sig: 'BOOL InternetTimeToSystemTime(LPCTSTR, SYSTEMTIME *, '
+                + 'DWORD)',
+            handler: timeToSystemTime(false),
+        },
+        InternetTimeToSystemTimeA: {
+            sig: 'BOOL InternetTimeToSystemTime(LPCTSTR, SYSTEMTIME *, '
+                + 'DWORD)',
+            handler: timeToSystemTime(false),
+        },
+        InternetTimeToSystemTimeW: {
+            sig: 'BOOL InternetTimeToSystemTime(LPCTSTR, SYSTEMTIME *, '
+                + 'DWORD)',
+            handler: timeToSystemTime(true),
+        },
 
         InternetGetCookieA: { argBytes: 16, handler: getCookie(false) },
         InternetGetCookieW: { argBytes: 16, handler: getCookie(true) },
@@ -2219,14 +2319,12 @@ export function createWininetFunctions(host){
         InternetSetCookieW: { argBytes: 12, handler: setCookie(true) },
 
         /**
-         * BOOL InternetSetPerSiteCookieDecisionW(LPCWSTR pchHostName, DWORD dwDecision)
-         *
          * Kept for the run, by host; COOKIE_STATE_UNKNOWN forgets the site.
          * The decisions are a record for the program to read back: what the
          * jar accepts does not change with them.
          */
         InternetSetPerSiteCookieDecisionW: {
-            argBytes: 8,
+            sig: 'BOOL InternetSetPerSiteCookieDecisionW(LPCWSTR pchHostName, DWORD dwDecision)',
             /** @param {number[]} args */
             handler: ([site, decision])=>{
                 if (site === 0 || (decision >>> 0) > COOKIE_STATE_REJECT)
@@ -2247,13 +2345,11 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * BOOL InternetGetPerSiteCookieDecisionW(LPCWSTR pchHostName, ULONG *pResult)
-         *
          * FALSE for a site with no decision, which is all MSDN promises; the
          * last error is not part of that answer.
          */
         InternetGetPerSiteCookieDecisionW: {
-            argBytes: 8,
+            sig: 'BOOL InternetGetPerSiteCookieDecisionW(LPCWSTR pchHostName, ULONG *pResult)',
             /** @param {number[]} args */
             handler: ([site, result])=>{
                 if (site === 0 || result === 0)
@@ -2271,14 +2367,12 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * BOOL InternetEnumPerSiteCookieDecisionW(LPWSTR pszSiteName,
-         *   ULONG *pcSiteNameSize, ULONG *pdwDecision, ULONG dwIndex)
-         *
          * The decisions in the order they were made; the name's room is in
          * characters with the terminator.
          */
         InternetEnumPerSiteCookieDecisionW: {
-            argBytes: 16,
+            sig: 'BOOL InternetEnumPerSiteCookieDecisionW(LPWSTR pszSiteName, '
+                + 'ULONG *pcSiteNameSize, ULONG *pdwDecision, ULONG dwIndex)',
             /** @param {number[]} args */
             handler: ([name, sizePointer, decision, index])=>{
                 if (sizePointer === 0 || decision === 0)
@@ -2303,9 +2397,8 @@ export function createWininetFunctions(host){
             },
         },
 
-        /** BOOL InternetClearAllPerSiteCookieDecisions(void) */
         InternetClearAllPerSiteCookieDecisions: {
-            argBytes: 0,
+            sig: 'BOOL InternetClearAllPerSiteCookieDecisions(void)',
             handler: ()=>{
                 cookieDecisions.clear();
                 return TRUE;
@@ -2313,57 +2406,54 @@ export function createWininetFunctions(host){
         },
 
         /**
-         * DWORD PrivacySetZonePreferenceW(DWORD dwZone, DWORD dwType,
-         *   DWORD dwTemplate, LPCWSTR pszPreference)
-         *
          * Accepted for the five zones and the two party types. No cookie the
          * jar holds is judged by zone, so there is nothing for it to change.
          */
         PrivacySetZonePreferenceW: {
-            argBytes: 16,
+            sig: 'DWORD PrivacySetZonePreferenceW(DWORD dwZone, DWORD dwType, DWORD dwTemplate, '
+                + 'LPCWSTR pszPreference)',
             /** @param {number[]} args */
             handler: ([zone, type])=>((zone >>> 0) > 4 || (type >>> 0) > 1
                 ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS),
         },
 
         /**
-         * DWORD InternetConfirmZoneCrossingW(HWND, LPWSTR szUrlPrev,
-         *   LPWSTR szUrlNew, BOOL bPost)
-         *
          * The warning about crossing between http and https is a setting, and
          * a machine with no dialog to show it on has it switched off: the
          * crossing is allowed.
          */
-        InternetConfirmZoneCrossingW: { argBytes: 16, handler: ()=>ERROR_SUCCESS },
+        InternetConfirmZoneCrossingW: {
+            sig: 'DWORD InternetConfirmZoneCrossingW(HWND, '
+                + 'LPWSTR szUrlPrev, LPWSTR szUrlNew, BOOL bPost)',
+            handler: ()=>ERROR_SUCCESS,
+        },
 
         /**
-         * BOOL InternetShowSecurityInfoByURLW(LPWSTR lpszURL, HWND hwndParent)
-         *
          * Shows the certificate a secure connection to the URL presented. The
          * transport's connections are not ours to inspect, so no certificate
          * is known for any URL.
          */
-        InternetShowSecurityInfoByURLW: refuse('InternetShowSecurityInfoByURLW', {
-            argBytes: 8, answer: FALSE, lastError: ERROR_INTERNET_ITEM_NOT_FOUND,
-            why: 'no server certificate is known here',
-        }),
+        InternetShowSecurityInfoByURLW: signed(
+            'BOOL InternetShowSecurityInfoByURLW(LPWSTR lpszURL, '
+                + 'HWND hwndParent)',
+            refuse('InternetShowSecurityInfoByURLW', {
+                argBytes: 8, answer: FALSE, lastError: ERROR_INTERNET_ITEM_NOT_FOUND,
+                why: 'no server certificate is known here',
+            })),
+
+        /** Proxy discovery is the transport's; there is nothing here to load. */
+        InternetInitializeAutoProxyDll: {
+            sig: 'BOOL InternetInitializeAutoProxyDll(DWORD dwReserved)',
+            handler: ()=>TRUE,
+        },
 
         /**
-         * BOOL InternetInitializeAutoProxyDll(DWORD dwReserved)
-         *
-         * Proxy discovery is the transport's; there is nothing here to load.
-         */
-        InternetInitializeAutoProxyDll: { argBytes: 4, handler: ()=>TRUE },
-
-        /**
-         * BOOL InternetCloseHandle(HINTERNET)
-         *
          * Takes the subtree with it. A connection whose session is gone cannot
          * be used to make a request, so leaving it reachable would let a client
          * build one and find out only later.
          */
         InternetCloseHandle: {
-            argBytes: 4,
+            sig: 'BOOL InternetCloseHandle(HINTERNET)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const target = handle >>> 0;

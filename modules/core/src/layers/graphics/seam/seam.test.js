@@ -28,6 +28,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { createOpengl } from '../opengl/exports.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
@@ -113,7 +114,7 @@ function machine(){
         argBytesOf(pointer, slot){
             const table = memory.readU32(pointer);
             const trap = memory.readU32(table + slot * 4);
-            return registered.get(trap).fn.argBytes;
+            return argBytesOf(registered.get(trap).fn);
         },
 
         /** @param {number} at @param {string} guid */
@@ -162,7 +163,7 @@ test('a program reaches Direct3D through a library, not by asking for an object'
         ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'D3D8.dll', 'D3D9.dll', 'D3DCOMPILER_47.dll',
             'D3DCompiler_43.dll', 'DDRAW.dll', 'DXGI.dll', 'GLU32.dll', 'OPENGL32.dll',
             'vulkan-1.dll']);
-    assert.equal(libraries.libraries['D3D8.dll'].Direct3DCreate8.argBytes, 4,
+    assert.equal(argBytesOf(libraries.libraries['D3D8.dll'].Direct3DCreate8), 4,
         'one argument, the SDK version');
 });
 
@@ -219,7 +220,7 @@ test('Direct3DCreate9Ex hands its object back through a pointer, and says when t
                 screen: ()=>({ width: 800, height: 600, bitsPerPixel: 32 }),
             });
             const entry = libraries['D3D9.dll'].Direct3DCreate9Ex;
-            assert.equal(entry.argBytes, 8);
+            assert.equal(argBytesOf(entry), 8);
             box.memory.writeU32(0x6000, 0xdeadbeef);
             assert.equal(entry.handler([32, 0]) >>> 0, 0x8876086c, 'D3DERR_INVALIDCALL');
             const hr = entry.handler([32, 0x6000]) >>> 0;
@@ -452,10 +453,11 @@ test('OPENGL32 is bound entirely, and nothing is made until a program calls it',
     });
 
     const table = seam.libraries['OPENGL32.dll'];
-    assert.equal(table.glViewport.argBytes, 16, 'four words');
-    assert.equal(table.glOrtho.argBytes, 48, 'six doubles, which is twelve words');
-    assert.equal(table.glVertex3f.argBytes, 12);
-    assert.equal(table.glVertex3d.argBytes, 24, 'the same call in doubles takes twice the stack');
+    assert.equal(argBytesOf(table.glViewport), 16, 'four words');
+    assert.equal(argBytesOf(table.glOrtho), 48, 'six doubles, which is twelve words');
+    assert.equal(argBytesOf(table.glVertex3f), 12);
+    assert.equal(argBytesOf(table.glVertex3d), 24,
+        'the same call in doubles takes twice the stack');
     assert.equal(table.SetPixelFormat, undefined, 'that one is GDI32\'s export, not this one\'s');
     assert.deepEqual(made, [], 'nothing was built merely by assembling the table');
 
@@ -799,7 +801,7 @@ test('Direct3D 8 validates a shader by its version token, and never has messages
     assert.equal(d3d8.ValidatePixelShader.handler([code, 0, 0, 0]), 0);
     box.memory.writeU32(code, 0xffff0200);
     assert.equal(d3d8.ValidatePixelShader.handler([code, 0, 0, 0]), E_FAIL);
-    assert.equal(d3d8.ValidatePixelShader.argBytes, 16);
+    assert.equal(argBytesOf(d3d8.ValidatePixelShader), 16);
     // No code is refused, and the errors pointer is left (Wine's d3d8
     // test_validate_ps); a vertex shader's gets a string.
     const untouched = 0x9400;
@@ -813,7 +815,7 @@ test('Direct3DShaderValidatorCreate9 hands out a validator that answers the stre
     // with no check: a null pointer there was a call to address zero.
     const { box, libraries } = seamed();
     const entry = libraries.libraries['D3D9.dll'].Direct3DShaderValidatorCreate9;
-    assert.equal(entry.argBytes, 0);
+    assert.equal(argBytesOf(entry), 0);
     const validator = entry.handler([]);
     assert.notEqual(validator, 0);
     // Begin(callback, context, arg3), Instruction(file, line, tokens, count), End().
@@ -842,7 +844,7 @@ test('D3D9.dll\'s profiler markers and DebugSetMute are there for a program buil
     assert.equal(d3d9.D3DPERF_QueryRepeatFrame.handler([]), 0);
     assert.deepEqual(['D3DPERF_BeginEvent', 'D3DPERF_EndEvent', 'D3DPERF_SetMarker',
         'D3DPERF_SetRegion', 'D3DPERF_SetOptions', 'DebugSetMute']
-        .map(name=>d3d9[name].argBytes), [8, 0, 8, 8, 4, 0]);
+        .map(name=>argBytesOf(d3d9[name])), [8, 0, 8, 8, 4, 0]);
 });
 
 test('D3D8.dll\'s DebugSetMute is there, a call that does nothing', ()=>{
@@ -850,7 +852,7 @@ test('D3D8.dll\'s DebugSetMute is there, a call that does nothing', ()=>{
     // GetProcAddress for it and calls it whatever the runtime is.
     const { libraries } = seamed();
     const entry = libraries.libraries['D3D8.dll'].DebugSetMute;
-    assert.equal(entry.argBytes, 0);
+    assert.equal(argBytesOf(entry), 0);
     assert.equal(entry.handler([]), 0);
 });
 

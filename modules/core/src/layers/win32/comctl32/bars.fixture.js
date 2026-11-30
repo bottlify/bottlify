@@ -274,7 +274,7 @@ export function setupBars(gdiEngine){
             }
         },
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (fns));
     /** @param {number[]} args @returns {any} */
     const send = args=>table.SendMessageA.handler(args);

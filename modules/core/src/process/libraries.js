@@ -75,7 +75,7 @@ export function describeEvent(payload){
  *
  * @param {string | null} name
  * @param {{ own: boolean, cdeclLibrary: boolean }} library
- * @returns {{ returns: boolean, argBytes: number }}
+ * @returns {{ returns: boolean, argBytes?: number, sig?: string }}
  */
 export function missingImportCall(name, { own, cdeclLibrary }){
     const mangled = name === null ? null : mangledCall(name);
@@ -127,7 +127,7 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  *     ...args: any[]) => void } | Record<string, any>} deps.journal
  *        The log's api; its `write` is what keeps a record of a call.
  * @param {(dll: string, name: string | null) => { own: boolean,
- *     returns: boolean, argBytes: number }} deps.classify
+ *     returns: boolean, argBytes?: number, sig?: string }} deps.classify
  *        What the library and the decoration say about the call.
  * @param {(label: string, frame: any) => number} deps.fault
  *        The non-returning branch: raise the fault, hold the thread, answer

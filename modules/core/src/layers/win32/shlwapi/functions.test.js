@@ -13,6 +13,7 @@ import { createRegistryFunctions } from '../advapi32/functions.js';
 import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const AT = 0x100;
 
@@ -377,15 +378,15 @@ test('a colour goes to hue, luminance and saturation on 0..240 and back', ()=>{
 
 test('each declares the arguments it pops', ()=>{
     const { fns } = machine();
-    const table = /** @type {Record<string, { argBytes: number }>} */ (
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string }>} */ (
         /** @type {unknown} */ (fns));
     for (const name of ['PathFindExtensionA', 'PathFindFileNameA', 'PathStripToRootA',
         'PathIsUNCA'])
     {
-        assert.equal(table[name].argBytes, 4, name);
+        assert.equal(argBytesOf(table[name]), 4, name);
     }
     assert.deepEqual(['PathCombineA', 'PathCombineW', 'PathMatchSpecA', 'PathMatchSpecW',
-        'ColorHLSToRGB', 'ColorRGBToHLS'].map(name=>table[name]?.argBytes),
+        'ColorHLSToRGB', 'ColorRGBToHLS'].map(name=>argBytesOf(table[name])),
     [12, 12, 8, 8, 12, 16]);
 });
 
@@ -490,7 +491,7 @@ test('SHDeleteKey takes a key and everything beneath it', ()=>{
     m.registry.RegCloseKey.handler([m.create('Software\\Wide\\Child')]);
     assert.equal(m.fns.SHDeleteKeyW.handler([HKEY_CURRENT_USER, m.wide('Software\\Wide')]), 0);
     assert.equal(m.exists('Software\\Wide'), false);
-    assert.equal(m.fns.SHDeleteKeyA.argBytes, 8);
+    assert.equal(argBytesOf(m.fns.SHDeleteKeyA), 8);
 });
 
 test('SHDeleteEmptyKey takes a key only with no subkeys and no values', ()=>{
@@ -531,7 +532,7 @@ test('SHDeleteValue takes one value of a subkey', ()=>{
         m.wide('two')]), 0);
     assert.equal(m.fns.SHDeleteValueA.handler([HKEY_CURRENT_USER, m.str('Software\\Nowhere'),
         m.str('one')]), ERROR_FILE_NOT_FOUND);
-    assert.equal(m.fns.SHDeleteValueA.argBytes, 12);
+    assert.equal(argBytesOf(m.fns.SHDeleteValueA), 12);
 });
 
 test('without a registry the helpers say so rather than pretend', ()=>{
@@ -620,7 +621,7 @@ test('StrToInt reads only what starts with a digit or a minus, to 32 bits', ()=>
         assert.equal(fns.StrToIntW.handler([putWide(text)]), expected, JSON.stringify(text));
     }
     assert.equal(fns.StrToIntA.handler([0]), 0);
-    assert.equal(fns.StrToIntW.argBytes, 4);
+    assert.equal(argBytesOf(fns.StrToIntW), 4);
 });
 
 test('StrToInt64Ex and StrToIntEx skip some spaces, take a sign, and 0x when asked', ()=>{
@@ -657,7 +658,7 @@ test('StrToInt64Ex and StrToIntEx skip some spaces, take a sign, and 0x when ask
     assert.deepEqual([view.getInt32(OUT, true), view.getInt32(OUT + 4, true)], [23, -1]);
     assert.equal(fns.StrToInt64ExA.handler([0, 0, OUT]), 0);
     assert.equal(fns.StrToInt64ExA.handler([put('5'), 0, 0]), 0);
-    assert.equal(fns.StrToInt64ExW.argBytes, 12);
+    assert.equal(argBytesOf(fns.StrToInt64ExW), 12);
 });
 
 test('DllGetVersion answers shlwapi of Windows XP SP3 in either structure', ()=>{
@@ -676,7 +677,7 @@ test('DllGetVersion answers shlwapi of Windows XP SP3 in either structure', ()=>
     view.setUint32(0x80, 24, true);
     assert.equal(fns.DllGetVersion.handler([0x80]), E_INVALIDARG);
     assert.equal(fns.DllGetVersion.handler([0]), E_INVALIDARG);
-    assert.equal(fns.DllGetVersion.argBytes, 4);
+    assert.equal(argBytesOf(fns.DllGetVersion), 4);
 });
 
 test('PathAppend puts the part under the path, its leading backslashes dropped', ()=>{
@@ -698,7 +699,7 @@ test('PathAppend puts the part under the path, its leading backslashes dropped',
         }
         assert.equal(m.fns[`PathAppend${suffix}`].handler([0, m.put('x', wide)]), 0);
         assert.equal(m.fns[`PathAppend${suffix}`].handler([m.put('x', wide), 0]), 0);
-        assert.equal(m.fns[`PathAppend${suffix}`].argBytes, 8);
+        assert.equal(argBytesOf(m.fns[`PathAppend${suffix}`]), 8);
     }
 });
 
@@ -714,7 +715,7 @@ test('PathStripPath leaves the name PathFindFileName finds', ()=>{
             m.fns[`PathStripPath${suffix}`].handler([at]);
             assert.equal(m.read(at, wide), expected, path);
         }
-        assert.equal(m.fns[`PathStripPath${suffix}`].argBytes, 4);
+        assert.equal(argBytesOf(m.fns[`PathStripPath${suffix}`]), 4);
     }
 });
 
@@ -732,7 +733,7 @@ test('the copies between widths: what fits with its terminator, its characters c
     assert.equal(fns.SHUnicodeToUnicode.handler([0, dest, 8]), 1, 'NULL is the empty string');
     assert.equal(read(dest, true), '');
     assert.equal(fns.SHAnsiToAnsi.handler([put('x'), dest, 0]), 0, 'no room at all');
-    assert.equal(fns.SHAnsiToUnicode.argBytes, 12);
+    assert.equal(argBytesOf(fns.SHAnsiToUnicode), 12);
 });
 
 test('SHCopyKey, SHRegGetValue and SHRegDuplicateHKey are the registry\'s own calls', async()=>{
@@ -751,8 +752,8 @@ test('SHCopyKey, SHRegGetValue and SHRegDuplicateHKey are the registry\'s own ca
     assert.ok(copy !== 0 && copy !== target, 'a handle of its own');
     assert.equal(m.registry.RegCloseKey.handler([copy]), 0);
     assert.equal(await m.fns.SHRegDuplicateHKey.handler([0x1234]), 0, 'no key, no handle');
-    assert.deepEqual([m.fns.SHCopyKeyA.argBytes, m.fns.SHRegGetValueA.argBytes,
-        m.fns.SHRegGetPathA.argBytes], [16, 28, 20]);
+    assert.deepEqual([argBytesOf(m.fns.SHCopyKeyA), argBytesOf(m.fns.SHRegGetValueA),
+        argBytesOf(m.fns.SHRegGetPathA)], [16, 28, 20]);
 });
 
 test('SHRegSetPath writes the path as REG_EXPAND_SZ, SHRegGetPath reads it back', async()=>{
@@ -794,7 +795,7 @@ test('ColorAdjustLuma moves the luminance; the small answers of the misc exports
     assert.equal(m.dwordAt(out), 0);
     assert.equal(m.fns.AssocCreate.handler([...queryAssociations, 0, out]) >>> 0, 0x80004001);
     assert.equal(m.dwordAt(out), 0);
-    assert.equal(m.fns.AssocQueryKeyW.argBytes, 20);
+    assert.equal(argBytesOf(m.fns.AssocQueryKeyW), 20);
 });
 
 test('GetMenuPosFromID walks the menu through user32', ()=>{

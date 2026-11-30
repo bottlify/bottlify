@@ -35,6 +35,7 @@ import { HKEY_CLASSES_ROOT, HKEY_USERS } from '../advapi32/registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { formatGuid, guidBytes } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
+import { signedAll } from '../../../system/signature.js';
 
 /**
  * setupapi — INF files, cabinets and file queues: how an installer that
@@ -1501,12 +1502,14 @@ export function createSetupapiFunctions(host){
      *
      * @template T @template {string} S @template {string} G @template {string} K
      * @param {S} setName @param {G} getName @param {K} keysName
+     * @param {{ set: string, get: string, keys: string }} sigs  Each call's signature.
      * @param {PropertyTarget<T>} on
-     * @returns {Record<S | G | K, { argBytes: number, handler: (args: number[]) => number }>}
+     * @returns {Record<S | G | K, { argBytes?: number, sig?: string, handler: (args: number[]) =>
+     *     number }>}
      */
-    const propertyCalls = (setName, getName, keysName, on)=>/** @type {any} */ ({
+    const propertyCalls = (setName, getName, keysName, sigs, on)=>/** @type {any} */ ({
         [setName]: {
-            argBytes: 28,
+            sig: sigs.set,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, data, keyPointer, type, buffer, size,
                 flags])=>{
@@ -1541,7 +1544,7 @@ export function createSetupapiFunctions(host){
             },
         },
         [getName]: {
-            argBytes: 32,
+            sig: sigs.get,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, data, keyPointer, typeOut, buffer, size,
                 required, flags])=>{
@@ -1582,7 +1585,7 @@ export function createSetupapiFunctions(host){
             },
         },
         [keysName]: {
-            argBytes: 24,
+            sig: sigs.keys,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, data, array, count, required, flags])=>{
                 const found = on.resolve(handle, data);
@@ -1608,7 +1611,7 @@ export function createSetupapiFunctions(host){
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
                 keys.forEach((key, index)=>{
-                    const at = (array >>> 0) + index * DEVPROPKEY_SIZE;
+                    const at = wholeAddress(array) + index * DEVPROPKEY_SIZE;
                     guest.setGuid(at, key.fmtid);
                     guest.set32(at + 16, key.pid);
                 });
@@ -2906,76 +2909,75 @@ export function createSetupapiFunctions(host){
         ...createStringTableFunctions({ guest, allocate: host.allocate, free: host.free }),
 
         /**
-         * HINF SetupOpenInfFileA(PCSTR FileName, PCSTR InfClass, DWORD InfStyle,
-         *                        PUINT ErrorLine)
-         *
          * A bare name is looked for in the INF directory and then the
          * system directory. INVALID_HANDLE_VALUE when the file is missing,
          * does not parse (with the line in ErrorLine), is not of a style
          * asked for, or not of the class asked for.
          */
-        ...bothWidths('SetupOpenInfFile', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: ([namePointer, classPointer, style, errorLine])=>{
-                const name = optionalText(namePointer, wide);
-                if (name === null || name === '')
-                {
-                    return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
-                }
-                const wanted = optionalText(classPointer, wide);
-                const thread = host.callerThread();
-                const candidates = infCandidates(name);
-                const path = candidates.find(place=>host.files.stat(place)) ?? candidates[0];
-                /** @param {{ open: OpenInf } | { error: number, line: number }} result */
-                const finish = result=>{
+        ...signedAll(
+            'HINF SetupOpenInfFileA(PCSTR FileName, PCSTR InfClass, '
+                + 'DWORD InfStyle, PUINT ErrorLine)',
+            bothWidths('SetupOpenInfFile', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: ([namePointer, classPointer, style, errorLine])=>{
+                    const name = optionalText(namePointer, wide);
+                    if (name === null || name === '')
+                    {
+                        return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
+                    }
+                    const wanted = optionalText(classPointer, wide);
+                    const thread = host.callerThread();
+                    const candidates = infCandidates(name);
+                    const path = candidates.find(place=>host.files.stat(place)) ?? candidates[0];
+                    /** @param {{ open: OpenInf } | { error: number, line: number }} result */
+                    const finish = result=>{
                     /** @param {number} code @param {number} line */
-                    const refuse = (code, line)=>{
-                        if (errorLine !== 0)
+                        const refuse = (code, line)=>{
+                            if (errorLine !== 0)
+                            {
+                                guest.set32(errorLine, line);
+                            }
+                            host.setLastErrorFor(thread, code);
+                            return INVALID_HANDLE_VALUE;
+                        };
+                        if ('error' in result)
                         {
-                            guest.set32(errorLine, line);
+                            return refuse(result.error, result.line);
                         }
-                        host.setLastErrorFor(thread, code);
-                        return INVALID_HANDLE_VALUE;
-                    };
-                    if ('error' in result)
-                    {
-                        return refuse(result.error, result.line);
-                    }
-                    const { inf } = result.open;
-                    if (((style >>> 0) & inf.style) === 0)
-                    {
-                        return refuse(0xe0000100, 0);
-                    }
-                    const infClass = inf.value('Version', 'Class') ?? '';
-                    if (wanted !== null && wanted !== ''
+                        const { inf } = result.open;
+                        if (((style >>> 0) & inf.style) === 0)
+                        {
+                            return refuse(0xe0000100, 0);
+                        }
+                        const infClass = inf.value('Version', 'Class') ?? '';
+                        if (wanted !== null && wanted !== ''
                         && infClass.toLowerCase() !== wanted.toLowerCase())
-                    {
-                        return refuse(ERROR_CLASS_MISMATCH, 0);
-                    }
-                    host.setLastErrorFor(thread, ERROR_SUCCESS);
-                    return host.handles.open('inf', result.open);
-                };
-                const loaded = loadInf(path);
-                return 'then' in loaded ? loaded.then(finish) : finish(loaded);
-            },
-        })),
+                        {
+                            return refuse(ERROR_CLASS_MISMATCH, 0);
+                        }
+                        host.setLastErrorFor(thread, ERROR_SUCCESS);
+                        return host.handles.open('inf', result.open);
+                    };
+                    const loaded = loadInf(path);
+                    return 'then' in loaded ? loaded.then(finish) : finish(loaded);
+                },
+            }))),
 
         /**
-         * BOOL SetupGetInfDriverStoreLocationW(PCWSTR FileName, PSP_ALTPLATFORM_INFO,
-         *     PCWSTR LocaleName, PWSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)
-         *
          * Where an INF lies in the driver store: no driver package is installed here,
          * so none is found, ERROR_FILE_NOT_FOUND.
          */
         SetupGetInfDriverStoreLocationW: {
-            argBytes: 24,
+            sig: 'BOOL SetupGetInfDriverStoreLocationW(PCWSTR FileName, PSP_ALTPLATFORM_INFO, '
+                + 'PCWSTR LocaleName, PWSTR ReturnBuffer, DWORD ReturnBufferSize, '
+                + 'PDWORD RequiredSize)',
             handler: ()=>fail(ERROR_FILE_NOT_FOUND),
         },
 
-        /** VOID SetupCloseInfFile(HINF InfHandle) -- a handle that names no INF is ignored. */
+        /** A handle that names no INF is ignored. */
         SetupCloseInfFile: {
-            argBytes: 4,
+            sig: 'VOID SetupCloseInfFile(HINF InfHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const open = openInf(handle);
@@ -2989,45 +2991,41 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupFindFirstLineA(HINF InfHandle, PCSTR Section, PCSTR Key,
-         *                          PINFCONTEXT Context)
-         *
          * With no key, the section's first line; with one, the first line
          * whose key matches it, case aside. ERROR_LINE_NOT_FOUND for either
          * missing, the section included.
          */
-        ...bothWidths('SetupFindFirstLine', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: ([handle, sectionPointer, keyPointer, context])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const name = (optionalText(sectionPointer, wide) ?? '').toLowerCase();
-                const index = open.list.findIndex(section=>section.name.toLowerCase() === name);
-                const key = optionalText(keyPointer, wide)?.toLowerCase() ?? null;
-                const lines = index < 0 ? [] : open.list[index].lines;
-                const line = key === null
-                    ? (lines.length > 0 ? 0 : -1)
-                    : lines.findIndex(entry=>entry.key?.toLowerCase() === key);
-                if (line < 0)
-                {
-                    return fail(ERROR_LINE_NOT_FOUND);
-                }
-                writeContext(context, handle, index, line);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupFindFirstLineA(HINF InfHandle, PCSTR Section, PCSTR Key, '
+                + 'PINFCONTEXT Context)',
+            bothWidths('SetupFindFirstLine', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: ([handle, sectionPointer, keyPointer, context])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const name = (optionalText(sectionPointer, wide) ?? '').toLowerCase();
+                    const index = open.list.findIndex(section=>section.name.toLowerCase() === name);
+                    const key = optionalText(keyPointer, wide)?.toLowerCase() ?? null;
+                    const lines = index < 0 ? [] : open.list[index].lines;
+                    const line = key === null
+                        ? (lines.length > 0 ? 0 : -1)
+                        : lines.findIndex(entry=>entry.key?.toLowerCase() === key);
+                    if (line < 0)
+                    {
+                        return fail(ERROR_LINE_NOT_FOUND);
+                    }
+                    writeContext(context, handle, index, line);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
-        /**
-         * BOOL SetupFindNextLine(PINFCONTEXT ContextIn, PINFCONTEXT ContextOut)
-         *
-         * The next line of the same section, or ERROR_LINE_NOT_FOUND at its end.
-         */
+        /** The next line of the same section, or ERROR_LINE_NOT_FOUND at its end. */
         SetupFindNextLine: {
-            argBytes: 8,
+            sig: 'BOOL SetupFindNextLine(PINFCONTEXT ContextIn, PINFCONTEXT ContextOut)',
             /** @param {number[]} args */
             handler: ([contextIn, contextOut])=>{
                 const at = readContext(contextIn);
@@ -3046,95 +3044,95 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupGetLineTextA(PINFCONTEXT Context, HINF InfHandle, PCSTR Section,
-         *     PCSTR Key, PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)
-         *
          * A line's fields after the key, joined by commas, found by context
          * or else by section and key.
          */
-        ...bothWidths('SetupGetLineText', wide=>({
-            argBytes: 28,
-            /** @param {number[]} args */
-            handler: ([context, handle, sectionPointer, keyPointer, buffer, size, required])=>{
+        ...signedAll(
+            'BOOL SetupGetLineTextA(PINFCONTEXT Context, HINF InfHandle, '
+                + 'PCSTR Section, PCSTR Key, PSTR ReturnBuffer, DWORD ReturnBufferSize, '
+                + 'PDWORD RequiredSize)',
+            bothWidths('SetupGetLineText', wide=>({
+                argBytes: 28,
+                /** @param {number[]} args */
+                handler: ([context, handle, sectionPointer, keyPointer, buffer, size, required])=>{
                 /** @type {import('./inf.js').InfLine | undefined} */
-                let line;
-                /** @type {OpenInf | null} */
-                let open;
-                if (context !== 0)
-                {
-                    const at = readContext(context);
-                    open = openInf(at.handle);
-                    line = open?.list[at.section]?.lines[at.line];
-                    if (!open || !line)
+                    let line;
+                    /** @type {OpenInf | null} */
+                    let open;
+                    if (context !== 0)
                     {
-                        return fail(ERROR_INVALID_PARAMETER);
+                        const at = readContext(context);
+                        open = openInf(at.handle);
+                        line = open?.list[at.section]?.lines[at.line];
+                        if (!open || !line)
+                        {
+                            return fail(ERROR_INVALID_PARAMETER);
+                        }
                     }
-                }
-                else
-                {
-                    open = openInf(handle);
-                    if (!open)
+                    else
                     {
-                        return fail(ERROR_INVALID_HANDLE);
+                        open = openInf(handle);
+                        if (!open)
+                        {
+                            return fail(ERROR_INVALID_HANDLE);
+                        }
+                        const key = (optionalText(keyPointer, wide) ?? '').toLowerCase();
+                        line = open.inf.section(optionalText(sectionPointer, wide) ?? '')?.lines
+                            .find(entry=>entry.key?.toLowerCase() === key);
+                        if (!line)
+                        {
+                            return fail(ERROR_LINE_NOT_FOUND);
+                        }
                     }
-                    const key = (optionalText(keyPointer, wide) ?? '').toLowerCase();
-                    line = open.inf.section(optionalText(sectionPointer, wide) ?? '')?.lines
-                        .find(entry=>entry.key?.toLowerCase() === key);
-                    if (!line)
-                    {
-                        return fail(ERROR_LINE_NOT_FOUND);
-                    }
-                }
-                const value = line.fields.map(field=>expand(/** @type {OpenInf} */ (open), field))
-                    .join(',');
-                const answered = answerText(value, buffer, size, required, wide);
-                return answered ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+                    const value = line.fields.map(field=>expand(/** @type {OpenInf} */ (open),
+                        field))
+                        .join(',');
+                    const answered = answerText(value, buffer, size, required, wide);
+                    return answered ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * BOOL SetupGetStringFieldA(PINFCONTEXT Context, DWORD FieldIndex,
-         *     PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)
-         *
          * Field 0 is the line's key -- which a line of several fields and no
          * `=` does not have -- and field N the Nth value after it. A field
          * that is not there is ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupGetStringField', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: ([context, index, buffer, size, required])=>{
-                if (!context)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const at = readContext(context);
-                const open = openInf(at.handle);
-                const line = open?.list[at.section]?.lines[at.line];
-                if (!open || !line)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const field = !index ? line.key : line.fields[(index >>> 0) - 1];
-                if (field === null || field === undefined)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const answered = answerText(expand(open, field), buffer, size, required, wide);
-                return answered ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupGetStringFieldA(PINFCONTEXT Context, DWORD FieldIndex, '
+                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupGetStringField', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: ([context, index, buffer, size, required])=>{
+                    if (!context)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const at = readContext(context);
+                    const open = openInf(at.handle);
+                    const line = open?.list[at.section]?.lines[at.line];
+                    if (!open || !line)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const field = !index ? line.key : line.fields[(index >>> 0) - 1];
+                    if (field === null || field === undefined)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const answered = answerText(expand(open, field), buffer, size, required, wide);
+                    return answered ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * BOOL SetupGetBinaryField(PINFCONTEXT Context, DWORD FieldIndex,
-         *     PBYTE ReturnBuffer, DWORD ReturnBufferSize, LPDWORD RequiredSize)
-         *
          * The fields from FieldIndex (1-based; 0 is not data) to the end of
          * the line, each one byte in hexadecimal; a field that is not one is
          * ERROR_INVALID_DATA. The size needed is reported whatever the buffer.
          */
         SetupGetBinaryField: {
-            argBytes: 20,
+            sig: 'BOOL SetupGetBinaryField(PINFCONTEXT Context, DWORD FieldIndex, '
+                + 'PBYTE ReturnBuffer, DWORD ReturnBufferSize, LPDWORD RequiredSize)',
             /** @param {number[]} args */
             handler: ([context, index, buffer, size, required])=>{
                 if (!context)
@@ -3172,127 +3170,125 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * LONG SetupGetLineCountA(HINF InfHandle, PCSTR Section)
-         *
          * -1 for a section that is not there, with ERROR_SECTION_NOT_FOUND
          * (Wine's setupapi test_GLE) -- how a caller tells a missing section
          * from an empty one, as it does probing for a platform-decorated one.
          */
-        ...bothWidths('SetupGetLineCount', wide=>({
-            argBytes: 8,
-            /** @param {number[]} args */
-            handler: ([handle, sectionPointer])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE, -1);
-                }
-                const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
-                return section ? fail(ERROR_SUCCESS, section.lines.length)
-                    : fail(ERROR_SECTION_NOT_FOUND, -1);
-            },
-        })),
+        ...signedAll(
+            'LONG SetupGetLineCountA(HINF InfHandle, PCSTR Section)',
+            bothWidths('SetupGetLineCount', wide=>({
+                argBytes: 8,
+                /** @param {number[]} args */
+                handler: ([handle, sectionPointer])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE, -1);
+                    }
+                    const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
+                    return section ? fail(ERROR_SUCCESS, section.lines.length)
+                        : fail(ERROR_SECTION_NOT_FOUND, -1);
+                },
+            }))),
 
         /**
-         * BOOL SetupGetLineByIndexA(HINF InfHandle, PCSTR Section, DWORD Index,
-         *                           PINFCONTEXT Context)
-         *
          * ERROR_LINE_NOT_FOUND for a section that is not there as well as
          * for an index past its end.
          */
-        ...bothWidths('SetupGetLineByIndex', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: ([handle, sectionPointer, index, context])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const name = (optionalText(sectionPointer, wide) ?? '').toLowerCase();
-                const section = open.list.findIndex(entry=>entry.name.toLowerCase() === name);
-                if (section < 0 || (index >>> 0) >= open.list[section].lines.length)
-                {
-                    return fail(ERROR_LINE_NOT_FOUND);
-                }
-                writeContext(context, handle, section, index >>> 0);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupGetLineByIndexA(HINF InfHandle, PCSTR Section, DWORD Index, '
+                + 'PINFCONTEXT Context)',
+            bothWidths('SetupGetLineByIndex', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: ([handle, sectionPointer, index, context])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const name = (optionalText(sectionPointer, wide) ?? '').toLowerCase();
+                    const section = open.list.findIndex(entry=>entry.name.toLowerCase() === name);
+                    if (section < 0 || (index >>> 0) >= open.list[section].lines.length)
+                    {
+                        return fail(ERROR_LINE_NOT_FOUND);
+                    }
+                    writeContext(context, handle, section, index >>> 0);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupFindNextMatchLineA(PINFCONTEXT ContextIn, PCSTR Key,
-         *                              PINFCONTEXT ContextOut), and the W form
-         *
          * The next line of the section whose key is Key, case aside, or with
          * no key the next line; ERROR_LINE_NOT_FOUND past the last.
          */
-        ...bothWidths('SetupFindNextMatchLine', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [contextIn, keyPointer, contextOut])=>{
-                const at = readContext(contextIn);
-                const open = openInf(at.handle);
-                const lines = open?.list[at.section]?.lines;
-                if (!lines)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const key = optionalText(keyPointer, wide)?.toLowerCase() ?? null;
-                const found = lines.findIndex((entry, index)=>index > at.line
+        ...signedAll(
+            'BOOL SetupFindNextMatchLineA(PINFCONTEXT ContextIn, PCSTR Key, '
+                + 'PINFCONTEXT ContextOut)',
+            bothWidths('SetupFindNextMatchLine', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [contextIn, keyPointer, contextOut])=>{
+                    const at = readContext(contextIn);
+                    const open = openInf(at.handle);
+                    const lines = open?.list[at.section]?.lines;
+                    if (!lines)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const key = optionalText(keyPointer, wide)?.toLowerCase() ?? null;
+                    const found = lines.findIndex((entry, index)=>index > at.line
                     && (key === null || entry.key?.toLowerCase() === key));
-                if (found < 0)
-                {
-                    return fail(ERROR_LINE_NOT_FOUND);
-                }
-                writeContext(contextOut, at.handle, at.section, found);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                    if (found < 0)
+                    {
+                        return fail(ERROR_LINE_NOT_FOUND);
+                    }
+                    writeContext(contextOut, at.handle, at.section, found);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupEnumInfSectionsA(HINF InfHandle, UINT Index, PSTR Buffer,
-         *                            DWORD Size, UINT *SizeNeeded), and the W form
-         *
          * The name of the INF's section of that index, in file order; past
          * the last, ERROR_NO_MORE_ITEMS. The size needed is reported first;
          * no buffer with a size is ERROR_INVALID_USER_BUFFER.
          */
-        ...bothWidths('SetupEnumInfSections', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, index, buffer, size, needed])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const section = open.list[index >>> 0];
-                if (!section)
-                {
-                    return fail(ERROR_NO_MORE_ITEMS);
-                }
-                if (!buffer && size !== 0)
-                {
-                    if (needed !== 0)
+        ...signedAll(
+            'BOOL SetupEnumInfSectionsA(HINF InfHandle, UINT Index, PSTR Buffer, '
+                + 'DWORD Size, UINT *SizeNeeded)',
+            bothWidths('SetupEnumInfSections', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, index, buffer, size, needed])=>{
+                    const open = openInf(handle);
+                    if (!open)
                     {
-                        guest.set32(needed, section.name.length + 1);
+                        return fail(ERROR_INVALID_HANDLE);
                     }
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                return answerText(section.name, buffer, size, needed, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+                    const section = open.list[index >>> 0];
+                    if (!section)
+                    {
+                        return fail(ERROR_NO_MORE_ITEMS);
+                    }
+                    if (!buffer && size !== 0)
+                    {
+                        if (needed !== 0)
+                        {
+                            guest.set32(needed, section.name.length + 1);
+                        }
+                        return fail(ERROR_INVALID_USER_BUFFER);
+                    }
+                    return answerText(section.name, buffer, size, needed, wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * DWORD SetupGetFieldCount(PINFCONTEXT Context)
-         *
          * The fields after the key: a line of several fields and no `=` has
          * them all.
          */
         SetupGetFieldCount: {
-            argBytes: 4,
+            sig: 'DWORD SetupGetFieldCount(PINFCONTEXT Context)',
             /** @param {number[]} args */
             handler: ([context])=>{
                 const at = readContext(context);
@@ -3303,14 +3299,12 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupGetIntField(PINFCONTEXT Context, DWORD FieldIndex, PINT IntegerValue)
-         *
          * The field as strtol reads it with its base from its prefix (0x
          * hexadecimal, 0 octal), the whole field a number; an empty field is
          * 0. Anything else is ERROR_INVALID_DATA, the value untouched.
          */
         SetupGetIntField: {
-            argBytes: 12,
+            sig: 'BOOL SetupGetIntField(PINFCONTEXT Context, DWORD FieldIndex, PINT IntegerValue)',
             /** @param {number[]} args */
             handler: ([context, index, value])=>{
                 const at = readContext(context);
@@ -3345,42 +3339,40 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupGetMultiSzFieldA(PINFCONTEXT Context, DWORD FieldIndex,
-         *     PSTR ReturnBuffer, DWORD ReturnBufferSize, LPDWORD RequiredSize),
          *     and the W form
          *
          * The fields from FieldIndex (1-based) to the end of the line, each
          * terminated, and an empty string after the last.
          */
-        ...bothWidths('SetupGetMultiSzField', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [context, index, buffer, size, required])=>{
-                const at = readContext(context);
-                const open = openInf(at.handle);
-                const line = open?.list[at.section]?.lines[at.line];
-                const first = index >>> 0;
-                if (!open || !line || first === 0 || first > line.fields.length)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const joined = `${line.fields.slice(first - 1)
-                    .map(field=>expand(open, field)).join('\0')}\0`;
-                return answerText(joined, buffer, size, required, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupGetMultiSzFieldA(PINFCONTEXT Context, DWORD FieldIndex, '
+                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, LPDWORD RequiredSize)',
+            bothWidths('SetupGetMultiSzField', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [context, index, buffer, size, required])=>{
+                    const at = readContext(context);
+                    const open = openInf(at.handle);
+                    const line = open?.list[at.section]?.lines[at.line];
+                    const first = index >>> 0;
+                    if (!open || !line || first === 0 || first > line.fields.length)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const joined = `${line.fields.slice(first - 1)
+                        .map(field=>expand(open, field)).join('\0')}\0`;
+                    return answerText(joined, buffer, size, required, wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * PCWSTR pSetupGetField(PINFCONTEXT Context, DWORD FieldIndex)
-         *
          * The field itself, wide, kept with the INF until it is closed;
          * field 0 the key. NULL with ERROR_INVALID_PARAMETER for a field the
          * line has not.
          */
         pSetupGetField: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PCWSTR pSetupGetField(PINFCONTEXT Context, DWORD FieldIndex)',
             /** @param {number[]} args */
             handler: ([context, index])=>{
                 const at = readContext(context);
@@ -3411,72 +3403,70 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupQueryInfFileInformationA(PSP_INF_INFORMATION InfInformation,
-         *     UINT InfIndex, PSTR ReturnBuffer, DWORD ReturnBufferSize,
-         *     PDWORD RequiredSize), and the W form
-         *
          * The path of the INF of that index in what SetupGetInfInformation
          * wrote, which leads its version data; an index past the count is
          * ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupQueryInfFileInformation', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [information, index, buffer, size, required])=>{
-                if (!information || (index >>> 0) >= guest.u32(information + 4))
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const path = optionalText(information + 8, wide) ?? '';
-                return answerText(path, buffer, size, required, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupQueryInfFileInformationA(PSP_INF_INFORMATION InfInformation, '
+                + 'UINT InfIndex, PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupQueryInfFileInformation', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [information, index, buffer, size, required])=>{
+                    if (!information || (index >>> 0) >= guest.u32(information + 4))
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const path = optionalText(information + 8, wide) ?? '';
+                    return answerText(path, buffer, size, required, wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * BOOL SetupGetSourceFileLocationA(HINF InfHandle, PINFCONTEXT InfContext,
-         *     PCSTR FileName, PUINT SourceId, PSTR ReturnBuffer,
-         *     DWORD ReturnBufferSize, PDWORD RequiredSize), and the W form
-         *
          * The disk a file comes from and its path on it, from its
          * [SourceDisksFiles] line. With a context, the file is the one the
          * context's copy line names where it goes -- whatever name is passed,
          * as Windows looks it up. ERROR_LINE_NOT_FOUND for a file no line names.
          */
-        ...bothWidths('SetupGetSourceFileLocation', wide=>({
-            argBytes: 28,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, context, namePointer, sourceId, buffer,
-                size, required])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                let name = optionalText(namePointer, wide) ?? '';
-                if (context !== 0)
-                {
-                    const at = readContext(context);
-                    const line = openInf(at.handle)?.list[at.section]?.lines[at.line];
-                    name = line?.fields[0] ?? line?.key ?? '';
-                }
-                const disk = name === '' ? null : lookup(open.inf, 'SourceDisksFiles', name);
-                if (!disk)
-                {
-                    return fail(ERROR_LINE_NOT_FOUND);
-                }
-                if (sourceId !== 0)
-                {
-                    guest.set32(sourceId, Number.parseInt(disk.fields[0] ?? '', 10) || 0);
-                }
-                return answerText(expand(open, disk.fields[1] ?? ''), buffer, size, required, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupGetSourceFileLocationA(HINF InfHandle, '
+                + 'PINFCONTEXT InfContext, PCSTR FileName, PUINT SourceId, PSTR ReturnBuffer, '
+                + 'DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupGetSourceFileLocation', wide=>({
+                argBytes: 28,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, context, namePointer, sourceId, buffer,
+                    size, required])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    let name = optionalText(namePointer, wide) ?? '';
+                    if (context !== 0)
+                    {
+                        const at = readContext(context);
+                        const line = openInf(at.handle)?.list[at.section]?.lines[at.line];
+                        name = line?.fields[0] ?? line?.key ?? '';
+                    }
+                    const disk = name === '' ? null : lookup(open.inf, 'SourceDisksFiles', name);
+                    if (!disk)
+                    {
+                        return fail(ERROR_LINE_NOT_FOUND);
+                    }
+                    if (sourceId !== 0)
+                    {
+                        guest.set32(sourceId, Number.parseInt(disk.fields[0] ?? '', 10) || 0);
+                    }
+                    return answerText(expand(open, disk.fields[1] ?? ''), buffer, size, required,
+                        wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * BOOL SetupGetSourceInfoA(HINF InfHandle, UINT SourceId, UINT InfoDesired,
-         *     PSTR ReturnBuffer, DWORD ReturnBufferSize, LPDWORD RequiredSize),
          *     and the W form
          *
          * A [SourceDisksNames] line's fields by what is asked: SRCINFO_PATH
@@ -3484,75 +3474,76 @@ export function createSetupapiFunctions(host){
          * (3) its first, SRCINFO_TAGFILE2 (5) its sixth -- empty when the line
          * has not got it. ERROR_LINE_NOT_FOUND for a disk no line names.
          */
-        ...bothWidths('SetupGetSourceInfo', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, sourceId, desired, buffer, size,
-                required])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const field = ({ 1: 3, 2: 1, 3: 0, 5: 5 })[desired >>> 0];
-                if (field === undefined)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const disk = lookup(open.inf, 'SourceDisksNames', String(sourceId >>> 0));
-                if (!disk)
-                {
-                    return fail(ERROR_LINE_NOT_FOUND);
-                }
-                return answerText(expand(open, disk.fields[field] ?? ''), buffer, size, required,
-                    wide) ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupGetSourceInfoA(HINF InfHandle, UINT SourceId, UINT InfoDesired, '
+                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, LPDWORD RequiredSize)',
+            bothWidths('SetupGetSourceInfo', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, sourceId, desired, buffer, size,
+                    required])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const field = ({ 1: 3, 2: 1, 3: 0, 5: 5 })[desired >>> 0];
+                    if (field === undefined)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const disk = lookup(open.inf, 'SourceDisksNames', String(sourceId >>> 0));
+                    if (!disk)
+                    {
+                        return fail(ERROR_LINE_NOT_FOUND);
+                    }
+                    return answerText(expand(open, disk.fields[field] ?? ''), buffer, size,
+                        required,
+                        wide) ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * BOOL SetupGetTargetPathA(HINF InfHandle, PINFCONTEXT InfContext,
-         *     PCSTR Section, PSTR ReturnBuffer, DWORD ReturnBufferSize,
-         *     PDWORD RequiredSize), and the W form
-         *
          * Where a file list's files go, by the context's section or the
          * section named: its DestinationDirs entry, the INF's DefaultDestDir,
          * or the system directory. A context whose section is none of the
          * INF's has the default.
          */
-        ...bothWidths('SetupGetTargetPath', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, context, sectionPointer, buffer, size,
-                required])=>{
-                let open = openInf(handle);
-                let list = optionalText(sectionPointer, wide) ?? '';
-                if (context !== 0)
-                {
-                    const at = readContext(context);
-                    open = openInf(at.handle) ?? open;
-                    list = open?.list[at.section]?.name ?? '';
-                }
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const path = listTarget(open.inf, list, diridOf(open));
-                return answerText(path, buffer, size, required, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupGetTargetPathA(HINF InfHandle, PINFCONTEXT InfContext, '
+                + 'PCSTR Section, PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupGetTargetPath', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, context, sectionPointer, buffer, size,
+                    required])=>{
+                    let open = openInf(handle);
+                    let list = optionalText(sectionPointer, wide) ?? '';
+                    if (context !== 0)
+                    {
+                        const at = readContext(context);
+                        open = openInf(at.handle) ?? open;
+                        list = open?.list[at.section]?.name ?? '';
+                    }
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const path = listTarget(open.inf, list, diridOf(open));
+                    return answerText(path, buffer, size, required, wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
-        /** PVOID MyMalloc(DWORD Size) -- setupapi's own heap, which MyFree gives back to */
+        /** Setupapi's own heap, which MyFree gives back to */
         MyMalloc: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PVOID MyMalloc(DWORD Size)',
             /** @param {number[]} args */
             handler: ([size])=>host.allocate(Math.max(1, size >>> 0)),
         },
 
-        /** VOID MyFree(PVOID Block) */
         MyFree: {
-            argBytes: 4,
+            sig: 'VOID MyFree(PVOID Block)',
             /** @param {number[]} args */
             handler: ([block])=>{
                 if (block !== 0)
@@ -3564,176 +3555,176 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * DWORD SetupGetFileCompressionInfoA(PCSTR SourceFileName,
-         *     PSTR *ActualSourceFileName, PDWORD SourceFileSize,
-         *     PDWORD TargetFileSize, PUINT CompressionType), and the W form
-         *
          * Every pointer is wanted: ERROR_INVALID_PARAMETER without one. The
          * name it hands back is the source's, from setupapi's heap, which
          * MyFree gives back. The error, or 0.
          */
-        ...bothWidths('SetupGetFileCompressionInfo', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [sourcePointer, nameOut, sourceSize, targetSize,
-                type])=>{
-                const source = optionalText(sourcePointer, wide);
-                if (source === null || [nameOut, sourceSize, targetSize, type]
-                    .some(pointer=>!pointer))
-                {
-                    return ERROR_INVALID_PARAMETER;
-                }
-                const bytes = readWhole(pathOf(source));
-                /** @param {Uint8Array | null} data */
-                const answer = data=>{
-                    if (data === null)
+        ...signedAll(
+            'DWORD SetupGetFileCompressionInfoA(PCSTR SourceFileName, '
+                + 'PSTR *ActualSourceFileName, PDWORD SourceFileSize, PDWORD TargetFileSize, '
+                + 'PUINT CompressionType)',
+            bothWidths('SetupGetFileCompressionInfo', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [sourcePointer, nameOut, sourceSize, targetSize,
+                    type])=>{
+                    const source = optionalText(sourcePointer, wide);
+                    if (source === null || [nameOut, sourceSize, targetSize, type]
+                        .some(pointer=>!pointer))
                     {
-                        return ERROR_FILE_NOT_FOUND;
+                        return ERROR_INVALID_PARAMETER;
                     }
-                    const encoded = encodeIn(source, wide);
-                    const name = host.allocate(encoded.length);
-                    if (!name)
-                    {
-                        return ERROR_NOT_ENOUGH_MEMORY;
-                    }
-                    guest.setBytes(name, encoded);
-                    const what = compressionOf(data);
-                    guest.setPtr(nameOut, name);
-                    guest.set32(sourceSize, data.length);
-                    guest.set32(targetSize, what.target);
-                    guest.set32(type, what.type);
-                    return ERROR_SUCCESS;
-                };
-                return bytes instanceof Promise ? bytes.then(answer) : answer(bytes);
-            },
-        })),
+                    const bytes = readWhole(pathOf(source));
+                    /** @param {Uint8Array | null} data */
+                    const answer = data=>{
+                        if (data === null)
+                        {
+                            return ERROR_FILE_NOT_FOUND;
+                        }
+                        const encoded = encodeIn(source, wide);
+                        const name = host.allocate(encoded.length);
+                        if (!name)
+                        {
+                            return ERROR_NOT_ENOUGH_MEMORY;
+                        }
+                        guest.setBytes(name, encoded);
+                        const what = compressionOf(data);
+                        guest.setPtr(nameOut, name);
+                        guest.set32(sourceSize, data.length);
+                        guest.set32(targetSize, what.target);
+                        guest.set32(type, what.type);
+                        return ERROR_SUCCESS;
+                    };
+                    return bytes instanceof Promise ? bytes.then(answer) : answer(bytes);
+                },
+            }))),
 
         /**
-         * BOOL SetupGetFileCompressionInfoExA(PCSTR SourceFileName,
-         *     PSTR ActualSourceFileNameBuffer, DWORD ActualSourceFileNameBufferLen,
-         *     PDWORD RequiredBufferLen, PDWORD SourceFileSize, PDWORD TargetFileSize,
-         *     PUINT CompressionType), and the W form
-         *
          * The size the name needs is reported first, whatever follows; no
          * buffer, or a file that is not there, is then a failure.
          */
-        ...bothWidths('SetupGetFileCompressionInfoEx', wide=>({
-            argBytes: 28,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [sourcePointer, buffer, length, required,
-                sourceSize, targetSize, type])=>{
-                const source = optionalText(sourcePointer, wide);
-                if (source === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                if (required !== 0)
-                {
-                    guest.set32(required, source.length + 1);
-                }
-                if (!buffer)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const bytes = readWhole(pathOf(source));
-                /** @param {Uint8Array | null} data */
-                const answer = data=>{
-                    if (data === null)
+        ...signedAll(
+            'BOOL SetupGetFileCompressionInfoExA(PCSTR SourceFileName, '
+                + 'PSTR ActualSourceFileNameBuffer, DWORD ActualSourceFileNameBufferLen, '
+                + 'PDWORD RequiredBufferLen, PDWORD SourceFileSize, PDWORD TargetFileSize, '
+                + 'PUINT CompressionType)',
+            bothWidths('SetupGetFileCompressionInfoEx', wide=>({
+                argBytes: 28,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [sourcePointer, buffer, length, required,
+                    sourceSize, targetSize, type])=>{
+                    const source = optionalText(sourcePointer, wide);
+                    if (source === null)
                     {
-                        return fail(ERROR_FILE_NOT_FOUND);
+                        return fail(ERROR_INVALID_PARAMETER);
                     }
-                    if ((length >>> 0) < source.length + 1)
+                    if (required !== 0)
                     {
-                        return fail(ERROR_INSUFFICIENT_BUFFER);
+                        guest.set32(required, source.length + 1);
                     }
-                    guest.setText(buffer, source, wide);
-                    const what = compressionOf(data);
-                    for (const [pointer, value] of [[sourceSize, data.length],
-                        [targetSize, what.target], [type, what.type]])
+                    if (!buffer)
                     {
-                        if (pointer !== 0)
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const bytes = readWhole(pathOf(source));
+                    /** @param {Uint8Array | null} data */
+                    const answer = data=>{
+                        if (data === null)
                         {
-                            guest.set32(pointer, value);
+                            return fail(ERROR_FILE_NOT_FOUND);
                         }
-                    }
-                    return 1;
-                };
-                return bytes instanceof Promise ? bytes.then(answer) : answer(bytes);
-            },
-        })),
+                        if ((length >>> 0) < source.length + 1)
+                        {
+                            return fail(ERROR_INSUFFICIENT_BUFFER);
+                        }
+                        guest.setText(buffer, source, wide);
+                        const what = compressionOf(data);
+                        for (const [pointer, value] of [[sourceSize, data.length],
+                            [targetSize, what.target], [type, what.type]])
+                        {
+                            if (pointer !== 0)
+                            {
+                                guest.set32(pointer, value);
+                            }
+                        }
+                        return 1;
+                    };
+                    return bytes instanceof Promise ? bytes.then(answer) : answer(bytes);
+                },
+            }))),
 
         /**
-         * DWORD SetupDecompressOrCopyFileA(PCSTR SourceFileName, PCSTR TargetFileName,
-         *     PUINT CompressionType), and the W form
-         *
          * The source written to the target as the type says to read it --
          * no type, the type it is -- a cabinet giving its first file. No
          * source or target, or a type that is none, is ERROR_INVALID_PARAMETER.
          * The error, or 0.
          */
-        ...bothWidths('SetupDecompressOrCopyFile', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [sourcePointer, targetPointer, typePointer])=>{
-                const source = optionalText(sourcePointer, wide);
-                const target = optionalText(targetPointer, wide);
-                const asked = !typePointer ? null : guest.u32(typePointer);
-                if (source === null || target === null
+        ...signedAll(
+            'DWORD SetupDecompressOrCopyFileA(PCSTR SourceFileName, '
+                + 'PCSTR TargetFileName, PUINT CompressionType)',
+            bothWidths('SetupDecompressOrCopyFile', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [sourcePointer, targetPointer, typePointer])=>{
+                    const source = optionalText(sourcePointer, wide);
+                    const target = optionalText(targetPointer, wide);
+                    const asked = !typePointer ? null : guest.u32(typePointer);
+                    if (source === null || target === null
                     || (asked !== null && asked > FILE_COMPRESSION.NTCAB))
-                {
-                    return ERROR_INVALID_PARAMETER;
-                }
-                const bytes = readWhole(pathOf(source));
-                /** @param {Uint8Array | null} data */
-                const copy = data=>{
-                    if (data === null)
                     {
-                        return ERROR_FILE_NOT_FOUND;
+                        return ERROR_INVALID_PARAMETER;
                     }
-                    const out = decompressed(data, asked ?? compressionOf(data).type);
-                    return out === null ? ERROR_INVALID_DATA
-                        : writeWhole(pathOf(target), out);
-                };
-                return bytes instanceof Promise ? bytes.then(copy) : copy(bytes);
-            },
-        })),
+                    const bytes = readWhole(pathOf(source));
+                    /** @param {Uint8Array | null} data */
+                    const copy = data=>{
+                        if (data === null)
+                        {
+                            return ERROR_FILE_NOT_FOUND;
+                        }
+                        const out = decompressed(data, asked ?? compressionOf(data).type);
+                        return out === null ? ERROR_INVALID_DATA
+                            : writeWhole(pathOf(target), out);
+                    };
+                    return bytes instanceof Promise ? bytes.then(copy) : copy(bytes);
+                },
+            }))),
 
         /**
-         * BOOL SetupUninstallOEMInfA(PCSTR InfFileName, DWORD Flags, PVOID Reserved),
          *     and the W form
          *
          * An INF the INF directory holds removed, with the precompiled one
          * beside it; ERROR_FILE_NOT_FOUND for one it has not.
          */
-        ...bothWidths('SetupUninstallOEMInf', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [namePointer])=>{
-                const name = optionalText(namePointer, wide);
-                if (name === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const path = `${windows}\\inf\\${name}`;
-                if (name === '' || /[\\/]/.test(name) || !host.files.stat(path)?.exists)
-                {
-                    return fail(ERROR_FILE_NOT_FOUND);
-                }
-                host.files.remove(path);
-                host.files.remove(path.replace(/\.inf$/i, '.pnf'));
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupUninstallOEMInfA(PCSTR InfFileName, DWORD Flags, '
+                + 'PVOID Reserved)',
+            bothWidths('SetupUninstallOEMInf', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [namePointer])=>{
+                    const name = optionalText(namePointer, wide);
+                    if (name === null)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const path = `${windows}\\inf\\${name}`;
+                    if (name === '' || /[\\/]/.test(name) || !host.files.stat(path)?.exists)
+                    {
+                        return fail(ERROR_FILE_NOT_FOUND);
+                    }
+                    host.files.remove(path);
+                    host.files.remove(path.replace(/\.inf$/i, '.pnf'));
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupOpenLog(BOOL Erase)
-         *
          * The setup log opened: setupact.log and setuperr.log in the Windows
          * directory, emptied first when asked. Opening an open log is not
          * an error.
          */
         SetupOpenLog: {
-            argBytes: 4,
+            sig: 'BOOL SetupOpenLog(BOOL Erase)',
             /** @param {number[]} args */
             handler: ([erase])=>{
                 log = { actions: `${windows}\\setupact.log`, errors: `${windows}\\setuperr.log` };
@@ -3746,9 +3737,8 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /** VOID SetupCloseLog(void) */
         SetupCloseLog: {
-            argBytes: 0,
+            sig: 'VOID SetupCloseLog(void)',
             handler: ()=>{
                 log = null;
                 return 0;
@@ -3756,106 +3746,107 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupLogErrorA(PCSTR MessageString, LogSeverity Severity), and the W form
-         *
          * The message added to the action log, and to the error log too for
          * an error or a fatal error. No log open is ERROR_FILE_INVALID; a
          * severity that is none fails with the last error untouched.
          */
-        ...bothWidths('SetupLogError', wide=>({
-            argBytes: 8,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [messagePointer, severity])=>{
-                if (!log)
-                {
-                    return fail(ERROR_FILE_INVALID);
-                }
-                if ((severity >>> 0) >= LOG_SEVERITY_MAXIMUM)
-                {
-                    return 0;
-                }
-                const message = optionalText(messagePointer, wide) ?? '';
-                appendLog(log.actions, message);
-                if ((severity >>> 0) >= 2)
-                {
-                    appendLog(log.errors, message);
-                }
-                return 1;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupLogErrorA(PCSTR MessageString, LogSeverity Severity)',
+            bothWidths('SetupLogError', wide=>({
+                argBytes: 8,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [messagePointer, severity])=>{
+                    if (!log)
+                    {
+                        return fail(ERROR_FILE_INVALID);
+                    }
+                    if ((severity >>> 0) >= LOG_SEVERITY_MAXIMUM)
+                    {
+                        return 0;
+                    }
+                    const message = optionalText(messagePointer, wide) ?? '';
+                    appendLog(log.actions, message);
+                    if ((severity >>> 0) >= 2)
+                    {
+                        appendLog(log.errors, message);
+                    }
+                    return 1;
+                },
+            }))),
 
         /**
-         * CONFIGRET CM_Locate_DevNodeA(PDEVINST pdnDevInst, DEVINSTID_A pDeviceID,
-         *     ULONG ulFlags), and the W form
-         *
          * The device node of an instance id, the tree's root for none or an
          * empty one; CR_NO_SUCH_DEVNODE, and 0 written, for an id no device
          * has. The flags are CM_LOCATE_DEVNODE_BITS.
          */
-        ...bothWidths('CM_Locate_DevNode', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [out, id, flags])=>{
-                if (!out)
-                {
-                    return CR_INVALID_POINTER;
-                }
-                guest.set32(out, 0);
-                if (((flags >>> 0) & ~CM_LOCATE_DEVNODE_BITS) !== 0)
-                {
-                    return CR_INVALID_FLAG;
-                }
-                const name = !id ? '' : optionalText(id, wide) ?? '';
-                if (name === '' || name.toUpperCase() === ROOT_ID)
-                {
-                    guest.set32(out, ROOT_DEVNODE);
+        ...signedAll(
+            'CONFIGRET CM_Locate_DevNodeA(PDEVINST pdnDevInst, '
+                + 'DEVINSTID_A pDeviceID, ULONG ulFlags)',
+            bothWidths('CM_Locate_DevNode', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [out, id, flags])=>{
+                    if (!out)
+                    {
+                        return CR_INVALID_POINTER;
+                    }
+                    guest.set32(out, 0);
+                    if (((flags >>> 0) & ~CM_LOCATE_DEVNODE_BITS) !== 0)
+                    {
+                        return CR_INVALID_FLAG;
+                    }
+                    const name = !id ? '' : optionalText(id, wide) ?? '';
+                    if (name === '' || name.toUpperCase() === ROOT_ID)
+                    {
+                        guest.set32(out, ROOT_DEVNODE);
+                        return CR_SUCCESS;
+                    }
+                    if (!devices?.exists(name))
+                    {
+                        return CR_NO_SUCH_DEVNODE;
+                    }
+                    guest.set32(out, devices.devnodeOf(name));
                     return CR_SUCCESS;
-                }
-                if (!devices?.exists(name))
-                {
-                    return CR_NO_SUCH_DEVNODE;
-                }
-                guest.set32(out, devices.devnodeOf(name));
-                return CR_SUCCESS;
-            },
-        })),
+                },
+            }))),
 
         /**
-         * CONFIGRET CM_Get_Device_IDA(DEVINST dnDevInst, PSTR Buffer, ULONG BufferLen,
-         *     ULONG ulFlags), the W form, and CM_Get_Device_ID_Size
+         * The W form, and CM_Get_Device_ID_Size
          *
          * A device node's instance id, phantoms' too. A buffer with no room
          * for the terminator takes the id without one; one too small for
          * the id is CR_BUFFER_SMALL, as much of it as fits copied.
          */
-        ...bothWidths('CM_Get_Device_ID', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [devnode, buffer, length, flags])=>{
-                if (!buffer)
-                {
-                    return CR_INVALID_POINTER;
-                }
-                if (flags !== 0)
-                {
-                    return CR_INVALID_FLAG;
-                }
-                const id = devices?.idOf(devnode >>> 0) ?? null;
-                if (id === null)
-                {
-                    return CR_INVALID_DEVNODE;
-                }
-                const unit = wide ? 2 : 1;
-                const bytes = encodeIn(id, wide);
-                const room = (length >>> 0) * unit;
-                guest.setBytes(buffer, bytes.subarray(0, Math.min(room,
-                    bytes.length)));
-                return room < bytes.length - unit ? CR_BUFFER_SMALL : CR_SUCCESS;
-            },
-        })),
-        /** CONFIGRET CM_Get_Device_ID_Size(PULONG pulLen, DEVINST dnDevInst, ULONG ulFlags) */
+        ...signedAll(
+            'CONFIGRET CM_Get_Device_IDA(DEVINST dnDevInst, PSTR Buffer, '
+                + 'ULONG BufferLen, ULONG ulFlags)',
+            bothWidths('CM_Get_Device_ID', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [devnode, buffer, length, flags])=>{
+                    if (!buffer)
+                    {
+                        return CR_INVALID_POINTER;
+                    }
+                    if (flags !== 0)
+                    {
+                        return CR_INVALID_FLAG;
+                    }
+                    const id = devices?.idOf(devnode >>> 0) ?? null;
+                    if (id === null)
+                    {
+                        return CR_INVALID_DEVNODE;
+                    }
+                    const unit = wide ? 2 : 1;
+                    const bytes = encodeIn(id, wide);
+                    const room = (length >>> 0) * unit;
+                    guest.setBytes(buffer, bytes.subarray(0, Math.min(room,
+                        bytes.length)));
+                    return room < bytes.length - unit ? CR_BUFFER_SMALL : CR_SUCCESS;
+                },
+            }))),
         CM_Get_Device_ID_Size: {
-            argBytes: 12,
+            sig: 'CONFIGRET CM_Get_Device_ID_Size(PULONG pulLen, DEVINST dnDevInst, ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([lengthOut, devnode, flags])=>{
                 if (!lengthOut)
@@ -3877,13 +3868,11 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * CONFIGRET CM_Get_Parent(PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags)
-         *
          * Every device's parent is the tree's root, which enumerates them
          * all here; the root has none.
          */
         CM_Get_Parent: {
-            argBytes: 12,
+            sig: 'CONFIGRET CM_Get_Parent(PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([parentOut, devnode, flags])=>{
                 if (!parentOut)
@@ -3908,26 +3897,29 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * CONFIGRET CM_Get_Device_ID_ListA(PCSTR pszFilter, PCHAR Buffer, ULONG BufferLen,
-         *     ULONG ulFlags), the W form, and the _Size forms
+         * The W form, and the _Size forms
          *
          * Every instance, phantoms too, in the tree's order, each terminated
          * and an empty one after the last; CM_GETIDLIST_FILTER_ENUMERATOR
          * those under an enumerator (or an enumerator's device),
          * CM_GETIDLIST_FILTER_CLASS those of a class. Sizes are in characters.
          */
-        ...bothWidths('CM_Get_Device_ID_List', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [filterPointer, buffer, length, flags])=>{
-                if (!buffer || !length)
-                {
-                    return CR_INVALID_POINTER;
-                }
-                const list = deviceIdList(optionalText(filterPointer, wide), flags >>> 0);
-                return 'error' in list ? list.error : answerList(list.text, buffer, length, wide);
-            },
-        })),
+        ...signedAll(
+            'CONFIGRET CM_Get_Device_ID_ListA(PCSTR pszFilter, PCHAR Buffer, '
+                + 'ULONG BufferLen, ULONG ulFlags)',
+            bothWidths('CM_Get_Device_ID_List', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [filterPointer, buffer, length, flags])=>{
+                    if (!buffer || !length)
+                    {
+                        return CR_INVALID_POINTER;
+                    }
+                    const list = deviceIdList(optionalText(filterPointer, wide), flags >>> 0);
+                    return 'error' in list ? list.error : answerList(list.text, buffer, length,
+                        wide);
+                },
+            }))),
         ...bothWidths('CM_Get_Device_ID_List_Size', wide=>({
             argBytes: 12,
             /** @param {number[]} args */
@@ -3947,27 +3939,30 @@ export function createSetupapiFunctions(host){
         })),
 
         /**
-         * CONFIGRET CM_Get_Device_Interface_ListA(LPGUID InterfaceClassGuid,
-         *     DEVINSTID_A pDeviceID, PCHAR Buffer, ULONG BufferLen, ULONG ulFlags),
          *     the W form, and the _Size forms
          *
          * The symbolic links of a class's interfaces, of one device or of
          * all; those of present devices only, unless
          * CM_GET_DEVICE_INTERFACE_LIST_ALL_DEVICES.
          */
-        ...bothWidths('CM_Get_Device_Interface_List', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [classGuid, devicePointer, buffer, length, flags])=>{
-                if (!classGuid || !buffer || !length)
-                {
-                    return CR_INVALID_POINTER;
-                }
-                const list = interfaceList(classGuid, optionalText(devicePointer, wide),
-                    flags >>> 0);
-                return 'error' in list ? list.error : answerList(list.text, buffer, length, wide);
-            },
-        })),
+        ...signedAll(
+            'CONFIGRET CM_Get_Device_Interface_ListA(LPGUID InterfaceClassGuid, '
+                + 'DEVINSTID_A pDeviceID, PCHAR Buffer, ULONG BufferLen, ULONG ulFlags)',
+            bothWidths('CM_Get_Device_Interface_List', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [classGuid, devicePointer, buffer, length,
+                    flags])=>{
+                    if (!classGuid || !buffer || !length)
+                    {
+                        return CR_INVALID_POINTER;
+                    }
+                    const list = interfaceList(classGuid, optionalText(devicePointer, wide),
+                        flags >>> 0);
+                    return 'error' in list ? list.error : answerList(list.text, buffer, length,
+                        wide);
+                },
+            }))),
         ...bothWidths('CM_Get_Device_Interface_List_Size', wide=>({
             argBytes: 16,
             /** @param {number[]} args */
@@ -3988,15 +3983,13 @@ export function createSetupapiFunctions(host){
         })),
 
         /**
-         * CONFIGRET CM_Get_DevNode_Status(PULONG pulStatus, PULONG pulProblemNumber,
-         *     DEVINST dnDevInst, ULONG ulFlags)
-         *
          * A registered device is started with its driver loaded and no
          * problem, as the system brought it up; the root is too. A phantom
          * has no node in the live tree: CR_NO_SUCH_DEVINST.
          */
         CM_Get_DevNode_Status: {
-            argBytes: 16,
+            sig: 'CONFIGRET CM_Get_DevNode_Status(PULONG pulStatus, PULONG pulProblemNumber, '
+                + 'DEVINST dnDevInst, ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([statusOut, problemOut, devnode, flags])=>{
                 if (!statusOut || !problemOut)
@@ -4023,8 +4016,7 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiClassGuidsFromNameA(PCSTR ClassName, LPGUID ClassGuidList,
-         *     DWORD ClassGuidListSize, PDWORD RequiredSize), the W form, and the
+         * The W form, and the
          *     Ex forms with a machine and a reserved pointer after them
          *
          * Every installed class whose Class value is the name, case aside.
@@ -4032,13 +4024,16 @@ export function createSetupapiFunctions(host){
          * ERROR_INSUFFICIENT_BUFFER with nothing listed, no class at all a
          * count of zero and TRUE.
          */
-        ...bothWidths('SetupDiClassGuidsFromName', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [namePointer, list, room, required])=>{
-                return classGuidsFromName(namePointer, list, room, required, wide);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupDiClassGuidsFromNameA(PCSTR ClassName, '
+                + 'LPGUID ClassGuidList, DWORD ClassGuidListSize, PDWORD RequiredSize)',
+            bothWidths('SetupDiClassGuidsFromName', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [namePointer, list, room, required])=>{
+                    return classGuidsFromName(namePointer, list, room, required, wide);
+                },
+            }))),
         ...bothWidths('SetupDiClassGuidsFromNameEx', wide=>({
             argBytes: 24,
             /** @param {number[]} args */
@@ -4051,55 +4046,53 @@ export function createSetupapiFunctions(host){
             },
         })),
 
-        /** WORD CM_Get_Version(void) -- version 4.0 of the configuration manager */
+        /** Version 4.0 of the configuration manager */
         CM_Get_Version: {
-            argBytes: 0,
+            sig: 'WORD CM_Get_Version(void)',
             handler: ()=>0x0400,
         },
 
         /**
-         * BOOL SetupSetDirectoryIdA(HINF InfHandle, DWORD Id, PCSTR Directory)
-         *
          * A user DIRID (DIRID_USER, 0x8000, and above) for this INF alone:
          * what its DestinationDirs and its %N% stand for from now on. A NULL
          * directory unassigns the id, and id 0 unassigns every one; an id
          * below DIRID_USER is ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupSetDirectoryId', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: ([handle, id, directoryPointer])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const number = id >>> 0;
-                if (number === 0)
-                {
-                    open.ids.clear();
+        ...signedAll(
+            'BOOL SetupSetDirectoryIdA(HINF InfHandle, DWORD Id, PCSTR Directory)',
+            bothWidths('SetupSetDirectoryId', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: ([handle, id, directoryPointer])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const number = id >>> 0;
+                    if (number === 0)
+                    {
+                        open.ids.clear();
+                        return fail(ERROR_SUCCESS, 1);
+                    }
+                    if (number < DIRID_USER)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const directory = optionalText(directoryPointer, wide);
+                    if (directory === null)
+                    {
+                        open.ids.delete(number);
+                    }
+                    else
+                    {
+                        open.ids.set(number, directory);
+                    }
                     return fail(ERROR_SUCCESS, 1);
-                }
-                if (number < DIRID_USER)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const directory = optionalText(directoryPointer, wide);
-                if (directory === null)
-                {
-                    open.ids.delete(number);
-                }
-                else
-                {
-                    open.ids.set(number, directory);
-                }
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                },
+            }))),
 
         /**
-         * BOOL SetupOpenAppendInfFileA(PCSTR FileName, HINF InfHandle, PUINT ErrorLine)
-         *
          * Another INF's sections become the open one's: a section it already
          * has gets the lines after its own, and the others are added after
          * its last. A NULL name means each file [Version]'s LayoutFile lists,
@@ -4107,61 +4100,62 @@ export function createSetupapiFunctions(host){
          * SetupOpenInfFile looks for it; a file that does not parse leaves
          * its line in ErrorLine.
          */
-        ...bothWidths('SetupOpenAppendInfFile', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: ([namePointer, handle, errorLine])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const name = optionalText(namePointer, wide);
-                let names = name === null ? null : [name];
-                if (names === null)
-                {
-                    const layout = open.inf.section('Version')?.lines
-                        .find(line=>line.key?.toLowerCase() === 'layoutfile');
-                    if (!layout)
+        ...signedAll(
+            'BOOL SetupOpenAppendInfFileA(PCSTR FileName, HINF InfHandle, '
+                + 'PUINT ErrorLine)',
+            bothWidths('SetupOpenAppendInfFile', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: ([namePointer, handle, errorLine])=>{
+                    const open = openInf(handle);
+                    if (!open)
                     {
-                        return fail(ERROR_LINE_NOT_FOUND);
+                        return fail(ERROR_INVALID_HANDLE);
                     }
-                    names = layout.fields.filter(field=>field !== '');
-                }
-                const thread = host.callerThread();
-                const loads = names.map(file=>{
-                    const candidates = infCandidates(file);
-                    return loadInf(candidates.find(place=>host.files.stat(place))
-                        ?? candidates[0]);
-                });
-                /** @param {({ open: OpenInf } | { error: number, line: number })[]} results */
-                const finish = results=>{
-                    for (const result of results)
+                    const name = optionalText(namePointer, wide);
+                    let names = name === null ? null : [name];
+                    if (names === null)
                     {
-                        if ('error' in result)
+                        const layout = open.inf.section('Version')?.lines
+                            .find(line=>line.key?.toLowerCase() === 'layoutfile');
+                        if (!layout)
                         {
-                            if (errorLine !== 0)
-                            {
-                                guest.set32(errorLine, result.line);
-                            }
-                            host.setLastErrorFor(thread, result.error);
-                            return 0;
+                            return fail(ERROR_LINE_NOT_FOUND);
                         }
-                        appendInf(open, result.open.inf);
+                        names = layout.fields.filter(field=>field !== '');
                     }
-                    host.setLastErrorFor(thread, ERROR_SUCCESS);
-                    return 1;
-                };
-                return loads.some(loaded=>'then' in loaded) ? Promise.all(loads).then(finish)
-                    : finish(/** @type {({ open: OpenInf } | { error: number, line: number })[]} */
-                        (loads));
-            },
-        })),
+                    const thread = host.callerThread();
+                    const loads = names.map(file=>{
+                        const candidates = infCandidates(file);
+                        return loadInf(candidates.find(place=>host.files.stat(place))
+                        ?? candidates[0]);
+                    });
+                    /** @param {({ open: OpenInf } | { error: number, line: number })[]} results */
+                    const finish = results=>{
+                        for (const result of results)
+                        {
+                            if ('error' in result)
+                            {
+                                if (errorLine !== 0)
+                                {
+                                    guest.set32(errorLine, result.line);
+                                }
+                                host.setLastErrorFor(thread, result.error);
+                                return 0;
+                            }
+                            appendInf(open, result.open.inf);
+                        }
+                        host.setLastErrorFor(thread, ERROR_SUCCESS);
+                        return 1;
+                    };
+                    return loads.some(loaded=>'then' in loaded) ? Promise.all(loads).then(finish)
+                        : finish(/** @type {({ open: OpenInf } | { error: number,
+                            line: number })[]} */
+                            (loads));
+                },
+            }))),
 
         /**
-         * BOOL SetupGetInfInformationA(LPCVOID InfSpec, DWORD SearchControl,
-         *     PSP_INF_INFORMATION ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)
-         *
          * SP_INF_INFORMATION: the style, a count of one, and version data
          * whose layout the documentation leaves to the library -- here the
          * INF's full path and then its [Version] lines as key=value
@@ -4169,88 +4163,89 @@ export function createSetupapiFunctions(host){
          * The size needed is reported whatever the buffer; a NULL buffer
          * with a size no smaller than that is ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupGetInfInformation', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: ([spec, search, buffer, size, required])=>{
-                const control = wholeAddress(search);
-                if (control < INFINFO_INF_SPEC_IS_HINF || control > INFINFO_INF_PATH_LIST_SEARCH)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const thread = host.callerThread();
-                /** @param {OpenInf} open */
-                const answer = open=>{
-                    const version = open.inf.section('Version')?.lines ?? [];
-                    const data = [open.path, ...version.map(line=>
-                        `${line.key ?? ''}=${line.fields.join(',')}`), ''];
-                    const strings = data.map(value=>encodeIn(value, wide));
-                    const total = 8 + strings.reduce((sum, bytes)=>sum + bytes.length, 0) - 1;
-                    if (required !== 0)
+        ...signedAll(
+            'BOOL SetupGetInfInformationA(LPCVOID InfSpec, DWORD SearchControl, '
+                + 'PSP_INF_INFORMATION ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupGetInfInformation', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: ([spec, search, buffer, size, required])=>{
+                    const control = wholeAddress(search);
+                    if (control < INFINFO_INF_SPEC_IS_HINF || control > INFINFO_INF_PATH_LIST_SEARCH)
                     {
-                        guest.set32(required, total);
+                        return fail(ERROR_INVALID_PARAMETER);
                     }
-                    if (!buffer)
+                    const thread = host.callerThread();
+                    /** @param {OpenInf} open */
+                    const answer = open=>{
+                        const version = open.inf.section('Version')?.lines ?? [];
+                        const data = [open.path, ...version.map(line=>
+                            `${line.key ?? ''}=${line.fields.join(',')}`), ''];
+                        const strings = data.map(value=>encodeIn(value, wide));
+                        const total = 8 + strings.reduce((sum, bytes)=>sum + bytes.length, 0) - 1;
+                        if (required !== 0)
+                        {
+                            guest.set32(required, total);
+                        }
+                        if (!buffer)
+                        {
+                            const refused = (size >>> 0) >= total;
+                            host.setLastErrorFor(thread,
+                                refused ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS);
+                            return refused ? 0 : 1;
+                        }
+                        if ((size >>> 0) < total)
+                        {
+                            host.setLastErrorFor(thread, ERROR_INSUFFICIENT_BUFFER);
+                            return 0;
+                        }
+                        const out = new Uint8Array(total);
+                        const view = new DataView(out.buffer);
+                        view.setUint32(0, open.inf.style, true);
+                        view.setUint32(4, 1, true);
+                        let at = 8;
+                        for (const bytes of strings.slice(0, -1))
+                        {
+                            out.set(bytes, at);
+                            at += bytes.length;
+                        }
+                        guest.setBytes(buffer, out);
+                        host.setLastErrorFor(thread, ERROR_SUCCESS);
+                        return 1;
+                    };
+                    if (control === INFINFO_INF_SPEC_IS_HINF)
                     {
-                        const refused = (size >>> 0) >= total;
-                        host.setLastErrorFor(thread,
-                            refused ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS);
-                        return refused ? 0 : 1;
+                        const open = openInf(spec);
+                        return open ? answer(open) : fail(ERROR_INVALID_HANDLE);
                     }
-                    if ((size >>> 0) < total)
+                    const name = optionalText(spec, wide);
+                    if (name === null)
                     {
-                        host.setLastErrorFor(thread, ERROR_INSUFFICIENT_BUFFER);
-                        return 0;
+                        return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const out = new Uint8Array(total);
-                    const view = new DataView(out.buffer);
-                    view.setUint32(0, open.inf.style, true);
-                    view.setUint32(4, 1, true);
-                    let at = 8;
-                    for (const bytes of strings.slice(0, -1))
+                    const candidates = control === INFINFO_INF_NAME_IS_ABSOLUTE
+                        ? [host.fullPath(name)]
+                        : infCandidates(name, control === INFINFO_REVERSE_DEFAULT_SEARCH);
+                    const path = candidates.find(place=>host.files.stat(place));
+                    if (path === undefined)
                     {
-                        out.set(bytes, at);
-                        at += bytes.length;
+                        return fail(ERROR_FILE_NOT_FOUND);
                     }
-                    guest.setBytes(buffer, out);
-                    host.setLastErrorFor(thread, ERROR_SUCCESS);
-                    return 1;
-                };
-                if (control === INFINFO_INF_SPEC_IS_HINF)
-                {
-                    const open = openInf(spec);
-                    return open ? answer(open) : fail(ERROR_INVALID_HANDLE);
-                }
-                const name = optionalText(spec, wide);
-                if (name === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const candidates = control === INFINFO_INF_NAME_IS_ABSOLUTE
-                    ? [host.fullPath(name)]
-                    : infCandidates(name, control === INFINFO_REVERSE_DEFAULT_SEARCH);
-                const path = candidates.find(place=>host.files.stat(place));
-                if (path === undefined)
-                {
-                    return fail(ERROR_FILE_NOT_FOUND);
-                }
-                const loaded = loadInf(path);
-                /** @param {{ open: OpenInf } | { error: number, line: number }} result */
-                const finish = result=>{
-                    if ('error' in result)
-                    {
-                        host.setLastErrorFor(thread, result.error);
-                        return 0;
-                    }
-                    return answer(result.open);
-                };
-                return 'then' in loaded ? loaded.then(finish) : finish(loaded);
-            },
-        })),
+                    const loaded = loadInf(path);
+                    /** @param {{ open: OpenInf } | { error: number, line: number }} result */
+                    const finish = result=>{
+                        if ('error' in result)
+                        {
+                            host.setLastErrorFor(thread, result.error);
+                            return 0;
+                        }
+                        return answer(result.open);
+                    };
+                    return 'then' in loaded ? loaded.then(finish) : finish(loaded);
+                },
+            }))),
 
         /**
-         * BOOL SetupIterateCabinetA(PCSTR CabinetFile, DWORD Reserved,
-         *                           PSP_FILE_CALLBACK_A MsgHandler, PVOID Context),
          *     and the W form, whose callback is handed the W structures
          *
          * Wine's setupapi cabinet tests: NULL is ERROR_INVALID_PARAMETER, an
@@ -4260,45 +4255,46 @@ export function createSetupapiFunctions(host){
          * callback that aborts, or answers an extraction with an error,
          * ends the walk with that error.
          */
-        ...bothWidths('SetupIterateCabinet', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [cabinetPointer, , callback, context])=>{
-                const name = optionalText(cabinetPointer, wide);
-                if (name === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                if (name === '')
-                {
-                    return fail(ERROR_NOT_ENOUGH_MEMORY);
-                }
-                const full = pathOf(name);
-                const bytes = readWhole(full);
-                if (full === null || bytes === null)
-                {
-                    return fail(ERROR_FILE_NOT_FOUND);
-                }
-                const thread = host.callerThread();
-                return Promise.resolve(bytes)
-                    .then(data=>iterateCabinet(data, full, cabinetPointer, callback, context,
-                        thread, wide))
-                    .then(code=>{
-                        host.setLastErrorFor(thread, code);
-                        return code === ERROR_SUCCESS ? 1 : 0;
-                    });
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupIterateCabinetA(PCSTR CabinetFile, DWORD Reserved, '
+                + 'PSP_FILE_CALLBACK_A MsgHandler, PVOID Context)',
+            bothWidths('SetupIterateCabinet', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [cabinetPointer, , callback, context])=>{
+                    const name = optionalText(cabinetPointer, wide);
+                    if (name === null)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    if (name === '')
+                    {
+                        return fail(ERROR_NOT_ENOUGH_MEMORY);
+                    }
+                    const full = pathOf(name);
+                    const bytes = readWhole(full);
+                    if (full === null || bytes === null)
+                    {
+                        return fail(ERROR_FILE_NOT_FOUND);
+                    }
+                    const thread = host.callerThread();
+                    return Promise.resolve(bytes)
+                        .then(data=>iterateCabinet(data, full, cabinetPointer, callback, context,
+                            thread, wide))
+                        .then(code=>{
+                            host.setLastErrorFor(thread, code);
+                            return code === ERROR_SUCCESS ? 1 : 0;
+                        });
+                },
+            }))),
 
-        /** HSPFILEQ SetupOpenFileQueue(VOID) */
         SetupOpenFileQueue: {
-            argBytes: 0,
+            sig: 'HSPFILEQ SetupOpenFileQueue(VOID)',
             handler: ()=>host.handles.open('file-queue', newQueue()),
         },
 
-        /** BOOL SetupCloseFileQueue(HSPFILEQ QueueHandle) */
         SetupCloseFileQueue: {
-            argBytes: 4,
+            sig: 'BOOL SetupCloseFileQueue(HSPFILEQ QueueHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 try
@@ -4314,9 +4310,6 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * UINT SetupDefaultQueueCallbackA(PVOID Context, UINT Notification,
-         *                                 UINT_PTR Param1, UINT_PTR Param2)
-         *
          * What the system does when a program lets it: go on with every
          * operation, tell NEEDMEDIA the media is where the queue said (the
          * source path copied into Param2's buffer), and -- with no one to
@@ -4324,7 +4317,8 @@ export function createSetupapiFunctions(host){
          * is answered NO_ERROR.
          */
         SetupDefaultQueueCallbackA: {
-            argBytes: 16,
+            sig: 'UINT SetupDefaultQueueCallbackA(PVOID Context, UINT Notification, '
+                + 'UINT_PTR Param1, UINT_PTR Param2)',
             /** @param {number[]} args */
             handler: ([, notification, param1, param2])=>{
                 const message = wholeAddress(notification);
@@ -4341,32 +4335,26 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /** PVOID SetupInitDefaultQueueCallback(HWND OwnerWindow) */
         SetupInitDefaultQueueCallback: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PVOID SetupInitDefaultQueueCallback(HWND OwnerWindow)',
             /** @param {number[]} args */
             handler: ([owner])=>defaultContext(owner, 0, 0),
         },
 
-        /**
-         * PVOID SetupInitDefaultQueueCallbackEx(HWND OwnerWindow,
-         *     HWND AlternateProgressWindow, UINT ProgressMessage, DWORD Reserved1,
-         *     PVOID Reserved2)
-         */
         SetupInitDefaultQueueCallbackEx: {
-            returns: 'pointer',
-            argBytes: 20,
+            sig: 'PVOID SetupInitDefaultQueueCallbackEx(HWND OwnerWindow, '
+                + 'HWND AlternateProgressWindow, UINT ProgressMessage, DWORD Reserved1, '
+                + 'PVOID Reserved2)',
             /** @param {number[]} args */
             handler: ([owner, progress, message])=>defaultContext(owner, progress, message),
         },
 
         /**
-         * VOID SetupTermDefaultQueueCallback(PVOID Context) -- a context not
+         * A context not
          * handed out, or already given back, is ignored.
          */
         SetupTermDefaultQueueCallback: {
-            argBytes: 4,
+            sig: 'VOID SetupTermDefaultQueueCallback(PVOID Context)',
             /** @param {number[]} args */
             handler: ([context])=>{
                 if (callbackContexts.delete(wholeAddress(context)))
@@ -4378,36 +4366,33 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupQueueCopyA(HSPFILEQ QueueHandle, PCSTR SourceRootPath,
-         *     PCSTR SourcePath, PCSTR SourceFilename, PCSTR SourceDescription,
-         *     PCSTR SourceTagfile, PCSTR TargetDirectory, PCSTR TargetFilename,
-         *     DWORD CopyStyle), and the W form
-         *
          * The root and the description and tag file are the media the file
          * comes from, SourcePath its directory under the root; the media's
          * path is told to the callback as the program gave it. No target
          * name means the source's; no source name or no target directory is
          * ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupQueueCopy', wide=>({
-            argBytes: 36,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, rootPointer, pathPointer, filePointer,
-                descriptionPointer, tagPointer, directoryPointer, targetPointer, style])=>
-                queueCopy(handle, {
-                    root: optionalText(rootPointer, wide),
-                    subdirectory: optionalText(pathPointer, wide),
-                    file: optionalText(filePointer, wide),
-                    description: optionalText(descriptionPointer, wide),
-                    tagfile: optionalText(tagPointer, wide),
-                    directory: optionalText(directoryPointer, wide),
-                    target: optionalText(targetPointer, wide), flags: style >>> 0,
-                }),
-        })),
+        ...signedAll(
+            'BOOL SetupQueueCopyA(HSPFILEQ QueueHandle, PCSTR SourceRootPath, PCSTR SourcePath, '
+                + 'PCSTR SourceFilename, PCSTR SourceDescription, PCSTR SourceTagfile, '
+                + 'PCSTR TargetDirectory, PCSTR TargetFilename, DWORD CopyStyle)',
+            bothWidths('SetupQueueCopy', wide=>({
+                argBytes: 36,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, rootPointer, pathPointer, filePointer,
+                    descriptionPointer, tagPointer, directoryPointer, targetPointer, style])=>
+                    queueCopy(handle, {
+                        root: optionalText(rootPointer, wide),
+                        subdirectory: optionalText(pathPointer, wide),
+                        file: optionalText(filePointer, wide),
+                        description: optionalText(descriptionPointer, wide),
+                        tagfile: optionalText(tagPointer, wide),
+                        directory: optionalText(directoryPointer, wide),
+                        target: optionalText(targetPointer, wide), flags: style >>> 0,
+                    }),
+            }))),
 
         /**
-         * BOOL SetupQueueCopyIndirectA(PSP_FILE_COPY_PARAMS_A CopyParams), and the W form
-         *
          * SetupQueueCopy's arguments in a structure: cbSize, QueueHandle,
          * SourceRootPath, SourcePath, SourceFilename, SourceDescription,
          * SourceTagfile, TargetDirectory, TargetFilename, CopyStyle,
@@ -4415,228 +4400,237 @@ export function createSetupapiFunctions(host){
          * 48. A LayoutInf is refused with ERROR_INVALID_PARAMETER, as Windows
          * 8 and later refuse it.
          */
-        ...bothWidths('SetupQueueCopyIndirect', wide=>({
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [params])=>{
-                if (!params)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const view = new DataView(guest.snapshot(params, 44).buffer);
-                /** @param {number} index */
-                const field = index=>view.getUint32(index * 4, true);
-                if ((field(0) !== 44 && field(0) !== 48) || field(10) !== 0)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                return queueCopy(field(1), {
-                    root: optionalText(field(2), wide), subdirectory: optionalText(field(3), wide),
-                    file: optionalText(field(4), wide), description: optionalText(field(5), wide),
-                    tagfile: optionalText(field(6), wide), directory: optionalText(field(7), wide),
-                    target: optionalText(field(8), wide), flags: field(9),
-                });
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupQueueCopyIndirectA(PSP_FILE_COPY_PARAMS_A CopyParams)',
+            bothWidths('SetupQueueCopyIndirect', wide=>({
+                argBytes: 4,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [params])=>{
+                    if (!params)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const view = new DataView(guest.snapshot(params, 44).buffer);
+                    /** @param {number} index */
+                    const field = index=>view.getUint32(index * 4, true);
+                    if ((field(0) !== 44 && field(0) !== 48) || field(10) !== 0)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    return queueCopy(field(1), {
+                        root: optionalText(field(2), wide), subdirectory: optionalText(field(3),
+                            wide),
+                        file: optionalText(field(4), wide), description: optionalText(field(5),
+                            wide),
+                        tagfile: optionalText(field(6), wide), directory: optionalText(field(7),
+                            wide),
+                        target: optionalText(field(8), wide), flags: field(9),
+                    });
+                },
+            }))),
 
         /**
-         * BOOL SetupQueueDefaultCopyA(HSPFILEQ QueueHandle, HINF InfHandle,
-         *     PCSTR SourceRootPath, PCSTR SourceFilename, PCSTR TargetFilename,
-         *     DWORD CopyStyle), and the W form
-         *
          * One file to the INF's DefaultDestDir, its media from the INF's
          * source disks. No source name is ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupQueueDefaultCopy', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [queueHandle, handle, rootPointer, filePointer,
-                targetPointer, style])=>{
-                const queue = fileQueue(queueHandle);
-                const open = openInf(handle);
-                if (!queue || !open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const source = optionalText(filePointer, wide);
-                if (!source)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                queueInfCopy(queue, open.inf, { root: optionalText(rootPointer, wide) ?? '', source,
-                    targetDirectory: listTarget(open.inf, 'DefaultDestDir', diridOf(open)),
-                    targetFile: optionalText(targetPointer, wide) || source, flags: style >>> 0 });
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupQueueDefaultCopyA(HSPFILEQ QueueHandle, HINF InfHandle, '
+                + 'PCSTR SourceRootPath, PCSTR SourceFilename, PCSTR TargetFilename, '
+                + 'DWORD CopyStyle)',
+            bothWidths('SetupQueueDefaultCopy', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [queueHandle, handle, rootPointer, filePointer,
+                    targetPointer, style])=>{
+                    const queue = fileQueue(queueHandle);
+                    const open = openInf(handle);
+                    if (!queue || !open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const source = optionalText(filePointer, wide);
+                    if (!source)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    queueInfCopy(queue, open.inf, { root: optionalText(rootPointer, wide) ?? '',
+                        source,
+                        targetDirectory: listTarget(open.inf, 'DefaultDestDir', diridOf(open)),
+                        targetFile: optionalText(targetPointer, wide) || source,
+                        flags: style >>> 0 });
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupQueueCopySectionA(HSPFILEQ QueueHandle, PCSTR SourceRootPath,
-         *     HINF InfHandle, HINF ListInfHandle, PCSTR Section, DWORD CopyStyle),
          *     and the W form
          *
          * A CopyFiles list's files: the list in ListInfHandle's INF when one
          * is given, the source disks in InfHandle's.
          */
-        ...bothWidths('SetupQueueCopySection', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [queueHandle, rootPointer, handle, listHandle,
-                sectionPointer, style])=>queueList(queueHandle, handle, listHandle,
-                optionalText(sectionPointer, wide), 'copyfiles',
-                optionalText(rootPointer, wide) ?? '', style >>> 0),
-        })),
+        ...signedAll(
+            'BOOL SetupQueueCopySectionA(HSPFILEQ QueueHandle, '
+                + 'PCSTR SourceRootPath, HINF InfHandle, HINF ListInfHandle, PCSTR Section, '
+                + 'DWORD CopyStyle)',
+            bothWidths('SetupQueueCopySection', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [queueHandle, rootPointer, handle, listHandle,
+                    sectionPointer, style])=>queueList(queueHandle, handle, listHandle,
+                    optionalText(sectionPointer, wide), 'copyfiles',
+                    optionalText(rootPointer, wide) ?? '', style >>> 0),
+            }))),
+
+        ...signedAll(
+            'BOOL SetupQueueDeleteSectionA(HSPFILEQ QueueHandle, HINF InfHandle, '
+                + 'HINF ListInfHandle, PCSTR Section)',
+            bothWidths('SetupQueueDeleteSection', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [queueHandle, handle, listHandle,
+                    sectionPointer])=>
+                    queueList(queueHandle, handle, listHandle, optionalText(sectionPointer, wide),
+                        'delfiles', '', 0),
+            }))),
+
+        ...signedAll(
+            'BOOL SetupQueueRenameSectionA(HSPFILEQ QueueHandle, HINF InfHandle, '
+                + 'HINF ListInfHandle, PCSTR Section)',
+            bothWidths('SetupQueueRenameSection', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [queueHandle, handle, listHandle,
+                    sectionPointer])=>
+                    queueList(queueHandle, handle, listHandle, optionalText(sectionPointer, wide),
+                        'renfiles', '', 0),
+            }))),
+
+        /** and the W form -- the file the two parts make joined. */
+        ...signedAll(
+            'BOOL SetupQueueDeleteA(HSPFILEQ QueueHandle, PCSTR PathPart1, '
+                + 'PCSTR PathPart2)',
+            bothWidths('SetupQueueDelete', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [queueHandle, firstPointer, secondPointer])=>{
+                    const queue = fileQueue(queueHandle);
+                    if (!queue)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const first = optionalText(firstPointer, wide);
+                    if (first === null)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    queue.deletes.push({ targetDirectory: first,
+                        targetFile: optionalText(secondPointer, wide) ?? '' });
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupQueueDeleteSectionA(HSPFILEQ QueueHandle, HINF InfHandle,
-         *     HINF ListInfHandle, PCSTR Section), and the W form
-         */
-        ...bothWidths('SetupQueueDeleteSection', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [queueHandle, handle, listHandle, sectionPointer])=>
-                queueList(queueHandle, handle, listHandle, optionalText(sectionPointer, wide),
-                    'delfiles', '', 0),
-        })),
-
-        /**
-         * BOOL SetupQueueRenameSectionA(HSPFILEQ QueueHandle, HINF InfHandle,
-         *     HINF ListInfHandle, PCSTR Section), and the W form
-         */
-        ...bothWidths('SetupQueueRenameSection', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [queueHandle, handle, listHandle, sectionPointer])=>
-                queueList(queueHandle, handle, listHandle, optionalText(sectionPointer, wide),
-                    'renfiles', '', 0),
-        })),
-
-        /**
-         * BOOL SetupQueueDeleteA(HSPFILEQ QueueHandle, PCSTR PathPart1, PCSTR PathPart2),
-         * and the W form -- the file the two parts make joined.
-         */
-        ...bothWidths('SetupQueueDelete', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [queueHandle, firstPointer, secondPointer])=>{
-                const queue = fileQueue(queueHandle);
-                if (!queue)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const first = optionalText(firstPointer, wide);
-                if (first === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                queue.deletes.push({ targetDirectory: first,
-                    targetFile: optionalText(secondPointer, wide) ?? '' });
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
-
-        /**
-         * BOOL SetupQueueRenameA(HSPFILEQ QueueHandle, PCSTR SourcePath,
-         *     PCSTR SourceFilename, PCSTR TargetPath, PCSTR TargetFilename),
          *     and the W form
          *
          * No target path is the source's: a rename in place. A rename into
          * another directory moves the file.
          */
-        ...bothWidths('SetupQueueRename', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [queueHandle, sourcePathPointer, sourcePointer,
-                targetPathPointer, targetPointer])=>{
-                const queue = fileQueue(queueHandle);
-                if (!queue)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const sourceDirectory = optionalText(sourcePathPointer, wide);
-                const sourceFile = optionalText(sourcePointer, wide);
-                const targetFile = optionalText(targetPointer, wide);
-                if (sourceDirectory === null || !sourceFile || !targetFile)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                queue.renames.push({ sourceDirectory, sourceFile,
-                    targetDirectory: optionalText(targetPathPointer, wide) ?? sourceDirectory,
-                    targetFile });
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupQueueRenameA(HSPFILEQ QueueHandle, PCSTR SourcePath, '
+                + 'PCSTR SourceFilename, PCSTR TargetPath, PCSTR TargetFilename)',
+            bothWidths('SetupQueueRename', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [queueHandle, sourcePathPointer, sourcePointer,
+                    targetPathPointer, targetPointer])=>{
+                    const queue = fileQueue(queueHandle);
+                    if (!queue)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const sourceDirectory = optionalText(sourcePathPointer, wide);
+                    const sourceFile = optionalText(sourcePointer, wide);
+                    const targetFile = optionalText(targetPointer, wide);
+                    if (sourceDirectory === null || !sourceFile || !targetFile)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    queue.renames.push({ sourceDirectory, sourceFile,
+                        targetDirectory: optionalText(targetPathPointer, wide) ?? sourceDirectory,
+                        targetFile });
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupInstallFilesFromInfSectionA(HINF InfHandle, HINF LayoutInfHandle,
-         *     HSPFILEQ FileQueue, PCSTR SectionName, PCSTR SourceRootPath, UINT CopyFlags),
          *     and the W form
          *
          * Queues an install section's CopyFiles, DelFiles and RenFiles; the
          * source disks are the layout INF's when one is given. No root is the
          * INF's own directory.
          */
-        ...bothWidths('SetupInstallFilesFromInfSection', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, layoutHandle, queueHandle, sectionPointer,
-                rootPointer, copyFlags])=>{
-                const queue = fileQueue(queueHandle);
-                const open = openInf(handle);
-                const layout = !layoutHandle ? open : openInf(layoutHandle);
-                if (!queue || !open || !layout)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
-                if (!section)
-                {
-                    return fail(ERROR_SECTION_NOT_FOUND);
-                }
-                queueInstallSection(queue, open.inf, section, {
-                    root: optionalText(rootPointer, wide) || directoryOf(open.path).replace(/\\$/, ''),
-                    copyFlags: copyFlags >>> 0, dirid: diridOf(open), layout: layout.inf,
-                });
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupInstallFilesFromInfSectionA(HINF InfHandle, '
+                + 'HINF LayoutInfHandle, HSPFILEQ FileQueue, PCSTR SectionName, '
+                + 'PCSTR SourceRootPath, UINT CopyFlags)',
+            bothWidths('SetupInstallFilesFromInfSection', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, layoutHandle, queueHandle,
+                    sectionPointer,
+                    rootPointer, copyFlags])=>{
+                    const queue = fileQueue(queueHandle);
+                    const open = openInf(handle);
+                    const layout = !layoutHandle ? open : openInf(layoutHandle);
+                    if (!queue || !open || !layout)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
+                    if (!section)
+                    {
+                        return fail(ERROR_SECTION_NOT_FOUND);
+                    }
+                    queueInstallSection(queue, open.inf, section, {
+                        root: optionalText(rootPointer,
+                            wide) || directoryOf(open.path).replace(/\\$/, ''),
+                        copyFlags: copyFlags >>> 0, dirid: diridOf(open), layout: layout.inf,
+                    });
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
+
+        ...signedAll(
+            'BOOL SetupInstallFileA(HINF InfHandle, PINFCONTEXT InfContext, '
+                + 'PCSTR SourceFile, PCSTR SourcePathRoot, PCSTR DestinationName, DWORD CopyStyle, '
+                + 'PSP_FILE_CALLBACK_A CopyMsgHandler, PVOID Context)',
+            bothWidths('SetupInstallFile', wide=>({
+                argBytes: 32,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, context, sourcePointer, rootPointer,
+                    destinationPointer, style, callback])=>installFile(handle, context,
+                    optionalText(sourcePointer, wide), optionalText(rootPointer, wide),
+                    optionalText(destinationPointer, wide), style >>> 0, wholeAddress(callback), 0,
+                    `SetupInstallFile${wide ? 'W' : 'A'}`),
+            }))),
+
+        /** and the W form -- a file is never in use here. */
+        ...signedAll(
+            'BOOL SetupInstallFileExA(HINF InfHandle, PINFCONTEXT InfContext, '
+                + 'PCSTR SourceFile, PCSTR SourcePathRoot, PCSTR DestinationName, DWORD CopyStyle, '
+                + 'PSP_FILE_CALLBACK_A CopyMsgHandler, PVOID Context, PBOOL FileWasInUse)',
+            bothWidths('SetupInstallFileEx', wide=>({
+                argBytes: 36,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, context, sourcePointer, rootPointer,
+                    destinationPointer, style, callback, , inUse])=>installFile(handle, context,
+                    optionalText(sourcePointer, wide), optionalText(rootPointer, wide),
+                    optionalText(destinationPointer, wide), style >>> 0, wholeAddress(callback),
+                    wholeAddress(inUse),
+                    `SetupInstallFileEx${wide ? 'W' : 'A'}`),
+            }))),
 
         /**
-         * BOOL SetupInstallFileA(HINF InfHandle, PINFCONTEXT InfContext, PCSTR SourceFile,
-         *     PCSTR SourcePathRoot, PCSTR DestinationName, DWORD CopyStyle,
-         *     PSP_FILE_CALLBACK_A CopyMsgHandler, PVOID Context), and the W form
-         */
-        ...bothWidths('SetupInstallFile', wide=>({
-            argBytes: 32,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, context, sourcePointer, rootPointer,
-                destinationPointer, style, callback])=>installFile(handle, context,
-                optionalText(sourcePointer, wide), optionalText(rootPointer, wide),
-                optionalText(destinationPointer, wide), style >>> 0, wholeAddress(callback), 0,
-                `SetupInstallFile${wide ? 'W' : 'A'}`),
-        })),
-
-        /**
-         * BOOL SetupInstallFileExA(HINF InfHandle, PINFCONTEXT InfContext, PCSTR SourceFile,
-         *     PCSTR SourcePathRoot, PCSTR DestinationName, DWORD CopyStyle,
-         *     PSP_FILE_CALLBACK_A CopyMsgHandler, PVOID Context, PBOOL FileWasInUse),
-         *     and the W form -- a file is never in use here.
-         */
-        ...bothWidths('SetupInstallFileEx', wide=>({
-            argBytes: 36,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, context, sourcePointer, rootPointer,
-                destinationPointer, style, callback, , inUse])=>installFile(handle, context,
-                optionalText(sourcePointer, wide), optionalText(rootPointer, wide),
-                optionalText(destinationPointer, wide), style >>> 0, wholeAddress(callback),
-                wholeAddress(inUse),
-                `SetupInstallFileEx${wide ? 'W' : 'A'}`),
-        })),
-
-        /**
-         * BOOL SetupGetInfFileListA(PCSTR DirectoryPath, DWORD InfStyle, PSTR ReturnBuffer,
-         *     DWORD ReturnBufferSize, PDWORD RequiredSize), and the W form
-         *
          * The .inf files of a directory -- the INF directory for none -- whose
          * style is one asked for, each name terminated and an empty one after
          * the last; a [Version] Signature of $Chicago$, $Windows NT$ or
@@ -4644,99 +4638,97 @@ export function createSetupapiFunctions(host){
          * directory that is not there has no files, TRUE with
          * ERROR_PATH_NOT_FOUND; a file in its place is ERROR_DIRECTORY.
          */
-        ...bothWidths('SetupGetInfFileList', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [directoryPointer, style, buffer, size,
-                required])=>{
-                const given = optionalText(directoryPointer, wide);
-                const directory = given === null ? `${windows}\\inf`
-                    : pathOf(given.replace(/[\\/]+$/, '') || given);
-                if (directory === null)
-                {
-                    return fail(ERROR_PATH_NOT_FOUND);
-                }
-                let stat;
-                try
-                {
-                    stat = host.files.stat(directory);
-                }
-                catch {
-                    stat = null;
-                }
-                if (stat && !stat.isDirectory)
-                {
-                    return fail(ERROR_DIRECTORY);
-                }
-                const thread = host.callerThread();
-                return (async()=>{
+        ...signedAll(
+            'BOOL SetupGetInfFileListA(PCSTR DirectoryPath, DWORD InfStyle, '
+                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupGetInfFileList', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [directoryPointer, style, buffer, size,
+                    required])=>{
+                    const given = optionalText(directoryPointer, wide);
+                    const directory = given === null ? `${windows}\\inf`
+                        : pathOf(given.replace(/[\\/]+$/, '') || given);
+                    if (directory === null)
+                    {
+                        return fail(ERROR_PATH_NOT_FOUND);
+                    }
+                    let stat;
+                    try
+                    {
+                        stat = host.files.stat(directory);
+                    }
+                    catch {
+                        stat = null;
+                    }
+                    if (stat && !stat.isDirectory)
+                    {
+                        return fail(ERROR_DIRECTORY);
+                    }
+                    const thread = host.callerThread();
+                    return (async()=>{
                     /** @type {string[]} */
-                    const names = [];
-                    for (const entry of stat ? host.files.list(directory, '*.inf') : [])
-                    {
-                        const bytes = entry.isDirectory ? null
-                            : await readWhole(joinPath(directory, entry.name));
-                        if (bytes === null)
+                        const names = [];
+                        for (const entry of stat ? host.files.list(directory, '*.inf') : [])
                         {
-                            continue;
+                            const bytes = entry.isDirectory ? null
+                                : await readWhole(joinPath(directory, entry.name));
+                            if (bytes === null)
+                            {
+                                continue;
+                            }
+                            const parsed = parseInf(infText(bytes), { dirid });
+                            const found = 'inf' in parsed ? parsed.inf.style : INF_STYLE_OLDNT;
+                            if ((found & style) !== 0)
+                            {
+                                names.push(entry.name);
+                            }
                         }
-                        const parsed = parseInf(infText(bytes), { dirid });
-                        const found = 'inf' in parsed ? parsed.inf.style : INF_STYLE_OLDNT;
-                        if ((found & style) !== 0)
+                        const list = names.map(name=>`${name}\0`).join('');
+                        if (!answerText(list, buffer, size, required, wide))
                         {
-                            names.push(entry.name);
+                            return 0;
                         }
-                    }
-                    const list = names.map(name=>`${name}\0`).join('');
-                    if (!answerText(list, buffer, size, required, wide))
-                    {
-                        return 0;
-                    }
-                    host.setLastErrorFor(thread, stat ? ERROR_SUCCESS : ERROR_PATH_NOT_FOUND);
-                    return 1;
-                })();
-            },
-        })),
+                        host.setLastErrorFor(thread, stat ? ERROR_SUCCESS : ERROR_PATH_NOT_FOUND);
+                        return 1;
+                    })();
+                },
+            }))),
 
         /**
-         * BOOL SetupCommitFileQueueA(HWND Owner, HSPFILEQ QueueHandle,
-         *     PSP_FILE_CALLBACK_A MsgHandler, PVOID Context), and the W form
-         *
          * The queue's operations, through MsgHandler, in SetupCommitFileQueue's
          * order; FALSE with the error that ended it when it did not finish,
          * and with the last error the handler left when it was the handler
          * that ended it.
          */
-        ...bothWidths('SetupCommitFileQueue', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [, handle, callback, context])=>{
-                const queue = fileQueue(handle);
-                if (!queue)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                if (!callback)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const thread = host.callerThread();
-                return commit(queue, callback, context, thread, wide).then(code=>{
-                    if (code !== null)
+        ...signedAll(
+            'BOOL SetupCommitFileQueueA(HWND Owner, HSPFILEQ QueueHandle, '
+                + 'PSP_FILE_CALLBACK_A MsgHandler, PVOID Context)',
+            bothWidths('SetupCommitFileQueue', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [, handle, callback, context])=>{
+                    const queue = fileQueue(handle);
+                    if (!queue)
                     {
-                        host.setLastErrorFor(thread, code);
+                        return fail(ERROR_INVALID_HANDLE);
                     }
-                    return code === ERROR_SUCCESS ? 1 : 0;
-                });
-            },
-        })),
+                    if (!callback)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const thread = host.callerThread();
+                    return commit(queue, callback, context, thread, wide).then(code=>{
+                        if (code !== null)
+                        {
+                            host.setLastErrorFor(thread, code);
+                        }
+                        return code === ERROR_SUCCESS ? 1 : 0;
+                    });
+                },
+            }))),
 
         /**
-         * BOOL SetupInstallFromInfSectionA(HWND Owner, HINF InfHandle, PCSTR SectionName,
-         *     UINT Flags, HKEY RelativeKeyRoot, PCSTR SourceRootPath, UINT CopyFlags,
-         *     PSP_FILE_CALLBACK_A MsgHandler, PVOID Context, HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData)
-         *
          * SPINST_FILES queues the section's CopyFiles, DelFiles and RenFiles
          * and commits them through MsgHandler, sources found from the root
          * (the INF's own directory when none is given) by SourceDisksNames
@@ -4746,79 +4738,81 @@ export function createSetupapiFunctions(host){
          * directives are not carried out here, and each one met is reported
          * as a divergence.
          */
-        ...bothWidths('SetupInstallFromInfSection', wide=>({
-            argBytes: 44,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [, handle, sectionPointer, flags, relativeKey,
-                rootPointer, copyFlags, callback, context])=>{
-                const api = `SetupInstallFromInfSection${wide ? 'W' : 'A'}`;
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
-                if (!section)
-                {
-                    return fail(ERROR_SECTION_NOT_FOUND);
-                }
-                const wanted = (flags >>> 0) & SPINST_ALL;
-                if ((wanted & SPINST_FILES) !== 0 && !callback)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const relative = relativeKeyOf(relativeKey >>> 0, api);
-                const root = optionalText(rootPointer, wide)
-                    || directoryOf(open.path).replace(/\\$/, '');
-                const thread = host.callerThread();
-                const done = installSection(open, section, { wanted, relative, root,
-                    copyFlags: copyFlags >>> 0, callback: wholeAddress(callback),
-                    context: wholeAddress(context),
-                    thread, wide, api });
-                /** @param {number | null} code  null: the callback's own last error stands. */
-                const answer = code=>{
-                    if (code !== null)
+        ...signedAll(
+            'BOOL SetupInstallFromInfSectionA(HWND Owner, HINF InfHandle, '
+                + 'PCSTR SectionName, UINT Flags, HKEY RelativeKeyRoot, PCSTR SourceRootPath, '
+                + 'UINT CopyFlags, PSP_FILE_CALLBACK_A MsgHandler, PVOID Context, '
+                + 'HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)',
+            bothWidths('SetupInstallFromInfSection', wide=>({
+                argBytes: 44,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [, handle, sectionPointer, flags, relativeKey,
+                    rootPointer, copyFlags, callback, context])=>{
+                    const api = `SetupInstallFromInfSection${wide ? 'W' : 'A'}`;
+                    const open = openInf(handle);
+                    if (!open)
                     {
-                        host.setLastErrorFor(thread, code);
+                        return fail(ERROR_INVALID_HANDLE);
                     }
-                    return code === ERROR_SUCCESS ? 1 : 0;
-                };
-                return typeof done === 'number' ? answer(done) : done.then(answer);
-            },
-        })),
+                    const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
+                    if (!section)
+                    {
+                        return fail(ERROR_SECTION_NOT_FOUND);
+                    }
+                    const wanted = (flags >>> 0) & SPINST_ALL;
+                    if ((wanted & SPINST_FILES) !== 0 && !callback)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const relative = relativeKeyOf(relativeKey >>> 0, api);
+                    const root = optionalText(rootPointer, wide)
+                    || directoryOf(open.path).replace(/\\$/, '');
+                    const thread = host.callerThread();
+                    const done = installSection(open, section, { wanted, relative, root,
+                        copyFlags: copyFlags >>> 0, callback: wholeAddress(callback),
+                        context: wholeAddress(context),
+                        thread, wide, api });
+                    /** @param {number | null} code  null: the callback's own last error stands. */
+                    const answer = code=>{
+                        if (code !== null)
+                        {
+                            host.setLastErrorFor(thread, code);
+                        }
+                        return code === ERROR_SUCCESS ? 1 : 0;
+                    };
+                    return typeof done === 'number' ? answer(done) : done.then(answer);
+                },
+            }))),
 
         /**
-         * BOOL SetupInstallServicesFromInfSectionA(HINF InfHandle, PCSTR SectionName,
-         *     DWORD Flags), and the W form
-         *
          * Each AddService line's service made. A section that is not there,
          * or has no lines, is ERROR_SECTION_NOT_FOUND; a service section
          * short of what a service needs, ERROR_BAD_SERVICE_INSTALLSECT.
          */
-        ...bothWidths('SetupInstallServicesFromInfSection', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, sectionPointer])=>{
-                const open = openInf(handle);
-                if (!open)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
-                if (!section || section.lines.length === 0)
-                {
-                    return fail(ERROR_SECTION_NOT_FOUND);
-                }
-                const error = installServices(open, section,
-                    `SetupInstallServicesFromInfSection${wide ? 'W' : 'A'}`);
-                return error === ERROR_SUCCESS ? fail(ERROR_SUCCESS, 1) : fail(error);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupInstallServicesFromInfSectionA(HINF InfHandle, '
+                + 'PCSTR SectionName, DWORD Flags)',
+            bothWidths('SetupInstallServicesFromInfSection', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, sectionPointer])=>{
+                    const open = openInf(handle);
+                    if (!open)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const section = open.inf.section(optionalText(sectionPointer, wide) ?? '');
+                    if (!section || section.lines.length === 0)
+                    {
+                        return fail(ERROR_SECTION_NOT_FOUND);
+                    }
+                    const error = installServices(open, section,
+                        `SetupInstallServicesFromInfSection${wide ? 'W' : 'A'}`);
+                    return error === ERROR_SUCCESS ? fail(ERROR_SUCCESS, 1) : fail(error);
+                },
+            }))),
 
         /**
-         * VOID InstallHinfSectionA(HWND Window, HINSTANCE ModuleHandle, PCSTR CommandLine,
-         *     INT ShowCommand), and the W form
-         *
          * The command line is a section, a reboot mode, and the INF's path --
          * the rest of the line, spaces and all, taken as it is (quoted, it
          * names no file). The section is installed whole, files through the
@@ -4827,77 +4821,75 @@ export function createSetupapiFunctions(host){
          * before it -- directives only this call carries out, not
          * SetupInstallFromInfSection.
          */
-        ...bothWidths('InstallHinfSection', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [, , commandPointer])=>{
-                const api = `InstallHinfSection${wide ? 'W' : 'A'}`;
-                const command = optionalText(commandPointer, wide) ?? '';
-                const match = /^\s*(\S+)\s+(\d+)\s+(.*)$/.exec(command);
-                if (!match)
-                {
-                    return 0;
-                }
-                const [, name, , path] = match;
-                const thread = host.callerThread();
-                return (async()=>{
-                    const loaded = await loadInf(pathOf(path) ?? undefined);
-                    if ('error' in loaded)
+        ...signedAll(
+            'VOID InstallHinfSectionA(HWND Window, HINSTANCE ModuleHandle, '
+                + 'PCSTR CommandLine, INT ShowCommand)',
+            bothWidths('InstallHinfSection', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [, , commandPointer])=>{
+                    const api = `InstallHinfSection${wide ? 'W' : 'A'}`;
+                    const command = optionalText(commandPointer, wide) ?? '';
+                    const match = /^\s*(\S+)\s+(\d+)\s+(.*)$/.exec(command);
+                    if (!match)
                     {
                         return 0;
                     }
-                    const { open } = loaded;
-                    /** @param {string} wanted */
-                    const decorated = wanted=>['.NTx86', '.NT', ''].map(suffix=>wanted + suffix)
-                        .find(candidate=>open.inf.section(candidate)) ?? wanted;
-                    const actual = decorated(name);
-                    const section = open.inf.section(actual);
-                    if (!section)
-                    {
-                        return 0;
-                    }
-                    /** @param {string} key */
-                    const listed = key=>section.lines
-                        .filter(line=>line.key?.toLowerCase() === key)
-                        .flatMap(line=>line.fields).filter(field=>field !== '');
-                    for (const included of listed('include'))
-                    {
-                        const more = await loadInf(pathOf(included) ?? undefined);
-                        if (!('error' in more))
-                        {
-                            appendInf(open, more.open.inf);
-                        }
-                    }
-                    const root = directoryOf(open.path).replace(/\\$/, '');
-                    // The sections Needs names first, then the section itself.
-                    for (const wanted of [...listed('needs').map(decorated), actual])
-                    {
-                        const part = open.inf.section(wanted);
-                        const code = part ? await installSection(open, part, {
-                            wanted: SPINST_ALL, relative: null, root, copyFlags: 0,
-                            callback: defaultAnswer, context: 0, thread, wide, api,
-                        }) : ERROR_SUCCESS;
-                        if (code !== ERROR_SUCCESS)
+                    const [, name, , path] = match;
+                    const thread = host.callerThread();
+                    return (async()=>{
+                        const loaded = await loadInf(pathOf(path) ?? undefined);
+                        if ('error' in loaded)
                         {
                             return 0;
                         }
-                    }
-                    const extra = open.inf.section(`${actual}.Services`);
-                    if (extra)
-                    {
-                        installServices(open, extra, api);
-                    }
-                    return 0;
-                })();
-            },
-        })),
+                        const { open } = loaded;
+                        /** @param {string} wanted */
+                        const decorated = wanted=>['.NTx86', '.NT', ''].map(suffix=>wanted + suffix)
+                            .find(candidate=>open.inf.section(candidate)) ?? wanted;
+                        const actual = decorated(name);
+                        const section = open.inf.section(actual);
+                        if (!section)
+                        {
+                            return 0;
+                        }
+                        /** @param {string} key */
+                        const listed = key=>section.lines
+                            .filter(line=>line.key?.toLowerCase() === key)
+                            .flatMap(line=>line.fields).filter(field=>field !== '');
+                        for (const included of listed('include'))
+                        {
+                            const more = await loadInf(pathOf(included) ?? undefined);
+                            if (!('error' in more))
+                            {
+                                appendInf(open, more.open.inf);
+                            }
+                        }
+                        const root = directoryOf(open.path).replace(/\\$/, '');
+                        // The sections Needs names first, then the section itself.
+                        for (const wanted of [...listed('needs').map(decorated), actual])
+                        {
+                            const part = open.inf.section(wanted);
+                            const code = part ? await installSection(open, part, {
+                                wanted: SPINST_ALL, relative: null, root, copyFlags: 0,
+                                callback: defaultAnswer, context: 0, thread, wide, api,
+                            }) : ERROR_SUCCESS;
+                            if (code !== ERROR_SUCCESS)
+                            {
+                                return 0;
+                            }
+                        }
+                        const extra = open.inf.section(`${actual}.Services`);
+                        if (extra)
+                        {
+                            installServices(open, extra, api);
+                        }
+                        return 0;
+                    })();
+                },
+            }))),
 
         /**
-         * BOOL SetupCopyOEMInfA(PCSTR SourceInfFileName, PCSTR OEMSourceMediaLocation,
-         *     DWORD OEMSourceMediaType, DWORD CopyStyle, PSTR DestinationInfFileName,
-         *     DWORD DestinationInfFileNameSize, PDWORD RequiredSize,
-         *     PSTR *DestinationInfFileNameComponent)
-         *
          * The INF goes into the INF directory as oemN.inf, N the first number
          * free, and its catalog, when [Version] names one beside it, into the
          * catalog store as oemN.CAT. An INF already there with the same
@@ -4907,7 +4899,10 @@ export function createSetupapiFunctions(host){
          * test_copy_oem_inf).
          */
         SetupCopyOEMInfA: {
-            argBytes: 32,
+            sig: 'BOOL SetupCopyOEMInfA(PCSTR SourceInfFileName, PCSTR OEMSourceMediaLocation, '
+                + 'DWORD OEMSourceMediaType, DWORD CopyStyle, PSTR DestinationInfFileName, '
+                + 'DWORD DestinationInfFileNameSize, PDWORD RequiredSize, '
+                + 'PSTR *DestinationInfFileNameComponent)',
             /** @param {number[]} args */
             handler: ([sourcePointer, , , style, dest, destSize, required, component])=>{
                 const name = optionalText(sourcePointer, false);
@@ -4996,22 +4991,25 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiGetActualSectionToInstallA(HINF InfHandle, PCSTR InfSectionName,
-         *     PSTR InfSectionWithExt, DWORD InfSectionWithExtSize, PDWORD RequiredSize,
-         *     PSTR *Extension), the W form, and the Ex forms with an alternate
+         * The W form, and the Ex forms with an alternate
          *     platform after the name and a reserved pointer last
          *
          * The section this machine installs: the name decorated .NTx86 if the
          * INF has that, else .NT, else the name itself; Extension at the
          * decoration in the caller's buffer, or null for none.
          */
-        ...bothWidths('SetupDiGetActualSectionToInstall', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, sectionPointer, buffer, size, required,
-                extension])=>actualSection(handle, optionalText(sectionPointer, wide), buffer, size,
-                required, extension, wide),
-        })),
+        ...signedAll(
+            'BOOL SetupDiGetActualSectionToInstallA(HINF InfHandle, '
+                + 'PCSTR InfSectionName, PSTR InfSectionWithExt, DWORD InfSectionWithExtSize, '
+                + 'PDWORD RequiredSize, PSTR *Extension)',
+            bothWidths('SetupDiGetActualSectionToInstall', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, sectionPointer, buffer, size, required,
+                    extension])=>actualSection(handle, optionalText(sectionPointer, wide), buffer,
+                    size,
+                    required, extension, wide),
+            }))),
         ...bothWidths('SetupDiGetActualSectionToInstallEx', wide=>({
             argBytes: 32,
             /** @param {number[]} args */
@@ -5023,8 +5021,7 @@ export function createSetupapiFunctions(host){
         })),
 
         /**
-         * BOOL SetupDiInstallClassA(HWND hwndParent, PCSTR InfFileName, DWORD Flags,
-         *     HSPFILEQ FileQueue), the W form, and the Ex forms with an interface
+         * The W form, and the Ex forms with an interface
          *     class, a reserved pointer and another after them
          *
          * The INF's [Version] class made under Control\\Class -- its name the
@@ -5033,17 +5030,17 @@ export function createSetupapiFunctions(host){
          * class's key. DI_NOVCP with no queue to add to, or no INF, is
          * ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupDiInstallClass', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [, namePointer, flags, queue])=>
-                installClass(optionalText(namePointer, wide), flags >>> 0, queue >>> 0),
-        })),
+        ...signedAll(
+            'BOOL SetupDiInstallClassA(HWND hwndParent, PCSTR InfFileName, '
+                + 'DWORD Flags, HSPFILEQ FileQueue)',
+            bothWidths('SetupDiInstallClass', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [, namePointer, flags, queue])=>
+                    installClass(optionalText(namePointer, wide), flags >>> 0, queue >>> 0),
+            }))),
 
         /**
-         * BOOL SetupDiGetINFClassA(PCSTR InfName, LPGUID ClassGuid, PSTR ClassName,
-         *     DWORD ClassNameSize, PDWORD RequiredSize), and the W form
-         *
          * The class an INF installs, from its [Version] Class and ClassGUID,
          * strings substituted; the one it does not give is the installed
          * class's of that name or GUID, GUID_NULL or an empty name when there
@@ -5052,142 +5049,142 @@ export function createSetupapiFunctions(host){
          * neither, fails; a ClassGUID that is not one is
          * ERROR_INVALID_PARAMETER, as Windows 7 and later answer it.
          */
-        ...bothWidths('SetupDiGetINFClass', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [namePointer, guidOut, buffer, size, required])=>{
-                const name = optionalText(namePointer, wide);
-                if (name === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const path = pathOf(name);
-                if (!exists(path))
-                {
-                    return fail(ERROR_FILE_NOT_FOUND);
-                }
-                if (!guidOut || !buffer || !size)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const thread = host.callerThread();
-                /** @param {{ open: OpenInf } | { error: number, line: number }} result */
-                const answer = result=>{
-                    if ('error' in result || result.open.inf.style !== INF_STYLE_WIN4)
+        ...signedAll(
+            'BOOL SetupDiGetINFClassA(PCSTR InfName, LPGUID ClassGuid, '
+                + 'PSTR ClassName, DWORD ClassNameSize, PDWORD RequiredSize)',
+            bothWidths('SetupDiGetINFClass', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [namePointer, guidOut, buffer, size, required])=>{
+                    const name = optionalText(namePointer, wide);
+                    if (name === null)
                     {
-                        host.setLastErrorFor(thread, 'error' in result ? result.error
-                            : ERROR_WRONG_INF_STYLE);
-                        return 0;
+                        return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const { inf } = result.open;
-                    const className = inf.value('Version', 'Class');
-                    const guidValue = inf.value('Version', 'ClassGUID');
-                    if (className === null && guidValue === null)
+                    const path = pathOf(name);
+                    if (!exists(path))
                     {
-                        host.setLastErrorFor(thread, ERROR_NO_ASSOCIATED_CLASS);
-                        return 0;
+                        return fail(ERROR_FILE_NOT_FOUND);
                     }
-                    let guid = GUID_NULL;
-                    if (guidValue !== null)
+                    if (!guidOut || !buffer || !size)
                     {
-                        if (!/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i
-                            .test(guidValue))
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const thread = host.callerThread();
+                    /** @param {{ open: OpenInf } | { error: number, line: number }} result */
+                    const answer = result=>{
+                        if ('error' in result || result.open.inf.style !== INF_STYLE_WIN4)
                         {
-                            host.setLastErrorFor(thread, ERROR_INVALID_PARAMETER);
+                            host.setLastErrorFor(thread, 'error' in result ? result.error
+                                : ERROR_WRONG_INF_STYLE);
                             return 0;
                         }
-                        guid = guidValue.toLowerCase();
-                    }
-                    const installed = installedClasses();
-                    const found = guidValue === null
-                        ? installed.find(entry=>entry.name.toLowerCase()
+                        const { inf } = result.open;
+                        const className = inf.value('Version', 'Class');
+                        const guidValue = inf.value('Version', 'ClassGUID');
+                        if (className === null && guidValue === null)
+                        {
+                            host.setLastErrorFor(thread, ERROR_NO_ASSOCIATED_CLASS);
+                            return 0;
+                        }
+                        let guid = GUID_NULL;
+                        if (guidValue !== null)
+                        {
+                            if (!/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i
+                                .test(guidValue))
+                            {
+                                host.setLastErrorFor(thread, ERROR_INVALID_PARAMETER);
+                                return 0;
+                            }
+                            guid = guidValue.toLowerCase();
+                        }
+                        const installed = installedClasses();
+                        const found = guidValue === null
+                            ? installed.find(entry=>entry.name.toLowerCase()
                             === /** @type {string} */ (className).toLowerCase())
-                        : installed.find(entry=>entry.guid === guid);
-                    if (guidValue === null && found)
-                    {
-                        guid = found.guid;
-                    }
-                    guest.setGuid(guidOut, guid);
-                    if (!answerText(className ?? found?.name ?? '', buffer, size, required, wide))
-                    {
-                        host.setLastErrorFor(thread, ERROR_INSUFFICIENT_BUFFER);
-                        return 0;
-                    }
-                    host.setLastErrorFor(thread, ERROR_SUCCESS);
-                    return 1;
-                };
-                const loaded = loadInf(path ?? undefined);
-                return 'then' in loaded ? loaded.then(answer) : answer(loaded);
-            },
-        })),
+                            : installed.find(entry=>entry.guid === guid);
+                        if (guidValue === null && found)
+                        {
+                            guid = found.guid;
+                        }
+                        guest.setGuid(guidOut, guid);
+                        if (!answerText(className ?? found?.name ?? '', buffer, size, required,
+                            wide))
+                        {
+                            host.setLastErrorFor(thread, ERROR_INSUFFICIENT_BUFFER);
+                            return 0;
+                        }
+                        host.setLastErrorFor(thread, ERROR_SUCCESS);
+                        return 1;
+                    };
+                    const loaded = loadInf(path ?? undefined);
+                    return 'then' in loaded ? loaded.then(answer) : answer(loaded);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiGetClassDescriptionA(const GUID *ClassGuid, PSTR ClassDescription,
-         *     DWORD ClassDescriptionSize, PDWORD RequiredSize), the W form, and the
+         * The W form, and the
          *     Ex forms with a machine and a reserved pointer after them
          *
          * The class key's default value; a class not installed is
          * ERROR_INVALID_CLASS, the size untouched.
          */
-        ...bothWidths('SetupDiGetClassDescription', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [classGuid, buffer, size, required])=>{
-                const guid = guidAt(classGuid);
-                const hive = host.registry;
-                const key = guid === null || !hive ? null
-                    : hive.open(hive.root(HKEY_LOCAL_MACHINE), `${CLASS_KEY}\\${guid}`);
-                const value = key ? hive.getValue(key, '') : null;
-                if (!value)
-                {
-                    return fail(ERROR_INVALID_CLASS);
-                }
-                const description = decodeAnsi(value.data).replace(/\0[\s\S]*$/, '');
-                return answerText(description, buffer, size, required, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupDiGetClassDescriptionA(const GUID *ClassGuid, '
+                + 'PSTR ClassDescription, DWORD ClassDescriptionSize, PDWORD RequiredSize)',
+            bothWidths('SetupDiGetClassDescription', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [classGuid, buffer, size, required])=>{
+                    const guid = guidAt(classGuid);
+                    const hive = host.registry;
+                    const key = guid === null || !hive ? null
+                        : hive.open(hive.root(HKEY_LOCAL_MACHINE), `${CLASS_KEY}\\${guid}`);
+                    const value = key ? hive.getValue(key, '') : null;
+                    if (!value)
+                    {
+                        return fail(ERROR_INVALID_CLASS);
+                    }
+                    const description = decodeAnsi(value.data).replace(/\0[\s\S]*$/, '');
+                    return answerText(description, buffer, size, required, wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
-        /**
-         * HKEY SetupDiOpenClassRegKey(const GUID *ClassGuid, REGSAM samDesired)
-         *
-         * The installer's class key, or with no class the key every class's is under.
-         */
+        /** The installer's class key, or with no class the key every class's is under. */
         SetupDiOpenClassRegKey: {
-            argBytes: 8,
+            sig: 'HKEY SetupDiOpenClassRegKey(const GUID *ClassGuid, REGSAM samDesired)',
             /** @param {number[]} args */
             handler: ([classGuid])=>classKey(guidAt(classGuid), DIOCR_INSTALLER),
         },
 
         /**
-         * HKEY SetupDiOpenClassRegKeyExA(const GUID *ClassGuid, REGSAM samDesired,
-         *     DWORD Flags, PCSTR MachineName, PVOID Reserved), and the W form
-         *
          * DIOCR_INSTALLER the installer's class keys, DIOCR_INTERFACE the
          * interface classes'. A class that has none is INVALID_HANDLE_VALUE
          * with ERROR_INVALID_CLASS.
          */
-        ...bothWidths('SetupDiOpenClassRegKeyEx', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [classGuid, , flags, machinePointer, reserved])=>{
-                if (reserved !== 0 || ((flags >>> 0) !== DIOCR_INSTALLER
+        ...signedAll(
+            'HKEY SetupDiOpenClassRegKeyExA(const GUID *ClassGuid, '
+                + 'REGSAM samDesired, DWORD Flags, PCSTR MachineName, PVOID Reserved)',
+            bothWidths('SetupDiOpenClassRegKeyEx', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [classGuid, , flags, machinePointer, reserved])=>{
+                    if (reserved !== 0 || ((flags >>> 0) !== DIOCR_INSTALLER
                     && (flags >>> 0) !== DIOCR_INTERFACE))
-                {
-                    return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
-                }
-                if ((optionalText(machinePointer, wide) ?? '') !== '')
-                {
-                    return fail(ERROR_INVALID_MACHINENAME, INVALID_HANDLE_VALUE);
-                }
-                return classKey(guidAt(classGuid), flags >>> 0);
-            },
-        })),
+                    {
+                        return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
+                    }
+                    if ((optionalText(machinePointer, wide) ?? '') !== '')
+                    {
+                        return fail(ERROR_INVALID_MACHINENAME, INVALID_HANDLE_VALUE);
+                    }
+                    return classKey(guidAt(classGuid), flags >>> 0);
+                },
+            }))),
 
         /**
-         * UINT SetupPromptForDiskA(HWND hwndParent, PCSTR DialogTitle, PCSTR DiskName,
-         *     PCSTR PathToSource, PCSTR FileSought, PCSTR TagFile, DWORD DiskPromptStyle,
-         *     PSTR PathBuffer, DWORD PathBufferSize, PDWORD PathRequiredSize), and the
+         * The
          *     W form
          *
          * With IDF_CHECKFIRST and the file already where it is sought, the
@@ -5196,80 +5193,77 @@ export function createSetupapiFunctions(host){
          * Anything else would ask the user for the disk, and no one is there
          * to answer: DPROMPT_CANCEL, as a user who declines.
          */
-        ...bothWidths('SetupPromptForDisk', wide=>({
-            argBytes: 40,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [, , , sourcePointer, filePointer, tagPointer,
-                style, buffer, size, required])=>{
-                const source = optionalText(sourcePointer, wide) ?? '';
-                const sought = optionalText(tagPointer, wide) || optionalText(filePointer, wide)
+        ...signedAll(
+            'UINT SetupPromptForDiskA(HWND hwndParent, PCSTR DialogTitle, '
+                + 'PCSTR DiskName, PCSTR PathToSource, PCSTR FileSought, PCSTR TagFile, '
+                + 'DWORD DiskPromptStyle, PSTR PathBuffer, DWORD PathBufferSize, '
+                + 'PDWORD PathRequiredSize)',
+            bothWidths('SetupPromptForDisk', wide=>({
+                argBytes: 40,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [, , , sourcePointer, filePointer, tagPointer,
+                    style, buffer, size, required])=>{
+                    const source = optionalText(sourcePointer, wide) ?? '';
+                    const sought = optionalText(tagPointer, wide) || optionalText(filePointer, wide)
                     || '';
-                const found = exists(pathOf(joinPath(source, sought)));
-                if (((style >>> 0) & IDF_CHECKFIRST) === 0 || !found)
-                {
-                    host.divergence?.(`SetupPromptForDisk${wide ? 'W' : 'A'}`,
-                        'no one to ask for the disk: answered as cancelled');
-                    return DPROMPT.CANCEL;
-                }
-                const characters = source.length + 1;
-                if (required !== 0)
-                {
-                    guest.set32(required, characters);
-                }
-                if (!buffer)
-                {
+                    const found = exists(pathOf(joinPath(source, sought)));
+                    if (((style >>> 0) & IDF_CHECKFIRST) === 0 || !found)
+                    {
+                        host.divergence?.(`SetupPromptForDisk${wide ? 'W' : 'A'}`,
+                            'no one to ask for the disk: answered as cancelled');
+                        return DPROMPT.CANCEL;
+                    }
+                    const characters = source.length + 1;
+                    if (required !== 0)
+                    {
+                        guest.set32(required, characters);
+                    }
+                    if (!buffer)
+                    {
+                        return DPROMPT.SUCCESS;
+                    }
+                    if ((size >>> 0) < characters)
+                    {
+                        return DPROMPT.BUFFERTOOSMALL;
+                    }
+                    guest.setText(buffer, source, wide);
                     return DPROMPT.SUCCESS;
-                }
-                if ((size >>> 0) < characters)
-                {
-                    return DPROMPT.BUFFERTOOSMALL;
-                }
-                guest.setText(buffer, source, wide);
-                return DPROMPT.SUCCESS;
-            },
-        })),
+                },
+            }))),
 
-        /**
-         * HDEVINFO SetupDiCreateDeviceInfoList(const GUID *ClassGuid, HWND hwndParent)
-         *
-         * An empty set, of the class given or of any.
-         */
+        /** An empty set, of the class given or of any. */
         SetupDiCreateDeviceInfoList: {
-            argBytes: 8,
+            sig: 'HDEVINFO SetupDiCreateDeviceInfoList(const GUID *ClassGuid, HWND hwndParent)',
             /** @param {number[]} args */
             handler: ([classGuid])=>newSet(guidAt(classGuid)),
         },
 
         /**
-         * HDEVINFO SetupDiCreateDeviceInfoListExA(const GUID *ClassGuid, HWND hwndParent,
-         *     PCSTR MachineName, PVOID Reserved), and the W form
-         *
          * A machine named is a remote one, which this machine cannot reach;
          * an empty name is this one. Anything reserved is ERROR_INVALID_PARAMETER.
          */
-        ...bothWidths('SetupDiCreateDeviceInfoListEx', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [classGuid, , machinePointer, reserved])=>{
-                if (reserved !== 0)
-                {
-                    return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
-                }
-                if ((optionalText(machinePointer, wide) ?? '') !== '')
-                {
-                    return fail(ERROR_INVALID_MACHINENAME, INVALID_HANDLE_VALUE);
-                }
-                return newSet(guidAt(classGuid));
-            },
-        })),
+        ...signedAll(
+            'HDEVINFO SetupDiCreateDeviceInfoListExA(const GUID *ClassGuid, '
+                + 'HWND hwndParent, PCSTR MachineName, PVOID Reserved)',
+            bothWidths('SetupDiCreateDeviceInfoListEx', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [classGuid, , machinePointer, reserved])=>{
+                    if (reserved !== 0)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
+                    }
+                    if ((optionalText(machinePointer, wide) ?? '') !== '')
+                    {
+                        return fail(ERROR_INVALID_MACHINENAME, INVALID_HANDLE_VALUE);
+                    }
+                    return newSet(guidAt(classGuid));
+                },
+            }))),
 
-        /**
-         * BOOL SetupDiGetDeviceInfoListClass(HDEVINFO DeviceInfoSet, LPGUID ClassGuid)
-         *
-         * A set of no one class has none to give: ERROR_NO_ASSOCIATED_CLASS.
-         */
+        /** A set of no one class has none to give: ERROR_NO_ASSOCIATED_CLASS. */
         SetupDiGetDeviceInfoListClass: {
-            argBytes: 8,
+            sig: 'BOOL SetupDiGetDeviceInfoListClass(HDEVINFO DeviceInfoSet, LPGUID ClassGuid)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const set = deviceSet(handle);
@@ -5286,37 +5280,31 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiGetDeviceInfoListDetailA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_LIST_DETAIL_DATA_A DeviceInfoSetDetailData), and the W form
-         *
-         * The set's class (GUID_NULL for none) and no remote machine.
-         */
-        ...bothWidths('SetupDiGetDeviceInfoListDetail', wide=>({
-            argBytes: 8,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, detail])=>{
-                const set = deviceSet(handle);
-                if (!set)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const size = wide ? LIST_DETAIL_W_SIZE : LIST_DETAIL_A_SIZE;
-                if (!detail || guest.u32(detail) !== size)
-                {
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                guest.fill(detail + 4, 0, size - 4);
-                guest.setGuid(detail + 4, set.classGuid ?? GUID_NULL);
-                return 1;
-            },
-        })),
+        /** The set's class (GUID_NULL for none) and no remote machine. */
+        ...signedAll(
+            'BOOL SetupDiGetDeviceInfoListDetailA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_LIST_DETAIL_DATA_A DeviceInfoSetDetailData)',
+            bothWidths('SetupDiGetDeviceInfoListDetail', wide=>({
+                argBytes: 8,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, detail])=>{
+                    const set = deviceSet(handle);
+                    if (!set)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const size = wide ? LIST_DETAIL_W_SIZE : LIST_DETAIL_A_SIZE;
+                    if (!detail || guest.u32(detail) !== size)
+                    {
+                        return fail(ERROR_INVALID_USER_BUFFER);
+                    }
+                    guest.fill(detail + 4, 0, size - 4);
+                    guest.setGuid(detail + 4, set.classGuid ?? GUID_NULL);
+                    return 1;
+                },
+            }))),
 
         /**
-         * BOOL SetupDiCreateDeviceInfoA(HDEVINFO DeviceInfoSet, PCSTR DeviceName,
-         *     const GUID *ClassGuid, PCSTR DeviceDescription, HWND hwndParent,
-         *     DWORD CreationFlags, PSP_DEVINFO_DATA DeviceInfoData), and the W form
-         *
          * A phantom instance in the registry and in the set, until it is
          * registered. The name is a whole instance id, or with
          * DICD_GENERATE_ID a device's name under ROOT, given the first
@@ -5325,110 +5313,112 @@ export function createSetupapiFunctions(host){
          * instance already there. Device data of the wrong size is
          * ERROR_INVALID_USER_BUFFER, the device made all the same.
          */
-        ...bothWidths('SetupDiCreateDeviceInfo', wide=>({
-            argBytes: 28,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, namePointer, classGuid, description, ,
-                flags, data])=>{
-                const name = optionalText(namePointer, wide);
-                if (name === null)
-                {
-                    return fail(ERROR_INVALID_DEVINST_NAME);
-                }
-                const set = deviceSet(handle);
-                if (!set || !devices)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const guid = guidAt(classGuid);
-                if (guid === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                if (set.classGuid !== null && set.classGuid !== guid)
-                {
-                    return fail(ERROR_CLASS_MISMATCH);
-                }
-                const taken = new Set(set.devices.map(device=>device.id.toUpperCase()));
-                const id = devices.instanceId(name, ((flags >>> 0) & DICD_GENERATE_ID) !== 0,
-                    taken);
-                if (id === null)
-                {
-                    return fail(ERROR_INVALID_DEVINST_NAME);
-                }
-                if (taken.has(id.toUpperCase()) || devices.exists(id))
-                {
-                    return fail(ERROR_DEVINST_ALREADY_EXISTS);
-                }
-                devices.createPhantom(id, guid, optionalText(description, wide) || null);
-                const device = devices.entry(id, guid);
-                set.devices.push(device);
-                set.made.add(id.toUpperCase());
-                return answerDevice(data, device);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupDiCreateDeviceInfoA(HDEVINFO DeviceInfoSet, '
+                + 'PCSTR DeviceName, const GUID *ClassGuid, PCSTR DeviceDescription, '
+                + 'HWND hwndParent, DWORD CreationFlags, PSP_DEVINFO_DATA DeviceInfoData)',
+            bothWidths('SetupDiCreateDeviceInfo', wide=>({
+                argBytes: 28,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, namePointer, classGuid, description, ,
+                    flags, data])=>{
+                    const name = optionalText(namePointer, wide);
+                    if (name === null)
+                    {
+                        return fail(ERROR_INVALID_DEVINST_NAME);
+                    }
+                    const set = deviceSet(handle);
+                    if (!set || !devices)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const guid = guidAt(classGuid);
+                    if (guid === null)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    if (set.classGuid !== null && set.classGuid !== guid)
+                    {
+                        return fail(ERROR_CLASS_MISMATCH);
+                    }
+                    const taken = new Set(set.devices.map(device=>device.id.toUpperCase()));
+                    const id = devices.instanceId(name, ((flags >>> 0) & DICD_GENERATE_ID) !== 0,
+                        taken);
+                    if (id === null)
+                    {
+                        return fail(ERROR_INVALID_DEVINST_NAME);
+                    }
+                    if (taken.has(id.toUpperCase()) || devices.exists(id))
+                    {
+                        return fail(ERROR_DEVINST_ALREADY_EXISTS);
+                    }
+                    devices.createPhantom(id, guid, optionalText(description, wide) || null);
+                    const device = devices.entry(id, guid);
+                    set.devices.push(device);
+                    set.made.add(id.toUpperCase());
+                    return answerDevice(data, device);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiOpenDeviceInfoA(HDEVINFO DeviceInfoSet, PCSTR DeviceInstanceId,
-         *     HWND hwndParent, DWORD OpenFlags, PSP_DEVINFO_DATA DeviceInfoData),
          *     and the W form
          *
          * A registered instance added to the set, or the set's own entry
          * for it; a phantom, or none, is ERROR_NO_SUCH_DEVINST, and one of
          * another class than the set's ERROR_CLASS_MISMATCH.
          */
-        ...bothWidths('SetupDiOpenDeviceInfo', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, idPointer, , , data])=>{
-                const set = deviceSet(handle);
-                if (!set || !devices)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const name = optionalText(idPointer, wide);
-                if (name === null)
-                {
+        ...signedAll(
+            'BOOL SetupDiOpenDeviceInfoA(HDEVINFO DeviceInfoSet, '
+                + 'PCSTR DeviceInstanceId, HWND hwndParent, DWORD OpenFlags, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData)',
+            bothWidths('SetupDiOpenDeviceInfo', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, idPointer, , , data])=>{
+                    const set = deviceSet(handle);
+                    if (!set || !devices)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const name = optionalText(idPointer, wide);
+                    if (name === null)
+                    {
                     // The W form reads none as the root device, of no
                     // class; the A form refuses it outright.
-                    return fail(wide && set.classGuid !== null ? ERROR_CLASS_MISMATCH
-                        : ERROR_INVALID_PARAMETER);
-                }
-                const id = devices.instanceId(name, false, new Set());
-                if (id === null)
-                {
-                    return fail(ERROR_INVALID_DEVINST_NAME);
-                }
-                const held = set.devices.find(device=>!device.removed
+                        return fail(wide && set.classGuid !== null ? ERROR_CLASS_MISMATCH
+                            : ERROR_INVALID_PARAMETER);
+                    }
+                    const id = devices.instanceId(name, false, new Set());
+                    if (id === null)
+                    {
+                        return fail(ERROR_INVALID_DEVINST_NAME);
+                    }
+                    const held = set.devices.find(device=>!device.removed
                     && device.id.toUpperCase() === id.toUpperCase());
-                if (held && !set.made.has(id.toUpperCase()))
-                {
-                    return answerDevice(data, held);
-                }
-                if (!devices.registered(id))
-                {
-                    return fail(ERROR_NO_SUCH_DEVINST);
-                }
-                const classGuid = devices.classOf(id);
-                if (set.classGuid !== null && set.classGuid !== classGuid)
-                {
-                    return fail(ERROR_CLASS_MISMATCH);
-                }
-                const device = devices.entry(id, classGuid);
-                set.devices.push(device);
-                return answerDevice(data, device);
-            },
-        })),
+                    if (held && !set.made.has(id.toUpperCase()))
+                    {
+                        return answerDevice(data, held);
+                    }
+                    if (!devices.registered(id))
+                    {
+                        return fail(ERROR_NO_SUCH_DEVINST);
+                    }
+                    const classGuid = devices.classOf(id);
+                    if (set.classGuid !== null && set.classGuid !== classGuid)
+                    {
+                        return fail(ERROR_CLASS_MISMATCH);
+                    }
+                    const device = devices.entry(id, classGuid);
+                    set.devices.push(device);
+                    return answerDevice(data, device);
+                },
+            }))),
 
-        /**
-         * BOOL SetupDiRegisterDeviceInfo(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, DWORD Flags, PSP_DETSIG_CMPPROC CompareProc,
-         *     PVOID CompareContext, PSP_DEVINFO_DATA DupDeviceInfoData)
-         *
-         * A phantom made real: it stays when its set goes.
-         */
+        /** A phantom made real: it stays when its set goes. */
         SetupDiRegisterDeviceInfo: {
-            argBytes: 24,
+            sig: 'BOOL SetupDiRegisterDeviceInfo(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD Flags, PSP_DETSIG_CMPPROC CompareProc, '
+                + 'PVOID CompareContext, PSP_DEVINFO_DATA DupDeviceInfoData)',
             /** @param {number[]} args */
             handler: ([handle, data])=>{
                 const set = deviceSet(handle);
@@ -5447,13 +5437,12 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiDeleteDeviceInfo(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
-         *
          * The device out of the set; a phantom the set made goes from the
          * registry with it, a registered one stays there.
          */
         SetupDiDeleteDeviceInfo: {
-            argBytes: 8,
+            sig: 'BOOL SetupDiDeleteDeviceInfo(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData)',
             /** @param {number[]} args */
             handler: ([handle, data])=>{
                 const set = deviceSet(handle);
@@ -5476,14 +5465,13 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiRemoveDevice(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
-         *
          * The instance and its interfaces out of the registry; the set keeps
          * the device, which no longer has an instance id, and its
          * interfaces, marked removed.
          */
         SetupDiRemoveDevice: {
-            argBytes: 8,
+            sig: 'BOOL SetupDiRemoveDevice(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData)',
             /** @param {number[]} args */
             handler: ([handle, data])=>{
                 const set = deviceSet(handle);
@@ -5501,12 +5489,9 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiEnumDeviceInfo(HDEVINFO DeviceInfoSet, DWORD MemberIndex,
-         *                            PSP_DEVINFO_DATA DeviceInfoData)
-         */
         SetupDiEnumDeviceInfo: {
-            argBytes: 12,
+            sig: 'BOOL SetupDiEnumDeviceInfo(HDEVINFO DeviceInfoSet, DWORD MemberIndex, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData)',
             /** @param {number[]} args */
             handler: ([handle, index, data])=>{
                 const set = deviceSet(handle);
@@ -5532,48 +5517,45 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiGetDeviceInstanceIdA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, PSTR DeviceInstanceId,
-         *     DWORD DeviceInstanceIdSize, PDWORD RequiredSize), and the W form
-         *
-         * A removed device has none: ERROR_NO_SUCH_DEVINST.
-         */
-        ...bothWidths('SetupDiGetDeviceInstanceId', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, buffer, size, required])=>{
-                const set = deviceSet(handle);
-                if (!set)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const device = deviceIn(set, data);
-                if (!device)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                if (device.removed)
-                {
-                    return fail(ERROR_NO_SUCH_DEVINST);
-                }
-                // No buffer is too small a one here, unlike the INF calls.
-                if (!buffer)
-                {
-                    if (required !== 0)
+        /** A removed device has none: ERROR_NO_SUCH_DEVINST. */
+        ...signedAll(
+            'BOOL SetupDiGetDeviceInstanceIdA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, PSTR DeviceInstanceId, '
+                + 'DWORD DeviceInstanceIdSize, PDWORD RequiredSize)',
+            bothWidths('SetupDiGetDeviceInstanceId', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, buffer, size, required])=>{
+                    const set = deviceSet(handle);
+                    if (!set)
                     {
-                        guest.set32(required, device.id.length + 1);
+                        return fail(ERROR_INVALID_HANDLE);
                     }
-                    return fail(ERROR_INSUFFICIENT_BUFFER);
-                }
-                return answerText(device.id, buffer, size, required, wide)
-                    ? fail(ERROR_SUCCESS, 1) : 0;
-            },
-        })),
+                    const device = deviceIn(set, data);
+                    if (!device)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    if (device.removed)
+                    {
+                        return fail(ERROR_NO_SUCH_DEVINST);
+                    }
+                    // No buffer is too small a one here, unlike the INF calls.
+                    if (!buffer)
+                    {
+                        if (required !== 0)
+                        {
+                            guest.set32(required, device.id.length + 1);
+                        }
+                        return fail(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    return answerText(device.id, buffer, size, required, wide)
+                        ? fail(ERROR_SUCCESS, 1) : 0;
+                },
+            }))),
 
         /**
-         * HDEVINFO SetupDiGetClassDevsA(const GUID *ClassGuid, PCSTR Enumerator,
-         *     HWND hwndParent, DWORD Flags), the W form, and the Ex forms with a
+         * The W form, and the Ex forms with a
          *     set to add to, a machine and a reserved pointer after them
          *
          * The registered devices of a class, or of any with DIGCF_ALLCLASSES,
@@ -5585,12 +5567,15 @@ export function createSetupapiFunctions(host){
          * one ending in a separator, or an instance id where it may not be,
          * ERROR_INVALID_DATA.
          */
-        ...bothWidths('SetupDiGetClassDevs', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [classGuid, enumerator, , flags])=>
-                classDevices(guidAt(classGuid), optionalText(enumerator, wide), flags >>> 0, 0),
-        })),
+        ...signedAll(
+            'HDEVINFO SetupDiGetClassDevsA(const GUID *ClassGuid, '
+                + 'PCSTR Enumerator, HWND hwndParent, DWORD Flags)',
+            bothWidths('SetupDiGetClassDevs', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [classGuid, enumerator, , flags])=>
+                    classDevices(guidAt(classGuid), optionalText(enumerator, wide), flags >>> 0, 0),
+            }))),
         ...bothWidths('SetupDiGetClassDevsEx', wide=>({
             argBytes: 28,
             /** @param {number[]} args */
@@ -5610,66 +5595,64 @@ export function createSetupapiFunctions(host){
         })),
 
         /**
-         * BOOL SetupDiCreateDeviceInterfaceA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, const GUID *InterfaceClassGuid,
-         *     PCSTR ReferenceString, DWORD CreationFlags,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData), and the W form
-         *
          * An interface of the device, kept in the registry from now on; one
          * the device already has, the reference's case aside, is that one.
          * No class is ERROR_INVALID_USER_BUFFER.
          */
-        ...bothWidths('SetupDiCreateDeviceInterface', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, classGuid, referencePointer, ,
-                out])=>{
-                const set = deviceSet(handle);
-                if (!set || !devices)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const device = deviceIn(set, data);
-                if (!device)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const guid = guidAt(classGuid);
-                if (guid === null)
-                {
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                const reference = optionalText(referencePointer, wide) ?? '';
-                let face = device.interfaces.find(entry=>entry.classGuid === guid
-                    && entry.reference.toLowerCase() === reference.toLowerCase());
-                if (!face)
-                {
-                    face = { classGuid: guid, reference, flags: 0 };
-                    device.interfaces.push(face);
-                    devices.addInterface(device.id, guid, reference);
-                }
-                if (out !== 0)
-                {
-                    if (guest.u32(out) !== SP_DEVICE_INTERFACE_DATA_SIZE)
+        ...signedAll(
+            'BOOL SetupDiCreateDeviceInterfaceA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, const GUID *InterfaceClassGuid, '
+                + 'PCSTR ReferenceString, DWORD CreationFlags, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)',
+            bothWidths('SetupDiCreateDeviceInterface', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, classGuid, referencePointer, ,
+                    out])=>{
+                    const set = deviceSet(handle);
+                    if (!set || !devices)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const device = deviceIn(set, data);
+                    if (!device)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const guid = guidAt(classGuid);
+                    if (guid === null)
                     {
                         return fail(ERROR_INVALID_USER_BUFFER);
                     }
-                    writeInterface(out, set, device, face);
-                }
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                    const reference = optionalText(referencePointer, wide) ?? '';
+                    let face = device.interfaces.find(entry=>entry.classGuid === guid
+                    && entry.reference.toLowerCase() === reference.toLowerCase());
+                    if (!face)
+                    {
+                        face = { classGuid: guid, reference, flags: 0 };
+                        device.interfaces.push(face);
+                        devices.addInterface(device.id, guid, reference);
+                    }
+                    if (out !== 0)
+                    {
+                        if (guest.u32(out) !== SP_DEVICE_INTERFACE_DATA_SIZE)
+                        {
+                            return fail(ERROR_INVALID_USER_BUFFER);
+                        }
+                        writeInterface(out, set, device, face);
+                    }
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiEnumDeviceInterfaces(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, const GUID *InterfaceClassGuid,
-         *     DWORD MemberIndex, PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
-         *
          * The Nth interface of the class -- of the device given, or of the
          * set's devices in turn -- removed ones included, flagged.
          */
         SetupDiEnumDeviceInterfaces: {
-            argBytes: 20,
+            sig: 'BOOL SetupDiEnumDeviceInterfaces(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, const GUID *InterfaceClassGuid, '
+                + 'DWORD MemberIndex, PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)',
             /** @param {number[]} args */
             handler: ([handle, data, interfaceClass, index, out])=>{
                 const set = deviceSet(handle);
@@ -5704,68 +5687,64 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiGetDeviceInterfaceDetailA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData,
-         *     PSP_DEVICE_INTERFACE_DETAIL_DATA_A DeviceInterfaceDetailData,
-         *     DWORD DeviceInterfaceDetailDataSize, PDWORD RequiredSize,
-         *     PSP_DEVINFO_DATA DeviceInfoData), and the W form
-         *
          * The interface's path, after a cbSize that must be the structure's
          * own; the size needed is reported, and the device filled in, before
          * a buffer too small is refused.
          */
-        ...bothWidths('SetupDiGetDeviceInterfaceDetail', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, faceData, detail, size, required,
-                data])=>{
-                const set = deviceSet(handle);
-                if (!set)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const held = interfaceIn(set, faceData);
-                if (!held)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                if (!detail && size !== 0)
-                {
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                if (detail !== 0
+        ...signedAll(
+            'BOOL SetupDiGetDeviceInterfaceDetailA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, '
+                + 'PSP_DEVICE_INTERFACE_DETAIL_DATA_A DeviceInterfaceDetailData, '
+                + 'DWORD DeviceInterfaceDetailDataSize, PDWORD RequiredSize, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData)',
+            bothWidths('SetupDiGetDeviceInterfaceDetail', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, faceData, detail, size, required,
+                    data])=>{
+                    const set = deviceSet(handle);
+                    if (!set)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const held = interfaceIn(set, faceData);
+                    if (!held)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    if (!detail && size !== 0)
+                    {
+                        return fail(ERROR_INVALID_USER_BUFFER);
+                    }
+                    if (detail !== 0
                     && guest.u32(detail) !== (wide ? DETAIL_W_SIZE : DETAIL_A_SIZE))
-                {
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                const path = encodeIn(interfacePath(held.device.id, held.face.classGuid,
-                    held.face.reference), wide);
-                const needed = 4 + path.length;
-                if (required !== 0)
-                {
-                    guest.set32(required, needed);
-                }
-                if (data !== 0 && guest.u32(data) === SP_DEVINFO_DATA_SIZE)
-                {
-                    writeDevice(data, held.device);
-                }
-                if (!detail || (size >>> 0) < needed)
-                {
-                    return fail(ERROR_INSUFFICIENT_BUFFER);
-                }
-                guest.setBytes(detail + 4, path);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                    {
+                        return fail(ERROR_INVALID_USER_BUFFER);
+                    }
+                    const path = encodeIn(interfacePath(held.device.id, held.face.classGuid,
+                        held.face.reference), wide);
+                    const needed = 4 + path.length;
+                    if (required !== 0)
+                    {
+                        guest.set32(required, needed);
+                    }
+                    if (data !== 0 && guest.u32(data) === SP_DEVINFO_DATA_SIZE)
+                    {
+                        writeDevice(data, held.device);
+                    }
+                    if (!detail || (size >>> 0) < needed)
+                    {
+                        return fail(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    guest.setBytes(detail + 4, path);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
-        /**
-         * BOOL SetupDiRemoveDeviceInterface(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
-         *
-         * The interface out of the registry, left in the set marked removed.
-         */
+        /** The interface out of the registry, left in the set marked removed. */
         SetupDiRemoveDeviceInterface: {
-            argBytes: 8,
+            sig: 'BOOL SetupDiRemoveDeviceInterface(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)',
             /** @param {number[]} args */
             handler: ([handle, faceData])=>{
                 const set = deviceSet(handle);
@@ -5784,14 +5763,10 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiDeleteDeviceInterfaceData(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
-         *
-         * The interface out of the set, the registry untouched.
-         */
+        /** The interface out of the set, the registry untouched. */
         SetupDiDeleteDeviceInterfaceData: {
-            argBytes: 8,
+            sig: 'BOOL SetupDiDeleteDeviceInterfaceData(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)',
             /** @param {number[]} args */
             handler: ([handle, faceData])=>{
                 const set = deviceSet(handle);
@@ -5809,13 +5784,9 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiDestroyDeviceInfoList(HDEVINFO DeviceInfoSet)
-         *
-         * The set gone, and with it the phantoms it made and never registered.
-         */
+        /** The set gone, and with it the phantoms it made and never registered. */
         SetupDiDestroyDeviceInfoList: {
-            argBytes: 4,
+            sig: 'BOOL SetupDiDestroyDeviceInfoList(HDEVINFO DeviceInfoSet)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const set = deviceSet(handle);
@@ -5850,9 +5821,6 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiGetDeviceRegistryPropertyA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, DWORD Property, PDWORD PropertyRegDataType,
-         *     PBYTE PropertyBuffer, DWORD PropertyBufferSize, PDWORD RequiredSize),
          *     and the W form
          *
          * A property of the device's instance key, sized in bytes: too small
@@ -5860,94 +5828,100 @@ export function createSetupapiFunctions(host){
          * buffer with a size, a bad pointer -- ERROR_INVALID_PARAMETER for the
          * A form, ERROR_PARTIAL_COPY for the W one, as Windows answers.
          */
-        ...bothWidths('SetupDiGetDeviceRegistryProperty', wide=>({
-            argBytes: 28,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, property, typeOut, buffer, size,
-                required])=>{
-                const set = deviceSet(handle);
-                if (!set || !devices)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const device = deviceIn(set, data);
-                if (!device)
-                {
-                    return fail(!data ? ERROR_INVALID_PARAMETER
-                        : ERROR_NO_SUCH_DEVINST);
-                }
-                const value = readProperty(host.registry, devices.instanceKey(device.id),
-                    device.id, property >>> 0, wide);
-                if ('error' in value)
-                {
-                    return fail(value.error);
-                }
-                if (typeOut !== 0)
-                {
-                    guest.set32(typeOut, value.type);
-                }
-                if (required !== 0)
-                {
-                    guest.set32(required, value.data.length);
-                }
-                if (!buffer && size !== 0)
-                {
-                    return fail(wide ? ERROR_PARTIAL_COPY : ERROR_INVALID_PARAMETER);
-                }
-                if ((size >>> 0) < value.data.length)
-                {
-                    return fail(ERROR_INSUFFICIENT_BUFFER);
-                }
-                guest.setBytes(buffer, value.data);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupDiGetDeviceRegistryPropertyA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD Property, PDWORD PropertyRegDataType, '
+                + 'PBYTE PropertyBuffer, DWORD PropertyBufferSize, PDWORD RequiredSize)',
+            bothWidths('SetupDiGetDeviceRegistryProperty', wide=>({
+                argBytes: 28,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, property, typeOut, buffer, size,
+                    required])=>{
+                    const set = deviceSet(handle);
+                    if (!set || !devices)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const device = deviceIn(set, data);
+                    if (!device)
+                    {
+                        return fail(!data ? ERROR_INVALID_PARAMETER
+                            : ERROR_NO_SUCH_DEVINST);
+                    }
+                    const value = readProperty(host.registry, devices.instanceKey(device.id),
+                        device.id, property >>> 0, wide);
+                    if ('error' in value)
+                    {
+                        return fail(value.error);
+                    }
+                    if (typeOut !== 0)
+                    {
+                        guest.set32(typeOut, value.type);
+                    }
+                    if (required !== 0)
+                    {
+                        guest.set32(required, value.data.length);
+                    }
+                    if (!buffer && size !== 0)
+                    {
+                        return fail(wide ? ERROR_PARTIAL_COPY : ERROR_INVALID_PARAMETER);
+                    }
+                    if ((size >>> 0) < value.data.length)
+                    {
+                        return fail(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    guest.setBytes(buffer, value.data);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
+
+        /** The W form -- no data deletes it. */
+        ...signedAll(
+            'BOOL SetupDiSetDeviceRegistryPropertyA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD Property, const BYTE *PropertyBuffer, '
+                + 'DWORD PropertyBufferSize)',
+            bothWidths('SetupDiSetDeviceRegistryProperty', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, property, buffer, size])=>{
+                    const set = deviceSet(handle);
+                    if (!set || !devices)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const device = deviceIn(set, data);
+                    const key = device ? devices.instanceKey(device.id) : null;
+                    if (!device || !key)
+                    {
+                        return fail(!data ? ERROR_INVALID_PARAMETER
+                            : ERROR_NO_SUCH_DEVINST);
+                    }
+                    const bytes = !buffer ? null
+                        : guest.snapshot(buffer, size >>> 0);
+                    const error = writeProperty(host.registry, key, property >>> 0, bytes, wide);
+                    return error === ERROR_SUCCESS ? fail(ERROR_SUCCESS, 1) : fail(error);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiSetDeviceRegistryPropertyA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, DWORD Property, const BYTE *PropertyBuffer,
-         *     DWORD PropertyBufferSize), and the W form -- no data deletes it.
-         */
-        ...bothWidths('SetupDiSetDeviceRegistryProperty', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, property, buffer, size])=>{
-                const set = deviceSet(handle);
-                if (!set || !devices)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const device = deviceIn(set, data);
-                const key = device ? devices.instanceKey(device.id) : null;
-                if (!device || !key)
-                {
-                    return fail(!data ? ERROR_INVALID_PARAMETER
-                        : ERROR_NO_SUCH_DEVINST);
-                }
-                const bytes = !buffer ? null
-                    : guest.snapshot(buffer, size >>> 0);
-                const error = writeProperty(host.registry, key, property >>> 0, bytes, wide);
-                return error === ERROR_SUCCESS ? fail(ERROR_SUCCESS, 1) : fail(error);
-            },
-        })),
-
-        /**
-         * BOOL SetupDiSetDevicePropertyW(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     const DEVPROPKEY *PropertyKey, DEVPROPTYPE PropertyType, const BYTE *PropertyBuffer,
-         *     ULONG PropertyBufferSize, DWORD Flags)
-         * BOOL SetupDiGetDevicePropertyW(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     const DEVPROPKEY *PropertyKey, DEVPROPTYPE *PropertyType, PBYTE PropertyBuffer,
-         *     DWORD PropertyBufferSize, PDWORD RequiredSize, DWORD Flags)
-         * BOOL SetupDiGetDevicePropertyKeys(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, DEVPROPKEY *PropertyKeyArray,
-         *     DWORD PropertyKeyCount, PDWORD RequiredPropertyKeyCount, DWORD Flags)
-         *
          * DEVPROP_TYPE_EMPTY or NULL deletes a property, ERROR_NOT_FOUND
          * when there is none. A property the system keeps is
          * ERROR_ACCESS_DENIED unless it is set to what it is.
          */
         ...propertyCalls('SetupDiSetDevicePropertyW', 'SetupDiGetDevicePropertyW',
-            'SetupDiGetDevicePropertyKeys', /** @type {PropertyTarget<import('./devices.js').Device>} */ ({
+            'SetupDiGetDevicePropertyKeys', {
+                set: 'BOOL SetupDiSetDevicePropertyW(HDEVINFO DeviceInfoSet, '
+                    + 'PSP_DEVINFO_DATA DeviceInfoData, const DEVPROPKEY *PropertyKey, '
+                    + 'DEVPROPTYPE PropertyType, const BYTE *PropertyBuffer, '
+                    + 'ULONG PropertyBufferSize, DWORD Flags)',
+                get: 'BOOL SetupDiGetDevicePropertyW(HDEVINFO DeviceInfoSet, '
+                    + 'PSP_DEVINFO_DATA DeviceInfoData, const DEVPROPKEY *PropertyKey, '
+                    + 'DEVPROPTYPE *PropertyType, PBYTE PropertyBuffer, '
+                    + 'DWORD PropertyBufferSize, PDWORD RequiredSize, DWORD Flags)',
+                keys: 'BOOL SetupDiGetDevicePropertyKeys(HDEVINFO DeviceInfoSet, '
+                    + 'PSP_DEVINFO_DATA DeviceInfoData, DEVPROPKEY *PropertyKeyArray, '
+                    + 'DWORD PropertyKeyCount, PDWORD RequiredPropertyKeyCount, DWORD Flags)',
+            }, /** @type {PropertyTarget<import('./devices.js').Device>} */ ({
                 resolve: (handle, data)=>{
                     const set = deviceSet(handle);
                     if (!set || !devices || !host.registry)
@@ -5965,17 +5939,28 @@ export function createSetupapiFunctions(host){
             })),
 
         /**
-         * BOOL SetupDiSetDeviceInterfacePropertyW(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, const DEVPROPKEY *PropertyKey,
-         *     DEVPROPTYPE PropertyType, const BYTE *PropertyBuffer, DWORD PropertyBufferSize,
-         *     DWORD Flags), its Get form and SetupDiGetDeviceInterfacePropertyKeys
+         * Its Get form and SetupDiGetDeviceInterfacePropertyKeys
          *
          * As the device's: the interface's own properties kept under its
          * reference's key; whether it is enabled, its class and its device's
          * instance id the system's.
          */
         ...propertyCalls('SetupDiSetDeviceInterfacePropertyW',
-            'SetupDiGetDeviceInterfacePropertyW', 'SetupDiGetDeviceInterfacePropertyKeys',
+            'SetupDiGetDeviceInterfacePropertyW', 'SetupDiGetDeviceInterfacePropertyKeys', {
+                set: 'BOOL SetupDiSetDeviceInterfacePropertyW(HDEVINFO DeviceInfoSet, '
+                    + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, '
+                    + 'const DEVPROPKEY *PropertyKey, DEVPROPTYPE PropertyType, '
+                    + 'const BYTE *PropertyBuffer, DWORD PropertyBufferSize, DWORD Flags)',
+                get: 'BOOL SetupDiGetDeviceInterfacePropertyW(HDEVINFO DeviceInfoSet, '
+                    + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, '
+                    + 'const DEVPROPKEY *PropertyKey, DEVPROPTYPE *PropertyType, '
+                    + 'PBYTE PropertyBuffer, DWORD PropertyBufferSize, PDWORD RequiredSize, '
+                    + 'DWORD Flags)',
+                keys: 'BOOL SetupDiGetDeviceInterfacePropertyKeys(HDEVINFO DeviceInfoSet, '
+                    + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, '
+                    + 'DEVPROPKEY *PropertyKeyArray, DWORD PropertyKeyCount, '
+                    + 'PDWORD RequiredPropertyKeyCount, DWORD Flags)',
+            },
             /** @type {PropertyTarget<HeldInterface>} */ ({
                 resolve: (handle, data)=>{
                     const set = deviceSet(handle);
@@ -5994,45 +5979,43 @@ export function createSetupapiFunctions(host){
             })),
 
         /**
-         * HKEY SetupDiCreateDeviceInterfaceRegKeyA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, DWORD Reserved,
-         *     REGSAM samDesired, HINF InfHandle, PCSTR InfSectionName), and the W form
-         *
          * The interface's Device Parameters key, under its reference's; an
          * INF section's registry lines go into it as HKR.
          */
-        ...bothWidths('SetupDiCreateDeviceInterfaceRegKey', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, , , infHandle, sectionPointer])=>{
-                const found = interfaceKey(handle, data);
-                if ('error' in found)
-                {
-                    return fail(found.error, INVALID_HANDLE_VALUE);
-                }
-                const hive = /** @type {NonNullable<typeof host.registry>} */ (host.registry);
-                const { key } = hive.create(hive.root(HKEY_LOCAL_MACHINE), found.path);
-                const open = !infHandle ? null : openInf(infHandle);
-                const section = open?.inf.section(optionalText(sectionPointer, wide) ?? '');
-                if (open && section)
-                {
-                    installRegistry(hive, open.inf, section, { relativeRoot: key,
-                        expand: value=>expand(open, value),
-                        divergence: detail=>host.divergence?.(
-                            `SetupDiCreateDeviceInterfaceRegKey${wide ? 'W' : 'A'}`, detail) });
-                }
-                return fail(ERROR_SUCCESS, host.keyHandle?.(found.path) || INVALID_HANDLE_VALUE);
-            },
-        })),
+        ...signedAll(
+            'HKEY SetupDiCreateDeviceInterfaceRegKeyA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, DWORD Reserved, '
+                + 'REGSAM samDesired, HINF InfHandle, PCSTR InfSectionName)',
+            bothWidths('SetupDiCreateDeviceInterfaceRegKey', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, , , infHandle, sectionPointer])=>{
+                    const found = interfaceKey(handle, data);
+                    if ('error' in found)
+                    {
+                        return fail(found.error, INVALID_HANDLE_VALUE);
+                    }
+                    const hive = /** @type {NonNullable<typeof host.registry>} */ (host.registry);
+                    const { key } = hive.create(hive.root(HKEY_LOCAL_MACHINE), found.path);
+                    const open = !infHandle ? null : openInf(infHandle);
+                    const section = open?.inf.section(optionalText(sectionPointer, wide) ?? '');
+                    if (open && section)
+                    {
+                        installRegistry(hive, open.inf, section, { relativeRoot: key,
+                            expand: value=>expand(open, value),
+                            divergence: detail=>host.divergence?.(
+                                `SetupDiCreateDeviceInterfaceRegKey${wide ? 'W' : 'A'}`, detail) });
+                    }
+                    return fail(ERROR_SUCCESS,
+                        host.keyHandle?.(found.path) || INVALID_HANDLE_VALUE);
+                },
+            }))),
 
-        /**
-         * HKEY SetupDiOpenDeviceInterfaceRegKey(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, DWORD Reserved, REGSAM samDesired)
-         *
-         * The key SetupDiCreateDeviceInterfaceRegKey makes, if it is there.
-         */
+        /** The key SetupDiCreateDeviceInterfaceRegKey makes, if it is there. */
         SetupDiOpenDeviceInterfaceRegKey: {
-            argBytes: 16,
+            sig: 'HKEY SetupDiOpenDeviceInterfaceRegKey(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, DWORD Reserved, '
+                + 'REGSAM samDesired)',
             /** @param {number[]} args */
             handler: ([handle, data])=>{
                 const found = interfaceKey(handle, data);
@@ -6049,12 +6032,9 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiDeleteDeviceInterfaceRegKey(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, DWORD Reserved)
-         */
         SetupDiDeleteDeviceInterfaceRegKey: {
-            argBytes: 12,
+            sig: 'BOOL SetupDiDeleteDeviceInterfaceRegKey(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData, DWORD Reserved)',
             /** @param {number[]} args */
             handler: ([handle, data])=>{
                 const found = interfaceKey(handle, data);
@@ -6075,8 +6055,6 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiGetDeviceInstallParamsA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, PSP_DEVINSTALL_PARAMS_A DeviceInstallParams),
          *     the W form, and SetupDiSetDeviceInstallParams in both
          *
          * A device's install parameters, or with no device the set's: the
@@ -6085,25 +6063,28 @@ export function createSetupapiFunctions(host){
          * with. The structure's size must be its own, 296 bytes for the A
          * form and 556 for the W, else ERROR_INVALID_USER_BUFFER.
          */
-        ...bothWidths('SetupDiGetDeviceInstallParams', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, params])=>{
-                const found = installParamsOf(handle, data, params, wide);
-                if ('error' in found)
-                {
-                    return fail(found.error);
-                }
-                const { held } = found;
-                const fields = new DataView(new ArrayBuffer(INSTALL_PARAMS_FIELDS));
-                held.words.forEach((word, index)=>fields.setUint32(4 + index * 4, word, true));
-                fields.setUint32(0, installParamsSize(wide), true);
-                guest.setBytes(params, new Uint8Array(fields.buffer));
-                const path = encodeIn(held.driverPath, wide);
-                guest.setBytes(params + INSTALL_PARAMS_FIELDS, path);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupDiGetDeviceInstallParamsA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, PSP_DEVINSTALL_PARAMS_A DeviceInstallParams)',
+            bothWidths('SetupDiGetDeviceInstallParams', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, params])=>{
+                    const found = installParamsOf(handle, data, params, wide);
+                    if ('error' in found)
+                    {
+                        return fail(found.error);
+                    }
+                    const { held } = found;
+                    const fields = new DataView(new ArrayBuffer(INSTALL_PARAMS_FIELDS));
+                    held.words.forEach((word, index)=>fields.setUint32(4 + index * 4, word, true));
+                    fields.setUint32(0, installParamsSize(wide), true);
+                    guest.setBytes(params, new Uint8Array(fields.buffer));
+                    const path = encodeIn(held.driverPath, wide);
+                    guest.setBytes(params + INSTALL_PARAMS_FIELDS, path);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
         ...bothWidths('SetupDiSetDeviceInstallParams', wide=>({
             argBytes: 12,
             /** @param {number[]} args */
@@ -6121,9 +6102,6 @@ export function createSetupapiFunctions(host){
         })),
 
         /**
-         * BOOL SetupDiBuildDriverInfoList(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, DWORD DriverType)
-         *
          * The drivers the INFs offer: the one the install parameters' driver
          * path names with DI_ENUMSINGLEINF, else every INF in that directory,
          * the INF directory when it names none. SPDIT_COMPATDRIVER keeps
@@ -6132,7 +6110,8 @@ export function createSetupapiFunctions(host){
          * class.
          */
         SetupDiBuildDriverInfoList: {
-            argBytes: 12,
+            sig: 'BOOL SetupDiBuildDriverInfoList(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD DriverType)',
             /** @param {number[]} args */
             handler: ([handle, data, type])=>{
                 const found = driverOwner(handle, data, type);
@@ -6148,35 +6127,30 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiEnumDriverInfoA(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     DWORD DriverType, DWORD MemberIndex, PSP_DRVINFO_DATA_A DriverInfoData),
-         *     and the W form -- a list not built has none
-         */
-        ...bothWidths('SetupDiEnumDriverInfo', wide=>({
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, type, index, out])=>{
-                const found = driverOwner(handle, data, type);
-                if ('error' in found)
-                {
-                    return fail(found.error);
-                }
-                const list = driverLists.get(found.owner)?.lists.get(type >>> 0) ?? [];
-                if ((index >>> 0) >= list.length)
-                {
-                    return fail(ERROR_NO_MORE_ITEMS);
-                }
-                return answerDriver(out, type >>> 0, index >>> 0, list[index >>> 0], wide);
-            },
-        })),
+        /** and the W form -- a list not built has none */
+        ...signedAll(
+            'BOOL SetupDiEnumDriverInfoA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD DriverType, DWORD MemberIndex, '
+                + 'PSP_DRVINFO_DATA_A DriverInfoData)',
+            bothWidths('SetupDiEnumDriverInfo', wide=>({
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, type, index, out])=>{
+                    const found = driverOwner(handle, data, type);
+                    if ('error' in found)
+                    {
+                        return fail(found.error);
+                    }
+                    const list = driverLists.get(found.owner)?.lists.get(type >>> 0) ?? [];
+                    if ((index >>> 0) >= list.length)
+                    {
+                        return fail(ERROR_NO_MORE_ITEMS);
+                    }
+                    return answerDriver(out, type >>> 0, index >>> 0, list[index >>> 0], wide);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiGetDriverInfoDetailA(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, PSP_DRVINFO_DATA_A DriverInfoData,
-         *     PSP_DRVINFO_DETAIL_DATA_A DriverInfoDetailData, DWORD DriverInfoDetailDataSize,
-         *     PDWORD RequiredSize), and the W form
-         *
          * The driver's INF, its date, its install section and description,
          * then its hardware ID and its compatible IDs as one list, the
          * compatible ones' offset and length in characters (0 for none).
@@ -6185,31 +6159,46 @@ export function createSetupapiFunctions(host){
          * list ERROR_INSUFFICIENT_BUFFER, the fixed part and an empty list
          * written.
          */
-        ...bothWidths('SetupDiGetDriverInfoDetail', wide=>({
-            argBytes: 24,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, info, detail, size, required])=>{
-                const found = driverOwner(handle, data, null);
-                if ('error' in found)
-                {
-                    return fail(found.error);
-                }
-                const driver = driverOf(found.owner, info);
-                if (!driver)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const unit = wide ? 2 : 1;
-                const fixed = detailFixed(wide);
-                const ids = [driver.hardwareId, ...driver.compatibleIds];
-                const list = `${ids.map(id=>`${id}\0`).join('')}\0`;
-                const needed = fixed + list.length * unit;
-                // setupapi.h packs its structures to a byte on x86: the size
-                // is the fixed part and one character, unrounded.
-                const whole = fixed + unit;
-                if (!detail)
-                {
-                    if (size !== 0)
+        ...signedAll(
+            'BOOL SetupDiGetDriverInfoDetailA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, PSP_DRVINFO_DATA_A DriverInfoData, '
+                + 'PSP_DRVINFO_DETAIL_DATA_A DriverInfoDetailData, DWORD DriverInfoDetailDataSize, '
+                + 'PDWORD RequiredSize)',
+            bothWidths('SetupDiGetDriverInfoDetail', wide=>({
+                argBytes: 24,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, info, detail, size, required])=>{
+                    const found = driverOwner(handle, data, null);
+                    if ('error' in found)
+                    {
+                        return fail(found.error);
+                    }
+                    const driver = driverOf(found.owner, info);
+                    if (!driver)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    const unit = wide ? 2 : 1;
+                    const fixed = detailFixed(wide);
+                    const ids = [driver.hardwareId, ...driver.compatibleIds];
+                    const list = `${ids.map(id=>`${id}\0`).join('')}\0`;
+                    const needed = fixed + list.length * unit;
+                    // setupapi.h packs its structures to a byte on x86: the size
+                    // is the fixed part and one character, unrounded.
+                    const whole = fixed + unit;
+                    if (!detail)
+                    {
+                        if (size !== 0)
+                        {
+                            return fail(ERROR_INVALID_USER_BUFFER);
+                        }
+                        if (required !== 0)
+                        {
+                            guest.set32(required, needed);
+                        }
+                        return fail(ERROR_SUCCESS, 1);
+                    }
+                    if ((size >>> 0) < whole || guest.u32(detail) !== whole)
                     {
                         return fail(ERROR_INVALID_USER_BUFFER);
                     }
@@ -6217,51 +6206,41 @@ export function createSetupapiFunctions(host){
                     {
                         guest.set32(required, needed);
                     }
-                    return fail(ERROR_SUCCESS, 1);
-                }
-                if ((size >>> 0) < whole || guest.u32(detail) !== whole)
-                {
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                if (required !== 0)
-                {
-                    guest.set32(required, needed);
-                }
-                const bytes = new Uint8Array(fixed + unit);
-                const view = new DataView(bytes.buffer);
-                view.setUint32(0, whole, true);
-                const date = fileDate(driver.infPath);
-                view.setBigUint64(DETAIL.INF_DATE, date, true);
-                const compat = driver.compatibleIds.length === 0 ? 0
-                    : driver.hardwareId.length + 1;
-                const compatLength = driver.compatibleIds.length === 0 ? 0
-                    : driver.compatibleIds.reduce((sum, id)=>sum + id.length + 1, 1);
-                view.setUint32(DETAIL.COMPAT_OFFSET, compat, true);
-                view.setUint32(DETAIL.COMPAT_LENGTH, compatLength, true);
-                const field = (/** @type {string} */ value, /** @type {number} */ at,
+                    const bytes = new Uint8Array(fixed + unit);
+                    const view = new DataView(bytes.buffer);
+                    view.setUint32(0, whole, true);
+                    const date = fileDate(driver.infPath);
+                    view.setBigUint64(DETAIL.INF_DATE, date, true);
+                    const compat = driver.compatibleIds.length === 0 ? 0
+                        : driver.hardwareId.length + 1;
+                    const compatLength = driver.compatibleIds.length === 0 ? 0
+                        : driver.compatibleIds.reduce((sum, id)=>sum + id.length + 1, 1);
+                    view.setUint32(DETAIL.COMPAT_OFFSET, compat, true);
+                    view.setUint32(DETAIL.COMPAT_LENGTH, compatLength, true);
+                    const field = (/** @type {string} */ value, /** @type {number} */ at,
                     /** @type {number} */ chars)=>bytes.set(encodeIn(value.slice(0, chars - 1),
-                    wide), at);
-                field(driver.section, DETAIL.SECTION, LINE_LEN);
-                field(driver.infPath, DETAIL.SECTION + LINE_LEN * unit, MAX_PATH);
-                field(driver.description, DETAIL.SECTION + (LINE_LEN + MAX_PATH) * unit, LINE_LEN);
-                guest.setBytes(detail, bytes);
-                if ((size >>> 0) < needed)
-                {
-                    return fail(ERROR_INSUFFICIENT_BUFFER);
-                }
-                guest.setText(detail + fixed, list.slice(0, -1), wide);
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                        wide), at);
+                    field(driver.section, DETAIL.SECTION, LINE_LEN);
+                    field(driver.infPath, DETAIL.SECTION + LINE_LEN * unit, MAX_PATH);
+                    field(driver.description, DETAIL.SECTION + (LINE_LEN + MAX_PATH) * unit,
+                        LINE_LEN);
+                    guest.setBytes(detail, bytes);
+                    if ((size >>> 0) < needed)
+                    {
+                        return fail(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    guest.setText(detail + fixed, list.slice(0, -1), wide);
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiSelectBestCompatDrv(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
-         *
          * The compatible list's best driver selected: its lowest rank, then
          * its newest, then its highest version.
          */
         SetupDiSelectBestCompatDrv: {
-            argBytes: 8,
+            sig: 'BOOL SetupDiSelectBestCompatDrv(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData)',
             /** @param {number[]} args */
             handler: ([handle, data])=>{
                 const found = driverOwner(handle, data, SPDIT_COMPATDRIVER);
@@ -6281,70 +6260,68 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiGetSelectedDriverA(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     PSP_DRVINFO_DATA_A DriverInfoData), and the W form
-         */
-        ...bothWidths('SetupDiGetSelectedDriver', wide=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, out])=>{
-                const found = driverOwner(handle, data, null);
-                if ('error' in found)
-                {
-                    return fail(found.error);
-                }
-                const held = driverLists.get(found.owner);
-                const selected = held?.selected ?? null;
-                const driver = selected ? held?.lists.get(selected.type)?.[selected.index] : null;
-                if (!selected || !driver)
-                {
-                    return fail(ERROR_NO_DRIVER_SELECTED);
-                }
-                return answerDriver(out, selected.type, selected.index, driver, wide);
-            },
-        })),
+        ...signedAll(
+            'BOOL SetupDiGetSelectedDriverA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, PSP_DRVINFO_DATA_A DriverInfoData)',
+            bothWidths('SetupDiGetSelectedDriver', wide=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, out])=>{
+                    const found = driverOwner(handle, data, null);
+                    if ('error' in found)
+                    {
+                        return fail(found.error);
+                    }
+                    const held = driverLists.get(found.owner);
+                    const selected = held?.selected ?? null;
+                    const driver = selected ? held?.lists.get(selected.type)?.[selected.index] : null;
+                    if (!selected || !driver)
+                    {
+                        return fail(ERROR_NO_DRIVER_SELECTED);
+                    }
+                    return answerDriver(out, selected.type, selected.index, driver, wide);
+                },
+            }))),
 
         /**
-         * BOOL SetupDiSetSelectedDriverA(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     PSP_DRVINFO_DATA_A DriverInfoData), and the W form -- no driver
+         * The W form -- no driver
          *     data selects none
          */
-        ...bothWidths('SetupDiSetSelectedDriver', ()=>({
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, info])=>{
-                const found = driverOwner(handle, data, null);
-                if ('error' in found)
-                {
-                    return fail(found.error);
-                }
-                const held = driverLists.get(found.owner);
-                if (!info)
-                {
-                    if (held)
+        ...signedAll(
+            'BOOL SetupDiSetSelectedDriverA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, PSP_DRVINFO_DATA_A DriverInfoData)',
+            bothWidths('SetupDiSetSelectedDriver', ()=>({
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, info])=>{
+                    const found = driverOwner(handle, data, null);
+                    if ('error' in found)
                     {
-                        held.selected = null;
+                        return fail(found.error);
                     }
+                    const held = driverLists.get(found.owner);
+                    if (!info)
+                    {
+                        if (held)
+                        {
+                            held.selected = null;
+                        }
+                        return fail(ERROR_SUCCESS, 1);
+                    }
+                    const type = guest.u32(info + 4);
+                    const index = guest.u32(info + 8) - 1;
+                    if (!held || !held.lists.get(type)?.[index])
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    held.selected = { type, index };
                     return fail(ERROR_SUCCESS, 1);
-                }
-                const type = guest.u32(info + 4);
-                const index = guest.u32(info + 8) - 1;
-                if (!held || !held.lists.get(type)?.[index])
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                held.selected = { type, index };
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                },
+            }))),
 
-        /**
-         * BOOL SetupDiDestroyDriverInfoList(HDEVINFO DeviceInfoSet,
-         *     PSP_DEVINFO_DATA DeviceInfoData, DWORD DriverType)
-         */
         SetupDiDestroyDriverInfoList: {
-            argBytes: 12,
+            sig: 'BOOL SetupDiDestroyDriverInfoList(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD DriverType)',
             /** @param {number[]} args */
             handler: ([handle, data, type])=>{
                 const found = driverOwner(handle, data, type);
@@ -6363,9 +6340,6 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiCallClassInstaller(DI_FUNCTION InstallFunction,
-         *     HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
-         *
          * The class's co-installers -- CoDeviceInstallers' value for the
          * class, each `dll[,entry]`, CoDeviceInstall by default -- then its
          * class installer, Installer32 in its class key, ClassInstall by
@@ -6378,7 +6352,8 @@ export function createSetupapiFunctions(host){
          * the call's.
          */
         SetupDiCallClassInstaller: {
-            argBytes: 12,
+            sig: 'BOOL SetupDiCallClassInstaller(DI_FUNCTION InstallFunction, '
+                + 'HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)',
             /** @param {number[]} args */
             handler: ([request, handle, data])=>{
                 const set = deviceSet(handle);
@@ -6402,117 +6377,116 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupDiOpenDeviceInterfaceA(HDEVINFO DeviceInfoSet, PCSTR DevicePath,
-         *     DWORD OpenFlags, PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData), and the W form
-         *
          * The interface a symbolic link names, case aside, added to the set
          * with its device -- phantom or not -- and its data answered when
          * asked for. A link no interface has is ERROR_NO_SUCH_DEVICE_INTERFACE;
          * a device of another class than the set's ERROR_CLASS_MISMATCH.
          */
-        ...bothWidths('SetupDiOpenDeviceInterface', wide=>({
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, pathPointer, , data])=>{
-                const set = deviceSet(handle);
-                if (!set || !devices)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const path = optionalText(pathPointer, wide);
-                if (path === null)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                if (data !== 0 && guest.u32(data) !== SP_DEVICE_INTERFACE_DATA_SIZE)
-                {
-                    return fail(ERROR_INVALID_USER_BUFFER);
-                }
-                const wanted = path.toLowerCase();
-                const id = devices.allInstances('tree').find(candidate=>devices
-                    .storedInterfaces(candidate).some(face=>interfacePath(candidate,
-                        face.classGuid, face.reference) === wanted));
-                const stored = id === undefined ? undefined : devices.storedInterfaces(id)
-                    .find(face=>interfacePath(id, face.classGuid, face.reference) === wanted);
-                if (id === undefined || !stored)
-                {
-                    return fail(ERROR_NO_SUCH_DEVICE_INTERFACE);
-                }
-                const deviceClass = devices.classOf(id);
-                if (set.classGuid !== null && set.classGuid !== deviceClass)
-                {
-                    return fail(ERROR_CLASS_MISMATCH);
-                }
-                let device = set.devices.find(held=>held.id.toUpperCase() === id.toUpperCase());
-                if (!device)
-                {
-                    device = devices.entry(id, deviceClass);
-                    device.interfaces = [];
-                    set.devices.push(device);
-                }
-                let face = device.interfaces.find(held=>held.classGuid === stored.classGuid
+        ...signedAll(
+            'BOOL SetupDiOpenDeviceInterfaceA(HDEVINFO DeviceInfoSet, PCSTR DevicePath, '
+                + 'DWORD OpenFlags, PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)',
+            bothWidths('SetupDiOpenDeviceInterface', wide=>({
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, pathPointer, , data])=>{
+                    const set = deviceSet(handle);
+                    if (!set || !devices)
+                    {
+                        return fail(ERROR_INVALID_HANDLE);
+                    }
+                    const path = optionalText(pathPointer, wide);
+                    if (path === null)
+                    {
+                        return fail(ERROR_INVALID_PARAMETER);
+                    }
+                    if (data !== 0 && guest.u32(data) !== SP_DEVICE_INTERFACE_DATA_SIZE)
+                    {
+                        return fail(ERROR_INVALID_USER_BUFFER);
+                    }
+                    const wanted = path.toLowerCase();
+                    const id = devices.allInstances('tree').find(candidate=>devices
+                        .storedInterfaces(candidate).some(face=>interfacePath(candidate,
+                            face.classGuid, face.reference) === wanted));
+                    const stored = id === undefined ? undefined : devices.storedInterfaces(id)
+                        .find(face=>interfacePath(id, face.classGuid, face.reference) === wanted);
+                    if (id === undefined || !stored)
+                    {
+                        return fail(ERROR_NO_SUCH_DEVICE_INTERFACE);
+                    }
+                    const deviceClass = devices.classOf(id);
+                    if (set.classGuid !== null && set.classGuid !== deviceClass)
+                    {
+                        return fail(ERROR_CLASS_MISMATCH);
+                    }
+                    let device = set.devices.find(held=>held.id.toUpperCase() === id.toUpperCase());
+                    if (!device)
+                    {
+                        device = devices.entry(id, deviceClass);
+                        device.interfaces = [];
+                        set.devices.push(device);
+                    }
+                    let face = device.interfaces.find(held=>held.classGuid === stored.classGuid
                     && held.reference.toLowerCase() === stored.reference.toLowerCase());
-                if (!face)
-                {
-                    face = { ...stored, flags: 0 };
-                    device.interfaces.push(face);
-                }
-                if (data !== 0)
-                {
-                    writeInterface(data, set, device, face);
-                }
-                return fail(ERROR_SUCCESS, 1);
-            },
-        })),
+                    if (!face)
+                    {
+                        face = { ...stored, flags: 0 };
+                        device.interfaces.push(face);
+                    }
+                    if (data !== 0)
+                    {
+                        writeInterface(data, set, device, face);
+                    }
+                    return fail(ERROR_SUCCESS, 1);
+                },
+            }))),
 
         /**
-         * HKEY SetupDiCreateDevRegKeyA(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     DWORD Scope, DWORD HwProfile, DWORD KeyType, HINF InfHandle,
-         *     PCSTR InfSectionName), and the W form
-         *
          * DIREG_DEV is the instance's Device Parameters key; DIREG_DRV its
          * driver key under its class, made the first time with its Driver
          * value naming it. With an INF section, the section's registry
          * lines go into the key as HKR.
          */
-        ...bothWidths('SetupDiCreateDevRegKey', wide=>({
-            argBytes: 28,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [handle, data, scope, , keyType, infHandle,
-                sectionPointer])=>{
-                const found = devRegKey(handle, data, scope, keyType, false);
-                if ('error' in found)
-                {
-                    return fail(found.error, INVALID_HANDLE_VALUE);
-                }
-                const { device } = found;
-                const path = scopePath(scope, (keyType >>> 0) === DIREG_DEV
-                    ? parametersPath(device.id) : devices?.makeDriver(device.id) ?? '');
-                const hive = /** @type {NonNullable<typeof host.registry>} */ (host.registry);
-                const { key } = hive.create(hive.root(HKEY_LOCAL_MACHINE), path);
-                const open = !infHandle ? null : openInf(infHandle);
-                const section = open?.inf.section(optionalText(sectionPointer, wide) ?? '');
-                if (open && section)
-                {
-                    installRegistry(hive, open.inf, section, { relativeRoot: key,
-                        expand: value=>expand(open, value),
-                        divergence: detail=>host.divergence?.(
-                            `SetupDiCreateDevRegKey${wide ? 'W' : 'A'}`, detail) });
-                }
-                return fail(ERROR_SUCCESS, host.keyHandle?.(path) || INVALID_HANDLE_VALUE);
-            },
-        })),
+        ...signedAll(
+            'HKEY SetupDiCreateDevRegKeyA(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD Scope, DWORD HwProfile, DWORD KeyType, '
+                + 'HINF InfHandle, PCSTR InfSectionName)',
+            bothWidths('SetupDiCreateDevRegKey', wide=>({
+                argBytes: 28,
+                /** @param {number[]} args */
+                handler: (/** @type {number[]} */ [handle, data, scope, , keyType, infHandle,
+                    sectionPointer])=>{
+                    const found = devRegKey(handle, data, scope, keyType, false);
+                    if ('error' in found)
+                    {
+                        return fail(found.error, INVALID_HANDLE_VALUE);
+                    }
+                    const { device } = found;
+                    const path = scopePath(scope, (keyType >>> 0) === DIREG_DEV
+                        ? parametersPath(device.id) : devices?.makeDriver(device.id) ?? '');
+                    const hive = /** @type {NonNullable<typeof host.registry>} */ (host.registry);
+                    const { key } = hive.create(hive.root(HKEY_LOCAL_MACHINE), path);
+                    const open = !infHandle ? null : openInf(infHandle);
+                    const section = open?.inf.section(optionalText(sectionPointer, wide) ?? '');
+                    if (open && section)
+                    {
+                        installRegistry(hive, open.inf, section, { relativeRoot: key,
+                            expand: value=>expand(open, value),
+                            divergence: detail=>host.divergence?.(
+                                `SetupDiCreateDevRegKey${wide ? 'W' : 'A'}`, detail) });
+                    }
+                    return fail(ERROR_SUCCESS, host.keyHandle?.(path) || INVALID_HANDLE_VALUE);
+                },
+            }))),
 
         /**
-         * HKEY SetupDiOpenDevRegKey(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     DWORD Scope, DWORD HwProfile, DWORD KeyType, REGSAM samDesired)
-         *
          * The key SetupDiCreateDevRegKey makes, if it is there: a phantom
          * device's is ERROR_DEVINFO_NOT_REGISTERED, a key not made
          * ERROR_KEY_DOES_NOT_EXIST, and no access asked for ERROR_INVALID_DATA.
          */
         SetupDiOpenDevRegKey: {
-            argBytes: 24,
+            sig: 'HKEY SetupDiOpenDevRegKey(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD Scope, DWORD HwProfile, DWORD KeyType, '
+                + 'REGSAM samDesired)',
             /** @param {number[]} args */
             handler: ([handle, data, scope, , keyType, access])=>{
                 const found = devRegKey(handle, data, scope, keyType, true);
@@ -6534,12 +6508,10 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /**
-         * BOOL SetupDiDeleteDevRegKey(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
-         *     DWORD Scope, DWORD HwProfile, DWORD KeyType) -- DIREG_BOTH for both
-         */
+        /** DIREG_BOTH for both */
         SetupDiDeleteDevRegKey: {
-            argBytes: 20,
+            sig: 'BOOL SetupDiDeleteDevRegKey(HDEVINFO DeviceInfoSet, '
+                + 'PSP_DEVINFO_DATA DeviceInfoData, DWORD Scope, DWORD HwProfile, DWORD KeyType)',
             /** @param {number[]} args */
             handler: ([handle, data, scope, , keyType])=>{
                 const found = devRegKey(handle, data, scope, keyType, true, true);
@@ -6569,10 +6541,6 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupQueryRegisteredOsComponent(LPGUID ComponentGuid,
-         *     PSETUP_OS_COMPONENT_DATA SetupOsComponentData,
-         *     PSETUP_OS_EXCEPTION_DATA SetupOsExceptionData)
-         *
          * Undocumented, like its two companions: the component's two
          * structures as registered, given back into the caller's -- each
          * led by its own size, which must be the one registered. A
@@ -6580,7 +6548,9 @@ export function createSetupapiFunctions(host){
          * callers test for.
          */
         SetupQueryRegisteredOsComponent: {
-            argBytes: 12,
+            sig: 'BOOL SetupQueryRegisteredOsComponent(LPGUID ComponentGuid, '
+                + 'PSETUP_OS_COMPONENT_DATA SetupOsComponentData, '
+                + 'PSETUP_OS_EXCEPTION_DATA SetupOsExceptionData)',
             /** @param {number[]} args */
             handler: ([guidPointer, dataPointer, exceptionPointer])=>{
                 if (!guidPointer || !dataPointer
@@ -6613,14 +6583,12 @@ export function createSetupapiFunctions(host){
         },
 
         /**
-         * BOOL SetupRegisterOsComponent(PSETUP_OS_COMPONENT_DATA SetupOsComponentData,
-         *                               PSETUP_OS_EXCEPTION_DATA SetupOsExceptionData)
-         *
          * Keeps both structures, as long as each says it is, under the
          * component's GUID -- the field after the first structure's size.
          */
         SetupRegisterOsComponent: {
-            argBytes: 8,
+            sig: 'BOOL SetupRegisterOsComponent(PSETUP_OS_COMPONENT_DATA SetupOsComponentData, '
+                + 'PSETUP_OS_EXCEPTION_DATA SetupOsExceptionData)',
             /** @param {number[]} args */
             handler: ([dataPointer, exceptionPointer])=>{
                 const hive = host.registry;
@@ -6646,9 +6614,8 @@ export function createSetupapiFunctions(host){
             },
         },
 
-        /** BOOL SetupUnRegisterOsComponent(LPGUID ComponentGuid) */
         SetupUnRegisterOsComponent: {
-            argBytes: 4,
+            sig: 'BOOL SetupUnRegisterOsComponent(LPGUID ComponentGuid)',
             /** @param {number[]} args */
             handler: ([guidPointer])=>{
                 const hive = host.registry;

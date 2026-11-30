@@ -135,10 +135,8 @@ export function createDebugBufferFunctions(host){
     };
 
     return {
-        /** PRTL_DEBUG_INFORMATION RtlCreateQueryDebugBuffer(ULONG Size, BOOLEAN EventPair) */
         RtlCreateQueryDebugBuffer: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PRTL_DEBUG_INFORMATION RtlCreateQueryDebugBuffer(ULONG Size, BOOLEAN EventPair)',
             handler: ()=>{
                 const buffer = host.allocate(DEBUG_BUFFER.SIZE);
                 if (buffer === 0)
@@ -152,9 +150,8 @@ export function createDebugBufferFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlDestroyQueryDebugBuffer(PRTL_DEBUG_INFORMATION Buffer) */
         RtlDestroyQueryDebugBuffer: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlDestroyQueryDebugBuffer(PRTL_DEBUG_INFORMATION Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 const at = wholeAddress(buffer);
@@ -170,16 +167,14 @@ export function createDebugBufferFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlQueryProcessDebugInformation(ULONG UniqueProcessId,
-         *     ULONG Flags, PRTL_DEBUG_INFORMATION Buffer)
-         *
          * An id that names no process is STATUS_INVALID_CID (a thread's id
          * included). The modules and the heaps are listed; a heap's figures,
          * its blocks, its tags, back traces and locks are not kept, and are
          * said not to be.
          */
         RtlQueryProcessDebugInformation: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlQueryProcessDebugInformation(ULONG UniqueProcessId, ULONG Flags, '
+                + 'PRTL_DEBUG_INFORMATION Buffer)',
             /** @param {number[]} args */
             handler: ([id, flags, buffer])=>{
                 const at = wholeAddress(buffer);

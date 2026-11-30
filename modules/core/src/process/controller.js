@@ -997,7 +997,7 @@ export function processController(deps){
              * under observation, never for one that is meant to be faithful.
              *
              * @param {number} address
-             * @param {{ label: string, argBytes: number, lengths: number[],
+             * @param {{ label: string, argBytes?: number, sig?: string, lengths: number[],
              *     strings?: (number | string)[] }} how
              */
             hook: (address, { label, argBytes, lengths, strings = [] })=>{

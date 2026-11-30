@@ -19,6 +19,7 @@ import { createDefaultHandlers } from './defhandler.js';
 import {
     E_INVALIDARG, IID_IUNKNOWN, REGDB_E_CLASSNOTREG, S_FALSE, S_OK, oleProcess,
 } from './ole2.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_NOINTERFACE = 0x80004002 | 0;
 const REGDB_E_KEYMISSING = 0x80040152 | 0;
@@ -153,7 +154,7 @@ function setup(options){
     // The data cache and the default handler, as ole32 gives them to these.
     const util = createOleUtil(p.env);
     p.env.dataCaches = createDataCaches({ ole: p.env, util });
-    const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         createOle2Functions(p.env));
     p.env.defaultHandlers = createDefaultHandlers({ ole: p.env, util,
         caches: p.env.dataCaches,
@@ -195,7 +196,7 @@ test('OleRun, OleLockRunning and OleSetContainedObject go through IRunnableObjec
     // one with it answers Run's own HRESULT, called with no bind context.
     const { p, run, fns } = setup();
     assert.deepEqual(['OleRun', 'OleLockRunning', 'OleSetContainedObject']
-        .map(name=>fns[name].argBytes), [4, 12, 8]);
+        .map(name=>argBytesOf(fns[name])), [4, 12, 8]);
     const plain = composite(p, { [IID_IUNKNOWN]: {} });
     assert.equal(await run('OleRun', [plain.unknown]), S_OK);
     assert.equal(await run('OleLockRunning', [plain.unknown, 1, 0]), S_OK);
@@ -313,7 +314,7 @@ function embeddable(p, status = 0){
 test('OleCreate makes the object in process and takes it through the steps ole2.c records',
     async()=>{
         const { p, run, fns } = setup();
-        assert.equal(fns.OleCreate.argBytes, 28);
+        assert.equal(argBytesOf(fns.OleCreate), 28);
         const storage = p.docfile();
         const clsid = p.guid(CLSID_OLD);
         const iid = p.guid(IID_IOLEOBJECT);
@@ -561,7 +562,7 @@ test('SetConvertStg and GetConvertStg keep the flag in \\1Ole', async()=>{
 
 test('IsAccelerator matches a key message against the table, modifiers and all', async()=>{
     const { p, run, fns } = setup();
-    assert.equal(fns.IsAccelerator.argBytes, 16);
+    assert.equal(argBytesOf(fns.IsAccelerator), 16);
     p.user32.accelerators.set(0x700, [
         { flags: FVIRTKEY, key: 0x70, command: 101 },
         { flags: FVIRTKEY | FCONTROL, key: 0x53, command: 102 },
@@ -874,7 +875,7 @@ test('OleCreateStaticFromData checks as ole2.c does, and makes a static picture'
 test('OleDuplicateData copies a global block and a metafile picture, not a GDI object',
     async()=>{
         const { p, run, fns } = setup();
-        assert.equal(fns.OleDuplicateData.argBytes, 12);
+        assert.equal(argBytesOf(fns.OleDuplicateData), 12);
         const block = p.heap.allocate(5);
         p.bytes.set([1, 2, 3, 4, 5], block);
         const copy = await run('OleDuplicateData', [block, CF_TEXT, 0]);
@@ -905,7 +906,7 @@ test('the creation calls with no server here are refused as an unregistered clas
     };
     for (const [name, [argBytes, outAt, answer]] of Object.entries(expected))
     {
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
         const out = p.out();
         const args = new Array(argBytes / 4).fill(0x1000);
         args[outAt] = out;
@@ -941,7 +942,7 @@ test('in a 64-bit process an out pointer is cleared whole, a METAFILEPICT has hM
         assert.deepEqual(fns[name].addresses, [outAt], name);
         const out = p.out(0xdddddddd);
         p.put(out + 4, 0xdddddddd);
-        const args = new Array(fns[name].argBytes / 4).fill(0x1000);
+        const args = new Array(argBytesOf(fns[name]) / 4).fill(0x1000);
         args[outAt] = out;
         assert.equal(await fns[name].handler(args), REGDB_E_CLASSNOTREG);
         assert.deepEqual([p.u32(out), p.u32(out + 4)], [0, 0], `${name}: all eight bytes`);

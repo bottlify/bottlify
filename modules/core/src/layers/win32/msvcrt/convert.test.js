@@ -11,6 +11,7 @@ import {
 } from './convert.js';
 import { fakeMemory, doubleSlots, fakeFpu } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const build = (/** @type {any} */ fpu = undefined)=>{
     const memory = fakeMemory();
@@ -260,7 +261,7 @@ test('_atodbl reads into the caller\'s double and says when it is out of range',
         assert.equal(table._atodbl_l.handler([value, memory.put(text), 0]), answer, text);
         assert.equal(read(), number, `${text}, in the C locale`);
     }
-    assert.equal(table._atodbl_l.argBytes, 12);
+    assert.equal(argBytesOf(table._atodbl_l), 12);
     // Every simple normal double as Wine's test reads it: the nearest double.
     for (let j = -307; j <= 308; j++)
     {
@@ -441,7 +442,7 @@ test('the _*tow family writes _*toa\'s text in UTF-16', ()=>{
     assert.equal(table._itow.handler([5, buffer, 2]), buffer);
     assert.equal(memory.wide(buffer), '101');
     assert.equal(table._itow.handler([5, buffer, 1]), 0, 'a radix with no digits is refused');
-    assert.equal(table._itow.argBytes, 12);
+    assert.equal(argBytesOf(table._itow), 12);
 });
 
 test('_wtoi and _wtol read as atoi reads, wrapping in 32 bits', ()=>{
@@ -500,7 +501,7 @@ test('_ecvt_s and _fcvt_s write _ecvt\'s and _fcvt\'s digits into the caller\'s 
 
 test('_ecvt_s and _fcvt_s take the double in two slots: seven of them', ()=>{
     const { table } = build(fakeFpu());
-    assert.deepEqual([table._ecvt_s.argBytes, table._fcvt_s.argBytes], [28, 28]);
+    assert.deepEqual([argBytesOf(table._ecvt_s), argBytesOf(table._fcvt_s)], [28, 28]);
 });
 
 test('_strtoi64 and _strtoui64 read 64 bits, the high half in EDX, out of range clamped', ()=>{

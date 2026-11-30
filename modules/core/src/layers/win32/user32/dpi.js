@@ -87,9 +87,9 @@ export function createDpiFunctions(state, host){
         return kind;
     };
     return {
-        /** BOOL SetProcessDPIAware(void): system aware, unless already set. */
+        /** System aware, unless already set. */
         SetProcessDPIAware: {
-            argBytes: 0,
+            sig: 'BOOL SetProcessDPIAware(void)',
             handler: ()=>{
                 setProcessAwareness(state, SYSTEM_AWARE);
                 return 1;
@@ -100,9 +100,8 @@ export function createDpiFunctions(state, host){
             handler: ()=>(KINDS[processKind()].awareness === UNAWARE ? 0 : 1),
         },
 
-        /** BOOL SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT value) */
         SetProcessDpiAwarenessContext: {
-            argBytes: 4,
+            sig: 'BOOL SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT value)',
             /** @param {number[]} args */
             handler: ([context])=>{
                 const kind = valid(context);
@@ -119,15 +118,14 @@ export function createDpiFunctions(state, host){
             },
         },
 
-        /** DPI_AWARENESS_CONTEXT GetThreadDpiAwarenessContext(void) */
         GetThreadDpiAwarenessContext: {
-            argBytes: 0,
+            sig: 'DPI_AWARENESS_CONTEXT GetThreadDpiAwarenessContext(void)',
             handler: ()=>KINDS[threadKind()].value,
         },
 
-        /** DPI_AWARENESS_CONTEXT SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT): the one before. */
+        /** The one before. */
         SetThreadDpiAwarenessContext: {
-            argBytes: 4,
+            sig: 'DPI_AWARENESS_CONTEXT SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT)',
             /** @param {number[]} args */
             handler: ([context])=>{
                 const kind = valid(context);
@@ -142,20 +140,17 @@ export function createDpiFunctions(state, host){
         },
 
         /**
-         * DPI_AWARENESS_CONTEXT GetWindowDpiAwarenessContext(HWND)
-         *
          * ponytail: the process's context, not the creating thread's at
          * creation; a window per thread awareness is kept when one reads it.
          */
         GetWindowDpiAwarenessContext: {
-            argBytes: 4,
+            sig: 'DPI_AWARENESS_CONTEXT GetWindowDpiAwarenessContext(HWND)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(host.isWindow(hwnd >>> 0) ? KINDS[processKind()].value : 0),
         },
 
-        /** BOOL AreDpiAwarenessContextsEqual(DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT) */
         AreDpiAwarenessContextsEqual: {
-            argBytes: 8,
+            sig: 'BOOL AreDpiAwarenessContextsEqual(DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT)',
             /** @param {number[]} args */
             handler: ([a, b])=>{
                 const kind = kindOf(a);
@@ -163,16 +158,14 @@ export function createDpiFunctions(state, host){
             },
         },
 
-        /** BOOL IsValidDpiAwarenessContext(DPI_AWARENESS_CONTEXT) */
         IsValidDpiAwarenessContext: {
-            argBytes: 4,
+            sig: 'BOOL IsValidDpiAwarenessContext(DPI_AWARENESS_CONTEXT)',
             /** @param {number[]} args */
             handler: ([context])=>(kindOf(context) >= 0 ? 1 : 0),
         },
 
-        /** DPI_AWARENESS GetAwarenessFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT) */
         GetAwarenessFromDpiAwarenessContext: {
-            argBytes: 4,
+            sig: 'DPI_AWARENESS GetAwarenessFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT)',
             /** @param {number[]} args */
             handler: ([context])=>{
                 const kind = kindOf(context);
@@ -180,19 +173,18 @@ export function createDpiFunctions(state, host){
             },
         },
 
-        /** UINT GetDpiFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT): 96, 0 for none. */
+        /** 96, 0 for none. */
         GetDpiFromDpiAwarenessContext: {
-            argBytes: 4,
+            sig: 'UINT GetDpiFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT)',
             /** @param {number[]} args */
             handler: ([context])=>(kindOf(context) >= 0 ? STANDARD_DPI : 0),
         },
 
-        /** UINT GetDpiForSystem(void) */
-        GetDpiForSystem: { argBytes: 0, handler: ()=>STANDARD_DPI },
+        GetDpiForSystem: { sig: 'UINT GetDpiForSystem(void)', handler: ()=>STANDARD_DPI },
 
-        /** UINT GetDpiForWindow(HWND): 0 for a handle that is no window. */
+        /** 0 for a handle that is no window. */
         GetDpiForWindow: {
-            argBytes: 4,
+            sig: 'UINT GetDpiForWindow(HWND)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(host.isWindow(hwnd >>> 0) ? STANDARD_DPI : 0),
         },

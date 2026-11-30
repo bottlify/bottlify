@@ -27,6 +27,7 @@ import { dwordBytes } from '../shlwapi/text.js';
 import { createSteamObjects } from './objects.js';
 import { struct } from '../../../system/layout.js';
 import { utf8 } from '../../../system/text.js';
+import { signed as signedSpec } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} SteamAccount
@@ -561,64 +562,65 @@ export function createSteamclientFunctions(host){
     });
 
     return {
-        /**
-         * void* CreateInterface(const char* version, int* returnCode)
-         *
-         * The return code is 0 for an interface there is, 1 for none.
-         */
-        CreateInterface: { ...cdecl(8, ([name, code])=>{
-            const version = guest.cstr(name, 128);
-            const object = account ? objects.objectFor(version) : 0;
-            host.log?.(`CreateInterface ${version}: ${object === 0 ? 'none'
-                : `0x${object.toString(16)}`}`);
-            if (code)
-            {
-                writeDword(code, object === 0 ? 1 : 0);
-            }
-            return object;
-        }), returns: 'pointer' },
+        /** The return code is 0 for an interface there is, 1 for none. */
+        CreateInterface: { sig: 'void* CreateInterface(const char* version, int* returnCode)',
+            ...cdecl(8, ([name, code])=>{
+                const version = guest.cstr(name, 128);
+                const object = account ? objects.objectFor(version) : 0;
+                host.log?.(`CreateInterface ${version}: ${object === 0 ? 'none'
+                    : `0x${object.toString(16)}`}`);
+                if (code)
+                {
+                    writeDword(code, object === 0 ? 1 : 0);
+                }
+                return object;
+            }) },
 
-        /**
-         * bool Steam_BGetCallback(HSteamPipe, CallbackMsg_t*, HSteamCall*)
-         *
-         * The oldest callback waiting, in memory that stays until it is freed.
-         */
-        Steam_BGetCallback: cdecl(12, ([pipe, out])=>{
-            const next = pending.get(pipe)?.shift();
-            if (!next || !out)
-            {
-                return 0;
-            }
-            host.log?.(`callback ${next.id} (${next.data.length} bytes) to pipe ${pipe}`);
-            message = host.allocate(next.data.length);
-            guest.setBytes(message, next.data);
-            const MSG = CALLBACK_MSG.at(guest.pointerSize);
-            guest.fill(out, 0, MSG.SIZE);
-            guest.set32(out + MSG.m_hSteamUser, pipe);
-            guest.set32(out + MSG.m_iCallback, next.id);
-            guest.setPtr(out + MSG.m_pubParam, message);
-            guest.set32(out + MSG.m_cubParam, next.data.length);
-            return 1;
-        }),
-        /** void Steam_FreeLastCallback(HSteamPipe) */
-        Steam_FreeLastCallback: cdecl(4, ()=>{
-            message = 0;
-        }),
-        /**
-         * bool Steam_GetAPICallResult(HSteamPipe, SteamAPICall_t, void* callback,
-         *     int size, int expected, bool* failed)
-         */
-        Steam_GetAPICallResult: cdecl(28, ([, ...args])=>fetchResult(args), [1]),
-        /** void Steam_ReleaseThreadLocalMemory(bool threadExit) */
-        Steam_ReleaseThreadLocalMemory: cdecl(4),
-        /** HSteamUser Steam_GetHSteamUserCurrent(void) */
-        Steam_GetHSteamUserCurrent: cdecl(0, ()=>(account ? 1 : 0)),
-        /** void Steam_RegisterInterfaceFuncs(void* module) */
-        Steam_RegisterInterfaceFuncs: cdecl(4),
-        /** void Steam_RunCallbacks(HSteamPipe, bool gameServer) */
-        Steam_RunCallbacks: cdecl(8),
-        /** void Steam_SetMinidumpSteamID(uint64) */
-        Steam_SetMinidumpSteamID: cdecl(8, undefined, [0]),
+        /** The oldest callback waiting, in memory that stays until it is freed. */
+        Steam_BGetCallback: signedSpec(
+            'bool Steam_BGetCallback(HSteamPipe, CallbackMsg_t*, '
+                + 'HSteamCall*)',
+            cdecl(12, ([pipe, out])=>{
+                const next = pending.get(pipe)?.shift();
+                if (!next || !out)
+                {
+                    return 0;
+                }
+                host.log?.(`callback ${next.id} (${next.data.length} bytes) to pipe ${pipe}`);
+                message = host.allocate(next.data.length);
+                guest.setBytes(message, next.data);
+                const MSG = CALLBACK_MSG.at(guest.pointerSize);
+                guest.fill(out, 0, MSG.SIZE);
+                guest.set32(out + MSG.m_hSteamUser, pipe);
+                guest.set32(out + MSG.m_iCallback, next.id);
+                guest.setPtr(out + MSG.m_pubParam, message);
+                guest.set32(out + MSG.m_cubParam, next.data.length);
+                return 1;
+            })),
+        Steam_FreeLastCallback: signedSpec(
+            'void Steam_FreeLastCallback(HSteamPipe)',
+            cdecl(4, ()=>{
+                message = 0;
+            })),
+        Steam_GetAPICallResult: signedSpec(
+            'bool Steam_GetAPICallResult(HSteamPipe, '
+                + 'SteamAPICall_t, void* callback, int size, int expected, bool* failed)',
+            cdecl(28, ([, ...args])=>fetchResult(args), [1])),
+        Steam_ReleaseThreadLocalMemory: signedSpec(
+            'void Steam_ReleaseThreadLocalMemory(bool threadExit)',
+            cdecl(4)),
+        Steam_GetHSteamUserCurrent: signedSpec(
+            'HSteamUser Steam_GetHSteamUserCurrent(void)',
+            cdecl(0, ()=>(account ? 1 : 0))),
+        Steam_RegisterInterfaceFuncs: signedSpec(
+            'void Steam_RegisterInterfaceFuncs(void* module)',
+            cdecl(4)),
+        Steam_RunCallbacks: signedSpec(
+            'void Steam_RunCallbacks(HSteamPipe, bool gameServer)',
+            cdecl(8)),
+        Steam_SetMinidumpSteamID: signedSpec(
+            'void Steam_SetMinidumpSteamID(uint64)',
+            cdecl(8, undefined, [0])),
 
         // The crash reporter's: there is nobody to report to.
         Breakpad_SteamMiniDumpInit: cdecl(12),

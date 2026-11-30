@@ -2257,23 +2257,19 @@ export function createDirectSound({
 
         libraries: {
             'DSOUND.dll': {
-                /** HRESULT DirectSoundCreate(LPCGUID, LPDIRECTSOUND*, IUnknown*) */
                 DirectSoundCreate: {
-                    argBytes: 12,
+                    sig: 'HRESULT DirectSoundCreate(LPCGUID, LPDIRECTSOUND*, IUnknown*)',
                     /** @param {number[]} args */
                     handler: ([guid, out])=>(namesPlayback(guid) ? createInto(out, false)
                         : refuseDevice(guid)),
                 },
-                /** HRESULT DirectSoundCreate8(LPCGUID, LPDIRECTSOUND8*, IUnknown*) */
                 DirectSoundCreate8: {
-                    argBytes: 12,
+                    sig: 'HRESULT DirectSoundCreate8(LPCGUID, LPDIRECTSOUND8*, IUnknown*)',
                     /** @param {number[]} args */
                     handler: ([guid, out])=>(namesPlayback(guid) ? createInto(out, true)
                         : refuseDevice(guid)),
                 },
                 /**
-                 * HRESULT DirectSoundEnumerateA(LPDSENUMCALLBACKA, LPVOID)
-                 *
                  * Windows always describes the primary driver first, with a
                  * null GUID, before any device of its own -- so a program that
                  * counts the callbacks and gets none concludes the machine has
@@ -2282,18 +2278,16 @@ export function createDirectSound({
                  * and the answer is "there is nothing here".
                  */
                 DirectSoundEnumerateA: {
-                    argBytes: 8,
+                    sig: 'HRESULT DirectSoundEnumerateA(LPDSENUMCALLBACKA, LPVOID)',
                     /** @param {number[]} args */
                     handler: ([callback, context])=>enumerate(callback, context, false),
                 },
                 DirectSoundEnumerateW: {
-                    argBytes: 8,
+                    sig: 'HRESULT DirectSoundEnumerateW(LPDSENUMCALLBACKA, LPVOID)',
                     /** @param {number[]} args */
                     handler: ([callback, context])=>enumerate(callback, context, true),
                 },
                 /**
-                 * HRESULT GetDeviceID(LPCGUID src, LPGUID dest)
-                 *
                  * Which device a default names. A playback default names the
                  * one device there is, and a device names itself; a capture
                  * default names a device that is not there, which is
@@ -2301,7 +2295,7 @@ export function createDirectSound({
                  * else is no device.
                  */
                 GetDeviceID: {
-                    argBytes: 8,
+                    sig: 'HRESULT GetDeviceID(LPCGUID src, LPGUID dest)',
                     /** @param {number[]} args */
                     handler: ([source, dest])=>{
                         if ((source >>> 0) === 0 || (dest >>> 0) === 0)
@@ -2324,25 +2318,23 @@ export function createDirectSound({
                     },
                 },
                 /**
-                 * HRESULT DirectSoundCaptureCreate(LPCGUID, LPDIRECTSOUNDCAPTURE*, IUnknown*)
-                 *
                  * There is no capture device, which a program is told as
                  * Windows tells a machine without one: DSERR_NODRIVER, the
                  * pointer cleared -- after an aggregation, which is refused
                  * first with the pointer left alone (Wine's capture test_COM).
                  */
-                DirectSoundCaptureCreate: { argBytes: 12, handler: noCaptureDevice },
+                DirectSoundCaptureCreate: {
+                    sig: 'HRESULT DirectSoundCaptureCreate(LPCGUID, '
+                        + 'LPDIRECTSOUNDCAPTURE*, IUnknown*)',
+                    handler: noCaptureDevice,
+                },
                 DirectSoundCaptureCreate8: { argBytes: 12, handler: noCaptureDevice },
-                /**
-                 * HRESULT DirectSoundFullDuplexCreate(LPCGUID capture, LPCGUID render,
-                 *     LPCDSCBUFFERDESC, LPCDSBUFFERDESC, HWND, DWORD level,
-                 *     LPDIRECTSOUNDFULLDUPLEX*, LPDIRECTSOUNDCAPTUREBUFFER8*,
-                 *     LPDIRECTSOUNDBUFFER8*, LPUNKNOWN outer)
-                 *
-                 * Full duplex needs the capture device there is not.
-                 */
+                /** Full duplex needs the capture device there is not. */
                 DirectSoundFullDuplexCreate: {
-                    argBytes: 40,
+                    sig: 'HRESULT DirectSoundFullDuplexCreate(LPCGUID capture, LPCGUID render, '
+                        + 'LPCDSCBUFFERDESC, LPCDSBUFFERDESC, HWND, DWORD level, '
+                        + 'LPDIRECTSOUNDFULLDUPLEX*, LPDIRECTSOUNDCAPTUREBUFFER8*, '
+                        + 'LPDIRECTSOUNDBUFFER8*, LPUNKNOWN outer)',
                     /** @param {number[]} args */
                     handler: ([, , , , , , out, captureOut, renderOut, outer])=>{
                         if ((outer >>> 0) !== 0)
@@ -2360,12 +2352,18 @@ export function createDirectSound({
                         return DSERR_NODRIVER;
                     },
                 },
-                /** HRESULT DirectSoundCaptureEnumerateA/W(callback, context): there is none. */
-                DirectSoundCaptureEnumerateA: { argBytes: 8, handler: ()=>DS_OK },
-                DirectSoundCaptureEnumerateW: { argBytes: 8, handler: ()=>DS_OK },
+                /** There is none. */
+                DirectSoundCaptureEnumerateA: {
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
+                        + 'context)',
+                    handler: ()=>DS_OK,
+                },
+                DirectSoundCaptureEnumerateW: {
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
+                        + 'context)',
+                    handler: ()=>DS_OK,
+                },
                 /**
-                 * HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv)
-                 *
                  * The class objects for DirectSound and DirectSound8, which
                  * CoCreateInstance reaches through the class's InprocServer32
                  * key and whose objects wait for Initialize; for capture and
@@ -2374,7 +2372,7 @@ export function createDirectSound({
                  * is not one this library hands out.
                  */
                 DllGetClassObject: {
-                    argBytes: 12,
+                    sig: 'HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv)',
                     /** @param {number[]} args */
                     handler: ([clsid, iid, out])=>{
                         if ((out >>> 0) === 0)
@@ -2399,7 +2397,7 @@ export function createDirectSound({
                     },
                 },
                 /** HRESULT DllCanUnloadNow(void), which COM asks for. */
-                DllCanUnloadNow: { argBytes: 0, handler: ()=>DS_OK },
+                DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>DS_OK },
             },
         },
 

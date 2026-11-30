@@ -97,7 +97,8 @@ export function loopCode(stub, at){
  * @property {(bytes: number) => number} allocate
  *           Guest memory the processor may execute and the host may write.
  * @property {import('../common/guest.js').Guest} guest
- * @property {(name: string, fn: { argBytes: number, handler: (args?: number[]) => any })
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: (args?: number[]) =>
+ *     any })
  *     => number} register
  *           Puts a host function behind a guest address.
  * @property {(options: { entry: number, name: string }) => any} createThread

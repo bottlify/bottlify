@@ -14,6 +14,7 @@ import {
 } from './wbem.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { VIDEO_DEVICE_ID } from '../devices.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function setup(){
     const bytes = new Uint8Array(0x10000);
@@ -117,7 +118,7 @@ test('a program reads the video controller\'s AdapterRAM the way it asks for it'
     const object = /** @type {any} */ (host.registry.create(CLSID_WBEM_LOCATOR));
     const locator = object.interfaceFor(IID_IWBEM_LOCATOR);
     const connect = locator.methods.find((/** @type {any} */ m)=>m.name === 'ConnectServer');
-    assert.equal(connect.argBytes, 36);
+    assert.equal(argBytesOf(connect), 36);
 
     const namespace = host.wide('\\\\.\\root\\CIMV2');
     assert.equal(connect.invoke(object, [namespace, 0, 0, 0, 0, 0, 0, OUT]), 0);

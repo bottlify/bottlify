@@ -20,6 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { recordingGuest } from '../common/guest.fixture.js';
 import { createModuleFunctions, searchesBesideProgram, DLL_SEARCH_PATH } from './modules.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * A module record with the two lookups a load path never reaches here.
@@ -201,7 +202,7 @@ test('FreeLibraryAndExitThread gives the reference back, then ends the thread th
             },
         });
 
-        assert.equal(fns.FreeLibraryAndExitThread.argBytes, 8);
+        assert.equal(argBytesOf(fns.FreeLibraryAndExitThread), 8);
         assert.equal(await fns.FreeLibraryAndExitThread.handler([0x10000000, 3]), 0);
         assert.deepEqual(steps, ['released', 'end worker 3'],
             'the caller, not main, and not parked');
@@ -246,7 +247,7 @@ test('DisableThreadLibraryCalls hands a loaded library to the loader, and nothin
         disabled.push(base);
     } });
 
-    assert.equal(fns.DisableThreadLibraryCalls.argBytes, 4);
+    assert.equal(argBytesOf(fns.DisableThreadLibraryCalls), 4);
     assert.equal(fns.DisableThreadLibraryCalls.handler([0x10000000]), 1);
     assert.deepEqual(disabled, [0x10000000]);
     assert.equal(fns.DisableThreadLibraryCalls.handler([0x12345678]), 0);
@@ -388,7 +389,7 @@ test("K32GetModuleInformation reads a module's base, size and entry from its own
     plant(0x10000, image);
     const fns = createModuleFunctions(host);
     const entry = fns.K32GetModuleInformation;
-    assert.equal(entry.argBytes, 16);
+    assert.equal(argBytesOf(entry), 16);
     assert.equal(entry.handler([0xffffffff, 0x10000, 0x500, 12]), 1);
     assert.deepEqual([0, 4, 8].map(at=>host.guest.u32(0x500 + at)), [0x10000, 0x9000, 0x11234]);
     assert.equal(entry.handler([0xffffffff, 0x10000, 0x500, 8]), 0);
@@ -530,7 +531,7 @@ test('SetDllDirectory adds its directory to a bare name\'s search; NULL takes it
 
     assert.equal(fns.LoadLibraryA.handler([0x100]), 0, 'not found with the default search');
     assert.equal(lastError(), 126);
-    assert.equal(fns.SetDllDirectoryW.argBytes, 4);
+    assert.equal(argBytesOf(fns.SetDllDirectoryW), 4);
     assert.equal(fns.SetDllDirectoryA.handler([0x200]), 1);
     asked.length = 0;
     assert.equal(fns.LoadLibraryA.handler([0x100]), 0x10000000);
@@ -552,7 +553,7 @@ test('GetDllDirectory answers as the path calls do', ()=>{
     const { host, say, use } = hostFor();
     use(bytes);
     const fns = createModuleFunctions(host);
-    assert.equal(fns.GetDllDirectoryA.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetDllDirectoryA), 8);
     assert.equal(fns.GetDllDirectoryA.handler([16, 0x100]), 0, 'none set: an empty string');
     assert.equal(bytes[0x100], 0);
     say(0x10, 'C:\\Libs');
@@ -586,7 +587,7 @@ test('K32EnumProcessModules hands out the image first and the bytes all of them 
     const u32 = (/** @type {number} */ address, at = 0)=>
         new DataView(/** @type {Uint8Array} */ (written.get(address)).buffer).getUint32(at, true);
     const enumerate = fns.K32EnumProcessModules;
-    assert.equal(enumerate.argBytes, 16);
+    assert.equal(argBytesOf(enumerate), 16);
     // The sizing call: nothing fits, the whole is still said.
     assert.equal(enumerate.handler([0xffffffff, 0x500, 0, 0x600]), 1);
     assert.equal(written.has(0x500), false);
@@ -651,7 +652,7 @@ test('K32GetModuleFileNameEx and K32GetModuleBaseName answer a path and its file
 
 test('DelayLoadFailureHook offers no stand-in, leaving the delay-load helper to raise', ()=>{
     const fns = /** @type {any} */ (createModuleFunctions(hostFor().host));
-    assert.equal(fns.DelayLoadFailureHook.argBytes, 8);
+    assert.equal(argBytesOf(fns.DelayLoadFailureHook), 8);
     assert.equal(fns.DelayLoadFailureHook.handler([0x1000, 0x2000]), 0);
 });
 
@@ -670,7 +671,7 @@ test('K32GetMappedFileName names the image an address lies in, as the object man
         nativePath: path=>`\\Device\\HarddiskVolume1${path.slice(2)}`,
     });
     const wanted = '\\Device\\HarddiskVolume1\\App\\gta-vc.exe';
-    assert.equal(fns.K32GetMappedFileNameA.argBytes, 16);
+    assert.equal(argBytesOf(fns.K32GetMappedFileNameA), 16);
     assert.equal(fns.K32GetMappedFileNameA.handler([0xffffffff, 0x401234, 0x500, 260]),
         wanted.length);
     assert.equal(String.fromCharCode(...written.get(0x500) ?? []).replace(/\0$/, ''), wanted);

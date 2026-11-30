@@ -372,7 +372,7 @@ function setup({ modal = false, guest = false } = {}){
             }
         },
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (fns));
 
     const functions = createComctlFunctions({
@@ -399,7 +399,7 @@ function setup({ modal = false, guest = false } = {}){
         moduleBase: instance=>(instance === HINSTANCE ? MODULE : 0),
         loadString: ()=>null,
     });
-    const comctl = /** @type {Record<string, { argBytes: number,
+    const comctl = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (functions));
 
     /** A procedure of the program's, at an address of its own. @param {Procedure} handler */

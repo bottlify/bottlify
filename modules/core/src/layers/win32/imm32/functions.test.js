@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createImmFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function machine(){
     const memory = new Uint8Array(0x100).fill(0xcd);
@@ -48,29 +49,29 @@ test('the input method is never open, which is the state a game is asking for', 
     // An open input method is what makes a program stop treating keystrokes as
     // its own, so FALSE here is the answer it wants rather than a refusal.
     assert.equal(m.imm.ImmGetOpenStatus.handler([0]), 0);
-    assert.equal(m.imm.ImmGetOpenStatus.argBytes, 4);
+    assert.equal(argBytesOf(m.imm.ImmGetOpenStatus), 4);
 });
 
 test('turning the input method off succeeds, for a thread or the whole process', ()=>{
     const m = machine();
-    assert.equal(m.imm.ImmDisableIME.argBytes, 4);
+    assert.equal(argBytesOf(m.imm.ImmDisableIME), 4);
     assert.equal(m.imm.ImmDisableIME.handler([0xffffffff]), 1);
     assert.equal(m.imm.ImmDisableIME.handler([0]), 1);
 });
 
 test('there is no input method editor, no candidate list and nothing to open or simulate', ()=>{
     const m = machine();
-    assert.equal(m.imm.ImmIsIME.argBytes, 4);
+    assert.equal(argBytesOf(m.imm.ImmIsIME), 4);
     assert.equal(m.imm.ImmIsIME.handler([0x04090409]), 0);
-    assert.equal(m.imm.ImmSetOpenStatus.argBytes, 8);
+    assert.equal(argBytesOf(m.imm.ImmSetOpenStatus), 8);
     assert.equal(m.imm.ImmSetOpenStatus.handler([0, 1]), 0, 'there is no context to open one on');
-    assert.equal(m.imm.ImmSimulateHotKey.argBytes, 8);
+    assert.equal(argBytesOf(m.imm.ImmSimulateHotKey), 8);
     assert.equal(m.imm.ImmSimulateHotKey.handler([0x40, 1]), 0);
 });
 
 test('the candidate list count is zero and written, for a caller reads it whatever the size', ()=>{
     const m = machine();
-    assert.equal(m.imm.ImmGetCandidateListCountA.argBytes, 8);
+    assert.equal(argBytesOf(m.imm.ImmGetCandidateListCountA), 8);
     assert.equal(m.imm.ImmGetCandidateListCountA.handler([0, 0x30]), 0);
     assert.deepEqual([...m.memory.slice(0x30, 0x34)], [0, 0, 0, 0]);
     // A null pointer is legal and must not be written through.
@@ -79,9 +80,9 @@ test('the candidate list count is zero and written, for a caller reads it whatev
 
 test('a context cannot be made, and so none can be destroyed', ()=>{
     const m = machine();
-    assert.equal(m.imm.ImmCreateContext.argBytes, 0);
+    assert.equal(argBytesOf(m.imm.ImmCreateContext), 0);
     assert.equal(m.imm.ImmCreateContext.handler([]), 0);
-    assert.equal(m.imm.ImmDestroyContext.argBytes, 4);
+    assert.equal(argBytesOf(m.imm.ImmDestroyContext), 4);
     assert.equal(m.imm.ImmDestroyContext.handler([0x1234]), 0);
 });
 
@@ -97,7 +98,7 @@ test('nothing is being composed, in either width, and the buffer is not touched'
     const GCS_RESULTSTR = 0x800;
     for (const name of ['ImmGetCompositionStringA', 'ImmGetCompositionStringW'])
     {
-        assert.equal(imm[name].argBytes, 16);
+        assert.equal(argBytesOf(imm[name]), 16);
         assert.equal(imm[name].handler([0, GCS_COMPSTR, 0x10, 0x40]), 0, name);
         assert.equal(imm[name].handler([0, GCS_RESULTSTR, 0x10, 0x40]), 0, name);
     }
@@ -117,7 +118,7 @@ test('the composition font and window are refused, there being no context to kee
     for (const name of ['ImmSetCompositionFontA', 'ImmSetCompositionFontW',
         'ImmSetCompositionWindow', 'ImmSetOpenStatus'])
     {
-        assert.equal(imm[name].argBytes, 8, name);
+        assert.equal(argBytesOf(imm[name]), 8, name);
         errors.length = 0;
         assert.equal(imm[name].handler([0, 0x40]), 0, `${name} with no context`);
         assert.equal(imm[name].handler([0x1234, 0x40]), 0, `${name} with a foreign one`);
@@ -142,7 +143,7 @@ test('there is no IME window, and nothing about an input method to describe', ()
         ImmGetIMEFileNameA: 12, ImmGetIMEFileNameW: 12 };
     for (const [name, bytes] of Object.entries(sizes))
     {
-        assert.equal(m.imm[name].argBytes, bytes, name);
+        assert.equal(argBytesOf(m.imm[name]), bytes, name);
     }
 });
 
@@ -192,5 +193,5 @@ test('ImmIsUIMessage knows the IME messages and hands them to the window it is g
 test('ImmGetVirtualKey: no input context took a key, so VK_PROCESSKEY', ()=>{
     const { imm } = machine();
     assert.equal(imm.ImmGetVirtualKey.handler([0x10016]), 0xe5);
-    assert.equal(imm.ImmGetVirtualKey.argBytes, 4);
+    assert.equal(argBytesOf(imm.ImmGetVirtualKey), 4);
 });

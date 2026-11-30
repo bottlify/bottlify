@@ -23,6 +23,7 @@ import {
 } from './seam.js';
 import { DSBSTATUS_PLAYING, DSBPLAY_LOOPING, DSBLOCK_ENTIREBUFFER } from './buffers.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const DSERR_INVALIDPARAM = 0x80070057 | 0;
 const DSERR_CONTROLUNAVAIL = 0x8878001e | 0;
@@ -257,8 +258,9 @@ test('every declared slot counts `this` in its argument size', ()=>{
         {
             const declared = describe('{00000000-0000-0000-0000-000000000000}',
                 [[method, args]]).methods[0];
-            assert.equal(declared.argBytes, 4 + args * 4, `${name}::${method}`);
-            assert.equal(declared.argBytes % 4, 0);
+            assert.equal(argBytesOf(declared, { method: true }), 4 + args * 4,
+                `${name}::${method}`);
+            assert.equal(argBytesOf(declared, { method: true }) % 4, 0);
         }
     }
 });
@@ -406,7 +408,7 @@ test('IDirectSound8 has its twelfth slot, VerifyCertification, and answers it', 
     const methods = f.bridge.methodsOf(root);
     assert.equal(methods.length, 12);
     assert.equal(methods[11].name, 'VerifyCertification');
-    assert.equal(methods[11].argBytes, 8);
+    assert.equal(argBytesOf(methods[11], { method: true }), 8);
 
     // The answer agrees with GetCaps, which does not report DSCAPS_CERTIFIED;
     // Wine's dsound8 test accepts DS_OK here.
@@ -1169,13 +1171,13 @@ test('GetFormat leaves a null size pointer alone', ()=>{
 test('the library exports the entry points a program links against', ()=>{
     const f = fixture();
     const table = f.dsound.libraries['DSOUND.dll'];
-    assert.equal(table.DirectSoundCreate.argBytes, 12);
-    assert.equal(table.DirectSoundCreate8.argBytes, 12);
-    assert.equal(table.DirectSoundEnumerateA.argBytes, 8);
-    assert.equal(table.DirectSoundCaptureCreate.argBytes, 12);
+    assert.equal(argBytesOf(table.DirectSoundCreate), 12);
+    assert.equal(argBytesOf(table.DirectSoundCreate8), 12);
+    assert.equal(argBytesOf(table.DirectSoundEnumerateA), 8);
+    assert.equal(argBytesOf(table.DirectSoundCaptureCreate), 12);
     for (const [name, entry] of Object.entries(table))
     {
-        assert.equal(entry.argBytes % 4, 0, `${name} is not a whole number of slots`);
+        assert.equal(argBytesOf(entry) % 4, 0, `${name} is not a whole number of slots`);
     }
 });
 
@@ -1661,7 +1663,7 @@ test('GetDeviceID answers the device a default names, and a device as itself', a
     await f.dsound.libraries['DSOUND.dll'].DirectSoundEnumerateA.handler([0x9000, 0]);
     const enumerated = [...f.memory.bytes.subarray(f.calls[1].args[0], f.calls[1].args[0] + 16)];
     const getDeviceID = f.dsound.libraries['DSOUND.dll'].GetDeviceID;
-    assert.equal(getDeviceID.argBytes, 8);
+    assert.equal(argBytesOf(getDeviceID), 8);
 
     const source = 0x3000;
     const dest = 0x3100;

@@ -10,6 +10,7 @@ import { createConstantTables, registerValues } from './constants.js';
 import { COMPILED as SETTERS_LONG } from './constants-setters.x64.js';
 import { COMPILED as SETTERS_32 } from './constants-setters.x86.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * A vertex shader's bytecode as a compiler writes it: the version token, then
@@ -138,7 +139,7 @@ function machine(code = shader(), options = {}){
 
 test('a shader\'s constants come out of its CTAB comment, by name and by register', ()=>{
     const m = machine();
-    assert.equal(m.tables.D3DXGetShaderConstantTable.argBytes, 8);
+    assert.equal(argBytesOf(m.tables.D3DXGetShaderConstantTable), 8);
     assert.equal(m.tables.D3DXGetShaderConstantTable.handler([0x1000, 0x50]), 0);
     assert.equal(m.view.getUint32(0x50, true), 0x300, 'the interface pointer');
     const [table] = m.published;

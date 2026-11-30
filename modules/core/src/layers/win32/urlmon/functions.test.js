@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { USER_AGENTS, createUrlmonFunctions, sniffMime, urlExtension } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {string} windows */
 function harness(windows){
@@ -20,7 +21,7 @@ function harness(windows){
 test('ObtainUserAgentString writes the Windows\' Internet Explorer string and its terminator',
     ()=>{
         const h = harness('win7');
-        assert.equal(h.call.argBytes, 12);
+        assert.equal(argBytesOf(h.call), 12);
         h.view.setUint32(4, 200, true);
         assert.equal(h.call.handler([0, 16, 4]), 0);
         const agent = USER_AGENTS.win7;

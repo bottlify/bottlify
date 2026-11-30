@@ -17,6 +17,7 @@ import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ACCOUNT = { steamId: '76561197960287930', accountName: 'someone', apps: [400, 620],
     appId: 620 };
@@ -108,7 +109,7 @@ test('GetSteamID returns the class through the hidden pointer the caller pushed'
     const user = method(client, 5).fn.handler([client, 1, 1, put('SteamUser021')]);
     const getSteamId = method(user, 2);
     assert.equal(getSteamId.name, 'SteamUser021.GetSteamID');
-    assert.equal(getSteamId.fn.argBytes, 8, 'this and the hidden pointer');
+    assert.equal(argBytesOf(getSteamId.fn), 8, 'this and the hidden pointer');
     const out = 0xa000;
     assert.equal(getSteamId.fn.handler([user, out]), out);
     assert.equal(view.getBigUint64(out, true), 76561197960287930n);
@@ -133,7 +134,7 @@ test('a method returning eight bytes answers the high half in EDX', ()=>{
     const slots = INTERFACES.SteamUser021.split(',');
     const ticket = method(user,
         slots.findIndex(entry=>entry.startsWith('RequestEncryptedAppTicket:')));
-    assert.equal(ticket.fn.argBytes, 12);
+    assert.equal(argBytesOf(ticket.fn), 12);
     assert.equal(ticket.fn.handler([user, 0, 0]), 0, 'not answered: zero');
     assert.deepEqual(highs, [0]);
 });

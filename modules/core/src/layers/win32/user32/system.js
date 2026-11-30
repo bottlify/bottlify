@@ -54,7 +54,8 @@ import {
 } from './structs.js';
 import { readText, textBytes } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
-import { LOGFONTA, LOGFONTW_SIZE, logFontBytes, readLogFont, readLogFontW } from '../gdi32/structs.js';
+import { LOGFONTA, LOGFONTW_SIZE, logFontBytes, readLogFont,
+    readLogFontW } from '../gdi32/structs.js';
 import { ANY_WINDOW, threadIdOf } from './messages.js';
 import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
@@ -64,6 +65,7 @@ import { bufferPort } from '../../../system/port.js';
 import { forwarded, wholeAddress, wholeAnswer, wideOf } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 /** GetSystemMetrics indices this build has a real answer for. */
 /** How many argument slots a `va_list` is read for, since it carries no count. */
@@ -3749,31 +3751,27 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     };
 
     return {
-        /** int GetSystemMetrics(int nIndex) */
         GetSystemMetrics: {
-            argBytes: 4,
+            sig: 'int GetSystemMetrics(int nIndex)',
             /** @param {number[]} args */
             handler: ([index])=>metric(index),
         },
 
-        /** DWORD GetSysColor(int nIndex) */
         GetSysColor: {
-            argBytes: 4,
+            sig: 'DWORD GetSysColor(int nIndex)',
             /** @param {number[]} args */
             handler: ([index])=>(host.colors ? host.colors.get(index | 0)
                 : SYS_COLORS[index | 0] ?? 0),
         },
 
         /**
-         * BOOL SetSysColors(int cElements, const INT *lpaElements,
-         *                   const COLORREF *lpaRgbValues)
-         *
          * New colours for the elements named, an index that names none
          * passed over. Every window is told WM_SYSCOLORCHANGE and painted
          * again, frame and all, in the new colours.
          */
         SetSysColors: {
-            argBytes: 12,
+            sig: 'BOOL SetSysColors(int cElements, const INT *lpaElements, '
+                + 'const COLORREF *lpaRgbValues)',
             /** @param {number[]} args */
             handler: ([count, elements, values])=>{
                 const WM_SYSCOLORCHANGE = 0x0015;
@@ -3806,13 +3804,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HBRUSH GetSysColorBrush(int nIndex)
-         *
          * A brush GDI owns, the same one every time for a colour, which a
          * program may select and must not delete.
          */
         GetSysColorBrush: {
-            argBytes: 4,
+            sig: 'HBRUSH GetSysColorBrush(int nIndex)',
             /** @param {number[]} args */
             handler: ([index])=>((index | 0) in SYS_COLORS
                 ? host.sysColorBrush?.(index | 0) ?? 0
@@ -3820,68 +3816,55 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL SystemParametersInfoA(UINT uiAction, UINT uiParam, PVOID pvParam,
-         *                            UINT fWinIni)
-         *
          * The settings `systemParameter` knows, Windows 7's defaults until a
          * program sets them; any other is refused and said.
          */
         SystemParametersInfoA: {
-            argBytes: 16,
+            sig: 'BOOL SystemParametersInfoA(UINT uiAction, UINT uiParam, PVOID pvParam, '
+                + 'UINT fWinIni)',
             /** @param {number[]} args */
             handler: ([action, param, value, ini])=>systemParameter(action, param, value, false,
                 ini),
         },
 
-        /**
-         * BOOL SystemParametersInfoW(UINT uiAction, UINT uiParam, PVOID pvParam,
-         *                            UINT fWinIni)
-         *
-         * The same answers: the work area is a RECT in either spelling.
-         */
+        /** The same answers: the work area is a RECT in either spelling. */
         SystemParametersInfoW: {
-            argBytes: 16,
+            sig: 'BOOL SystemParametersInfoW(UINT uiAction, UINT uiParam, PVOID pvParam, '
+                + 'UINT fWinIni)',
             /** @param {number[]} args */
             handler: ([action, param, value, ini])=>systemParameter(action, param, value, true,
                 ini),
         },
 
         /**
-         * HWND GetDesktopWindow(void)
-         *
          * A window like any other to the calls that take one -- IsWindow,
          * GetWindowRect, a parent for CreateWindowEx -- and never null: a
          * program measures the screen through it and makes its windows on it.
          */
         GetDesktopWindow: {
-            argBytes: 0,
+            sig: 'HWND GetDesktopWindow(void)',
             handler: ()=>host.desktop?.().hwnd ?? 0,
         },
 
         /**
-         * HMONITOR MonitorFromPoint(POINT pt, DWORD dwFlags)
-         *
          * The point comes by value. The one monitor holds every point on the
          * screen; for one off it, MONITOR_DEFAULTTONULL asks for none and
          * either other default for that monitor.
          */
         MonitorFromPoint: {
-            argBytes: 12,
-            quadwords: [0],
+            sig: 'HMONITOR MonitorFromPoint(POINT pt, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([x, y, flags])=>monitorFromBox({ left: x | 0, top: y | 0,
                 right: (x | 0) + 1, bottom: (y | 0) + 1 }, flags),
         },
 
         /**
-         * BOOL EnumDisplayMonitors(HDC hdc, LPCRECT lprcClip, MONITORENUMPROC, LPARAM)
-         *
          * The one monitor, handed to the callback with the part of it the
          * clip leaves, when the clip leaves any; the callback's answer is
          * not the call's, which succeeds once it has asked.
          */
         EnumDisplayMonitors: {
-            argBytes: 16,
+            sig: 'BOOL EnumDisplayMonitors(HDC hdc, LPCRECT lprcClip, MONITORENUMPROC, LPARAM)',
             /** @param {number[]} args */
             handler: ([hdc, clipRect, callback, data])=>{
                 if (wholeAddress(callback) === 0 || !host.call || !host.allocate)
@@ -3915,14 +3898,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HMONITOR MonitorFromRect(LPCRECT lprc, DWORD dwFlags)
-         *
          * The monitor the rectangle overlaps; an empty one is its top-left
          * corner, a point (so (0, 0, -1, -1) is on the screen and
          * (-1, 0, 2, -1) is not).
          */
         MonitorFromRect: {
-            argBytes: 8,
+            sig: 'HMONITOR MonitorFromRect(LPCRECT lprc, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([rect, flags])=>{
                 const box = readRect(guest, wholeAddress(rect));
@@ -3933,13 +3914,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HMONITOR MonitorFromWindow(HWND hwnd, DWORD dwFlags)
-         *
          * The monitor the window's rectangle overlaps; no window is no
          * rectangle, which the flags answer as for one off every monitor.
          */
         MonitorFromWindow: {
-            argBytes: 8,
+            sig: 'HMONITOR MonitorFromWindow(HWND hwnd, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hwnd, flags])=>{
                 const record = live(hwnd);
@@ -3954,68 +3933,55 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL GetMonitorInfoA(HMONITOR hMonitor, LPMONITORINFO lpmi) */
         GetMonitorInfoA: {
-            argBytes: 8,
+            sig: 'BOOL GetMonitorInfoA(HMONITOR hMonitor, LPMONITORINFO lpmi)',
             /** @param {number[]} args */
             handler: ([monitor, info])=>monitorInfo(monitor, info),
         },
 
         /**
-         * BOOL GetMonitorInfoW(HMONITOR hMonitor, LPMONITORINFO lpmi)
-         *
          * MONITORINFO has no string in it, so the two spellings answer alike
          * but for MONITORINFOEX's device name.
          */
         GetMonitorInfoW: {
-            argBytes: 8,
+            sig: 'BOOL GetMonitorInfoW(HMONITOR hMonitor, LPMONITORINFO lpmi)',
             /** @param {number[]} args */
             handler: ([monitor, info])=>monitorInfo(monitor, info, true),
         },
 
-        /**
-         * BOOL EnumDisplaySettingsA(LPCSTR lpszDeviceName, DWORD iModeNum,
-         *                          DEVMODEA *lpDevMode)
-         */
         EnumDisplaySettingsA: {
-            argBytes: 12,
+            sig: 'BOOL EnumDisplaySettingsA(LPCSTR lpszDeviceName, DWORD iModeNum, '
+                + 'DEVMODEA *lpDevMode)',
             /** @param {number[]} args */
             handler: ([name, mode, devMode])=>enumDisplaySettings(name, mode, devMode, DEVMODEA),
         },
 
-        /** BOOL EnumDisplaySettingsW(LPCWSTR, DWORD iModeNum, DEVMODEW *lpDevMode) */
         EnumDisplaySettingsW: {
-            argBytes: 12,
+            sig: 'BOOL EnumDisplaySettingsW(LPCWSTR, DWORD iModeNum, DEVMODEW *lpDevMode)',
             /** @param {number[]} args */
             handler: ([name, mode, devMode])=>enumDisplaySettings(name, mode, devMode, DEVMODEW),
         },
 
         /**
-         * BOOL EnumDisplaySettingsExA(LPCSTR, DWORD iModeNum, DEVMODEA *lpDevMode,
-         *                            DWORD dwFlags)
-         *
          * The flags ask for modes the monitor may not take and for the rotated
          * ones; there is one list of modes, and it answers both.
          */
         EnumDisplaySettingsExA: {
-            argBytes: 16,
+            sig: 'BOOL EnumDisplaySettingsExA(LPCSTR, DWORD iModeNum, DEVMODEA *lpDevMode, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, mode, devMode])=>enumDisplaySettings(name, mode, devMode, DEVMODEA,
                 true),
         },
 
-        /** BOOL EnumDisplaySettingsExW(LPCWSTR, DWORD, DEVMODEW *, DWORD dwFlags) */
         EnumDisplaySettingsExW: {
-            argBytes: 16,
+            sig: 'BOOL EnumDisplaySettingsExW(LPCWSTR, DWORD, DEVMODEW *, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, mode, devMode])=>enumDisplaySettings(name, mode, devMode, DEVMODEW,
                 true),
         },
 
         /**
-         * BOOL EnumDisplayDevicesA(LPCSTR lpDevice, DWORD iDevNum,
-         *                         PDISPLAY_DEVICEA lpDisplayDevice, DWORD dwFlags)
-         *
          * The adapter's identity field stays empty: there is no plug-and-play
          * device behind a page, and a made-up PCI path would hand a program's
          * card database a vendor and model to key its choices by. Finding the
@@ -4023,7 +3989,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * adapter identifier, which answers from the hardware that is there.
          */
         EnumDisplayDevicesA: {
-            argBytes: 16,
+            sig: 'BOOL EnumDisplayDevicesA(LPCSTR lpDevice, DWORD iDevNum, '
+                + 'PDISPLAY_DEVICEA lpDisplayDevice, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([device, index, out])=>enumDisplayDevices(
                 wholeAddress(device) === 0 ? null : guest.cstr(wholeAddress(device), 32),
@@ -4031,15 +3998,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL EnumDisplayDevicesW(LPCWSTR lpDevice, DWORD iDevNum,
-         *                         PDISPLAY_DEVICEW lpDisplayDevice, DWORD dwFlags)
-         *
          * The same enumeration with every string wide: twice the room, the
          * state word moved along with it, and the size the caller declares
          * saying which of the two structures it built.
          */
         EnumDisplayDevicesW: {
-            argBytes: 16,
+            sig: 'BOOL EnumDisplayDevicesW(LPCWSTR lpDevice, DWORD iDevNum, '
+                + 'PDISPLAY_DEVICEW lpDisplayDevice, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([device, index, out])=>enumDisplayDevices(
                 wholeAddress(device) === 0 ? null : guest.wstr(wholeAddress(device), 0x20000),
@@ -4047,23 +4012,19 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LONG ChangeDisplaySettingsExA(LPCSTR lpszDeviceName, DEVMODEA *lpDevMode,
-         *                              HWND hwnd, DWORD dwflags, LPVOID lParam)
-         *
          * Any listed mode can be set and the screen follows it; a mode the
          * list does not carry is refused, so a program walking its own list
          * takes the first the display actually offers.
          */
         ChangeDisplaySettingsExA: {
-            argBytes: 20,
+            sig: 'LONG ChangeDisplaySettingsExA(LPCSTR lpszDeviceName, DEVMODEA *lpDevMode, '
+                + 'HWND hwnd, DWORD dwflags, LPVOID lParam)',
             /** @param {number[]} args */
             handler: ([, devMode, , flags])=>changeDisplaySettings(wholeAddress(devMode),
                 flags >>> 0),
         },
 
         /**
-         * LONG ChangeDisplaySettingsA(DEVMODEA *lpDevMode, DWORD dwFlags)
-         *
          * The older two-argument spelling of the same thing, and the one a
          * program of this era actually calls when it goes full screen. Missing
          * it is not a missing feature: an import nobody wrote gets a stub that
@@ -4072,59 +4033,50 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * anything that would explain it.
          */
         ChangeDisplaySettingsA: {
-            argBytes: 8,
+            sig: 'LONG ChangeDisplaySettingsA(DEVMODEA *lpDevMode, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([devMode, flags])=>changeDisplaySettings(wholeAddress(devMode), flags >>> 0),
         },
 
-        /** LONG ChangeDisplaySettingsW(DEVMODEW *lpDevMode, DWORD dwFlags) */
         ChangeDisplaySettingsW: {
-            argBytes: 8,
+            sig: 'LONG ChangeDisplaySettingsW(DEVMODEW *lpDevMode, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([devMode, flags])=>
                 changeDisplaySettings(wholeAddress(devMode), flags >>> 0, DEVMODEW),
         },
 
-        /**
-         * LONG ChangeDisplaySettingsExW(LPCWSTR lpszDeviceName, DEVMODEW *lpDevMode,
-         *                              HWND hwnd, DWORD dwflags, LPVOID lParam)
-         */
         ChangeDisplaySettingsExW: {
-            argBytes: 20,
+            sig: 'LONG ChangeDisplaySettingsExW(LPCWSTR lpszDeviceName, DEVMODEW *lpDevMode, '
+                + 'HWND hwnd, DWORD dwflags, LPVOID lParam)',
             /** @param {number[]} args */
             handler: ([, devMode, , flags])=>
                 changeDisplaySettings(wholeAddress(devMode), flags >>> 0, DEVMODEW),
         },
 
         /**
-         * BOOL AdjustWindowRectEx(LPRECT lpRect, DWORD dwStyle, BOOL bMenu,
-         *                        DWORD dwExStyle)
-         *
          * Grows a client rectangle into the window rectangle that contains it,
          * which is how a program asks for a client area of an exact size.
          */
         AdjustWindowRectEx: {
-            argBytes: 16,
+            sig: 'BOOL AdjustWindowRectEx(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, '
+                + 'DWORD dwExStyle)',
             /** @param {number[]} args */
             handler: ([rect, style, menu, exStyle])=>
                 adjustWindowRect(rect, style, menu, exStyle),
         },
 
-        /** BOOL AdjustWindowRect(LPRECT lpRect, DWORD dwStyle, BOOL bMenu) */
         AdjustWindowRect: {
-            argBytes: 12,
+            sig: 'BOOL AdjustWindowRect(LPRECT lpRect, DWORD dwStyle, BOOL bMenu)',
             /** @param {number[]} args */
             handler: ([rect, style, menu])=>adjustWindowRect(rect, style, menu, 0),
         },
 
         /**
-         * BOOL ClientToScreen(HWND hWnd, LPPOINT lpPoint)
-         *
          * The client origin is inside the frame, and a child's is inside its
          * parent's: the geometry adds both up.
          */
         ClientToScreen: {
-            argBytes: 8,
+            sig: 'BOOL ClientToScreen(HWND hWnd, LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([hwnd, point])=>{
                 const record = live(hwnd);
@@ -4139,9 +4091,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL ScreenToClient(HWND hWnd, LPPOINT lpPoint) */
         ScreenToClient: {
-            argBytes: 8,
+            sig: 'BOOL ScreenToClient(HWND hWnd, LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([hwnd, point])=>{
                 const record = live(hwnd);
@@ -4157,16 +4108,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints,
-         *                    UINT cPoints)
-         *
          * The return packs the offset applied: dx in the low word, dy in the
          * high one. A program uses that instead of the points when it only wants
          * the delta, so returning zero would be wrong even when the points are
          * right.
          */
         MapWindowPoints: {
-            argBytes: 16,
+            sig: 'int MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints, UINT cPoints)',
             /** @param {number[]} args */
             handler: ([from, to, points, count])=>{
                 const source = live(from);
@@ -4185,14 +4133,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND GetParent(HWND hWnd)
-         *
          * The owner of a popup, the parent of a child -- the desktop for a
          * child of the desktop -- and nothing for any other window, by the
          * style the window has now.
          */
         GetParent: {
-            argBytes: 4,
+            sig: 'HWND GetParent(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = anyWindow(hwnd);
@@ -4206,8 +4152,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND GetAncestor(HWND hwnd, UINT gaFlags)
-         *
          * GA_PARENT is the parent alone -- the desktop for a window on it,
          * where GetParent may name the owner; GA_ROOT is the window whose
          * parent is the desktop, whatever the styles on the way; GA_ROOTOWNER
@@ -4215,7 +4159,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * desktop has no ancestor.
          */
         GetAncestor: {
-            argBytes: 8,
+            sig: 'HWND GetAncestor(HWND hwnd, UINT gaFlags)',
             /** @param {number[]} args */
             handler: ([hwnd, flags])=>{
                 const record = anyWindow(hwnd);
@@ -4256,13 +4200,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL IsChild(HWND hWndParent, HWND hWnd)
-         *
          * Whether the window is a descendant through WS_CHILD windows alone:
          * a popup ends the chain, even one made on the window asked about.
          */
         IsChild: {
-            argBytes: 8,
+            sig: 'BOOL IsChild(HWND hWndParent, HWND hWnd)',
             /** @param {number[]} args */
             handler: ([parent, hwnd])=>{
                 let at = live(hwnd);
@@ -4279,15 +4221,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND SetParent(HWND hWndChild, HWND hWndNewParent)
-         *
          * Moves a window inside another, or onto the desktop for none, and
          * answers the parent it had -- the desktop for a window on it. A
          * window cannot go inside itself or anything inside it, which is
          * refused with ERROR_INVALID_PARAMETER and changes nothing.
          */
         SetParent: {
-            argBytes: 8,
+            sig: 'HWND SetParent(HWND hWndChild, HWND hWndNewParent)',
             /** @param {number[]} args */
             handler: ([child, parent])=>{
                 const record = live(child);
@@ -4321,9 +4261,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** HWND GetWindow(HWND hWnd, UINT uCmd) */
         GetWindow: {
-            argBytes: 8,
+            sig: 'HWND GetWindow(HWND hWnd, UINT uCmd)',
             /** @param {number[]} args */
             handler: ([hwnd, command])=>{
                 const record = live(hwnd);
@@ -4370,14 +4309,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL GetWindowInfo(HWND hwnd, PWINDOWINFO pwi)
-         *
          * What GetWindowRect, GetClientRect on the screen, the two styles and
          * GetClassLong(GCW_ATOM) answer one by one, and WS_ACTIVECAPTION for
          * the active window.
          */
         GetWindowInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowInfo(HWND hwnd, PWINDOWINFO pwi)',
             /** @param {number[]} args */
             handler: ([hwnd, info])=>{
                 const record = live(hwnd);
@@ -4405,8 +4342,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL GetTitleBarInfo(HWND hwnd, PTITLEBARINFO pti)
-         *
          * The caption strip between the side borders above the client area,
          * and the accessibility state of the bar and each of its buttons: a
          * window with no caption has an invisible bar, one with no system
@@ -4415,7 +4350,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * the structure's is refused with ERROR_INVALID_PARAMETER.
          */
         GetTitleBarInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetTitleBarInfo(HWND hwnd, PTITLEBARINFO pti)',
             /** @param {number[]} args */
             handler: ([hwnd, info])=>{
                 const record = live(hwnd);
@@ -4469,20 +4404,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * DWORD GetListBoxInfo(HWND hwnd)
-         *
          * What the list box answers LB_GETLISTBOXINFO with, as the
          * documentation says this call is: the items one column holds.
          */
         GetListBoxInfo: {
-            argBytes: 4,
+            sig: 'DWORD GetListBoxInfo(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>host.send?.(hwnd >>> 0, LB_GETLISTBOXINFO, 0, 0) ?? 0,
         },
 
         /**
-         * BOOL GetComboBoxInfo(HWND hwndCombo, PCOMBOBOXINFO pcbi)
-         *
          * A combo box's field and drop-down button, in its client
          * coordinates, the button's state - invisible for CBS_SIMPLE, which
          * has none - and its windows: itself, its edit and its list. Any
@@ -4492,7 +4423,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * the caller's own thread (Wine's combo test, test_combo_info).
          */
         GetComboBoxInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetComboBoxInfo(HWND hwndCombo, PCOMBOBOXINFO pcbi)',
             /** @param {number[]} args */
             handler: ([hwnd, info])=>{
                 const CBS_TYPEMASK = 0x3;
@@ -4522,9 +4453,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL GetWindowPlacement(HWND hWnd, WINDOWPLACEMENT *lpwndpl) */
         GetWindowPlacement: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowPlacement(HWND hWnd, WINDOWPLACEMENT *lpwndpl)',
             /** @param {number[]} args */
             handler: ([hwnd, placement])=>{
                 const record = live(hwnd);
@@ -4552,14 +4482,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL SetWindowPlacement(HWND hWnd, const WINDOWPLACEMENT *lpwndpl)
-         *
          * The normal rectangle is where the window is restored to; one neither
          * minimised nor maximised goes there at once. Then the window is shown
          * as showCmd says (Wine's WINPOS_SetPlacement).
          */
         SetWindowPlacement: {
-            argBytes: 8,
+            sig: 'BOOL SetWindowPlacement(HWND hWnd, const WINDOWPLACEMENT *lpwndpl)',
             /** @param {number[]} args */
             handler: ([hwnd, placement])=>{
                 const record = live(hwnd);
@@ -4585,18 +4513,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y,
-         *                  int cx, int cy, UINT uFlags)
-         *
          * The two flags that say "ignore what I passed" are the whole of the
          * behaviour worth having: a program moves without resizing and resizes
          * without moving by setting them, and honouring the arguments anyway
          * would put the window somewhere it never asked for.
          */
         /**
-         * WORD CascadeWindows(HWND hwndParent, UINT wHow, const RECT *lpRect,
-         *     UINT cKids, const HWND *lpKids)
-         *
          * From the bottom of the stacking up, or the list's last first, each
          * window a caption and a frame down and right of the one before --
          * back to the area's edge when it would leave it -- and three
@@ -4604,7 +4526,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * how many it placed.
          */
         CascadeWindows: {
-            argBytes: 20,
+            sig: 'WORD CascadeWindows(HWND hwndParent, UINT wHow, const RECT *lpRect, '
+                + 'UINT cKids, const HWND *lpKids)',
             /** @param {number[]} args */
             handler: ([parent, how, rect, count, list])=>{
                 const found = arrangement(parent, how, rect, count, list);
@@ -4634,9 +4557,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * WORD TileWindows(HWND hwndParent, UINT wHow, const RECT *lpRect,
-         *     UINT cKids, const HWND *lpKids)
-         *
          * From the top of the stacking down, or the list's first first, in
          * columns of equal width filled top to bottom: as many columns as the
          * square root of the count, rounded up -- down with
@@ -4645,7 +4565,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * a window can be. Answers how many it placed.
          */
         TileWindows: {
-            argBytes: 20,
+            sig: 'WORD TileWindows(HWND hwndParent, UINT wHow, const RECT *lpRect, UINT cKids, '
+                + 'const HWND *lpKids)',
             /** @param {number[]} args */
             handler: ([parent, how, rect, count, list])=>{
                 const MDITILE_HORIZONTAL = 0x0001;
@@ -4680,28 +4601,26 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** UINT ArrangeIconicWindows(HWND hWnd) */
         ArrangeIconicWindows: {
-            argBytes: 4,
+            sig: 'UINT ArrangeIconicWindows(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>arrangeIconic(hwnd),
         },
 
         SetWindowPos: {
-            argBytes: 28,
+            sig: 'BOOL SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, '
+                + 'int cy, UINT uFlags)',
             /** @param {number[]} args */
             handler: args=>setWindowPos(args),
         },
 
         /**
-         * BOOL MoveWindow(HWND, int X, int Y, int nWidth, int nHeight, BOOL bRepaint)
-         *
          * SetWindowPos with the z-order and the activation left alone, so a
          * window put back where it already is uncovers nothing and repaints
          * nothing.
          */
         MoveWindow: {
-            argBytes: 24,
+            sig: 'BOOL MoveWindow(HWND, int X, int Y, int nWidth, int nHeight, BOOL bRepaint)',
             /** @param {number[]} args */
             handler: ([hwnd, x, y, width, height, repaint])=>setWindowPos([hwnd, 0, x, y,
                 width, height,
@@ -4709,16 +4628,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /** HWND BringWindowToTop(HWND hWnd) */
-        /** BOOL BringWindowToTop(HWND hWnd): SetWindowPos to HWND_TOP, as Windows does it. */
+        /** SetWindowPos to HWND_TOP, as Windows does it. */
         BringWindowToTop: {
-            argBytes: 4,
+            sig: 'BOOL BringWindowToTop(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>setWindowPos([hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE]),
         },
 
-        /** BOOL IsIconic(HWND hWnd) */
         IsIconic: {
-            argBytes: 4,
+            sig: 'BOOL IsIconic(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -4726,9 +4644,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL IsZoomed(HWND hWnd) */
         IsZoomed: {
-            argBytes: 4,
+            sig: 'BOOL IsZoomed(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -4736,9 +4653,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL IsWindowEnabled(HWND hWnd) */
         IsWindowEnabled: {
-            argBytes: 4,
+            sig: 'BOOL IsWindowEnabled(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -4747,8 +4663,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND WindowFromPoint(POINT Point)
-         *
          * The point arrives by value, as two arguments. The window found is
          * the one the pointer would reach: shown, not disabled, and not one
          * that lets the pointer through -- which a window whose procedure is
@@ -4756,8 +4670,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * from the calling thread.
          */
         WindowFromPoint: {
-            argBytes: 8,
-            quadwords: [0],
+            sig: 'HWND WindowFromPoint(POINT Point)',
             /** @param {number[]} args */
             handler: ([x, y])=>{
                 // Another program's window over the point is the answer; one
@@ -4775,43 +4688,33 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND ChildWindowFromPointEx(HWND hWndParent, POINT pt, UINT uFlags)
-         *
          * The immediate child at a point in the parent's client area, or the
          * parent itself when no child is there. The flags choose which
          * children are passed over; CWP_ALL passes over none.
          */
         ChildWindowFromPointEx: {
-            argBytes: 16,
-            quadwords: [1],
+            sig: 'HWND ChildWindowFromPointEx(HWND hWndParent, POINT pt, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([parent, x, y, flags])=>childFromPoint(parent, x, y, flags),
         },
 
-        /** HWND ChildWindowFromPoint(HWND hWndParent, POINT pt) */
         ChildWindowFromPoint: {
-            argBytes: 12,
-            quadwords: [1],
+            sig: 'HWND ChildWindowFromPoint(HWND hWndParent, POINT pt)',
             /** @param {number[]} args */
             handler: ([parent, x, y])=>childFromPoint(parent, x, y, 0),
         },
 
         /**
-         * HWND RealChildWindowFromPoint(HWND hwndParent, POINT ptParentClientCoords)
-         *
          * ChildWindowFromPointEx passing over the children that are hidden and
          * those a point falls through, as a group box's middle does.
          */
         RealChildWindowFromPoint: {
-            argBytes: 12,
-            quadwords: [1],
+            sig: 'HWND RealChildWindowFromPoint(HWND hwndParent, POINT ptParentClientCoords)',
             /** @param {number[]} args */
             handler: ([parent, x, y])=>childFromPoint(parent, x, y, 0x0001 | 0x0004),
         },
 
         /**
-         * LPSTR CharNextA(LPCSTR lpsz)
-         *
          * The next character of a string, which for the single-byte text this
          * build reads is the next byte -- except at the terminator, where the
          * answer is the terminator itself. A program walks a path with this
@@ -4819,8 +4722,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * it on to copy from address zero.
          */
         CharNextA: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPSTR CharNextA(LPCSTR lpsz)',
             /** @param {number[]} args */
             handler: ([text])=>{
                 const at = wholeAddress(text);
@@ -4832,10 +4734,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** LPWSTR CharNextW(LPCWSTR lpsz): CharNextA, a character being two bytes */
+        /** CharNextA, a character being two bytes */
         CharNextW: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPWSTR CharNextW(LPCWSTR lpsz)',
             /** @param {number[]} args */
             handler: ([text])=>{
                 const at = wholeAddress(text);
@@ -4848,15 +4749,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL OemToCharBuffA(LPCSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength)
-         *
          * A counted translation, not a string one: exactly cchDstLength bytes
          * are converted, terminators included, and the two buffers may be the
          * same. An archive's file names are OEM text, and this is how an
          * extractor turns them into names the file system will take.
          */
         OemToCharBuffA: {
-            argBytes: 12,
+            sig: 'BOOL OemToCharBuffA(LPCSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength)',
             /** @param {number[]} args */
             handler: ([source, target, count])=>{
                 // Null on either side is refused, as for the uncounted form.
@@ -4870,9 +4769,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL CharToOemBuffA(LPCSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength) */
         CharToOemBuffA: {
-            argBytes: 12,
+            sig: 'BOOL CharToOemBuffA(LPCSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength)',
             /** @param {number[]} args */
             handler: ([source, target, count])=>{
                 // Null on either side is refused, as for the uncounted form.
@@ -4887,13 +4785,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL OemToCharA(LPCSTR lpszSrc, LPSTR lpszDst)
-         *
          * The uncounted form: through the terminator, which travels with the
          * text. Null on either side is refused, as Windows refuses it.
          */
         OemToCharA: {
-            argBytes: 8,
+            sig: 'BOOL OemToCharA(LPCSTR lpszSrc, LPSTR lpszDst)',
             /** @param {number[]} args */
             handler: ([source, target])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -4907,9 +4803,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL CharToOemA(LPCSTR lpszSrc, LPSTR lpszDst) */
         CharToOemA: {
-            argBytes: 8,
+            sig: 'BOOL CharToOemA(LPCSTR lpszSrc, LPSTR lpszDst)',
             /** @param {number[]} args */
             handler: ([source, target])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -4924,13 +4819,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL OemToCharBuffW(LPCSTR lpszSrc, LPWSTR lpszDst, DWORD cchDstLength)
-         *
          * Exactly that many OEM bytes, each to the character the OEM page
          * holds there.
          */
         OemToCharBuffW: {
-            argBytes: 12,
+            sig: 'BOOL OemToCharBuffW(LPCSTR lpszSrc, LPWSTR lpszDst, DWORD cchDstLength)',
             /** @param {number[]} args */
             handler: ([source, target, count])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -4944,9 +4837,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL OemToCharW(LPCSTR lpszSrc, LPWSTR lpszDst) */
         OemToCharW: {
-            argBytes: 8,
+            sig: 'BOOL OemToCharW(LPCSTR lpszSrc, LPWSTR lpszDst)',
             /** @param {number[]} args */
             handler: ([source, target])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -4961,13 +4853,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL CharToOemBuffW(LPCWSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength)
-         *
          * Exactly that many characters, each to its OEM byte, its best fit,
          * or '_' where the page has nothing close.
          */
         CharToOemBuffW: {
-            argBytes: 12,
+            sig: 'BOOL CharToOemBuffW(LPCWSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength)',
             /** @param {number[]} args */
             handler: ([source, target, count])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -4985,9 +4875,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL CharToOemW(LPCWSTR lpszSrc, LPSTR lpszDst) */
         CharToOemW: {
-            argBytes: 8,
+            sig: 'BOOL CharToOemW(LPCWSTR lpszSrc, LPSTR lpszDst)',
             /** @param {number[]} args */
             handler: ([source, target])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -5003,38 +4892,35 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LPSTR CharLowerA(LPSTR lpsz) / LPSTR CharUpperA(LPSTR lpsz)
-         *
          * One argument with two meanings, told apart the way Windows tells
          * them apart: a value whose high word is zero is a single character,
          * converted and handed back as a value; anything else is a pointer to
          * a string converted in place, and the pointer is the answer.
          */
-        CharLowerA: { ...caseOfString(false), returns: 'pointer' },
+        CharLowerA: { sig: 'LPSTR CharLowerA(LPSTR lpsz)', ...caseOfString(false) },
         CharUpperA: caseOfString(true),
 
         /**
-         * DWORD CharLowerBuffA(LPSTR lpsz, DWORD cchLength)
-         * DWORD CharUpperBuffA(LPSTR lpsz, DWORD cchLength)
-         *
          * A counted buffer rather than a terminated string: every one of the
          * cchLength bytes is converted, a NUL among them included, and the
          * count is the answer.
          */
-        CharLowerBuffA: caseOfBuffer(false),
-        CharUpperBuffA: caseOfBuffer(true),
+        CharLowerBuffA: signed(
+            'DWORD CharLowerBuffA(LPSTR lpsz, DWORD cchLength)',
+            caseOfBuffer(false)),
+        CharUpperBuffA: signed(
+            'DWORD CharUpperBuffA(LPSTR lpsz, DWORD cchLength)',
+            caseOfBuffer(true)),
 
-        /**
-         * LPWSTR CharLowerW(LPWSTR lpsz) / LPWSTR CharUpperW(LPWSTR lpsz)
-         * DWORD CharLowerBuffW(LPWSTR lpsz, DWORD cchLength)
-         * DWORD CharUpperBuffW(LPWSTR lpsz, DWORD cchLength)
-         *
-         * The same, a character being a UTF-16 unit.
-         */
-        CharLowerW: { ...caseOfWideString(false), returns: 'pointer' },
+        /** The same, a character being a UTF-16 unit. */
+        CharLowerW: { sig: 'LPWSTR CharLowerW(LPWSTR lpsz)', ...caseOfWideString(false) },
         CharUpperW: caseOfWideString(true),
-        CharLowerBuffW: caseOfWideBuffer(false),
-        CharUpperBuffW: caseOfWideBuffer(true),
+        CharLowerBuffW: signed(
+            'DWORD CharLowerBuffW(LPWSTR lpsz, DWORD cchLength)',
+            caseOfWideBuffer(false)),
+        CharUpperBuffW: signed(
+            'DWORD CharUpperBuffW(LPWSTR lpsz, DWORD cchLength)',
+            caseOfWideBuffer(true)),
 
         /**
          * BOOL IsCharAlphaA(CHAR ch) / IsCharAlphaNumericA / IsCharLowerA /
@@ -5043,7 +4929,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * A letter, a letter or a digit, a lowercase letter, an uppercase one:
          * an accented letter of the page counts, as it does to CharUpper.
          */
-        IsCharAlphaA: isCharacter(/\p{L}/u, false),
+        IsCharAlphaA: signed('BOOL IsCharAlphaA(CHAR ch)', isCharacter(/\p{L}/u, false)),
         IsCharAlphaNumericA: isCharacter(/[\p{L}\p{Nd}]/u, false),
         IsCharLowerA: isCharacter(/\p{Ll}/u, false),
         IsCharUpperA: isCharacter(/\p{Lu}/u, false),
@@ -5053,61 +4939,50 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         IsCharUpperW: isCharacter(/\p{Lu}/u, true),
 
         /**
-         * LPSTR CharPrevA(LPCSTR lpszStart, LPCSTR lpszCurrent)
-         *
          * The previous character in the process's page, never before the
          * start: at or before the start the answer is the pointer as it came,
          * which is how a caller walking backwards knows to stop.
          */
         CharPrevA: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPSTR CharPrevA(LPCSTR lpszStart, LPCSTR lpszCurrent)',
             /** @param {number[]} args */
             handler: ([start, current])=>previousCharacter(0, wholeAddress(start),
                 wholeAddress(current)),
         },
 
         /**
-         * LPSTR CharPrevExA(WORD CodePage, LPCSTR lpStart, LPCSTR lpCurrentChar, DWORD dwFlags)
-         *
          * CharPrevA in a code page the caller names. In a double-byte page
          * the characters are found from the start forwards, a lead byte
          * taking the byte after it whatever that is, since a trail byte can
          * look like a lead one.
          */
         CharPrevExA: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'LPSTR CharPrevExA(WORD CodePage, LPCSTR lpStart, LPCSTR lpCurrentChar, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([codePage, start, current])=>
                 previousCharacter(codePage & 0xffff, wholeAddress(start), wholeAddress(current)),
         },
 
         /**
-         * LPWSTR CharPrevW(LPCWSTR lpszStart, LPCWSTR lpszCurrent)
-         *
          * One UTF-16 unit back, and the pointer as it came when it is not
          * past the start -- not the start, as the ANSI call answers.
          */
         CharPrevW: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPWSTR CharPrevW(LPCWSTR lpszStart, LPCWSTR lpszCurrent)',
             /** @param {number[]} args */
             handler: ([start, current])=>(wholeAddress(current) > wholeAddress(start)
                 ? wholeAddress(current) - 2 : wholeAddress(current)),
         },
 
         /**
-         * LPSTR CharNextExA(WORD CodePage, LPCSTR lpCurrentChar, DWORD dwFlags)
-         *
          * CharNextA in a code page the caller names: past a lead byte and
          * its trail in one of the double-byte pages, one byte otherwise.
          * The process's own pages are single-byte; the terminator is not
          * stepped over.
          */
         CharNextExA: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'LPSTR CharNextExA(WORD CodePage, LPCSTR lpCurrentChar, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([codePage, text])=>{
                 const at = wholeAddress(text);
@@ -5125,8 +5000,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int wsprintfA(LPSTR lpOut, LPCSTR lpFmt, ...)
-         *
          * cdecl, which is the part that matters: the caller pops the arguments,
          * and the count is whatever it pushed. Declaring it stdcall would have
          * the stub pop a fixed number and leave the guest's stack wrong, with
@@ -5142,6 +5015,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * spelled out rather than left to look like a mistake.
          */
         wsprintfA: {
+            sig: 'int wsprintfA(LPSTR lpOut, LPCSTR lpFmt, ...)',
             convention: 'cdecl',
             argBytes: 8 + 4 * 32,
             /** @param {number[]} args */
@@ -5153,12 +5027,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int wsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, ...)
-         *
          * The wide form: the format and the output are UTF-16, `%s` takes a
          * wide string and `%S` a byte one, the reverse of the byte form.
          */
         wsprintfW: {
+            sig: 'int wsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, ...)',
             convention: 'cdecl',
             argBytes: 8 + 4 * 32,
             /** @param {number[]} args */
@@ -5170,8 +5043,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int wvsprintfA(LPSTR lpOut, LPCSTR lpFmt, va_list arglist)
-         *
          * wsprintfA with its arguments already on the caller's stack and a
          * pointer to them: stdcall, because the count is fixed. The list
          * carries no length, so a window of it is read and the format decides
@@ -5179,7 +5050,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * its region, as `varargsSlots` explains.
          */
         wvsprintfA: {
-            argBytes: 12,
+            sig: 'int wvsprintfA(LPSTR lpOut, LPCSTR lpFmt, va_list arglist)',
             /** @param {number[]} args */
             handler: ([out, format, list])=>{
                 const varargs = varargsSlots(guest.view,
@@ -5191,13 +5062,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int wvsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, va_list arglist)
-         *
          * wvsprintfA's list with wsprintfW's text: the format and the output
          * are UTF-16, and `%s` takes a wide string.
          */
         wvsprintfW: {
-            argBytes: 12,
+            sig: 'int wvsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, va_list arglist)',
             /** @param {number[]} args */
             handler: ([out, format, list])=>{
                 const varargs = varargsSlots(guest.view,
@@ -5209,15 +5078,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * DWORD WaitForInputIdle(HANDLE hProcess, DWORD dwMilliseconds)
-         *
          * Answers that the process is idle at once. Nothing here can tell
          * when a process it started has an empty queue, and a caller that
          * goes on to find that process's window looks for it and retries,
          * which is what it does on a machine where the wait returned early.
          */
         WaitForInputIdle: {
-            argBytes: 8,
+            sig: 'DWORD WaitForInputIdle(HANDLE hProcess, DWORD dwMilliseconds)',
             handler: ()=>0,
         },
 
@@ -5228,24 +5095,39 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * pops what it was pushed and answers as the call does when the thing
          * asked for is not there; a stub popping nothing would walk the
          * caller's stack off by the width of its arguments.
-         *
-         * BOOL UnpackDDElParam(UINT, LPARAM, PUINT_PTR, PUINT_PTR)
-         * LPARAM ReuseDDElParam(LPARAM, UINT, UINT, UINT_PTR, UINT_PTR)
-         * BOOL GrayStringA(HDC, HBRUSH, GRAYSTRINGPROC, LPARAM, int, int, int, int, int)
-         * LONG TabbedTextOutA(HDC, int, int, LPCSTR, int, int, const INT *, int)
-         * BOOL WinHelpA(HWND, LPCSTR, UINT, ULONG_PTR)
-         * BOOL ExitWindowsEx(UINT, DWORD)
          */
-        UnpackDDElParam: { argBytes: 16, handler: ()=>0 },
-        ReuseDDElParam: { argBytes: 20, handler: ()=>0 },
-        GrayStringA: { argBytes: 36, handler: ()=>0 },
-        TabbedTextOutA: { argBytes: 32, handler: ()=>0 },
-        WinHelpA: { argBytes: 16, handler: ()=>0 },
-        GrayStringW: { argBytes: 36, handler: ()=>0 },
-        TabbedTextOutW: { argBytes: 32, handler: ()=>0 },
-        WinHelpW: { argBytes: 16, handler: ()=>0 },
+        UnpackDDElParam: {
+            sig: 'BOOL UnpackDDElParam(UINT, LPARAM, PUINT_PTR, PUINT_PTR)',
+            handler: ()=>0,
+        },
+        ReuseDDElParam: {
+            sig: 'LPARAM ReuseDDElParam(LPARAM, UINT, UINT, UINT_PTR, UINT_PTR)',
+            handler: ()=>0,
+        },
+        GrayStringA: {
+            sig: 'BOOL GrayStringA(HDC, HBRUSH, GRAYSTRINGPROC, LPARAM, int, int, '
+                + 'int, int, int)',
+            handler: ()=>0,
+        },
+        TabbedTextOutA: {
+            sig: 'LONG TabbedTextOutA(HDC, int, int, LPCSTR, int, int, '
+                + 'const INT *, int)',
+            handler: ()=>0,
+        },
+        WinHelpA: { sig: 'BOOL WinHelpA(HWND, LPCSTR, UINT, ULONG_PTR)', handler: ()=>0 },
+        GrayStringW: {
+            sig: 'BOOL GrayStringW(HDC, HBRUSH, GRAYSTRINGPROC, LPARAM, int, int, '
+                + 'int, int, int)',
+            handler: ()=>0,
+        },
+        TabbedTextOutW: {
+            sig: 'LONG TabbedTextOutW(HDC, int, int, LPCSTR, int, int, '
+                + 'const INT *, int)',
+            handler: ()=>0,
+        },
+        WinHelpW: { sig: 'BOOL WinHelpW(HWND, LPCSTR, UINT, ULONG_PTR)', handler: ()=>0 },
         ExitWindowsEx: {
-            argBytes: 8,
+            sig: 'BOOL ExitWindowsEx(UINT, DWORD)',
             handler: ()=>{
                 host.divergence?.('ExitWindowsEx', 'there is no session to end');
                 return 0;
@@ -5256,15 +5138,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * The deferred window placement: a batch of SetWindowPos calls applied
          * at once. Nothing here is ever mid-paint, so each is applied as it
          * arrives and the batch handle is a token that says the batch is open.
-         *
-         * HDWP BeginDeferWindowPos(int nNumWindows)
-         * HDWP DeferWindowPos(HDWP, HWND, HWND hWndInsertAfter, int x, int y,
-         *                     int cx, int cy, UINT uFlags)
-         * BOOL EndDeferWindowPos(HDWP)
          */
-        BeginDeferWindowPos: { argBytes: 4, handler: ()=>DEFER_TOKEN },
+        BeginDeferWindowPos: {
+            sig: 'HDWP BeginDeferWindowPos(int nNumWindows)',
+            handler: ()=>DEFER_TOKEN,
+        },
         DeferWindowPos: {
-            argBytes: 32,
+            sig: 'HDWP DeferWindowPos(HDWP, HWND, HWND hWndInsertAfter, int x, int y, int cx, '
+                + 'int cy, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([token, ...placement])=>{
                 if ((token >>> 0) !== DEFER_TOKEN)
@@ -5276,21 +5157,19 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
         EndDeferWindowPos: {
-            argBytes: 4,
+            sig: 'BOOL EndDeferWindowPos(HDWP)',
             /** @param {number[]} args */
             handler: ([token])=>((token >>> 0) === DEFER_TOKEN ? 1 : 0),
         },
 
         /**
-         * HWND GetLastActivePopup(HWND hWnd)
-         *
          * The popup of the window's owner chain that was active last -- a
          * program finds the dialog to bring forward this way -- and the window
          * itself when it is owned, when it is a child, or when none of its
          * popups was.
          */
         GetLastActivePopup: {
-            argBytes: 4,
+            sig: 'HWND GetLastActivePopup(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -5299,8 +5178,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int SetWindowRgn(HWND hWnd, HRGN hRgn, BOOL bRedraw)
-         *
          * A window shaped by a region: it shows, covers and is hit only inside
          * it (the geometry's `shapedRect`), and the region becomes the
          * system's, as documented. With bRedraw what it took before is
@@ -5309,7 +5186,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * was until something paints, as on Windows.
          */
         SetWindowRgn: {
-            argBytes: 12,
+            sig: 'int SetWindowRgn(HWND hWnd, HRGN hRgn, BOOL bRedraw)',
             /** @param {number[]} args */
             handler: ([hwnd, hRgn, redraw])=>{
                 const record = live(hwnd);
@@ -5332,14 +5209,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int GetWindowRgnBox(HWND hWnd, LPRECT lprc)
-         *
          * The rectangle around the region SetWindowRgn gave the window, in
          * window coordinates, and SIMPLEREGION; ERROR for a window with none.
          * Only the rectangle of a region is kept, so every region is a simple one.
          */
         GetWindowRgnBox: {
-            argBytes: 8,
+            sig: 'int GetWindowRgnBox(HWND hWnd, LPRECT lprc)',
             /** @param {number[]} args */
             handler: ([hwnd, rect])=>{
                 const box = live(hwnd)?.regionBox ?? null;
@@ -5352,9 +5227,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** int GetWindowRgn(HWND hWnd, HRGN hRgn): the window's region copied into hRgn. */
+        /** The window's region copied into hRgn. */
         GetWindowRgn: {
-            argBytes: 8,
+            sig: 'int GetWindowRgn(HWND hWnd, HRGN hRgn)',
             /** @param {number[]} args */
             handler: ([hwnd, region])=>{
                 const box = live(hwnd)?.regionBox ?? null;
@@ -5367,58 +5242,50 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL ShowOwnedPopups(HWND hWnd, BOOL fShow) */
         ShowOwnedPopups: {
-            argBytes: 8,
+            sig: 'BOOL ShowOwnedPopups(HWND hWnd, BOOL fShow)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
 
-        /** UINT RegisterWindowMessageA(LPCSTR lpString) */
         RegisterWindowMessageA: {
-            argBytes: 4,
+            sig: 'UINT RegisterWindowMessageA(LPCSTR lpString)',
             /** @param {number[]} args */
             handler: args=>registerName(args),
         },
 
-        /** UINT RegisterWindowMessageW(LPCWSTR lpString) */
         RegisterWindowMessageW: {
-            argBytes: 4,
+            sig: 'UINT RegisterWindowMessageW(LPCWSTR lpString)',
             /** @param {number[]} args */
             handler: args=>registerName(args, true),
         },
 
         /**
-         * UINT RegisterClipboardFormatA(LPCSTR lpszFormat)
-         *
          * Windows takes a clipboard format's number from the same global atom
          * table a registered message's comes from, so one name is one number
          * through either call.
          */
         RegisterClipboardFormatA: {
-            argBytes: 4,
+            sig: 'UINT RegisterClipboardFormatA(LPCSTR lpszFormat)',
             /** @param {number[]} args */
             handler: args=>registerName(args),
         },
 
-        /** UINT RegisterClipboardFormatW(LPCWSTR lpszFormat) */
         RegisterClipboardFormatW: {
-            argBytes: 4,
+            sig: 'UINT RegisterClipboardFormatW(LPCWSTR lpszFormat)',
             /** @param {number[]} args */
             handler: args=>registerName(args, true),
         },
 
         /**
-         * int GetClipboardFormatNameA/W(UINT format, LPSTR/LPWSTR lpszFormatName,
-         *     int cchMaxCount)
-         *
          * The name behind a format's number: a fixed format's own, or the name a
          * program registered. The count written excludes the terminator, and a
          * format no table here knows is answered with zero, which is the
          * "not registered" answer.
          */
         GetClipboardFormatNameA: {
-            argBytes: 12,
+            sig: 'int GetClipboardFormatNameA/W(UINT format, LPSTR/LPWSTR lpszFormatName, '
+                + 'int cchMaxCount)',
             /** @param {number[]} args */
             handler: ([format, name, count])=>{
                 const text = clipboardFormatName(format >>> 0);
@@ -5432,7 +5299,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
         GetClipboardFormatNameW: {
-            argBytes: 12,
+            sig: 'int GetClipboardFormatNameA/W(UINT format, LPSTR/LPWSTR lpszFormatName, '
+                + 'int cchMaxCount)',
             /** @param {number[]} args */
             handler: ([format, name, count])=>{
                 const text = clipboardFormatName(format >>> 0);
@@ -5444,16 +5312,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL MessageBeep(UINT uType) */
         MessageBeep: {
-            argBytes: 4,
+            sig: 'BOOL MessageBeep(UINT uType)',
             handler: ()=>1,
         },
 
         /**
-         * int LoadStringA(HINSTANCE hInstance, UINT uID, LPSTR lpBuffer,
-         *                int cchBufferMax)
-         *
          * The string lives in the module's resource directory, in a bundle of
          * sixteen. What comes back from there is UTF-16; this is the ANSI entry
          * point, so it is narrowed here, into the ANSI page, rather than
@@ -5466,7 +5330,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * caller checks.
          */
         LoadStringA: {
-            argBytes: 16,
+            sig: 'int LoadStringA(HINSTANCE hInstance, UINT uID, LPSTR lpBuffer, int cchBufferMax)',
             /** @param {number[]} args */
             handler: ([instance, id, buffer, size])=>{
                 // The id is a 16-bit resource id: what lies above it is not read.
@@ -5490,16 +5354,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int LoadStringW(HINSTANCE hInstance, UINT uID, LPWSTR lpBuffer,
-         *                int cchBufferMax)
-         *
          * The same string, kept as the resource holds it. The count is in
          * characters in both forms, so the two differ only in how the text is
          * written out -- and a program calling this after narrowing its own
          * strings gets two bytes per character, which is what it will index by.
          */
         LoadStringW: {
-            argBytes: 16,
+            sig: 'int LoadStringW(HINSTANCE hInstance, UINT uID, LPWSTR lpBuffer, '
+                + 'int cchBufferMax)',
             /** @param {number[]} args */
             handler: ([instance, id, buffer, size])=>{
                 // The id is a 16-bit resource id: what lies above it is not read.
@@ -5519,8 +5381,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HBITMAP LoadBitmapA(HINSTANCE hInstance, LPCSTR lpBitmapName)
-         *
          * A bitmap needs the decoder LoadImage lacks too, so the answer is
          * the same null a program checks for -- declared here rather than
          * left to the missing-import stub, because that stub pops nothing
@@ -5529,14 +5389,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * every attempt.
          */
         LoadBitmapA: {
-            argBytes: 8,
+            sig: 'HBITMAP LoadBitmapA(HINSTANCE hInstance, LPCSTR lpBitmapName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>loadBitmap(instance, name, false),
         },
 
-        /** HBITMAP LoadBitmapW(HINSTANCE hInstance, LPCWSTR lpBitmapName) */
         LoadBitmapW: {
-            argBytes: 8,
+            sig: 'HBITMAP LoadBitmapW(HINSTANCE hInstance, LPCWSTR lpBitmapName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>loadBitmap(instance, name, true),
         },
@@ -5548,36 +5407,30 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * error, which is the documented answer when DDE is not available, and
          * a program then skips what it would have said. Declared for the same
          * reason as LoadBitmapA: each pops what it was pushed.
-         *
-         * UINT DdeInitializeA(LPDWORD pidInst, PFNCALLBACK pfnCallback,
-         *                     DWORD afCmd, DWORD ulRes)
          */
         DdeInitializeA: {
-            argBytes: 16,
+            sig: 'UINT DdeInitializeA(LPDWORD pidInst, PFNCALLBACK pfnCallback, DWORD afCmd, '
+                + 'DWORD ulRes)',
             handler: ()=>DMLERR_SYS_ERROR,
         },
 
-        /** BOOL DdeUninitialize(DWORD idInst) */
         DdeUninitialize: {
-            argBytes: 4,
+            sig: 'BOOL DdeUninitialize(DWORD idInst)',
             handler: ()=>1,
         },
 
-        /** HSZ DdeCreateStringHandleA(DWORD idInst, LPCSTR psz, int iCodePage) */
         DdeCreateStringHandleA: {
-            argBytes: 12,
+            sig: 'HSZ DdeCreateStringHandleA(DWORD idInst, LPCSTR psz, int iCodePage)',
             handler: ()=>0,
         },
 
-        /** BOOL DdeFreeStringHandle(DWORD idInst, HSZ hsz) */
         DdeFreeStringHandle: {
-            argBytes: 8,
+            sig: 'BOOL DdeFreeStringHandle(DWORD idInst, HSZ hsz)',
             handler: ()=>0,
         },
 
-        /** HDDEDATA DdeNameService(DWORD idInst, HSZ hsz1, HSZ hsz2, UINT afCmd) */
         DdeNameService: {
-            argBytes: 16,
+            sig: 'HDDEDATA DdeNameService(DWORD idInst, HSZ hsz1, HSZ hsz2, UINT afCmd)',
             handler: ()=>0,
         },
 
@@ -5586,60 +5439,47 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * never opens, a transaction yields no data, and a string handle --
          * of which none was ever created -- has no text. Each is the null
          * the documentation names for failure.
-         *
-         * HCONV DdeConnect(DWORD idInst, HSZ hszService, HSZ hszTopic,
-         *                  PCONVCONTEXT pCC)
          */
         DdeConnect: {
-            argBytes: 16,
+            sig: 'HCONV DdeConnect(DWORD idInst, HSZ hszService, HSZ hszTopic, PCONVCONTEXT pCC)',
             handler: ()=>0,
         },
 
-        /** BOOL DdeDisconnect(HCONV hConv) */
         DdeDisconnect: {
-            argBytes: 4,
+            sig: 'BOOL DdeDisconnect(HCONV hConv)',
             handler: ()=>0,
         },
 
-        /**
-         * HDDEDATA DdeClientTransaction(LPBYTE pData, DWORD cbData, HCONV hConv,
-         *     HSZ hszItem, UINT wFmt, UINT wType, DWORD dwTimeout, LPDWORD pdwResult)
-         */
         DdeClientTransaction: {
-            argBytes: 32,
+            sig: 'HDDEDATA DdeClientTransaction(LPBYTE pData, DWORD cbData, HCONV hConv, '
+                + 'HSZ hszItem, UINT wFmt, UINT wType, DWORD dwTimeout, LPDWORD pdwResult)',
             handler: ()=>0,
         },
 
-        /**
-         * HDDEDATA DdeCreateDataHandle(DWORD idInst, LPBYTE pSrc, DWORD cb,
-         *     DWORD cbOff, HSZ hszItem, UINT wFmt, UINT afCmd)
-         */
         DdeCreateDataHandle: {
-            argBytes: 28,
+            sig: 'HDDEDATA DdeCreateDataHandle(DWORD idInst, LPBYTE pSrc, DWORD cb, DWORD cbOff, '
+                + 'HSZ hszItem, UINT wFmt, UINT afCmd)',
             handler: ()=>0,
         },
 
-        /** DWORD DdeGetData(HDDEDATA hData, LPBYTE pDst, DWORD cbMax, DWORD cbOff) */
         DdeGetData: {
-            argBytes: 16,
+            sig: 'DWORD DdeGetData(HDDEDATA hData, LPBYTE pDst, DWORD cbMax, DWORD cbOff)',
             handler: ()=>0,
         },
 
-        /** DWORD DdeQueryStringA(DWORD idInst, HSZ hsz, LPSTR psz, DWORD cchMax, int iCodePage) */
         DdeQueryStringA: {
-            argBytes: 20,
+            sig: 'DWORD DdeQueryStringA(DWORD idInst, HSZ hsz, LPSTR psz, DWORD cchMax, '
+                + 'int iCodePage)',
             handler: ()=>0,
         },
 
         /**
-         * UINT DdeGetLastError(DWORD idInst)
-         *
          * No instance was ever handed out, so there is none to have recorded
          * an error; a program that asks after a refused connect is told so
          * and gives up on the exchange rather than retrying.
          */
         DdeGetLastError: {
-            argBytes: 4,
+            sig: 'UINT DdeGetLastError(DWORD idInst)',
             handler: ()=>DMLERR_NO_ERROR,
         },
 
@@ -5648,28 +5488,33 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * data handle, no conversation, no transaction, no advise loop --
          * so each answers the failure it documents for one it does not
          * know: FALSE, or no bytes copied.
-         *
-         * BOOL DdeFreeDataHandle(HDDEDATA hData)
          */
-        DdeFreeDataHandle: refuse('DdeFreeDataHandle', { argBytes: 4, why: NO_DDE }),
-        /** BOOL DdeAbandonTransaction(DWORD idInst, HCONV hConv, DWORD idTransaction) */
-        DdeAbandonTransaction: refuse('DdeAbandonTransaction', { argBytes: 12, why: NO_DDE }),
-        /** BOOL DdePostAdvise(DWORD idInst, HSZ hszTopic, HSZ hszItem) */
-        DdePostAdvise: refuse('DdePostAdvise', { argBytes: 12, why: NO_DDE }),
-        /** UINT DdeQueryConvInfo(HCONV hConv, DWORD idTransaction, PCONVINFO pConvInfo) */
-        DdeQueryConvInfo: refuse('DdeQueryConvInfo', { argBytes: 12, why: NO_DDE }),
-        /** BOOL DdeSetUserHandle(HCONV hConv, DWORD id, DWORD_PTR hUser) */
-        DdeSetUserHandle: refuse('DdeSetUserHandle', { argBytes: 12, why: NO_DDE }),
+        DdeFreeDataHandle: signed(
+            'BOOL DdeFreeDataHandle(HDDEDATA hData)',
+            refuse('DdeFreeDataHandle', { argBytes: 4, why: NO_DDE })),
+        DdeAbandonTransaction: signed(
+            'BOOL DdeAbandonTransaction(DWORD idInst, '
+                + 'HCONV hConv, DWORD idTransaction)',
+            refuse('DdeAbandonTransaction', { argBytes: 12, why: NO_DDE })),
+        DdePostAdvise: signed(
+            'BOOL DdePostAdvise(DWORD idInst, HSZ hszTopic, HSZ hszItem)',
+            refuse('DdePostAdvise', { argBytes: 12, why: NO_DDE })),
+        DdeQueryConvInfo: signed(
+            'UINT DdeQueryConvInfo(HCONV hConv, DWORD idTransaction, '
+                + 'PCONVINFO pConvInfo)',
+            refuse('DdeQueryConvInfo', { argBytes: 12, why: NO_DDE })),
+        DdeSetUserHandle: signed(
+            'BOOL DdeSetUserHandle(HCONV hConv, DWORD id, '
+                + 'DWORD_PTR hUser)',
+            refuse('DdeSetUserHandle', { argBytes: 12, why: NO_DDE })),
 
         /**
-         * int DdeCmpStringHandles(HSZ hsz1, HSZ hsz2)
-         *
          * The handles' values compared, which is all the call compares: the
          * documented way to compare the strings themselves is DdeQueryString.
          * Needs no instance, and two null handles are equal.
          */
         DdeCmpStringHandles: {
-            argBytes: 8,
+            sig: 'int DdeCmpStringHandles(HSZ hsz1, HSZ hsz2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const a = first >>> 0;
@@ -5679,88 +5524,79 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LRESULT SendIMEMessageExA(HWND hWnd, LPARAM lParam)
-         * LRESULT SendIMEMessageExW(HWND hWnd, LPARAM lParam)
-         *
          * The Windows 3.1 input method interface, which answers zero when no
          * input method is there to take the request.
          */
-        SendIMEMessageExA: refuse('SendIMEMessageExA', { argBytes: 8, why: 'no IME' }),
-        SendIMEMessageExW: refuse('SendIMEMessageExW', { argBytes: 8, why: 'no IME' }),
+        SendIMEMessageExA: signed(
+            'LRESULT SendIMEMessageExA(HWND hWnd, LPARAM lParam)',
+            refuse('SendIMEMessageExA', { argBytes: 8, why: 'no IME' })),
+        SendIMEMessageExW: signed(
+            'LRESULT SendIMEMessageExW(HWND hWnd, LPARAM lParam)',
+            refuse('SendIMEMessageExW', { argBytes: 8, why: 'no IME' })),
 
         /**
-         * HANDLE LoadImageA(HINSTANCE hInst, LPCSTR name, UINT type, int cx,
-         *                  int cy, UINT fuLoad)
-         *
          * A cursor or an icon out of a module's resources, as LoadCursor and
          * LoadIcon load them, or a bitmap as LoadBitmap loads one -- or, with
          * LR_LOADFROMFILE, out of the .bmp file the name is the path of.
          */
         LoadImageA: {
-            argBytes: 24,
+            sig: 'HANDLE LoadImageA(HINSTANCE hInst, LPCSTR name, UINT type, int cx, int cy, '
+                + 'UINT fuLoad)',
             /** @param {number[]} args */
             handler: ([instance, name, type, cx, , flags])=>
                 loadImage(instance, name, type, false, flags, cx),
         },
 
-        /** HANDLE LoadImageW(HINSTANCE hInst, LPCWSTR name, UINT type, int cx, int cy, UINT) */
         LoadImageW: {
-            argBytes: 24,
+            sig: 'HANDLE LoadImageW(HINSTANCE hInst, LPCWSTR name, UINT type, int cx, int cy, '
+                + 'UINT)',
             /** @param {number[]} args */
             handler: ([instance, name, type, cx, , flags])=>
                 loadImage(instance, name, type, true, flags, cx),
         },
 
-        /**
-         * UINT PrivateExtractIconsA(LPCSTR szFileName, int nIconIndex, int cxIcon,
-         *   int cyIcon, HICON *phicon, UINT *piconid, UINT nIcons, UINT flags)
-         */
         PrivateExtractIconsA: {
-            argBytes: 32,
+            sig: 'UINT PrivateExtractIconsA(LPCSTR szFileName, int nIconIndex, int cxIcon, '
+                + 'int cyIcon, HICON *phicon, UINT *piconid, UINT nIcons, UINT flags)',
             /** @param {number[]} args */
             handler: args=>extractIcons(args, false),
         },
 
-        /** UINT PrivateExtractIconsW(LPCWSTR szFileName, ...): the same, the name wide. */
+        /** The same, the name wide. */
         PrivateExtractIconsW: {
+            sig: 'UINT PrivateExtractIconsW(LPCWSTR szFileName, ...)',
             argBytes: 32,
             /** @param {number[]} args */
             handler: args=>extractIcons(args, true),
         },
 
-        /** HCURSOR LoadCursorA(HINSTANCE hInstance, LPCSTR lpCursorName) */
         LoadCursorA: {
-            argBytes: 8,
+            sig: 'HCURSOR LoadCursorA(HINSTANCE hInstance, LPCSTR lpCursorName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>
                 loadResourceObject(host, 'cursor', RT_GROUP_CURSOR, instance, name),
         },
 
-        /** HCURSOR LoadCursorW(HINSTANCE hInstance, LPCWSTR lpCursorName) */
         LoadCursorW: {
-            argBytes: 8,
+            sig: 'HCURSOR LoadCursorW(HINSTANCE hInstance, LPCWSTR lpCursorName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>
                 loadResourceObject(host, 'cursor', RT_GROUP_CURSOR, instance, name, true),
         },
 
-        /** HCURSOR LoadCursorFromFileA(LPCSTR lpFileName) */
         LoadCursorFromFileA: {
-            argBytes: 4,
+            sig: 'HCURSOR LoadCursorFromFileA(LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([name])=>loadCursorFile(readText(host, wholeAddress(name), false, MAX_PATH)),
         },
 
-        /** HCURSOR LoadCursorFromFileW(LPCWSTR lpFileName) */
         LoadCursorFromFileW: {
-            argBytes: 4,
+            sig: 'HCURSOR LoadCursorFromFileW(LPCWSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([name])=>loadCursorFile(readText(host, wholeAddress(name), true, MAX_PATH)),
         },
 
         /**
-         * BOOL SetSystemCursor(HCURSOR hcur, DWORD id)
-         *
          * One of the system's cursors (OCR_NORMAL and its fellows) replaced
          * by a copy of this one, which the call destroys. The picture stands
          * wherever the system's cursor would have been shown, LoadCursor(NULL,
@@ -5768,7 +5604,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * that is no system cursor, fail with ERROR_INVALID_PARAMETER.
          */
         SetSystemCursor: {
-            argBytes: 8,
+            sig: 'BOOL SetSystemCursor(HCURSOR hcur, DWORD id)',
             /** @param {number[]} args */
             handler: ([cursor, id])=>{
                 const wanted = id >>> 0;
@@ -5787,8 +5623,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HCURSOR SetCursor(HCURSOR hCursor)
-         *
          * The cursor set is the cursor GetCursor reports and the one the call
          * answers with next time: a program restores what it found. The null
          * cursor is the other half of the hide -- a title that sets it shows no
@@ -5796,7 +5630,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * page is shown is re-derived here as well as in ShowCursor.
          */
         SetCursor: {
-            argBytes: 4,
+            sig: 'HCURSOR SetCursor(HCURSOR hCursor)',
             /** @param {number[]} args */
             handler: ([cursor])=>{
                 const previous = currentCursor;
@@ -5807,21 +5641,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** HCURSOR GetCursor(void) */
         GetCursor: {
-            argBytes: 0,
+            sig: 'HCURSOR GetCursor(void)',
             handler: ()=>currentCursor,
         },
 
         /**
-         * BOOL GetCursorInfo(PCURSORINFO pci)
-         *
          * The cursor, whether ShowCursor's count has it showing, and where it
          * is. cbSize is the caller's declaration of the structure and a wrong
          * one is refused, as Windows refuses it.
          */
         GetCursorInfo: {
-            argBytes: 4,
+            sig: 'BOOL GetCursorInfo(PCURSORINFO pci)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 const CURSORINFO_SIZE = 20;
@@ -5839,15 +5670,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int ShowCursor(BOOL bShow)
-         *
          * A counter, not a flag: a program hides the cursor several times and
          * shows it as many, and reads the count to know where it stands. The
          * count is one of the two facts the page's cursor is derived from, so
          * every move of it re-derives the picture and reports it if it changed.
          */
         ShowCursor: {
-            argBytes: 4,
+            sig: 'int ShowCursor(BOOL bShow)',
             /** @param {number[]} args */
             handler: ([show])=>{
                 cursorShowCount += (show >>> 0) !== 0 ? 1 : -1;
@@ -5856,9 +5685,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL GetCursorPos(LPPOINT lpPoint) */
         GetCursorPos: {
-            argBytes: 4,
+            sig: 'BOOL GetCursorPos(LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([point])=>{
                 if (wholeAddress(point) === 0)
@@ -5872,14 +5700,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL SetCursorPos(int X, int Y)
-         *
          * The cursor GetCursorPos then reports, and the point pointer motion
          * continues from: a mouse-look program reads the cursor, takes its
          * distance from the centre as the frame's motion and puts it back.
          */
         SetCursorPos: {
-            argBytes: 8,
+            sig: 'BOOL SetCursorPos(int X, int Y)',
             /** @param {number[]} args */
             handler: ([x, y])=>{
                 host.placeCursor?.(x | 0, y | 0);
@@ -5888,8 +5714,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * UINT SendInput(UINT cInputs, LPINPUT pInputs, int cbSize)
-         *
          * The program puts events into the input stream itself -- most often a
          * mouse move, because a game that reads the pointer's travel and then
          * centres it needs the move to have happened for the next frame to see
@@ -5908,7 +5732,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * reproduces -- and is counted without being injected.
          */
         SendInput: {
-            argBytes: 12,
+            sig: 'UINT SendInput(UINT cInputs, LPINPUT pInputs, int cbSize)',
             /** @param {number[]} args */
             handler: ([count, inputs, size])=>{
                 const { INPUT } = layouts;
@@ -5963,34 +5787,26 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * VOID keybd_event(BYTE bVk, BYTE bScan, DWORD dwFlags, ULONG_PTR dwExtraInfo)
-         *
          * The older spelling of one INPUT_KEYBOARD event: the same key press,
          * handed over as arguments.
          */
         keybd_event: {
-            argBytes: 16,
+            sig: 'VOID keybd_event(BYTE bVk, BYTE bScan, DWORD dwFlags, ULONG_PTR dwExtraInfo)',
             /** @param {number[]} args */
             handler: ([vk, scan, flags, extra])=>andThen(injectKeyboard({ wVk: vk & 0xff,
                 wScan: scan & 0xff, flags: flags >>> 0, extra: extra >>> 0 }), ()=>0),
         },
 
-        /**
-         * VOID mouse_event(DWORD dwFlags, DWORD dx, DWORD dy, DWORD dwData,
-         *                  ULONG_PTR dwExtraInfo)
-         *
-         * And of one INPUT_MOUSE event.
-         */
+        /** And of one INPUT_MOUSE event. */
         mouse_event: {
-            argBytes: 20,
+            sig: 'VOID mouse_event(DWORD dwFlags, DWORD dx, DWORD dy, DWORD dwData, '
+                + 'ULONG_PTR dwExtraInfo)',
             /** @param {number[]} args */
             handler: ([flags, dx, dy, data, extra])=>andThen(injectMouse({ dx, dy, data,
                 flags: flags >>> 0, extra: extra >>> 0 }), ()=>0),
         },
 
         /**
-         * BOOL ClipCursor(const RECT *lpRect)
-         *
          * A program confines the cursor to a rectangle, and for a game that
          * rectangle is the coordinate space it reckons the cursor in -- a menu
          * built for a smaller logical screen than the backbuffer clips to that
@@ -5998,7 +5814,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * that space; a null rect releases the cursor to the whole viewport.
          */
         ClipCursor: {
-            argBytes: 4,
+            sig: 'BOOL ClipCursor(const RECT *lpRect)',
             /** @param {number[]} args */
             handler: ([rect])=>{
                 clip = wholeAddress(rect) === 0 ? null : readRect(guest, wholeAddress(rect));
@@ -6008,13 +5824,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL GetClipCursor(LPRECT lpRect)
-         *
          * The rectangle ClipCursor confined the pointer to, cut to the screen
          * as the pointer is; with none, the whole screen.
          */
         GetClipCursor: {
-            argBytes: 4,
+            sig: 'BOOL GetClipCursor(LPRECT lpRect)',
             /** @param {number[]} args */
             handler: ([rect])=>{
                 if (wholeAddress(rect) === 0)
@@ -6033,32 +5847,28 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HDEVNOTIFY RegisterDeviceNotificationA(HANDLE hRecipient,
-         *     LPVOID NotificationFilter, DWORD Flags)
-         *
          * A device arriving or leaving is told to the window as
          * WM_DEVICECHANGE. No device comes or goes here, so the registration
          * is a handle that nothing will ever use, and a program that sets one
          * up before it looks for its controllers goes on to look.
          */
         RegisterDeviceNotificationA: {
-            argBytes: 12,
+            sig: 'HDEVNOTIFY RegisterDeviceNotificationA(HANDLE hRecipient, '
+                + 'LPVOID NotificationFilter, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([recipient])=>((recipient >>> 0) === 0
                 ? 0 : host.handles.open('device-notification', { recipient: recipient >>> 0 })),
         },
 
-        /** HDEVNOTIFY RegisterDeviceNotificationW(HANDLE, LPVOID, DWORD) */
         RegisterDeviceNotificationW: {
-            argBytes: 12,
+            sig: 'HDEVNOTIFY RegisterDeviceNotificationW(HANDLE, LPVOID, DWORD)',
             /** @param {number[]} args */
             handler: ([recipient])=>((recipient >>> 0) === 0
                 ? 0 : host.handles.open('device-notification', { recipient: recipient >>> 0 })),
         },
 
-        /** BOOL UnregisterDeviceNotification(HDEVNOTIFY Handle) */
         UnregisterDeviceNotification: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterDeviceNotification(HDEVNOTIFY Handle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (host.handles.typeOf?.(handle >>> 0) !== 'device-notification')
@@ -6072,12 +5882,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL GetLastInputInfo(PLASTINPUTINFO plii): cbSize, then dwTime, the
+         * CbSize, then dwTime, the
          * tick count of the last input -- nobody's input is counted apart
          * here, so the start of the run.
          */
         GetLastInputInfo: {
-            argBytes: 4,
+            sig: 'BOOL GetLastInputInfo(PLASTINPUTINFO plii)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 if (wholeAddress(info) === 0
@@ -6092,13 +5902,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL GetPointerDevices(UINT32 *deviceCount, POINTER_DEVICE_INFO *pointerDevices)
-         *
          * No pen and no touch screen: the mouse is not a pointer device in
          * this sense, so none are listed.
          */
         GetPointerDevices: {
-            argBytes: 8,
+            sig: 'BOOL GetPointerDevices(UINT32 *deviceCount, POINTER_DEVICE_INFO *pointerDevices)',
             /** @param {number[]} args */
             handler: ([count])=>{
                 if (wholeAddress(count) === 0)
@@ -6111,11 +5919,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL RegisterPointerDeviceNotifications(HWND window, BOOL notifyRange): none ever come. */
-        RegisterPointerDeviceNotifications: { argBytes: 8, handler: ()=>1 },
+        /** None ever come. */
+        RegisterPointerDeviceNotifications: {
+            sig: 'BOOL RegisterPointerDeviceNotifications(HWND window, '
+                + 'BOOL notifyRange)',
+            handler: ()=>1,
+        },
 
-        /** DWORD GetGuiResources(HANDLE hProcess, DWORD uiFlags): not counted here. */
-        GetGuiResources: { argBytes: 8, handler: ()=>0 },
+        /** Not counted here. */
+        GetGuiResources: {
+            sig: 'DWORD GetGuiResources(HANDLE hProcess, DWORD uiFlags)',
+            handler: ()=>0,
+        },
 
         /**
          * LONG GetDisplayConfigBufferSizes(UINT32 flags, UINT32 *numPathArrayElements,
@@ -6126,7 +5941,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * the answer of a driver without it, and a caller falls back to
          * EnumDisplayDevices and EnumDisplaySettings.
          */
-        GetDisplayConfigBufferSizes: { argBytes: 12, handler: ()=>ERROR_NOT_SUPPORTED },
+        GetDisplayConfigBufferSizes: {
+            sig: 'LONG GetDisplayConfigBufferSizes(UINT32 flags, '
+                + 'UINT32 *numPathArrayElements, '
+                + 'UINT32 *numModeInfoArrayElements)',
+            handler: ()=>ERROR_NOT_SUPPORTED,
+        },
         QueryDisplayConfig: { argBytes: 24, handler: ()=>ERROR_NOT_SUPPORTED },
         DisplayConfigGetDeviceInfo: { argBytes: 4, handler: ()=>ERROR_NOT_SUPPORTED },
 
@@ -6141,7 +5961,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * notification's is.
          */
         RegisterPowerSettingNotification: {
-            argBytes: 12,
+            sig: 'HPOWERNOTIFY RegisterPowerSettingNotification(HANDLE hRecipient, '
+                + 'LPCGUID PowerSettingGuid, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([recipient, setting])=>{
                 if ((recipient >>> 0) === 0 || wholeAddress(setting) === 0)
@@ -6167,7 +5988,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         /** BOOL UnregisterPowerSettingNotification(HPOWERNOTIFY), UnregisterSuspendResumeNotification alike */
         UnregisterPowerSettingNotification: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterPowerSettingNotification(HPOWERNOTIFY)',
             /** @param {number[]} args */
             handler: ([handle])=>unregisterPower(handle),
         },
@@ -6178,8 +5999,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * SHORT GetAsyncKeyState(int vKey) / SHORT GetKeyState(int nVirtKey)
-         *
          * The high bit says the key is down; the low bit of GetAsyncKeyState
          * says it went down since the last time it was asked, and the low bit
          * of GetKeyState says a toggle is on. A program polls these instead
@@ -6192,35 +6011,31 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * a program act on a press that never happened.
          */
         GetAsyncKeyState: {
-            argBytes: 4,
+            sig: 'SHORT GetAsyncKeyState(int vKey)',
             /** @param {number[]} args */
             handler: ([key])=>host.asyncKeyState?.(key >>> 0) ?? 0,
         },
 
         /**
-         * SHORT GetKeyState(int nVirtKey)
-         *
          * The thread's synchronous state: each key and button as of the last
          * input message the thread took (`messages.js`), the keys as they
          * are until it takes one. GetAsyncKeyState is the keys as they are.
          */
         GetKeyState: {
-            argBytes: 4,
+            sig: 'SHORT GetKeyState(int nVirtKey)',
             /** @param {number[]} args */
             handler: ([key])=>host.queue?.syncedKeyState?.(key >>> 0)
                 ?? host.keyState?.(key >>> 0) ?? 0,
         },
 
         /**
-         * BOOL GetKeyboardState(PBYTE lpKeyState)
-         *
          * The synchronous state as a 256-byte table, one byte per virtual key:
          * the high bit of a byte says the key is down and the low bit the
          * toggle for CapsLock, NumLock and ScrollLock. The same source
          * GetKeyState reads one key at a time.
          */
         GetKeyboardState: {
-            argBytes: 4,
+            sig: 'BOOL GetKeyboardState(PBYTE lpKeyState)',
             /** @param {number[]} args */
             handler: ([state])=>{
                 if (wholeAddress(state) === 0)
@@ -6235,14 +6050,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL SetKeyboardState(const BYTE *lpKeyState)
-         *
          * Makes the caller's table the synchronous state: the down bits and
          * the toggle bits in those 256 bytes become what GetKeyState and
          * GetKeyboardState answer from then on.
          */
         SetKeyboardState: {
-            argBytes: 4,
+            sig: 'BOOL SetKeyboardState(const BYTE *lpKeyState)',
             /** @param {number[]} args */
             handler: ([state])=>{
                 if (wholeAddress(state) === 0)
@@ -6258,21 +6071,17 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int GetKeyboardType(int nTypeFlag)
-         *
          * The enhanced 101/102-key keyboard every machine of this era reports:
          * type 4, subtype 0, twelve function keys. Anything else asked is no
          * keyboard property and answers zero, as the real call does.
          */
         GetKeyboardType: {
-            argBytes: 4,
+            sig: 'int GetKeyboardType(int nTypeFlag)',
             /** @param {number[]} args */
             handler: ([flag])=>[4, 0, 12][flag >>> 0] ?? 0,
         },
 
         /**
-         * BOOL RegisterHotKey(HWND hWnd, int id, UINT fsModifiers, UINT vk)
-         *
          * A keystroke a program wants for itself whatever window has the
          * focus -- Alt+Tab to keep it from the task switcher, Ctrl+Alt+Delete
          * where a program owns the screen. The claim lives with the message
@@ -6286,7 +6095,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * naming a window never sees.
          */
         RegisterHotKey: {
-            argBytes: 16,
+            sig: 'BOOL RegisterHotKey(HWND hWnd, int id, UINT fsModifiers, UINT vk)',
             /** @param {number[]} args */
             handler: ([hwnd, id, modifiers, vk])=>{
                 if (!host.queue.registerHotKey(hwnd >>> 0, id | 0, modifiers >>> 0, vk >>> 0))
@@ -6298,9 +6107,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL UnregisterHotKey(HWND hWnd, int id) */
         UnregisterHotKey: {
-            argBytes: 8,
+            sig: 'BOOL UnregisterHotKey(HWND hWnd, int id)',
             /** @param {number[]} args */
             handler: ([hwnd, id])=>{
                 if (!host.queue.unregisterHotKey(hwnd >>> 0, id | 0))
@@ -6313,8 +6121,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * UINT MapVirtualKeyA(UINT uCode, UINT uMapType)
-         *
          * The five translations the one US layout answers for, over the same
          * physical-key table `input`'s router turns a browser key into: a
          * virtual key to its scan code, with or without the E0 prefix, and
@@ -6324,21 +6130,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * one answer for.
          */
         MapVirtualKeyA: {
-            argBytes: 8,
+            sig: 'UINT MapVirtualKeyA(UINT uCode, UINT uMapType)',
             /** @param {number[]} args */
             handler: ([code, mapType])=>mapVirtualKey(code >>> 0, mapType >>> 0),
         },
 
-        /** UINT MapVirtualKeyExA(UINT uCode, UINT uMapType, HKL dwhkl) */
         MapVirtualKeyExA: {
-            argBytes: 12,
+            sig: 'UINT MapVirtualKeyExA(UINT uCode, UINT uMapType, HKL dwhkl)',
             /** @param {number[]} args */
             handler: ([code, mapType])=>mapVirtualKey(code >>> 0, mapType >>> 0),
         },
 
         /**
-         * int GetKeyNameTextA/W(LONG lParam, LPTSTR lpString, int cchSize)
-         *
          * The US layout's name of the key a key message's lParam names -- its
          * scan code, with the extended bit, and bit 25 to say left and right
          * are one -- as a key-binding screen shows it. A key with no name
@@ -6346,29 +6149,33 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          *
          * @param {boolean} wide
          */
-        GetKeyNameTextA: keyNameText(false),
-        GetKeyNameTextW: keyNameText(true),
+        GetKeyNameTextA: signed(
+            'int GetKeyNameTextA(LONG lParam, LPTSTR lpString, '
+                + 'int cchSize)',
+            keyNameText(false)),
+        GetKeyNameTextW: signed(
+            'int GetKeyNameTextW(LONG lParam, LPTSTR lpString, '
+                + 'int cchSize)',
+            keyNameText(true)),
 
         /**
-         * HKL GetKeyboardLayout(DWORD idThread)
-         *
          * The input locale of a thread -- always the same one, this build
          * having exactly one, whichever thread is asked about, 0 included.
          */
         GetKeyboardLayout: {
-            argBytes: 4,
+            sig: 'HKL GetKeyboardLayout(DWORD idThread)',
             handler: ()=>HKL_EN_US,
         },
 
-        /** UINT GetCaretBlinkTime(void): `CARET_BLINK_TIME` until SetCaretBlinkTime sets another. */
+        /** `CARET_BLINK_TIME` until SetCaretBlinkTime sets another. */
         GetCaretBlinkTime: {
-            argBytes: 0,
+            sig: 'UINT GetCaretBlinkTime(void)',
             handler: ()=>caretBlinkTime,
         },
 
-        /** BOOL SetCaretBlinkTime(UINT uMSeconds): INFINITE is a caret that does not blink. */
+        /** INFINITE is a caret that does not blink. */
         SetCaretBlinkTime: {
-            argBytes: 4,
+            sig: 'BOOL SetCaretBlinkTime(UINT uMSeconds)',
             /** @param {number[]} args */
             handler: ([ms])=>{
                 caretBlinkTime = ms >>> 0;
@@ -6376,9 +6183,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** void SetLastErrorEx(DWORD dwErrCode, DWORD dwType): the type is ignored, as since XP. */
+        /** The type is ignored, as since XP. */
         SetLastErrorEx: {
-            argBytes: 8,
+            sig: 'void SetLastErrorEx(DWORD dwErrCode, DWORD dwType)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 host.setLastError?.(code >>> 0);
@@ -6387,13 +6194,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * UINT GetDoubleClickTime(void)
-         *
          * How far apart two clicks may be and still be a double click, in
          * milliseconds: 500 until a program sets another.
          */
         GetDoubleClickTime: {
-            argBytes: 0,
+            sig: 'UINT GetDoubleClickTime(void)',
             handler: ()=>clickTime.value || DOUBLE_CLICK_TIME,
         },
 
@@ -6403,7 +6208,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * test_SPI_SETDOUBLECLICKTIME).
          */
         SetDoubleClickTime: {
-            argBytes: 4,
+            sig: 'BOOL SetDoubleClickTime(UINT uInterval)',
             /** @param {number[]} args */
             handler: ([interval])=>{
                 clickTime.value = interval >>> 0;
@@ -6412,14 +6217,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL SwapMouseButton(BOOL fSwap)
-         *
          * Whether the buttons are swapped, as SPI_SETMOUSEBUTTONSWAP sets it
          * and SM_SWAPBUTTON reads it, answering whether they were; the
          * profile is left as it was.
          */
         SwapMouseButton: {
-            argBytes: 4,
+            sig: 'BOOL SwapMouseButton(BOOL fSwap)',
             /** @param {number[]} args */
             handler: ([swap])=>{
                 const setting = /** @type {{ value: number }} */ (
@@ -6432,32 +6235,27 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL GetKeyboardLayoutNameA(LPSTR pwszKLID)
-         *
          * The active layout's identifier, eight hexadecimal digits: the one
          * layout there is, United States. No buffer is ERROR_NOACCESS.
          */
         GetKeyboardLayoutNameA: {
-            argBytes: 4,
+            sig: 'BOOL GetKeyboardLayoutNameA(LPSTR pwszKLID)',
             /** @param {number[]} args */
             handler: ([into])=>layoutName(into, false),
         },
 
-        /** BOOL GetKeyboardLayoutNameW(LPWSTR pwszKLID) */
         GetKeyboardLayoutNameW: {
-            argBytes: 4,
+            sig: 'BOOL GetKeyboardLayoutNameW(LPWSTR pwszKLID)',
             /** @param {number[]} args */
             handler: ([into])=>layoutName(into, true),
         },
 
         /**
-         * int GetKeyboardLayoutList(int nBuff, HKL *lpList)
-         *
          * The layouts there are -- one -- counted when nBuff is zero and
          * written as far as the buffer goes otherwise.
          */
         GetKeyboardLayoutList: {
-            argBytes: 8,
+            sig: 'int GetKeyboardLayoutList(int nBuff, HKL *lpList)',
             /** @param {number[]} args */
             handler: ([room, list])=>{
                 if ((room | 0) === 0)
@@ -6474,13 +6272,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HKL ActivateKeyboardLayout(HKL hkl, UINT Flags)
-         *
          * The layout active until now, when the one asked for is the one
          * there is or the next or previous of the list, which is the same.
          */
         ActivateKeyboardLayout: {
-            argBytes: 8,
+            sig: 'HKL ActivateKeyboardLayout(HKL hkl, UINT Flags)',
             /** @param {number[]} args */
             handler: ([layout])=>{
                 const HKL_PREV = 0;
@@ -6496,46 +6292,37 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HKL LoadKeyboardLayoutA(LPCSTR pwszKLID, UINT Flags)
-         *
          * The layout of that identifier, which is the one layout there is:
          * any other falls back to the system's default, as documented for a
          * layout that cannot be had.
          */
         LoadKeyboardLayoutA: {
-            argBytes: 8,
+            sig: 'HKL LoadKeyboardLayoutA(LPCSTR pwszKLID, UINT Flags)',
             handler: ()=>HKL_EN_US,
         },
 
-        /** HKL LoadKeyboardLayoutW(LPCWSTR pwszKLID, UINT Flags) */
         LoadKeyboardLayoutW: {
-            argBytes: 8,
+            sig: 'HKL LoadKeyboardLayoutW(LPCWSTR pwszKLID, UINT Flags)',
             handler: ()=>HKL_EN_US,
         },
 
         /**
-         * HKL LoadKeyboardLayoutEx(HKL hklUnload, LPCWSTR pwszKLID, UINT Flags)
-         *
          * LoadKeyboardLayoutW in the place of a layout already loaded: with
          * none named to replace there is nothing to load into, and NULL.
          */
         LoadKeyboardLayoutEx: {
-            argBytes: 12,
+            sig: 'HKL LoadKeyboardLayoutEx(HKL hklUnload, LPCWSTR pwszKLID, UINT Flags)',
             /** @param {number[]} args */
             handler: ([unload])=>((unload >>> 0) === 0 ? 0 : HKL_EN_US),
         },
 
-        /** BOOL UnloadKeyboardLayout(HKL hkl) */
         UnloadKeyboardLayout: {
-            argBytes: 4,
+            sig: 'BOOL UnloadKeyboardLayout(HKL hkl)',
             /** @param {number[]} args */
             handler: ([layout])=>((layout >>> 0) === HKL_EN_US ? 1 : 0),
         },
 
         /**
-         * int ToUnicode(UINT wVirtKey, UINT wScanCode, const BYTE *lpKeyState,
-         *     LPWSTR pwszBuff, int cchBuff, UINT wFlags)
-         *
          * The character a virtual key produces under a caller-supplied key
          * state, one UTF-16 code unit written to the buffer: 1 when there is
          * one, 0 when the key names none (an arrow, a function key) or the
@@ -6543,69 +6330,56 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * so neither -1 nor a count above 1 is ever answered.
          */
         ToUnicode: {
-            argBytes: 24,
+            sig: 'int ToUnicode(UINT wVirtKey, UINT wScanCode, const BYTE *lpKeyState, '
+                + 'LPWSTR pwszBuff, int cchBuff, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([vk, scan, keyState, buffer, count])=>
                 translateKey(vk, scan, keyState, buffer, count, 2),
         },
 
-        /**
-         * int ToUnicodeEx(UINT wVirtKey, UINT wScanCode, const BYTE *lpKeyState,
-         *     LPWSTR pwszBuff, int cchBuff, UINT wFlags, HKL dwhkl)
-         */
         ToUnicodeEx: {
-            argBytes: 28,
+            sig: 'int ToUnicodeEx(UINT wVirtKey, UINT wScanCode, const BYTE *lpKeyState, '
+                + 'LPWSTR pwszBuff, int cchBuff, UINT wFlags, HKL dwhkl)',
             /** @param {number[]} args */
             handler: ([vk, scan, keyState, buffer, count])=>
                 translateKey(vk, scan, keyState, buffer, count, 2),
         },
 
-        /**
-         * int ToAscii(UINT uVirtKey, UINT uScanCode, const BYTE *lpKeyState,
-         *     LPWORD lpChar, UINT uFlags)
-         *
-         * ToUnicode's answer in the ANSI code page, written into a WORD.
-         */
+        /** ToUnicode's answer in the ANSI code page, written into a WORD. */
         ToAscii: {
-            argBytes: 20,
+            sig: 'int ToAscii(UINT uVirtKey, UINT uScanCode, const BYTE *lpKeyState, '
+                + 'LPWORD lpChar, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([vk, scan, keyState, buffer])=>
                 translateKey(vk, scan, keyState, buffer, 1, 1),
         },
 
-        /**
-         * int ToAsciiEx(UINT uVirtKey, UINT uScanCode, const BYTE *lpKeyState,
-         *     LPWORD lpChar, UINT uFlags, HKL dwhkl)
-         */
         ToAsciiEx: {
-            argBytes: 24,
+            sig: 'int ToAsciiEx(UINT uVirtKey, UINT uScanCode, const BYTE *lpKeyState, '
+                + 'LPWORD lpChar, UINT uFlags, HKL dwhkl)',
             /** @param {number[]} args */
             handler: ([vk, scan, keyState, buffer])=>
                 translateKey(vk, scan, keyState, buffer, 1, 1),
         },
 
         /**
-         * SHORT VkKeyScanA(CHAR ch)
-         *
          * The key that types a character and the shift state it needs: the
          * virtual key in the low byte, 1 for shift and 2 for control in the
          * high, -1 when no key on the layout types it.
          */
         VkKeyScanA: {
-            argBytes: 4,
+            sig: 'SHORT VkKeyScanA(CHAR ch)',
             /** @param {number[]} args */
             handler: ([character])=>keyForCharacter(character & 0xff) ?? 0xffff,
         },
 
         /**
-         * DWORD OemKeyScan(WORD wOemChar)
-         *
          * The scan code that types an OEM character in the low word and the
          * shift state VkKeyScan gives it in the high, or -1 when no key types
          * it. Only the low byte names the character.
          */
         OemKeyScan: {
-            argBytes: 4,
+            sig: 'DWORD OemKeyScan(WORD wOemChar)',
             /** @param {number[]} args */
             handler: ([oem])=>{
                 const character = decodeOem(Uint8Array.of(oem & 0xff)).charCodeAt(0);
@@ -6616,63 +6390,54 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** SHORT VkKeyScanW(WCHAR ch) */
         VkKeyScanW: {
-            argBytes: 4,
+            sig: 'SHORT VkKeyScanW(WCHAR ch)',
             /** @param {number[]} args */
             handler: ([character])=>keyForCharacter(character & 0xffff) ?? 0xffff,
         },
 
-        /** SHORT VkKeyScanExA(CHAR ch, HKL dwhkl) */
         VkKeyScanExA: {
-            argBytes: 8,
+            sig: 'SHORT VkKeyScanExA(CHAR ch, HKL dwhkl)',
             /** @param {number[]} args */
             handler: ([character])=>keyForCharacter(character & 0xff) ?? 0xffff,
         },
 
-        /** SHORT VkKeyScanExW(WCHAR ch, HKL dwhkl) */
         VkKeyScanExW: {
-            argBytes: 8,
+            sig: 'SHORT VkKeyScanExW(WCHAR ch, HKL dwhkl)',
             /** @param {number[]} args */
             handler: ([character])=>keyForCharacter(character & 0xffff) ?? 0xffff,
         },
 
-        /** UINT MapVirtualKeyW(UINT uCode, UINT uMapType) */
         MapVirtualKeyW: {
-            argBytes: 8,
+            sig: 'UINT MapVirtualKeyW(UINT uCode, UINT uMapType)',
             /** @param {number[]} args */
             handler: ([code, mapType])=>mapVirtualKey(code >>> 0, mapType >>> 0),
         },
 
-        /** UINT MapVirtualKeyExW(UINT uCode, UINT uMapType, HKL dwhkl) */
         MapVirtualKeyExW: {
-            argBytes: 12,
+            sig: 'UINT MapVirtualKeyExW(UINT uCode, UINT uMapType, HKL dwhkl)',
             /** @param {number[]} args */
             handler: ([code, mapType])=>mapVirtualKey(code >>> 0, mapType >>> 0),
         },
 
         /**
-         * HWND SetCapture(HWND hWnd)
-         *
          * The captured window lives beside ReleaseCapture rather than inside
          * this entry, because the two are a pair: a release that does not clear
          * what was set leaves a program believing it still has the mouse.
          */
         SetCapture: {
-            argBytes: 4,
+            sig: 'HWND SetCapture(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>host.setCapture(hwnd >>> 0),
         },
 
-        /** HWND GetCapture(void) */
         GetCapture: {
-            argBytes: 0,
+            sig: 'HWND GetCapture(void)',
             handler: ()=>host.capture(),
         },
 
-        /** BOOL ReleaseCapture(void) */
         ReleaseCapture: {
-            argBytes: 0,
+            sig: 'BOOL ReleaseCapture(void)',
             handler: ()=>{
                 host.releaseCapture();
                 return 1;
@@ -6680,8 +6445,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL DragDetect(HWND hwnd, POINT pt)
-         *
          * With the left button down, the mouse is captured and its messages
          * taken until the button comes up -- no drag -- or it moves out of
          * the drag rectangle round the point, which is in the window's client
@@ -6689,8 +6452,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * says: a drag. With the button up there is nothing to detect.
          */
         DragDetect: {
-            argBytes: 12,
-            quadwords: [1],
+            sig: 'BOOL DragDetect(HWND hwnd, POINT pt)',
             /** @param {number[]} args */
             handler: ([hwnd, x, y])=>{
                 const VK_LBUTTON = 0x01;
@@ -6733,9 +6495,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * UINT_PTR SetTimer(HWND hWnd, UINT_PTR nIDEvent, UINT uElapse,
-         *                  TIMERPROC lpTimerFunc)
-         *
          * A program of this era drives itself from here: its message loop
          * blocks in GetMessage and a timer is the only thing that wakes it.
          * Refusing to make one -- which this used to do -- leaves such a
@@ -6749,9 +6508,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * message and never gets past the window it was for.
          */
         SetTimer: {
+            sig: 'UINT_PTR SetTimer(HWND hWnd, UINT_PTR nIDEvent, UINT uElapse, '
+                + 'TIMERPROC lpTimerFunc)',
             returns: 'pointer',
-            argBytes: 16,
-            addresses: [3],
             /** @param {number[]} args */
             handler: args=>{
                 const [hwnd, , elapse, proc] = args;
@@ -6767,16 +6526,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL KillTimer(HWND hWnd, UINT_PTR uIDEvent) */
         KillTimer: {
-            argBytes: 8,
+            sig: 'BOOL KillTimer(HWND hWnd, UINT_PTR uIDEvent)',
             /** @param {number[]} args */
             handler: args=>(host.queue.killTimer(args[0] >>> 0, forwarded(args, 1)) ? 1 : 0),
         },
 
         /**
-         * LRESULT SendMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * Sending means running the window procedure before this returns, which
          * is the bridge's business. The dispatch service the bookkeeping half
          * already holds is exactly that, so this is the one place a message does
@@ -6785,7 +6541,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * the same answer SendDlgItemMessage gives for the same control.
          */
         SendMessageA: {
-            argBytes: 16,
+            sig: 'LRESULT SendMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const wide = wideOf(args, 2, 3, true);
@@ -6795,13 +6551,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LRESULT SendMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * The text a message carries is wide, and reaches an ANSI procedure
          * converted (`unicode.js`).
          */
         SendMessageW: {
-            argBytes: 16,
+            sig: 'LRESULT SendMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const wide = wideOf(args, 2, 3, true);
@@ -6811,16 +6565,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LRESULT SendMessageTimeoutA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam,
-         *   UINT fuFlags, UINT uTimeout, PDWORD_PTR lpdwResult)
-         *
          * The timeout is for a window on another thread that does not answer.
          * Every window here is on the caller's thread, where the send runs
          * the procedure to completion, so the answer is always in time: the
          * result goes out through the pointer and the call reports success.
          */
         SendMessageTimeoutA: {
-            argBytes: 28,
+            sig: 'LRESULT SendMessageTimeoutA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, '
+                + 'UINT fuFlags, UINT uTimeout, PDWORD_PTR lpdwResult)',
             /** @param {number[]} args */
             handler: args=>sendMessageTimeout(args, false),
         },
@@ -6832,9 +6584,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             handler: args=>sendMessageTimeout(args, true),
         },
 
-        /** BOOL IsWindowVisible(HWND hWnd) */
         IsWindowVisible: {
-            argBytes: 4,
+            sig: 'BOOL IsWindowVisible(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -6843,20 +6594,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND GetActiveWindow(void) / HWND GetForegroundWindow(void)
-         *
          * Nothing while the desktop has the activation: it is no window of
          * the program's, as another program's window would not be.
          */
         GetActiveWindow: {
-            argBytes: 0,
+            sig: 'HWND GetActiveWindow(void)',
             handler: ()=>programs(callerHolds(host.active?.() ?? 0)
                 || (host.activeOfThread?.(host.callerThread?.()) ?? 0)),
         },
 
         /**
-         * BOOL GetGUIThreadInfo(DWORD idThread, PGUITHREADINFO pgui)
-         *
          * The GUITHREADINFO of the thread with the input: cbSize, flags, then
          * the active, focus, capture, menu-owner, move-size and caret windows
          * (each a pointer wide) and the caret's rectangle. No menu is tracked
@@ -6864,7 +6611,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * stay zero. A structure whose cbSize is not its size is refused.
          */
         GetGUIThreadInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetGUIThreadInfo(DWORD idThread, PGUITHREADINFO pgui)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 const pointer = host.pointerSize ?? 4;
@@ -6885,13 +6632,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /**
-         * HWND GetForegroundWindow(void)
-         *
-         * The run's: another program's window when another program has it.
-         */
+        /** The run's: another program's window when another program has it. */
         GetForegroundWindow: {
-            argBytes: 0,
+            sig: 'HWND GetForegroundWindow(void)',
             handler: ()=>{
                 const run = host.runForeground?.() ?? 0;
                 return run !== 0 ? run : programs(host.active?.() ?? 0);
@@ -6899,27 +6642,23 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND GetFocus(void)
-         *
          * The window the keyboard goes to, which is a control more often
          * than a top-level window -- and nothing at all until something
          * took it, which is a state a program checks for, or while the
          * desktop has it.
          */
         GetFocus: {
-            argBytes: 0,
+            sig: 'HWND GetFocus(void)',
             handler: ()=>programs(callerHolds(host.focus?.() ?? 0)),
         },
 
         /**
-         * DWORD GetClassLongA(HWND hWnd, int nIndex)
-         *
          * Class data, not window data: every window of a class reads and writes
          * the same values, which is the whole reason a program reaches for this
          * instead of GetWindowLong.
          */
         GetClassLongA: {
-            argBytes: 8,
+            sig: 'DWORD GetClassLongA(HWND hWnd, int nIndex)',
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const cls = classOfWindow(hwnd);
@@ -6931,28 +6670,26 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         // extra bytes whole, or a field GCLP_ names sign-extended from the
         // dword the class keeps.
         ...host.pointerSize === 8 ? {
-            /** ULONG_PTR GetClassLongPtrA(HWND hWnd, int nIndex) */
             GetClassLongPtrA: {
+                sig: 'ULONG_PTR GetClassLongPtrA(HWND hWnd, int nIndex)',
                 returns: 'pointer',
-                argBytes: 8,
                 /** @param {number[]} args */
                 handler: ([hwnd, index])=>{
                     const cls = classOfWindow(hwnd);
                     return cls ? readClassLongPtr(cls, index) : 0n;
                 },
             },
-            /** ULONG_PTR GetClassLongPtrW(HWND hWnd, int nIndex) */
             GetClassLongPtrW: {
+                sig: 'ULONG_PTR GetClassLongPtrW(HWND hWnd, int nIndex)',
                 returns: 'pointer',
-                argBytes: 8,
                 /** @param {number[]} args */
                 handler: ([hwnd, index])=>{
                     const cls = classOfWindow(hwnd);
                     return cls ? readClassLongPtr(cls, index, true) : 0n;
                 },
             },
-            /** ULONG_PTR SetClassLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong) */
             SetClassLongPtrA: {
+                sig: 'ULONG_PTR SetClassLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
                 argBytes: 16,
                 quadwords: [2],
@@ -6960,8 +6697,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
                     false),
             },
-            /** ULONG_PTR SetClassLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong) */
             SetClassLongPtrW: {
+                sig: 'ULONG_PTR SetClassLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
                 argBytes: 16,
                 quadwords: [2],
@@ -6971,9 +6708,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         } : {},
 
-        /** DWORD SetClassLongA(HWND hWnd, int nIndex, LONG dwNewLong) */
         SetClassLongA: {
-            argBytes: 12,
+            sig: 'DWORD SetClassLongA(HWND hWnd, int nIndex, LONG dwNewLong)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const cls = classOfWindow(hwnd);
@@ -6988,14 +6724,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * WORD GetClassWord(HWND hWnd, int nIndex) / WORD SetClassWord(HWND, int, WORD)
-         *
          * A word of the class's extra bytes, or its atom to read; the atom is
          * the class's name and is not set, ERROR_INVALID_INDEX, and nor is a
          * word past the extra bytes.
          */
         GetClassWord: {
-            argBytes: 8,
+            sig: 'WORD GetClassWord(HWND hWnd, int nIndex)',
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const cls = classOfWindow(hwnd);
@@ -7032,9 +6766,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** DWORD GetClassLongW(HWND hWnd, int nIndex) */
         GetClassLongW: {
-            argBytes: 8,
+            sig: 'DWORD GetClassLongW(HWND hWnd, int nIndex)',
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const cls = classOfWindow(hwnd);
@@ -7042,9 +6775,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** DWORD SetClassLongW(HWND hWnd, int nIndex, LONG dwNewLong) */
         SetClassLongW: {
-            argBytes: 12,
+            sig: 'DWORD SetClassLongW(HWND hWnd, int nIndex, LONG dwNewLong)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const cls = classOfWindow(hwnd);
@@ -7058,48 +6790,42 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** int GetClassNameW(HWND hWnd, LPWSTR lpClassName, int nMaxCount) */
         GetClassNameW: {
-            argBytes: 12,
+            sig: 'int GetClassNameW(HWND hWnd, LPWSTR lpClassName, int nMaxCount)',
             /** @param {number[]} args */
             handler: args=>writeClassName(args, true),
         },
 
-        /** int GetClassNameA(HWND hWnd, LPSTR lpClassName, int nMaxCount) */
         GetClassNameA: {
-            argBytes: 12,
+            sig: 'int GetClassNameA(HWND hWnd, LPSTR lpClassName, int nMaxCount)',
             /** @param {number[]} args */
             handler: args=>writeClassName(args, false),
         },
 
         /**
-         * UINT RealGetWindowClassA/W(HWND, LPSTR/LPWSTR, UINT)
-         *
          * The built-in class a window's messages were handled by - a
          * superclass of Button answers Button once Button's procedure has seen
          * the message that marks it (windows.js `REAL_CLASSES`) - else the
          * class it was made of.
          */
         RealGetWindowClassA: {
-            argBytes: 12,
+            sig: 'UINT RealGetWindowClassA/W(HWND, LPSTR/LPWSTR, UINT)',
             /** @param {number[]} args */
             handler: args=>writeClassName(args, false, true),
         },
         RealGetWindowClassW: {
-            argBytes: 12,
+            sig: 'UINT RealGetWindowClassA/W(HWND, LPSTR/LPWSTR, UINT)',
             /** @param {number[]} args */
             handler: args=>writeClassName(args, true, true),
         },
 
         /**
-         * BOOL EnableWindow(HWND hWnd, BOOL bEnable)
-         *
          * The return is the state it *found*, and it is true when the window was
          * already disabled -- the opposite way round from what the argument
          * means, which is the classic way to read this backwards.
          */
         EnableWindow: {
-            argBytes: 8,
+            sig: 'BOOL EnableWindow(HWND hWnd, BOOL bEnable)',
             /** @param {number[]} args */
             handler: ([hwnd, enable])=>{
                 const record = live(hwnd);
@@ -7133,8 +6859,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND SetActiveWindow(HWND hWnd)
-         *
          * As win.c test_SetActiveWindow finds it: a handle that names no
          * window is ERROR_INVALID_WINDOW_HANDLE; a child changes nothing and
          * answers the active window; the desktop and another thread's window
@@ -7145,7 +6869,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * thread's own active one and leaves the foreground where it is.
          */
         SetActiveWindow: {
-            argBytes: 4,
+            sig: 'HWND SetActiveWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const previous = programs(host.active?.() ?? 0);
@@ -7180,9 +6904,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL SetForegroundWindow(HWND hWnd) */
         SetForegroundWindow: {
-            argBytes: 4,
+            sig: 'BOOL SetForegroundWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -7199,8 +6922,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL AllowSetForegroundWindow(DWORD dwProcessId)
-         *
          * Lends the caller's right to set the foreground to another process,
          * or to all of them for ASFW_ANY. It fails only for a caller that has
          * no such right, and here every SetForegroundWindow succeeds, so every
@@ -7209,7 +6930,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * a host that cannot leaves every id accepted.
          */
         AllowSetForegroundWindow: {
-            argBytes: 4,
+            sig: 'BOOL AllowSetForegroundWindow(DWORD dwProcessId)',
             /** @param {number[]} args */
             handler: ([processId])=>{
                 const id = wholeAddress(processId);
@@ -7225,34 +6946,30 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         /**
          * int LookupIconIdFromDirectory(PBYTE presbits, BOOL fIcon) and
-         * int LookupIconIdFromDirectoryEx(PBYTE presbits, BOOL fIcon,
-         *     int cxDesired, int cyDesired, UINT Flags)
-         *
          * The id of the image an RT_GROUP_ICON or RT_GROUP_CURSOR directory
          * offers at the size asked for (the system's icon or cursor size for
          * zero), the deepest of those; its first image where none is that
          * size, as LoadIcon chooses (`groupImageId`). Zero for no directory.
          */
         LookupIconIdFromDirectory: {
-            argBytes: 8,
+            sig: 'int LookupIconIdFromDirectory(PBYTE presbits, BOOL fIcon)',
             /** @param {number[]} args */
             handler: ([bits, icon])=>lookupIconId(bits, icon, 0),
         },
         LookupIconIdFromDirectoryEx: {
-            argBytes: 20,
+            sig: 'int LookupIconIdFromDirectoryEx(PBYTE presbits, BOOL fIcon, int cxDesired, '
+                + 'int cyDesired, UINT Flags)',
             /** @param {number[]} args */
             handler: ([bits, icon, width])=>lookupIconId(bits, icon, width | 0),
         },
 
         /**
-         * BOOL LockSetForegroundWindow(UINT uLockCode)
-         *
          * Keeps other processes from taking the foreground (LSFW_LOCK), or
          * lets them again (LSFW_UNLOCK). Nothing here takes it from a program,
          * so the lock holds nothing to hold; any other code is refused.
          */
         LockSetForegroundWindow: {
-            argBytes: 4,
+            sig: 'BOOL LockSetForegroundWindow(UINT uLockCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 if ((code >>> 0) !== 1 && (code >>> 0) !== 2)
@@ -7265,8 +6982,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL AnimateWindow(HWND hWnd, DWORD dwTime, DWORD dwFlags)
-         *
          * The effect is not played: the window reaches the state the
          * animation ends in at once rather than after dwTime, hidden for
          * AW_HIDE and otherwise shown, activated only for AW_ACTIVATE --
@@ -7280,7 +6995,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * ERROR_SUCCESS, as documented.
          */
         AnimateWindow: {
-            argBytes: 12,
+            sig: 'BOOL AnimateWindow(HWND hWnd, DWORD dwTime, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hwnd, , flags])=>{
                 const record = live(hwnd);
@@ -7323,20 +7038,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * void DisableProcessWindowsGhosting(void)
-         *
          * Ghosting puts a stand-in frame over a window whose thread has
          * stopped reading its messages. No window is ghosted here, so there
          * is nothing to turn off.
          */
         DisableProcessWindowsGhosting: {
-            argBytes: 0,
+            sig: 'void DisableProcessWindowsGhosting(void)',
             handler: ()=>0,
         },
 
         /**
-         * BOOL WINNLSEnableIME(HWND hWnd, BOOL fEnable)
-         *
          * Turns the input method on or off and answers the state it found.
          * The call belongs to the Japanese and Korean systems' input methods
          * and does nothing elsewhere; this system is en-US and has no input
@@ -7344,20 +7055,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * off and the answer FALSE whatever is asked.
          */
         WINNLSEnableIME: {
-            argBytes: 8,
+            sig: 'BOOL WINNLSEnableIME(HWND hWnd, BOOL fEnable)',
             handler: ()=>0,
         },
 
         /**
-         * HWND FindWindowExA(HWND hWndParent, HWND hWndChildAfter,
-         *                   LPCSTR lpszClass, LPCSTR lpszWindow)
-         *
          * A null class or title matches anything, which is what makes this a
          * search rather than a lookup -- and hWndChildAfter is what lets a
          * caller walk every match instead of finding the first one for ever.
          */
         FindWindowExA: {
-            argBytes: 16,
+            sig: 'HWND FindWindowExA(HWND hWndParent, HWND hWndChildAfter, LPCSTR lpszClass, '
+                + 'LPCSTR lpszWindow)',
             /** @param {number[]} args */
             handler: ([parent, after, className, windowName])=>{
                 const wanted = wholeAddress(className) === 0
@@ -7384,14 +7093,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * HWND GetTopWindow(HWND hWnd)
-         *
          * A null window asks about the desktop's children, which are the
          * top-level windows -- the same thing GetWindow's GW_CHILD would answer
          * for a window that has no parent.
          */
         GetTopWindow: {
-            argBytes: 4,
+            sig: 'HWND GetTopWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 if ((hwnd >>> 0) !== 0 && !live(hwnd))
@@ -7403,28 +7110,24 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int GetWindowTextLengthA(HWND hWnd)
-         *
          * Without the terminator, unlike the buffer size GetWindowTextA takes --
          * a caller allocates this plus one, and a length that included the
          * terminator would have it allocate one too many for ever.
          */
         GetWindowTextLengthA: {
-            argBytes: 4,
+            sig: 'int GetWindowTextLengthA(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ?? elsewhere(hwnd))?.title.length ?? 0,
         },
 
         /** int GetWindowTextLengthW(HWND hWnd), in UTF-16 units. */
         GetWindowTextLengthW: {
-            argBytes: 4,
+            sig: 'int GetWindowTextLengthW(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ?? elsewhere(hwnd))?.title.length ?? 0,
         },
 
         /**
-         * DWORD GetWindowThreadProcessId(HWND hWnd, LPDWORD lpdwProcessId)
-         *
          * The process reported has to be the one GetCurrentProcessId reports,
          * or a program comparing the two decides its own window belongs to
          * somebody else. The thread is the one that created the window -- the
@@ -7432,7 +7135,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * made where no thread was named, the one asking.
          */
         GetWindowThreadProcessId: {
-            argBytes: 8,
+            sig: 'DWORD GetWindowThreadProcessId(HWND hWnd, LPDWORD lpdwProcessId)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
@@ -7462,17 +7165,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         /**
          * The rectangle helpers: arithmetic over the caller's own memory, each
          * refusing a null pointer with FALSE rather than faulting inside.
-         *
-         * BOOL SetRect(LPRECT, int xLeft, int yTop, int xRight, int yBottom)
-         * BOOL SetRectEmpty(LPRECT)
-         * BOOL CopyRect(LPRECT lprcDst, const RECT *lprcSrc)
-         * BOOL EqualRect(const RECT *, const RECT *)
-         * BOOL OffsetRect(LPRECT, int dx, int dy)
-         * BOOL InflateRect(LPRECT, int dx, int dy)
-         * BOOL PtInRect(const RECT *, POINT pt)
          */
         SetRect: {
-            argBytes: 20,
+            sig: 'BOOL SetRect(LPRECT, int xLeft, int yTop, int xRight, int yBottom)',
             /** @param {number[]} args */
             handler: ([out, left, top, right, bottom])=>{
                 if (wholeAddress(out) === 0)
@@ -7487,7 +7182,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         SetRectEmpty: {
-            argBytes: 4,
+            sig: 'BOOL SetRectEmpty(LPRECT)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -7500,7 +7195,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         CopyRect: {
-            argBytes: 8,
+            sig: 'BOOL CopyRect(LPRECT lprcDst, const RECT *lprcSrc)',
             /** @param {number[]} args */
             handler: ([out, source])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(source) === 0)
@@ -7513,7 +7208,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         EqualRect: {
-            argBytes: 8,
+            sig: 'BOOL EqualRect(const RECT *, const RECT *)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 if (wholeAddress(first) === 0 || wholeAddress(second) === 0)
@@ -7528,7 +7223,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         OffsetRect: {
-            argBytes: 12,
+            sig: 'BOOL OffsetRect(LPRECT, int dx, int dy)',
             /** @param {number[]} args */
             handler: ([rect, dx, dy])=>{
                 if (wholeAddress(rect) === 0)
@@ -7545,7 +7240,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         InflateRect: {
-            argBytes: 12,
+            sig: 'BOOL InflateRect(LPRECT, int dx, int dy)',
             /** @param {number[]} args */
             handler: ([rect, dx, dy])=>{
                 if (wholeAddress(rect) === 0)
@@ -7563,7 +7258,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         /** The POINT is passed by value: two words on the stack. */
         PtInRect: {
-            argBytes: 12,
+            sig: 'BOOL PtInRect(const RECT *, POINT pt)',
             /** @param {number[]} args */
             handler: ([rect, x, y])=>{
                 if (wholeAddress(rect) === 0)
@@ -7578,14 +7273,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LONG GetMessageTime(VOID) and DWORD GetMessagePos(VOID)
-         *
          * About the message most recently taken off this thread's queue. A
          * framework reads both from inside a handler to date the event it is
          * handling; before the first message there is nothing to date.
          */
         GetMessageTime: {
-            argBytes: 0,
+            sig: 'LONG GetMessageTime(VOID)',
             handler: ()=>host.queue.last?.()?.time ?? 0,
         },
 
@@ -7598,14 +7291,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LPARAM GetMessageExtraInfo(VOID) and LPARAM SetMessageExtraInfo(LPARAM)
-         *
          * The thread's extra message information: what a program set, read
          * back until it sets another, the setter answering with the value it
          * replaced. No input here carries any of its own.
          */
         GetMessageExtraInfo: {
-            argBytes: 0,
+            sig: 'LPARAM GetMessageExtraInfo(VOID)',
             handler: ()=>messageExtraInfo,
         },
 
@@ -7620,15 +7311,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL IntersectRect(LPRECT lprcDst, const RECT *lprcSrc1,
-         *                   const RECT *lprcSrc2)
-         *
          * An empty intersection writes an empty rectangle as well as answering
          * FALSE: a caller that ignores the return and reads the destination
          * must not find one of the sources still in it.
          */
         IntersectRect: {
-            argBytes: 12,
+            sig: 'BOOL IntersectRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)',
             /** @param {number[]} args */
             handler: ([out, first, second])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(first) === 0
@@ -7651,9 +7339,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL IsRectEmpty(const RECT *lprc): no area, or no rectangle at all. */
+        /** No area, or no rectangle at all. */
         IsRectEmpty: {
-            argBytes: 4,
+            sig: 'BOOL IsRectEmpty(const RECT *lprc)',
             /** @param {number[]} args */
             handler: ([rect])=>{
                 if (wholeAddress(rect) === 0)
@@ -7666,22 +7354,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * BOOL UnionRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)
-         *
          * An empty source adds nothing: the union of one empty rectangle and
          * another is the other, and of two empty ones an empty rectangle and
          * FALSE.
          */
         /**
-         * BOOL SubtractRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)
-         *
          * The first rectangle less the second, when what is left is still a
          * rectangle: the second has to cover the first right across one way
          * and reach one of its edges the other. Otherwise the first is
          * answered whole. The answer is whether anything is left.
          */
         SubtractRect: {
-            argBytes: 12,
+            sig: 'BOOL SubtractRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)',
             /** @param {number[]} args */
             handler: ([out, first, second])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(first) === 0
@@ -7734,7 +7418,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         UnionRect: {
-            argBytes: 12,
+            sig: 'BOOL UnionRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2)',
             /** @param {number[]} args */
             handler: ([out, first, second])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(first) === 0
@@ -7762,44 +7446,36 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * LRESULT CallWindowProcA(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg,
-         *                        WPARAM wParam, LPARAM lParam)
-         *
          * Subclassing: a program has replaced a window procedure and calls the
          * one it replaced through this. It goes through the same dispatch every
          * other call into guest code goes through, so the bridge suspends this
          * call until the procedure returns.
          */
         CallWindowProcA: {
-            argBytes: 20,
-            addresses: [0],
+            sig: 'LRESULT CallWindowProcA(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>callWindowProc(args, false),
         },
 
         /**
-         * LRESULT CallWindowProcW(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg,
-         *                        WPARAM wParam, LPARAM lParam)
-         *
          * The message is wide; a procedure on this side has it converted, and
          * a program's own is handed it as it came.
          */
         CallWindowProcW: {
-            argBytes: 20,
-            addresses: [0],
+            sig: 'LRESULT CallWindowProcW(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>callWindowProc(args, true),
         },
 
         /**
-         * HWND SetFocus(HWND hWnd)
-         *
          * The window that loses the focus and the one that gains it are
          * both told, which means running their procedures before this
          * returns; the answer is the window that had it.
          */
         SetFocus: {
-            argBytes: 4,
+            sig: 'HWND SetFocus(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 if ((hwnd >>> 0) !== 0 && !live(hwnd))

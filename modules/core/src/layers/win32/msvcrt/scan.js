@@ -25,6 +25,7 @@ import { scanInteger, scanFloat, scanStandardDecimal } from './convert.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How many stack slots a variadic function reads past its fixed arguments.
@@ -710,7 +711,9 @@ export function createScanFunctions(host){
 
     return {
         /** int sscanf(const char *buffer, const char *format, ...) */
-        sscanf: scanf(2, args=>narrowAt(args[0])),
+        sscanf: signed(
+            'int sscanf(const char *buffer, const char *format, ...)',
+            scanf(2, args=>narrowAt(args[0]))),
 
         /**
          * int _snscanf(const char *buffer, size_t count, const char *format, ...)
@@ -718,10 +721,15 @@ export function createScanFunctions(host){
          * The count bounds the input rather than the output, so a buffer that
          * is not terminated at all is still safe to read from.
          */
-        _snscanf: scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0)),
+        _snscanf: signed(
+            'int _snscanf(const char *buffer, size_t count, '
+                + 'const char *format, ...)',
+            scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0))),
 
         /** int sscanf_s(const char *buffer, const char *format, ...) */
-        sscanf_s: scanf(2, args=>narrowAt(args[0]), narrowAt, false, true),
+        sscanf_s: signed(
+            'int sscanf_s(const char *buffer, const char *format, ...)',
+            scanf(2, args=>narrowAt(args[0]), narrowAt, false, true)),
 
         [KERNEL_SCAN]: scanf(2, args=>narrowAt(args[0]), narrowAt, false, false, false,
             false),
@@ -729,10 +737,17 @@ export function createScanFunctions(host){
         // The universal runtime's string scans (`runScan`'s `standard`), the
         // count bounding the input or not, secure or not.
         [STANDARD_SCAN]: {
-            sscanf: scanf(2, args=>narrowAt(args[0]), narrowAt, false, false, true),
-            sscanf_s: scanf(2, args=>narrowAt(args[0]), narrowAt, false, true, true),
-            _snscanf: scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
-                false, false, true),
+            sscanf: signed(
+                'int sscanf(const char *buffer, const char *format, ...)',
+                scanf(2, args=>narrowAt(args[0]), narrowAt, false, false, true)),
+            sscanf_s: signed(
+                'int sscanf_s(const char *buffer, const char *format, ...)',
+                scanf(2, args=>narrowAt(args[0]), narrowAt, false, true, true)),
+            _snscanf: signed(
+                'int _snscanf(const char *buffer, size_t count, '
+                    + 'const char *format, ...)',
+                scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
+                    false, false, true)),
             _snscanf_s: scanf(3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
                 false, true, true),
         },
@@ -742,9 +757,13 @@ export function createScanFunctions(host){
          *
          * %s and %c store wide text here, %S, %C and an h narrow.
          */
-        swscanf: scanf(2, args=>unitsAt(args[0]), unitsAt, true),
+        swscanf: signed(
+            'int swscanf(const wchar_t *buffer, const wchar_t *format, ...)',
+            scanf(2, args=>unitsAt(args[0]), unitsAt, true)),
 
         /** int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...) */
-        swscanf_s: scanf(2, args=>unitsAt(args[0]), unitsAt, true, true),
+        swscanf_s: signed(
+            'int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...)',
+            scanf(2, args=>unitsAt(args[0]), unitsAt, true, true)),
     };
 }

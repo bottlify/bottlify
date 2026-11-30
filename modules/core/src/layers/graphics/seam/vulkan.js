@@ -51,7 +51,7 @@ import { wholeAddress } from '../../../system/address.js';
 
 /**
  * @typedef {Object} GuestBuilder
- * @property {(label: string, trap: { argBytes: number,
+ * @property {(label: string, trap: { argBytes?: number, sig?: string,
  *            handler: (args: number[]) => number }) => number} register
  */
 
@@ -106,7 +106,7 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
         },
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */
     const table = {};
     for (const [name, abi] of Object.entries(COMMANDS))
     {
@@ -133,7 +133,7 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
         }
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number,
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number,
      *                          guest: (builder: GuestBuilder) => number }>} */
     const library = {};
     for (const [name, entry] of Object.entries(table))

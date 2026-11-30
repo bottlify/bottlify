@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createThreadPool, poolLoopCode } from './pool.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const PARKED = Object.freeze({ parked: true });
 const RUN = 0x10000;
@@ -32,7 +33,7 @@ function machine(given = {}){
     /** @type {any} */
     let current = { name: 'main' };
     const main = current;
-    /** @type {Record<string, { argBytes: number, handler: Function }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */
     const traps = {};
     /** @type {any[]} */
     const created = [];
@@ -245,7 +246,7 @@ test('QueueUserWorkItem hands its routine and its context to a pool thread', ()=
     // An OpenMP runtime's workers: each item an ordinary call on a pool
     // thread, handed nothing but its context.
     const m = machine();
-    assert.equal(m.fns.QueueUserWorkItem.argBytes, 12);
+    assert.equal(argBytesOf(m.fns.QueueUserWorkItem), 12);
     assert.equal(m.fns.QueueUserWorkItem.handler([0x402000, 0xcafe, 0]), 1);
     assert.equal(m.created.length, 1, 'a thread for it');
     assert.equal(m.ask(m.created[0]), RUN);
@@ -494,7 +495,7 @@ function waitMachine({ divergence } = {}){
     let now = 0;
     /** @type {any} */
     let current = { name: 'main' };
-    /** @type {Record<string, { argBytes: number, handler: Function }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */
     const traps = {};
     /** @type {any[]} */
     const created = [];

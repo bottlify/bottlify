@@ -14,6 +14,7 @@ import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
 import { PROCESS_VM_OPERATION } from './process-target.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -603,10 +604,6 @@ export function createMappingFunctions(host){
     };
 
     /**
-     * HANDLE CreateFileMappingA/W(HANDLE hFile, LPSECURITY_ATTRIBUTES,
-     *   DWORD flProtect, DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow,
-     *   LPCSTR/LPCWSTR lpName)
-     *
      * Nothing is read here for a fresh mapping. A mapping is a description of
      * what a later view would hold; the bytes move when MapViewOfFile is
      * called, which is also when Windows first touches them.
@@ -691,9 +688,6 @@ export function createMappingFunctions(host){
     });
 
     /**
-     * HANDLE OpenFileMappingA/W(DWORD dwDesiredAccess, BOOL bInheritHandle,
-     *   LPCSTR/LPCWSTR lpName)
-     *
      * A second handle onto a mapping made by name, as a second create would
      * give but without making one: no name is a bad parameter, a name nothing
      * holds is "no such thing", and a name another kind holds is a bad handle.
@@ -751,13 +745,10 @@ export function createMappingFunctions(host){
      * SECTION_QUERY is answered as one with it.
      */
     const natives = {
-        /**
-         * NTSTATUS NtCreateSection(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *   PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection,
-         *   ULONG AllocationAttributes, HANDLE FileHandle)
-         */
         NtCreateSection: {
-            argBytes: 28,
+            sig: 'NTSTATUS NtCreateSection(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection, '
+                + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, , attributes, maximum, page, flags, file])=>{
                 if ((out >>> 0) === 0)
@@ -789,9 +780,6 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * NTSTATUS NtOpenSection(PHANDLE SectionHandle, ACCESS_MASK,
-         *   POBJECT_ATTRIBUTES ObjectAttributes)
-         *
          * A section made by name, as OpenFileMapping finds one: the name is
          * walked through the object namespace (`object-namespace.js`), and a
          * Win32 name found looked up as a Win32 call may have spelt it, bare
@@ -801,7 +789,8 @@ export function createMappingFunctions(host){
          * Service Pack 1.
          */
         NtOpenSection: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenSection(PHANDLE SectionHandle, ACCESS_MASK, '
+                + 'POBJECT_ATTRIBUTES ObjectAttributes)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
                 if (wholeAddress(out) === 0)
@@ -841,15 +830,12 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQuerySection(HANDLE, SECTION_INFORMATION_CLASS, PVOID,
-         *                         SIZE_T Length, PSIZE_T ResultLength)
-         *
          * What a section was made as. An image section's image information
          * is not kept, and is answered as zeros.
          */
         NtQuerySection: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'NTSTATUS NtQuerySection(HANDLE, SECTION_INFORMATION_CLASS, PVOID, '
+                + 'SIZE_T Length, PSIZE_T ResultLength)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, length, returned])=>{
                 const section = sectionOf(handle);
@@ -893,17 +879,14 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * NTSTATUS NtMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle,
-         *   PVOID *BaseAddress, ULONG_PTR ZeroBits, SIZE_T CommitSize,
-         *   PLARGE_INTEGER SectionOffset, PSIZE_T ViewSize, SECTION_INHERIT,
-         *   ULONG AllocationType, ULONG Win32Protect)
-         *
          * MapViewOfFile's view, in this process; one that would reach past
          * the section's end is refused rather than cut short.
          */
         NtMapViewOfSection: {
-            argBytes: 40,
-            sizes: [4],
+            sig: 'NTSTATUS NtMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, '
+                + 'PVOID *BaseAddress, ULONG_PTR ZeroBits, SIZE_T CommitSize, '
+                + 'PLARGE_INTEGER SectionOffset, PSIZE_T ViewSize, SECTION_INHERIT, '
+                + 'ULONG AllocationType, ULONG Win32Protect)',
             /** @param {number[]} args */
             handler: ([handle, process, base, , , offsetAt, sizeAt, , , page])=>{
                 const section = sectionOf(handle);
@@ -954,13 +937,11 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * NTSTATUS NtUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress)
-         *
          * Any address inside a view names it, not only its base. In a child
          * the call is made there, over its own views (`cross-process.js`).
          */
         NtUnmapViewOfSection: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress)',
             /** @param {number[]} args */
             handler: ([process, address])=>{
                 const target = processNamed(process);
@@ -994,23 +975,35 @@ export function createMappingFunctions(host){
     };
 
     const table = {
-        CreateFileMappingA: createFileMapping(false),
-        CreateFileMappingW: { ...createFileMapping(true), natives },
-        OpenFileMappingA: openFileMapping(false),
-        OpenFileMappingW: openFileMapping(true),
+        CreateFileMappingA: signed(
+            'HANDLE CreateFileMappingA(HANDLE hFile, '
+                + 'LPSECURITY_ATTRIBUTES, DWORD flProtect, DWORD dwMaximumSizeHigh, '
+                + 'DWORD dwMaximumSizeLow, LPCSTR/LPCWSTR lpName)',
+            createFileMapping(false)),
+        CreateFileMappingW: {
+            sig: 'HANDLE CreateFileMappingW(HANDLE hFile, '
+                + 'LPSECURITY_ATTRIBUTES, DWORD flProtect, '
+                + 'DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow, '
+                + 'LPCSTR/LPCWSTR lpName)',
+            ...createFileMapping(true), natives,
+        },
+        OpenFileMappingA: signed(
+            'HANDLE OpenFileMappingA(DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, LPCSTR/LPCWSTR lpName)',
+            openFileMapping(false)),
+        OpenFileMappingW: signed(
+            'HANDLE OpenFileMappingW(DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, LPCSTR/LPCWSTR lpName)',
+            openFileMapping(true)),
 
         /**
-         * LPVOID MapViewOfFile(HANDLE hFileMappingObject, DWORD dwDesiredAccess,
-         *   DWORD dwFileOffsetHigh, DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap)
-         *
          * A length of zero means "to the end of the mapping", which for an
          * anonymous mapping is the size it was created with and for a file is
          * whatever is left of it.
          */
         MapViewOfFile: {
-            returns: 'pointer',
-            argBytes: 20,
-            sizes: [4],
+            sig: 'LPVOID MapViewOfFile(HANDLE hFileMappingObject, DWORD dwDesiredAccess, '
+                + 'DWORD dwFileOffsetHigh, DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap)',
             /** @param {number[]} args */
             handler: ([handle, access, offsetHigh, offsetLow, length, base = 0])=>{
                 if (offsetHigh !== 0)
@@ -1196,32 +1189,26 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * LPVOID MapViewOfFileEx(HANDLE, DWORD dwDesiredAccess, DWORD dwFileOffsetHigh,
-         *   DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap, LPVOID lpBaseAddress)
-         *
          * MapViewOfFile with the address the view is to start at: on an
          * allocation granule, else ERROR_MAPPED_ALIGNMENT, and refused with
          * ERROR_INVALID_ADDRESS when any of the range is taken. A null address
          * is anywhere.
          */
         MapViewOfFileEx: {
-            returns: 'pointer',
-            argBytes: 24,
-            sizes: [4],
+            sig: 'LPVOID MapViewOfFileEx(HANDLE, DWORD dwDesiredAccess, DWORD dwFileOffsetHigh, '
+                + 'DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap, LPVOID lpBaseAddress)',
             /** @param {number[]} args */
             handler: args=>table.MapViewOfFile.handler(args),
         },
 
         /**
-         * BOOL UnmapViewOfFile(LPCVOID lpBaseAddress)
-         *
          * Where a writable view's bytes go back to the file. On Windows they are
          * written when the system feels like it and certainly by here; doing it
          * only here is the difference a second reader would notice, and there is
          * no second reader.
          */
         UnmapViewOfFile: {
-            argBytes: 4,
+            sig: 'BOOL UnmapViewOfFile(LPCVOID lpBaseAddress)',
             /** @param {number[]} args */
             handler: ([address])=>{
                 const view = views.get(wholeAddress(address));
@@ -1251,8 +1238,6 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * BOOL FlushViewOfFile(LPCVOID lpBaseAddress, SIZE_T dwNumberOfBytesToFlush)
-         *
          * What UnmapViewOfFile writes back, written back now and the view left
          * in place: from the address to as many bytes on, or to the view's end
          * for none. An address in no view is refused (ERROR_INVALID_PARAMETER,
@@ -1260,8 +1245,7 @@ export function createMappingFunctions(host){
          * cannot be written through, has nothing to write and succeeds.
          */
         FlushViewOfFile: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'BOOL FlushViewOfFile(LPCVOID lpBaseAddress, SIZE_T dwNumberOfBytesToFlush)',
             /** @param {number[]} args */
             handler: ([address, count])=>{
                 const at = wholeAddress(address);
@@ -1286,15 +1270,13 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * BOOL CreatePipe(PHANDLE hReadPipe, PHANDLE hWritePipe,
-         *   LPSECURITY_ATTRIBUTES, DWORD nSize)
-         *
          * The two handles name one queue. The size is advisory even on Windows
          * -- it is a hint about buffering, not a limit a caller can rely on --
          * so nothing here bounds the queue by it.
          */
         CreatePipe: {
-            argBytes: 16,
+            sig: 'BOOL CreatePipe(PHANDLE hReadPipe, PHANDLE hWritePipe, LPSECURITY_ATTRIBUTES, '
+                + 'DWORD nSize)',
             /** @param {number[]} args */
             handler: ([readHandle, writeHandle, attributes, size])=>{
                 if (readHandle === 0 || writeHandle === 0)
@@ -1320,15 +1302,14 @@ export function createMappingFunctions(host){
         },
 
         /**
-         * BOOL PeekNamedPipe(HANDLE hNamedPipe, LPVOID lpBuffer, DWORD nBufferSize,
-         *   LPDWORD lpBytesRead, LPDWORD lpTotalBytesAvail, LPDWORD lpBytesLeftThisMessage)
-         *
          * Looks without consuming, which is the whole point of it: a program
          * calls this to find out whether a read would block before committing to
          * one.
          */
         PeekNamedPipe: {
-            argBytes: 24,
+            sig: 'BOOL PeekNamedPipe(HANDLE hNamedPipe, LPVOID lpBuffer, DWORD nBufferSize, '
+                + 'LPDWORD lpBytesRead, LPDWORD lpTotalBytesAvail, '
+                + 'LPDWORD lpBytesLeftThisMessage)',
             /** @param {number[]} args */
             handler: ([handle, buffer, size, read, available, left])=>{
                 // A named pipe's end is the pipes' to look into.

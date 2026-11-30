@@ -193,23 +193,23 @@ export function createByteStreams(kit, host, attributes, files){
             transfer(object, buffer, length, out, true) },
         { name: 'BeginWrite', argBytes: 20, invoke: noQueue('BeginWrite') },
         { name: 'EndWrite', argBytes: 12, invoke: noQueue('EndWrite') },
-        /** HRESULT Seek(MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD flags, QWORD *current) */
-        { name: 'Seek', argBytes: 24, quadwords: [2],
-            invoke: (object, [origin, low, high, , out])=>{
-                const state = stateOf(object);
-                const offset = BigInt.asIntN(64, kit.wide(low, high));
-                const position = (origin >>> 0) === SEEK_CURRENT ? state.position + offset : offset;
-                if (position < 0n)
-                {
-                    return E_INVALIDARG;
-                }
-                state.position = position;
-                if ((out >>> 0) !== 0)
-                {
-                    putU64(out, position);
-                }
-                return S_OK;
-            } },
+        { sig: 'HRESULT Seek(MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD flags, '
+              + 'QWORD *current)',
+        name: 'Seek', invoke: (object, [origin, low, high, , out])=>{
+            const state = stateOf(object);
+            const offset = BigInt.asIntN(64, kit.wide(low, high));
+            const position = (origin >>> 0) === SEEK_CURRENT ? state.position + offset : offset;
+            if (position < 0n)
+            {
+                return E_INVALIDARG;
+            }
+            state.position = position;
+            if ((out >>> 0) !== 0)
+            {
+                putU64(out, position);
+            }
+            return S_OK;
+        } },
         { name: 'Flush', argBytes: 4, invoke: object=>drive((function* (){
             const ok = yield /** @type {FileCalls} */ (files).flush(stateOf(object).handle);
             return ok ? S_OK : E_ACCESSDENIED;
@@ -230,15 +230,15 @@ export function createByteStreams(kit, host, attributes, files){
     const getService = {
         id: IID_IMFGETSERVICE,
         methods: /** @type {import('../ole32/objects.js').ComMethod[]} */ ([
-            /** HRESULT GetService(REFGUID service, REFIID riid, LPVOID *object) */
-            { name: 'GetService', argBytes: 16, invoke: (object, [, , out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                putU32s(out, [0]);
-                return MF_E_UNSUPPORTED_SERVICE;
-            } },
+            { sig: 'HRESULT GetService(REFGUID service, REFIID riid, LPVOID *object)',
+                name: 'GetService', invoke: (object, [, , out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    putU32s(out, [0]);
+                    return MF_E_UNSUPPORTED_SERVICE;
+                } },
         ]),
     };
 

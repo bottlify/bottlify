@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createProgramFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * A process for the routines: memory for the strings they place, the
@@ -102,7 +103,7 @@ test('a routine reads the process\'s command line, calls as its thread, and free
     assert.deepEqual(Object.keys(table), ['msiexec', 'rundll32', 'regsvr32', 'reg', 'regedit',
         'lodctr',
         'unlodctr', 'notepad', 'winver', 'dxsetup', 'netfxsetup', 'runonce']);
-    assert.equal(table.rundll32.argBytes, 0);
+    assert.equal(argBytesOf(table.rundll32), 0);
     assert.equal(await table.rundll32.handler(), 0);
     assert.deepEqual(host.seen[0], { load: 'x.dll', thread: host.thread },
         'a library call made after an await still answers for the program\'s thread');

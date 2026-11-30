@@ -41,6 +41,7 @@ import {
     STUB_VTBL, factoryClass, readProxyFiles, registerProxyFiles, unregisterProxyFiles,
 } from './proxyfile.js';
 import { wholeAddress } from '../common/pointers.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -108,7 +109,8 @@ const STUBLESS_ENTRY = 0xffffffff;
  * @property {(entry: number, args: number[], thread: unknown) => Promise<number>} call
  *           A stdcall into guest code on `thread`.
  * @property {() => unknown} callerThread  Whose call is being handled.
- * @property {(name: string, fn: { argBytes: number, handler: (args: number[]) => any })
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: (args: number[]) =>
+ *     any })
  *     => number} register  A guest address that runs a host routine.
  * @property {(code: number) => any} raise
  *           RaiseException(code, EXCEPTION_NONCONTINUABLE) from a handler that
@@ -277,7 +279,9 @@ export function createRuntime(host){
         BufferSize: engineCall((call, memory, format)=>ndr.bufferSize(call, memory, format)),
         Marshall: engineCall((call, memory, format)=>ndr.marshall(call, memory, format)),
         Unmarshall: unmarshalCall,
-        Free: engineCall((call, memory, format)=>ndr.free(call, memory, format)),
+        Free: signed(
+            'BOOL Free(LPVOID lpMem)',
+            engineCall((call, memory, format)=>ndr.free(call, memory, format))),
     };
 
     // --- the objects handed out ------------------------------------------------
@@ -287,7 +291,8 @@ export function createRuntime(host){
      * shares it, and each routine finds its object from `this`.
      *
      * @param {string} name
-     * @param {{ name: string, argBytes: number, handler: (args: number[]) => any }[]} methods
+     * @param {{ name: string, argBytes?: number, sig?: string, handler: (args: number[]) => any
+     *     }[]} methods
      */
     const hostVtable = (name, methods)=>{
         let table = 0;
@@ -303,7 +308,7 @@ export function createRuntime(host){
             }
             methods.forEach((method, index)=>w32(made + index * 4,
                 host.register(`${name}::${method.name}`,
-                    { argBytes: method.argBytes, handler: method.handler })));
+                    { argBytes: argBytesOf(method), handler: method.handler })));
             table = made;
             return table;
         };
@@ -652,13 +657,10 @@ export function createRuntime(host){
     };
 
     const exported = {
-        /**
-         * void NdrProxyInitialize(void *This, PRPC_MESSAGE pRpcMsg,
-         *     PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor,
-         *     unsigned int ProcNum)
-         */
         NdrProxyInitialize: {
-            argBytes: 20,
+            sig: 'void NdrProxyInitialize(void *This, PRPC_MESSAGE pRpcMsg, '
+                + 'PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor, '
+                + 'unsigned int ProcNum)',
             /** @param {number[]} args */
             handler: ([proxy, rpc, message, descriptor, procedure])=>{
                 guest.fill(rpc, 0, RPC_MESSAGE.SIZE);
@@ -677,9 +679,8 @@ export function createRuntime(host){
             },
         },
 
-        /** void NdrProxyGetBuffer(void *This, PMIDL_STUB_MESSAGE pStubMsg) */
         NdrProxyGetBuffer: {
-            argBytes: 8,
+            sig: 'void NdrProxyGetBuffer(void *This, PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([proxy, message])=>{
                 const thread = host.callerThread();
@@ -703,9 +704,8 @@ export function createRuntime(host){
             },
         },
 
-        /** void NdrProxySendReceive(void *This, PMIDL_STUB_MESSAGE pStubMsg) */
         NdrProxySendReceive: {
-            argBytes: 8,
+            sig: 'void NdrProxySendReceive(void *This, PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([proxy, message])=>{
                 const thread = host.callerThread();
@@ -737,9 +737,8 @@ export function createRuntime(host){
             },
         },
 
-        /** void NdrProxyFreeBuffer(void *This, PMIDL_STUB_MESSAGE pStubMsg) */
         NdrProxyFreeBuffer: {
-            argBytes: 8,
+            sig: 'void NdrProxyFreeBuffer(void *This, PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([proxy, message])=>{
                 // Called from every proxy's RpcFinally, whether or not a
@@ -760,13 +759,11 @@ export function createRuntime(host){
         },
 
         /**
-         * HRESULT NdrProxyErrorHandler(DWORD dwExceptionCode)
-         *
          * An exception code that is already an HRESULT is the answer; an RPC
          * status is one as a Win32 error.
          */
         NdrProxyErrorHandler: {
-            argBytes: 4,
+            sig: 'HRESULT NdrProxyErrorHandler(DWORD dwExceptionCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 const status = code >>> 0;
@@ -778,12 +775,9 @@ export function createRuntime(host){
             },
         },
 
-        /**
-         * void NdrClearOutParameters(PMIDL_STUB_MESSAGE pStubMsg,
-         *     PFORMAT_STRING pFormat, void *ArgAddr)
-         */
         NdrClearOutParameters: {
-            argBytes: 12,
+            sig: 'void NdrClearOutParameters(PMIDL_STUB_MESSAGE pStubMsg, '
+                + 'PFORMAT_STRING pFormat, void *ArgAddr)',
             /** @param {number[]} args */
             handler: ([message, format, argument])=>{
                 const thread = host.callerThread();
@@ -797,31 +791,24 @@ export function createRuntime(host){
         },
 
         /**
-         * void NdrConvert(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat)
-         * void NdrConvert2(PMIDL_STUB_MESSAGE, PFORMAT_STRING, long NumberParams)
-         *
          * Every buffer here is in the local representation, which needs no
          * conversion; one that is not cannot be read.
          */
         NdrConvert: {
-            argBytes: 8,
+            sig: 'void NdrConvert(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat)',
             /** @param {number[]} args */
             handler: ([message])=>convert(message),
         },
         NdrConvert2: {
-            argBytes: 12,
+            sig: 'void NdrConvert2(PMIDL_STUB_MESSAGE, PFORMAT_STRING, long NumberParams)',
             /** @param {number[]} args */
             handler: ([message])=>convert(message),
         },
 
-        /**
-         * unsigned char *NdrStubInitialize(PRPC_MESSAGE pRpcMsg,
-         *     PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor,
-         *     IRpcChannelBuffer *pRpcChannelBuffer)
-         */
         NdrStubInitialize: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'unsigned char *NdrStubInitialize(PRPC_MESSAGE pRpcMsg, '
+                + 'PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor, '
+                + 'IRpcChannelBuffer *pRpcChannelBuffer)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor, channel])=>{
                 initialize(wholeAddress(message), wholeAddress(rpc), wholeAddress(descriptor),
@@ -834,12 +821,9 @@ export function createRuntime(host){
             },
         },
 
-        /**
-         * void NdrStubGetBuffer(IRpcStubBuffer *This,
-         *     IRpcChannelBuffer *pRpcChannelBuffer, PMIDL_STUB_MESSAGE pStubMsg)
-         */
         NdrStubGetBuffer: {
-            argBytes: 12,
+            sig: 'void NdrStubGetBuffer(IRpcStubBuffer *This, '
+                + 'IRpcChannelBuffer *pRpcChannelBuffer, PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([stub, channel, message])=>{
                 const thread = host.callerThread();
@@ -858,18 +842,15 @@ export function createRuntime(host){
             },
         },
 
-        /** void RpcRaiseException(RPC_STATUS exception) */
         RpcRaiseException: {
-            argBytes: 4,
+            sig: 'void RpcRaiseException(RPC_STATUS exception)',
             /** @param {number[]} args */
             handler: ([code])=>host.raise(code >>> 0),
         },
 
-        /** void *NdrOleAllocate(size_t Size) and void NdrOleFree(void *NodeToFree): task memory. */
+        /** Task memory. */
         NdrOleAllocate: {
-            returns: 'pointer',
-            argBytes: 4,
-            sizes: [0],
+            sig: 'void *NdrOleAllocate(size_t Size)',
             /** @param {number[]} args */
             handler: ([size])=>host.allocate(size >>> 0),
         },
@@ -919,46 +900,43 @@ export function createRuntime(host){
         NdrUserMarshalUnmarshall: family.Unmarshall,
         NdrUserMarshalFree: family.Free,
 
-        /**
-         * void NdrSimpleTypeMarshall(PMIDL_STUB_MESSAGE pStubMsg,
-         *     unsigned char *pMemory, unsigned char FormatChar)
-         * void NdrSimpleTypeUnmarshall(PMIDL_STUB_MESSAGE, unsigned char *, unsigned char)
-         */
-        NdrSimpleTypeMarshall: simpleType('marshall'),
-        NdrSimpleTypeUnmarshall: simpleType('unmarshall'),
+        NdrSimpleTypeMarshall: signed(
+            'void NdrSimpleTypeMarshall(PMIDL_STUB_MESSAGE pStubMsg, '
+                + 'unsigned char *pMemory, unsigned char FormatChar)',
+            simpleType('marshall')),
+        NdrSimpleTypeUnmarshall: signed(
+            'void NdrSimpleTypeUnmarshall(PMIDL_STUB_MESSAGE, '
+                + 'unsigned char *, unsigned char)',
+            simpleType('unmarshall')),
 
         /**
          * The interpreter's entry points, which `-Oi`/`-Oif` code calls in
          * place of generated marshaling. Not implemented: said, and failed.
-         *
-         * CLIENT_CALL_RETURN NdrClientCall2(PMIDL_STUB_DESC, PFORMAT_STRING, ...)
-         * long NdrStubCall2(void *pThis, void *pChannel, PRPC_MESSAGE, DWORD *pdwStubPhase)
          */
         NdrClientCall2: {
+            sig: 'CLIENT_CALL_RETURN NdrClientCall2(PMIDL_STUB_DESC, PFORMAT_STRING, ...)',
             convention: 'cdecl',
-            argBytes: 8,
             handler: ()=>{
                 report('NdrClientCall2: the -Oi/-Oif NDR interpreter is not implemented');
                 return (0x80070000 | RPC_STATUS.S_CANNOT_SUPPORT) | 0;
             },
         },
         NdrStubCall2: {
-            argBytes: 16,
+            sig: 'long NdrStubCall2(void *pThis, void *pChannel, PRPC_MESSAGE, '
+                + 'DWORD *pdwStubPhase)',
             handler: ()=>{
                 report('NdrStubCall2: the -Oi/-Oif NDR interpreter is not implemented');
                 return host.raise(RPC_STATUS.S_CANNOT_SUPPORT);
             },
         },
         /**
-         * void NdrStubForwardingFunction(IRpcStubBuffer *This,
-         *   IRpcChannelBuffer *pChannel, PRPC_MESSAGE pmsg, DWORD *pdwStubPhase)
-         *
          * A delegating stub's entry for a method of its base interface, which
          * passes the call on to the base interface's stub. CreateStub here
          * builds no base stub, so there is nowhere to pass it: said, and raised.
          */
         NdrStubForwardingFunction: {
-            argBytes: 16,
+            sig: 'void NdrStubForwardingFunction(IRpcStubBuffer *This, '
+                + 'IRpcChannelBuffer *pChannel, PRPC_MESSAGE pmsg, DWORD *pdwStubPhase)',
             handler: ()=>{
                 report('NdrStubForwardingFunction: a delegating stub has no base stub to pass'
                     + ' the call to');
@@ -966,31 +944,28 @@ export function createRuntime(host){
             },
         },
 
-        /** HRESULT IUnknown_QueryInterface_Proxy(IUnknown *This, REFIID riid, void **ppv) */
         IUnknown_QueryInterface_Proxy: {
-            argBytes: 12,
+            sig: 'HRESULT IUnknown_QueryInterface_Proxy(IUnknown *This, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([proxy, riid, out])=>callSlot(u32(proxy + PROXY.OUTER),
                 SLOT.QUERY_INTERFACE, [riid, out], host.callerThread()),
         },
-        /** ULONG IUnknown_AddRef_Proxy(IUnknown *This) */
         IUnknown_AddRef_Proxy: {
-            argBytes: 4,
+            sig: 'ULONG IUnknown_AddRef_Proxy(IUnknown *This)',
             /** @param {number[]} args */
             handler: ([proxy])=>callSlot(u32(proxy + PROXY.OUTER), SLOT.ADD_REF, [],
                 host.callerThread()),
         },
-        /** ULONG IUnknown_Release_Proxy(IUnknown *This) */
         IUnknown_Release_Proxy: {
-            argBytes: 4,
+            sig: 'ULONG IUnknown_Release_Proxy(IUnknown *This)',
             /** @param {number[]} args */
             handler: ([proxy])=>callSlot(u32(proxy + PROXY.OUTER), SLOT.RELEASE, [],
                 host.callerThread()),
         },
 
-        /** HRESULT CStdStubBuffer_QueryInterface(IRpcStubBuffer *This, REFIID riid, void **ppv) */
         CStdStubBuffer_QueryInterface: {
-            argBytes: 12,
+            sig: 'HRESULT CStdStubBuffer_QueryInterface(IRpcStubBuffer *This, REFIID riid, '
+                + 'void **ppv)',
             /** @param {number[]} args */
             handler: ([stub, riid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1007,9 +982,8 @@ export function createRuntime(host){
                 return S_OK;
             },
         },
-        /** ULONG CStdStubBuffer_AddRef(IRpcStubBuffer *This) */
         CStdStubBuffer_AddRef: {
-            argBytes: 4,
+            sig: 'ULONG CStdStubBuffer_AddRef(IRpcStubBuffer *This)',
             /** @param {number[]} args */
             handler: ([stub])=>{
                 w32(stub + STUB.REFS, u32(stub + STUB.REFS) + 1);
@@ -1017,40 +991,34 @@ export function createRuntime(host){
             },
         },
         /**
-         * ULONG NdrCStdStubBuffer_Release(IRpcStubBuffer *This, IPSFactoryBuffer *pPSF)
-         * ULONG CStdStubBuffer_Release(IRpcStubBuffer *This)
-         *
          * The DLL's own CStdStubBuffer_Release calls the first with its
          * factory; the second finds the factory in the stub.
          */
         NdrCStdStubBuffer_Release: {
-            argBytes: 8,
+            sig: 'ULONG NdrCStdStubBuffer_Release(IRpcStubBuffer *This, IPSFactoryBuffer *pPSF)',
             /** @param {number[]} args */
             handler: ([stub, factory])=>releaseStub(wholeAddress(stub), wholeAddress(factory),
                 host.callerThread()),
         },
         CStdStubBuffer_Release: {
-            argBytes: 4,
+            sig: 'ULONG CStdStubBuffer_Release(IRpcStubBuffer *This)',
             /** @param {number[]} args */
             handler: ([stub])=>releaseStub(wholeAddress(stub), u32(stub + STUB.FACTORY),
                 host.callerThread()),
         },
         /**
-         * ULONG NdrCStdStubBuffer2_Release(IRpcStubBuffer *This, IPSFactoryBuffer *pPSF)
-         *
          * What the DLL's CStdStubBuffer2_Release calls for an interface whose
          * stub delegates to its base interface's. CreateStub here builds no
          * base stub to delegate to, so the stub is released as any other.
          */
         NdrCStdStubBuffer2_Release: {
-            argBytes: 8,
+            sig: 'ULONG NdrCStdStubBuffer2_Release(IRpcStubBuffer *This, IPSFactoryBuffer *pPSF)',
             /** @param {number[]} args */
             handler: ([stub, factory])=>releaseStub(wholeAddress(stub), wholeAddress(factory),
                 host.callerThread()),
         },
-        /** HRESULT CStdStubBuffer_Connect(IRpcStubBuffer *This, IUnknown *pUnkServer) */
         CStdStubBuffer_Connect: {
-            argBytes: 8,
+            sig: 'HRESULT CStdStubBuffer_Connect(IRpcStubBuffer *This, IUnknown *pUnkServer)',
             /** @param {number[]} args */
             handler: ([stub, server])=>{
                 const thread = host.callerThread();
@@ -1073,9 +1041,8 @@ export function createRuntime(host){
                 });
             },
         },
-        /** void CStdStubBuffer_Disconnect(IRpcStubBuffer *This) */
         CStdStubBuffer_Disconnect: {
-            argBytes: 4,
+            sig: 'void CStdStubBuffer_Disconnect(IRpcStubBuffer *This)',
             /** @param {number[]} args */
             handler: ([stub])=>{
                 const server = u32(stub + STUB.SERVER);
@@ -1085,15 +1052,13 @@ export function createRuntime(host){
             },
         },
         /**
-         * HRESULT CStdStubBuffer_Invoke(IRpcStubBuffer *This,
-         *     RPCOLEMESSAGE *prpcmsg, IRpcChannelBuffer *pRpcChannelBuffer)
-         *
          * The method's stub routine from the DLL's dispatch table, which is
          * indexed by method number: MIDL points it three entries before its
          * first, IUnknown's methods having none.
          */
         CStdStubBuffer_Invoke: {
-            argBytes: 12,
+            sig: 'HRESULT CStdStubBuffer_Invoke(IRpcStubBuffer *This, RPCOLEMESSAGE *prpcmsg, '
+                + 'IRpcChannelBuffer *pRpcChannelBuffer)',
             /** @param {number[]} args */
             handler: ([stub, rpc, channel])=>{
                 const thread = host.callerThread();
@@ -1121,10 +1086,8 @@ export function createRuntime(host){
                 });
             },
         },
-        /** IRpcStubBuffer *CStdStubBuffer_IsIIDSupported(IRpcStubBuffer *This, REFIID riid) */
         CStdStubBuffer_IsIIDSupported: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'IRpcStubBuffer *CStdStubBuffer_IsIIDSupported(IRpcStubBuffer *This, REFIID riid)',
             /** @param {number[]} args */
             handler: ([stub, riid])=>{
                 if (guidAt(riid) !== guidAt(stubIid(stub)))
@@ -1135,15 +1098,15 @@ export function createRuntime(host){
                 return stub;
             },
         },
-        /** ULONG CStdStubBuffer_CountRefs(IRpcStubBuffer *This): the server object it holds. */
+        /** The server object it holds. */
         CStdStubBuffer_CountRefs: {
-            argBytes: 4,
+            sig: 'ULONG CStdStubBuffer_CountRefs(IRpcStubBuffer *This)',
             /** @param {number[]} args */
             handler: ([stub])=>u32(stub + STUB.SERVER) === 0 ? 0 : 1,
         },
-        /** HRESULT CStdStubBuffer_DebugServerQueryInterface(IRpcStubBuffer *This, void **ppv) */
         CStdStubBuffer_DebugServerQueryInterface: {
-            argBytes: 8,
+            sig: 'HRESULT CStdStubBuffer_DebugServerQueryInterface(IRpcStubBuffer *This, '
+                + 'void **ppv)',
             /** @param {number[]} args */
             handler: ([stub, out])=>{
                 const server = u32(stub + STUB.SERVER);
@@ -1154,24 +1117,21 @@ export function createRuntime(host){
                 return server === 0 ? E_UNEXPECTED : S_OK;
             },
         },
-        /** void CStdStubBuffer_DebugServerRelease(IRpcStubBuffer *This, void *pv) */
         CStdStubBuffer_DebugServerRelease: {
-            argBytes: 8,
+            sig: 'void CStdStubBuffer_DebugServerRelease(IRpcStubBuffer *This, void *pv)',
             handler: ()=>0,
         },
 
         /**
-         * HRESULT NdrDllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv,
-         *     const ProxyFileInfo **pProxyFileList, const CLSID *pclsid,
-         *     CStdPSFactoryBuffer *pPSFactoryBuffer)
-         *
          * The factory is the DLL's own CStdPSFactoryBuffer, filled in the
          * first time. It is handed out for the DLL's class, and for the IID
          * of any interface the DLL carries: that is how a DLL built without a
          * class names its factory.
          */
         NdrDllGetClassObject: {
-            argBytes: 24,
+            sig: 'HRESULT NdrDllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv, '
+                + 'const ProxyFileInfo **pProxyFileList, const CLSID *pclsid, '
+                + 'CStdPSFactoryBuffer *pPSFactoryBuffer)',
             /** @param {number[]} args */
             handler: ([rclsid, riid, out, list, pclsid, factory])=>{
                 if (wholeAddress(out) === 0)
@@ -1211,20 +1171,15 @@ export function createRuntime(host){
                 return S_OK;
             },
         },
-        /** HRESULT NdrDllCanUnloadNow(CStdPSFactoryBuffer *pPSFactoryBuffer) */
         NdrDllCanUnloadNow: {
-            argBytes: 4,
+            sig: 'HRESULT NdrDllCanUnloadNow(CStdPSFactoryBuffer *pPSFactoryBuffer)',
             /** @param {number[]} args */
             handler: ([factory])=>u32(factory + FACTORY.REFS) === 0 ? S_OK : S_FALSE,
         },
 
-        /**
-         * HRESULT NdrDllRegisterProxy(HMODULE hDll, const ProxyFileInfo **pProxyFileList,
-         *                             const CLSID *pclsid)
-         * HRESULT NdrDllUnregisterProxy(HMODULE, const ProxyFileInfo **, const CLSID *)
-         */
         NdrDllRegisterProxy: {
-            argBytes: 12,
+            sig: 'HRESULT NdrDllRegisterProxy(HMODULE hDll, '
+                + 'const ProxyFileInfo **pProxyFileList, const CLSID *pclsid)',
             /** @param {number[]} args */
             handler: ([module, list, pclsid])=>{
                 const interfaces = readProxyFiles(guest, wholeAddress(list));
@@ -1240,7 +1195,7 @@ export function createRuntime(host){
             },
         },
         NdrDllUnregisterProxy: {
-            argBytes: 12,
+            sig: 'HRESULT NdrDllUnregisterProxy(HMODULE, const ProxyFileInfo **, const CLSID *)',
             /** @param {number[]} args */
             handler: ([, list, pclsid])=>{
                 const interfaces = readProxyFiles(guest, wholeAddress(list));

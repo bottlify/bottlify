@@ -34,6 +34,7 @@ import {
 import { LineCap, boxOf, coverage, hatchPattern, paint, shaderOf, strokePolygons } from
     './raster.js';
 import { combineAreas } from '../gdi32/regions.js';
+import { signed } from '../../../system/signature.js';
 
 /** Unit. */
 export const Unit = Object.freeze({ World: 0, Display: 1, Pixel: 2, Point: 3, Inch: 4,
@@ -894,892 +895,1061 @@ export function createGraphicsFunctions(kit, deps){
     }));
 
     const functions = {
-        /** Status GdipCreateFromHDC(HDC hdc, GpGraphics **graphics) */
-        GdipCreateFromHDC: fn(8, ([hdc, out])=>{
-            if (!hdc)
-            {
-                return OutOfMemory;
-            }
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            return create(dcTarget(hdc >>> 0), out);
-        }),
-        /** Status GdipCreateFromHDC2(HDC hdc, HANDLE device, GpGraphics **graphics) */
-        GdipCreateFromHDC2: fn(12, ([hdc, , out])=>functions.GdipCreateFromHDC.handler([hdc,
-            out])),
+        GdipCreateFromHDC: signed(
+            'Status GdipCreateFromHDC(HDC hdc, GpGraphics **graphics)',
+            fn(8, ([hdc, out])=>{
+                if (!hdc)
+                {
+                    return OutOfMemory;
+                }
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                return create(dcTarget(hdc >>> 0), out);
+            })),
+        GdipCreateFromHDC2: signed(
+            'Status GdipCreateFromHDC2(HDC hdc, HANDLE device, '
+                + 'GpGraphics **graphics)',
+            fn(12, ([hdc, , out])=>functions.GdipCreateFromHDC.handler([hdc,
+                out]))),
         /**
-         * Status GdipCreateFromHWND(HWND hwnd, GpGraphics **graphics)
-         *
          * A window's graphics draws on its DC, taken now and given back when
          * the graphics goes: what WinForms makes for a control
          * (Control.CreateGraphics), NULL being the screen's.
          */
-        GdipCreateFromHWND: fn(8, ([hwnd, out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            const hdc = host.user32 ? host.user32('GetDC', [hwnd]) >>> 0 : 0;
-            if (hdc === 0)
-            {
-                return OutOfMemory;
-            }
-            return create(dcTarget(hdc), out, 96, 96, hwnd >>> 0 || -1);
-        }),
-        /** Status GdipCreateFromHWNDICM(HWND hwnd, GpGraphics **graphics) */
-        GdipCreateFromHWNDICM: fn(8, ([hwnd, out])=>functions.GdipCreateFromHWND.handler([hwnd,
-            out])),
+        GdipCreateFromHWND: signed(
+            'Status GdipCreateFromHWND(HWND hwnd, '
+                + 'GpGraphics **graphics)',
+            fn(8, ([hwnd, out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                const hdc = host.user32 ? host.user32('GetDC', [hwnd]) >>> 0 : 0;
+                if (hdc === 0)
+                {
+                    return OutOfMemory;
+                }
+                return create(dcTarget(hdc), out, 96, 96, hwnd >>> 0 || -1);
+            })),
+        GdipCreateFromHWNDICM: signed(
+            'Status GdipCreateFromHWNDICM(HWND hwnd, '
+                + 'GpGraphics **graphics)',
+            fn(8, ([hwnd, out])=>functions.GdipCreateFromHWND.handler([hwnd,
+                out]))),
+        /** A bitmap's graphics at its resolution; an indexed bitmap has none. */
+        GdipGetImageGraphicsContext: signed(
+            'Status GdipGetImageGraphicsContext(GpImage *image, '
+                + 'GpGraphics **graphics)',
+            fn(8, ([at, out])=>{
+                const image = images.get(at);
+                if (!image || !out)
+                {
+                    return InvalidParameter;
+                }
+                if ((image.format & 0x10000) !== 0)
+                {
+                    return OutOfMemory;
+                }
+                return create(imageTarget(at), out, image.dpiX, image.dpiY);
+            })),
+        /** 32bpp PARGB at the graphics' resolution. */
+        GdipCreateBitmapFromGraphics: signed(
+            'Status GdipCreateBitmapFromGraphics(INT width, '
+                + 'INT height, GpGraphics *graphics, GpBitmap **bitmap)',
+            fn(16, ([width, height, at, out])=>{
+                const g = get(at);
+                if (!g || !out || (width | 0) <= 0 || (height | 0) <= 0)
+                {
+                    return InvalidParameter;
+                }
+                const made = images.create(width | 0, height | 0, 0xe200b, g.dpiX, g.dpiY);
+                if (made === 0)
+                {
+                    return OutOfMemory;
+                }
+                guest.setPtr(out, made);
+                return Ok;
+            })),
+        GdipDeleteGraphics: signed(
+            'Status GdipDeleteGraphics(GpGraphics *graphics)',
+            fn(4, ([at])=>{
+                const g = get(at);
+                if (!g)
+                {
+                    return InvalidParameter;
+                }
+                if (g.heldDc !== 0)
+                {
+                    return ObjectBusy;
+                }
+                if (g.window !== 0 && host.user32)
+                {
+                    host.user32('ReleaseDC', [g.window === -1 ? 0 : g.window, g.target.hdc]);
+                }
+                kit.remove(at, 'graphics');
+                return Ok;
+            })),
         /**
-         * Status GdipGetImageGraphicsContext(GpImage *image, GpGraphics **graphics)
-         *
-         * A bitmap's graphics at its resolution; an indexed bitmap has none.
-         */
-        GdipGetImageGraphicsContext: fn(8, ([at, out])=>{
-            const image = images.get(at);
-            if (!image || !out)
-            {
-                return InvalidParameter;
-            }
-            if ((image.format & 0x10000) !== 0)
-            {
-                return OutOfMemory;
-            }
-            return create(imageTarget(at), out, image.dpiX, image.dpiY);
-        }),
-        /**
-         * Status GdipCreateBitmapFromGraphics(INT width, INT height, GpGraphics *graphics,
-         *   GpBitmap **bitmap): 32bpp PARGB at the graphics' resolution.
-         */
-        GdipCreateBitmapFromGraphics: fn(16, ([width, height, at, out])=>{
-            const g = get(at);
-            if (!g || !out || (width | 0) <= 0 || (height | 0) <= 0)
-            {
-                return InvalidParameter;
-            }
-            const made = images.create(width | 0, height | 0, 0xe200b, g.dpiX, g.dpiY);
-            if (made === 0)
-            {
-                return OutOfMemory;
-            }
-            guest.setPtr(out, made);
-            return Ok;
-        }),
-        /** Status GdipDeleteGraphics(GpGraphics *graphics) */
-        GdipDeleteGraphics: fn(4, ([at])=>{
-            const g = get(at);
-            if (!g)
-            {
-                return InvalidParameter;
-            }
-            if (g.heldDc !== 0)
-            {
-                return ObjectBusy;
-            }
-            if (g.window !== 0 && host.user32)
-            {
-                host.user32('ReleaseDC', [g.window === -1 ? 0 : g.window, g.target.hdc]);
-            }
-            kit.remove(at, 'graphics');
-            return Ok;
-        }),
-        /**
-         * Status GdipGetDC(GpGraphics *graphics, HDC *hdc)
-         *
          * A DC's graphics hands its DC; a bitmap's, a memory DC filled with a
          * key colour, as GDI+'s is - the bitmap's pixels are not read - and
          * on ReleaseDC every pixel GDI drew, the key's aside, goes into it.
          */
-        GdipGetDC: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            if (g.target.hdc !== 0)
-            {
-                g.heldDc = g.target.hdc;
-                g.release = null;
-                guest.setPtr(out, g.heldDc);
-                return Ok;
-            }
-            const image = images.get(g.target.image);
-            if (!image || !gdi32)
-            {
-                return GenericError;
-            }
-            const memory = gdi32('CreateCompatibleDC', [0]);
-            const made = memory === 0 ? null : images.dibSection(memory, image.width,
-                image.height);
-            if (!made)
-            {
-                return GenericError;
-            }
-            const { section, bits } = made;
-            const old = gdi32('SelectObject', [memory, section]);
-            const count = image.width * image.height;
-            guest.setBytes(bits, new Uint8Array(new Uint32Array(count).fill(DC_KEY).buffer));
-            g.heldDc = memory;
-            g.release = ()=>{
-                const drawn = new Uint32Array(guest.snapshot(bits, count * 4).buffer);
-                // Only what GDI drew goes back, opaque: the key marks the rest.
-                for (let i = 0; i < count; i++)
+        GdipGetDC: signed(
+            'Status GdipGetDC(GpGraphics *graphics, HDC *hdc)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
                 {
-                    if ((drawn[i] & 0xffffff) !== DC_KEY)
-                    {
-                        const v = drawn[i];
-                        images.writeBgra(image, i % image.width, Math.floor(i / image.width), 1, 1,
-                            Uint8Array.of(v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, 255));
-                    }
+                    return InvalidParameter;
                 }
-                gdi32('SelectObject', [memory, old]);
-                gdi32('DeleteObject', [section]);
-                gdi32('DeleteDC', [memory]);
-            };
-            guest.setPtr(out, memory);
-            return Ok;
-        })),
-        /** Status GdipReleaseDC(GpGraphics *graphics, HDC hdc) */
-        GdipReleaseDC: fn(8, ([at, hdc])=>{
-            const g = get(at);
-            if (!g || g.heldDc === 0 || (hdc >>> 0) !== g.heldDc)
-            {
-                return InvalidParameter;
-            }
-            g.release?.();
-            g.release = null;
-            g.heldDc = 0;
-            return Ok;
-        }),
+                if (g.target.hdc !== 0)
+                {
+                    g.heldDc = g.target.hdc;
+                    g.release = null;
+                    guest.setPtr(out, g.heldDc);
+                    return Ok;
+                }
+                const image = images.get(g.target.image);
+                if (!image || !gdi32)
+                {
+                    return GenericError;
+                }
+                const memory = gdi32('CreateCompatibleDC', [0]);
+                const made = memory === 0 ? null : images.dibSection(memory, image.width,
+                    image.height);
+                if (!made)
+                {
+                    return GenericError;
+                }
+                const { section, bits } = made;
+                const old = gdi32('SelectObject', [memory, section]);
+                const count = image.width * image.height;
+                guest.setBytes(bits, new Uint8Array(new Uint32Array(count).fill(DC_KEY).buffer));
+                g.heldDc = memory;
+                g.release = ()=>{
+                    const drawn = new Uint32Array(guest.snapshot(bits, count * 4).buffer);
+                    // Only what GDI drew goes back, opaque: the key marks the rest.
+                    for (let i = 0; i < count; i++)
+                    {
+                        if ((drawn[i] & 0xffffff) !== DC_KEY)
+                        {
+                            const v = drawn[i];
+                            images.writeBgra(image, i % image.width, Math.floor(i / image.width),
+                                1, 1,
+                                Uint8Array.of(v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, 255));
+                        }
+                    }
+                    gdi32('SelectObject', [memory, old]);
+                    gdi32('DeleteObject', [section]);
+                    gdi32('DeleteDC', [memory]);
+                };
+                guest.setPtr(out, memory);
+                return Ok;
+            }))),
+        GdipReleaseDC: signed(
+            'Status GdipReleaseDC(GpGraphics *graphics, HDC hdc)',
+            fn(8, ([at, hdc])=>{
+                const g = get(at);
+                if (!g || g.heldDc === 0 || (hdc >>> 0) !== g.heldDc)
+                {
+                    return InvalidParameter;
+                }
+                g.release?.();
+                g.release = null;
+                g.heldDc = 0;
+                return Ok;
+            })),
         /**
-         * Status GdipComment(GpGraphics *graphics, UINT size, const BYTE *data): a
+         * A
          * comment is a metafile's, and nothing here records one.
          */
-        GdipComment: fn(12, onGraphics((_g, [, data])=>(!data ? InvalidParameter
-            : Ok))),
-        /**
-         * Status GdipCreateCachedBitmap(GpBitmap *bitmap, GpGraphics *graphics,
-         *   GpCachedBitmap **cached): a copy of the bitmap, drawn as it is.
-         */
-        GdipCreateCachedBitmap: fn(12, ([at, graphicsAt, out])=>{
-            if (!images.get(at) || !get(graphicsAt) || !out)
-            {
-                return InvalidParameter;
-            }
-            const copy = images.clone(at);
-            if (copy === 0)
-            {
-                return OutOfMemory;
-            }
-            kit.add('cached', { image: copy }, out);
-            return Ok;
-        }),
-        /** Status GdipDeleteCachedBitmap(GpCachedBitmap *cached) */
-        GdipDeleteCachedBitmap: fn(4, ([at])=>{
-            const cached = kit.get(at, 'cached');
-            if (!cached)
-            {
-                return InvalidParameter;
-            }
-            images.functions.GdipDisposeImage.handler([cached.image]);
-            kit.remove(at, 'cached');
-            return Ok;
-        }),
-        /**
-         * Status GdipDrawCachedBitmap(GpGraphics *graphics, GpCachedBitmap *cached, INT x,
-         *   INT y): its pixels one to one at the device point the world point lands on.
-         */
-        GdipDrawCachedBitmap: fn(16, onGraphics((g, [at, x, y])=>{
-            const cached = kit.get(at, 'cached');
-            const image = cached && images.get(cached.image);
-            if (!image)
-            {
-                return InvalidParameter;
-            }
-            const inverse = invert(deviceOf(g)) ?? [...IDENTITY];
-            const [dx, dy] = apply(deviceOf(g), [x | 0, y | 0]);
-            const corners = /** @type {[number, number][]} */ ([[dx, dy], [dx + image.width, dy],
+        GdipComment: signed(
+            'Status GdipComment(GpGraphics *graphics, UINT size, '
+                + 'const BYTE *data)',
+            fn(12, onGraphics((_g, [, data])=>(!data ? InvalidParameter
+                : Ok)))),
+        /** A copy of the bitmap, drawn as it is. */
+        GdipCreateCachedBitmap: signed(
+            'Status GdipCreateCachedBitmap(GpBitmap *bitmap, '
+                + 'GpGraphics *graphics, GpCachedBitmap **cached)',
+            fn(12, ([at, graphicsAt, out])=>{
+                if (!images.get(at) || !get(graphicsAt) || !out)
+                {
+                    return InvalidParameter;
+                }
+                const copy = images.clone(at);
+                if (copy === 0)
+                {
+                    return OutOfMemory;
+                }
+                kit.add('cached', { image: copy }, out);
+                return Ok;
+            })),
+        GdipDeleteCachedBitmap: signed(
+            'Status GdipDeleteCachedBitmap(GpCachedBitmap *cached)',
+            fn(4, ([at])=>{
+                const cached = kit.get(at, 'cached');
+                if (!cached)
+                {
+                    return InvalidParameter;
+                }
+                images.functions.GdipDisposeImage.handler([cached.image]);
+                kit.remove(at, 'cached');
+                return Ok;
+            })),
+        /** Its pixels one to one at the device point the world point lands on. */
+        GdipDrawCachedBitmap: signed(
+            'Status GdipDrawCachedBitmap(GpGraphics *graphics, '
+                + 'GpCachedBitmap *cached, INT x, INT y)',
+            fn(16, onGraphics((g, [at, x, y])=>{
+                const cached = kit.get(at, 'cached');
+                const image = cached && images.get(cached.image);
+                if (!image)
+                {
+                    return InvalidParameter;
+                }
+                const inverse = invert(deviceOf(g)) ?? [...IDENTITY];
+                const [dx, dy] = apply(deviceOf(g), [x | 0, y | 0]);
+                const corners = /** @type {[number, number][]} */ ([[dx, dy], [dx + image.width,
+                    dy],
                 [dx, dy + image.height]]).map(p=>apply(inverse, p));
-            return drawImage(g, cached.image, corners, [0, 0, image.width, image.height],
-                Unit.Pixel, 0);
-        })),
-        /** Status GdipFlush(GpGraphics *graphics, FlushIntention intention): drawn already. */
-        GdipFlush: fn(8, onGraphics(()=>Ok)),
-        /** Status GdipGraphicsSetAbort(GpGraphics *graphics, GdiplusAbort *abort) */
-        GdipGraphicsSetAbort: fn(8, onGraphics(()=>Ok)),
-        /** Status GdipSetPageUnit(GpGraphics *graphics, GpUnit unit): World is not a page unit. */
-        GdipSetPageUnit: fn(8, onGraphics((g, [unit])=>{
-            if ((unit >>> 0) === Unit.World || (unit >>> 0) > Unit.Millimeter)
-            {
-                return InvalidParameter;
-            }
-            g.state.pageUnit = unit >>> 0;
-            return Ok;
-        })),
-        /** Status GdipGetPageUnit(GpGraphics *graphics, GpUnit *unit) */
-        GdipGetPageUnit: getter('pageUnit'),
-        /** Status GdipSetPageScale(GpGraphics *graphics, REAL scale) */
-        GdipSetPageScale: fn(8, onGraphics((g, [scale])=>{
-            const value = kit.real(scale);
-            if (!(value > 0) || value > 1000000032)
-            {
-                return InvalidParameter;
-            }
-            g.state.pageScale = value;
-            return Ok;
-        }), { floats: { 1: 'f32' } }),
-        /** Status GdipGetPageScale(GpGraphics *graphics, REAL *scale) */
-        GdipGetPageScale: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.setF32(out, g.state.pageScale);
-            return Ok;
-        })),
-        /** Status GdipResetPageTransform(GpGraphics *graphics) */
-        GdipResetPageTransform: fn(4, onGraphics(g=>{
-            g.state.pageUnit = Unit.Display;
-            g.state.pageScale = 1;
-            return Ok;
-        })),
-        /** Status GdipSetWorldTransform(GpGraphics *graphics, GpMatrix *matrix) */
-        GdipSetWorldTransform: fn(8, onGraphics((g, [matrix])=>{
-            const m = matrices.elements(matrix);
-            if (!m || !invert(m))
-            {
-                return InvalidParameter;
-            }
-            g.state.world = [...m];
-            return Ok;
-        })),
-        /** Status GdipGetWorldTransform(GpGraphics *graphics, GpMatrix *matrix) */
-        GdipGetWorldTransform: fn(8, onGraphics((g, [matrix])=>(matrices.set(matrix,
-            [...g.state.world]) ? Ok : InvalidParameter))),
-        /** Status GdipResetWorldTransform(GpGraphics *graphics) */
-        GdipResetWorldTransform: fn(4, onGraphics(g=>{
-            g.state.world = [...IDENTITY];
-            return Ok;
-        })),
-        /** Status GdipMultiplyWorldTransform(GpGraphics *, const GpMatrix *, MatrixOrder) */
-        GdipMultiplyWorldTransform: worldOp(12, ([matrix])=>{
-            const m = matrices.elements(matrix);
-            return m && invert(m) ? m : null;
-        }),
-        /** Status GdipTranslateWorldTransform(GpGraphics *, REAL dx, REAL dy, REAL MatrixOrder) */
-        GdipTranslateWorldTransform: { ...worldOp(16, ([dx, dy])=>[1, 0, 0, 1, kit.real(dx),
-            kit.real(dy)]), floats: { 1: 'f32', 2: 'f32', 3: 'f32' } },
-        /** Status GdipScaleWorldTransform(GpGraphics *, REAL sx, REAL sy, REAL MatrixOrder) */
-        GdipScaleWorldTransform: { ...worldOp(16, ([sx, sy])=>{
+                return drawImage(g, cached.image, corners, [0, 0, image.width, image.height],
+                    Unit.Pixel, 0);
+            }))),
+        /** Drawn already. */
+        GdipFlush: signed(
+            'Status GdipFlush(GpGraphics *graphics, FlushIntention intention)',
+            fn(8, onGraphics(()=>Ok))),
+        GdipGraphicsSetAbort: signed(
+            'Status GdipGraphicsSetAbort(GpGraphics *graphics, '
+                + 'GdiplusAbort *abort)',
+            fn(8, onGraphics(()=>Ok))),
+        /** World is not a page unit. */
+        GdipSetPageUnit: signed(
+            'Status GdipSetPageUnit(GpGraphics *graphics, GpUnit unit)',
+            fn(8, onGraphics((g, [unit])=>{
+                if ((unit >>> 0) === Unit.World || (unit >>> 0) > Unit.Millimeter)
+                {
+                    return InvalidParameter;
+                }
+                g.state.pageUnit = unit >>> 0;
+                return Ok;
+            }))),
+        GdipGetPageUnit: signed(
+            'Status GdipGetPageUnit(GpGraphics *graphics, GpUnit *unit)',
+            getter('pageUnit')),
+        GdipSetPageScale: signed(
+            'Status GdipSetPageScale(GpGraphics *graphics, REAL scale)',
+            fn(8, onGraphics((g, [scale])=>{
+                const value = kit.real(scale);
+                if (!(value > 0) || value > 1000000032)
+                {
+                    return InvalidParameter;
+                }
+                g.state.pageScale = value;
+                return Ok;
+            }), { floats: { 1: 'f32' } })),
+        GdipGetPageScale: signed(
+            'Status GdipGetPageScale(GpGraphics *graphics, REAL *scale)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.setF32(out, g.state.pageScale);
+                return Ok;
+            }))),
+        GdipResetPageTransform: signed(
+            'Status GdipResetPageTransform(GpGraphics *graphics)',
+            fn(4, onGraphics(g=>{
+                g.state.pageUnit = Unit.Display;
+                g.state.pageScale = 1;
+                return Ok;
+            }))),
+        GdipSetWorldTransform: signed(
+            'Status GdipSetWorldTransform(GpGraphics *graphics, '
+                + 'GpMatrix *matrix)',
+            fn(8, onGraphics((g, [matrix])=>{
+                const m = matrices.elements(matrix);
+                if (!m || !invert(m))
+                {
+                    return InvalidParameter;
+                }
+                g.state.world = [...m];
+                return Ok;
+            }))),
+        GdipGetWorldTransform: signed(
+            'Status GdipGetWorldTransform(GpGraphics *graphics, '
+                + 'GpMatrix *matrix)',
+            fn(8, onGraphics((g, [matrix])=>(matrices.set(matrix,
+                [...g.state.world]) ? Ok : InvalidParameter)))),
+        GdipResetWorldTransform: signed(
+            'Status GdipResetWorldTransform(GpGraphics *graphics)',
+            fn(4, onGraphics(g=>{
+                g.state.world = [...IDENTITY];
+                return Ok;
+            }))),
+        GdipMultiplyWorldTransform: signed(
+            'Status GdipMultiplyWorldTransform(GpGraphics *, '
+                + 'const GpMatrix *, MatrixOrder)',
+            worldOp(12, ([matrix])=>{
+                const m = matrices.elements(matrix);
+                return m && invert(m) ? m : null;
+            })),
+        GdipTranslateWorldTransform: { sig: 'Status GdipTranslateWorldTransform(GpGraphics *, '
+                                           + 'REAL dx, REAL dy, REAL MatrixOrder)',
+        ...worldOp(16, ([dx, dy])=>[1, 0, 0, 1, kit.real(dx),
+            kit.real(dy)]) },
+        GdipScaleWorldTransform: { sig: 'Status GdipScaleWorldTransform(GpGraphics *, REAL sx, '
+                                       + 'REAL sy, REAL MatrixOrder)',
+        ...worldOp(16, ([sx, sy])=>{
             const [x, y] = [kit.real(sx), kit.real(sy)];
             return x === 0 || y === 0 ? null : [x, 0, 0, y, 0, 0];
-        }), floats: { 1: 'f32', 2: 'f32', 3: 'f32' } },
-        /** Status GdipRotateWorldTransform(GpGraphics *, REAL angle, REAL MatrixOrder) */
-        GdipRotateWorldTransform: { ...worldOp(12, ([angle])=>rotation(kit.real(angle))),
-            floats: { 1: 'f32', 2: 'f32' } },
+        }) },
+        GdipRotateWorldTransform: { sig: 'Status GdipRotateWorldTransform(GpGraphics *, '
+                                        + 'REAL angle, REAL MatrixOrder)',
+        ...worldOp(12, ([angle])=>rotation(kit.real(angle))) },
+        GdipTransformPoints: signed(
+            'Status GdipTransformPoints(GpGraphics *graphics, '
+                + 'GpCoordinateSpace dest, GpCoordinateSpace source, GpPointF *points, INT count)',
+            transformPoints(false)),
+        GdipTransformPointsI: signed(
+            'Status GdipTransformPointsI(GpGraphics *, '
+                + 'GpCoordinateSpace, GpCoordinateSpac GpCoordinateSpace, GpPoint *, INT)',
+            transformPoints(true)),
         /**
-         * Status GdipTransformPoints(GpGraphics *graphics, GpCoordinateSpace dest,
-         *   GpCoordinateSpace source, GpPointF *points, INT count)
-         */
-        GdipTransformPoints: transformPoints(false),
-        /**
-         * Status GdipTransformPointsI(GpGraphics *, GpCoordinateSpace,
-         *     GpCoordinateSpac GpCoordinateSpace, GpPoint *, INT)
-         */
-        GdipTransformPointsI: transformPoints(true),
-        /**
-         * Status GdipSetSmoothingMode(GpGraphics *graphics, SmoothingMode mode)
-         *
          * Default and HighSpeed are None, HighQuality AntiAlias, as GDI+
          * reports them back.
          */
-        GdipSetSmoothingMode: setter('smoothing', 0, SmoothingModeAntiAlias8x8, v=>(v === 0
-            || v === 1 ? SmoothingModeNone : v === 2 ? SmoothingModeAntiAlias : v)),
-        /** Status GdipGetSmoothingMode(GpGraphics *graphics, SmoothingMode *mode) */
-        GdipGetSmoothingMode: getter('smoothing'),
-        /** Status GdipSetCompositingMode(GpGraphics *graphics, CompositingMode mode) */
-        GdipSetCompositingMode: setter('compositing', 0, 1),
-        /** Status GdipGetCompositingMode(GpGraphics *graphics, CompositingMode *mode) */
-        GdipGetCompositingMode: getter('compositing'),
-        /** Status GdipSetCompositingQuality(GpGraphics *graphics, CompositingQuality quality) */
-        GdipSetCompositingQuality: setter('quality', 0, 4),
-        /** Status GdipGetCompositingQuality(GpGraphics *graphics, CompositingQuality *quality) */
-        GdipGetCompositingQuality: getter('quality'),
+        GdipSetSmoothingMode: signed(
+            'Status GdipSetSmoothingMode(GpGraphics *graphics, '
+                + 'SmoothingMode mode)',
+            setter('smoothing', 0, SmoothingModeAntiAlias8x8, v=>(v === 0
+            || v === 1 ? SmoothingModeNone : v === 2 ? SmoothingModeAntiAlias : v))),
+        GdipGetSmoothingMode: signed(
+            'Status GdipGetSmoothingMode(GpGraphics *graphics, '
+                + 'SmoothingMode *mode)',
+            getter('smoothing')),
+        GdipSetCompositingMode: signed(
+            'Status GdipSetCompositingMode(GpGraphics *graphics, '
+                + 'CompositingMode mode)',
+            setter('compositing', 0, 1)),
+        GdipGetCompositingMode: signed(
+            'Status GdipGetCompositingMode(GpGraphics *graphics, '
+                + 'CompositingMode *mode)',
+            getter('compositing')),
+        GdipSetCompositingQuality: signed(
+            'Status GdipSetCompositingQuality(GpGraphics *graphics, '
+                + 'CompositingQuality quality)',
+            setter('quality', 0, 4)),
+        GdipGetCompositingQuality: signed(
+            'Status GdipGetCompositingQuality(GpGraphics *graphics, '
+                + 'CompositingQuality *quality)',
+            getter('quality')),
+        /** Default and LowQuality are Bilinear, HighQuality HighQualityBicubic. */
+        GdipSetInterpolationMode: signed(
+            'Status GdipSetInterpolationMode(GpGraphics *graphics, '
+                + 'InterpolationMode mode)',
+            setter('interpolation', 0, InterpolationModeHighQualityBicubic,
+                v=>(v === 0 || v === 1 ? InterpolationModeBilinear : v === 2
+                    ? InterpolationModeHighQualityBicubic : v))),
+        GdipGetInterpolationMode: signed(
+            'Status GdipGetInterpolationMode(GpGraphics *graphics, '
+                + 'InterpolationMode *mode)',
+            getter('interpolation')),
+        GdipSetPixelOffsetMode: signed(
+            'Status GdipSetPixelOffsetMode(GpGraphics *graphics, '
+                + 'PixelOffsetMode mode)',
+            setter('pixelOffset', 0, 4)),
+        GdipGetPixelOffsetMode: signed(
+            'Status GdipGetPixelOffsetMode(GpGraphics *graphics, '
+                + 'PixelOffsetMode *mode)',
+            getter('pixelOffset')),
+        GdipSetTextRenderingHint: signed(
+            'Status GdipSetTextRenderingHint(GpGraphics *graphics, '
+                + 'TextRenderingHint hint)',
+            setter('textHint', 0, 5)),
+        GdipGetTextRenderingHint: signed(
+            'Status GdipGetTextRenderingHint(GpGraphics *graphics, '
+                + 'TextRenderingHint *hint)',
+            getter('textHint')),
+        /** 0 to 12. */
+        GdipSetTextContrast: signed(
+            'Status GdipSetTextContrast(GpGraphics *graphics, '
+                + 'UINT contrast)',
+            setter('textContrast', 0, 12)),
+        GdipGetTextContrast: signed(
+            'Status GdipGetTextContrast(GpGraphics *graphics, '
+                + 'UINT *contrast)',
+            getter('textContrast')),
+        GdipSetRenderingOrigin: signed(
+            'Status GdipSetRenderingOrigin(GpGraphics *graphics, '
+                + 'INT x, INT y)',
+            fn(12, onGraphics((g, [x, y])=>{
+                g.state.origin = [x | 0, y | 0];
+                return Ok;
+            }))),
+        GdipGetRenderingOrigin: signed(
+            'Status GdipGetRenderingOrigin(GpGraphics *graphics, '
+                + 'INT *x, INT *y)',
+            fn(12, onGraphics((g, [x, y])=>{
+                if (!x || !y)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(x, g.state.origin[0]);
+                guest.set32(y, g.state.origin[1]);
+                return Ok;
+            }))),
+        GdipGetDpiX: signed(
+            'Status GdipGetDpiX(GpGraphics *graphics, REAL *dpi)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.setF32(out, g.dpiX);
+                return Ok;
+            }))),
+        GdipGetDpiY: signed(
+            'Status GdipGetDpiY(GpGraphics *graphics, REAL *dpi)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.setF32(out, g.dpiY);
+                return Ok;
+            }))),
         /**
-         * Status GdipSetInterpolationMode(GpGraphics *graphics, InterpolationMode mode)
-         *
-         * Default and LowQuality are Bilinear, HighQuality HighQualityBicubic.
-         */
-        GdipSetInterpolationMode: setter('interpolation', 0, InterpolationModeHighQualityBicubic,
-            v=>(v === 0 || v === 1 ? InterpolationModeBilinear : v === 2
-                ? InterpolationModeHighQualityBicubic : v)),
-        /** Status GdipGetInterpolationMode(GpGraphics *graphics, InterpolationMode *mode) */
-        GdipGetInterpolationMode: getter('interpolation'),
-        /** Status GdipSetPixelOffsetMode(GpGraphics *graphics, PixelOffsetMode mode) */
-        GdipSetPixelOffsetMode: setter('pixelOffset', 0, 4),
-        /** Status GdipGetPixelOffsetMode(GpGraphics *graphics, PixelOffsetMode *mode) */
-        GdipGetPixelOffsetMode: getter('pixelOffset'),
-        /** Status GdipSetTextRenderingHint(GpGraphics *graphics, TextRenderingHint hint) */
-        GdipSetTextRenderingHint: setter('textHint', 0, 5),
-        /** Status GdipGetTextRenderingHint(GpGraphics *graphics, TextRenderingHint *hint) */
-        GdipGetTextRenderingHint: getter('textHint'),
-        /** Status GdipSetTextContrast(GpGraphics *graphics, UINT contrast): 0 to 12. */
-        GdipSetTextContrast: setter('textContrast', 0, 12),
-        /** Status GdipGetTextContrast(GpGraphics *graphics, UINT *contrast) */
-        GdipGetTextContrast: getter('textContrast'),
-        /** Status GdipSetRenderingOrigin(GpGraphics *graphics, INT x, INT y) */
-        GdipSetRenderingOrigin: fn(12, onGraphics((g, [x, y])=>{
-            g.state.origin = [x | 0, y | 0];
-            return Ok;
-        })),
-        /** Status GdipGetRenderingOrigin(GpGraphics *graphics, INT *x, INT *y) */
-        GdipGetRenderingOrigin: fn(12, onGraphics((g, [x, y])=>{
-            if (!x || !y)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(x, g.state.origin[0]);
-            guest.set32(y, g.state.origin[1]);
-            return Ok;
-        })),
-        /** Status GdipGetDpiX(GpGraphics *graphics, REAL *dpi) */
-        GdipGetDpiX: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.setF32(out, g.dpiX);
-            return Ok;
-        })),
-        /** Status GdipGetDpiY(GpGraphics *graphics, REAL *dpi) */
-        GdipGetDpiY: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.setF32(out, g.dpiY);
-            return Ok;
-        })),
-        /**
-         * Status GdipGetNearestColor(GpGraphics *graphics, ARGB *color): every
+         * Every
          * surface here is 32 bits, so each colour is its own nearest.
          */
-        GdipGetNearestColor: fn(8, onGraphics((_g, [colour])=>(!colour
-            ? InvalidParameter : Ok))),
-        /** Status GdipSaveGraphics(GpGraphics *graphics, GraphicsState *state) */
-        GdipSaveGraphics: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            push(g, out, false);
-            return Ok;
-        })),
-        /** Status GdipRestoreGraphics(GpGraphics *graphics, GraphicsState state) */
-        GdipRestoreGraphics: fn(8, onGraphics((g, [token])=>pop(g, token, false))),
-        /** Status GdipBeginContainer2(GpGraphics *graphics, GraphicsContainer *state) */
-        GdipBeginContainer2: fn(8, onGraphics((g, [out])=>beginContainer(g, out,
-            [...IDENTITY]))),
-        /**
-         * Status GdipBeginContainer(GpGraphics *graphics, const GpRectF *dest,
-         *   const GpRectF *source, GpUnit unit, GraphicsContainer *state)
-         */
-        GdipBeginContainer: fn(20, onGraphics((g, [dest, source, unit, out])=>{
-            if (!dest || !source || (unit >>> 0) > Unit.Millimeter)
-            {
-                return InvalidParameter;
-            }
-            const inner = containerMap(g, kit.f32s(dest, 4), kit.f32s(source, 4), unit >>> 0);
-            return inner ? beginContainer(g, out, inner) : InvalidParameter;
-        })),
-        /** Status GdipBeginContainerI(GpGraphics *, const GpRect *, const GpRect *, GpUnit, ...) */
-        GdipBeginContainerI: fn(20, onGraphics((g, [dest, source, unit, out])=>{
-            if (!dest || !source || (unit >>> 0) > Unit.Millimeter)
-            {
-                return InvalidParameter;
-            }
-            const inner = containerMap(g, kit.i32s(dest, 4), kit.i32s(source, 4), unit >>> 0);
-            return inner ? beginContainer(g, out, inner) : InvalidParameter;
-        })),
-        /** Status GdipEndContainer(GpGraphics *graphics, GraphicsContainer state) */
-        GdipEndContainer: fn(8, onGraphics((g, [token])=>pop(g, token, true))),
-        /**
-         * Status GdipSetClipRect(GpGraphics *, REAL x, REAL y, REAL w, REAL h, REAL CombineMode)
-         */
-        GdipSetClipRect: fn(24, onGraphics((g, [x, y, w, h, mode])=>clipWith(g,
-            rectNode([x, y, w, h].map(kit.real)), mode)),
-        { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } }),
-        /** Status GdipSetClipRectI(GpGraphics *, INT x, INT y, INT w, INT h, INT CombineMode) */
-        GdipSetClipRectI: fn(24, onGraphics((g, [x, y, w, h, mode])=>clipWith(g,
-            rectNode([x, y, w, h].map(v=>v | 0)), mode))),
-        /** Status GdipSetClipPath(GpGraphics *graphics, GpPath *path, CombineMode mode) */
-        GdipSetClipPath: fn(12, onGraphics((g, [at, mode])=>{
-            const path = paths.get(at);
-            return path ? clipWith(g, pathNode(path), mode) : InvalidParameter;
-        })),
-        /** Status GdipSetClipRegion(GpGraphics *graphics, GpRegion *region, CombineMode mode) */
-        GdipSetClipRegion: fn(12, onGraphics((g, [at, mode])=>{
-            const node = regions.node(at);
-            return node ? clipWith(g, node, mode) : InvalidParameter;
-        })),
-        /**
-         * Status GdipSetClipHrgn(GpGraphics *graphics, HRGN hrgn, CombineMode mode)
-         *
-         * The HRGN is in device pixels; NULL is infinite.
-         */
-        GdipSetClipHrgn: fn(12, onGraphics((g, [hrgn, mode])=>{
-            if (!hrgn)
-            {
-                return clipWith(g, infinite(), mode, true);
-            }
-            const rects = regions.hrgnRects(hrgn);
-            if (!rects)
-            {
-                return InvalidParameter;
-            }
-            /** @type {import('./region.js').Node} */
-            let node = { type: 'empty' };
-            for (const [l, t, r, b] of rects)
-            {
-                node = combineRegion(node, rectNode([l, t, r - l, b - t]), CombineMode.Union);
-            }
-            return clipWith(g, node, mode, true);
-        })),
-        /** Status GdipSetClipGraphics(GpGraphics *graphics, GpGraphics *other, CombineMode) */
-        GdipSetClipGraphics: fn(12, onGraphics((g, [at, mode])=>{
-            const other = get(at);
-            return other ? clipWith(g, other.state.clip, mode, true) : InvalidParameter;
-        })),
-        /** Status GdipResetClip(GpGraphics *graphics) */
-        GdipResetClip: fn(4, onGraphics(g=>{
-            g.state.clip = infinite();
-            return Ok;
-        })),
-        /** Status GdipTranslateClip(GpGraphics *graphics, REAL dx, REAL dy): in world units. */
-        GdipTranslateClip: fn(12, onGraphics((g, [dx, dy])=>{
-            const m = deviceOf(g);
-            const [x, y] = [kit.real(dx), kit.real(dy)];
-            g.state.clip = transformNode(g.state.clip, [1, 0, 0, 1, x * m[0] + y * m[2],
-                x * m[1] + y * m[3]]);
-            return Ok;
-        }), { floats: { 1: 'f32', 2: 'f32' } }),
-        /** Status GdipTranslateClipI(GpGraphics *graphics, INT dx, INT dy) */
-        GdipTranslateClipI: fn(12, onGraphics((g, [dx, dy])=>{
-            const m = deviceOf(g);
-            g.state.clip = transformNode(g.state.clip, [1, 0, 0, 1,
-                (dx | 0) * m[0] + (dy | 0) * m[2], (dx | 0) * m[1] + (dy | 0) * m[3]]);
-            return Ok;
-        })),
-        /** Status GdipGetClip(GpGraphics *graphics, GpRegion *region): in world space. */
-        GdipGetClip: fn(8, onGraphics((g, [at])=>(regions.set(at, worldClip(g)) ? Ok
-            : InvalidParameter))),
-        /** Status GdipGetClipBounds(GpGraphics *graphics, GpRectF *rect) */
-        GdipGetClipBounds: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            kit.putF32s(out, boundsOfNode(worldClip(g)) ?? [0, 0, 0, 0]);
-            return Ok;
-        })),
-        /** Status GdipGetClipBoundsI(GpGraphics *graphics, GpRect *rect) */
-        GdipGetClipBoundsI: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32s(out, (boundsOfNode(worldClip(g)) ?? [0, 0, 0, 0]).map(v=>Math.round(v)));
-            return Ok;
-        })),
-        /** Status GdipGetVisibleClipBounds(GpGraphics *graphics, GpRectF *rect) */
-        GdipGetVisibleClipBounds: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            kit.putF32s(out, worldBounds(g, visibleArea(g)));
-            return Ok;
-        })),
-        /** Status GdipGetVisibleClipBoundsI(GpGraphics *graphics, GpRect *rect) */
-        GdipGetVisibleClipBoundsI: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32s(out, worldBounds(g, visibleArea(g)).map(v=>Math.round(v)));
-            return Ok;
-        })),
-        /** Status GdipIsClipEmpty(GpGraphics *graphics, BOOL *result) */
-        GdipIsClipEmpty: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(areaOf(g.state.clip).length === 0));
-            return Ok;
-        })),
-        /** Status GdipIsVisibleClipEmpty(GpGraphics *graphics, BOOL *result) */
-        GdipIsVisibleClipEmpty: fn(8, onGraphics((g, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(visibleArea(g).length === 0));
-            return Ok;
-        })),
-        /** Status GdipIsVisiblePoint(GpGraphics *graphics, REAL x, REAL y, BOOL *result) */
-        GdipIsVisiblePoint: fn(16, onGraphics((g, [x, y, out])=>isVisiblePoint(g, kit.real(x),
-            kit.real(y), out)), { floats: { 1: 'f32', 2: 'f32' } }),
-        /** Status GdipIsVisiblePointI(GpGraphics *graphics, INT x, INT y, BOOL *result) */
-        GdipIsVisiblePointI: fn(16, onGraphics((g, [x, y, out])=>isVisiblePoint(g, x | 0, y | 0,
-            out))),
-        /** Status GdipIsVisibleRect(GpGraphics *, REAL x, REAL y, REAL w, REAL h, BOOL *) */
-        GdipIsVisibleRect: fn(24, onGraphics((g, [x, y, w, h, out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            const shape = transformNode(rectNode([x, y, w, h].map(kit.real)), deviceOf(g));
-            guest.set32(out, Number((combineAreas(visibleArea(g), areaOf(shape), 1) ?? [])
-                .length > 0));
-            return Ok;
-        }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } }),
-        /** Status GdipIsVisibleRectI(GpGraphics *, INT x, INT y, INT w, INT h, BOOL *) */
-        GdipIsVisibleRectI: fn(24, onGraphics((g, [x, y, w, h, out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            const shape = transformNode(rectNode([x, y, w, h].map(v=>v | 0)), deviceOf(g));
-            guest.set32(out, Number((combineAreas(visibleArea(g), areaOf(shape), 1) ?? [])
-                .length > 0));
-            return Ok;
-        })),
-        /**
-         * Status GdipGraphicsClear(GpGraphics *graphics, ARGB color)
-         *
-         * Every pixel inside the clip becomes the colour, as SourceCopy lays it.
-         */
-        GdipGraphicsClear: fn(8, onGraphics((g, [colour])=>{
-            const b = g.target.bounds();
-            if (b.right <= b.left || b.bottom <= b.top)
-            {
+        GdipGetNearestColor: signed(
+            'Status GdipGetNearestColor(GpGraphics *graphics, '
+                + 'ARGB *color)',
+            fn(8, onGraphics((_g, [colour])=>(!colour
+                ? InvalidParameter : Ok)))),
+        GdipSaveGraphics: signed(
+            'Status GdipSaveGraphics(GpGraphics *graphics, '
+                + 'GraphicsState *state)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                push(g, out, false);
                 return Ok;
-            }
-            const value = [colour & 0xff, colour >>> 8 & 0xff, colour >>> 16 & 0xff,
-                colour >>> 24];
-            const mode = g.state.compositing;
-            g.state.compositing = CompositingModeSourceCopy;
-            lay(g, [[[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left, b.bottom]]],
+            }))),
+        GdipRestoreGraphics: signed(
+            'Status GdipRestoreGraphics(GpGraphics *graphics, '
+                + 'GraphicsState state)',
+            fn(8, onGraphics((g, [token])=>pop(g, token, false)))),
+        GdipBeginContainer2: signed(
+            'Status GdipBeginContainer2(GpGraphics *graphics, '
+                + 'GraphicsContainer *state)',
+            fn(8, onGraphics((g, [out])=>beginContainer(g, out,
+                [...IDENTITY])))),
+        GdipBeginContainer: signed(
+            'Status GdipBeginContainer(GpGraphics *graphics, const GpRectF *dest, '
+                + 'const GpRectF *source, GpUnit unit, GraphicsContainer *state)',
+            fn(20, onGraphics((g, [dest, source, unit, out])=>{
+                if (!dest || !source || (unit >>> 0) > Unit.Millimeter)
+                {
+                    return InvalidParameter;
+                }
+                const inner = containerMap(g, kit.f32s(dest, 4), kit.f32s(source, 4), unit >>> 0);
+                return inner ? beginContainer(g, out, inner) : InvalidParameter;
+            }))),
+        GdipBeginContainerI: signed(
+            'Status GdipBeginContainerI(GpGraphics *, '
+                + 'const GpRect *, const GpRect *, GpUnit, ...)',
+            fn(20, onGraphics((g, [dest, source, unit, out])=>{
+                if (!dest || !source || (unit >>> 0) > Unit.Millimeter)
+                {
+                    return InvalidParameter;
+                }
+                const inner = containerMap(g, kit.i32s(dest, 4), kit.i32s(source, 4), unit >>> 0);
+                return inner ? beginContainer(g, out, inner) : InvalidParameter;
+            }))),
+        GdipEndContainer: signed(
+            'Status GdipEndContainer(GpGraphics *graphics, '
+                + 'GraphicsContainer state)',
+            fn(8, onGraphics((g, [token])=>pop(g, token, true)))),
+        GdipSetClipRect: signed(
+            'Status GdipSetClipRect(GpGraphics *, REAL x, REAL y, '
+                + 'REAL w, REAL h, REAL CombineMode)',
+            fn(24, onGraphics((g, [x, y, w, h, mode])=>clipWith(g,
+                rectNode([x, y, w, h].map(kit.real)), mode)),
+            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
+        GdipSetClipRectI: signed(
+            'Status GdipSetClipRectI(GpGraphics *, INT x, INT y, '
+                + 'INT w, INT h, INT CombineMode)',
+            fn(24, onGraphics((g, [x, y, w, h, mode])=>clipWith(g,
+                rectNode([x, y, w, h].map(v=>v | 0)), mode)))),
+        GdipSetClipPath: signed(
+            'Status GdipSetClipPath(GpGraphics *graphics, GpPath *path, '
+                + 'CombineMode mode)',
+            fn(12, onGraphics((g, [at, mode])=>{
+                const path = paths.get(at);
+                return path ? clipWith(g, pathNode(path), mode) : InvalidParameter;
+            }))),
+        GdipSetClipRegion: signed(
+            'Status GdipSetClipRegion(GpGraphics *graphics, '
+                + 'GpRegion *region, CombineMode mode)',
+            fn(12, onGraphics((g, [at, mode])=>{
+                const node = regions.node(at);
+                return node ? clipWith(g, node, mode) : InvalidParameter;
+            }))),
+        /** The HRGN is in device pixels; NULL is infinite. */
+        GdipSetClipHrgn: signed(
+            'Status GdipSetClipHrgn(GpGraphics *graphics, HRGN hrgn, '
+                + 'CombineMode mode)',
+            fn(12, onGraphics((g, [hrgn, mode])=>{
+                if (!hrgn)
+                {
+                    return clipWith(g, infinite(), mode, true);
+                }
+                const rects = regions.hrgnRects(hrgn);
+                if (!rects)
+                {
+                    return InvalidParameter;
+                }
+                /** @type {import('./region.js').Node} */
+                let node = { type: 'empty' };
+                for (const [l, t, r, b] of rects)
+                {
+                    node = combineRegion(node, rectNode([l, t, r - l, b - t]), CombineMode.Union);
+                }
+                return clipWith(g, node, mode, true);
+            }))),
+        GdipSetClipGraphics: signed(
+            'Status GdipSetClipGraphics(GpGraphics *graphics, '
+                + 'GpGraphics *other, CombineMode)',
+            fn(12, onGraphics((g, [at, mode])=>{
+                const other = get(at);
+                return other ? clipWith(g, other.state.clip, mode, true) : InvalidParameter;
+            }))),
+        GdipResetClip: signed(
+            'Status GdipResetClip(GpGraphics *graphics)',
+            fn(4, onGraphics(g=>{
+                g.state.clip = infinite();
+                return Ok;
+            }))),
+        /** In world units. */
+        GdipTranslateClip: signed(
+            'Status GdipTranslateClip(GpGraphics *graphics, REAL dx, '
+                + 'REAL dy)',
+            fn(12, onGraphics((g, [dx, dy])=>{
+                const m = deviceOf(g);
+                const [x, y] = [kit.real(dx), kit.real(dy)];
+                g.state.clip = transformNode(g.state.clip, [1, 0, 0, 1, x * m[0] + y * m[2],
+                    x * m[1] + y * m[3]]);
+                return Ok;
+            }), { floats: { 1: 'f32', 2: 'f32' } })),
+        GdipTranslateClipI: signed(
+            'Status GdipTranslateClipI(GpGraphics *graphics, INT dx, '
+                + 'INT dy)',
+            fn(12, onGraphics((g, [dx, dy])=>{
+                const m = deviceOf(g);
+                g.state.clip = transformNode(g.state.clip, [1, 0, 0, 1,
+                    (dx | 0) * m[0] + (dy | 0) * m[2], (dx | 0) * m[1] + (dy | 0) * m[3]]);
+                return Ok;
+            }))),
+        /** In world space. */
+        GdipGetClip: signed(
+            'Status GdipGetClip(GpGraphics *graphics, GpRegion *region)',
+            fn(8, onGraphics((g, [at])=>(regions.set(at, worldClip(g)) ? Ok
+                : InvalidParameter)))),
+        GdipGetClipBounds: signed(
+            'Status GdipGetClipBounds(GpGraphics *graphics, '
+                + 'GpRectF *rect)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                kit.putF32s(out, boundsOfNode(worldClip(g)) ?? [0, 0, 0, 0]);
+                return Ok;
+            }))),
+        GdipGetClipBoundsI: signed(
+            'Status GdipGetClipBoundsI(GpGraphics *graphics, '
+                + 'GpRect *rect)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32s(out, (boundsOfNode(worldClip(g)) ?? [0, 0, 0,
+                    0]).map(v=>Math.round(v)));
+                return Ok;
+            }))),
+        GdipGetVisibleClipBounds: signed(
+            'Status GdipGetVisibleClipBounds(GpGraphics *graphics, '
+                + 'GpRectF *rect)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                kit.putF32s(out, worldBounds(g, visibleArea(g)));
+                return Ok;
+            }))),
+        GdipGetVisibleClipBoundsI: signed(
+            'Status GdipGetVisibleClipBoundsI(GpGraphics *graphics, '
+                + 'GpRect *rect)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32s(out, worldBounds(g, visibleArea(g)).map(v=>Math.round(v)));
+                return Ok;
+            }))),
+        GdipIsClipEmpty: signed(
+            'Status GdipIsClipEmpty(GpGraphics *graphics, BOOL *result)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(areaOf(g.state.clip).length === 0));
+                return Ok;
+            }))),
+        GdipIsVisibleClipEmpty: signed(
+            'Status GdipIsVisibleClipEmpty(GpGraphics *graphics, '
+                + 'BOOL *result)',
+            fn(8, onGraphics((g, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(visibleArea(g).length === 0));
+                return Ok;
+            }))),
+        GdipIsVisiblePoint: signed(
+            'Status GdipIsVisiblePoint(GpGraphics *graphics, REAL x, '
+                + 'REAL y, BOOL *result)',
+            fn(16, onGraphics((g, [x, y, out])=>isVisiblePoint(g, kit.real(x),
+                kit.real(y), out)), { floats: { 1: 'f32', 2: 'f32' } })),
+        GdipIsVisiblePointI: signed(
+            'Status GdipIsVisiblePointI(GpGraphics *graphics, '
+                + 'INT x, INT y, BOOL *result)',
+            fn(16, onGraphics((g, [x, y, out])=>isVisiblePoint(g, x | 0, y | 0,
+                out)))),
+        GdipIsVisibleRect: signed(
+            'Status GdipIsVisibleRect(GpGraphics *, REAL x, REAL y, '
+                + 'REAL w, REAL h, BOOL *)',
+            fn(24, onGraphics((g, [x, y, w, h, out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                const shape = transformNode(rectNode([x, y, w, h].map(kit.real)), deviceOf(g));
+                guest.set32(out, Number((combineAreas(visibleArea(g), areaOf(shape), 1) ?? [])
+                    .length > 0));
+                return Ok;
+            }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
+        GdipIsVisibleRectI: signed(
+            'Status GdipIsVisibleRectI(GpGraphics *, INT x, INT y, '
+                + 'INT w, INT h, BOOL *)',
+            fn(24, onGraphics((g, [x, y, w, h, out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                const shape = transformNode(rectNode([x, y, w, h].map(v=>v | 0)), deviceOf(g));
+                guest.set32(out, Number((combineAreas(visibleArea(g), areaOf(shape), 1) ?? [])
+                    .length > 0));
+                return Ok;
+            }))),
+        /** Every pixel inside the clip becomes the colour, as SourceCopy lays it. */
+        GdipGraphicsClear: signed(
+            'Status GdipGraphicsClear(GpGraphics *graphics, ARGB color)',
+            fn(8, onGraphics((g, [colour])=>{
+                const b = g.target.bounds();
+                if (b.right <= b.left || b.bottom <= b.top)
+                {
+                    return Ok;
+                }
+                const value = [colour & 0xff, colour >>> 8 & 0xff, colour >>> 16 & 0xff,
+                    colour >>> 24];
+                const mode = g.state.compositing;
+                g.state.compositing = CompositingModeSourceCopy;
+                lay(g, [[[b.left, b.top], [b.right, b.top], [b.right, b.bottom], [b.left,
+                    b.bottom]]],
                 FillModeAlternate, ()=>value, false);
-            g.state.compositing = mode;
-            return Ok;
-        })),
-        /** Status GdipDrawLine(GpGraphics *, GpPen *, REAL x1, REAL y1, REAL x2, REAL y2) */
-        GdipDrawLine: { ...draw(24, 'GdipAddPathLine', 'GdipDrawLine'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /** Status GdipDrawLineI(GpGraphics *, GpPen *, INT x1, INT y1, INT x2, INT y2) */
-        GdipDrawLineI: draw(24, 'GdipAddPathLineI', 'GdipDrawLineI'),
-        /** Status GdipDrawLines(GpGraphics *, GpPen *, const GpPointF *, INT count) */
-        GdipDrawLines: draw(16, 'GdipAddPathLine2', 'GdipDrawLines'),
-        /** Status GdipDrawLinesI(GpGraphics *, GpPen *, const GpPoint *, INT count) */
-        GdipDrawLinesI: draw(16, 'GdipAddPathLine2I', 'GdipDrawLinesI'),
-        /**
-         * Status GdipDrawArc(GpGraphics *, GpPen *, REAL x, REAL y, REAL w, REAL h, REAL start,
-         *     REAL sweep)
-         */
-        GdipDrawArc: { ...draw(32, 'GdipAddPathArc', 'GdipDrawArc'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /**
-         * Status GdipDrawArcI(GpGraphics *, GpPen *, INT x, INT y, INT w, INT h, REAL start,
-         *     REAL sweep)
-         */
-        GdipDrawArcI: draw(32, 'GdipAddPathArcI', 'GdipDrawArcI'),
-        /** Status GdipDrawBezier(GpGraphics *, GpPen *, REAL x1 .. y4) */
-        GdipDrawBezier: { ...draw(40, 'GdipAddPathBezier', 'GdipDrawBezier'),
-            floats: { 2: 'f32' } },
-        /** Status GdipDrawBezierI(GpGraphics *, GpPen *, INT x1 .. y4) */
-        GdipDrawBezierI: draw(40, 'GdipAddPathBezierI', 'GdipDrawBezierI'),
-        /** Status GdipDrawBeziers(GpGraphics *, GpPen *, const GpPointF *, INT count) */
-        GdipDrawBeziers: draw(16, 'GdipAddPathBeziers', 'GdipDrawBeziers'),
-        /** Status GdipDrawBeziersI(GpGraphics *, GpPen *, const GpPoint *, INT count) */
-        GdipDrawBeziersI: draw(16, 'GdipAddPathBeziersI', 'GdipDrawBeziersI'),
-        /** Status GdipDrawCurve(GpGraphics *, GpPen *, const GpPointF *, INT count) */
-        GdipDrawCurve: draw(16, 'GdipAddPathCurve', 'GdipDrawCurve'),
-        /** Status GdipDrawCurveI(GpGraphics *, GpPen *, const GpPoint *, INT count) */
-        GdipDrawCurveI: draw(16, 'GdipAddPathCurveI', 'GdipDrawCurveI'),
-        /** Status GdipDrawCurve2(GpGraphics *, GpPen *, const GpPointF *, INT, REAL tension) */
-        GdipDrawCurve2: draw(20, 'GdipAddPathCurve2', 'GdipDrawCurve2'),
-        /** Status GdipDrawCurve2I(GpGraphics *, GpPen *, const GpPoint *, INT, REAL tension) */
-        GdipDrawCurve2I: draw(20, 'GdipAddPathCurve2I', 'GdipDrawCurve2I'),
-        /**
-         * Status GdipDrawCurve3(GpGraphics *, GpPen *, points, point count, point offset,
-         *     point segments, point tension)
-         */
-        GdipDrawCurve3: draw(28, 'GdipAddPathCurve3', 'GdipDrawCurve3'),
-        /**
-         * Status GdipDrawCurve3I(GpGraphics *, GpPen *, points, point count, point offset,
-         *     point segments, point tension)
-         */
-        GdipDrawCurve3I: draw(28, 'GdipAddPathCurve3I', 'GdipDrawCurve3I'),
-        /** Status GdipDrawClosedCurve(GpGraphics *, GpPen *, const GpPointF *, INT count) */
-        GdipDrawClosedCurve: draw(16, 'GdipAddPathClosedCurve', 'GdipDrawClosedCurve'),
-        /** Status GdipDrawClosedCurveI(GpGraphics *, GpPen *, const GpPoint *, INT count) */
-        GdipDrawClosedCurveI: draw(16, 'GdipAddPathClosedCurveI', 'GdipDrawClosedCurveI'),
-        /** Status GdipDrawClosedCurve2(GpGraphics *, GpPen *, points, point count, REAL tension) */
-        GdipDrawClosedCurve2: draw(20, 'GdipAddPathClosedCurve2', 'GdipDrawClosedCurve2'),
-        /**
-         * Status GdipDrawClosedCurve2I(GpGraphics *, GpPen *, points, point count, REAL tension)
-         */
-        GdipDrawClosedCurve2I: draw(20, 'GdipAddPathClosedCurve2I', 'GdipDrawClosedCurve2I'),
-        /** Status GdipDrawEllipse(GpGraphics *, GpPen *, REAL x, REAL y, REAL w, REAL h) */
-        GdipDrawEllipse: { ...draw(24, 'GdipAddPathEllipse', 'GdipDrawEllipse'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /** Status GdipDrawEllipseI(GpGraphics *, GpPen *, INT x, INT y, INT w, INT h) */
-        GdipDrawEllipseI: draw(24, 'GdipAddPathEllipseI', 'GdipDrawEllipseI'),
-        /**
-         * Status GdipDrawPie(GpGraphics *, GpPen *, REAL x, REAL y, REAL w, REAL h, REAL start,
-         *     REAL sweep)
-         */
-        GdipDrawPie: { ...draw(32, 'GdipAddPathPie', 'GdipDrawPie'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /**
-         * Status GdipDrawPieI(GpGraphics *, GpPen *, INT x, INT y, INT w, INT h, REAL start,
-         *     REAL sweep)
-         */
-        GdipDrawPieI: draw(32, 'GdipAddPathPieI', 'GdipDrawPieI'),
-        /** Status GdipDrawPolygon(GpGraphics *, GpPen *, const GpPointF *, INT count) */
-        GdipDrawPolygon: draw(16, 'GdipAddPathPolygon', 'GdipDrawPolygon'),
-        /** Status GdipDrawPolygonI(GpGraphics *, GpPen *, const GpPoint *, INT count) */
-        GdipDrawPolygonI: draw(16, 'GdipAddPathPolygonI', 'GdipDrawPolygonI'),
-        /** Status GdipDrawRectangle(GpGraphics *, GpPen *, REAL x, REAL y, REAL w, REAL h) */
-        GdipDrawRectangle: { ...draw(24, 'GdipAddPathRectangle', 'GdipDrawRectangle'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /** Status GdipDrawRectangleI(GpGraphics *, GpPen *, INT x, INT y, INT w, INT h) */
-        GdipDrawRectangleI: draw(24, 'GdipAddPathRectangleI', 'GdipDrawRectangleI'),
-        /** Status GdipDrawRectangles(GpGraphics *, GpPen *, const GpRectF *, INT count) */
-        GdipDrawRectangles: draw(16, 'GdipAddPathRectangles', 'GdipDrawRectangles'),
-        /** Status GdipDrawRectanglesI(GpGraphics *, GpPen *, const GpRect *, INT count) */
-        GdipDrawRectanglesI: draw(16, 'GdipAddPathRectanglesI', 'GdipDrawRectanglesI'),
-        /** Status GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path) */
-        GdipDrawPath: fn(12, onGraphics((g, [penAt, at])=>{
-            const pen = pens.get(penAt);
-            const path = paths.get(at);
-            return pen && path ? strokePath(g, pen, path, 'GdipDrawPath') : InvalidParameter;
-        })),
-        /** Status GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *path) */
-        GdipFillPath: fn(12, onGraphics((g, [brushAt, at])=>{
-            const brush = brushes.get(brushAt);
-            const path = paths.get(at);
-            return brush && path ? fillPath(g, brush, path, 'GdipFillPath') : InvalidParameter;
-        })),
-        /** Status GdipFillRectangle(GpGraphics *, GpBrush *, REAL x, REAL y, REAL w, REAL h) */
-        GdipFillRectangle: { ...fillShape(24, 'GdipAddPathRectangle', 'GdipFillRectangle'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /** Status GdipFillRectangleI(GpGraphics *, GpBrush *, INT x, INT y, INT w, INT h) */
-        GdipFillRectangleI: fillShape(24, 'GdipAddPathRectangleI', 'GdipFillRectangleI'),
-        /** Status GdipFillRectangles(GpGraphics *, GpBrush *, const GpRectF *, INT count) */
-        GdipFillRectangles: fillRects(false),
-        /** Status GdipFillRectanglesI(GpGraphics *, GpBrush *, const GpRect *, INT count) */
-        GdipFillRectanglesI: fillRects(true),
-        /** Status GdipFillEllipse(GpGraphics *, GpBrush *, REAL x, REAL y, REAL w, REAL h) */
-        GdipFillEllipse: { ...fillShape(24, 'GdipAddPathEllipse', 'GdipFillEllipse'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /** Status GdipFillEllipseI(GpGraphics *, GpBrush *, INT x, INT y, INT w, INT h) */
-        GdipFillEllipseI: fillShape(24, 'GdipAddPathEllipseI', 'GdipFillEllipseI'),
-        /**
-         * Status GdipFillPie(GpGraphics *, GpBrush *, REAL x, REAL y, REAL w, REAL h, REAL start,
-         *     REAL sweep)
-         */
-        GdipFillPie: { ...fillShape(32, 'GdipAddPathPie', 'GdipFillPie'),
-            floats: { 2: 'f32', 3: 'f32' } },
-        /**
-         * Status GdipFillPieI(GpGraphics *, GpBrush *, INT x, INT y, INT w, INT h, REAL start,
-         *     REAL sweep)
-         */
-        GdipFillPieI: fillShape(32, 'GdipAddPathPieI', 'GdipFillPieI'),
-        /** Status GdipFillPolygon(GpGraphics *, GpBrush *, const GpPointF *, INT, IN GpFillMode) */
-        GdipFillPolygon: fillShape(20, 'GdipAddPathPolygon', 'GdipFillPolygon',
-            args=>args[args.length - 1] >>> 0),
-        /** Status GdipFillPolygonI(GpGraphics *, GpBrush *, const GpPoint *, INT, IN GpFillMode) */
-        GdipFillPolygonI: fillShape(20, 'GdipAddPathPolygonI', 'GdipFillPolygonI',
-            args=>args[args.length - 1] >>> 0),
-        /** Status GdipFillPolygon2(GpGraphics *, GpBrush *, const GpPointF *, INT count) */
-        GdipFillPolygon2: fillShape(16, 'GdipAddPathPolygon', 'GdipFillPolygon2'),
-        /** Status GdipFillPolygon2I(GpGraphics *, GpBrush *, const GpPoint *, INT count) */
-        GdipFillPolygon2I: fillShape(16, 'GdipAddPathPolygonI', 'GdipFillPolygon2I'),
-        /** Status GdipFillClosedCurve(GpGraphics *, GpBrush *, const GpPointF *, INT count) */
-        GdipFillClosedCurve: fillShape(16, 'GdipAddPathClosedCurve', 'GdipFillClosedCurve'),
-        /** Status GdipFillClosedCurveI(GpGraphics *, GpBrush *, const GpPoint *, INT count) */
-        GdipFillClosedCurveI: fillShape(16, 'GdipAddPathClosedCurveI', 'GdipFillClosedCurveI'),
-        /**
-         * Status GdipFillClosedCurve2(GpGraphics *, GpBrush *, const GpPointF *, INT count,
-         *   REAL tension, GpFillMode fill)
-         */
-        GdipFillClosedCurve2: fillShape(24, 'GdipAddPathClosedCurve2', 'GdipFillClosedCurve2',
-            args=>args[args.length - 1] >>> 0),
-        /**
-         * Status GdipFillClosedCurve2I(GpGraphics *, GpBrush *, const GpPoint *, INT, IN REAL,
-         *     IN GpFillMode)
-         */
-        GdipFillClosedCurve2I: fillShape(24, 'GdipAddPathClosedCurve2I', 'GdipFillClosedCurve2I',
-            args=>args[args.length - 1] >>> 0),
-        /** Status GdipFillRegion(GpGraphics *graphics, GpBrush *brush, GpRegion *region) */
-        GdipFillRegion: fn(12, onGraphics((g, [brushAt, at])=>{
-            const brush = brushes.get(brushAt);
-            const node = regions.node(at);
-            if (!brush || !node)
-            {
-                return InvalidParameter;
-            }
-            const shader = shaderOf(brush, deviceOf(g), sources(g));
-            if (!shader)
-            {
-                diverge('GdipFillRegion', `a brush of type ${brush.type} that could not be laid`,
-                    'loss');
+                g.state.compositing = mode;
                 return Ok;
-            }
-            const polygons = regionPolygons(g, node);
-            return polygons.length === 0 ? Ok : lay(g, polygons, FillModeWinding, shader, false);
-        })),
-        /** Status GdipDrawImage(GpGraphics *graphics, GpImage *image, REAL x, REAL y) */
-        GdipDrawImage: fn(16, onGraphics((g, [at, x, y])=>{
-            const corners = naturalCorners(g, at, kit.real(x), kit.real(y));
-            const image = images.get(at);
-            return corners && image ? drawImage(g, at, corners, [0, 0, image.width, image.height],
+            }))),
+        GdipDrawLine: { sig: 'Status GdipDrawLine(GpGraphics *, GpPen *, REAL x1, REAL y1, '
+                            + 'REAL x2, REAL y2)',
+        ...draw(24, 'GdipAddPathLine', 'GdipDrawLine') },
+        GdipDrawLineI: signed(
+            'Status GdipDrawLineI(GpGraphics *, GpPen *, INT x1, INT y1, '
+                + 'INT x2, INT y2)',
+            draw(24, 'GdipAddPathLineI', 'GdipDrawLineI')),
+        GdipDrawLines: signed(
+            'Status GdipDrawLines(GpGraphics *, GpPen *, '
+                + 'const GpPointF *, INT count)',
+            draw(16, 'GdipAddPathLine2', 'GdipDrawLines')),
+        GdipDrawLinesI: signed(
+            'Status GdipDrawLinesI(GpGraphics *, GpPen *, '
+                + 'const GpPoint *, INT count)',
+            draw(16, 'GdipAddPathLine2I', 'GdipDrawLinesI')),
+        GdipDrawArc: { sig: 'Status GdipDrawArc(GpGraphics *, GpPen *, REAL x, REAL y, REAL w, '
+                           + 'REAL h, REAL start, REAL sweep)',
+        ...draw(32, 'GdipAddPathArc', 'GdipDrawArc') },
+        GdipDrawArcI: signed(
+            'Status GdipDrawArcI(GpGraphics *, GpPen *, INT x, INT y, '
+                + 'INT w, INT h, REAL start, REAL sweep)',
+            draw(32, 'GdipAddPathArcI', 'GdipDrawArcI')),
+        GdipDrawBezier: { sig: 'Status GdipDrawBezier(GpGraphics *, GpPen *, REAL x1 .. y4)',
+            ...draw(40, 'GdipAddPathBezier', 'GdipDrawBezier') },
+        GdipDrawBezierI: signed(
+            'Status GdipDrawBezierI(GpGraphics *, GpPen *, INT x1 .. y4)',
+            draw(40, 'GdipAddPathBezierI', 'GdipDrawBezierI')),
+        GdipDrawBeziers: signed(
+            'Status GdipDrawBeziers(GpGraphics *, GpPen *, '
+                + 'const GpPointF *, INT count)',
+            draw(16, 'GdipAddPathBeziers', 'GdipDrawBeziers')),
+        GdipDrawBeziersI: signed(
+            'Status GdipDrawBeziersI(GpGraphics *, GpPen *, '
+                + 'const GpPoint *, INT count)',
+            draw(16, 'GdipAddPathBeziersI', 'GdipDrawBeziersI')),
+        GdipDrawCurve: signed(
+            'Status GdipDrawCurve(GpGraphics *, GpPen *, '
+                + 'const GpPointF *, INT count)',
+            draw(16, 'GdipAddPathCurve', 'GdipDrawCurve')),
+        GdipDrawCurveI: signed(
+            'Status GdipDrawCurveI(GpGraphics *, GpPen *, '
+                + 'const GpPoint *, INT count)',
+            draw(16, 'GdipAddPathCurveI', 'GdipDrawCurveI')),
+        GdipDrawCurve2: signed(
+            'Status GdipDrawCurve2(GpGraphics *, GpPen *, '
+                + 'const GpPointF *, INT, REAL tension)',
+            draw(20, 'GdipAddPathCurve2', 'GdipDrawCurve2')),
+        GdipDrawCurve2I: signed(
+            'Status GdipDrawCurve2I(GpGraphics *, GpPen *, '
+                + 'const GpPoint *, INT, REAL tension)',
+            draw(20, 'GdipAddPathCurve2I', 'GdipDrawCurve2I')),
+        GdipDrawCurve3: signed(
+            'Status GdipDrawCurve3(GpGraphics *, GpPen *, points, '
+                + 'point count, point offset, point segments, point tension)',
+            draw(28, 'GdipAddPathCurve3', 'GdipDrawCurve3')),
+        GdipDrawCurve3I: signed(
+            'Status GdipDrawCurve3I(GpGraphics *, GpPen *, points, '
+                + 'point count, point offset, point segments, point tension)',
+            draw(28, 'GdipAddPathCurve3I', 'GdipDrawCurve3I')),
+        GdipDrawClosedCurve: signed(
+            'Status GdipDrawClosedCurve(GpGraphics *, GpPen *, '
+                + 'const GpPointF *, INT count)',
+            draw(16, 'GdipAddPathClosedCurve', 'GdipDrawClosedCurve')),
+        GdipDrawClosedCurveI: signed(
+            'Status GdipDrawClosedCurveI(GpGraphics *, GpPen *, '
+                + 'const GpPoint *, INT count)',
+            draw(16, 'GdipAddPathClosedCurveI', 'GdipDrawClosedCurveI')),
+        GdipDrawClosedCurve2: signed(
+            'Status GdipDrawClosedCurve2(GpGraphics *, GpPen *, '
+                + 'points, point count, REAL tension)',
+            draw(20, 'GdipAddPathClosedCurve2', 'GdipDrawClosedCurve2')),
+        GdipDrawClosedCurve2I: signed(
+            'Status GdipDrawClosedCurve2I(GpGraphics *, GpPen *, '
+                + 'points, point count, REAL tension)',
+            draw(20, 'GdipAddPathClosedCurve2I', 'GdipDrawClosedCurve2I')),
+        GdipDrawEllipse: { sig: 'Status GdipDrawEllipse(GpGraphics *, GpPen *, REAL x, REAL y, '
+                               + 'REAL w, REAL h)',
+        ...draw(24, 'GdipAddPathEllipse', 'GdipDrawEllipse') },
+        GdipDrawEllipseI: signed(
+            'Status GdipDrawEllipseI(GpGraphics *, GpPen *, INT x, '
+                + 'INT y, INT w, INT h)',
+            draw(24, 'GdipAddPathEllipseI', 'GdipDrawEllipseI')),
+        GdipDrawPie: { sig: 'Status GdipDrawPie(GpGraphics *, GpPen *, REAL x, REAL y, REAL w, '
+                           + 'REAL h, REAL start, REAL sweep)',
+        ...draw(32, 'GdipAddPathPie', 'GdipDrawPie') },
+        GdipDrawPieI: signed(
+            'Status GdipDrawPieI(GpGraphics *, GpPen *, INT x, INT y, '
+                + 'INT w, INT h, REAL start, REAL sweep)',
+            draw(32, 'GdipAddPathPieI', 'GdipDrawPieI')),
+        GdipDrawPolygon: signed(
+            'Status GdipDrawPolygon(GpGraphics *, GpPen *, '
+                + 'const GpPointF *, INT count)',
+            draw(16, 'GdipAddPathPolygon', 'GdipDrawPolygon')),
+        GdipDrawPolygonI: signed(
+            'Status GdipDrawPolygonI(GpGraphics *, GpPen *, '
+                + 'const GpPoint *, INT count)',
+            draw(16, 'GdipAddPathPolygonI', 'GdipDrawPolygonI')),
+        GdipDrawRectangle: { sig: 'Status GdipDrawRectangle(GpGraphics *, GpPen *, REAL x, '
+                                 + 'REAL y, REAL w, REAL h)',
+        ...draw(24, 'GdipAddPathRectangle', 'GdipDrawRectangle') },
+        GdipDrawRectangleI: signed(
+            'Status GdipDrawRectangleI(GpGraphics *, GpPen *, INT x, '
+                + 'INT y, INT w, INT h)',
+            draw(24, 'GdipAddPathRectangleI', 'GdipDrawRectangleI')),
+        GdipDrawRectangles: signed(
+            'Status GdipDrawRectangles(GpGraphics *, GpPen *, '
+                + 'const GpRectF *, INT count)',
+            draw(16, 'GdipAddPathRectangles', 'GdipDrawRectangles')),
+        GdipDrawRectanglesI: signed(
+            'Status GdipDrawRectanglesI(GpGraphics *, GpPen *, '
+                + 'const GpRect *, INT count)',
+            draw(16, 'GdipAddPathRectanglesI', 'GdipDrawRectanglesI')),
+        GdipDrawPath: signed(
+            'Status GdipDrawPath(GpGraphics *graphics, GpPen *pen, '
+                + 'GpPath *path)',
+            fn(12, onGraphics((g, [penAt, at])=>{
+                const pen = pens.get(penAt);
+                const path = paths.get(at);
+                return pen && path ? strokePath(g, pen, path, 'GdipDrawPath') : InvalidParameter;
+            }))),
+        GdipFillPath: signed(
+            'Status GdipFillPath(GpGraphics *graphics, GpBrush *brush, '
+                + 'GpPath *path)',
+            fn(12, onGraphics((g, [brushAt, at])=>{
+                const brush = brushes.get(brushAt);
+                const path = paths.get(at);
+                return brush && path ? fillPath(g, brush, path, 'GdipFillPath') : InvalidParameter;
+            }))),
+        GdipFillRectangle: { sig: 'Status GdipFillRectangle(GpGraphics *, GpBrush *, REAL x, '
+                                 + 'REAL y, REAL w, REAL h)',
+        ...fillShape(24, 'GdipAddPathRectangle', 'GdipFillRectangle') },
+        GdipFillRectangleI: signed(
+            'Status GdipFillRectangleI(GpGraphics *, GpBrush *, '
+                + 'INT x, INT y, INT w, INT h)',
+            fillShape(24, 'GdipAddPathRectangleI', 'GdipFillRectangleI')),
+        GdipFillRectangles: signed(
+            'Status GdipFillRectangles(GpGraphics *, GpBrush *, '
+                + 'const GpRectF *, INT count)',
+            fillRects(false)),
+        GdipFillRectanglesI: signed(
+            'Status GdipFillRectanglesI(GpGraphics *, GpBrush *, '
+                + 'const GpRect *, INT count)',
+            fillRects(true)),
+        GdipFillEllipse: { sig: 'Status GdipFillEllipse(GpGraphics *, GpBrush *, REAL x, REAL y, '
+                               + 'REAL w, REAL h)',
+        ...fillShape(24, 'GdipAddPathEllipse', 'GdipFillEllipse') },
+        GdipFillEllipseI: signed(
+            'Status GdipFillEllipseI(GpGraphics *, GpBrush *, INT x, '
+                + 'INT y, INT w, INT h)',
+            fillShape(24, 'GdipAddPathEllipseI', 'GdipFillEllipseI')),
+        GdipFillPie: { sig: 'Status GdipFillPie(GpGraphics *, GpBrush *, REAL x, REAL y, REAL w, '
+                           + 'REAL h, REAL start, REAL sweep)',
+        ...fillShape(32, 'GdipAddPathPie', 'GdipFillPie') },
+        GdipFillPieI: signed(
+            'Status GdipFillPieI(GpGraphics *, GpBrush *, INT x, INT y, '
+                + 'INT w, INT h, REAL start, REAL sweep)',
+            fillShape(32, 'GdipAddPathPieI', 'GdipFillPieI')),
+        GdipFillPolygon: signed(
+            'Status GdipFillPolygon(GpGraphics *, GpBrush *, '
+                + 'const GpPointF *, INT, IN GpFillMode)',
+            fillShape(20, 'GdipAddPathPolygon', 'GdipFillPolygon',
+                args=>args[args.length - 1] >>> 0)),
+        GdipFillPolygonI: signed(
+            'Status GdipFillPolygonI(GpGraphics *, GpBrush *, '
+                + 'const GpPoint *, INT, IN GpFillMode)',
+            fillShape(20, 'GdipAddPathPolygonI', 'GdipFillPolygonI',
+                args=>args[args.length - 1] >>> 0)),
+        GdipFillPolygon2: signed(
+            'Status GdipFillPolygon2(GpGraphics *, GpBrush *, '
+                + 'const GpPointF *, INT count)',
+            fillShape(16, 'GdipAddPathPolygon', 'GdipFillPolygon2')),
+        GdipFillPolygon2I: signed(
+            'Status GdipFillPolygon2I(GpGraphics *, GpBrush *, '
+                + 'const GpPoint *, INT count)',
+            fillShape(16, 'GdipAddPathPolygonI', 'GdipFillPolygon2I')),
+        GdipFillClosedCurve: signed(
+            'Status GdipFillClosedCurve(GpGraphics *, GpBrush *, '
+                + 'const GpPointF *, INT count)',
+            fillShape(16, 'GdipAddPathClosedCurve', 'GdipFillClosedCurve')),
+        GdipFillClosedCurveI: signed(
+            'Status GdipFillClosedCurveI(GpGraphics *, GpBrush *, '
+                + 'const GpPoint *, INT count)',
+            fillShape(16, 'GdipAddPathClosedCurveI', 'GdipFillClosedCurveI')),
+        GdipFillClosedCurve2: signed(
+            'Status GdipFillClosedCurve2(GpGraphics *, GpBrush *, '
+                + 'const GpPointF *, INT count, REAL tension, GpFillMode fill)',
+            fillShape(24, 'GdipAddPathClosedCurve2', 'GdipFillClosedCurve2',
+                args=>args[args.length - 1] >>> 0)),
+        GdipFillClosedCurve2I: signed(
+            'Status GdipFillClosedCurve2I(GpGraphics *, '
+                + 'GpBrush *, const GpPoint *, INT, IN REAL, IN GpFillMode)',
+            fillShape(24, 'GdipAddPathClosedCurve2I', 'GdipFillClosedCurve2I',
+                args=>args[args.length - 1] >>> 0)),
+        GdipFillRegion: signed(
+            'Status GdipFillRegion(GpGraphics *graphics, GpBrush *brush, '
+                + 'GpRegion *region)',
+            fn(12, onGraphics((g, [brushAt, at])=>{
+                const brush = brushes.get(brushAt);
+                const node = regions.node(at);
+                if (!brush || !node)
+                {
+                    return InvalidParameter;
+                }
+                const shader = shaderOf(brush, deviceOf(g), sources(g));
+                if (!shader)
+                {
+                    diverge('GdipFillRegion',
+                        `a brush of type ${brush.type} that could not be laid`,
+                        'loss');
+                    return Ok;
+                }
+                const polygons = regionPolygons(g, node);
+                return polygons.length === 0 ? Ok : lay(g, polygons, FillModeWinding, shader,
+                    false);
+            }))),
+        GdipDrawImage: signed(
+            'Status GdipDrawImage(GpGraphics *graphics, GpImage *image, '
+                + 'REAL x, REAL y)',
+            fn(16, onGraphics((g, [at, x, y])=>{
+                const corners = naturalCorners(g, at, kit.real(x), kit.real(y));
+                const image = images.get(at);
+                return corners && image ? drawImage(g, at, corners, [0, 0, image.width,
+                    image.height],
                 Unit.Pixel, 0) : InvalidParameter;
-        }), { floats: { 2: 'f32', 3: 'f32' } }),
-        /** Status GdipDrawImageI(GpGraphics *graphics, GpImage *image, INT x, INT y) */
-        GdipDrawImageI: fn(16, onGraphics((g, [at, x, y])=>{
-            const corners = naturalCorners(g, at, x | 0, y | 0);
-            const image = images.get(at);
-            return corners && image ? drawImage(g, at, corners, [0, 0, image.width, image.height],
+            }), { floats: { 2: 'f32', 3: 'f32' } })),
+        GdipDrawImageI: signed(
+            'Status GdipDrawImageI(GpGraphics *graphics, GpImage *image, '
+                + 'INT x, INT y)',
+            fn(16, onGraphics((g, [at, x, y])=>{
+                const corners = naturalCorners(g, at, x | 0, y | 0);
+                const image = images.get(at);
+                return corners && image ? drawImage(g, at, corners, [0, 0, image.width,
+                    image.height],
                 Unit.Pixel, 0) : InvalidParameter;
-        })),
-        /** Status GdipDrawImageRect(GpGraphics *, GpImage *, REAL x, REAL y, REAL w, REAL h) */
-        GdipDrawImageRect: fn(24, onGraphics((g, [at, ...rect])=>{
-            const image = images.get(at);
-            const [x, y, w, h] = rect.map(kit.real);
-            return image ? drawImage(g, at, [[x, y], [x + w, y], [x, y + h]],
-                [0, 0, image.width, image.height], Unit.Pixel, 0)
-                : InvalidParameter;
-        }), { floats: { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' } }),
-        /** Status GdipDrawImageRectI(GpGraphics *, GpImage *, INT x, INT y, INT w, INT h) */
-        GdipDrawImageRectI: fn(24, onGraphics((g, [at, ...rect])=>{
-            const image = images.get(at);
-            const [x, y, w, h] = rect.map(v=>v | 0);
-            return image ? drawImage(g, at, [[x, y], [x + w, y], [x, y + h]],
-                [0, 0, image.width, image.height], Unit.Pixel, 0)
-                : InvalidParameter;
-        })),
-        /** Status GdipDrawImagePoints(GpGraphics *, GpImage *, const GpPointF *, INT count) */
-        GdipDrawImagePoints: fn(16, onGraphics((g, [at, points, count])=>{
-            const image = images.get(at);
-            if (!image || !points || (count | 0) !== 3)
-            {
-                return (count | 0) === 4 ? NotImplemented : InvalidParameter;
-            }
-            return drawImage(g, at, cornersAt(points, 3, false), [0, 0, image.width,
-                image.height], Unit.Pixel, 0);
-        })),
-        /** Status GdipDrawImagePointsI(GpGraphics *, GpImage *, const GpPoint *, INT count) */
-        GdipDrawImagePointsI: fn(16, onGraphics((g, [at, points, count])=>{
-            const image = images.get(at);
-            if (!image || !points || (count | 0) !== 3)
-            {
-                return (count | 0) === 4 ? NotImplemented : InvalidParameter;
-            }
-            return drawImage(g, at, cornersAt(points, 3, true), [0, 0, image.width,
-                image.height], Unit.Pixel, 0);
-        })),
+            }))),
+        GdipDrawImageRect: signed(
+            'Status GdipDrawImageRect(GpGraphics *, GpImage *, '
+                + 'REAL x, REAL y, REAL w, REAL h)',
+            fn(24, onGraphics((g, [at, ...rect])=>{
+                const image = images.get(at);
+                const [x, y, w, h] = rect.map(kit.real);
+                return image ? drawImage(g, at, [[x, y], [x + w, y], [x, y + h]],
+                    [0, 0, image.width, image.height], Unit.Pixel, 0)
+                    : InvalidParameter;
+            }), { floats: { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' } })),
+        GdipDrawImageRectI: signed(
+            'Status GdipDrawImageRectI(GpGraphics *, GpImage *, '
+                + 'INT x, INT y, INT w, INT h)',
+            fn(24, onGraphics((g, [at, ...rect])=>{
+                const image = images.get(at);
+                const [x, y, w, h] = rect.map(v=>v | 0);
+                return image ? drawImage(g, at, [[x, y], [x + w, y], [x, y + h]],
+                    [0, 0, image.width, image.height], Unit.Pixel, 0)
+                    : InvalidParameter;
+            }))),
+        GdipDrawImagePoints: signed(
+            'Status GdipDrawImagePoints(GpGraphics *, GpImage *, '
+                + 'const GpPointF *, INT count)',
+            fn(16, onGraphics((g, [at, points, count])=>{
+                const image = images.get(at);
+                if (!image || !points || (count | 0) !== 3)
+                {
+                    return (count | 0) === 4 ? NotImplemented : InvalidParameter;
+                }
+                return drawImage(g, at, cornersAt(points, 3, false), [0, 0, image.width,
+                    image.height], Unit.Pixel, 0);
+            }))),
+        GdipDrawImagePointsI: signed(
+            'Status GdipDrawImagePointsI(GpGraphics *, GpImage *, '
+                + 'const GpPoint *, INT count)',
+            fn(16, onGraphics((g, [at, points, count])=>{
+                const image = images.get(at);
+                if (!image || !points || (count | 0) !== 3)
+                {
+                    return (count | 0) === 4 ? NotImplemented : InvalidParameter;
+                }
+                return drawImage(g, at, cornersAt(points, 3, true), [0, 0, image.width,
+                    image.height], Unit.Pixel, 0);
+            }))),
+        /** The part at its size. */
+        GdipDrawImagePointRect: signed(
+            'Status GdipDrawImagePointRect(GpGraphics *, '
+                + 'GpImage *, REAL x, REAL y, REAL srcx, srcy, srcwidth, srcheight, GpUnit unit)',
+            fn(36, onGraphics((g, [at, x, y, ...rest])=>{
+                const source = rest.slice(0, 4).map(kit.real);
+                const [px, py] = [kit.real(x), kit.real(y)];
+                return drawImage(g, at, [[px, py], [px + source[2], py], [px, py + source[3]]],
+                    source, rest[4] >>> 0, 0);
+            }), { floats: { 2: 'f32', 3: 'f32' } })),
+        GdipDrawImagePointRectI: signed(
+            'Status GdipDrawImagePointRectI(GpGraphics *, '
+                + 'GpImage *, INT x, INT y, INT src.., GpUnit)',
+            fn(36, onGraphics((g, [at, x, y, ...rest])=>{
+                const source = rest.slice(0, 4).map(v=>v | 0);
+                return drawImage(g, at, [[x | 0, y | 0], [(x | 0) + source[2], y | 0],
+                    [x | 0, (y | 0) + source[3]]], source, rest[4] >>> 0, 0);
+            }))),
+        GdipDrawImageRectRect: signed(
+            'Status GdipDrawImageRectRect(GpGraphics *, GpImage *, REAL dstx, dsty, dstwidth, '
+                + 'dstheight, srcx, srcy, srcwidth, srcheight, GpUnit unit, '
+                + 'const GpImageAttributes *attributes, DrawImageAbort callback, VOID *data)',
+            fn(56, onGraphics((g, [at, ...rest])=>{
+                const [x, y, w, h, ...source] = rest.slice(0, 8).map(kit.real);
+                return drawImage(g, at, [[x, y], [x + w, y], [x, y + h]], source, rest[8] >>> 0,
+                    rest[9]);
+            }), { floats: { 2: 'f32', 3: 'f32' } })),
+        GdipDrawImageRectRectI: signed(
+            'Status GdipDrawImageRectRectI(GpGraphics *, '
+                + 'GpImage *, INT dst.., INT src.., ...)',
+            fn(56, onGraphics((g, [at, ...rest])=>{
+                const [x, y, w, h, ...source] = rest.slice(0, 8).map(v=>v | 0);
+                return drawImage(g, at, [[x, y], [x + w, y], [x, y + h]], source, rest[8] >>> 0,
+                    rest[9]);
+            }))),
+        GdipDrawImagePointsRect: signed(
+            'Status GdipDrawImagePointsRect(GpGraphics *, '
+                + 'GpImage *, const GpPointF *points, INT count, REAL srcx, srcy, srcwidth, '
+                + 'srcheight, GpUnit unit, const GpImageAttributes *, DrawImageAbort, VOID *)',
+            fn(48, onGraphics((g, [at, points, count, ...rest])=>{
+                if (!points || (count | 0) !== 3)
+                {
+                    return (count | 0) === 4 ? NotImplemented : InvalidParameter;
+                }
+                return drawImage(g, at, cornersAt(points, 3, false), rest.slice(0, 4).map(kit.real),
+                    rest[4] >>> 0, rest[5]);
+            }))),
+        GdipDrawImagePointsRectI: signed(
+            'Status GdipDrawImagePointsRectI(GpGraphics *, '
+                + 'GpImage *, const GpPoint *, INT, INT src.., ...)',
+            fn(48, onGraphics((g, [at, points, count, ...rest])=>{
+                if (!points || (count | 0) !== 3)
+                {
+                    return (count | 0) === 4 ? NotImplemented : InvalidParameter;
+                }
+                return drawImage(g, at, cornersAt(points, 3, true), rest.slice(0, 4).map(v=>v | 0),
+                    rest[4] >>> 0, rest[5]);
+            }))),
         /**
-         * Status GdipDrawImagePointRect(GpGraphics *, GpImage *, REAL x, REAL y,
-         *   REAL srcx, srcy, srcwidth, srcheight, GpUnit unit): the part at its size.
-         */
-        GdipDrawImagePointRect: fn(36, onGraphics((g, [at, x, y, ...rest])=>{
-            const source = rest.slice(0, 4).map(kit.real);
-            const [px, py] = [kit.real(x), kit.real(y)];
-            return drawImage(g, at, [[px, py], [px + source[2], py], [px, py + source[3]]],
-                source, rest[4] >>> 0, 0);
-        }), { floats: { 2: 'f32', 3: 'f32' } }),
-        /**
-         * Status GdipDrawImagePointRectI(GpGraphics *, GpImage *, INT x, INT y, INT src.., GpUnit)
-         */
-        GdipDrawImagePointRectI: fn(36, onGraphics((g, [at, x, y, ...rest])=>{
-            const source = rest.slice(0, 4).map(v=>v | 0);
-            return drawImage(g, at, [[x | 0, y | 0], [(x | 0) + source[2], y | 0],
-                [x | 0, (y | 0) + source[3]]], source, rest[4] >>> 0, 0);
-        })),
-        /**
-         * Status GdipDrawImageRectRect(GpGraphics *, GpImage *, REAL dstx, dsty, dstwidth,
-         *   dstheight, srcx, srcy, srcwidth, srcheight, GpUnit unit,
-         *   const GpImageAttributes *attributes, DrawImageAbort callback, VOID *data)
-         */
-        GdipDrawImageRectRect: fn(56, onGraphics((g, [at, ...rest])=>{
-            const [x, y, w, h, ...source] = rest.slice(0, 8).map(kit.real);
-            return drawImage(g, at, [[x, y], [x + w, y], [x, y + h]], source, rest[8] >>> 0,
-                rest[9]);
-        }), { floats: { 2: 'f32', 3: 'f32' } }),
-        /** Status GdipDrawImageRectRectI(GpGraphics *, GpImage *, INT dst.., INT src.., ...) */
-        GdipDrawImageRectRectI: fn(56, onGraphics((g, [at, ...rest])=>{
-            const [x, y, w, h, ...source] = rest.slice(0, 8).map(v=>v | 0);
-            return drawImage(g, at, [[x, y], [x + w, y], [x, y + h]], source, rest[8] >>> 0,
-                rest[9]);
-        })),
-        /**
-         * Status GdipDrawImagePointsRect(GpGraphics *, GpImage *, const GpPointF *points,
-         *   INT count, REAL srcx, srcy, srcwidth, srcheight, GpUnit unit,
-         *   const GpImageAttributes *, DrawImageAbort, VOID *)
-         */
-        GdipDrawImagePointsRect: fn(48, onGraphics((g, [at, points, count, ...rest])=>{
-            if (!points || (count | 0) !== 3)
-            {
-                return (count | 0) === 4 ? NotImplemented : InvalidParameter;
-            }
-            return drawImage(g, at, cornersAt(points, 3, false), rest.slice(0, 4).map(kit.real),
-                rest[4] >>> 0, rest[5]);
-        })),
-        /**
-         * Status GdipDrawImagePointsRectI(GpGraphics *, GpImage *, const GpPoint *, INT, INT src..,
-         *     ...)
-         */
-        GdipDrawImagePointsRectI: fn(48, onGraphics((g, [at, points, count, ...rest])=>{
-            if (!points || (count | 0) !== 3)
-            {
-                return (count | 0) === 4 ? NotImplemented : InvalidParameter;
-            }
-            return drawImage(g, at, cornersAt(points, 3, true), rest.slice(0, 4).map(v=>v | 0),
-                rest[4] >>> 0, rest[5]);
-        })),
-        /**
-         * Status GdipDrawImageFX(GpGraphics *, GpImage *, GpRectF *source, GpMatrix *xform,
-         *   CGpEffect *effect, GpImageAttributes *attributes, GpUnit unit)
-         *
          * The image's source rectangle (all of it with none) through the
          * matrix; an effect is not applied.
          */
-        GdipDrawImageFX: fn(28, onGraphics((g, [at, source, xform, effect, attributesAt, unit])=>{
-            const image = images.get(at);
-            if (!image)
-            {
-                return InvalidParameter;
-            }
-            if (effect !== 0)
-            {
-                diverge('GdipDrawImageFX', 'an effect is not applied');
-            }
-            const rect = !source ? [0, 0, image.width, image.height]
-                : kit.f32s(source, 4);
-            const m = !xform ? [...IDENTITY] : matrices.elements(xform);
-            if (!m)
-            {
-                return InvalidParameter;
-            }
-            const [x, y, w, h] = rect;
-            const corners = /** @type {[number, number][]} */ ([[x, y], [x + w, y], [x, y + h]])
-                .map(p=>apply(/** @type {import('./matrix.js').Elements} */ (m), p));
-            return drawImage(g, at, corners, rect, unit >>> 0, attributesAt);
-        })),
+        GdipDrawImageFX: signed(
+            'Status GdipDrawImageFX(GpGraphics *, GpImage *, '
+                + 'GpRectF *source, GpMatrix *xform, CGpEffect *effect, '
+                + 'GpImageAttributes *attributes, GpUnit unit)',
+            fn(28, onGraphics((g, [at, source, xform, effect, attributesAt, unit])=>{
+                const image = images.get(at);
+                if (!image)
+                {
+                    return InvalidParameter;
+                }
+                if (effect !== 0)
+                {
+                    diverge('GdipDrawImageFX', 'an effect is not applied');
+                }
+                const rect = !source ? [0, 0, image.width, image.height]
+                    : kit.f32s(source, 4);
+                const m = !xform ? [...IDENTITY] : matrices.elements(xform);
+                if (!m)
+                {
+                    return InvalidParameter;
+                }
+                const [x, y, w, h] = rect;
+                const corners = /** @type {[number, number][]} */ ([[x, y], [x + w, y], [x, y + h]])
+                    .map(p=>apply(/** @type {import('./matrix.js').Elements} */ (m), p));
+                return drawImage(g, at, corners, rect, unit >>> 0, attributesAt);
+            }))),
     };
 
     return {

@@ -8512,33 +8512,28 @@ export function createWindowFunctions(host){
         ...rawInput.table,
 
         /**
-         * BOOL CallMsgFilterA(LPMSG lpMsg, int nCode)
-         *
          * The thread's WH_MSGFILTER hooks shown a message a modal loop of the
          * program's own is about to process; TRUE when one of them took it.
          */
         CallMsgFilterA: {
-            argBytes: 8,
+            sig: 'BOOL CallMsgFilterA(LPMSG lpMsg, int nCode)',
             /** @param {number[]} args */
             handler: ([msg, code])=>msgFilter(wholeAddress(msg), code | 0, host.callerThread?.()),
         },
-        /** BOOL CallMsgFilterW(LPMSG lpMsg, int nCode) */
         CallMsgFilterW: {
-            argBytes: 8,
+            sig: 'BOOL CallMsgFilterW(LPMSG lpMsg, int nCode)',
             /** @param {number[]} args */
             handler: ([msg, code])=>msgFilter(wholeAddress(msg), code | 0, host.callerThread?.()),
         },
 
-        /** ATOM RegisterClassA(const WNDCLASSA *lpWndClass) */
         RegisterClassA: {
-            argBytes: 4,
+            sig: 'ATOM RegisterClassA(const WNDCLASSA *lpWndClass)',
             /** @param {number[]} args */
             handler: ([wndClass])=>register(readWindowClass(guest, wndClass, L.WNDCLASSA)),
         },
 
-        /** ATOM RegisterClassExA(const WNDCLASSEXA *lpWndClass) */
         RegisterClassExA: {
-            argBytes: 4,
+            sig: 'ATOM RegisterClassExA(const WNDCLASSEXA *lpWndClass)',
             /** @param {number[]} args */
             handler: ([wndClassEx])=>{
                 // cbSize is the only thing that says which structure the guest
@@ -8553,20 +8548,17 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * ATOM RegisterClassW(const WNDCLASSW *lpWndClass)
-         *
          * The same structure with wide strings in it, and a class whose
          * procedure reads wide text: every window of it is a Unicode one.
          */
         RegisterClassW: {
-            argBytes: 4,
+            sig: 'ATOM RegisterClassW(const WNDCLASSW *lpWndClass)',
             /** @param {number[]} args */
             handler: ([wndClass])=>register(readWindowClass(guest, wndClass, L.WNDCLASSA), true),
         },
 
-        /** ATOM RegisterClassExW(const WNDCLASSEXW *lpWndClass) */
         RegisterClassExW: {
-            argBytes: 4,
+            sig: 'ATOM RegisterClassExW(const WNDCLASSEXW *lpWndClass)',
             /** @param {number[]} args */
             handler: ([wndClassEx])=>{
                 if (guest.u32(wndClassEx + L.WNDCLASSEXA.cbSize) !== L.WNDCLASSEXA.SIZE)
@@ -8577,31 +8569,25 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL UnregisterClassA(LPCSTR lpClassName, HINSTANCE hInstance) */
         UnregisterClassA: {
-            argBytes: 8,
+            sig: 'BOOL UnregisterClassA(LPCSTR lpClassName, HINSTANCE hInstance)',
             addresses: [1],
             /** @param {number[]} args */
             handler: ([className, instance])=>unregister(className, false,
                 wholeAddress(instance)),
         },
 
-        /** BOOL UnregisterClassW(LPCWSTR lpClassName, HINSTANCE hInstance) */
         UnregisterClassW: {
-            argBytes: 8,
+            sig: 'BOOL UnregisterClassW(LPCWSTR lpClassName, HINSTANCE hInstance)',
             addresses: [1],
             /** @param {number[]} args */
             handler: ([className, instance])=>unregister(className, true,
                 wholeAddress(instance)),
         },
 
-        /**
-         * BOOL GetClassInfoA(HINSTANCE, LPCSTR lpClassName, LPWNDCLASSA lpWndClass)
-         *
-         * The class's atom, which is what Windows answers for the BOOL.
-         */
+        /** The class's atom, which is what Windows answers for the BOOL. */
         GetClassInfoA: {
-            argBytes: 12,
+            sig: 'BOOL GetClassInfoA(HINSTANCE, LPCSTR lpClassName, LPWNDCLASSA lpWndClass)',
             addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, false,
@@ -8609,23 +8595,20 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL GetClassInfoW(HINSTANCE, LPCWSTR lpClassName, LPWNDCLASSW lpWndClass)
-         *
          * The name reported back is the one asked by: the class may have been
          * registered through the ANSI form, and its own pointer then names
          * bytes where the caller reads a wide string.
          */
         GetClassInfoW: {
-            argBytes: 12,
+            sig: 'BOOL GetClassInfoW(HINSTANCE, LPCWSTR lpClassName, LPWNDCLASSW lpWndClass)',
             addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, true,
                 false),
         },
 
-        /** BOOL GetClassInfoExW(HINSTANCE, LPCWSTR lpClassName, LPWNDCLASSEXW) */
         GetClassInfoExW: {
-            argBytes: 12,
+            sig: 'BOOL GetClassInfoExW(HINSTANCE, LPCWSTR lpClassName, LPWNDCLASSEXW)',
             addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, true,
@@ -8633,14 +8616,12 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL GetClassInfoExA(HINSTANCE, LPCSTR lpClassName, LPWNDCLASSEXA)
-         *
          * The extended form: the same fields four bytes further along, behind
          * cbSize, with the small icon after them. cbSize is the caller's and
          * is left as it was.
          */
         GetClassInfoExA: {
-            argBytes: 12,
+            sig: 'BOOL GetClassInfoExA(HINSTANCE, LPCSTR lpClassName, LPWNDCLASSEXA)',
             addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, false,
@@ -8648,9 +8629,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * HWND FindWindowExA(HWND hWndParent, HWND hWndChildAfter,
-         *                   LPCSTR lpszClass, LPCSTR lpszWindow)
-         *
          * Both names are optional and a null one matches anything, so all four
          * combinations are askable and the one with no names at all means "the
          * first window there is".
@@ -8663,7 +8641,8 @@ export function createWindowFunctions(host){
          * registered names nothing, which is the same reasoning.
          */
         FindWindowExA: {
-            argBytes: 16,
+            sig: 'HWND FindWindowExA(HWND hWndParent, HWND hWndChildAfter, LPCSTR lpszClass, '
+                + 'LPCSTR lpszWindow)',
             /** @param {number[]} args */
             handler: ([parent, after, className, windowName])=>
                 findWindow(parent >>> 0, after >>> 0, wholeAddress(className),
@@ -8671,29 +8650,25 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * HWND FindWindowA(LPCSTR lpClassName, LPCSTR lpWindowName)
-         *
          * The same search over top-level windows, which is the spelling a
          * program of this era actually calls.
          */
         FindWindowA: {
-            argBytes: 8,
+            sig: 'HWND FindWindowA(LPCSTR lpClassName, LPCSTR lpWindowName)',
             /** @param {number[]} args */
             handler: ([className, windowName])=>
                 findWindow(0, 0, wholeAddress(className), wholeAddress(windowName)),
         },
 
-        /** HWND FindWindowW(LPCWSTR lpClassName, LPCWSTR lpWindowName) */
         FindWindowW: {
-            argBytes: 8,
+            sig: 'HWND FindWindowW(LPCWSTR lpClassName, LPCWSTR lpWindowName)',
             /** @param {number[]} args */
             handler: ([className, windowName])=>
                 findWindow(0, 0, wholeAddress(className), wholeAddress(windowName), true),
         },
 
-        /** HWND FindWindowExW(HWND, HWND, LPCWSTR lpszClass, LPCWSTR lpszWindow) */
         FindWindowExW: {
-            argBytes: 16,
+            sig: 'HWND FindWindowExW(HWND, HWND, LPCWSTR lpszClass, LPCWSTR lpszWindow)',
             /** @param {number[]} args */
             handler: ([parent, after, className, windowName])=>
                 findWindow(parent >>> 0, after >>> 0, wholeAddress(className),
@@ -8701,25 +8676,18 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName,
-         *   DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent,
-         *   HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
-         *
          * lpParam reaches the window procedure as the CREATESTRUCT's
          * lpCreateParams, with WM_NCCREATE and again with WM_CREATE.
          */
         CreateWindowExA: {
-            argBytes: 48,
-            addresses: [1, 2, 10, 11],
+            sig: 'HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, '
+                + 'DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, '
+                + 'HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)',
             /** @param {number[]} args */
             handler: args=>createWindow(args),
         },
 
         /**
-         * HWND CreateWindowA(LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle,
-         *   int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
-         *   HINSTANCE hInstance, LPVOID lpParam)
-         *
          * The same call without the extended style.
          *
          * The SDK makes this a macro over CreateWindowExA rather than an export,
@@ -8727,38 +8695,33 @@ export function createWindowFunctions(host){
          * something does.
          */
         CreateWindowA: {
-            argBytes: 44,
-            addresses: [0, 1, 9, 10],
+            sig: 'HWND CreateWindowA(LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, '
+                + 'int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, '
+                + 'HINSTANCE hInstance, LPVOID lpParam)',
             /** @param {number[]} args */
             handler: args=>createWindow([0, ...args]),
         },
 
         /**
-         * HWND CreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName,
-         *   LPCWSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight,
-         *   HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
-         *
          * The same call with wide names, whose WM_NCCREATE and WM_CREATE carry
          * a CREATESTRUCTW.
          */
         CreateWindowExW: {
-            argBytes: 48,
-            addresses: [1, 2, 10, 11],
+            sig: 'HWND CreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, '
+                + 'LPCWSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, '
+                + 'HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)',
             /** @param {number[]} args */
             handler: args=>createWindow(args, true),
         },
 
         /**
-         * HWND CreateMDIWindowA/W(LPCSTR lpClassName, LPCSTR lpWindowName,
-         *     DWORD dwStyle, int X, int Y, int nWidth, int nHeight,
-         *     HWND hWndParent, HINSTANCE hInstance, LPARAM lParam)
-         *
          * An MDI child of the client named, made as CreateWindowEx makes one
          * with WS_EX_MDICHILD.
          */
         CreateMDIWindowA: {
-            argBytes: 40,
-            addresses: [0, 1, 8],
+            sig: 'HWND CreateMDIWindowA/W(LPCSTR lpClassName, LPCSTR lpWindowName, '
+                + 'DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, '
+                + 'HINSTANCE hInstance, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([className, title, style, x, y, width, height, parent, instance, lParam])=>
                 createWindow([WS_EX_MDICHILD, className, title, style, x, y, width, height,
@@ -8766,45 +8729,38 @@ export function createWindowFunctions(host){
         },
 
         CreateMDIWindowW: {
-            argBytes: 40,
-            addresses: [0, 1, 8],
+            sig: 'HWND CreateMDIWindowA/W(LPCSTR lpClassName, LPCSTR lpWindowName, '
+                + 'DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, '
+                + 'HINSTANCE hInstance, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([className, title, style, x, y, width, height, parent, instance, lParam])=>
                 createWindow([WS_EX_MDICHILD, className, title, style, x, y, width, height,
                     parent, 0, instance, lParam], true),
         },
 
-        /**
-         * HWND CreateWindowW(LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
-         *   int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
-         *   HINSTANCE hInstance, LPVOID lpParam)
-         *
-         * Without the extended style.
-         */
+        /** Without the extended style. */
         CreateWindowW: {
-            argBytes: 44,
-            addresses: [0, 1, 9, 10],
+            sig: 'HWND CreateWindowW(LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle, '
+                + 'int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, '
+                + 'HINSTANCE hInstance, LPVOID lpParam)',
             /** @param {number[]} args */
             handler: args=>createWindow([0, ...args], true),
         },
 
-        /** BOOL IsWindowUnicode(HWND hWnd) */
         IsWindowUnicode: {
-            argBytes: 4,
+            sig: 'BOOL IsWindowUnicode(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd)?.unicode ? 1 : 0),
         },
 
-        /** BOOL DestroyWindow(HWND hWnd) */
         DestroyWindow: {
-            argBytes: 4,
+            sig: 'BOOL DestroyWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>destroyAsked(hwnd),
         },
 
-        /** BOOL ShowWindow(HWND hWnd, int nCmdShow) */
         ShowWindow: {
-            argBytes: 8,
+            sig: 'BOOL ShowWindow(HWND hWnd, int nCmdShow)',
             /** @param {number[]} args */
             handler: ([hwnd, cmdShow])=>{
                 const record = live(hwnd);
@@ -8813,14 +8769,12 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL ShowWindowAsync(HWND hWnd, int nCmdShow)
-         *
          * Only asynchronous for a window another thread owns; every window
          * here is pumped by the one message loop that would run it, so it is
          * ShowWindow, answer included, as Windows gives for the caller's own.
          */
         ShowWindowAsync: {
-            argBytes: 8,
+            sig: 'BOOL ShowWindowAsync(HWND hWnd, int nCmdShow)',
             /** @param {number[]} args */
             handler: ([hwnd, cmdShow])=>{
                 const record = live(hwnd);
@@ -8829,13 +8783,11 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL CloseWindow(HWND hWnd)
-         *
          * Minimises, despite its name; a program that means to be rid of a
          * window destroys it.
          */
         CloseWindow: {
-            argBytes: 4,
+            sig: 'BOOL CloseWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -8849,13 +8801,11 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL OpenIcon(HWND hWnd)
-         *
          * A minimised window restored and activated, as SW_SHOWNORMAL does;
          * FALSE for one that is not minimised.
          */
         OpenIcon: {
-            argBytes: 4,
+            sig: 'BOOL OpenIcon(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const SW_SHOWNORMAL = 1;
@@ -8869,15 +8819,13 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL FlashWindow(HWND hWnd, BOOL bInvert)
-         *
          * The caption drawn the other way about -- active as inactive, or
          * back -- to catch the eye; FALSE puts it back as the activation
          * has it. Answers whether it was drawn active before the call. The
          * taskbar button a flash also lights is the host's, and not here.
          */
         FlashWindow: {
-            argBytes: 8,
+            sig: 'BOOL FlashWindow(HWND hWnd, BOOL bInvert)',
             /** @param {number[]} args */
             handler: ([hwnd, invert])=>{
                 const record = live(hwnd);
@@ -8900,15 +8848,13 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL FlashWindowEx(PFLASHWINFO pfwi)
-         *
          * FLASHWINFO is cbSize, hwnd, dwFlags, uCount, dwTimeout. The
          * caption flashes as FlashWindow draws it, once: there is no timer
          * here to repeat it, and the tray part is the host's. FLASHW_STOP
          * puts the caption back. Answers as FlashWindow does.
          */
         FlashWindowEx: {
-            argBytes: 4,
+            sig: 'BOOL FlashWindowEx(PFLASHWINFO pfwi)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 const at = wholeAddress(info);
@@ -8922,16 +8868,14 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL IsWindow(HWND hWnd) */
         IsWindow: {
-            argBytes: 4,
+            sig: 'BOOL IsWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) || directory.describe(hwnd, processId) ? 1 : 0),
         },
 
-        /** BOOL GetClientRect(HWND hWnd, LPRECT lpRect) */
         GetClientRect: {
-            argBytes: 8,
+            sig: 'BOOL GetClientRect(HWND hWnd, LPRECT lpRect)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
@@ -8945,9 +8889,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL GetWindowRect(HWND hWnd, LPRECT lpRect) */
         GetWindowRect: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowRect(HWND hWnd, LPRECT lpRect)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
@@ -8961,8 +8904,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL GetScrollBarInfo(HWND hwnd, LONG idObject, PSCROLLBARINFO psbi)
-         *
          * A window's own vertical or horizontal bar (OBJID_VSCROLL,
          * OBJID_HSCROLL), or the bar a scroll bar control is (OBJID_CLIENT):
          * where it is on the screen, its arrows' length, where its thumb runs
@@ -8971,7 +8912,7 @@ export function createWindowFunctions(host){
          * page covers no thumb.
          */
         GetScrollBarInfo: {
-            argBytes: 12,
+            sig: 'BOOL GetScrollBarInfo(HWND hwnd, LONG idObject, PSCROLLBARINFO psbi)',
             /** @param {number[]} args */
             handler: ([hwnd, object, out])=>{
                 const record = live(hwnd);
@@ -9016,9 +8957,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL SetWindowTextA(HWND hWnd, LPCSTR lpString) */
         SetWindowTextA: {
-            argBytes: 8,
+            sig: 'BOOL SetWindowTextA(HWND hWnd, LPCSTR lpString)',
             /** @param {number[]} args */
             handler: ([hwnd, string])=>{
                 // Sent, as Windows sends it: a control keeps its text through
@@ -9036,8 +8976,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL SetWindowTextW(HWND hWnd, LPCWSTR lpString)
-         *
          * A wide WM_SETTEXT, which reaches an ANSI procedure converted to the
          * ANSI page, as SendMessageW's would. Like SetWindowTextA it answers
          * TRUE whatever the procedure answered (a dialog's procedure that
@@ -9046,7 +8984,7 @@ export function createWindowFunctions(host){
          * for want of a heap to put it in, fails.
          */
         SetWindowTextW: {
-            argBytes: 8,
+            sig: 'BOOL SetWindowTextW(HWND hWnd, LPCWSTR lpString)',
             /** @param {number[]} args */
             handler: ([hwnd, string])=>{
                 const record = live(hwnd);
@@ -9067,17 +9005,14 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL SetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPCWSTR lpString) */
         SetDlgItemTextW: {
-            argBytes: 12,
+            sig: 'BOOL SetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPCWSTR lpString)',
             /** @param {number[]} args */
             handler: ([dialog, id, string])=>asAnsi(string,
                 text=>table.SetDlgItemTextA.handler([dialog, id, text])),
         },
 
         /**
-         * int GetWindowTextA(HWND hWnd, LPSTR lpString, int nMaxCount)
-         *
          * WM_GETTEXT, as Windows sends it to a window of the calling process:
          * a procedure that keeps its own text answers with it, and what the
          * procedure answers is the length, terminated or not. The buffer is
@@ -9088,7 +9023,7 @@ export function createWindowFunctions(host){
          * this one never does.
          */
         GetWindowTextA: {
-            argBytes: 12,
+            sig: 'int GetWindowTextA(HWND hWnd, LPSTR lpString, int nMaxCount)',
             /** @param {number[]} args */
             handler: ([hwnd, out, maxCount])=>{
                 const record = live(hwnd);
@@ -9114,9 +9049,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** int GetWindowTextW(HWND hWnd, LPWSTR lpString, int nMaxCount) */
         GetWindowTextW: {
-            argBytes: 12,
+            sig: 'int GetWindowTextW(HWND hWnd, LPWSTR lpString, int nMaxCount)',
             /** @param {number[]} args */
             handler: ([hwnd, out, maxCount])=>{
                 const record = live(hwnd);
@@ -9140,13 +9074,11 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * int InternalGetWindowText(HWND hWnd, LPWSTR pString, int cchMaxCount)
-         *
          * The text the window manager keeps for the window, read without a
          * message.
          */
         InternalGetWindowText: {
-            argBytes: 12,
+            sig: 'int InternalGetWindowText(HWND hWnd, LPWSTR pString, int cchMaxCount)',
             /** @param {number[]} args */
             handler: ([hwnd, out, maxCount])=>{
                 const record = live(hwnd);
@@ -9159,9 +9091,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** LONG GetWindowLongA(HWND hWnd, int nIndex) */
         GetWindowLongA: {
-            argBytes: 8,
+            sig: 'LONG GetWindowLongA(HWND hWnd, int nIndex)',
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const record = windowNamed(hwnd);
@@ -9169,9 +9100,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** LONG SetWindowLongA(HWND hWnd, int nIndex, LONG dwNewLong) */
         SetWindowLongA: {
-            argBytes: 12,
+            sig: 'LONG SetWindowLongA(HWND hWnd, int nIndex, LONG dwNewLong)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const record = windowNamed(hwnd);
@@ -9189,34 +9119,32 @@ export function createWindowFunctions(host){
         // GetWindowLongPtr and SetWindowLongPtr are its own exports there,
         // and only macros over GetWindowLong and SetWindowLong at 32 bits.
         ...L.pointerSize === 8 ? {
-            /** LONG_PTR GetWindowLongPtrA(HWND hWnd, int nIndex) */
             GetWindowLongPtrA: {
-                argBytes: 8,
+                sig: 'LONG_PTR GetWindowLongPtrA(HWND hWnd, int nIndex)',
                 /** @param {number[]} args */
                 handler: ([hwnd, index])=>{
                     const record = live(hwnd);
                     return record ? windowLongPtr(record, index) : 0n;
                 },
             },
-            /** LONG_PTR GetWindowLongPtrW(HWND hWnd, int nIndex) */
             GetWindowLongPtrW: {
-                argBytes: 8,
+                sig: 'LONG_PTR GetWindowLongPtrW(HWND hWnd, int nIndex)',
                 /** @param {number[]} args */
                 handler: ([hwnd, index])=>{
                     const record = live(hwnd);
                     return record ? windowLongPtr(record, index, true) : 0n;
                 },
             },
-            /** LONG_PTR SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong) */
             SetWindowLongPtrA: {
+                sig: 'LONG_PTR SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 argBytes: 16,
                 quadwords: [2],
                 /** @param {number[]} args */
                 handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
                     false),
             },
-            /** LONG_PTR SetWindowLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong) */
             SetWindowLongPtrW: {
+                sig: 'LONG_PTR SetWindowLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 argBytes: 16,
                 quadwords: [2],
                 /** @param {number[]} args */
@@ -9225,9 +9153,8 @@ export function createWindowFunctions(host){
             },
         } : {},
 
-        /** LONG GetWindowLongW(HWND hWnd, int nIndex) */
         GetWindowLongW: {
-            argBytes: 8,
+            sig: 'LONG GetWindowLongW(HWND hWnd, int nIndex)',
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const record = windowNamed(hwnd);
@@ -9235,9 +9162,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** LONG SetWindowLongW(HWND hWnd, int nIndex, LONG dwNewLong) */
         SetWindowLongW: {
-            argBytes: 12,
+            sig: 'LONG SetWindowLongW(HWND hWnd, int nIndex, LONG dwNewLong)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const record = windowNamed(hwnd);
@@ -9252,11 +9178,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL SetLayeredWindowAttributes(HWND hwnd, COLORREF crKey, BYTE bAlpha,
-         *     DWORD dwFlags)
-         * BOOL GetLayeredWindowAttributes(HWND hwnd, COLORREF *pcrKey, BYTE *pbAlpha,
-         *     DWORD *pdwFlags)
-         *
          * The attributes are recorded on the window and handed back whole:
          * nothing renders a layered window any differently here, so the value
          * only has to round-trip. LWA_COLORKEY and LWA_ALPHA name which of the
@@ -9270,7 +9191,7 @@ export function createWindowFunctions(host){
          * and fails as it does for one: ERROR_INVALID_HANDLE.
          */
         RegisterTouchWindow: {
-            argBytes: 8,
+            sig: 'BOOL RegisterTouchWindow(HWND hwnd, ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
@@ -9279,9 +9200,9 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
-        /** BOOL IsTouchWindow(HWND hwnd, PULONG pulFlags): never registered for touch that comes. */
+        /** Never registered for touch that comes. */
         IsTouchWindow: {
-            argBytes: 8,
+            sig: 'BOOL IsTouchWindow(HWND hwnd, PULONG pulFlags)',
             handler: ()=>0,
         },
         GetTouchInputInfo: {
@@ -9306,7 +9227,7 @@ export function createWindowFunctions(host){
          * WDA_NONE (0), WDA_MONITOR (1) and WDA_EXCLUDEFROMCAPTURE (0x11) are the values.
          */
         SetWindowDisplayAffinity: {
-            argBytes: 8,
+            sig: 'BOOL SetWindowDisplayAffinity(HWND hWnd, DWORD dwAffinity)',
             /** @param {number[]} args */
             handler: ([hwnd, affinity])=>{
                 const record = live(hwnd);
@@ -9336,7 +9257,8 @@ export function createWindowFunctions(host){
         },
 
         SetLayeredWindowAttributes: {
-            argBytes: 16,
+            sig: 'BOOL SetLayeredWindowAttributes(HWND hwnd, COLORREF crKey, BYTE bAlpha, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hwnd, key, alpha, flags])=>{
                 const record = live(hwnd);
@@ -9357,7 +9279,8 @@ export function createWindowFunctions(host){
         },
 
         GetLayeredWindowAttributes: {
-            argBytes: 16,
+            sig: 'BOOL GetLayeredWindowAttributes(HWND hwnd, COLORREF *pcrKey, BYTE *pbAlpha, '
+                + 'DWORD *pdwFlags)',
             /** @param {number[]} args */
             handler: ([hwnd, key, alpha, flags])=>{
                 const record = live(hwnd);
@@ -9393,10 +9316,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL UpdateLayeredWindow(HWND hWnd, HDC hdcDst, POINT *pptDst, SIZE *psize,
-         *     HDC hdcSrc, POINT *pptSrc, COLORREF crKey, BLENDFUNCTION *pblend,
-         *     DWORD dwFlags)
-         *
          * A layered window placed at the point and the size given (each left
          * as it is when null), and its picture taken from the source context
          * at pptSrc (its corner when null). A window that is not layered is
@@ -9405,7 +9324,9 @@ export function createWindowFunctions(host){
          * and ULW_COLORKEY's key are drawn opaque, said once.
          */
         UpdateLayeredWindow: {
-            argBytes: 36,
+            sig: 'BOOL UpdateLayeredWindow(HWND hWnd, HDC hdcDst, POINT *pptDst, SIZE *psize, '
+                + 'HDC hdcSrc, POINT *pptSrc, COLORREF crKey, BLENDFUNCTION *pblend, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hwnd, , at, size, source, from, , , flags])=>{
                 const [ULW_COLORKEY, ULW_ALPHA] = [0x1, 0x2];
@@ -9460,15 +9381,12 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * WORD GetWindowWord(HWND hWnd, int nIndex)
-         * WORD SetWindowWord(HWND hWnd, int nIndex, WORD wNewWord)
-         *
          * The 16-bit view of the same extra bytes. A control written for
          * Windows 3.x keeps its state this way, and there is no word-sized
          * built-in field: the documented ones are all longs.
          */
         GetWindowWord: {
-            argBytes: 8,
+            sig: 'WORD GetWindowWord(HWND hWnd, int nIndex)',
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const record = windowNamed(hwnd);
@@ -9480,7 +9398,7 @@ export function createWindowFunctions(host){
         },
 
         SetWindowWord: {
-            argBytes: 12,
+            sig: 'WORD SetWindowWord(HWND hWnd, int nIndex, WORD wNewWord)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const record = windowNamed(hwnd);
@@ -9495,23 +9413,16 @@ export function createWindowFunctions(host){
             },
         },
 
-        /**
-         * HHOOK SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod,
-         *                         DWORD dwThreadId)
-         *
-         * As the ANSI form.
-         */
+        /** As the ANSI form. */
         SetWindowsHookExW: {
-            argBytes: 16,
+            sig: 'HHOOK SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
+                + 'DWORD dwThreadId)',
             addresses: [1],
             /** @param {number[]} args */
             handler: args=>table.SetWindowsHookExA.handler(args),
         },
 
         /**
-         * HHOOK SetWindowsHookExA(int idHook, HOOKPROC lpfn, HINSTANCE hmod,
-         *                         DWORD dwThreadId)
-         *
          * Every type is accepted, because a program installs its hooks at
          * start-up and treats a refusal as fatal; a CBT, a keyboard, a mouse,
          * a GetMessage hook and the two low-level ones (for the input a
@@ -9526,7 +9437,8 @@ export function createWindowFunctions(host){
          * for a type that hears every thread or none (ERROR_GLOBAL_ONLY_HOOK).
          */
         SetWindowsHookExA: {
-            argBytes: 16,
+            sig: 'HHOOK SetWindowsHookExA(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
+                + 'DWORD dwThreadId)',
             addresses: [1],
             /** @param {number[]} args */
             handler: ([type, proc, module, thread])=>{
@@ -9569,13 +9481,11 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * HHOOK SetWindowsHookA(int nFilterType, HOOKPROC pfnFilterProc)
-         *
          * The form from before SetWindowsHookEx: a hook for the calling
          * thread alone.
          */
         SetWindowsHookA: {
-            argBytes: 8,
+            sig: 'HHOOK SetWindowsHookA(int nFilterType, HOOKPROC pfnFilterProc)',
             /** @param {number[]} args */
             handler: ([type, proc])=>table.SetWindowsHookExA.handler(
                 [type, proc, 0, threadIdOf(host.callerThread?.()) ?? 0]),
@@ -9588,13 +9498,11 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL UnhookWindowsHook(int nCode, HOOKPROC pfnFilterProc)
-         *
          * Removes the calling thread's newest hook of that type and procedure;
          * FALSE when it has none.
          */
         UnhookWindowsHook: {
-            argBytes: 8,
+            sig: 'BOOL UnhookWindowsHook(int nCode, HOOKPROC pfnFilterProc)',
             /** @param {number[]} args */
             handler: ([type, proc])=>{
                 const id = threadIdOf(host.callerThread?.());
@@ -9604,9 +9512,9 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL UnhookWindowsHookEx(HHOOK hhk): ERROR_INVALID_HOOK_HANDLE for one not installed. */
+        /** ERROR_INVALID_HOOK_HANDLE for one not installed. */
         UnhookWindowsHookEx: {
-            argBytes: 4,
+            sig: 'BOOL UnhookWindowsHookEx(HHOOK hhk)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const at = hooks.findIndex(hook=>hook.handle === (handle >>> 0));
@@ -9622,13 +9530,11 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * LRESULT CallNextHookEx(HHOOK hhk, int nCode, WPARAM wParam, LPARAM lParam)
-         *
          * The hook older than the one calling, of the same type; the last in
          * the chain gets zero, which is "nothing objected".
          */
         CallNextHookEx: {
-            argBytes: 16,
+            sig: 'LRESULT CallNextHookEx(HHOOK hhk, int nCode, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, code] = args;
@@ -9647,8 +9553,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL AttachThreadInput(DWORD idAttach, DWORD idAttachTo, BOOL fAttach)
-         *
          * Joins two threads' input state, or parts them: joined, each reads
          * the other's active window and focus (`heldByCaller`). A thread
          * attached to itself, one that does not exist, or one that has no
@@ -9658,7 +9562,7 @@ export function createWindowFunctions(host){
          * test_AttachThreadInput_thread attaches before it makes a window).
          */
         AttachThreadInput: {
-            argBytes: 12,
+            sig: 'BOOL AttachThreadInput(DWORD idAttach, DWORD idAttachTo, BOOL fAttach)',
             /** @param {number[]} args */
             handler: ([from, to, attach])=>{
                 hasQueue(host.callerThread?.());
@@ -9689,24 +9593,21 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL PostMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) */
         PostMessageA: {
-            argBytes: 16,
+            sig: 'BOOL PostMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>postTo(args, false),
         },
 
         /**
-         * long BroadcastSystemMessageA(DWORD flags, LPDWORD lpdwRecipients, UINT uiMessage,
-         *                              WPARAM wParam, LPARAM lParam)
-         *
          * A message to every top-level window, this process's and the
          * others'. Only applications are here to receive it: drivers and
          * network drivers asked for alone receive nothing, and the
          * recipients written back say who did.
          */
         BroadcastSystemMessageA: {
-            argBytes: 20,
+            sig: 'long BroadcastSystemMessageA(DWORD flags, LPDWORD lpdwRecipients, '
+                + 'UINT uiMessage, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>broadcastSystem(args, false),
         },
@@ -9716,74 +9617,67 @@ export function createWindowFunctions(host){
             handler: args=>broadcastSystem(args, false),
         },
         BroadcastSystemMessageW: {
-            argBytes: 20,
+            sig: 'long BroadcastSystemMessageW(DWORD flags, LPDWORD lpdwRecipients, '
+                + 'UINT uiMessage, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>broadcastSystem(args, true),
         },
 
         /**
-         * long BroadcastSystemMessageExA(DWORD flags, LPDWORD lpdwRecipients, UINT uiMessage,
-         *                                WPARAM wParam, LPARAM lParam, PBSMINFO pbsmInfo)
-         *
          * BroadcastSystemMessage with a BSMINFO (cbSize, hdesk, hwnd, luid) to
          * learn who refused a query: under BSF_RETURNHDESK the refusing
          * window and its desktop are written there.
          */
         BroadcastSystemMessageExA: {
-            argBytes: 24,
+            sig: 'long BroadcastSystemMessageExA(DWORD flags, LPDWORD lpdwRecipients, '
+                + 'UINT uiMessage, WPARAM wParam, LPARAM lParam, PBSMINFO pbsmInfo)',
             /** @param {number[]} args */
             handler: args=>broadcastEx(args, false),
         },
         BroadcastSystemMessageExW: {
-            argBytes: 24,
+            sig: 'long BroadcastSystemMessageExW(DWORD flags, LPDWORD lpdwRecipients, '
+                + 'UINT uiMessage, WPARAM wParam, LPARAM lParam, PBSMINFO pbsmInfo)',
             /** @param {number[]} args */
             handler: args=>broadcastEx(args, true),
         },
 
         /**
-         * BOOL PostMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * A posted character is kept with the encoding it was posted in, and
          * the retrieving call converts it to its own.
          */
         PostMessageW: {
-            argBytes: 16,
+            sig: 'BOOL PostMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>postTo(args, true),
         },
 
         /**
-         * BOOL SendNotifyMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * SendMessage to a window of the caller's own thread, whose procedure
          * has answered by the time this returns; to another thread's, a sent
          * message that thread takes on its next look at its queue, without
          * the caller waiting for the answer.
          */
         SendNotifyMessageA: {
-            argBytes: 16,
+            sig: 'BOOL SendNotifyMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>notify(args, false),
         },
 
-        /** BOOL SendNotifyMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) */
         SendNotifyMessageW: {
-            argBytes: 16,
+            sig: 'BOOL SendNotifyMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>notify(args, true),
         },
 
         /**
-         * BOOL SendMessageCallbackA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam,
-         *     SENDASYNCPROC lpResultCallBack, ULONG_PTR dwData)
-         *
          * A send that does not wait: the callback is handed the answer --
          * at once for a window of the caller's own thread, and for another
          * thread's once it has answered and the caller next looks at its
          * own queue.
          */
         SendMessageCallbackA: {
-            argBytes: 24,
+            sig: 'BOOL SendMessageCallbackA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, '
+                + 'SENDASYNCPROC lpResultCallBack, ULONG_PTR dwData)',
             /** @param {number[]} args */
             handler: args=>sendWithCallback(args, false),
         },
@@ -9796,26 +9690,22 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL InSendMessage(void)
-         *
          * Whether the procedure running is handling a message another thread
          * sent, as against one this thread sent itself or took from its
          * queue.
          */
         InSendMessage: {
-            argBytes: 0,
+            sig: 'BOOL InSendMessage(void)',
             handler: ()=>(inSend() ? 1 : 0),
         },
 
         /**
-         * DWORD InSendMessageEx(LPVOID lpReserved)
-         *
          * How that message was sent -- ISMEX_SEND, ISMEX_NOTIFY or
          * ISMEX_CALLBACK, with ISMEX_REPLIED once ReplyMessage has answered
          * it -- or ISMEX_NOSEND.
          */
         InSendMessageEx: {
-            argBytes: 4,
+            sig: 'DWORD InSendMessageEx(LPVOID lpReserved)',
             handler: ()=>{
                 const sent = inSend();
                 if (!sent)
@@ -9827,15 +9717,13 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL ReplyMessage(LRESULT lResult)
-         *
          * Answers a message another thread sent before its procedure has
          * finished, so the sender goes on. FALSE when the procedure is not
          * handling one; a notification has nobody waiting, and is not marked
          * as answered.
          */
         ReplyMessage: {
-            argBytes: 4,
+            sig: 'BOOL ReplyMessage(LRESULT lResult)',
             /** @param {number[]} args */
             handler: ([result])=>{
                 const sent = inSend();
@@ -9852,9 +9740,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL PostThreadMessageA(DWORD idThread, UINT Msg, WPARAM wParam,
-         *                         LPARAM lParam)
-         *
          * A message with no window, which only the thread's own GetMessage or
          * PeekMessage can take -- and only when it asked for every window,
          * because a retrieval naming one skips thread messages. That is how a
@@ -9867,21 +9752,18 @@ export function createWindowFunctions(host){
          * that does not exist is the answer a caller can act on.
          */
         PostThreadMessageA: {
-            argBytes: 16,
+            sig: 'BOOL PostThreadMessageA(DWORD idThread, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>postToThread(args, false),
         },
 
-        /** BOOL PostThreadMessageW(DWORD idThread, UINT Msg, WPARAM wParam, LPARAM lParam) */
         PostThreadMessageW: {
-            argBytes: 16,
+            sig: 'BOOL PostThreadMessageW(DWORD idThread, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>postToThread(args, true),
         },
 
         /**
-         * DWORD GetQueueStatus(UINT flags)
-         *
          * Two answers in one word, and a program relies on both: the high half
          * is every class of message waiting now, the low half only what has
          * arrived since the last look. A playback loop asks this to find out
@@ -9893,7 +9775,7 @@ export function createWindowFunctions(host){
          * about input alone is never told about a timer.
          */
         GetQueueStatus: {
-            argBytes: 4,
+            sig: 'DWORD GetQueueStatus(UINT flags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 const mask = flags >>> 0;
@@ -9905,14 +9787,12 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL GetInputState(void)
-         *
          * Whether a key or mouse button message is waiting in the caller's
          * queue: a game's frame loop asks it to decide whether to pump at all.
          * It is not a look, so GetQueueStatus's news is left as it was.
          */
         GetInputState: {
-            argBytes: 0,
+            sig: 'BOOL GetInputState(void)',
             handler: ()=>{
                 hasQueue(host.callerThread?.());
                 return (host.queue.waiting(threadIdOf(host.callerThread?.()))
@@ -9920,9 +9800,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** VOID PostQuitMessage(int nExitCode) */
         PostQuitMessage: {
-            argBytes: 4,
+            sig: 'VOID PostQuitMessage(int nExitCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 host.queue.postQuit(code | 0, threadIdOf(host.callerThread?.()));
@@ -9930,23 +9809,21 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL PeekMessageA(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg) */
         PeekMessageA: {
-            argBytes: 20,
+            sig: 'BOOL PeekMessageA(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax, '
+                + 'UINT wRemoveMsg)',
             /** @param {number[]} args */
             handler: args=>peekMessage(args, false),
         },
 
-        /** BOOL PeekMessageW(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg) */
         PeekMessageW: {
-            argBytes: 20,
+            sig: 'BOOL PeekMessageW(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax, '
+                + 'UINT wRemoveMsg)',
             /** @param {number[]} args */
             handler: args=>peekMessage(args, true),
         },
 
         /**
-         * BOOL TrackMouseEvent(LPTRACKMOUSEEVENT lpEventTrack)
-         *
          * One window's hover or leaving, or both, reported by message:
          * WM_MOUSEHOVER once the pointer has rested in a small square for the
          * hover time, WM_MOUSELEAVE once it leaves the client area -- the NC
@@ -9954,15 +9831,12 @@ export function createWindowFunctions(host){
          * reports; a TME_QUERY answers what is still being tracked.
          */
         TrackMouseEvent: {
-            argBytes: 4,
+            sig: 'BOOL TrackMouseEvent(LPTRACKMOUSEEVENT lpEventTrack)',
             /** @param {number[]} args */
             handler: ([request])=>trackMouseEvent(request),
         },
 
         /**
-         * DWORD MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles,
-         *   BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)
-         *
          * A wait on handles that also ends when input of the kinds the wake
          * mask names arrives, answered with the count of handles when it is
          * the input that ended it. Input is what arrived since the queue was
@@ -9989,7 +9863,8 @@ export function createWindowFunctions(host){
          * wait an APC can end.
          */
         MsgWaitForMultipleObjects: {
-            argBytes: 20,
+            sig: 'DWORD MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, '
+                + 'BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)',
             /** @param {number[]} args */
             handler: ([count, handles, waitAll, timeout, wakeMask, inputAvailable, alertable])=>{
                 const total = count >>> 0;
@@ -10070,23 +9945,19 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL GetMessageA(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax) */
         GetMessageA: {
-            argBytes: 16,
+            sig: 'BOOL GetMessageA(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax)',
             /** @param {number[]} args */
             handler: args=>getMessage(args, false),
         },
 
-        /** BOOL GetMessageW(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax) */
         GetMessageW: {
-            argBytes: 16,
+            sig: 'BOOL GetMessageW(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax)',
             /** @param {number[]} args */
             handler: args=>getMessage(args, true),
         },
 
         /**
-         * BOOL WaitMessage(void)
-         *
          * Yields until the queue has something to retrieve -- a posted
          * message, a window to paint, a due timer, a quit, a message another
          * thread sent -- and answers without taking it. A pump written as
@@ -10094,7 +9965,7 @@ export function createWindowFunctions(host){
          * at full speed doing nothing.
          */
         WaitMessage: {
-            argBytes: 0,
+            sig: 'BOOL WaitMessage(void)',
             handler: ()=>{
                 const waiter = threadIdOf(host.callerThread?.());
                 hasQueue(host.callerThread?.());
@@ -10116,16 +9987,13 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL TranslateMessage(const MSG *lpMsg) */
         TranslateMessage: {
-            argBytes: 4,
+            sig: 'BOOL TranslateMessage(const MSG *lpMsg)',
             /** @param {number[]} args */
             handler: ([msg])=>translate(readMessage(guest, msg, L)),
         },
 
         /**
-         * BOOL EnumChildWindows(HWND hWndParent, WNDENUMPROC lpEnumFunc, LPARAM lParam)
-         *
          * Every descendant, not only the immediate children -- that is what
          * the documentation says and what a program setting a font on every
          * control of a dialog relies on -- each handed to the callback until
@@ -10135,7 +10003,7 @@ export function createWindowFunctions(host){
          * processor belongs to whoever the scheduler chose.
          */
         EnumChildWindows: {
-            argBytes: 12,
+            sig: 'BOOL EnumChildWindows(HWND hWndParent, WNDENUMPROC lpEnumFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const [parent, callback] = args;
@@ -10167,15 +10035,13 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL EnumWindows(WNDENUMPROC lpEnumFunc, LPARAM lParam)
-         *
          * Every top-level window, hidden ones too, topmost first -- the
          * order they are kept in, reversed -- each handed to the callback
          * until one answers FALSE, which the call then answers too. The list
          * is taken first, as EnumChildWindows takes its own.
          */
         EnumWindows: {
-            argBytes: 8,
+            sig: 'BOOL EnumWindows(WNDENUMPROC lpEnumFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const [callback] = args;
@@ -10209,9 +10075,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * int ScrollWindowEx(HWND hWnd, int dx, int dy, const RECT *prcScroll,
-         *     const RECT *prcClip, HRGN hrgnUpdate, LPRECT prcUpdate, UINT flags)
-         *
          * The client area's pixels within prcScroll -- the whole client by
          * default -- moved by dx, dy, only what lands inside prcClip, the
          * whole client by default, changing. What they leave is the update
@@ -10224,7 +10087,8 @@ export function createWindowFunctions(host){
          * of region the update area is.
          */
         ScrollWindowEx: {
-            argBytes: 32,
+            sig: 'int ScrollWindowEx(HWND hWnd, int dx, int dy, const RECT *prcScroll, '
+                + 'const RECT *prcClip, HRGN hrgnUpdate, LPRECT prcUpdate, UINT flags)',
             /** @param {number[]} args */
             handler: ([hwnd, dx, dy, scrollRect, clipRect, region, updateRect, flags])=>{
                 const SW_SCROLLCHILDREN = 0x0001;
@@ -10289,14 +10153,12 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL ScrollWindow(HWND hWnd, int XAmount, int YAmount,
-         *     const RECT *lpRect, const RECT *lpClipRect)
-         *
          * ScrollWindowEx invalidating and erasing what is uncovered, and
          * taking the children along when the whole client area scrolls.
          */
         ScrollWindow: {
-            argBytes: 20,
+            sig: 'BOOL ScrollWindow(HWND hWnd, int XAmount, int YAmount, const RECT *lpRect, '
+                + 'const RECT *lpClipRect)',
             /** @param {number[]} args */
             handler: ([hwnd, dx, dy, scrollRect, clipRect])=>
                 andThen((/** @type {any} */ (table)).ScrollWindowEx.handler([hwnd, dx, dy,
@@ -10306,16 +10168,14 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL ScrollDC(HDC hDC, int dx, int dy, const RECT *lprcScroll,
-         *     const RECT *lprcClip, HRGN hrgnUpdate, LPRECT lprcUpdate)
-         *
          * The same move on a context the caller holds, within what it draws
          * in -- its window's visible part and the clip selected into it --
          * the scroll and the clip each all of that when not given. The
          * update area is handed back and nothing is invalidated.
          */
         ScrollDC: {
-            argBytes: 28,
+            sig: 'BOOL ScrollDC(HDC hDC, int dx, int dy, const RECT *lprcScroll, '
+                + 'const RECT *lprcClip, HRGN hrgnUpdate, LPRECT lprcUpdate)',
             /** @param {number[]} args */
             handler: ([hdc, dx, dy, scrollRect, clipRect, region, updateRect])=>{
                 if ((hdc >>> 0) === 0)
@@ -10334,8 +10194,6 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * BOOL EnumThreadWindows(DWORD dwThreadId, WNDENUMPROC lpfn, LPARAM lParam)
-         *
          * The top-level windows the thread made, topmost first, each handed to
          * the callback until one answers FALSE, which the call then answers;
          * TRUE otherwise, a thread with none included. A window made where no
@@ -10343,7 +10201,7 @@ export function createWindowFunctions(host){
          * GetWindowThreadProcessId says.
          */
         EnumThreadWindows: {
-            argBytes: 12,
+            sig: 'BOOL EnumThreadWindows(DWORD dwThreadId, WNDENUMPROC lpfn, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const [threadId, callback] = args;
@@ -10377,15 +10235,13 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * HICON InternalGetWindowIcon(HWND hwnd, UINT iconType)
-         *
          * A copy of the icon the window's class shows -- the small one for
          * ICON_SMALL and ICON_SMALL2, the big one standing in when it has
          * none -- for the caller to destroy; with none at all, the system's
          * application icon.
          */
         InternalGetWindowIcon: {
-            argBytes: 8,
+            sig: 'HICON InternalGetWindowIcon(HWND hwnd, UINT iconType)',
             /** @param {number[]} args */
             handler: ([hwnd, type])=>{
                 const ICON_BIG = 1;
@@ -10406,28 +10262,23 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** LRESULT DispatchMessageA(const MSG *lpMsg) */
         DispatchMessageA: {
-            argBytes: 4,
+            sig: 'LRESULT DispatchMessageA(const MSG *lpMsg)',
             /** @param {number[]} args */
             handler: ([msg])=>deliver(readMessage(guest, msg, L)),
         },
 
         /**
-         * LRESULT DispatchMessageW(const MSG *lpMsg)
-         *
          * The message as a wide caller retrieved it: a character in it is a
          * UTF-16 unit, and reaches an ANSI procedure as the page's byte.
          */
         DispatchMessageW: {
-            argBytes: 4,
+            sig: 'LRESULT DispatchMessageW(const MSG *lpMsg)',
             /** @param {number[]} args */
             handler: ([msg])=>deliver({ ...readMessage(guest, msg, L), unicode: true }),
         },
 
         /**
-         * LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * WM_DESTROY is deliberately not handled, and that is the whole of
          * it: Windows' default procedure does nothing with it. Ending the
          * message loop is the program's own decision, made by calling
@@ -10443,7 +10294,7 @@ export function createWindowFunctions(host){
          * and inexplicably a moment later.
          */
         DefWindowProcA: {
-            argBytes: 16,
+            sig: 'LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([hwnd, message, wParam, lParam])=>{
                 const record = windows.get(hwnd >>> 0);
@@ -10459,14 +10310,12 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * LRESULT DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * The default procedure reads the ANSI page, so a wide message reaches
          * it converted and what it writes back -- WM_GETTEXT's text -- comes
          * back wide.
          */
         DefWindowProcW: {
-            argBytes: 16,
+            sig: 'LRESULT DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([hwnd, message, wParam, lParam])=>translated(host, {
                 hwnd: hwnd >>> 0, message: message >>> 0, wParam: wParam >>> 0,
@@ -10476,37 +10325,33 @@ export function createWindowFunctions(host){
         },
 
         /**
-         * LRESULT DefFrameProcA/W(HWND hWnd, HWND hWndMDIClient, UINT uMsg,
-         *     WPARAM wParam, LPARAM lParam)
-         *
          * The default procedure of an MDI frame: what concerns its client --
          * a child chosen from the Window menu, a new size, the focus -- the
          * client answers (mdi.js), the rest DefWindowProc.
          */
         DefFrameProcA: {
-            argBytes: 20,
+            sig: 'LRESULT DefFrameProcA/W(HWND hWnd, HWND hWndMDIClient, UINT uMsg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>mdi.defFrame(args, host.callerThread?.())
                 ?? table.DefWindowProcA.handler([args[0], args[2], args[3], args[4]]),
         },
 
         DefFrameProcW: {
-            argBytes: 20,
+            sig: 'LRESULT DefFrameProcA/W(HWND hWnd, HWND hWndMDIClient, UINT uMsg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>mdi.defFrame(args, host.callerThread?.())
                 ?? table.DefWindowProcW.handler([args[0], args[2], args[3], args[4]]),
         },
 
         /**
-         * LRESULT DefMDIChildProcA/W(HWND hWnd, UINT uMsg, WPARAM wParam,
-         *     LPARAM lParam)
-         *
          * The default procedure of an MDI child: activation, the focus,
          * closing and the system menu's commands go to its client (mdi.js),
          * the rest to DefWindowProc.
          */
         DefMDIChildProcA: {
-            argBytes: 16,
+            sig: 'LRESULT DefMDIChildProcA/W(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 // DefWindowProc may run past the client's answer, on this thread.
@@ -10517,7 +10362,7 @@ export function createWindowFunctions(host){
         },
 
         DefMDIChildProcW: {
-            argBytes: 16,
+            sig: 'LRESULT DefMDIChildProcA/W(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const thread = host.callerThread?.();
@@ -10526,9 +10371,8 @@ export function createWindowFunctions(host){
             },
         },
 
-        /** BOOL TranslateMDISysAccel(HWND hWndClient, LPMSG lpMsg) */
         TranslateMDISysAccel: {
-            argBytes: 8,
+            sig: 'BOOL TranslateMDISysAccel(HWND hWndClient, LPMSG lpMsg)',
             /** @param {number[]} args */
             handler: ([client, msg])=>mdi.translateAccelerator(client, msg,
                 host.callerThread?.()),

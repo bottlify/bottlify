@@ -11,6 +11,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { verLanguageName } from '../kernel32/languages.js';
 import { DISPLAY_DRIVER } from '../user32/display.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -649,17 +650,19 @@ export function createVersionFunctions(host){
          * (`kernel32/languages.js`) -- the language a VerQueryValue
          * translation names, spelled for the user.
          */
-        VerLanguageNameA: verLanguageName((address, text)=>
-            guest.setBytes(address, encodeAnsi(text))),
-        VerLanguageNameW: verLanguageName((address, text)=>{
-            guest.setBytes(address, utf16(text));
-        }),
+        VerLanguageNameA: signed(
+            'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
+                + 'DWORD cchLang)',
+            verLanguageName((address, text)=>
+                guest.setBytes(address, encodeAnsi(text)))),
+        VerLanguageNameW: signed(
+            'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
+                + 'DWORD cchLang)',
+            verLanguageName((address, text)=>{
+                guest.setBytes(address, utf16(text));
+            })),
 
         /**
-         * DWORD VerFindFileA(DWORD uFlags, LPCSTR szFileName, LPCSTR szWinDir,
-         *   LPCSTR szAppDir, LPSTR szCurDir, PUINT puCurDirLen,
-         *   LPSTR szDestDir, PUINT puDestDirLen)
-         *
          * Where a file should go and where it already is. The recommended
          * destination is the program's own directory, or the system directory
          * for a file marked shared; the current directory is wherever a copy
@@ -674,7 +677,9 @@ export function createVersionFunctions(host){
          * volume permits anyway.
          */
         VerFindFileA: {
-            argBytes: 32,
+            sig: 'DWORD VerFindFileA(DWORD uFlags, LPCSTR szFileName, LPCSTR szWinDir, '
+                + 'LPCSTR szAppDir, LPSTR szCurDir, PUINT puCurDirLen, LPSTR szDestDir, '
+                + 'PUINT puDestDirLen)',
             /** @param {number[]} args */
             handler: ([flags, fileName, , appDir, curDir, curDirLen, destDir, destDirLen])=>{
                 const leaf = narrow(fileName);
@@ -705,48 +710,36 @@ export function createVersionFunctions(host){
         },
 
         /**
-         * DWORD GetFileVersionInfoSizeA(LPCSTR lptstrFilename, LPDWORD lpdwHandle)
-         *
          * Zero means the file carries no version information, which is a fact
          * about plenty of real files and something every caller checks.
          */
         GetFileVersionInfoSizeA: {
-            argBytes: 8,
+            sig: 'DWORD GetFileVersionInfoSizeA(LPCSTR lptstrFilename, LPDWORD lpdwHandle)',
             /** @param {number[]} args */
             handler: ([filename, handle])=>sizeOf(narrow(filename), handle),
         },
 
-        /** DWORD GetFileVersionInfoSizeW(LPCWSTR lptstrFilename, LPDWORD lpdwHandle) */
         GetFileVersionInfoSizeW: {
-            argBytes: 8,
+            sig: 'DWORD GetFileVersionInfoSizeW(LPCWSTR lptstrFilename, LPDWORD lpdwHandle)',
             /** @param {number[]} args */
             handler: ([filename, handle])=>sizeOf(pathW(filename), handle),
         },
 
-        /**
-         * BOOL GetFileVersionInfoA(LPCSTR lptstrFilename, DWORD dwHandle,
-         *                          DWORD dwLen, LPVOID lpData)
-         */
         GetFileVersionInfoA: {
-            argBytes: 16,
+            sig: 'BOOL GetFileVersionInfoA(LPCSTR lptstrFilename, DWORD dwHandle, DWORD dwLen, '
+                + 'LPVOID lpData)',
             /** @param {number[]} args */
             handler: ([filename, , length, data])=>copyInto(narrow(filename), length, data, true),
         },
 
-        /**
-         * BOOL GetFileVersionInfoW(LPCWSTR lptstrFilename, DWORD dwHandle,
-         *                          DWORD dwLen, LPVOID lpData)
-         */
         GetFileVersionInfoW: {
-            argBytes: 16,
+            sig: 'BOOL GetFileVersionInfoW(LPCWSTR lptstrFilename, DWORD dwHandle, DWORD dwLen, '
+                + 'LPVOID lpData)',
             /** @param {number[]} args */
             handler: ([filename, , length, data])=>copyInto(pathW(filename), length, data, false),
         },
 
         /**
-         * BOOL VerQueryValueA(LPCVOID pBlock, LPCSTR lpSubBlock,
-         *                     LPVOID *lplpBuffer, PUINT puLen)
-         *
          * Answers with a pointer into the caller's own block rather than a
          * separate allocation, which is why the block has to stay alive for
          * as long as the answer is used -- the caller's problem, and the
@@ -754,30 +747,23 @@ export function createVersionFunctions(host){
          * behind the block; the length is in characters either way.
          */
         VerQueryValueA: {
-            argBytes: 16,
+            sig: 'BOOL VerQueryValueA(LPCVOID pBlock, LPCSTR lpSubBlock, LPVOID *lplpBuffer, '
+                + 'PUINT puLen)',
             /** @param {number[]} args */
             handler: ([block, subBlock, buffer, length])=>
                 query(block, narrow(subBlock), buffer, length, true),
         },
 
-        /**
-         * BOOL VerQueryValueW(LPCVOID pBlock, LPCWSTR lpSubBlock,
-         *                     LPVOID *lplpBuffer, PUINT puLen)
-         *
-         * The block's own UTF-16, where it lies.
-         */
+        /** The block's own UTF-16, where it lies. */
         VerQueryValueW: {
-            argBytes: 16,
+            sig: 'BOOL VerQueryValueW(LPCVOID pBlock, LPCWSTR lpSubBlock, LPVOID *lplpBuffer, '
+                + 'PUINT puLen)',
             /** @param {number[]} args */
             handler: ([block, subBlock, buffer, length])=>
                 query(block, pathW(subBlock), buffer, length, false),
         },
 
         /**
-         * DWORD VerInstallFileA(DWORD uFlags, LPCSTR szSrcFileName,
-         *   LPCSTR szDestFileName, LPCSTR szSrcDir, LPCSTR szDestDir,
-         *   LPCSTR szCurDir, LPSTR szTmpFile, PUINT lpuTmpFileLen)
-         *
          * Installs a file, expanding it if the COMPRESS tool packed it: the
          * source is read from szSrcDir, LZ-expanded when it carries the SZDD
          * header, and written to szDestDir under szDestFileName. Zero is
@@ -793,7 +779,9 @@ export function createVersionFunctions(host){
          * return is zero.
          */
         VerInstallFileA: {
-            argBytes: 32,
+            sig: 'DWORD VerInstallFileA(DWORD uFlags, LPCSTR szSrcFileName, '
+                + 'LPCSTR szDestFileName, LPCSTR szSrcDir, LPCSTR szDestDir, LPCSTR szCurDir, '
+                + 'LPSTR szTmpFile, PUINT lpuTmpFileLen)',
             /** @param {number[]} args */
             handler: ([flags, srcName, destName, srcDir, destDir, , tmpFile, tmpLen])=>{
                 if (!host.files)

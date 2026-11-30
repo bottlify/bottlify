@@ -142,22 +142,18 @@ export function createMfReadWriteFunctions(host){
     const factory = {
         id: IID_IMF_READ_WRITE_CLASS_FACTORY,
         methods: [
-            /**
-             * HRESULT CreateInstanceFromURL(REFCLSID clsid, LPCWSTR url,
-             *     IMFAttributes *attributes, REFIID riid, void **object)
-             */
-            { name: 'CreateInstanceFromURL', argBytes: 24,
-                invoke: (/** @type {any} */ object, /** @type {number[]} */ [clsid, url, , , out])=>
-                    (isReader(clsid) ? readerFromUrl(FROM_URL, url, out)
-                        : noWriter(FROM_URL, out)) },
-            /**
-             * HRESULT CreateInstanceFromObject(REFCLSID clsid, IUnknown *unknown,
-             *     IMFAttributes *attributes, REFIID riid, void **object)
-             */
-            { name: 'CreateInstanceFromObject', argBytes: 24,
-                invoke: (/** @type {any} */ object, /** @type {number[]} */ [clsid, , , , out])=>
-                    (isReader(clsid) ? readerFromObject(FROM_OBJECT, out)
-                        : noWriter(FROM_OBJECT, out)) },
+            { sig: 'HRESULT CreateInstanceFromURL(REFCLSID clsid, LPCWSTR url, '
+                  + 'IMFAttributes *attributes, REFIID riid, void **object)',
+            name: 'CreateInstanceFromURL', invoke: (/** @type {any} */ object,
+                /** @type {number[]} */ [clsid, url, , , out])=>
+                (isReader(clsid) ? readerFromUrl(FROM_URL, url, out)
+                    : noWriter(FROM_URL, out)) },
+            { sig: 'HRESULT CreateInstanceFromObject(REFCLSID clsid, IUnknown *unknown, '
+                  + 'IMFAttributes *attributes, REFIID riid, void **object)',
+            name: 'CreateInstanceFromObject', invoke: (/** @type {any} */ object,
+                /** @type {number[]} */ [clsid, , , , out])=>
+                (isReader(clsid) ? readerFromObject(FROM_OBJECT, out)
+                    : noWriter(FROM_OBJECT, out)) },
         ],
     };
     /** @param {number} clsid */
@@ -165,23 +161,24 @@ export function createMfReadWriteFunctions(host){
         && guest.guid(wholeAddress(clsid)) === CLSID_MF_SOURCE_READER;
 
     const table = {
-        /** HRESULT MFCreateSourceReaderFromURL(LPCWSTR url, IMFAttributes *attributes, IMFSourceReader **reader) */
-        MFCreateSourceReaderFromURL: { argBytes: 12,
-            handler: (/** @type {number[]} */ [url, , out])=>
-                readerFromUrl('MFCreateSourceReaderFromURL', url, out) },
-        /**
-         * HRESULT MFCreateSourceReaderFromByteStream(IMFByteStream *stream,
-         *     IMFAttributes *attributes, IMFSourceReader **reader)
-         */
-        MFCreateSourceReaderFromByteStream: { argBytes: 12,
+        MFCreateSourceReaderFromURL: { sig: 'HRESULT MFCreateSourceReaderFromURL(LPCWSTR url, '
+                                           + 'IMFAttributes *attributes, '
+                                           + 'IMFSourceReader **reader)',
+        handler: (/** @type {number[]} */ [url, , out])=>
+            readerFromUrl('MFCreateSourceReaderFromURL', url, out) },
+        MFCreateSourceReaderFromByteStream: {
+            sig: 'HRESULT MFCreateSourceReaderFromByteStream(IMFByteStream *stream, '
+            + 'IMFAttributes *attributes, IMFSourceReader **reader)',
             handler: (/** @type {number[]} */ [, , out])=>
-                readerFromObject('MFCreateSourceReaderFromByteStream', out) },
-        /**
-         * HRESULT MFCreateSinkWriterFromURL(LPCWSTR url, IMFByteStream *stream,
-         *     IMFAttributes *attributes, IMFSinkWriter **writer)
-         */
-        MFCreateSinkWriterFromURL: { argBytes: 16,
-            handler: (/** @type {number[]} */ [, , , out])=>noWriter('MFCreateSinkWriterFromURL', out) },
+                readerFromObject('MFCreateSourceReaderFromByteStream', out),
+        },
+        MFCreateSinkWriterFromURL: {
+            sig: 'HRESULT MFCreateSinkWriterFromURL(LPCWSTR url, '
+                + 'IMFByteStream *stream, IMFAttributes *attributes, '
+                + 'IMFSinkWriter **writer)',
+            handler: (/** @type {number[]} */ [, , , out])=>noWriter('MFCreateSinkWriterFromURL',
+                out),
+        },
     };
 
     return {

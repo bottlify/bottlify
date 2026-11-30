@@ -15,6 +15,7 @@ import {
     createSlimSync, executeOnceCode, executeOnceLongCode, sleepCsCode, sleepCsLongCode,
     sleepSrwCode, sleepSrwLongCode,
 } from './slimsync.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** What the bridge hands back for a call that cannot answer yet. */
 const PARKED = Object.freeze({ parked: true });
@@ -389,7 +390,7 @@ test('ExecuteOnce runs the function in the first caller only, and hands out its 
 test('argument sizes match what the guest compiled against', ()=>{
     const { fns } = setup();
     assert.deepEqual(Object.fromEntries(
-        Object.entries(fns).map(([name, fn])=>[name, fn.argBytes])), {
+        Object.entries(fns).map(([name, fn])=>[name, argBytesOf(fn)])), {
         InitializeSRWLock: 4, AcquireSRWLockExclusive: 4, AcquireSRWLockShared: 4,
         TryAcquireSRWLockExclusive: 4, TryAcquireSRWLockShared: 4, ReleaseSRWLockExclusive: 4,
         ReleaseSRWLockShared: 4, InitializeConditionVariable: 4, WakeConditionVariable: 4,

@@ -74,16 +74,13 @@ export function createCrypt32Functions(host){
     return {
         ...certificates,
         /**
-         * BOOL CryptProtectData(DATA_BLOB *pDataIn, LPCWSTR szDataDescr,
-         *     DATA_BLOB *pOptionalEntropy, PVOID pvReserved,
-         *     CRYPTPROTECT_PROMPTSTRUCT *pPromptStruct, DWORD dwFlags,
-         *     DATA_BLOB *pDataOut)
-         *
          * The blob: magic, then the byte lengths of the UTF-16 description,
          * the entropy and the data, then those three in order.
          */
         CryptProtectData: {
-            argBytes: 28,
+            sig: 'BOOL CryptProtectData(DATA_BLOB *pDataIn, LPCWSTR szDataDescr, '
+                + 'DATA_BLOB *pOptionalEntropy, PVOID pvReserved, '
+                + 'CRYPTPROTECT_PROMPTSTRUCT *pPromptStruct, DWORD dwFlags, DATA_BLOB *pDataOut)',
             /** @param {number[]} args */
             handler: ([dataIn, description, entropy, , , , dataOut])=>{
                 if (!dataIn || !dataOut)
@@ -109,16 +106,11 @@ export function createCrypt32Functions(host){
             },
         },
 
-        /**
-         * BOOL CryptUnprotectData(DATA_BLOB *pDataIn, LPWSTR *ppszDataDescr,
-         *     DATA_BLOB *pOptionalEntropy, PVOID pvReserved,
-         *     CRYPTPROTECT_PROMPTSTRUCT *pPromptStruct, DWORD dwFlags,
-         *     DATA_BLOB *pDataOut)
-         *
-         * The description, when asked for, is a LocalAlloc'd string too.
-         */
+        /** The description, when asked for, is a LocalAlloc'd string too. */
         CryptUnprotectData: {
-            argBytes: 28,
+            sig: 'BOOL CryptUnprotectData(DATA_BLOB *pDataIn, LPWSTR *ppszDataDescr, '
+                + 'DATA_BLOB *pOptionalEntropy, PVOID pvReserved, '
+                + 'CRYPTPROTECT_PROMPTSTRUCT *pPromptStruct, DWORD dwFlags, DATA_BLOB *pDataOut)',
             /** @param {number[]} args */
             handler: ([dataIn, descriptionOut, entropy, , , , dataOut])=>{
                 if (!dataIn || !dataOut)

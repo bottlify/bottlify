@@ -14,6 +14,7 @@ import { HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { systemProgramAt, systemProgramImage } from '../programs/table.js';
 import { readIntoBy } from './vfs.js';
 import { IN_PLACE, externalGrowth } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -1102,7 +1103,7 @@ test('SearchPathA walks the documented order, adds an extension, and reports the
     assert.equal(memory.string(OUT_TEXT), 'C:\\TEMP\\{A}\\Disk1');
     assert.equal(fns.SearchPathA.handler([0, at(NAME, 'local.dat'), 0, 4, OUT_TEXT, 0]),
         'C:\\GAME\\local.dat'.length + 1, 'too small: the size needed, terminator included');
-    assert.equal(fns.SearchPathA.argBytes, 24);
+    assert.equal(argBytesOf(fns.SearchPathA), 24);
 
     const wide = fns.SearchPathW.handler(
         [0, putWide(memory, NAME, 'cabinet.dll'), 0, 0x80, OUT_TEXT, OUT_PART]);
@@ -1290,8 +1291,8 @@ test('FindFirstFileEx searches as FindFirstFile does, at either level, in both s
     assert.equal(fns.FindFirstFileExA.handler(
         [at(NAME, 'C:\\NOWHERE\\*'), 0, FIND_DATA, 0, 0, 0]), INVALID_HANDLE_VALUE);
     assert.equal(error.code, ERROR_PATH_NOT_FOUND);
-    assert.equal(fns.FindFirstFileExA.argBytes, 24);
-    assert.equal(fns.FindFirstFileExW.argBytes, 24);
+    assert.equal(argBytesOf(fns.FindFirstFileExA), 24);
+    assert.equal(argBytesOf(fns.FindFirstFileExW), 24);
 });
 
 test('LockFileEx and UnlockFileEx take a range out of an OVERLAPPED, as LockFile takes one', ()=>{
@@ -1315,8 +1316,8 @@ test('LockFileEx and UnlockFileEx take a range out of an OVERLAPPED, as LockFile
     assert.equal(error.code, ERROR_INVALID_PARAMETER);
     assert.equal(fns.LockFileEx.handler([0x1234, 0, 0, 16, 0, OVERLAPPED]), 0);
     assert.equal(error.code, ERROR_INVALID_HANDLE);
-    assert.equal(fns.LockFileEx.argBytes, 24);
-    assert.equal(fns.UnlockFileEx.argBytes, 20);
+    assert.equal(argBytesOf(fns.LockFileEx), 24);
+    assert.equal(argBytesOf(fns.UnlockFileEx), 20);
 });
 
 test('ReadFileEx reads at the OVERLAPPED\'s offset and queues its routine to the caller', ()=>{
@@ -1349,7 +1350,7 @@ test('ReadFileEx reads at the OVERLAPPED\'s offset and queues its routine to the
     assert.equal(memory.dword(OVERLAPPED), 0, 'Internal: the status');
     assert.equal(memory.dword(OVERLAPPED + 4), 3, 'InternalHigh: the count');
     assert.equal(memory.dword(OVERLAPPED + 16), 0x1234, 'hEvent untouched');
-    assert.equal(fns.ReadFileEx.argBytes, 20);
+    assert.equal(argBytesOf(fns.ReadFileEx), 20);
 });
 
 test('ReadFileEx at the end of the file fails and queues nothing', ()=>{
@@ -1397,7 +1398,7 @@ test('WriteFileEx writes at the OVERLAPPED\'s offset and queues its routine', ()
     assert.equal(files.text('C:\\GAME\\SAVE.DAT'), 'abcdXY');
     assert.deepEqual(queued, [[thread, ROUTINE, [0, 2, OVERLAPPED]]]);
     assert.equal(memory.dword(OVERLAPPED + 4), 2);
-    assert.equal(fns.WriteFileEx.argBytes, 20);
+    assert.equal(argBytesOf(fns.WriteFileEx), 20);
 });
 
 test('a search handle is not a file handle', ()=>{
@@ -1454,31 +1455,31 @@ test('every function declares the stack it pops', ()=>{
     const { fns } = setup();
     // stdcall: the callee cleans up, so a wrong count corrupts the guest stack
     // silently. These are the documented signatures, in bytes.
-    assert.equal(fns.CreateFileA.argBytes, 28);
-    assert.equal(fns.ReadFile.argBytes, 20);
-    assert.equal(fns.WriteFile.argBytes, 20);
-    assert.equal(fns.SetFilePointer.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreateFileA), 28);
+    assert.equal(argBytesOf(fns.ReadFile), 20);
+    assert.equal(argBytesOf(fns.WriteFile), 20);
+    assert.equal(argBytesOf(fns.SetFilePointer), 16);
     // Its LARGE_INTEGER is passed by value, which is eight of these twenty.
-    assert.equal(fns.SetFilePointerEx.argBytes, 20);
-    assert.equal(fns.SetEndOfFile.argBytes, 4);
-    assert.equal(fns.FlushFileBuffers.argBytes, 4);
-    assert.equal(fns.GetFileSize.argBytes, 8);
-    assert.equal(fns.GetFileSizeEx.argBytes, 8);
-    assert.equal(fns.CloseHandle.argBytes, 4);
-    assert.equal(fns.DeleteFileA.argBytes, 4);
-    assert.equal(fns.MoveFileA.argBytes, 8);
-    assert.equal(fns.CopyFileA.argBytes, 12);
-    assert.equal(fns.CreateDirectoryA.argBytes, 8);
-    assert.equal(fns.RemoveDirectoryA.argBytes, 4);
-    assert.equal(fns.GetFileAttributesA.argBytes, 4);
-    assert.equal(fns.SetFileAttributesA.argBytes, 8);
-    assert.equal(fns.GetFullPathNameA.argBytes, 16);
-    assert.equal(fns.GetCurrentDirectoryA.argBytes, 8);
-    assert.equal(fns.SetCurrentDirectoryA.argBytes, 4);
-    assert.equal(fns.GetTempPathA.argBytes, 8);
-    assert.equal(fns.FindFirstFileA.argBytes, 8);
-    assert.equal(fns.FindNextFileA.argBytes, 8);
-    assert.equal(fns.FindClose.argBytes, 4);
+    assert.equal(argBytesOf(fns.SetFilePointerEx), 20);
+    assert.equal(argBytesOf(fns.SetEndOfFile), 4);
+    assert.equal(argBytesOf(fns.FlushFileBuffers), 4);
+    assert.equal(argBytesOf(fns.GetFileSize), 8);
+    assert.equal(argBytesOf(fns.GetFileSizeEx), 8);
+    assert.equal(argBytesOf(fns.CloseHandle), 4);
+    assert.equal(argBytesOf(fns.DeleteFileA), 4);
+    assert.equal(argBytesOf(fns.MoveFileA), 8);
+    assert.equal(argBytesOf(fns.CopyFileA), 12);
+    assert.equal(argBytesOf(fns.CreateDirectoryA), 8);
+    assert.equal(argBytesOf(fns.RemoveDirectoryA), 4);
+    assert.equal(argBytesOf(fns.GetFileAttributesA), 4);
+    assert.equal(argBytesOf(fns.SetFileAttributesA), 8);
+    assert.equal(argBytesOf(fns.GetFullPathNameA), 16);
+    assert.equal(argBytesOf(fns.GetCurrentDirectoryA), 8);
+    assert.equal(argBytesOf(fns.SetCurrentDirectoryA), 4);
+    assert.equal(argBytesOf(fns.GetTempPathA), 8);
+    assert.equal(argBytesOf(fns.FindFirstFileA), 8);
+    assert.equal(argBytesOf(fns.FindNextFileA), 8);
+    assert.equal(argBytesOf(fns.FindClose), 4);
 });
 
 /**
@@ -1528,7 +1529,7 @@ test('MoveFileExW is the same move in wide names, flags and all', ()=>{
     assert.equal(fns.MoveFileExW.handler([from, to, 1]), 1);
     assert.equal(files.text('C:\\GAME\\OLD.DLL'), 'fresh');
     assert.equal(files.stat('C:\\GAME\\NEW.DLL')?.exists, undefined);
-    assert.equal(fns.MoveFileExW.argBytes, 12);
+    assert.equal(argBytesOf(fns.MoveFileExW), 12);
 });
 
 test('a move into a folder that is not there is a path not found, and moves once it is made',
@@ -1561,8 +1562,8 @@ test('MoveFileWithProgressW moves as MoveFileExW does, and a rename calls no pro
         assert.equal(error.code, ERROR_ALREADY_EXISTS);
         assert.equal(fns.MoveFileWithProgressW.handler([from, to, routine, 0, 1]), 1);
         assert.equal(files.text('C:\\GAME\\OLD.DLL'), 'fresh');
-        assert.equal(fns.MoveFileWithProgressW.argBytes, 20);
-        assert.equal(fns.MoveFileWithProgressA.argBytes, 20);
+        assert.equal(argBytesOf(fns.MoveFileWithProgressW), 20);
+        assert.equal(argBytesOf(fns.MoveFileWithProgressA), 20);
     });
 
 test('after SetFileApisToOEM the ANSI spellings read and write names in the OEM page', ()=>{
@@ -1850,7 +1851,7 @@ test('GetTempFileNameW is the same name in wide text, and creates the file for z
     assert.equal(path, `C:\\GAME\\win${number.toString(16).toUpperCase()}.tmp`,
         'three characters of the prefix, in wide text');
     assert.ok(files.stat(path)?.exists, 'the name was reserved by creating it');
-    assert.equal(fns.GetTempFileNameW.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetTempFileNameW), 16);
 });
 
 test('GetTempPathW zeroes what the path does not fill, and a short buffer whole', ()=>{
@@ -1874,7 +1875,7 @@ test('GetTempPathW zeroes what the path does not fill, and a short buffer whole'
     assert.equal(memory.bytes[OUT_TEXT + 8], 0x61, 'and nothing past them');
 
     assert.equal(fns.GetTempPathW.handler([0, 0]), expected.length + 1);
-    assert.equal(fns.GetTempPathW.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetTempPathW), 8);
 });
 
 test('a wide path longer than half of MAX_PATH is read whole', ()=>{
@@ -1955,9 +1956,9 @@ test('no file answers a control code', ()=>{
     const file = open('C:\\GAME\\SAVE.DAT', OPEN_EXISTING);
     assert.equal(fns.DeviceIoControl.handler([file, 0x70000, 0, 0, 0x400, 24, 0x500, 0]), 0);
     assert.equal(error.code, 1, 'ERROR_INVALID_FUNCTION');
-    assert.equal(fns.DeviceIoControl.argBytes, 32);
+    assert.equal(argBytesOf(fns.DeviceIoControl), 32);
     const control = /** @type {any} */ (fns.CreateFileW).natives.NtDeviceIoControlFile;
-    assert.equal(control.argBytes, 40);
+    assert.equal(argBytesOf(control), 40);
     assert.equal(control.handler([file, 0, 0, 0, 0x300, 0x70000, 0, 0, 0, 0]) >>> 0,
         0xc0000010, 'STATUS_INVALID_DEVICE_REQUEST');
     assert.equal(control.handler([0x999, 0, 0, 0, 0x300, 0x70000, 0, 0, 0, 0]) >>> 0,
@@ -2029,14 +2030,14 @@ test('the mount manager opens by name and lists every drive\'s two links', ()=>{
 
 test('the installer file family declares the stack it pops', ()=>{
     const { fns } = setup();
-    assert.equal(fns._lopen.argBytes, 8);
-    assert.equal(fns._lcreat.argBytes, 8);
-    assert.equal(fns._lread.argBytes, 12);
-    assert.equal(fns._lwrite.argBytes, 12);
-    assert.equal(fns._llseek.argBytes, 12);
-    assert.equal(fns._lclose.argBytes, 4);
-    assert.equal(fns.GetTempFileNameA.argBytes, 16);
-    assert.equal(fns.MoveFileExA.argBytes, 12);
+    assert.equal(argBytesOf(fns._lopen), 8);
+    assert.equal(argBytesOf(fns._lcreat), 8);
+    assert.equal(argBytesOf(fns._lread), 12);
+    assert.equal(argBytesOf(fns._lwrite), 12);
+    assert.equal(argBytesOf(fns._llseek), 12);
+    assert.equal(argBytesOf(fns._lclose), 4);
+    assert.equal(argBytesOf(fns.GetTempFileNameA), 16);
+    assert.equal(argBytesOf(fns.MoveFileExA), 12);
 });
 
 test('the long and short forms keep the name as given; an 8.3 component takes the volume\'s case',
@@ -2073,7 +2074,7 @@ test('the short form of a path is the path: this volume keeps no 8.3 aliases', (
     assert.equal(memory.readCString(OUT_PATH, 260), 'C:\\Program Files\\Title\\title.exe');
     assert.equal(length, 'C:\\Program Files\\Title\\title.exe'.length);
     assert.equal(fns.GetShortPathNameA.handler([at(NAME, 'C:\\absent.exe'), OUT_PATH, 260]), 0);
-    assert.equal(fns.GetShortPathNameA.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetShortPathNameA), 12);
 
     // The wide spelling counts characters: MFC hands it a MAX_PATH buffer.
     const wide = fns.GetShortPathNameW.handler(
@@ -2083,7 +2084,7 @@ test('the short form of a path is the path: this volume keeps no 8.3 aliases', (
     assert.equal(String.fromCharCode(...units.subarray(0, wide)),
         'C:\\Program Files\\Title\\title.exe');
     assert.equal(units[wide], 0, 'and terminated');
-    assert.equal(fns.GetShortPathNameW.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetShortPathNameW), 12);
 });
 
 test('the directories the machine promises exist before a program asks', ()=>{
@@ -2758,7 +2759,7 @@ test('ReplaceFile moves the replacement onto the replaced name, keeping a backup
         const replaced = at(NAME, `${dir}OLD.TXT`);
         const replacement = at(NAME2, `${dir}NEW.TXT`);
         const backup = at(0x200, `${dir}OLD.BAK`);
-        assert.equal(fns.ReplaceFileA.argBytes, 24);
+        assert.equal(argBytesOf(fns.ReplaceFileA), 24);
         assert.equal(fns.ReplaceFileA.handler([replaced, replacement, backup, 0, 0, 0]), 1);
         assert.equal(files.text(`${dir}OLD.TXT`), 'new');
         assert.equal(files.text(`${dir}OLD.BAK`), 'old');
@@ -2833,7 +2834,7 @@ test('NtQueryInformationFile answers the name, the size and the position of an o
     assert.equal(query.handler([0x999, block, out, 0x100, 9]) >>> 0, 0xc0000008);
 
     const control = /** @type {any} */ (fns.CreateFileW).natives.NtFsControlFile;
-    assert.equal(control.argBytes, 40);
+    assert.equal(argBytesOf(control), 40);
     assert.equal(control.handler([handle, 0, 0, 0, block, 0x900a8]) >>> 0, 0xc0000010,
         'STATUS_INVALID_DEVICE_REQUEST');
     assert.equal(memory.dword(block) >>> 0, 0xc0000010);
@@ -3060,7 +3061,7 @@ test('ReadDirectoryChangesW keeps changes until asked; the first call sets the w
     const directory = fns.CreateFileA.handler([at(NAME, 'C:\\GAME\\SAVES'), GENERIC_READ, 3, 0,
         OPEN_EXISTING, 0x02000000 | 0x40000000, 0]);
     const read = fns.ReadDirectoryChangesW;
-    assert.equal(read.argBytes, 32);
+    assert.equal(argBytesOf(read), 32);
     const buffer = 0x600;
     const ov = 0x500;
     memory.bytes.fill(0, ov, ov + 20);
@@ -3186,7 +3187,7 @@ test('CreateHardLink links through the volume and answers its refusals as Window
     const { files, error, fns, at } = setup({
         divergence: (/** @type {string} */ api)=>said.push(api) });
     const anyFiles = /** @type {any} */ (files);
-    assert.equal(fns.CreateHardLinkA.argBytes, 12);
+    assert.equal(argBytesOf(fns.CreateHardLinkA), 12);
     assert.equal(fns.CreateHardLinkA.handler(
         [at(NAME2, 'C:\\GAME\\LINK.DAT'), at(NAME, 'C:\\GAME\\SAVE.DAT'), 0]), 0);
     assert.equal(error.code, 1, 'a volume that keeps no links: ERROR_INVALID_FUNCTION');
@@ -3210,7 +3211,7 @@ test('CreateHardLink links through the volume and answers its refusals as Window
         assert.equal(error.code, expected, code);
     }
 
-    assert.equal(fns.CreateSymbolicLinkW.argBytes, 12);
+    assert.equal(argBytesOf(fns.CreateSymbolicLinkW), 12);
     assert.equal(fns.CreateSymbolicLinkA.handler([NAME2, NAME, 0]), 0);
     assert.equal(error.code, 1314, 'ERROR_PRIVILEGE_NOT_HELD');
     assert.equal(said.at(-1), 'CreateSymbolicLink');
@@ -3302,7 +3303,7 @@ test('GetFileAttributesEx fills the head a find would, and nothing past it', ()=
     const { memory, files, error, fns, at } = setup();
     files.put('C:\\GAME\\SAVE.DAT', 'abcdefghij');
     memory.bytes.fill(0xa5, 0x400, 0x440);
-    assert.equal(fns.GetFileAttributesExA.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetFileAttributesExA), 12);
     assert.equal(fns.GetFileAttributesExA.handler([at(NAME, 'C:\\GAME\\SAVE.DAT'), 0, 0x400]), 1);
     assert.equal(memory.dword(0x400), fns.GetFileAttributesA.handler([NAME]));
     assert.equal(memory.dword(0x400 + 32), 10, 'nFileSizeLow');
@@ -3316,7 +3317,7 @@ test('GetFileAttributesEx fills the head a find would, and nothing past it', ()=
 test('CancelIo has nothing to cancel on a file, and refuses what is no file object', ()=>{
     const { fns, handles, error, open } = setup();
     const file = open('C:\\GAME\\cancel.dat', CREATE_ALWAYS);
-    assert.equal(fns.CancelIo.argBytes, 4);
+    assert.equal(argBytesOf(fns.CancelIo), 4);
     assert.equal(fns.CancelIo.handler([file]), 1);
     assert.equal(fns.CancelIo.handler([2]), 1, 'a standard stream is one');
     const event = handles.open('event', { kind: 'event' });
@@ -3348,7 +3349,7 @@ test('the serial calls refuse a file as its file system does, anything else as n
     for (const [name, argBytes] of Object.entries(calls))
     {
         const call = /** @type {any} */ (fns)[name];
-        assert.equal(call.argBytes, argBytes, `${name} pops its arguments`);
+        assert.equal(argBytesOf(call), argBytes, `${name} pops its arguments`);
         assert.equal(call.handler([file, 0x200, 0x200]), 0, `${name} on a file`);
         assert.equal(error.code, ERROR_INVALID_FUNCTION, `${name}: the file system's no`);
         assert.equal(call.handler([event, 0x200, 0x200]), 0);
@@ -3365,7 +3366,7 @@ test('a port asked for by name is not found: there is none', ()=>{
         'GetDefaultCommConfigW', 'SetDefaultCommConfigW', 'CommConfigDialogW'])
     {
         const call = /** @type {any} */ (fns)[name];
-        assert.equal(call.argBytes, 12, `${name} pops its arguments`);
+        assert.equal(argBytesOf(call), 12, `${name} pops its arguments`);
         error.code = ERROR_SUCCESS;
         assert.equal(call.handler([at(NAME, 'COM1'), 0x200, 0x300]), 0, name);
         assert.equal(error.code, ERROR_FILE_NOT_FOUND, name);

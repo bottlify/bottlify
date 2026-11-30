@@ -22,6 +22,7 @@ import { DAYS, GENITIVE, HEX_TYPES, LCTYPE, MONTHS, isNumberType, localeValues }
     from './locale-data.js';
 import { bytesOfUnits, utf16 } from '../common/utf16.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * Code pages and the string conversions built on them.
@@ -1958,7 +1959,8 @@ export function createLocaleFunctions(host){
     const calendarNamesOf = record=>{
         const text = (/** @type {number} */ type)=>String(valueOf(record, type) ?? '');
         /** Sunday first, from LCTYPEs that start on Monday. */
-        const week = (/** @type {number} */ first)=>[6, 0, 1, 2, 3, 4, 5].map(day=>text(first + day));
+        const week = (/** @type {number} */ first)=>[6, 0, 1, 2, 3, 4,
+            5].map(day=>text(first + day));
         const months = Array.from({ length: 12 }, (_, at)=>text(LOCALE_SMONTHNAME1 + at));
         const genitive = months.map((month, at)=>text(LOCALE_SMONTHNAME1 + at
             | LOCALE_RETURN_GENITIVE_NAMES));
@@ -2055,26 +2057,21 @@ export function createLocaleFunctions(host){
     });
 
     const table = {
-        /** UINT GetACP(VOID) */
-        GetACP: { argBytes: 0, handler: ()=>ANSI_CODE_PAGE },
+        GetACP: { sig: 'UINT GetACP(VOID)', handler: ()=>ANSI_CODE_PAGE },
 
         /**
-         * LCID GetUserDefaultLCID(VOID) / GetSystemDefaultLCID(VOID)
-         *
          * One locale, and it is the one the code pages above describe. A build
          * claiming a locale whose code page it does not carry would convert text
          * one way and format it another.
          */
-        GetUserDefaultLCID: { argBytes: 0, handler: ()=>LCID_EN_US },
+        GetUserDefaultLCID: { sig: 'LCID GetUserDefaultLCID(VOID)', handler: ()=>LCID_EN_US },
 
         /**
-         * GEOID GetUserGeoID(GEOCLASS GeoClass)
-         *
          * The nation of the one locale installed, the United States; any other
          * class is GEOID_NOT_AVAILABLE.
          */
         GetUserGeoID: {
-            argBytes: 4,
+            sig: 'GEOID GetUserGeoID(GEOCLASS GeoClass)',
             /** @param {number[]} args */
             handler: ([geoClass])=>
                 ((geoClass >>> 0) === GEOCLASS_NATION ? GEOID_UNITED_STATES : -1),
@@ -2083,15 +2080,13 @@ export function createLocaleFunctions(host){
         GetThreadLocale: { argBytes: 0, handler: ()=>threadLocales.get(threadKey()) ?? LCID_EN_US },
 
         /**
-         * BOOL SetThreadLocale(LCID Locale)
-         *
          * The calling thread's locale, as GetThreadLocale answers it from then
          * on; the default placeholders are the one locale there is. Text is
          * still formatted as that one locale, the only one this system has
          * the data of.
          */
         SetThreadLocale: {
-            argBytes: 4,
+            sig: 'BOOL SetThreadLocale(LCID Locale)',
             /** @param {number[]} args */
             handler: ([locale])=>{
                 const asked = wholeAddress(locale);
@@ -2106,14 +2101,12 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * LCID ConvertDefaultLocale(LCID Locale)
-         *
          * A placeholder for "the default" becomes the user's locale, and a
          * language's neutral LCID -- without a sort of its own -- the locale
          * Windows stands for it; any other LCID is already itself.
          */
         ConvertDefaultLocale: {
-            argBytes: 4,
+            sig: 'LCID ConvertDefaultLocale(LCID Locale)',
             /** @param {number[]} args */
             handler: ([locale])=>{
                 const asked = wholeAddress(locale);
@@ -2127,15 +2120,13 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * int LCIDToLocaleName(LCID Locale, LPWSTR lpName, int cchName, DWORD dwFlags)
-         *
          * The locale's name with its terminator, the room it needs when asked
          * with none: the defaults are this machine's, the invariant locale's
          * name is empty, and a language's neutral LCID is its language alone
          * with LOCALE_ALLOW_NEUTRAL_NAMES -- its default region's without.
          */
         LCIDToLocaleName: {
-            argBytes: 16,
+            sig: 'int LCIDToLocaleName(LCID Locale, LPWSTR lpName, int cchName, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([locale, buffer, room, flags])=>{
                 const name = localeTagOf(locale >>> 0,
@@ -2160,13 +2151,11 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * LCID LocaleNameToLCID(LPCWSTR lpName, DWORD dwFlags)
-         *
          * 0 for a name no locale has; a neutral name is its default locale's
          * LCID unless LOCALE_ALLOW_NEUTRAL_NAMES asks for its own.
          */
         LocaleNameToLCID: {
-            argBytes: 8,
+            sig: 'LCID LocaleNameToLCID(LPCWSTR lpName, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, flags])=>{
                 if (wholeAddress(name) === 0)
@@ -2193,13 +2182,11 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * BOOL IsValidLocaleName(LPCWSTR lpLocaleName)
-         *
          * Whether a locale has the name, a neutral one ("en") included; the
          * empty name is the invariant locale's, and NULL names none.
          */
         IsValidLocaleName: {
-            argBytes: 4,
+            sig: 'BOOL IsValidLocaleName(LPCWSTR lpLocaleName)',
             /** @param {number[]} args */
             handler: ([name])=>{
                 if (wholeAddress(name) === 0)
@@ -2212,48 +2199,51 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /** LANGID GetUserDefaultLangID(VOID) */
-        GetUserDefaultLangID: { argBytes: 0, handler: ()=>LANGID_EN_US },
+        GetUserDefaultLangID: {
+            sig: 'LANGID GetUserDefaultLangID(VOID)',
+            handler: ()=>LANGID_EN_US,
+        },
 
-        /** LANGID GetSystemDefaultLangID(VOID) */
-        GetSystemDefaultLangID: { argBytes: 0, handler: ()=>LANGID_EN_US },
+        GetSystemDefaultLangID: {
+            sig: 'LANGID GetSystemDefaultLangID(VOID)',
+            handler: ()=>LANGID_EN_US,
+        },
 
         /**
-         * LANGID GetSystemDefaultUILanguage(VOID)
-         *
          * The language the system's own resources are in, which here is the
          * only one there is: a program that picks its strings by this must
          * land on the same table it picks its formats by. It is the loader's,
          * the one a resource lookup naming no language prefers.
          */
-        GetSystemDefaultUILanguage: { argBytes: 0, handler: ()=>UI_LANGUAGE },
+        GetSystemDefaultUILanguage: {
+            sig: 'LANGID GetSystemDefaultUILanguage(VOID)',
+            handler: ()=>UI_LANGUAGE,
+        },
 
         /**
-         * LANGID GetUserDefaultUILanguage(VOID)
-         *
          * The user's choice of the same, and there is one language to choose:
          * a locale lookup by it answers what one by the user's LCID does, as
          * Wine's kernel32 locale tests (test_GetLocaleInfoA,
          * test_ConvertDefaultLocale) require of the pair.
          */
-        GetUserDefaultUILanguage: { argBytes: 0, handler: ()=>UI_LANGUAGE },
+        GetUserDefaultUILanguage: {
+            sig: 'LANGID GetUserDefaultUILanguage(VOID)',
+            handler: ()=>UI_LANGUAGE,
+        },
 
-        /**
-         * BOOL GetSystemPreferredUILanguages(DWORD dwFlags, PULONG pulNumLanguages,
-         *     PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)
-         */
         GetSystemPreferredUILanguages: {
-            argBytes: 16,
+            sig: 'BOOL GetSystemPreferredUILanguages(DWORD dwFlags, PULONG pulNumLanguages, '
+                + 'PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)',
             /** @param {number[]} args */
             handler: args=>asBool(systemLanguages(args)),
             natives: {
                 /**
-                 * NTSTATUS RtlGetSystemPreferredUILanguages(DWORD, ULONG, PULONG,
-                 *     PZZWSTR, PULONG): the same, with a second argument that
+                 * The same, with a second argument that
                  *     changes nothing.
                  */
                 RtlGetSystemPreferredUILanguages: {
-                    argBytes: 20,
+                    sig: 'NTSTATUS RtlGetSystemPreferredUILanguages(DWORD, ULONG, PULONG, '
+                        + 'PZZWSTR, PULONG)',
                     /** @param {number[]} args */
                     handler: ([flags, , count, buffer, size])=>
                         asStatus(systemLanguages([flags, count, buffer, size])),
@@ -2261,18 +2251,15 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * BOOL GetUserPreferredUILanguages(DWORD dwFlags, PULONG pulNumLanguages,
-         *     PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)
-         */
         GetUserPreferredUILanguages: {
-            argBytes: 16,
+            sig: 'BOOL GetUserPreferredUILanguages(DWORD dwFlags, PULONG pulNumLanguages, '
+                + 'PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)',
             /** @param {number[]} args */
             handler: args=>asBool(userLanguages(args)),
             natives: {
-                /** NTSTATUS RtlGetUserPreferredUILanguages(DWORD, ULONG, PULONG, PZZWSTR, PULONG) */
                 RtlGetUserPreferredUILanguages: {
-                    argBytes: 20,
+                    sig: 'NTSTATUS RtlGetUserPreferredUILanguages(DWORD, ULONG, PULONG, PZZWSTR, '
+                        + 'PULONG)',
                     /** @param {number[]} args */
                     handler: ([flags, , count, buffer, size])=>
                         asStatus(userLanguages([flags, count, buffer, size])),
@@ -2280,18 +2267,15 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * BOOL GetThreadPreferredUILanguages(DWORD dwFlags, PULONG pulNumLanguages,
-         *     PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)
-         */
         GetThreadPreferredUILanguages: {
-            argBytes: 16,
+            sig: 'BOOL GetThreadPreferredUILanguages(DWORD dwFlags, PULONG pulNumLanguages, '
+                + 'PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)',
             /** @param {number[]} args */
             handler: args=>asBool(threadPreferred(args)),
             natives: {
-                /** NTSTATUS RtlGetThreadPreferredUILanguages(DWORD, PULONG, PZZWSTR, PULONG) */
                 RtlGetThreadPreferredUILanguages: {
-                    argBytes: 16,
+                    sig: 'NTSTATUS RtlGetThreadPreferredUILanguages(DWORD, PULONG, PZZWSTR, '
+                        + 'PULONG)',
                     /** @param {number[]} args */
                     handler: args=>asStatus(threadPreferred(args)),
                 },
@@ -2299,15 +2283,13 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * BOOL SetThreadPreferredUILanguages(DWORD dwFlags, PCZZWSTR pwszLanguagesBuffer,
-         *     PULONG pulNumLanguages)
-         *
          * The languages of the list this machine knows, each once and five at
          * most, become the thread's; a list naming none of them is refused, and
          * no list or an empty one clears what the thread had.
          */
         SetThreadPreferredUILanguages: {
-            argBytes: 12,
+            sig: 'BOOL SetThreadPreferredUILanguages(DWORD dwFlags, '
+                + 'PCZZWSTR pwszLanguagesBuffer, PULONG pulNumLanguages)',
             /** @param {number[]} args */
             handler: ([flags, list, count])=>{
                 const asked = flags >>> 0;
@@ -2341,13 +2323,11 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * LANGID GetThreadUILanguage(void)
-         *
          * The language SetThreadUILanguage gave the thread, else the first it
          * prefers, else the user's.
          */
         GetThreadUILanguage: {
-            argBytes: 0,
+            sig: 'LANGID GetThreadUILanguage(void)',
             handler: ()=>{
                 const { ui, languages } = languagesOf();
                 return ui || (languages[0] ?? UI_LANGUAGE);
@@ -2355,13 +2335,11 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * LANGID SetThreadUILanguage(LANGID LangId)
-         *
          * Takes the language as the thread's and answers it; zero changes
          * nothing and answers the thread's language as it stands.
          */
         SetThreadUILanguage: {
-            argBytes: 4,
+            sig: 'LANGID SetThreadUILanguage(LANGID LangId)',
             /** @param {number[]} args */
             handler: ([language])=>{
                 const state = languagesOf();
@@ -2374,39 +2352,33 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * BOOL IsValidCodePage(UINT CodePage)
-         *
          * Only the pages this build can actually convert. Claiming one it cannot
          * would have a caller select it and then get default characters back for
          * every byte, which looks like corrupt data rather than a refusal.
          */
         IsValidCodePage: {
-            argBytes: 4,
+            sig: 'BOOL IsValidCodePage(UINT CodePage)',
             /** @param {number[]} args */
             handler: ([page])=>(isCarried(pageOf(page)) ? 1 : 0),
         },
 
         /**
-         * BOOL IsValidLocale(LCID Locale, DWORD dwFlags)
-         *
          * The one locale, plus the two selectors that name it indirectly. A
          * caller enumerating locales checks each against this.
          */
         IsValidLocale: {
-            argBytes: 8,
+            sig: 'BOOL IsValidLocale(LCID Locale, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([locale])=>isOurLocale(locale >>> 0) ? 1 : 0,
         },
 
         /**
-         * BOOL IsValidLanguageGroup(LGRPID LanguageGroup, DWORD dwFlags)
-         *
          * Windows knows seventeen language groups (LGRPID_WESTERN_EUROPE to
          * LGRPID_ARMENIAN); of them the one locale's, Western Europe and the
          * United States, is the one installed.
          */
         IsValidLanguageGroup: {
-            argBytes: 8,
+            sig: 'BOOL IsValidLanguageGroup(LGRPID LanguageGroup, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([id, flags])=>{
                 if ((flags >>> 0) !== LGRPID_INSTALLED && (flags >>> 0) !== LGRPID_SUPPORTED)
@@ -2420,27 +2392,23 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * BOOL IsDBCSLeadByteEx(UINT CodePage, BYTE TestChar)
-         *
          * Only in a double-byte page; never in the machine's own two, which
          * are single-byte -- a caller told otherwise would skip the byte after.
          */
         IsDBCSLeadByteEx: {
-            argBytes: 8,
+            sig: 'BOOL IsDBCSLeadByteEx(UINT CodePage, BYTE TestChar)',
             /** @param {number[]} args */
             handler: ([page, byte])=>(codePage(pageOf(page))?.isLead(byte) ? 1 : 0),
         },
 
         /**
-         * int CompareStringA(LCID, DWORD dwCmpFlags, LPCSTR, int, LPCSTR, int)
-         *
          * Windows' word sort (`collation.js`), the text read in the locale's
          * ANSI page. The answers are 1, 2 and 3 rather than the -1, 0 and 1
          * every other comparison in the world uses -- a caller subtracts 2 to
          * get the familiar sign, and 0 here means the call failed.
          */
         CompareStringA: {
-            argBytes: 24,
+            sig: 'int CompareStringA(LCID, DWORD dwCmpFlags, LPCSTR, int, LPCSTR, int)',
             /** @param {number[]} args */
             handler: ([locale, flags, first, firstLength, second, secondLength])=>{
                 const record = localeOf(locale >>> 0);
@@ -2456,9 +2424,8 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /** int CompareStringW(LCID, DWORD, LPCWSTR, int, LPCWSTR, int) */
         CompareStringW: {
-            argBytes: 24,
+            sig: 'int CompareStringW(LCID, DWORD, LPCWSTR, int, LPCWSTR, int)',
             /** @param {number[]} args */
             handler: ([locale, flags, first, firstLength, second, secondLength])=>(
                 localeOf(locale >>> 0) === null ? refuse(ERROR_INVALID_PARAMETER)
@@ -2466,12 +2433,9 @@ export function createLocaleFunctions(host){
                         wholeAddress(second), secondLength | 0, readWideCounted)),
         },
 
-        /**
-         * int CompareStringEx(LPCWSTR lpLocaleName, DWORD dwCmpFlags, LPCWCH, int,
-         *     LPCWCH, int, LPNLSVERSIONINFO, LPVOID lpReserved, LPARAM lParam)
-         */
         CompareStringEx: {
-            argBytes: 36,
+            sig: 'int CompareStringEx(LPCWSTR lpLocaleName, DWORD dwCmpFlags, LPCWCH, int, '
+                + 'LPCWCH, int, LPNLSVERSIONINFO, LPVOID lpReserved, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([name, flags, first, firstLength, second, secondLength])=>(
                 localeOfName(wholeAddress(name)) === null ? refuse(ERROR_INVALID_PARAMETER)
@@ -2480,14 +2444,12 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * int CompareStringOrdinal(LPCWCH lpString1, int cchCount1, LPCWCH lpString2,
-         *     int cchCount2, BOOL bIgnoreCase)
-         *
          * Code unit by code unit, NUL included; ignoring case upper-cases
          * both first, as Windows' ordinal comparisons do.
          */
         CompareStringOrdinal: {
-            argBytes: 20,
+            sig: 'int CompareStringOrdinal(LPCWCH lpString1, int cchCount1, LPCWCH lpString2, '
+                + 'int cchCount2, BOOL bIgnoreCase)',
             natives: {
                 /**
                  * WCHAR RtlUpcaseUnicodeChar(WCHAR Source) and its downcase
@@ -2495,7 +2457,7 @@ export function createLocaleFunctions(host){
                  * case is longer than one unit left as it is.
                  */
                 RtlUpcaseUnicodeChar: {
-                    argBytes: 4,
+                    sig: 'WCHAR RtlUpcaseUnicodeChar(WCHAR Source)',
                     /** @param {number[]} args */
                     handler: ([unit])=>upcaseUnit(unit & 0xffff),
                 },
@@ -2528,80 +2490,70 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /** int GetLocaleInfoA(LCID Locale, LCTYPE LCType, LPSTR lpLCData, int cchData) */
         GetLocaleInfoA: {
-            argBytes: 16,
+            sig: 'int GetLocaleInfoA(LCID Locale, LCTYPE LCType, LPSTR lpLCData, int cchData)',
             /** @param {number[]} args */
             handler: ([locale, type, buffer, count])=>localeInfo(
                 locale >>> 0, type >>> 0, wholeAddress(buffer), count | 0, false),
         },
 
-        /** BOOL SetLocaleInfoA(LCID Locale, LCTYPE LCType, LPCSTR lpLCData) */
         SetLocaleInfoA: {
-            argBytes: 12,
+            sig: 'BOOL SetLocaleInfoA(LCID Locale, LCTYPE LCType, LPCSTR lpLCData)',
             /** @param {number[]} args */
             handler: ([locale, type, data])=>setLocaleInfo(locale >>> 0, type >>> 0,
                 wholeAddress(data) === 0 ? null : readAnsiSpan(wholeAddress(data), -1)),
         },
 
-        /** BOOL SetLocaleInfoW(LCID Locale, LCTYPE LCType, LPCWSTR lpLCData) */
         SetLocaleInfoW: {
-            argBytes: 12,
+            sig: 'BOOL SetLocaleInfoW(LCID Locale, LCTYPE LCType, LPCWSTR lpLCData)',
             /** @param {number[]} args */
             handler: ([locale, type, data])=>setLocaleInfo(locale >>> 0, type >>> 0,
                 wholeAddress(data) === 0 ? null : readWideSpan(wholeAddress(data), -1)),
         },
 
-        /** int GetLocaleInfoW(LCID Locale, LCTYPE LCType, LPWSTR lpLCData, int cchData) */
         GetLocaleInfoW: {
-            argBytes: 16,
+            sig: 'int GetLocaleInfoW(LCID Locale, LCTYPE LCType, LPWSTR lpLCData, int cchData)',
             /** @param {number[]} args */
             handler: ([locale, type, buffer, count])=>localeInfo(
                 locale >>> 0, type >>> 0, wholeAddress(buffer), count | 0, true),
         },
 
         /**
-         * BOOL EnumSystemLocalesA/W(LOCALE_ENUMPROCA/W lpLocaleEnumProc, DWORD dwFlags)
-         *
          * The one locale, as the eight hex digits of its LCID, to the callback;
          * none for LCID_ALTERNATE_SORTS, en-US having no other sort. A C runtime
          * picks its locale from what this hands out, and a program that read
          * the old failure as no locale at all looked for one for ever.
          */
         EnumSystemLocalesA: {
-            argBytes: 8,
+            sig: 'BOOL EnumSystemLocalesA/W(LOCALE_ENUMPROCA/W lpLocaleEnumProc, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, flags])=>enumerateFormats(proc, systemLocales(flags), false),
         },
         EnumSystemLocalesW: {
-            argBytes: 8,
+            sig: 'BOOL EnumSystemLocalesA/W(LOCALE_ENUMPROCA/W lpLocaleEnumProc, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, flags])=>enumerateFormats(proc, systemLocales(flags), true),
         },
 
         /**
-         * BOOL EnumDateFormatsA/W(DATEFMT_ENUMPROCA/W lpDateFmtEnumProc,
-         *     LCID Locale, DWORD dwFlags)
-         *
          * The locale's short dates (also for no kind at all), long dates or
          * year-and-month pictures, to the callback one at a time as
          * EnumTimeFormats hands out times; any other kind is ERROR_INVALID_FLAGS.
          */
         EnumDateFormatsA: {
-            argBytes: 12,
+            sig: 'BOOL EnumDateFormatsA/W(DATEFMT_ENUMPROCA/W lpDateFmtEnumProc, LCID Locale, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, , flags])=>enumerateDateFormats(proc, flags >>> 0, false),
         },
         EnumDateFormatsW: {
-            argBytes: 12,
+            sig: 'BOOL EnumDateFormatsA/W(DATEFMT_ENUMPROCA/W lpDateFmtEnumProc, LCID Locale, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, , flags])=>enumerateDateFormats(proc, flags >>> 0, true),
         },
 
         /**
-         * BOOL EnumTimeFormatsA/W(TIMEFMT_ENUMPROCA/W lpTimeFmtProc,
-         *     LCID Locale, DWORD dwFlags)
-         *
          * Three arguments, and the callback takes the format alone:
          * EnumTimeFormatsEx is the form with an lParam. Popping a fourth
          * argument moved the caller's stack four bytes a call, and a program
@@ -2614,13 +2566,15 @@ export function createLocaleFunctions(host){
          * the bridge to call into, is a failure rather than a silent no-op.
          */
         EnumTimeFormatsA: {
-            argBytes: 12,
+            sig: 'BOOL EnumTimeFormatsA/W(TIMEFMT_ENUMPROCA/W lpTimeFmtProc, LCID Locale, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, , flags])=>((flags >>> 0) & ~LOCALE_USE_CP_ACP) !== 0
                 ? refuse(ERROR_INVALID_FLAGS) : enumerateFormats(proc, TIME_FORMATS, false),
         },
         EnumTimeFormatsW: {
-            argBytes: 12,
+            sig: 'BOOL EnumTimeFormatsA/W(TIMEFMT_ENUMPROCA/W lpTimeFmtProc, LCID Locale, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, , flags])=>{
                 const kind = (flags >>> 0) & ~LOCALE_USE_CP_ACP;
@@ -2630,56 +2584,61 @@ export function createLocaleFunctions(host){
         },
 
         /** GetDateFormatA/W and GetTimeFormatA/W: see whenFormat. */
-        GetDateFormatA: whenFormat(false, true),
-        GetDateFormatW: whenFormat(true, true),
+        GetDateFormatA: signed(
+            'int GetDateFormatA(LCID, DWORD dwFlags, const SYSTEMTIME *, '
+                + 'LPCTSTR lpFormat, LPTSTR lpDateStr, int cchDate)',
+            whenFormat(false, true)),
+        GetDateFormatW: signed(
+            'int GetDateFormatW(LCID, DWORD dwFlags, const SYSTEMTIME *, '
+                + 'LPCTSTR lpFormat, LPTSTR lpDateStr, int cchDate)',
+            whenFormat(true, true)),
         GetTimeFormatA: whenFormat(false, false),
         GetTimeFormatW: whenFormat(true, false),
 
         /** GetNumberFormatA/W and GetCurrencyFormatA/W: see amountFormat. */
-        GetNumberFormatA: amountFormat(false, false),
-        GetNumberFormatW: amountFormat(true, false),
+        GetNumberFormatA: signed(
+            'int GetNumberFormatA(LCID, DWORD dwFlags, '
+                + 'LPCTSTR lpValue, const NUMBERFMT *lpFormat, LPTSTR lpNumberStr, int cchNumber)',
+            amountFormat(false, false)),
+        GetNumberFormatW: signed(
+            'int GetNumberFormatW(LCID, DWORD dwFlags, '
+                + 'LPCTSTR lpValue, const NUMBERFMT *lpFormat, LPTSTR lpNumberStr, int cchNumber)',
+            amountFormat(true, false)),
         GetCurrencyFormatA: amountFormat(false, true),
         GetCurrencyFormatW: amountFormat(true, true),
 
-        /** UINT GetOEMCP(VOID) */
-        GetOEMCP: { argBytes: 0, handler: ()=>OEM_CODE_PAGE },
+        GetOEMCP: { sig: 'UINT GetOEMCP(VOID)', handler: ()=>OEM_CODE_PAGE },
 
-        /** BOOL IsDBCSLeadByte(BYTE TestChar) -- the ANSI page's own answer, which is never. */
+        /** The ANSI page's own answer, which is never. */
         IsDBCSLeadByte: {
-            argBytes: 4,
+            sig: 'BOOL IsDBCSLeadByte(BYTE TestChar)',
             handler: ()=>0,
         },
 
-        /** BOOL GetCPInfo(UINT CodePage, LPCPINFO lpCPInfo) */
         GetCPInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetCPInfo(UINT CodePage, LPCPINFO lpCPInfo)',
             /** @param {number[]} args */
             handler: ([page, info])=>pageInfo(page, wholeAddress(info), null),
         },
 
         /**
-         * BOOL GetCPInfoExA/W(UINT CodePage, DWORD dwFlags, LPCPINFOEX lpCPInfoEx)
-         *
          * CPINFO, then the Unicode default character, the page's number and
          * its name.
          */
         GetCPInfoExA: {
-            argBytes: 12,
+            sig: 'BOOL GetCPInfoExA/W(UINT CodePage, DWORD dwFlags, LPCPINFOEX lpCPInfoEx)',
             /** @param {number[]} args */
             handler: ([page, , info])=>pageInfo(page, wholeAddress(info), false),
         },
         GetCPInfoExW: {
-            argBytes: 12,
+            sig: 'BOOL GetCPInfoExA/W(UINT CodePage, DWORD dwFlags, LPCPINFOEX lpCPInfoEx)',
             /** @param {number[]} args */
             handler: ([page, , info])=>pageInfo(page, wholeAddress(info), true),
         },
 
-        /**
-         * int MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCCH lpMultiByteStr,
-         *                         int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar)
-         */
         MultiByteToWideChar: {
-            argBytes: 24,
+            sig: 'int MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCCH lpMultiByteStr, '
+                + 'int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar)',
             /** @param {number[]} args */
             handler: ([page, flags, source, sourceBytes, destination, destinationChars])=>{
                 const resolved = pageOf(page);
@@ -2753,13 +2712,10 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * int WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWCH lpWideCharStr,
-         *                         int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte,
-         *                         LPCCH lpDefaultChar, LPBOOL lpUsedDefaultChar)
-         */
         WideCharToMultiByte: {
-            argBytes: 32,
+            sig: 'int WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWCH lpWideCharStr, '
+                + 'int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte, LPCCH lpDefaultChar, '
+                + 'LPBOOL lpUsedDefaultChar)',
             /** @param {number[]} args */
             handler(args){
                 const [page, flags, source, sourceChars, destination, destinationBytes] = args;
@@ -2818,12 +2774,9 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * BOOL GetStringTypeA(LCID Locale, DWORD dwInfoType, LPCSTR lpSrcStr,
-         *                     int cchSrc, LPWORD lpCharType)
-         */
         GetStringTypeA: {
-            argBytes: 20,
+            sig: 'BOOL GetStringTypeA(LCID Locale, DWORD dwInfoType, LPCSTR lpSrcStr, '
+                + 'int cchSrc, LPWORD lpCharType)',
             /** @param {number[]} args */
             handler: ([locale, infoType, source, count, types])=>{
                 void locale;
@@ -2843,14 +2796,12 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * BOOL GetStringTypeW(DWORD dwInfoType, LPCWCH lpSrcStr, int cchSrc,
-         *                     LPWORD lpCharType)
-         *
          * Four arguments, not five: the W form has no locale, which is the one
          * place these two disagree about their own shape.
          */
         GetStringTypeW: {
-            argBytes: 16,
+            sig: 'BOOL GetStringTypeW(DWORD dwInfoType, LPCWCH lpSrcStr, int cchSrc, '
+                + 'LPWORD lpCharType)',
             /** @param {number[]} args */
             handler: ([infoType, source, count, types])=>{
                 if (!isStringType(infoType >>> 0) || wholeAddress(source) === 0
@@ -2867,14 +2818,10 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * int LCMapStringA(LCID Locale, DWORD dwMapFlags, LPCSTR lpSrcStr, int cchSrc,
-         *                  LPSTR lpDestStr, int cchDest)
-         *
-         * LCMapStringW's answer over the text in the locale's ANSI page.
-         */
+        /** LCMapStringW's answer over the text in the locale's ANSI page. */
         LCMapStringA: {
-            argBytes: 24,
+            sig: 'int LCMapStringA(LCID Locale, DWORD dwMapFlags, LPCSTR lpSrcStr, int cchSrc, '
+                + 'LPSTR lpDestStr, int cchDest)',
             /** @param {number[]} args */
             handler: ([locale, flags, source, sourceChars, destination, destinationChars])=>{
                 const record = localeOf(locale >>> 0);
@@ -2884,12 +2831,9 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * int LCMapStringW(LCID Locale, DWORD dwMapFlags, LPCWSTR lpSrcStr, int cchSrc,
-         *                  LPWSTR lpDestStr, int cchDest)
-         */
         LCMapStringW: {
-            argBytes: 24,
+            sig: 'int LCMapStringW(LCID Locale, DWORD dwMapFlags, LPCWSTR lpSrcStr, int cchSrc, '
+                + 'LPWSTR lpDestStr, int cchDest)',
             /** @param {number[]} args */
             handler: ([locale, flags, source, sourceChars, destination, destinationChars])=>{
                 const record = localeOf(locale >>> 0);
@@ -2899,13 +2843,10 @@ export function createLocaleFunctions(host){
             },
         },
 
-        /**
-         * int LCMapStringEx(LPCWSTR lpLocaleName, DWORD dwMapFlags, LPCWSTR lpSrcStr,
-         *     int cchSrc, LPWSTR lpDestStr, int cchDest, LPNLSVERSIONINFO,
-         *     LPVOID lpReserved, LPARAM sortHandle)
-         */
         LCMapStringEx: {
-            argBytes: 36,
+            sig: 'int LCMapStringEx(LPCWSTR lpLocaleName, DWORD dwMapFlags, LPCWSTR lpSrcStr, '
+                + 'int cchSrc, LPWSTR lpDestStr, int cchDest, LPNLSVERSIONINFO, '
+                + 'LPVOID lpReserved, LPARAM sortHandle)',
             /** @param {number[]} args */
             handler: ([name, flags, source, sourceChars, destination, destinationChars])=>{
                 // Only case and sort keys are a locale's; kana and widths are
@@ -2919,69 +2860,94 @@ export function createLocaleFunctions(host){
         },
 
         /** FoldStringA/W: see foldString. */
-        FoldStringA: foldString(false),
-        FoldStringW: foldString(true),
+        FoldStringA: signed(
+            'int FoldStringA(DWORD dwMapFlags, LPCWSTR lpSrcStr, '
+                + 'int cchSrc, LPWSTR lpDestStr, int cchDest)',
+            foldString(false)),
+        FoldStringW: signed(
+            'int FoldStringW(DWORD dwMapFlags, LPCWSTR lpSrcStr, '
+                + 'int cchSrc, LPWSTR lpDestStr, int cchDest)',
+            foldString(true)),
 
         /** EnumCalendarInfoA/W and EnumCalendarInfoExA/W: see calendarInfo. */
         /**
          * DWORD VerLanguageNameA/W(DWORD wLang, LPSTR szLang, DWORD cchLang):
          * the language's name (`languages.js`), version.dll's call as well.
          */
-        VerLanguageNameA: verLanguageName((address, text)=>
-            guest.setBytes(address, encodeSingleByte(text, ANSI_CODE_PAGE).bytes)),
-        VerLanguageNameW: verLanguageName((address, text)=>guest.setBytes(address, utf16(text))),
+        VerLanguageNameA: signed(
+            'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
+                + 'DWORD cchLang)',
+            verLanguageName((address, text)=>
+                guest.setBytes(address, encodeSingleByte(text, ANSI_CODE_PAGE).bytes))),
+        VerLanguageNameW: signed(
+            'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
+                + 'DWORD cchLang)',
+            verLanguageName((address, text)=>guest.setBytes(address, utf16(text)))),
 
         /**
-         * BOOL EnumUILanguagesA/W(UILANGUAGE_ENUMPROC lpUILanguageEnumProc,
-         *     DWORD dwFlags, LONG_PTR lParam)
-         *
          * The one UI language, to the callback with lParam after it: as its
          * LANGID in four hex digits, or with MUI_LANGUAGE_NAME as its name.
          * The call succeeds whatever the callback answers, as Windows' does;
          * a missing callback is a bad parameter before a bad flag is looked at.
          */
-        EnumUILanguagesA: enumUILanguages(false),
-        EnumUILanguagesW: enumUILanguages(true),
+        EnumUILanguagesA: signed(
+            'BOOL EnumUILanguagesA(UILANGUAGE_ENUMPROC lpUILanguageEnumProc, '
+                + 'DWORD dwFlags, LONG_PTR lParam)',
+            enumUILanguages(false)),
+        EnumUILanguagesW: signed(
+            'BOOL EnumUILanguagesW(UILANGUAGE_ENUMPROC lpUILanguageEnumProc, '
+                + 'DWORD dwFlags, LONG_PTR lParam)',
+            enumUILanguages(true)),
 
         /**
-         * int GetCalendarInfoA/W(LCID Locale, CALID Calendar, CALTYPE CalType,
-         *     LPSTR lpCalData, int cchData, LPDWORD lpValue)
-         *
          * The Gregorian calendar's answers (CALENDAR_INFO), with the two-call
          * protocol of GetLocaleInfo; CAL_RETURN_NUMBER puts a number's value
          * in lpValue instead and answers a DWORD's size in characters of the
          * form asked. Another calendar is not this locale's.
          */
-        GetCalendarInfoA: calendarValue(false),
-        GetCalendarInfoW: calendarValue(true),
+        GetCalendarInfoA: signed(
+            'int GetCalendarInfoA(LCID Locale, CALID Calendar, '
+                + 'CALTYPE CalType, LPSTR lpCalData, int cchData, LPDWORD lpValue)',
+            calendarValue(false)),
+        GetCalendarInfoW: signed(
+            'int GetCalendarInfoW(LCID Locale, CALID Calendar, '
+                + 'CALTYPE CalType, LPSTR lpCalData, int cchData, LPDWORD lpValue)',
+            calendarValue(true)),
 
         /**
-         * int GetGeoInfoA/W(GEOID Location, GEOTYPE GeoType, LPSTR lpGeoData,
-         *     int cchData, LANGID LangId)
-         *
          * The machine's own location (GetUserGeoID) by the nine types
          * Windows XP answers: zero room asks the size, terminator counted;
          * too little gets what fits and ERROR_INSUFFICIENT_BUFFER. Time zones
          * and official languages are answered with nothing, as Windows
          * answers them, and a type past those is a bad flag.
          */
-        GetGeoInfoA: geoInfo(false),
-        GetGeoInfoW: geoInfo(true),
+        GetGeoInfoA: signed(
+            'int GetGeoInfoA(GEOID Location, GEOTYPE GeoType, '
+                + 'LPSTR lpGeoData, int cchData, LANGID LangId)',
+            geoInfo(false)),
+        GetGeoInfoW: signed(
+            'int GetGeoInfoW(GEOID Location, GEOTYPE GeoType, '
+                + 'LPSTR lpGeoData, int cchData, LANGID LangId)',
+            geoInfo(true)),
 
-        EnumCalendarInfoA: calendarInfo(false, false),
-        EnumCalendarInfoW: calendarInfo(true, false),
+        EnumCalendarInfoA: signed(
+            'BOOL EnumCalendarInfoA(CALINFO_ENUMPROC, LCID, '
+                + 'CALID Calendar, CALTYPE)',
+            calendarInfo(false, false)),
+        EnumCalendarInfoW: signed(
+            'BOOL EnumCalendarInfoW(CALINFO_ENUMPROC, LCID, '
+                + 'CALID Calendar, CALTYPE)',
+            calendarInfo(true, false)),
         EnumCalendarInfoExA: calendarInfo(false, true),
         EnumCalendarInfoExW: calendarInfo(true, true),
 
         /**
-         * BOOL EnumDateFormatsExEx(DATEFMT_ENUMPROCEXEX lpDateFmtEnumProcExEx,
-         *     LPCWSTR lpLocaleName, DWORD dwFlags, LPARAM lParam)
-         *
          * EnumDateFormatsW by the locale's name, the callback given the
          * calendar's number and the caller's lParam after each picture.
          */
         EnumDateFormatsExEx: {
-            argBytes: 16,
+            sig: 'BOOL EnumDateFormatsExEx(DATEFMT_ENUMPROCEXEX lpDateFmtEnumProcExEx, '
+                + 'LPCWSTR lpLocaleName, DWORD dwFlags, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>(localeOfName(wholeAddress(args[1])) === null
                 ? refuse(ERROR_INVALID_PARAMETER)
@@ -3074,30 +3040,28 @@ export function createLocaleFunctions(host){
          * LCIDToLocaleName's answer for the user's locale.
          */
         GetUserDefaultLocaleName: {
-            argBytes: 8,
+            sig: 'int GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName)',
             /** @param {number[]} args */
             handler: ([buffer, room])=>
                 table.LCIDToLocaleName.handler([LCID_EN_US, buffer, room, 0]),
         },
 
-        /** int GetSystemDefaultLocaleName(LPWSTR, int): the same machine. */
+        /** The same machine. */
         GetSystemDefaultLocaleName: {
-            argBytes: 8,
+            sig: 'int GetSystemDefaultLocaleName(LPWSTR, int)',
             /** @param {number[]} args */
             handler: ([buffer, room])=>
                 table.LCIDToLocaleName.handler([LCID_EN_US, buffer, room, 0]),
         },
 
         /**
-         * int GetLocaleInfoEx(LPCWSTR lpLocaleName, LCTYPE, LPWSTR lpLCData, int cchData)
-         *
          * A neutral name answers as itself, not as its language's default
          * locale the LCID calls stand it for: "en" is named "en", its parent
          * the invariant locale. Answered as en-US, its parent was "en" again,
          * and .NET's resources fell back from "en" to "en" for ever.
          */
         GetLocaleInfoEx: {
-            argBytes: 16,
+            sig: 'int GetLocaleInfoEx(LPCWSTR lpLocaleName, LCTYPE, LPWSTR lpLCData, int cchData)',
             /** @param {number[]} args */
             handler: ([name, type, buffer, count])=>{
                 const record = localeOfName(wholeAddress(name));
@@ -3107,19 +3071,19 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * int GetDateFormatEx(LPCWSTR lpLocaleName, DWORD dwFlags, const SYSTEMTIME *,
-         *     LPCWSTR lpFormat, LPWSTR lpDateStr, int cchDate, LPCWSTR lpCalendar)
          * and int GetTimeFormatEx(LPCWSTR, DWORD, const SYSTEMTIME *, LPCWSTR, LPWSTR, int):
          * the W forms for the locale the name names.
          */
         GetDateFormatEx: {
-            argBytes: 28,
+            sig: 'int GetDateFormatEx(LPCWSTR lpLocaleName, DWORD dwFlags, const SYSTEMTIME *, '
+                + 'LPCWSTR lpFormat, LPWSTR lpDateStr, int cchDate, LPCWSTR lpCalendar)',
             /** @param {number[]} args */
             handler: ([name, ...rest])=>byName(name, lcid=>
                 table.GetDateFormatW.handler([lcid, ...rest.slice(0, 5)])),
         },
         GetTimeFormatEx: {
-            argBytes: 24,
+            sig: 'int GetTimeFormatEx(LPCWSTR, DWORD, const SYSTEMTIME *, LPCWSTR, LPWSTR, '
+                + 'int)',
             /** @param {number[]} args */
             handler: ([name, ...rest])=>byName(name, lcid=>
                 table.GetTimeFormatW.handler([lcid, ...rest])),
@@ -3131,7 +3095,8 @@ export function createLocaleFunctions(host){
          * with a CURRENCYFMTW.
          */
         GetNumberFormatEx: {
-            argBytes: 24,
+            sig: 'int GetNumberFormatEx(LPCWSTR lpLocaleName, DWORD, LPCWSTR lpValue, '
+                + 'const NUMBERFMTW *, LPWSTR, int)',
             /** @param {number[]} args */
             handler: ([name, ...rest])=>byName(name, lcid=>
                 table.GetNumberFormatW.handler([lcid, ...rest])),
@@ -3144,16 +3109,14 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * int ResolveLocaleName(LPCWSTR lpNameToResolve, LPWSTR lpLocaleName,
-         *     int cchLocaleName)
-         *
          * The best specific locale's name with its terminator, or the room it
          * needs with no buffer; LOCALE_NAME_SYSTEM_DEFAULT is the system's.
          * Too little room is ERROR_INSUFFICIENT_BUFFER, as much of the name
          * as fits written, terminated.
          */
         ResolveLocaleName: {
-            argBytes: 12,
+            sig: 'int ResolveLocaleName(LPCWSTR lpNameToResolve, LPWSTR lpLocaleName, '
+                + 'int cchLocaleName)',
             /** @param {number[]} args */
             handler: ([name, buffer, room])=>{
                 const asked = wholeAddress(name) === 0 ? null : readWideSpan(wholeAddress(name),
@@ -3180,9 +3143,6 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * BOOL EnumSystemLocalesEx(LOCALE_ENUMPROCEX lpLocaleEnumProcEx, DWORD dwFlags,
-         *     LPARAM lParam, LPVOID lpReserved)
-         *
          * Every locale this machine has, neutral and specific, by name: the
          * callback is handed the name, LOCALE_WINDOWS with LOCALE_NEUTRALDATA
          * or LOCALE_SPECIFICDATA, and the lParam. LOCALE_NEUTRALDATA or
@@ -3190,7 +3150,8 @@ export function createLocaleFunctions(host){
          * supplemental locales and no alternate sorts by name.
          */
         EnumSystemLocalesEx: {
-            argBytes: 16,
+            sig: 'BOOL EnumSystemLocalesEx(LOCALE_ENUMPROCEX lpLocaleEnumProcEx, DWORD dwFlags, '
+                + 'LPARAM lParam, LPVOID lpReserved)',
             /** @param {number[]} args */
             handler: args=>enumerateLocaleNames(args[0], args[1] >>> 0,
                 /** @type {number} */ (forwarded(args, 2, true))),
@@ -3198,15 +3159,13 @@ export function createLocaleFunctions(host){
         GetStringTypeExA: table.GetStringTypeA,
 
         /**
-         * BOOL GetStringTypeExW(LCID Locale, DWORD dwInfoType, LPCWSTR lpSrcStr,
-         *                       int cchSrc, LPWORD lpCharType)
-         *
          * The Ex form keeps the locale in the W form too, so it has the A
          * form's five arguments; a wide character's type does not depend on
          * it, and the rest is GetStringTypeW.
          */
         GetStringTypeExW: {
-            argBytes: 20,
+            sig: 'BOOL GetStringTypeExW(LCID Locale, DWORD dwInfoType, LPCWSTR lpSrcStr, '
+                + 'int cchSrc, LPWORD lpCharType)',
             /** @param {number[]} args */
             handler: ([, ...rest])=>table.GetStringTypeW.handler(rest),
         },

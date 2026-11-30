@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCommonDialogFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function machine(){
     const memory = new Uint8Array(0x100);
@@ -66,7 +67,7 @@ test('GetFileTitleA is the name out of the path, or the room it needs, or a refu
         'the room needed, terminator included');
     assert.equal(fns.GetFileTitleA.handler([put(0x10, 'C:\\Games\\'), 0x100, 32]), -1);
     assert.equal(fns.GetFileTitleA.handler([put(0x10, '*.exe'), 0x100, 32]), -1);
-    assert.equal(fns.GetFileTitleA.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetFileTitleA), 12);
 });
 
 test('GetFileTitleA gives the name back in the bytes the path had', ()=>{
@@ -97,7 +98,7 @@ test('the wide file dialogs are cancelled the same way, over a record of the sam
         m.put32(0, 64);
         assert.equal(m.dialogs[name].handler([0]), 0);
         assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 1, `${name}: CDERR_STRUCTSIZE`);
-        assert.equal(m.dialogs[name].argBytes, 4);
+        assert.equal(argBytesOf(m.dialogs[name]), 4);
     }
 });
 
@@ -146,7 +147,7 @@ test('the colour and font pickers are cancelled, after their structure is checke
         assert.equal(m.error(), CDERR_STRUCTSIZE, name);
         assert.equal(m.fns[name].handler([0]), 0);
         assert.equal(m.error(), CDERR_INITIALIZATION, `${name}: no structure`);
-        assert.equal(m.fns[name].argBytes, 4);
+        assert.equal(argBytesOf(m.fns[name]), 4);
     }
 });
 
@@ -234,7 +235,7 @@ test('Find and Replace check their structure, then refuse to make a window', ()=
         m.put32(RECORD + 12, [0]);
         assert.equal(m.fns[name].handler([RECORD]), 0, `${name}: no window`);
         assert.equal(m.error(), CDERR_DIALOGFAILURE, `${name}: the dialog could not be made`);
-        assert.equal(m.fns[name].argBytes, 4);
+        assert.equal(argBytesOf(m.fns[name]), 4);
     }
     assert.equal(m.said.length, 4, 'each said once');
 });
@@ -250,7 +251,7 @@ test('GetFileTitleW is GetFileTitleA in UTF-16', ()=>{
     m.memory.set(wide('C:\\Saves\\'), 0x40);
     assert.equal(m.fns.GetFileTitleW.handler([0x40, 0x200, 32]), -1);
     assert.equal(m.fns.GetFileTitleW.handler([0, 0x200, 32]), -1);
-    assert.equal(m.fns.GetFileTitleW.argBytes, 12);
+    assert.equal(argBytesOf(m.fns.GetFileTitleW), 12);
 });
 
 test('GetFileTitleW reads a path that ends just short of the end of its memory', ()=>{

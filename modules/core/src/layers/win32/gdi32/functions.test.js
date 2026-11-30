@@ -20,6 +20,7 @@ import {
     TEXTMETRICA,
 } from './structs.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** Guest addresses the fixtures use, far enough apart that nothing overlaps. */
 const STRUCT = 0x10000;
@@ -362,7 +363,7 @@ test('CreateDCA opens the display and nothing else, and DeleteDC closes it', ()=
     memory.putString(FACE_NAME, 'WINSPOOL');
     assert.equal(fns.CreateDCA.handler([FACE_NAME, 0, 0, 0]), 0, 'there is no printer');
     assert.equal(fns.CreateDCA.handler([0, 0, 0, 0]), 0);
-    assert.equal(fns.CreateDCA.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreateDCA), 16);
 
     // An information context is the same display, asked about.
     assert.equal(fns.CreateICA.handler([FACE_NAME, 0, 0, 0]), 0, 'no printer either');
@@ -370,10 +371,10 @@ test('CreateDCA opens the display and nothing else, and DeleteDC closes it', ()=
     const information = fns.CreateICA.handler([FACE_NAME, 0, 0, 0]);
     assert.equal(fns.GetDeviceCaps.handler([information, BITSPIXEL]), 32);
     assert.equal(fns.DeleteDC.handler([information]), 1);
-    assert.equal(fns.CreateICA.argBytes, 16);
-    assert.equal(fns.CreateICW.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreateICA), 16);
+    assert.equal(argBytesOf(fns.CreateICW), 16);
     assert.equal(fns.ExtEscape.handler(), 0, 'no escape is implemented');
-    assert.equal(fns.ExtEscape.argBytes, 24);
+    assert.equal(argBytesOf(fns.ExtEscape), 24);
 });
 
 test('CreateDCW opens the display from a wide name', ()=>{
@@ -666,9 +667,9 @@ test('a DIB pattern brush reads back as BS_DIBPATTERN naming its packed DIB', ()
         return [memory.u32(OUT), memory.u32(OUT + 4), memory.u32(OUT + 8)];
     };
     putDib(1);
-    assert.equal(fns.CreateDIBPatternBrushPt.argBytes, 8);
+    assert.equal(argBytesOf(fns.CreateDIBPatternBrushPt), 8);
     assert.deepEqual(logBrush(fns.CreateDIBPatternBrushPt.handler([DIB, 0])), [5, 0, DIB]);
-    assert.equal(fns.CreateDIBPatternBrush.argBytes, 8);
+    assert.equal(argBytesOf(fns.CreateDIBPatternBrush), 8);
     assert.deepEqual(logBrush(fns.CreateDIBPatternBrush.handler([DIB, 1])), [5, 0, DIB]);
     for (const style of [5, 6])
     {
@@ -779,8 +780,9 @@ test('CreateBitmapIndirect is CreateBitmap from a BITMAP; CreateDiscardableBitma
         // depth rounds up as CreateBitmap's does, and no size is the stock
         // pixel from either call; the documentation adds that bmType must be 0.
         const { fns, memory, hdc } = withDC();
-        assert.deepEqual([fns.CreateBitmapIndirect.argBytes, fns.CreateDiscardableBitmap.argBytes],
-            [4, 12]);
+        assert.deepEqual([argBytesOf(fns.CreateBitmapIndirect),
+            argBytesOf(fns.CreateDiscardableBitmap)],
+        [4, 12]);
         /** @param {number} width @param {number} bitsPixel @param {number} [type] */
         const indirect = (width, bitsPixel, type = 0)=>{
             memory.putU32s(STRUCT, [type, width, 1, 28, 1 | (bitsPixel << 16), 0]);
@@ -890,7 +892,7 @@ test('CreateBitmap copies lpBits, and SetBitmapBits writes as GetBitmapBits read
     assert.equal(fns.GetBitmapBits.handler([bitmap, 8, OUT]), 8);
     assert.deepEqual([memory.u32(OUT), memory.u32(OUT + 4)], [0x00abcdef, 0x00123456]);
     assert.equal(fns.SetBitmapBits.handler([bitmap, 4, 0]), 0, 'no bits to set from');
-    assert.deepEqual([fns.GetBitmapBits.argBytes, fns.SetBitmapBits.argBytes], [12, 12]);
+    assert.deepEqual([argBytesOf(fns.GetBitmapBits), argBytesOf(fns.SetBitmapBits)], [12, 12]);
 });
 
 test('a DIB section\'s bits come and go as top-down WORD-padded rows', ()=>{
@@ -1464,7 +1466,7 @@ test('GetTextExtentPointA is the older name for the same measurement', ()=>{
     fns.SelectObject.handler([hdc, fns.CreateFontIndirectA.handler([STRUCT])]);
     memory.putString(FACE_NAME, 'Hello');
 
-    assert.equal(fns.GetTextExtentPointA.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetTextExtentPointA), 16);
     memory.fill(OUT, SIZE.SIZE / 4);
     assert.equal(fns.GetTextExtentPointA.handler([hdc, FACE_NAME, 5, OUT]), 1);
     assert.equal(memory.i32(OUT + SIZE.cx), 5 * 8);
@@ -1678,7 +1680,7 @@ test('the extents a DC has are read back, and a metafile is refused', ()=>{
     assert.equal(fns.PlayMetaFile.handler([hdc, 0x7777]), 0, 'not a metafile');
     assert.equal(fns.DeleteMetaFile.handler([0x7777]), 0, 'not a metafile');
     assert.deepEqual([fns.GetViewportExtEx, fns.GetWindowExtEx, fns.SetMetaFileBitsEx,
-        fns.PlayMetaFile, fns.DeleteMetaFile].map(fn=>fn.argBytes), [8, 8, 8, 8, 4]);
+        fns.PlayMetaFile, fns.DeleteMetaFile].map(fn=>argBytesOf(fn)), [8, 8, 8, 8, 4]);
 });
 
 // --- enumerating the faces ---
@@ -1740,14 +1742,14 @@ function withEnumeration(wide, reply = ()=>1){
         },
         callerThread: ()=>THREAD,
     });
-    const fns = /** @type {Record<string, { argBytes: number,
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (gdi.table));
     return { memory, surfaces, seen, fns, hdc: fns.GetDC.handler([HWND]) };
 }
 
 test('EnumFontFamiliesEx lists every face offered, once each, in the one set drawn', async()=>{
     const { fns, memory, seen, surfaces, hdc } = withEnumeration(false);
-    assert.equal(fns.EnumFontFamiliesExA.argBytes, 20);
+    assert.equal(argBytesOf(fns.EnumFontFamiliesExA), 20);
 
     // Wine's test_EnumFonts_subst passes no LOGFONT at all: everything.
     assert.equal(await fns.EnumFontFamiliesExA.handler([hdc, 0, ENUMPROC, 0x77, 0]), 1);
@@ -1821,7 +1823,7 @@ test('EnumFontFamiliesEx finds a face by name in any case, and a substitute by i
 
 test('EnumFontFamilies names a family where the Ex call takes a LOGFONT', async()=>{
     const { fns, memory, seen, hdc } = withEnumeration(false);
-    assert.equal(fns.EnumFontFamiliesA.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumFontFamiliesA), 16);
     assert.equal(await fns.EnumFontFamiliesA.handler([hdc, 0, ENUMPROC, 0x55]), 1);
     assert.ok(seen.map(one=>one.face).includes('Arial'), 'no name: every family');
     assert.equal(seen[0].lParam, 0x55);
@@ -1846,7 +1848,7 @@ test('EnumFontFamiliesEx stops at a zero and answers what the callback last answ
 
 test('EnumFontFamiliesExW reads a wide LOGFONT and hands back wide names', async()=>{
     const { fns, memory, seen, hdc } = withEnumeration(true);
-    assert.equal(fns.EnumFontFamiliesExW.argBytes, 20);
+    assert.equal(argBytesOf(fns.EnumFontFamiliesExW), 20);
     const name = 'Tahoma';
     memory.putU32s(STRUCT, new Array(23).fill(0));
     memory.putU8(STRUCT + LOGFONTA.lfCharSet, 1);
@@ -1931,7 +1933,7 @@ test('every spelling of adding and removing a font is exported, popping its argu
     // read, every add answers zero fonts and every remove FALSE -- the
     // in-memory pair too, whose handle is NULL with no engine.
     const { fns, memory } = setup();
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number | Promise<number> }>} */ (
         /** @type {unknown} */ (fns));
     memory.putU32s(OUT, [UNTOUCHED]);
@@ -1945,12 +1947,12 @@ test('every spelling of adding and removing a font is exported, popping its argu
     ];
     for (const [name, argBytes] of spellings)
     {
-        assert.equal(table[name]?.argBytes, argBytes, `${name} is exported`);
+        assert.equal(argBytesOf(table[name]), argBytes, `${name} is exported`);
         assert.equal(await table[name].handler([FACE_NAME, 0x10, 0, OUT]), 0, name);
     }
     assert.equal(memory.u32(OUT), UNTOUCHED, 'no font count is claimed');
     assert.equal(fns.CreateScalableFontResourceA.handler(), 0, 'no .fot is written');
-    assert.equal(fns.CreateScalableFontResourceA.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreateScalableFontResourceA), 16);
 });
 
 test('GetTextCharset is the selected font\'s set, and DEFAULT_CHARSET means failure', ()=>{
@@ -1977,7 +1979,7 @@ test('GetTextCharset is the selected font\'s set, and DEFAULT_CHARSET means fail
     assert.equal(fns.GetTextCharset.handler([hdc]), 0);
     assert.equal(fns.GetTextMetricsA.handler([hdc, OUT]), 1);
     assert.equal(memory.u8(OUT + TEXTMETRICA.tmCharSet), 0);
-    assert.deepEqual([fns.GetTextCharset.argBytes, fns.GetTextCharsetInfo.argBytes], [4, 12]);
+    assert.deepEqual([argBytesOf(fns.GetTextCharset), argBytesOf(fns.GetTextCharsetInfo)], [4, 12]);
 });
 
 test('GetFontLanguageInfo calls a Latin font simple and flags double-byte and RTL sets', ()=>{
@@ -1993,7 +1995,7 @@ test('GetFontLanguageInfo calls a Latin font simple and flags double-byte and RT
     assert.equal(withSet(177), 0x0002, 'HEBREW_CHARSET: GCP_REORDER');
     assert.equal(withSet(204), 0);
     assert.equal(fns.GetFontLanguageInfo.handler([0x9999]), 0x8000, 'GCP_ERROR');
-    assert.equal(fns.GetFontLanguageInfo.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetFontLanguageInfo), 4);
 });
 
 test('every function declares the stack its arguments occupy', ()=>{
@@ -2047,14 +2049,14 @@ test('every function declares the stack its arguments occupy', ()=>{
         GetCharWidth32A: 16,
     };
 
-    const table = /** @type {Record<string, { argBytes: number }>} */ (
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string }>} */ (
         /** @type {unknown} */ (fns));
 
     for (const [name, argBytes] of Object.entries(expected))
     {
         // stdcall: the callee pops these bytes itself, so a wrong count corrupts
         // the guest stack silently rather than failing here.
-        assert.equal(table[name].argBytes, argBytes, `${name} pops the wrong number of bytes`);
+        assert.equal(argBytesOf(table[name]), argBytes, `${name} pops the wrong number of bytes`);
     }
 
     // Checked over the whole table rather than against a list of names: this
@@ -2062,8 +2064,8 @@ test('every function declares the stack its arguments occupy', ()=>{
     // a function lands, which is a list that stops being read.
     for (const [name, entry] of Object.entries(table))
     {
-        assert.equal(Number.isInteger(entry.argBytes) && entry.argBytes % 4 === 0, true,
-            `${name} declares argBytes ${entry.argBytes}, which is not a stack slot count`);
+        assert.equal(Number.isInteger(argBytesOf(entry)) && argBytesOf(entry) % 4 === 0, true,
+            `${name} declares argBytes ${argBytesOf(entry)}, which is not a stack slot count`);
     }
 });
 
@@ -2103,8 +2105,8 @@ test('an indexed DIB section carries its colour table, which SetDIBColorTable ch
     assert.equal(fns.SetDIBColorTable.handler([memoryDc, 255, 4, QUADS]), 1, 'clipped at the end');
     assert.equal(fns.SetDIBColorTable.handler([hdc, 0, 1, QUADS]), 0,
         'a display DC has no table');
-    assert.equal(fns.SetDIBColorTable.argBytes, 16);
-    assert.equal(fns.GetDIBColorTable.argBytes, 16);
+    assert.equal(argBytesOf(fns.SetDIBColorTable), 16);
+    assert.equal(argBytesOf(fns.GetDIBColorTable), 16);
 });
 
 test('a palette-relative colour table is resolved through the palette the DC has', ()=>{
@@ -2283,7 +2285,7 @@ test('an RTL layout mirrors the device across its width, and makes the mode anis
 
     assert.equal(fns.SetLayout.handler([0x9999, 1]) >>> 0, 0xffffffff, 'GDI_ERROR');
     assert.equal(fns.GetLayout.handler([0x9999]) >>> 0, 0xffffffff);
-    assert.deepEqual([fns.SetLayout.argBytes, fns.GetLayout.argBytes], [8, 4]);
+    assert.deepEqual([argBytesOf(fns.SetLayout), argBytesOf(fns.GetLayout)], [8, 4]);
 });
 
 test('OffsetWindowOrgEx moves the window origin and reports where it was', ()=>{
@@ -2293,8 +2295,8 @@ test('OffsetWindowOrgEx moves the window origin and reports where it was', ()=>{
     assert.equal(fns.OffsetWindowOrgEx.handler([hdc, 10, -2, OUT]), 1);
     assert.deepEqual([...new Int32Array(memory.readMemory(OUT, 8).slice().buffer)], [5, 6]);
     assert.equal(fns.OffsetWindowOrgEx.handler([0x9999, 1, 1, 0]), 0);
-    assert.equal(fns.OffsetWindowOrgEx.argBytes, 16);
-    assert.equal(fns.LPtoDP.argBytes, 12);
+    assert.equal(argBytesOf(fns.OffsetWindowOrgEx), 16);
+    assert.equal(argBytesOf(fns.LPtoDP), 12);
 });
 
 /** @param {ReturnType<typeof fakeMemory>} memory @param {number} at @param {string} text */
@@ -2325,7 +2327,7 @@ test('the W spellings of the font calls measure what the A ones measure', ()=>{
     assert.equal(fns.GetTextExtentPoint32W.handler([hdc, TEXT_W, 5, SIZE_W]), 1);
     assert.equal(memory.i32(SIZE_W), memory.i32(SIZE_A));
     assert.equal(fns.GetTextExtentPointW, fns.GetTextExtentPoint32W);
-    assert.equal(fns.CreateFontW.argBytes, 56);
+    assert.equal(argBytesOf(fns.CreateFontW), 56);
 });
 
 test('ABC widths are each character\'s own advance, and agree with GetCharWidth', ()=>{
@@ -2353,7 +2355,7 @@ test('TranslateCharsetInfo answers a character set, a code page or a font signat
     /** @returns {number[]} ciCharset, ciACP, fsCsb[0] */
     const view = new DataView(memory.bytes.buffer);
     const read = ()=>[0, 4, 24].map(at=>view.getUint32(INFO + at, true));
-    assert.equal(fns.TranslateCharsetInfo.argBytes, 12);
+    assert.equal(argBytesOf(fns.TranslateCharsetInfo), 12);
     assert.equal(fns.TranslateCharsetInfo.handler([204, INFO, 1]), 1, 'TCI_SRCCHARSET');
     assert.deepEqual(read(), [204, 1251, 1 << 2]);
     assert.equal(fns.TranslateCharsetInfo.handler([932, INFO, 2]), 1, 'TCI_SRCCODEPAGE');
@@ -2928,7 +2930,7 @@ function withErrors(){
         setLastError: code=>errors.push(code),
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
     return { memory, errors, said, fns: table, hdc: table.GetDC.handler([HWND]) };
 }
@@ -2937,7 +2939,7 @@ test('the current position and the origins are read back where they were set', (
     const { fns, memory, hdc } = withDC();
     const point = ()=>[memory.i32(OUT + POINT.x), memory.i32(OUT + POINT.y)];
     assert.deepEqual([fns.GetCurrentPositionEx, fns.GetViewportOrgEx, fns.GetWindowOrgEx]
-        .map(fn=>fn.argBytes), [8, 8, 8]);
+        .map(fn=>argBytesOf(fn)), [8, 8, 8]);
 
     memory.fill(OUT, POINT.SIZE / 4);
     assert.equal(fns.GetCurrentPositionEx.handler([hdc, OUT]), 1);
@@ -2964,7 +2966,7 @@ test('the polygon fill mode is ALTERNATE until set, refuses others, and is saved
     const { fns, hdc } = withDC();
     const ALTERNATE = 1;
     const WINDING = 2;
-    assert.deepEqual([fns.SetPolyFillMode.argBytes, fns.GetPolyFillMode.argBytes], [8, 4]);
+    assert.deepEqual([argBytesOf(fns.SetPolyFillMode), argBytesOf(fns.GetPolyFillMode)], [8, 4]);
     assert.equal(fns.GetPolyFillMode.handler([hdc]), ALTERNATE);
     assert.equal(fns.SetPolyFillMode.handler([hdc, WINDING]), ALTERNATE);
     assert.equal(fns.SetPolyFillMode.handler([hdc, 3]), 0, 'no such mode');
@@ -2981,7 +2983,7 @@ test('the polygon fill mode is ALTERNATE until set, refuses others, and is saved
 test('SetMapperFlags keeps the flags and answers the ones it replaced', ()=>{
     const { fns, hdc } = withDC();
     const ASPECT_FILTERING = 1;
-    assert.equal(fns.SetMapperFlags.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetMapperFlags), 8);
     assert.equal(fns.SetMapperFlags.handler([hdc, ASPECT_FILTERING]), 0);
     assert.equal(fns.SetMapperFlags.handler([hdc, 0]), ASPECT_FILTERING);
     assert.equal(fns.SetMapperFlags.handler([0x9999, 0]), 0xffffffff, 'GDI_ERROR');
@@ -2995,7 +2997,8 @@ test('a colour adjustment is kept when every field is in its range, and read bac
         const word = memory.bytes[OUT + index * 2] | memory.bytes[OUT + index * 2 + 1] << 8;
         return index < 8 ? word : (word << 16) >> 16;
     });
-    assert.deepEqual([fns.SetColorAdjustment.argBytes, fns.GetColorAdjustment.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(fns.SetColorAdjustment), argBytesOf(fns.GetColorAdjustment)], [8,
+        8]);
     assert.equal(fns.GetColorAdjustment.handler([hdc, OUT]), 1);
     assert.deepEqual(read(), [24, 0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 0, 0],
         'a DC starts at the identity');
@@ -3030,7 +3033,7 @@ test('a print job cannot start on a DC that is no printer\'s, and none is', ()=>
         ['EndDoc', 4], ['AbortDoc', 4], ['SetAbortProc', 8]];
     for (const [name, argBytes] of calls)
     {
-        assert.equal(fns[name].argBytes, argBytes, `${name} pops its arguments`);
+        assert.equal(argBytesOf(fns[name]), argBytes, `${name} pops its arguments`);
         for (const target of [hdc, memoryDc, 0x9999])
         {
             errors.length = 0;
@@ -3045,7 +3048,7 @@ test('a metafile is copied in memory, enumerates as empty, and plays no record',
     const OBJ_METAFILE = 9;
     const source = fns.CloseMetaFile.handler([fns.CreateMetaFileA.handler([0])]);
     assert.deepEqual([fns.CopyMetaFileA, fns.CopyMetaFileW, fns.EnumMetaFile,
-        fns.PlayMetaFileRecord].map(fn=>fn.argBytes), [8, 8, 16, 16]);
+        fns.PlayMetaFileRecord].map(fn=>argBytesOf(fn)), [8, 8, 16, 16]);
 
     const copy = fns.CopyMetaFileA.handler([source, 0]);
     assert.ok(copy !== 0 && copy !== source, 'a new handle');
@@ -3073,7 +3076,7 @@ test('a metafile is copied in memory, enumerates as empty, and plays no record',
 
 test('EnumFontFamiliesW names a family in UTF-16 and hands back wide names', async()=>{
     const { fns, memory, seen, hdc } = withEnumeration(true);
-    assert.equal(fns.EnumFontFamiliesW.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumFontFamiliesW), 16);
     assert.equal(await fns.EnumFontFamiliesW.handler([hdc, 0, ENUMPROC, 0x66]), 1);
     assert.ok(seen.map(one=>one.face).includes('Times New Roman'), 'no name: every family');
     assert.equal(seen[0].lParam, 0x66);
@@ -3092,7 +3095,7 @@ test('EnumFontFamiliesW names a family in UTF-16 and hands back wide names', asy
 
 test('EnumFonts names a face as EnumFontFamilies names a family, in either width', async()=>{
     const { fns, memory, seen, hdc } = withEnumeration(true);
-    assert.equal(fns.EnumFontsW.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumFontsW), 16);
     const name = 'lucida console';
     for (let index = 0; index <= name.length; index++)
     {
@@ -3104,7 +3107,7 @@ test('EnumFonts names a face as EnumFontFamilies names a family, in either width
     assert.equal(await fns.EnumFontsW.handler([0x9999, 0, ENUMPROC, 0]), 0, 'not a DC');
 
     const narrow = withEnumeration(false);
-    assert.equal(narrow.fns.EnumFontsA.argBytes, 16);
+    assert.equal(argBytesOf(narrow.fns.EnumFontsA), 16);
     assert.equal(await narrow.fns.EnumFontsA.handler([narrow.hdc, 0, ENUMPROC, 0]), 1);
     assert.ok(narrow.seen.map(one=>one.face).includes('Times New Roman'), 'no name: every face');
 });

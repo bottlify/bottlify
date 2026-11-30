@@ -257,11 +257,7 @@ export function createThreadInfoFunctions(host){
         return write(at, bytes) ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
     };
 
-    /**
-     * NTSTATUS NtQueryInformationThread(HANDLE, THREADINFOCLASS, PVOID, ULONG, PULONG)
-     *
-     * @param {number[]} args
-     */
+    /** @param {number[]} args */
     const query = ([handle, infoClass, at, length, returned])=>{
         // The limited right reads the classes anyone may read; the others
         // need THREAD_QUERY_INFORMATION - on this handle, whosever the thread.
@@ -369,11 +365,7 @@ export function createThreadInfoFunctions(host){
             : { mask };
     };
 
-    /**
-     * NTSTATUS NtSetInformationThread(HANDLE, THREADINFOCLASS, PVOID, ULONG)
-     *
-     * @param {number[]} args
-     */
+    /** @param {number[]} args */
     const set = ([handle, infoClass, at, length])=>{
         const thread = threadOf(handle);
         if (!thread)
@@ -452,8 +444,6 @@ export function createThreadInfoFunctions(host){
 
     return {
         /**
-         * BOOL SetThreadStackGuarantee(PULONG StackSizeInBytes)
-         *
          * The guarantee is what a stack overflow leaves the handler, kept
          * where Windows keeps it, in the thread block's GuaranteedStackBytes.
          * A size asked is rounded up to whole pages, and to at least a page
@@ -464,7 +454,7 @@ export function createThreadInfoFunctions(host){
          * stack here is committed whole, so nothing more is reserved for it.
          */
         SetThreadStackGuarantee: {
-            argBytes: 4,
+            sig: 'BOOL SetThreadStackGuarantee(PULONG StackSizeInBytes)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const thread = host.currentThread();
@@ -492,14 +482,12 @@ export function createThreadInfoFunctions(host){
         },
 
         /**
-         * BOOL SetThreadGroupAffinity(HANDLE hThread, const GROUP_AFFINITY *GroupAffinity,
-         *                             PGROUP_AFFINITY PreviousGroupAffinity)
-         *
          * The previous affinity is read first and written only once the new
          * one is taken; a mask of 0 is the process's affinity again.
          */
         SetThreadGroupAffinity: {
-            argBytes: 12,
+            sig: 'BOOL SetThreadGroupAffinity(HANDLE hThread, '
+                + 'const GROUP_AFFINITY *GroupAffinity, PGROUP_AFFINITY PreviousGroupAffinity)',
             /** @param {number[]} args */
             handler: ([handle, wanted, previous])=>{
                 const thread = threadOf(handle);
@@ -525,14 +513,12 @@ export function createThreadInfoFunctions(host){
         },
 
         /**
-         * HRESULT GetThreadDescription(HANDLE hThread, PWSTR *ppszThreadDescription)
-         *
          * The description in a block LocalFree releases, empty for a thread
          * never given one. The name an exception-raising debugger convention
          * gives a thread is not this.
          */
         GetThreadDescription: {
-            argBytes: 8,
+            sig: 'HRESULT GetThreadDescription(HANDLE hThread, PWSTR *ppszThreadDescription)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const thread = threadOf(handle);
@@ -552,13 +538,9 @@ export function createThreadInfoFunctions(host){
             },
         },
 
-        /**
-         * HRESULT SetThreadDescription(HANDLE hThread, PCWSTR lpThreadDescription)
-         *
-         * NULL is the empty description.
-         */
+        /** NULL is the empty description. */
         SetThreadDescription: {
-            argBytes: 8,
+            sig: 'HRESULT SetThreadDescription(HANDLE hThread, PCWSTR lpThreadDescription)',
             /** @param {number[]} args */
             handler: ([handle, text])=>{
                 const thread = threadOf(handle);
@@ -585,8 +567,16 @@ export function createThreadInfoFunctions(host){
                 return hresultFromNt(STATUS_SUCCESS);
             },
             natives: {
-                NtQueryInformationThread: { argBytes: 20, handler: query },
-                NtSetInformationThread: { argBytes: 16, handler: set },
+                NtQueryInformationThread: {
+                    sig: 'NTSTATUS NtQueryInformationThread(HANDLE, '
+                        + 'THREADINFOCLASS, PVOID, ULONG, PULONG)',
+                    handler: query,
+                },
+                NtSetInformationThread: {
+                    sig: 'NTSTATUS NtSetInformationThread(HANDLE, '
+                        + 'THREADINFOCLASS, PVOID, ULONG)',
+                    handler: set,
+                },
             },
         },
     };

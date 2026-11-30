@@ -560,7 +560,7 @@ export function describe(id, slots, implemented = {}, options = {}){
         legacy: options.legacy === true,
         sharedWith: options.sharedWith,
         identity: options.identity === true,
-        /** @type {{ name: string, argBytes: number, invoke?: (target: any, args: number[]) => any }[]} */
+        /** @type {{ name: string, argBytes?: number, sig?: string, invoke?: (target: any, args: number[]) => any }[]} */
         methods: [],
     };
     descriptor.methods = slots.map(([name, args])=>{
@@ -2418,26 +2418,21 @@ export function createDirectInput(
 
         libraries: {
             'DINPUT.dll': {
-                /**
-                 * HRESULT DirectInputCreateA(HINSTANCE, DWORD version,
-                 *                            LPDIRECTINPUTA*, LPUNKNOWN)
-                 */
                 DirectInputCreateA: {
-                    argBytes: 16,
+                    sig: 'HRESULT DirectInputCreateA(HINSTANCE, DWORD version, LPDIRECTINPUTA*, '
+                        + 'LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, out, outer])=>create(
                         { instance, version, id: IID_IDirectInputA, out, outer, eight: false }),
                 },
                 DirectInputCreateW: {
-                    argBytes: 16,
+                    sig: 'HRESULT DirectInputCreateW(HINSTANCE, DWORD version, LPDIRECTINPUTA*, '
+                        + 'LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, out, outer])=>create(
                         { instance, version, id: IID_IDirectInputW, out, outer, eight: false }),
                 },
                 /**
-                 * HRESULT DirectInputCreateEx(HINSTANCE, DWORD, REFIID,
-                 *                             LPVOID*, LPUNKNOWN)
-                 *
                  * The interface the caller names is the one it gets, for the
                  * reason CreateDeviceEx honours its own: handing back a shorter
                  * vtable than it expects is a jump off the end of one. One that
@@ -2445,7 +2440,8 @@ export function createDirectInput(
                  * is looked at, the pointer left as it was.
                  */
                 DirectInputCreateEx: {
-                    argBytes: 20,
+                    sig: 'HRESULT DirectInputCreateEx(HINSTANCE, DWORD, REFIID, LPVOID*, '
+                        + 'LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, iid, out, outer])=>{
                         const id = (iid >>> 0) === 0 ? '' : guidAt(iid);
@@ -2458,12 +2454,8 @@ export function createDirectInput(
                 DllCanUnloadNow: { argBytes: 0, handler: ()=>DI_OK },
             },
             'DINPUT8.dll': {
-                /**
-                 * HRESULT DirectInput8Create(HINSTANCE, DWORD, REFIID,
-                 *                            LPVOID*, LPUNKNOWN)
-                 */
                 DirectInput8Create: {
-                    argBytes: 20,
+                    sig: 'HRESULT DirectInput8Create(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, iid, out, outer])=>create({
                         instance, version, id: (iid >>> 0) === 0 ? '' : guidAt(iid), out, outer,

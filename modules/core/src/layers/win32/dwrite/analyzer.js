@@ -157,69 +157,71 @@ export function createAnalysis(a){
 
     const analyzer = createComObject(IID_TEXT_ANALYZER, { owned: true, state: null,
         interfaces: [{ id: IID_TEXT_ANALYZER, methods: [
-            /** HRESULT AnalyzeScript(source*, UINT32 position, UINT32 length, sink*) */
-            { name: 'AnalyzeScript', argBytes: 20, invoke: async(_o, args)=>{
-                const [source, position, length, sink] = args;
-                if (!checked(source, sink))
-                {
-                    return E_INVALIDARG;
-                }
-                const thread = host.currentThread();
-                const text = await sourceText(thread, source, position >>> 0, length >>> 0);
-                const cell = scratch(8);
-                try
-                {
-                    for (const run of itemize(text))
+            { sig: 'HRESULT AnalyzeScript(source*, UINT32 position, UINT32 length, sink*)',
+                name: 'AnalyzeScript', invoke: async(_o, args)=>{
+                    const [source, position, length, sink] = args;
+                    if (!checked(source, sink))
                     {
-                        guest.set32s(cell, [run.script, run.shapes]);
-                        // IDWriteTextAnalysisSink::SetScriptAnalysis(position, length, &sa).
-                        const hr = await method(thread, sink, 3, [(position >>> 0) + run.at,
-                            run.length, cell]);
+                        return E_INVALIDARG;
+                    }
+                    const thread = host.currentThread();
+                    const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    const cell = scratch(8);
+                    try
+                    {
+                        for (const run of itemize(text))
+                        {
+                            guest.set32s(cell, [run.script, run.shapes]);
+                            // IDWriteTextAnalysisSink::SetScriptAnalysis(position, length, &sa).
+                            const hr = await method(thread, sink, 3, [(position >>> 0) + run.at,
+                                run.length, cell]);
+                            if (hr !== 0)
+                            {
+                                return hr | 0;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        host.heap.free(cell);
+                    }
+                    return S_OK;
+                } },
+            { sig: 'HRESULT AnalyzeBidi(source*, UINT32 position, UINT32 length, sink*)',
+                name: 'AnalyzeBidi', invoke: async(_o, args)=>{
+                    const [source, position, length, sink] = args;
+                    if (!checked(source, sink))
+                    {
+                        return E_INVALIDARG;
+                    }
+                    const thread = host.currentThread();
+                    const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    // IDWriteTextAnalysisSource::GetParagraphReadingDirection().
+                    const base = (await method(thread, source, 5, [])) === 1 ? 1 : 0;
+                    const { explicit, resolved } = bidiLevels(text, base);
+                    for (let at = 0; at < resolved.length;)
+                    {
+                        let end = at + 1;
+                        while (end < resolved.length && resolved[end] === resolved[at]
+                        && explicit[end] === explicit[at])
+                        {
+                            end++;
+                        }
+                        // IDWriteTextAnalysisSink::SetBidiLevel(position, length, explicit,
+                        // resolved).
+                        const hr = await method(thread, sink, 5, [(position >>> 0) + at, end - at,
+                            explicit[at], resolved[at]]);
                         if (hr !== 0)
                         {
                             return hr | 0;
                         }
+                        at = end;
                     }
-                }
-                finally
-                {
-                    host.heap.free(cell);
-                }
-                return S_OK;
-            } },
-            /** HRESULT AnalyzeBidi(source*, UINT32 position, UINT32 length, sink*) */
-            { name: 'AnalyzeBidi', argBytes: 20, invoke: async(_o, args)=>{
-                const [source, position, length, sink] = args;
-                if (!checked(source, sink))
-                {
-                    return E_INVALIDARG;
-                }
-                const thread = host.currentThread();
-                const text = await sourceText(thread, source, position >>> 0, length >>> 0);
-                // IDWriteTextAnalysisSource::GetParagraphReadingDirection().
-                const base = (await method(thread, source, 5, [])) === 1 ? 1 : 0;
-                const { explicit, resolved } = bidiLevels(text, base);
-                for (let at = 0; at < resolved.length;)
-                {
-                    let end = at + 1;
-                    while (end < resolved.length && resolved[end] === resolved[at]
-                        && explicit[end] === explicit[at])
-                    {
-                        end++;
-                    }
-                    // IDWriteTextAnalysisSink::SetBidiLevel(position, length, explicit, resolved).
-                    const hr = await method(thread, sink, 5, [(position >>> 0) + at, end - at,
-                        explicit[at], resolved[at]]);
-                    if (hr !== 0)
-                    {
-                        return hr | 0;
-                    }
-                    at = end;
-                }
-                return S_OK;
-            } },
-            /** HRESULT AnalyzeNumberSubstitution(source*, UINT32 position, UINT32 length, sink*) */
-            { name: 'AnalyzeNumberSubstitution', argBytes: 20, invoke: async(_o, args)=>{
+                    return S_OK;
+                } },
+            { sig: 'HRESULT AnalyzeNumberSubstitution(source*, UINT32 position, UINT32 length, '
+                  + 'sink*)',
+            name: 'AnalyzeNumberSubstitution', invoke: async(_o, args)=>{
                 const [source, position, length, sink] = args;
                 if (!checked(source, sink))
                 {
@@ -258,60 +260,58 @@ export function createAnalysis(a){
                 }
                 return S_OK;
             } },
-            /** HRESULT AnalyzeLineBreakpoints(source*, UINT32 position, UINT32 length, sink*) */
-            { name: 'AnalyzeLineBreakpoints', argBytes: 20, invoke: async(_o, args)=>{
-                const [source, position, length, sink] = args;
-                if (!checked(source, sink))
-                {
-                    return E_INVALIDARG;
-                }
-                const thread = host.currentThread();
-                const text = await sourceText(thread, source, position >>> 0, length >>> 0);
-                if (!text.length)
-                {
-                    return S_OK;
-                }
-                const breaks = lineBreakpoints(text);
-                const at = scratch(breaks.length);
-                try
-                {
-                    guest.setBytes(at, breaks);
-                    // IDWriteTextAnalysisSink::SetLineBreakpoints(position, length, breakpoints).
-                    const hr = await method(thread, sink, 4, [position >>> 0, breaks.length, at]);
-                    return hr === 0 ? S_OK : hr | 0;
-                }
-                finally
-                {
-                    host.heap.free(at);
-                }
-            } },
-            /**
-             * HRESULT GetGlyphs(WCHAR const *text, UINT32 length, IDWriteFontFace*,
-             *     BOOL isSideways, BOOL isRtl, DWRITE_SCRIPT_ANALYSIS const*, WCHAR const
-             *     *locale, IDWriteNumberSubstitution*, features**, UINT32 const *featureLengths,
-             *     UINT32 featureRanges, UINT32 maxGlyphs, UINT16 *clusterMap,
-             *     DWRITE_SHAPING_TEXT_PROPERTIES*, UINT16 *glyphs,
-             *     DWRITE_SHAPING_GLYPH_PROPERTIES*, UINT32 *glyphCount)
-             */
-            { name: 'GetGlyphs', argBytes: 72, invoke: (_o, args)=>getGlyphs(args) },
-            /**
-             * HRESULT GetGlyphPlacements(text, clusterMap, textProperties, UINT32 length,
-             *     glyphs, glyphProperties, UINT32 glyphCount, IDWriteFontFace*, FLOAT emSize,
-             *     BOOL isSideways, BOOL isRtl, DWRITE_SCRIPT_ANALYSIS const*, locale,
-             *     features**, featureLengths, UINT32 featureRanges, FLOAT *advances,
-             *     DWRITE_GLYPH_OFFSET *offsets)
-             */
-            { name: 'GetGlyphPlacements', argBytes: 76, invoke: (_o, args)=>placements(
+            { sig: 'HRESULT AnalyzeLineBreakpoints(source*, UINT32 position, UINT32 length, sink*)',
+                name: 'AnalyzeLineBreakpoints', invoke: async(_o, args)=>{
+                    const [source, position, length, sink] = args;
+                    if (!checked(source, sink))
+                    {
+                        return E_INVALIDARG;
+                    }
+                    const thread = host.currentThread();
+                    const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    if (!text.length)
+                    {
+                        return S_OK;
+                    }
+                    const breaks = lineBreakpoints(text);
+                    const at = scratch(breaks.length);
+                    try
+                    {
+                        guest.setBytes(at, breaks);
+                        // IDWriteTextAnalysisSink::SetLineBreakpoints(position, length,
+                        // breakpoints).
+                        const hr = await method(thread, sink, 4, [position >>> 0, breaks.length,
+                            at]);
+                        return hr === 0 ? S_OK : hr | 0;
+                    }
+                    finally
+                    {
+                        host.heap.free(at);
+                    }
+                } },
+            {
+                sig: 'HRESULT GetGlyphs(WCHAR const *text, UINT32 length, IDWriteFontFace*, '
+                    + 'BOOL isSideways, BOOL isRtl, DWRITE_SCRIPT_ANALYSIS const*, '
+                    + 'WCHAR const *locale, IDWriteNumberSubstitution*, features**, '
+                    + 'UINT32 const *featureLengths, UINT32 featureRanges, UINT32 maxGlyphs, '
+                    + 'UINT16 *clusterMap, DWRITE_SHAPING_TEXT_PROPERTIES*, UINT16 *glyphs, '
+                    + 'DWRITE_SHAPING_GLYPH_PROPERTIES*, UINT32 *glyphCount)',
+                name: 'GetGlyphs', invoke: (_o, args)=>getGlyphs(args),
+            },
+            { sig: 'HRESULT GetGlyphPlacements(text, clusterMap, textProperties, UINT32 length, '
+                  + 'glyphs, glyphProperties, UINT32 glyphCount, IDWriteFontFace*, FLOAT emSize, '
+                  + 'BOOL isSideways, BOOL isRtl, DWRITE_SCRIPT_ANALYSIS const*, locale, '
+                  + 'features**, featureLengths, UINT32 featureRanges, FLOAT *advances, '
+                  + 'DWRITE_GLYPH_OFFSET *offsets)',
+            name: 'GetGlyphPlacements', invoke: (_o, args)=>placements(
                 args[6], args[4], args[5], args[7], floatOf(args[8]), args[15], args[16],
                 args[17], null) },
-            /**
-             * HRESULT GetGdiCompatibleGlyphPlacements(text, clusterMap, textProperties,
-             *     UINT32 length, glyphs, glyphProperties, UINT32 glyphCount, face, FLOAT emSize,
-             *     FLOAT pixelsPerDip, DWRITE_MATRIX const*, BOOL useGdiNatural, isSideways,
-             *     isRtl, analysis*, locale, features**, featureLengths, featureRanges,
-             *     FLOAT *advances, DWRITE_GLYPH_OFFSET *offsets)
-             */
-            { name: 'GetGdiCompatibleGlyphPlacements', argBytes: 88, invoke: (_o, args)=>
+            { sig: 'HRESULT GetGdiCompatibleGlyphPlacements(text, clusterMap, textProperties, '
+                  + 'UINT32 length, glyphs, glyphProperties, UINT32 glyphCount, face, '
+                  + 'FLOAT emSize, FLOAT pixelsPerDip, DWRITE_MATRIX const*, BOOL useGdiNatural, '
+                  + 'isSideways, isRtl, analysis*, locale, features**, featureLengths, '
+                  + 'featureRanges, FLOAT *advances, DWRITE_GLYPH_OFFSET *offsets)',
+            name: 'GetGdiCompatibleGlyphPlacements', invoke: (_o, args)=>
                 placements(args[6], args[4], args[5], args[7], floatOf(args[8]), args[18],
                     args[19], args[20], pixelsPerEm(floatOf(args[8]), floatOf(args[9]),
                         args[10])) },
@@ -664,68 +664,66 @@ export function createAnalysis(a){
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const analysisDescriptor = { id: IID_GLYPH_RUN_ANALYSIS, methods: [
-        /** HRESULT GetAlphaTextureBounds(DWRITE_TEXTURE_TYPE, RECT*) */
-        { name: 'GetAlphaTextureBounds', argBytes: 12, invoke: (o, [type, out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1)
-            {
-                guest.set32s(out, [0, 0, 0, 0]);
-                return E_INVALIDARG;
-            }
-            const b = (type >>> 0) === o.state.type ? o.state.bounds
-                : { left: 0, top: 0, right: 0, bottom: 0 };
-            guest.set32s(out, [b.left, b.top, b.right, b.bottom]);
-            return S_OK;
-        } },
-        /** HRESULT CreateAlphaTexture(DWRITE_TEXTURE_TYPE, RECT const*, BYTE*, UINT32 size) */
-        { name: 'CreateAlphaTexture', argBytes: 20, invoke: (o, [type, rectAt, buffer, size])=>{
-            if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1 || (rectAt >>> 0) === 0
-                || (buffer >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const rect = readRect(rectAt);
-            const width = Math.max(0, rect.right - rect.left);
-            const height = Math.max(0, rect.bottom - rect.top);
-            const bytesPerPixel = (type >>> 0) === TEXTURE.CLEARTYPE_3x1 ? 3 : 1;
-            if ((size >>> 0) < width * height * bytesPerPixel)
-            {
-                return E_NOT_SUFFICIENT_BUFFER;
-            }
-            if ((type >>> 0) !== o.state.type)
-            {
-                return DWRITE_E_UNSUPPORTEDOPERATION;
-            }
-            const b = o.state.bounds;
-            const inside = { left: Math.max(rect.left, b.left), top: Math.max(rect.top, b.top),
-                right: Math.min(rect.right, b.right), bottom: Math.min(rect.bottom, b.bottom) };
-            const out = new Uint8Array(width * height * bytesPerPixel);
-            if (inside.right > inside.left && inside.bottom > inside.top)
-            {
-                const drawn = coverage(o.state, inside);
-                const w = inside.right - inside.left;
-                for (let row = 0; row < inside.bottom - inside.top; row++)
+        { sig: 'HRESULT GetAlphaTextureBounds(DWRITE_TEXTURE_TYPE, RECT*)',
+            name: 'GetAlphaTextureBounds', invoke: (o, [type, out])=>{
+                if ((out >>> 0) === 0)
                 {
-                    for (let column = 0; column < w; column++)
+                    return E_INVALIDARG;
+                }
+                if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1)
+                {
+                    guest.set32s(out, [0, 0, 0, 0]);
+                    return E_INVALIDARG;
+                }
+                const b = (type >>> 0) === o.state.type ? o.state.bounds
+                    : { left: 0, top: 0, right: 0, bottom: 0 };
+                guest.set32s(out, [b.left, b.top, b.right, b.bottom]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT CreateAlphaTexture(DWRITE_TEXTURE_TYPE, RECT const*, BYTE*, UINT32 size)',
+            name: 'CreateAlphaTexture', invoke: (o, [type, rectAt, buffer, size])=>{
+                if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1 || (rectAt >>> 0) === 0
+                || (buffer >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const rect = readRect(rectAt);
+                const width = Math.max(0, rect.right - rect.left);
+                const height = Math.max(0, rect.bottom - rect.top);
+                const bytesPerPixel = (type >>> 0) === TEXTURE.CLEARTYPE_3x1 ? 3 : 1;
+                if ((size >>> 0) < width * height * bytesPerPixel)
+                {
+                    return E_NOT_SUFFICIENT_BUFFER;
+                }
+                if ((type >>> 0) !== o.state.type)
+                {
+                    return DWRITE_E_UNSUPPORTEDOPERATION;
+                }
+                const b = o.state.bounds;
+                const inside = { left: Math.max(rect.left, b.left), top: Math.max(rect.top, b.top),
+                    right: Math.min(rect.right, b.right), bottom: Math.min(rect.bottom, b.bottom) };
+                const out = new Uint8Array(width * height * bytesPerPixel);
+                if (inside.right > inside.left && inside.bottom > inside.top)
+                {
+                    const drawn = coverage(o.state, inside);
+                    const w = inside.right - inside.left;
+                    for (let row = 0; row < inside.bottom - inside.top; row++)
                     {
-                        const value = drawn[row * w + column];
-                        const at = ((inside.top - rect.top + row) * width + inside.left
+                        for (let column = 0; column < w; column++)
+                        {
+                            const value = drawn[row * w + column];
+                            const at = ((inside.top - rect.top + row) * width + inside.left
                             - rect.left + column) * bytesPerPixel;
-                        out.fill(value, at, at + bytesPerPixel);
+                            out.fill(value, at, at + bytesPerPixel);
+                        }
                     }
                 }
-            }
-            guest.setBytes(buffer, out);
-            return S_OK;
-        } },
-        /**
-         * HRESULT GetAlphaBlendParams(IDWriteRenderingParams*, FLOAT *gamma,
-         *     FLOAT *contrast, FLOAT *clearTypeLevel)
-         */
-        { name: 'GetAlphaBlendParams', argBytes: 20, invoke: (o, args)=>{
+                guest.setBytes(buffer, out);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetAlphaBlendParams(IDWriteRenderingParams*, FLOAT *gamma, '
+              + 'FLOAT *contrast, FLOAT *clearTypeLevel)',
+        name: 'GetAlphaBlendParams', invoke: (o, args)=>{
             const [params, gammaAt, contrastAt, levelAt] = args;
             const values = (wholeAddress(params)) === 0 ? null
                 : host.objectAt(wholeAddress(params))?.state?.values;

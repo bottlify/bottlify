@@ -332,7 +332,8 @@ export function createCompilerSeam(deps){
      *     LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**)
      */
     const D3DCompile = {
-        argBytes: 44,
+        sig: 'HRESULT D3DCompile(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, '
+            + 'LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**)',
         /** @param {number[]} args */
         handler: ([data, size, name, defines, include, entry, target, flags, effectFlags,
             codeOut, errorsOut])=>compileWork('D3DCompile', { data, size, name, defines,
@@ -341,13 +342,11 @@ export function createCompilerSeam(deps){
 
     const exports = {
         D3DCompile,
-        /**
-         * HRESULT D3DCompile2(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
-         *     LPCSTR, LPCSTR, UINT, UINT, UINT, LPCVOID, SIZE_T, ID3DBlob**, ID3DBlob**)
-         * The secondary data (a library to link, a merged UAV slot) is not taken.
-         */
+        /** The secondary data (a library to link, a merged UAV slot) is not taken. */
         D3DCompile2: {
-            argBytes: 56,
+            sig: 'HRESULT D3DCompile2(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, '
+                + 'ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, UINT, LPCVOID, SIZE_T, ID3DBlob**, '
+                + 'ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([data, size, name, defines, include, entry, target, flags, effectFlags,
                 secondaryFlags, secondary, , codeOut, errorsOut])=>{
@@ -359,12 +358,9 @@ export function createCompilerSeam(deps){
                     target, flags, effectFlags, codeOut, errorsOut });
             },
         },
-        /**
-         * HRESULT D3DPreprocess(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*,
-         *     ID3DInclude*, ID3DBlob**, ID3DBlob**)
-         */
         D3DPreprocess: {
-            argBytes: 28,
+            sig: 'HRESULT D3DPreprocess(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, '
+                + 'ID3DInclude*, ID3DBlob**, ID3DBlob**)',
             /** @param {number[]} args */
             handler: async([data, size, name, defines, include, textOut, errorsOut])=>{
                 clear([textOut, errorsOut]);
@@ -388,16 +384,14 @@ export function createCompilerSeam(deps){
                     expanded.origins)), E_FAIL);
             },
         },
-        /** HRESULT D3DCreateBlob(SIZE_T, ID3DBlob**) */
         D3DCreateBlob: {
-            argBytes: 8,
+            sig: 'HRESULT D3DCreateBlob(SIZE_T, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([size, out])=>((out >>> 0) === 0 ? D3DERR_INVALIDCALL
                 : blobInto(out, new Uint8Array(size >>> 0), E_FAIL)),
         },
-        /** HRESULT D3DGetBlobPart(LPCVOID, SIZE_T, D3D_BLOB_PART, UINT, ID3DBlob**) */
         D3DGetBlobPart: {
-            argBytes: 20,
+            sig: 'HRESULT D3DGetBlobPart(LPCVOID, SIZE_T, D3D_BLOB_PART, UINT, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([data, size, part, flags, out])=>{
                 const which = PARTS[part >>> 0];
@@ -421,15 +415,11 @@ export function createCompilerSeam(deps){
                 E_FAIL);
             },
         },
-        /** HRESULT D3DGetInputSignatureBlob(LPCVOID, SIZE_T, ID3DBlob**) */
         D3DGetInputSignatureBlob: signatureEntry(['ISGN']),
-        /** HRESULT D3DGetOutputSignatureBlob(LPCVOID, SIZE_T, ID3DBlob**) */
         D3DGetOutputSignatureBlob: signatureEntry(['OSGN']),
-        /** HRESULT D3DGetInputAndOutputSignatureBlob(LPCVOID, SIZE_T, ID3DBlob**) */
         D3DGetInputAndOutputSignatureBlob: signatureEntry(['ISGN', 'OSGN']),
-        /** HRESULT D3DStripShader(LPCVOID, SIZE_T, UINT, ID3DBlob**) */
         D3DStripShader: {
-            argBytes: 16,
+            sig: 'HRESULT D3DStripShader(LPCVOID, SIZE_T, UINT, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([data, size, strip, out])=>{
                 if ((out >>> 0) === 0)
@@ -446,9 +436,8 @@ export function createCompilerSeam(deps){
                 return blobInto(out, repacked(found.container, name=>!gone.has(name)), E_FAIL);
             },
         },
-        /** HRESULT D3DDisassemble(LPCVOID, SIZE_T, UINT, LPCSTR, ID3DBlob**) */
         D3DDisassemble: {
-            argBytes: 20,
+            sig: 'HRESULT D3DDisassemble(LPCVOID, SIZE_T, UINT, LPCSTR, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([, , , , out])=>{
                 clear([out]);
@@ -456,9 +445,8 @@ export function createCompilerSeam(deps){
                 return E_NOTIMPL;
             },
         },
-        /** HRESULT D3DReflect(LPCVOID, SIZE_T, REFIID, void**) */
         D3DReflect: {
-            argBytes: 16,
+            sig: 'HRESULT D3DReflect(LPCVOID, SIZE_T, REFIID, void**)',
             /** @param {number[]} args */
             handler: ([data, size, riid, out])=>{
                 if ((data >>> 0) === 0 || (out >>> 0) === 0 || (size >>> 0) === 0)
@@ -475,7 +463,9 @@ export function createCompilerSeam(deps){
      *     LPD3D10INCLUDE, LPCSTR, LPCSTR, UINT, ID3D10Blob**, ID3D10Blob**)
      */
     const D3D10CompileShader = {
-        argBytes: 40,
+        sig: 'HRESULT D3D10CompileShader(const char*, SIZE_T, const char*, '
+            + 'const D3D10_SHADER_MACRO*, ID3D10Include*, const char*, const char*, UINT, '
+            + 'ID3D10Blob**, ID3D10Blob**)',
         /** @param {number[]} args */
         handler: ([data, size, name, defines, include, entry, target, flags, codeOut,
             errorsOut])=>compileWork('D3D10CompileShader', { data, size, name, defines, include,
@@ -487,7 +477,8 @@ export function createCompilerSeam(deps){
      *     ID3D10Include*, UINT HLSLFlags, UINT FXFlags, ID3D10Blob**, ID3D10Blob**)
      */
     const D3D10CompileEffectFromMemory = {
-        argBytes: 36,
+        sig: 'HRESULT D3D10CompileEffectFromMemory(void*, SIZE_T, const char*, '
+            + 'const D3D10_SHADER_MACRO*, ID3D10Include*, UINT, UINT, ID3D10Blob**, ID3D10Blob**)',
         /** @param {number[]} args */
         handler: async([data, size, name, defines, include, flags, effectFlags, codeOut,
             errorsOut])=>{

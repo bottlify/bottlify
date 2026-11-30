@@ -151,7 +151,7 @@ function fixture(options = {}){
         },
         decoder: { open },
     });
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const table = provider.libraries[PROVIDER_LIBRARY];
 
     return {

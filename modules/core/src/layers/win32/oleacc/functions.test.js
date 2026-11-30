@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOleaccFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {4 | 8} [pointerSize] */
 function setup(pointerSize = 4){
@@ -30,8 +31,8 @@ test('the calls MFC links are there, and fail the documented way when reached', 
     assert.equal(fns.CreateStdAccessibleObject.handler([0x10042, -4, 0x40, 0]) >>> 0, 0x80070057);
     assert.ok(fns.LresultFromObject.handler([0x40, 0, 0x90]) < 0);
     assert.deepEqual(said, ['CreateStdAccessibleObject', 'LresultFromObject'], 'and says so');
-    assert.equal(fns.CreateStdAccessibleObject.argBytes, 16);
-    assert.equal(fns.LresultFromObject.argBytes, 12);
+    assert.equal(argBytesOf(fns.CreateStdAccessibleObject), 16);
+    assert.equal(argBytesOf(fns.LresultFromObject), 12);
 });
 
 test('in a 64-bit process the NULL interface is written at eight bytes', ()=>{

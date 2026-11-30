@@ -358,9 +358,6 @@ export function createResourceFunctions(host){
 
     return {
         /**
-         * HRSRC FindResourceExA(HMODULE hModule, LPCSTR lpType, LPCSTR lpName,
-         *                       WORD wLanguage)
-         *
          * The type before the name here, the other way round from
          * FindResourceA -- the one place in the API where the two orders sit
          * side by side. A language of zero, MAKELANGID(LANG_NEUTRAL, ...), is
@@ -368,29 +365,22 @@ export function createResourceFunctions(host){
          * a program with a string table per language picks its user's.
          */
         FindResourceExA: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'HRSRC FindResourceExA(HMODULE hModule, LPCSTR lpType, LPCSTR lpName, '
+                + 'WORD wLanguage)',
             /** @param {number[]} args */
             handler: ([instance, type, name, language])=>
                 find(instance, type, name, languageOf(language)),
         },
 
-        /**
-         * HRSRC FindResourceExW(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName,
-         *                       WORD wLanguage)
-         */
         FindResourceExW: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'HRSRC FindResourceExW(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName, '
+                + 'WORD wLanguage)',
             /** @param {number[]} args */
             handler: ([instance, type, name, language])=>
                 find(instance, type, name, languageOf(language), true),
         },
 
         /**
-         * BOOL EnumResourceLanguagesA(HMODULE hModule, LPCSTR lpType, LPCSTR lpName,
-         *                             ENUMRESLANGPROCA lpEnumFunc, LONG_PTR lParam)
-         *
          * The callback is handed the type and name exactly as the caller
          * passed them -- a pointer stays a pointer -- and each language in
          * turn until one of them answers FALSE. A program picks the string
@@ -398,88 +388,67 @@ export function createResourceFunctions(host){
          * shown is one it cannot pick.
          */
         EnumResourceLanguagesA: {
-            argBytes: 20,
+            sig: 'BOOL EnumResourceLanguagesA(HMODULE hModule, LPCSTR lpType, LPCSTR lpName, '
+                + 'ENUMRESLANGPROCA lpEnumFunc, LONG_PTR lParam)',
             /** @param {number[]} args */
             handler: args=>enumLanguages(args, false),
         },
 
-        /**
-         * BOOL EnumResourceLanguagesW(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName,
-         *                             ENUMRESLANGPROCW lpEnumFunc, LONG_PTR lParam)
-         */
         EnumResourceLanguagesW: {
-            argBytes: 20,
+            sig: 'BOOL EnumResourceLanguagesW(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName, '
+                + 'ENUMRESLANGPROCW lpEnumFunc, LONG_PTR lParam)',
             /** @param {number[]} args */
             handler: args=>enumLanguages(args, true),
         },
 
-        /**
-         * BOOL EnumResourceTypesA(HMODULE hModule, ENUMRESTYPEPROCA lpEnumFunc,
-         *                         LONG_PTR lParam)
-         */
         EnumResourceTypesA: {
-            argBytes: 12,
+            sig: 'BOOL EnumResourceTypesA(HMODULE hModule, ENUMRESTYPEPROCA lpEnumFunc, '
+                + 'LONG_PTR lParam)',
             /** @param {number[]} args */
             handler: args=>enumTypes(args, false),
         },
 
-        /**
-         * BOOL EnumResourceTypesW(HMODULE hModule, ENUMRESTYPEPROCW lpEnumFunc,
-         *                         LONG_PTR lParam)
-         */
         EnumResourceTypesW: {
-            argBytes: 12,
+            sig: 'BOOL EnumResourceTypesW(HMODULE hModule, ENUMRESTYPEPROCW lpEnumFunc, '
+                + 'LONG_PTR lParam)',
             /** @param {number[]} args */
             handler: args=>enumTypes(args, true),
         },
 
-        /**
-         * BOOL EnumResourceNamesA(HMODULE hModule, LPCSTR lpType,
-         *                         ENUMRESNAMEPROCA lpEnumFunc, LONG_PTR lParam)
-         *
-         * FALSE when the callback stopped it early, as Windows answers.
-         */
+        /** FALSE when the callback stopped it early, as Windows answers. */
         EnumResourceNamesA: {
-            argBytes: 16,
+            sig: 'BOOL EnumResourceNamesA(HMODULE hModule, LPCSTR lpType, '
+                + 'ENUMRESNAMEPROCA lpEnumFunc, LONG_PTR lParam)',
             /** @param {number[]} args */
             handler: args=>enumNames(args, false),
         },
 
-        /**
-         * BOOL EnumResourceNamesW(HMODULE hModule, LPCWSTR lpType,
-         *                         ENUMRESNAMEPROCW lpEnumFunc, LONG_PTR lParam)
-         */
         EnumResourceNamesW: {
-            argBytes: 16,
+            sig: 'BOOL EnumResourceNamesW(HMODULE hModule, LPCWSTR lpType, '
+                + 'ENUMRESNAMEPROCW lpEnumFunc, LONG_PTR lParam)',
             /** @param {number[]} args */
             handler: args=>enumNames(args, true),
         },
 
         /**
-         * HRSRC FindResourceA(HMODULE hModule, LPCSTR lpName, LPCSTR lpType)
-         *
          * Note the argument order: the name comes before the type, which is the
          * opposite of how the resource tree is walked and of how nearly every
          * caller reads. Swapping them finds nothing, silently.
          */
         FindResourceA: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'HRSRC FindResourceA(HMODULE hModule, LPCSTR lpName, LPCSTR lpType)',
             /** @param {number[]} args */
             handler: ([instance, name, type])=>find(instance, type, name, null),
         },
 
-        /** HRSRC FindResourceW(HMODULE hModule, LPCWSTR lpName, LPCWSTR lpType) */
         FindResourceW: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'HRSRC FindResourceW(HMODULE hModule, LPCWSTR lpName, LPCWSTR lpType)',
             /** @param {number[]} args */
             handler: ([instance, name, type])=>find(instance, type, name, null, true),
         },
 
-        /** DWORD SizeofResource(HMODULE hModule, HRSRC hResInfo) */
         SizeofResource: {
-            argBytes: 8,
+            sig: 'DWORD SizeofResource(HMODULE hModule, HRSRC hResInfo)',
             /** @param {number[]} args */
             handler: ([, resource])=>{
                 const entry = found.get(wholeAddress(resource));
@@ -488,15 +457,12 @@ export function createResourceFunctions(host){
         },
 
         /**
-         * HGLOBAL LoadResource(HMODULE hModule, HRSRC hResInfo)
-         *
          * Nothing is loaded. The bytes came into memory with the image and have
          * not moved, so the HGLOBAL is their address -- on Win32 it always is,
          * and a program that reads through it without locking works there.
          */
         LoadResource: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'HGLOBAL LoadResource(HMODULE hModule, HRSRC hResInfo)',
             /** @param {number[]} args */
             handler: ([, resource])=>{
                 if (wholeAddress(resource) === 0)
@@ -508,26 +474,19 @@ export function createResourceFunctions(host){
             },
         },
 
-        /**
-         * LPVOID LockResource(HGLOBAL hResData)
-         *
-         * The handle already is the pointer, so it comes back as it went in.
-         */
+        /** The handle already is the pointer, so it comes back as it went in. */
         LockResource: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPVOID LockResource(HGLOBAL hResData)',
             /** @param {number[]} args */
             handler: ([handle])=>wholeAddress(handle),
         },
 
         /**
-         * BOOL FreeResource(HGLOBAL hResData)
-         *
          * Nothing was allocated, so nothing is released. Windows documents this
          * as obsolete and always succeeding for the same reason.
          */
         FreeResource: {
-            argBytes: 4,
+            sig: 'BOOL FreeResource(HGLOBAL hResData)',
             handler: ()=>1,
         },
     };

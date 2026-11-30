@@ -39,6 +39,32 @@ const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUI
  */
 
 /**
+ * The parameters of a list, split at the commas outside any parentheses: a routine's own
+ * parameters (`int (*compare)(const void *, const void *)`) are no parameters of this one.
+ *
+ * @param {string} list
+ * @returns {string[]}
+ */
+const splitParams = list=>{
+    /** @type {string[]} */
+    const parts = [];
+    let depth = 0;
+    let from = 0;
+    for (let at = 0; at < list.length; at++)
+    {
+        const char = list[at];
+        depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+        if (char === ',' && depth === 0)
+        {
+            parts.push(list.slice(from, at));
+            from = at + 1;
+        }
+    }
+    parts.push(list.slice(from));
+    return parts;
+};
+
+/**
  * A parameter list's parameters, each type written for both forms of a
  * function (`LPCSTR/LPCWSTR`, `LOCALE_ENUMPROCA/W`) taken as its first: the
  * two spellings are the same size and kind. A pointer named bare after a
@@ -54,7 +80,7 @@ export const paramsOf = list=>{
     /** @type {string[]} */
     const params = [];
     let base = '';
-    for (const each of list.split(','))
+    for (const each of splitParams(list))
     {
         let param = each.trim().replace(/(\w)(?:\/\w+)+/g, '$1');
         if (!param)
@@ -521,6 +547,18 @@ export function resultKindOf(written){
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
+/**
+ * Whether a C++ function's decorated name says it answers an address: a
+ * constructor, whose code answers its `this`, or a return type that is a
+ * pointer or a reference (`P`, `Q`, `A`) - read after the member's access,
+ * `this`'s qualifiers (with the `E` of `__ptr64`) and the convention, as in
+ * `UAEPAXI` and `UEAAPEAXI`, or after a static or global function's access.
+ *
+ * @param {string} name
+ */
+export const answersAddress = name=>name.startsWith('??0')
+    || /^\?.*?@@(?:[CDKLSTYZ]|[A-Z]E?[AB])[A-Z](?:\?[AB])?[PQA]/.test(name);
+
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
     'addresses', 'sizes', 'returns']);
@@ -631,12 +669,40 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
  * taking that field's place (what a signature cannot say, as a variadic's
  * count). A spec with no `sig` has only what it names.
  *
+ * A C++ function's decorated name is a declaration too (`name`): it says
+ * whether the function answers an address (`answersAddress`). A thiscall's
+ * `this`, its first dword, is an address.
+ *
  * @param {{ sig?: string } & Partial<Shape>} spec
- * @param {{ method?: boolean, thiscall?: boolean }} [form]
+ * @param {{ method?: boolean, thiscall?: boolean, name?: string }} [form]
  * @returns {Partial<Shape>}
  */
 export function shapeOf(spec, form){
-    const derived = spec.sig === undefined ? {} : declarationOf(spec.sig, form);
+    /** @type {Partial<Shape>} */
+    const derived = spec.sig === undefined ? {} : { ...declarationOf(spec.sig, form) };
+    if (form?.thiscall)
+    {
+        derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
+    }
+    if (derived.returns === undefined && form?.name !== undefined && answersAddress(form.name))
+    {
+        derived.returns = 'pointer';
+    }
+    // A spec that says its own bytes, other than its signature's, has arguments the
+    // signature does not (a variadic's) or lacks some it has (a comment cut short): what the
+    // signature derives past the spec's own dwords is no argument of it.
+    if (spec.argBytes !== undefined && derived.argBytes !== undefined
+        && spec.argBytes !== derived.argBytes)
+    {
+        const words = (spec.argBytes >>> 2) + (form?.thiscall ? 1 : 0);
+        derived.quadwords = derived.quadwords?.filter(at=>at + 1 < words);
+        derived.floats = Object.fromEntries(Object.entries(derived.floats ?? {})
+            .filter(([at, kind])=>Number(at) + (kind === 'f64' ? 1 : 0) < words));
+        derived.structs = Object.fromEntries(Object.entries(derived.structs ?? {})
+            .filter(([at, size])=>Number(at) + size <= words));
+        derived.addresses = derived.addresses?.filter(at=>at < words);
+        derived.sizes = derived.sizes?.filter(at=>at < words);
+    }
     /** @type {Record<string, unknown>} */
     const shape = { ...derived };
     for (const field of SHAPE_FIELDS)
@@ -654,7 +720,41 @@ export function shapeOf(spec, form){
  * The bytes of stack a spec's callee pops: its `sig`'s, or the `argBytes` it
  * names. Undefined where it has neither (a site hook).
  *
- * @param {{ sig?: string, argBytes?: number }} spec
+ * Typed a number, as every table of host functions that declares one is read: a spec that
+ * declares neither is a site hook or data, and answers undefined.
+ *
+ * @param {{ sig?: string, argBytes?: number } | undefined} spec  none: nothing declared
  * @param {{ method?: boolean, thiscall?: boolean }} [form]
  */
-export const argBytesOf = (spec, form)=>shapeOf(spec, form).argBytes;
+export const argBytesOf = (spec, form)=>/** @type {number} */ (spec === undefined ? undefined
+    : shapeOf(spec, form).argBytes);
+
+/**
+ * A spec made some other way than as an object - by a helper, as another's
+ * alias - given its signature. Something that is no spec is refused.
+ *
+ * @template {object} T
+ * @param {string} sig  `RET Name(params)`
+ * @param {T} spec
+ * @returns {T & { sig: string }}
+ */
+export const signed = (sig, spec)=>{
+    if (spec !== undefined && (typeof spec !== 'object' || spec === null))
+    {
+        throw new TypeError(`signed: ${sig} is given ${typeof spec}, not a spec`);
+    }
+    // An absent spec stays absent (a library that has not the function).
+    return /** @type {T & { sig: string }} */ (spec === undefined ? undefined : { ...spec, sig });
+};
+
+/**
+ * Every spec a helper makes at once (`...both('PathIsUNC', 4, body)`: the A and
+ * the W) given the one signature.
+ *
+ * @template {Record<string, any>} T
+ * @param {string} sig  `RET Name(params)`
+ * @param {T} specs
+ * @returns {T}
+ */
+export const signedAll = (sig, specs)=>/** @type {T} */ (Object.fromEntries(
+    Object.entries(specs).map(([name, spec])=>[name, signed(sig, spec)])));

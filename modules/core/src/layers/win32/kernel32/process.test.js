@@ -17,6 +17,7 @@ import {
     tlsGetValueCode, tlsSetValueCode,
 } from './process.js';
 import { VER, WINDOWS_VERSIONS, setCondition } from './versions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const TLS_OUT_OF_INDEXES = 0xffffffff;
 const ERROR_INVALID_PARAMETER = 87;
@@ -318,7 +319,7 @@ test('GetProductInfo answers the machine\'s edition for a system from Vista on',
     // PRODUCT_UNDEFINED and FALSE; the Steam client asks with 10.0.
     const PRODUCT_PROFESSIONAL = 0x30;
     const { host, fns } = setup({ version: WINDOWS_VERSIONS.win10 });
-    assert.equal(fns.GetProductInfo.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetProductInfo), 20);
     host.view.setUint32(0x400, 0xcdcdcdcd, true);
     assert.equal(fns.GetProductInfo.handler([10, 0, 0, 0, 0x400]), 1);
     assert.equal(host.view.getUint32(0x400, true), PRODUCT_PROFESSIONAL, 'Windows 10 Pro');
@@ -459,7 +460,7 @@ test('GetSystemTimeAdjustment reports a millisecond clock nothing adjusts, a DWO
     // into the next, and past the last.
     const { host, fns } = setup();
     host.bytes.fill(0xaa, 0x600, 0x610);
-    assert.equal(fns.GetSystemTimeAdjustment.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetSystemTimeAdjustment), 12);
     assert.equal(fns.GetSystemTimeAdjustment.handler([0x600, 0x604, 0x608]), 1);
     assert.deepEqual([0x600, 0x604, 0x608].map(at=>host.view.getUint32(at, true)),
         [10000, 10000, 1]);
@@ -530,7 +531,7 @@ test('GetModuleHandleW is the same lookup through a wide name', ()=>{
         return address;
     };
 
-    assert.equal(fns.GetModuleHandleW.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetModuleHandleW), 4);
     assert.equal(fns.GetModuleHandleW.handler([0]), IMAGE_BASE, 'NULL means the running image');
     assert.equal(fns.GetModuleHandleW.handler([putWide(0x600, 'APP.EXE')]), IMAGE_BASE);
 
@@ -543,27 +544,27 @@ test('every function declares the stack it pops', ()=>{
     const { fns } = setup();
     // stdcall: the callee cleans up, so a wrong count corrupts the guest stack
     // silently. These are the documented signatures, in bytes.
-    assert.equal(fns.SetLastError.argBytes, 4);
-    assert.equal(fns.GetLastError.argBytes, 0);
-    assert.equal(fns.GetCurrentThreadId.argBytes, 0);
-    assert.equal(fns.GetCurrentProcessId.argBytes, 0);
-    assert.equal(fns.GetCurrentProcess.argBytes, 0);
-    assert.equal(fns.GetModuleHandleA.argBytes, 4);
-    assert.equal(fns.GetVersion.argBytes, 0);
-    assert.equal(fns.GetVersionExA.argBytes, 4);
-    assert.equal(fns.GetVersionExW.argBytes, 4);
-    assert.equal(fns.VerifyVersionInfoA.argBytes, 16);
-    assert.equal(fns.VerifyVersionInfoW.argBytes, 16);
-    assert.equal(fns.VerSetConditionMask.argBytes, 16);
-    assert.equal(fns.GetTickCount.argBytes, 0);
-    assert.equal(fns.GetSystemTimeAsFileTime.argBytes, 4);
-    assert.equal(fns.QueryPerformanceCounter.argBytes, 4);
-    assert.equal(fns.QueryPerformanceFrequency.argBytes, 4);
-    assert.equal(fns.Sleep.argBytes, 4);
-    assert.equal(fns.TlsAlloc.argBytes, 0);
-    assert.equal(fns.TlsFree.argBytes, 4);
-    assert.equal(fns.TlsGetValue.argBytes, 4);
-    assert.equal(fns.TlsSetValue.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetLastError), 4);
+    assert.equal(argBytesOf(fns.GetLastError), 0);
+    assert.equal(argBytesOf(fns.GetCurrentThreadId), 0);
+    assert.equal(argBytesOf(fns.GetCurrentProcessId), 0);
+    assert.equal(argBytesOf(fns.GetCurrentProcess), 0);
+    assert.equal(argBytesOf(fns.GetModuleHandleA), 4);
+    assert.equal(argBytesOf(fns.GetVersion), 0);
+    assert.equal(argBytesOf(fns.GetVersionExA), 4);
+    assert.equal(argBytesOf(fns.GetVersionExW), 4);
+    assert.equal(argBytesOf(fns.VerifyVersionInfoA), 16);
+    assert.equal(argBytesOf(fns.VerifyVersionInfoW), 16);
+    assert.equal(argBytesOf(fns.VerSetConditionMask), 16);
+    assert.equal(argBytesOf(fns.GetTickCount), 0);
+    assert.equal(argBytesOf(fns.GetSystemTimeAsFileTime), 4);
+    assert.equal(argBytesOf(fns.QueryPerformanceCounter), 4);
+    assert.equal(argBytesOf(fns.QueryPerformanceFrequency), 4);
+    assert.equal(argBytesOf(fns.Sleep), 4);
+    assert.equal(argBytesOf(fns.TlsAlloc), 0);
+    assert.equal(argBytesOf(fns.TlsFree), 4);
+    assert.equal(argBytesOf(fns.TlsGetValue), 4);
+    assert.equal(argBytesOf(fns.TlsSetValue), 8);
 });
 
 test('a decoded pointer is the pointer that was encoded', ()=>{
@@ -607,7 +608,7 @@ test('GetCurrentThreadStackLimits answers the reservation\'s bottom and the stac
     assert.equal(fns.GetCurrentThreadStackLimits.handler([0x40, 0x44]), 0);
     assert.equal(host.view.getUint32(0x40, true), 0x00200000);
     assert.equal(host.view.getUint32(0x44, true), 0x00300000);
-    assert.equal(fns.GetCurrentThreadStackLimits.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetCurrentThreadStackLimits), 8);
 
     const long = createProcessFunctions({ ...host, pointerSize: 8 });
     host.view.setBigUint64(0x100 + TEB64.STACK_BASE, 0x7ff00300000n, true);
@@ -795,7 +796,7 @@ test('TlsSetValue is a routine in the guest, over the host\'s own', ()=>{
     boundTo(fns.TlsSetValue, builder);
     const trap = registered.find(one=>one.label === '<tls-set>');
     assert.ok(trap, 'the slow path has a trap of its own');
-    assert.equal(trap.trap.argBytes, 8);
+    assert.equal(argBytesOf(trap.trap), 8);
     const slot = fns.TlsAlloc.handler();
     assert.equal(trap.trap.handler([slot, 0x77]), 1, 'which is the host\'s TlsSetValue');
     assert.equal(fns.TlsGetValue.handler([slot]), 0x77);
@@ -822,8 +823,8 @@ test('the process priority boost is set on every thread and read back on its own
     assert.equal(fns.GetProcessPriorityBoost.handler([0xffffffff, 0x200]), 1);
     assert.equal(host.view.getUint32(0x200, true), 0);
     assert.equal(fns.GetProcessPriorityBoost.handler([0xffffffff, 0]), 0, 'no place to answer');
-    assert.equal(fns.SetProcessPriorityBoost.argBytes, 8);
-    assert.equal(fns.GetProcessPriorityBoost.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetProcessPriorityBoost), 8);
+    assert.equal(argBytesOf(fns.GetProcessPriorityBoost), 8);
 });
 
 test('the processors are counted in one group', ()=>{
@@ -835,7 +836,7 @@ test('the processors are counted in one group', ()=>{
         assert.equal(fns[name].handler([0x10000]), 1, 'a WORD');
         assert.equal(fns[name].handler([1]), 0, 'no group 1');
         assert.equal(fns.GetLastError.handler(), ERROR_INVALID_PARAMETER);
-        assert.equal(fns[name].argBytes, 4);
+        assert.equal(argBytesOf(fns[name]), 4);
     }
     assert.equal(fns.GetActiveProcessorGroupCount.handler(), 1);
     assert.equal(fns.GetMaximumProcessorGroupCount.handler(), 1);
@@ -851,10 +852,10 @@ test('the priority and affinity calls pop their own stdcall bytes', ()=>{
     assert.equal(host.view.getUint32(0x200, true), 1, 'one processor in the process mask');
     assert.equal(host.view.getUint32(0x204, true), 1, 'and in the system mask');
 
-    assert.equal(fns.GetPriorityClass.argBytes, 4);
-    assert.equal(fns.SetPriorityClass.argBytes, 8);
-    assert.equal(fns.GetProcessAffinityMask.argBytes, 12);
-    assert.equal(fns.SetProcessAffinityMask.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetPriorityClass), 4);
+    assert.equal(argBytesOf(fns.SetPriorityClass), 8);
+    assert.equal(argBytesOf(fns.GetProcessAffinityMask), 12);
+    assert.equal(argBytesOf(fns.SetProcessAffinityMask), 8);
 });
 
 test('a process is put on the processors its mask names, and on none the machine lacks', ()=>{
@@ -902,14 +903,14 @@ test('a process starts at shutdown level 0x280 and reads back the place it moved
 
     assert.equal(fns.GetProcessShutdownParameters.handler([0, FLAGS]), 0);
     assert.equal(fns.GetLastError.handler(), 998, 'ERROR_NOACCESS');
-    assert.equal(fns.SetProcessShutdownParameters.argBytes, 8);
-    assert.equal(fns.GetProcessShutdownParameters.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetProcessShutdownParameters), 8);
+    assert.equal(argBytesOf(fns.GetProcessShutdownParameters), 8);
 });
 
 test('a working-set request is accepted and pops its three arguments', ()=>{
     const { fns } = setup();
     assert.equal(fns.SetProcessWorkingSetSize.handler([0xffffffff, 0x100000, 0x800000]), 1);
-    assert.equal(fns.SetProcessWorkingSetSize.argBytes, 12);
+    assert.equal(argBytesOf(fns.SetProcessWorkingSetSize), 12);
 });
 
 test('the process version is the subsystem version its image was built for', ()=>{
@@ -923,7 +924,7 @@ test('the process version is the subsystem version its image was built for', ()=
     assert.equal(fns.GetProcessVersion.handler([0]), 0x0004000a, 'major in the high word');
     assert.equal(fns.GetProcessVersion.handler([fns.GetCurrentProcessId.handler([])]), 0x0004000a,
         'its own id names it too');
-    assert.equal(fns.GetProcessVersion.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetProcessVersion), 4);
 });
 
 test('the working set a process is asked for is the default a fresh one has', ()=>{
@@ -931,7 +932,7 @@ test('the working set a process is asked for is the default a fresh one has', ()
     assert.equal(fns.GetProcessWorkingSetSize.handler([0xffffffff, 0x200, 0x204]), 1);
     assert.equal(host.view.getUint32(0x200, true), 204800);
     assert.equal(host.view.getUint32(0x204, true), 1413120);
-    assert.equal(fns.GetProcessWorkingSetSize.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetProcessWorkingSetSize), 12);
 });
 
 test('the clock routines read one block, and what they read is what a trap would answer', ()=>{
@@ -1176,7 +1177,7 @@ test('GetModuleHandleEx takes a reference unless told not to, and finds a module
         assert.equal(fns.GetLastError.handler(), ERROR_MOD_NOT_FOUND);
         assert.equal(fns.GetModuleHandleExW.handler([3, 0, OUT]), 0, 'PIN with UNCHANGED_REFCOUNT');
         assert.equal(fns.GetModuleHandleExW.handler([0, 0, 0]), 0, 'nowhere to answer');
-        assert.equal(fns.GetModuleHandleExW.argBytes, 12);
+        assert.equal(argBytesOf(fns.GetModuleHandleExW), 12);
     });
 
 test('the unbiased interrupt time is the uptime in 100-nanosecond units', ()=>{
@@ -1196,7 +1197,7 @@ test('the power status is a desktop on mains power, with no battery', ()=>{
     assert.deepEqual([0, 1, 2, 3].map(at=>host.view.getUint8(0x800 + at)), [1, 128, 255, 0]);
     assert.equal(host.view.getUint32(0x804, true), 0xffffffff, 'lifetime unknown');
     assert.equal(host.view.getUint32(0x808, true), 0xffffffff);
-    assert.equal(fns.GetSystemPowerStatus.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetSystemPowerStatus), 4);
 });
 
 test('the performance frequency is the host\'s to choose, and a bad one is refused', ()=>{

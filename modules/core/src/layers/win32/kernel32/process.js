@@ -8,6 +8,7 @@ import { TEB, TEB64, blockLayouts } from './teb.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { imm32 } from '../../../system/x86.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 /**
  * The kernel32 surface a program touches before it does anything interesting:
@@ -1133,7 +1134,7 @@ export function createProcessFunctions(host){
          */
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
-                argBytes: table[name].argBytes,
+                argBytes: argBytesOf(table[name]),
                 /** @param {number[]} args */
                 handler: args=>table[name].handler(args),
             });
@@ -1171,7 +1172,8 @@ export function createProcessFunctions(host){
      * placed on the first bind (`sleepCode`).
      *
      * @param {import('./sync.js').GuestBuilder} builder
-     * @param {{ argBytes: number, handler: (args: number[]) => any } | null} [ex]  SleepEx's
+     * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => any } | null} [ex]
+     *     SleepEx's
      *     entry, which is another module's (the alertable waits'); absent, Sleep
      */
     const placedSleep = (builder, ex = null)=>{
@@ -1183,7 +1185,7 @@ export function createProcessFunctions(host){
         }
         const entry = ex ?? table.Sleep;
         const trap = builder.register(name, {
-            argBytes: entry.argBytes,
+            argBytes: argBytesOf(entry),
             /** @param {number[]} args */
             handler: args=>entry.handler(args),
         });
@@ -1347,14 +1349,13 @@ export function createProcessFunctions(host){
     // Named, because the fibre-local entry points below are the thread-local
     // ones under different names and call them rather than repeating them.
     /**
-     * @type {Record<string, { argBytes: number, handler: Function,
+     * @type {Record<string, { argBytes?: number, sig?: string, handler: Function,
      *     guest?: (builder: import('./sync.js').GuestBuilder) => number,
      *     code?: () => Uint8Array, quadwords?: number[], sizes?: number[], returns?: string }>}
      */
     const table = {
-        /** VOID SetLastError(DWORD dwErrCode) */
         SetLastError: {
-            argBytes: 4,
+            sig: 'VOID SetLastError(DWORD dwErrCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 setError(code);
@@ -1364,30 +1365,26 @@ export function createProcessFunctions(host){
             guest: builder=>placed(builder).setLastError,
         },
 
-        /** DWORD GetLastError(VOID) */
         GetLastError: {
-            argBytes: 0,
+            sig: 'DWORD GetLastError(VOID)',
             handler: ()=>lastErrorOf(),
             /** @param {import('./sync.js').GuestBuilder} builder */
             guest: builder=>placed(builder).getLastError,
         },
 
-        /** DWORD GetCurrentThreadId(VOID) */
         GetCurrentThreadId: {
-            argBytes: 0,
+            sig: 'DWORD GetCurrentThreadId(VOID)',
             handler: ()=>host.currentThread().id >>> 0,
             /** @param {import('./sync.js').GuestBuilder} builder */
             guest: builder=>placed(builder).getCurrentThreadId,
         },
 
         /**
-         * VOID GetCurrentThreadStackLimits(PULONG_PTR LowLimit, PULONG_PTR HighLimit)
-         *
          * The running stack's whole span, from the thread block: the bottom
          * of its reservation and its base - a fiber's while one runs.
          */
         GetCurrentThreadStackLimits: {
-            argBytes: 8,
+            sig: 'VOID GetCurrentThreadStackLimits(PULONG_PTR LowLimit, PULONG_PTR HighLimit)',
             /** @param {number[]} args */
             handler: ([low, high])=>{
                 const teb = host.currentThread().tebAddress >>> 0;
@@ -1405,31 +1402,27 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** DWORD GetCurrentProcessId(VOID) */
         GetCurrentProcessId: {
-            argBytes: 0,
+            sig: 'DWORD GetCurrentProcessId(VOID)',
             // Windows hands out multiples of four; a program that prints it or
             // uses it to name a mutex only needs it stable and non-zero.
             handler: ()=>(host.processId ?? 0x1000) >>> 0,
         },
 
-        /** HANDLE GetCurrentProcess(VOID) */
         GetCurrentProcess: {
-            argBytes: 0,
+            sig: 'HANDLE GetCurrentProcess(VOID)',
             handler: ()=>CURRENT_PROCESS,
             code: ()=>Uint8Array.from([0x83, 0xc8, 0xff, 0xc3]),        // or eax, -1; ret
         },
 
         /**
-         * DWORD GetProcessVersion(DWORD ProcessId)
-         *
          * The Windows version the process's image says it was built for: the
          * subsystem version in its optional header, major in the high word. Zero
          * names the calling process, as its own id does; another process's
          * image is not this one's to read.
          */
         GetProcessVersion: {
-            argBytes: 4,
+            sig: 'DWORD GetProcessVersion(DWORD ProcessId)',
             /** @param {number[]} args */
             handler: ([id])=>{
                 if ((id >>> 0) !== 0 && (id >>> 0) !== ((host.processId ?? 0x1000) >>> 0))
@@ -1444,41 +1437,39 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** HMODULE GetModuleHandleA(LPCSTR lpModuleName) */
         GetModuleHandleA: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HMODULE GetModuleHandleA(LPCSTR lpModuleName)',
             /** @param {number[]} args */
             handler: ([pointer])=>moduleHandleOf(pointer === 0
                 ? null
                 : guest.cstr(wholeAddress(pointer), WHOLE_NAME)),
         },
 
-        /** HMODULE GetModuleHandleW(LPCWSTR lpModuleName) */
         GetModuleHandleW: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HMODULE GetModuleHandleW(LPCWSTR lpModuleName)',
             /** @param {number[]} args */
             handler: ([pointer])=>moduleHandleOf(pointer === 0
                 ? null
                 : guest.wstr(wholeAddress(pointer), WHOLE_NAME * 2) ?? ''),
         },
 
-        /** BOOL GetModuleHandleExA(DWORD dwFlags, LPCSTR lpModuleName, HMODULE *phModule) */
-        GetModuleHandleExA: moduleHandleEx(pointer=>guest.cstr(pointer, WHOLE_NAME)),
+        GetModuleHandleExA: signed(
+            'BOOL GetModuleHandleExA(DWORD dwFlags, '
+                + 'LPCSTR lpModuleName, HMODULE *phModule)',
+            moduleHandleEx(pointer=>guest.cstr(pointer, WHOLE_NAME))),
 
-        /** BOOL GetModuleHandleExW(DWORD dwFlags, LPCWSTR lpModuleName, HMODULE *phModule) */
-        GetModuleHandleExW: moduleHandleEx(pointer=>
-            guest.wstr(pointer, WHOLE_NAME * 2) ?? ''),
+        GetModuleHandleExW: signed(
+            'BOOL GetModuleHandleExW(DWORD dwFlags, '
+                + 'LPCWSTR lpModuleName, HMODULE *phModule)',
+            moduleHandleEx(pointer=>
+                guest.wstr(pointer, WHOLE_NAME * 2) ?? '')),
 
         /**
-         * BOOL GetSystemPowerStatus(LPSYSTEM_POWER_STATUS lpSystemPowerStatus)
-         *
          * A desktop on mains power: online, no system battery, its charge and
          * both lifetimes unknown.
          */
         GetSystemPowerStatus: {
-            argBytes: 4,
+            sig: 'BOOL GetSystemPowerStatus(LPSYSTEM_POWER_STATUS lpSystemPowerStatus)',
             /** @param {number[]} args */
             handler: ([status])=>{
                 if (wholeAddress(status) === 0)
@@ -1492,9 +1483,8 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** DWORD GetVersion(VOID) */
         GetVersion: {
-            argBytes: 0,
+            sig: 'DWORD GetVersion(VOID)',
             // Major in the low byte, minor in the next, build in the high word.
             // The top bit stays clear: set, it means Windows 9x, and code that
             // sees it takes a different path entirely.
@@ -1506,16 +1496,14 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * BOOL GetProductInfo(DWORD dwOSMajorVersion, DWORD dwOSMinorVersion,
-         *   DWORD dwSpMajorVersion, DWORD dwSpMinorVersion, PDWORD pdwReturnedProductType)
-         *
          * The edition the machine is, for any system from Vista on that the
          * caller names; one before Vista had no editions, so it is
          * PRODUCT_UNDEFINED and FALSE, as is every question on a machine that
          * is older itself.
          */
         GetProductInfo: {
-            argBytes: 20,
+            sig: 'BOOL GetProductInfo(DWORD dwOSMajorVersion, DWORD dwOSMinorVersion, '
+                + 'DWORD dwSpMajorVersion, DWORD dwSpMinorVersion, PDWORD pdwReturnedProductType)',
             /** @param {number[]} args */
             handler: ([major, , , , out])=>{
                 const PRODUCT_UNDEFINED = 0;
@@ -1529,50 +1517,36 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** BOOL GetVersionExA(LPOSVERSIONINFOA lpVersionInformation) */
         GetVersionExA: {
-            argBytes: 4,
+            sig: 'BOOL GetVersionExA(LPOSVERSIONINFOA lpVersionInformation)',
             /** @param {number[]} args */
             handler: ([pointer])=>versionEx(wholeAddress(pointer), false),
         },
 
-        /** BOOL GetVersionExW(LPOSVERSIONINFOW lpVersionInformation) */
         GetVersionExW: {
-            argBytes: 4,
+            sig: 'BOOL GetVersionExW(LPOSVERSIONINFOW lpVersionInformation)',
             /** @param {number[]} args */
             handler: ([pointer])=>versionEx(wholeAddress(pointer), true),
         },
 
-        /**
-         * BOOL VerifyVersionInfoA(LPOSVERSIONINFOEXA lpVersionInformation,
-         *                         DWORD dwTypeMask, DWORDLONG dwlConditionMask)
-         */
         VerifyVersionInfoA: {
-            argBytes: 16,
-            quadwords: [2],
+            sig: 'BOOL VerifyVersionInfoA(LPOSVERSIONINFOEXA lpVersionInformation, '
+                + 'DWORD dwTypeMask, DWORDLONG dwlConditionMask)',
             /** @param {number[]} args */
             handler: args=>verify(args, false),
         },
 
-        /**
-         * BOOL VerifyVersionInfoW(LPOSVERSIONINFOEXW lpVersionInformation,
-         *                         DWORD dwTypeMask, DWORDLONG dwlConditionMask)
-         */
         VerifyVersionInfoW: {
-            argBytes: 16,
-            quadwords: [2],
+            sig: 'BOOL VerifyVersionInfoW(LPOSVERSIONINFOEXW lpVersionInformation, '
+                + 'DWORD dwTypeMask, DWORDLONG dwlConditionMask)',
             /** @param {number[]} args */
             handler: args=>verify(args, true),
         },
 
-        /**
-         * ULONGLONG VerSetConditionMask(ULONGLONG ConditionMask, DWORD TypeMask,
-         *                               BYTE Condition)
-         */
         ...setRegisters ? {
             VerSetConditionMask: {
-                argBytes: 16,
-                quadwords: [0],
+                sig: 'ULONGLONG VerSetConditionMask(ULONGLONG ConditionMask, DWORD TypeMask, '
+                    + 'BYTE Condition)',
                 /** @param {number[]} args */
                 handler: ([low, high, typeMask, condition])=>{
                     const mask = setCondition(BigInt(low >>> 0) | BigInt(high >>> 0) << 32n,
@@ -1583,9 +1557,8 @@ export function createProcessFunctions(host){
             },
         } : {},
 
-        /** DWORD GetTickCount(VOID) */
         GetTickCount: {
-            argBytes: 0,
+            sig: 'DWORD GetTickCount(VOID)',
             // Wraps after 49.7 days exactly as Windows does; code that subtracts
             // two readings gets the right answer across the wrap, code that
             // compares them does not, and that is the behaviour it was written
@@ -1595,14 +1568,12 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * ULONGLONG GetTickCount64(VOID)
-         *
          * The same milliseconds since boot, which never wrap: a quadword, in
          * EDX:EAX for a 32-bit caller and RAX for a 64-bit one.
          */
         ...setRegisters ? {
             GetTickCount64: {
-                argBytes: 0,
+                sig: 'ULONGLONG GetTickCount64(VOID)',
                 handler: ()=>{
                     const ticks = BigInt(Math.floor(host.now()));
                     setRegisters({ edx: Number(ticks >> 32n & 0xffffffffn) });
@@ -1611,9 +1582,8 @@ export function createProcessFunctions(host){
             },
         } : {},
 
-        /** VOID GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime) */
         GetSystemTimeAsFileTime: {
-            argBytes: 4,
+            sig: 'VOID GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const units = (BigInt(Math.floor(host.systemTimeMs())) + FILETIME_EPOCH_MS)
@@ -1624,8 +1594,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)
-         *
          * The same time at the best resolution the system has: the guest's
          * wall clock to the hundred nanoseconds it carries, where
          * GetSystemTimeAsFileTime's moves a millisecond at a time - a caller
@@ -1633,7 +1601,7 @@ export function createProcessFunctions(host){
          * a millisecond, as on Windows.
          */
         GetSystemTimePreciseAsFileTime: {
-            argBytes: 4,
+            sig: 'VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.systemTimeMs() * 10_000))
@@ -1643,24 +1611,24 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * BOOL PrefetchVirtualMemory(HANDLE hProcess, ULONG_PTR NumberOfEntries,
-         *     PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses, ULONG Flags)
-         *
          * A hint that the ranges will be read soon. Every page of a process is
          * in memory here already, so there is nothing to bring in: TRUE.
          */
-        PrefetchVirtualMemory: { argBytes: 16, handler: ()=>1 },
+        PrefetchVirtualMemory: {
+            sig: 'BOOL PrefetchVirtualMemory(HANDLE hProcess, '
+                + 'ULONG_PTR NumberOfEntries, '
+                + 'PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses, ULONG Flags)',
+            handler: ()=>1,
+        },
 
         /**
-         * BOOL GetSystemTimeAdjustment(PDWORD lpTimeAdjustment, PDWORD lpTimeIncrement,
-         *     PBOOL lpTimeAdjustmentDisabled)
-         *
          * The system clock here moves a millisecond at a time and nothing
          * adjusts it: an increment of 10 000 hundreds of nanoseconds, the
          * same added at each, and adjustment disabled.
          */
         GetSystemTimeAdjustment: {
-            argBytes: 12,
+            sig: 'BOOL GetSystemTimeAdjustment(PDWORD lpTimeAdjustment, PDWORD lpTimeIncrement, '
+                + 'PBOOL lpTimeAdjustmentDisabled)',
             /** @param {number[]} args */
             handler: ([adjustment, increment, disabled])=>{
                 // Each is a DWORD or a BOOL: four bytes, no more.
@@ -1677,9 +1645,8 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** BOOL QueryPerformanceCounter(LARGE_INTEGER *lpPerformanceCount) */
         QueryPerformanceCounter: {
-            argBytes: 4,
+            sig: 'BOOL QueryPerformanceCounter(LARGE_INTEGER *lpPerformanceCount)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 guest.set64(wholeAddress(pointer), nextCount());
@@ -1695,7 +1662,7 @@ export function createProcessFunctions(host){
          * suspended. No place to write it is ERROR_INVALID_PARAMETER.
          */
         QueryUnbiasedInterruptTime: {
-            argBytes: 4,
+            sig: 'BOOL QueryUnbiasedInterruptTime(PULONGLONG)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 if (wholeAddress(pointer) === 0)
@@ -1719,9 +1686,8 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** BOOL QueryPerformanceFrequency(LARGE_INTEGER *lpFrequency) */
         QueryPerformanceFrequency: {
-            argBytes: 4,
+            sig: 'BOOL QueryPerformanceFrequency(LARGE_INTEGER *lpFrequency)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 guest.set64(wholeAddress(pointer), BigInt(performanceFrequency));
@@ -1731,13 +1697,11 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * VOID Sleep(DWORD dwMilliseconds)
-         *
          * Guest code first: Sleep(0) with no thread waiting to run returns
          * there (`sleepCode`), and everything else comes here.
          */
         Sleep: {
-            argBytes: 4,
+            sig: 'VOID Sleep(DWORD dwMilliseconds)',
             /** @param {number[]} args */
             handler: ([milliseconds])=>{
                 // Zero gives the rest of the turn to another thread ready to
@@ -1762,7 +1726,8 @@ export function createProcessFunctions(host){
                      * SleepEx's, for the entry the alertable waits made.
                      *
                      * @param {import('./sync.js').GuestBuilder} builder
-                     * @param {{ argBytes: number, handler: (args: number[]) => any }} entry
+                     * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => any
+                     *     }} entry
                      */
                     guestEx: (builder, entry)=>placedSleep(builder, entry),
                 }
@@ -1773,31 +1738,25 @@ export function createProcessFunctions(host){
          * The process priority a program reads and sets to tune itself. There
          * is one priority here; the setting is accepted and has nothing to act
          * on.
-         *
-         * DWORD GetPriorityClass(HANDLE hProcess)
-         * BOOL SetPriorityClass(HANDLE hProcess, DWORD dwPriorityClass)
          */
         GetPriorityClass: {
-            argBytes: 4,
+            sig: 'DWORD GetPriorityClass(HANDLE hProcess)',
             handler: ()=>NORMAL_PRIORITY_CLASS,
         },
 
         SetPriorityClass: {
-            argBytes: 8,
+            sig: 'BOOL SetPriorityClass(HANDLE hProcess, DWORD dwPriorityClass)',
             handler: ()=>1,
         },
 
         /**
-         * BOOL SetProcessPriorityBoost(HANDLE hProcess, BOOL bDisablePriorityBoost)
-         * BOOL GetProcessPriorityBoost(HANDLE hProcess, PBOOL pDisablePriorityBoost)
-         *
          * The process's setting is also every thread's: setting it sets each
          * thread's, and a thread may then set its own back without changing
          * the process's. Like the thread's, it changes nothing a thread can
          * measure here, and reads back as it was set.
          */
         SetProcessPriorityBoost: {
-            argBytes: 8,
+            sig: 'BOOL SetProcessPriorityBoost(HANDLE hProcess, BOOL bDisablePriorityBoost)',
             /** @param {number[]} args */
             handler: ([, disable])=>{
                 priorityBoostDisabled = (disable >>> 0) !== 0;
@@ -1809,7 +1768,7 @@ export function createProcessFunctions(host){
             },
         },
         GetProcessPriorityBoost: {
-            argBytes: 8,
+            sig: 'BOOL GetProcessPriorityBoost(HANDLE hProcess, PBOOL pDisablePriorityBoost)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1823,15 +1782,13 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * BOOL GetProcessAffinityMask(HANDLE hProcess, PDWORD_PTR lpProcessAffinityMask,
-         *                             PDWORD_PTR lpSystemAffinityMask)
-         *
          * The processors the process may run on, and the machine's. The
          * handle is not looked at, as NtQueryInformationProcess does not look
          * at it: this process's masks are the ones kept here.
          */
         GetProcessAffinityMask: {
-            argBytes: 12,
+            sig: 'BOOL GetProcessAffinityMask(HANDLE hProcess, PDWORD_PTR lpProcessAffinityMask, '
+                + 'PDWORD_PTR lpSystemAffinityMask)',
             /** @param {number[]} args */
             handler: ([, processMask, systemMask])=>{
                 // DWORD_PTRs: a quadword each in a 64-bit process.
@@ -1850,31 +1807,30 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * DWORD GetActiveProcessorCount(WORD GroupNumber)
-         * DWORD GetMaximumProcessorCount(WORD GroupNumber)
-         * WORD GetActiveProcessorGroupCount(VOID)
-         * WORD GetMaximumProcessorGroupCount(VOID)
-         *
          * One group of every processor the machine has. ALL_PROCESSOR_GROUPS
          * counts them all; a group that is not there is 0 and
          * ERROR_INVALID_PARAMETER.
          */
         GetActiveProcessorCount: {
-            argBytes: 4,
+            sig: 'DWORD GetActiveProcessorCount(WORD GroupNumber)',
             /** @param {number[]} args */
             handler: ([group])=>processorsIn(group),
         },
         GetMaximumProcessorCount: {
-            argBytes: 4,
+            sig: 'DWORD GetMaximumProcessorCount(WORD GroupNumber)',
             /** @param {number[]} args */
             handler: ([group])=>processorsIn(group),
         },
-        GetActiveProcessorGroupCount: { argBytes: 0, handler: ()=>1 },
-        GetMaximumProcessorGroupCount: { argBytes: 0, handler: ()=>1 },
+        GetActiveProcessorGroupCount: {
+            sig: 'WORD GetActiveProcessorGroupCount(VOID)',
+            handler: ()=>1,
+        },
+        GetMaximumProcessorGroupCount: {
+            sig: 'WORD GetMaximumProcessorGroupCount(VOID)',
+            handler: ()=>1,
+        },
 
         /**
-         * BOOL SetProcessAffinityMask(HANDLE hProcess, DWORD_PTR dwProcessAffinityMask)
-         *
          * Puts the process, and every thread of it, on the processors the mask
          * names. A mask naming none, or a processor the machine does not have,
          * is ERROR_INVALID_PARAMETER and changes nothing. A caller the mask
@@ -1884,7 +1840,7 @@ export function createProcessFunctions(host){
          * no Sleep(0) yields at.
          */
         SetProcessAffinityMask: {
-            argBytes: 8,
+            sig: 'BOOL SetProcessAffinityMask(HANDLE hProcess, DWORD_PTR dwProcessAffinityMask)',
             /** @param {number[]} args */
             handler: ([, mask])=>{
                 if (!processors.setProcessMask(mask))
@@ -1904,15 +1860,12 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * BOOL SetProcessWorkingSetSize(HANDLE hProcess, SIZE_T dwMinimumWorkingSetSize,
-         *                               SIZE_T dwMaximumWorkingSetSize)
-         *
          * There is no paging here, so there is no working set to bound; the
          * request is accepted the way it is on a machine with room for it.
          */
         SetProcessWorkingSetSize: {
-            argBytes: 12,
-            sizes: [1, 2],
+            sig: 'BOOL SetProcessWorkingSetSize(HANDLE hProcess, SIZE_T dwMinimumWorkingSetSize, '
+                + 'SIZE_T dwMaximumWorkingSetSize)',
             handler: ()=>1,
         },
 
@@ -1922,14 +1875,11 @@ export function createProcessFunctions(host){
          * trim.
          */
         K32EmptyWorkingSet: {
-            argBytes: 4,
+            sig: 'BOOL K32EmptyWorkingSet(HANDLE hProcess)',
             handler: ()=>1,
         },
 
         /**
-         * BOOL SetProcessShutdownParameters(DWORD dwLevel, DWORD dwFlags)
-         * BOOL GetProcessShutdownParameters(LPDWORD lpdwLevel, LPDWORD lpdwFlags)
-         *
          * Kept and read back, though nothing here shuts the system down: a
          * program that sets its place in the order may read it back to check,
          * and one that reads it first expects the level every process starts
@@ -1937,7 +1887,7 @@ export function createProcessFunctions(host){
          * SHUTDOWN_NORETRY is refused, and the setting stays as it was.
          */
         SetProcessShutdownParameters: {
-            argBytes: 8,
+            sig: 'BOOL SetProcessShutdownParameters(DWORD dwLevel, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([level, flags])=>{
                 if ((level >>> 0) > SHUTDOWN_HIGHEST_LEVEL || (flags & ~SHUTDOWN_NORETRY) !== 0)
@@ -1952,7 +1902,7 @@ export function createProcessFunctions(host){
         },
 
         GetProcessShutdownParameters: {
-            argBytes: 8,
+            sig: 'BOOL GetProcessShutdownParameters(LPDWORD lpdwLevel, LPDWORD lpdwFlags)',
             /** @param {number[]} args */
             handler: ([level, flags])=>{
                 if (wholeAddress(level) === 0 || wholeAddress(flags) === 0)
@@ -1967,14 +1917,12 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * BOOL GetProcessWorkingSetSize(HANDLE hProcess, PSIZE_T lpMinimumWorkingSetSize,
-         *                               PSIZE_T lpMaximumWorkingSetSize)
-         *
          * The bounds a fresh process has on Windows, 50 and 345 pages: there is
          * no working set here, and those are what a program would read.
          */
         GetProcessWorkingSetSize: {
-            argBytes: 12,
+            sig: 'BOOL GetProcessWorkingSetSize(HANDLE hProcess, '
+                + 'PSIZE_T lpMinimumWorkingSetSize, PSIZE_T lpMaximumWorkingSetSize)',
             /** @param {number[]} args */
             handler: ([, minimum, maximum])=>{
                 if (wholeAddress(minimum) !== 0)
@@ -1989,9 +1937,8 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** DWORD TlsAlloc(VOID) */
         TlsAlloc: {
-            argBytes: 0,
+            sig: 'DWORD TlsAlloc(VOID)',
             handler: ()=>{
                 const index = slots.indexOf(null);
                 if (index < 0)
@@ -2014,9 +1961,8 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** BOOL TlsFree(DWORD dwTlsIndex) */
         TlsFree: {
-            argBytes: 4,
+            sig: 'BOOL TlsFree(DWORD dwTlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
                 if (!validSlot(index >>> 0))
@@ -2036,10 +1982,8 @@ export function createProcessFunctions(host){
             },
         },
 
-        /** LPVOID TlsGetValue(DWORD dwTlsIndex) */
         TlsGetValue: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPVOID TlsGetValue(DWORD dwTlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
                 const slot = index >>> 0;
@@ -2064,9 +2008,8 @@ export function createProcessFunctions(host){
             guest: builder=>placed(builder).tlsGetValue,
         },
 
-        /** BOOL TlsSetValue(DWORD dwTlsIndex, LPVOID lpTlsValue) */
         TlsSetValue: {
-            argBytes: 8,
+            sig: 'BOOL TlsSetValue(DWORD dwTlsIndex, LPVOID lpTlsValue)',
             /** @param {number[]} args */
             handler: ([index, value])=>{
                 const slot = index >>> 0;
@@ -2092,8 +2035,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * PVOID EncodePointer(PVOID Ptr) / PVOID DecodePointer(PVOID Ptr)
-         *
          * On Windows these obfuscate a pointer against a per-process cookie, so
          * that a pointer sitting in memory is not a usable address to anything
          * that finds it. The pair is a contract with itself and nothing else:
@@ -2107,8 +2048,7 @@ export function createProcessFunctions(host){
          * run, so the identity is guest code, with no crossing.
          */
         EncodePointer: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PVOID EncodePointer(PVOID Ptr)',
             /** @param {number[]} args */
             handler: ([pointer])=>wholeAddress(pointer),
             code: ()=>Uint8Array.from(POINTER_AS_IS),

@@ -24,6 +24,7 @@ import { x65599Step } from '../../../system/hash.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits, utf16, utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 const SOME_NOT_MAPPED = 0x00000107;
 const NOT_FOUND = 0xc0000225;
@@ -282,9 +283,8 @@ export function createStringOperations(host){
     const guidText = address=>guest.guid(wholeAddress(address));
 
     return {
-        /** NTSTATUS RtlInitUnicodeStringEx(PUNICODE_STRING Destination, PCWSTR Source) */
         RtlInitUnicodeStringEx: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlInitUnicodeStringEx(PUNICODE_STRING Destination, PCWSTR Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 if (source === 0)
@@ -304,9 +304,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** VOID RtlCopyString(PSTRING Destination, const STRING *Source) */
         RtlCopyString: {
-            argBytes: 8,
+            sig: 'VOID RtlCopyString(PSTRING Destination, const STRING *Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 if (source === 0)
@@ -320,9 +319,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** VOID RtlCopyUnicodeString(PUNICODE_STRING Destination, PCUNICODE_STRING Source) */
         RtlCopyUnicodeString: {
-            argBytes: 8,
+            sig: 'VOID RtlCopyUnicodeString(PUNICODE_STRING Destination, PCUNICODE_STRING Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 const units = source === 0 ? [] : wideUnits(source);
@@ -331,16 +329,14 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlAppendStringToString(PSTRING Destination, const STRING *Source) */
         RtlAppendStringToString: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlAppendStringToString(PSTRING Destination, const STRING *Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>append(destination, narrowBytes(source), 1),
         },
 
-        /** NTSTATUS RtlAppendAsciizToString(PSTRING Destination, PCSZ Source) */
         RtlAppendAsciizToString: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlAppendAsciizToString(PSTRING Destination, PCSZ Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 if (source === 0)
@@ -352,9 +348,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source) */
         RtlAppendUnicodeToString: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 if (source === 0)
@@ -366,32 +361,27 @@ export function createStringOperations(host){
             },
         },
 
-        /**
-         * NTSTATUS RtlAppendUnicodeStringToString(PUNICODE_STRING Destination,
-         *     PCUNICODE_STRING Source)
-         */
         RtlAppendUnicodeStringToString: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, '
+                + 'PCUNICODE_STRING Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>append(destination,
                 bytesOfUnits(wideUnits(source)), 2),
         },
 
-        /** CHAR RtlUpperChar(CHAR Character): ASCII letters only. */
+        /** ASCII letters only. */
         RtlUpperChar: {
-            argBytes: 4,
+            sig: 'CHAR RtlUpperChar(CHAR Character)',
             /** @param {number[]} args */
             handler: ([character])=>upperByte(character & 0xff),
         },
 
         /**
-         * WCHAR RtlAnsiCharToUnicodeChar(PUCHAR *SourceCharacter)
-         *
          * The ANSI character the pointer points at, as a WCHAR, and the
          * pointer moved past it: one byte, the ANSI page being single-byte.
          */
         RtlAnsiCharToUnicodeChar: {
-            argBytes: 4,
+            sig: 'WCHAR RtlAnsiCharToUnicodeChar(PUCHAR *SourceCharacter)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const at = guest.u32(wholeAddress(pointer));
@@ -401,9 +391,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** VOID RtlUpperString(PSTRING Destination, const STRING *Source) */
         RtlUpperString: {
-            argBytes: 8,
+            sig: 'VOID RtlUpperString(PSTRING Destination, const STRING *Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 copyInto(destination, narrowBytes(source).map(upperByte), 1, false);
@@ -411,31 +400,32 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlUpcaseUnicodeString(PUNICODE_STRING, PCUNICODE_STRING, BOOLEAN) */
-        RtlUpcaseUnicodeString: recase(upcaseUnit),
+        RtlUpcaseUnicodeString: signed(
+            'NTSTATUS RtlUpcaseUnicodeString(PUNICODE_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)',
+            recase(upcaseUnit)),
 
-        /** NTSTATUS RtlDowncaseUnicodeString(PUNICODE_STRING, PCUNICODE_STRING, BOOLEAN) */
-        RtlDowncaseUnicodeString: recase(downcaseUnit),
+        RtlDowncaseUnicodeString: signed(
+            'NTSTATUS RtlDowncaseUnicodeString(PUNICODE_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)',
+            recase(downcaseUnit)),
 
-        /** LONG RtlCompareString(const STRING *, const STRING *, BOOLEAN CaseInSensitive) */
         RtlCompareString: {
-            argBytes: 12,
+            sig: 'LONG RtlCompareString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, second, insensitive])=>compare(narrowBytes(first),
                 narrowBytes(second), asked(insensitive) ? upperByte : same),
         },
 
-        /** BOOLEAN RtlEqualString(const STRING *, const STRING *, BOOLEAN CaseInSensitive) */
         RtlEqualString: {
-            argBytes: 12,
+            sig: 'BOOLEAN RtlEqualString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, second, insensitive])=>(compare(narrowBytes(first),
                 narrowBytes(second), asked(insensitive) ? upperByte : same) === 0 ? 1 : 0),
         },
 
-        /** BOOLEAN RtlPrefixString(const STRING *Prefix, const STRING *String, BOOLEAN) */
         RtlPrefixString: {
-            argBytes: 12,
+            sig: 'BOOLEAN RtlPrefixString(const STRING *Prefix, const STRING *String, BOOLEAN)',
             /** @param {number[]} args */
             handler: ([prefix, string, insensitive])=>{
                 const head = narrowBytes(prefix);
@@ -445,26 +435,18 @@ export function createStringOperations(host){
             },
         },
 
-        /**
-         * LONG RtlCompareUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING,
-         *     BOOLEAN CaseInSensitive)
-         */
         RtlCompareUnicodeString: {
-            argBytes: 12,
+            sig: 'LONG RtlCompareUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING, '
+                + 'BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, second, insensitive])=>compare(wideUnits(first), wideUnits(second),
                 asked(insensitive) ? upcaseUnit : same),
         },
 
-        /**
-         * LONG RtlCompareUnicodeStrings(const WCHAR *, SIZE_T Length1, const WCHAR *,
-         *     SIZE_T Length2, BOOLEAN CaseInSensitive)
-         *
-         * The lengths are in characters.
-         */
+        /** The lengths are in characters. */
         RtlCompareUnicodeStrings: {
-            argBytes: 20,
-            sizes: [1, 3],
+            sig: 'LONG RtlCompareUnicodeStrings(const WCHAR *, SIZE_T Length1, const WCHAR *, '
+                + 'SIZE_T Length2, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, firstLength, second, secondLength, insensitive])=>compare(
                 textUnits(unitsText(guest.view(wholeAddress(first), (firstLength >>> 0) * 2))),
@@ -473,17 +455,16 @@ export function createStringOperations(host){
                 asked(insensitive) ? upcaseUnit : same),
         },
 
-        /** BOOLEAN RtlEqualUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING, BOOLEAN) */
         RtlEqualUnicodeString: {
-            argBytes: 12,
+            sig: 'BOOLEAN RtlEqualUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING, BOOLEAN)',
             /** @param {number[]} args */
             handler: ([first, second, insensitive])=>(compare(wideUnits(first), wideUnits(second),
                 asked(insensitive) ? upcaseUnit : same) === 0 ? 1 : 0),
         },
 
-        /** BOOLEAN RtlPrefixUnicodeString(PCUNICODE_STRING Prefix, PCUNICODE_STRING, BOOLEAN) */
         RtlPrefixUnicodeString: {
-            argBytes: 12,
+            sig: 'BOOLEAN RtlPrefixUnicodeString(PCUNICODE_STRING Prefix, PCUNICODE_STRING, '
+                + 'BOOLEAN)',
             /** @param {number[]} args */
             handler: ([prefix, string, insensitive])=>{
                 const head = wideUnits(prefix);
@@ -494,15 +475,13 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlDuplicateUnicodeString(ULONG Flags, PCUNICODE_STRING Source,
-         *     PUNICODE_STRING Destination)
-         *
          * Flags: 1 terminate the copy, 2 allocate a string even for an empty
          * one, which only goes with 1. An empty source with no 2 is an empty
          * string with no buffer.
          */
         RtlDuplicateUnicodeString: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlDuplicateUnicodeString(ULONG Flags, PCUNICODE_STRING Source, '
+                + 'PUNICODE_STRING Destination)',
             /** @param {number[]} args */
             handler: ([flags, source, destination])=>{
                 const terminate = (flags & 1) !== 0;
@@ -544,9 +523,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** VOID RtlEraseUnicodeString(PUNICODE_STRING String) */
         RtlEraseUnicodeString: {
-            argBytes: 4,
+            sig: 'VOID RtlEraseUnicodeString(PUNICODE_STRING String)',
             /** @param {number[]} args */
             handler: ([string])=>{
                 const to = readDescriptor(wholeAddress(string));
@@ -560,15 +538,13 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlHashUnicodeString(PCUNICODE_STRING String, BOOLEAN CaseInSensitive,
-         *     ULONG HashAlgorithm, PULONG HashValue)
-         *
          * The one algorithm Windows has, X65599 (0 is the default, the same):
          * each unit added to the hash times 65599, upper-cased first when
          * asked.
          */
         RtlHashUnicodeString: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlHashUnicodeString(PCUNICODE_STRING String, '
+                + 'BOOLEAN CaseInSensitive, ULONG HashAlgorithm, PULONG HashValue)',
             /** @param {number[]} args */
             handler: ([string, insensitive, algorithm, out])=>{
                 if (string === 0 || out === 0 || (algorithm >>> 0) > 1)
@@ -587,15 +563,13 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlFindCharInUnicodeString(ULONG Flags, PCUNICODE_STRING Search,
-         *     PCUNICODE_STRING MatchSet, USHORT *Position)
-         *
          * Flags: 1 from the end, 2 a character not in the set. The position is
          * in bytes: past the character found from the start, at it from the
          * end; zero, with STATUS_NOT_FOUND, when none is.
          */
         RtlFindCharInUnicodeString: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlFindCharInUnicodeString(ULONG Flags, PCUNICODE_STRING Search, '
+                + 'PCUNICODE_STRING MatchSet, USHORT *Position)',
             /** @param {number[]} args */
             handler: ([flags, search, matchSet, position])=>{
                 if ((flags >>> 0) > 3)
@@ -635,9 +609,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlCharToInteger(PCSZ String, ULONG Base, PULONG Value) */
         RtlCharToInteger: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlCharToInteger(PCSZ String, ULONG Base, PULONG Value)',
             /** @param {number[]} args */
             handler: ([string, base, out])=>{
                 const value = parseInteger(guest.cstr(wholeAddress(string), 0x10000),
@@ -655,9 +628,9 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlUnicodeStringToInteger(PCUNICODE_STRING String, ULONG Base, PULONG Value) */
         RtlUnicodeStringToInteger: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlUnicodeStringToInteger(PCUNICODE_STRING String, ULONG Base, '
+                + 'PULONG Value)',
             /** @param {number[]} args */
             handler: ([string, base, out])=>{
                 const value = parseInteger(countedText(readDescriptor(wholeAddress(string)), true),
@@ -676,14 +649,12 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlIntegerToChar(ULONG Value, ULONG Base, ULONG Length, PCHAR String)
-         *
          * Upper-case digits, base 0 as ten. A number exactly as long as the
          * buffer is written without its terminator; a longer one is
          * STATUS_BUFFER_OVERFLOW.
          */
         RtlIntegerToChar: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlIntegerToChar(ULONG Value, ULONG Base, ULONG Length, PCHAR String)',
             /** @param {number[]} args */
             handler: ([value, base, length, out])=>{
                 const radix = (base >>> 0) === 0 ? 10 : base >>> 0;
@@ -707,13 +678,10 @@ export function createStringOperations(host){
             },
         },
 
-        /**
-         * NTSTATUS RtlIntegerToUnicodeString(ULONG Value, ULONG Base, PUNICODE_STRING String)
-         *
-         * Into the string's buffer with its terminator, which must fit too.
-         */
+        /** Into the string's buffer with its terminator, which must fit too. */
         RtlIntegerToUnicodeString: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlIntegerToUnicodeString(ULONG Value, ULONG Base, '
+                + 'PUNICODE_STRING String)',
             /** @param {number[]} args */
             handler: ([value, base, string])=>{
                 const radix = (base >>> 0) === 0 ? 10 : base >>> 0;
@@ -733,9 +701,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlGUIDFromString(PCUNICODE_STRING GuidString, GUID *Guid) */
         RtlGUIDFromString: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlGUIDFromString(PCUNICODE_STRING GuidString, GUID *Guid)',
             /** @param {number[]} args */
             handler: ([string, guid])=>{
                 const text = countedText(readDescriptor(wholeAddress(string)), true);
@@ -760,13 +727,11 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlStringFromGUID(REFGUID Guid, PUNICODE_STRING GuidString)
-         *
          * `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`, upper case, in a buffer
          * allocated for it, for RtlFreeUnicodeString.
          */
         RtlStringFromGUID: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlStringFromGUID(REFGUID Guid, PUNICODE_STRING GuidString)',
             /** @param {number[]} args */
             handler: ([guid, string])=>{
                 const text = guidText(guid);
@@ -783,15 +748,13 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlUnicodeToUTF8N(PCHAR Destination, ULONG Maximum, PULONG Written,
-         *     PCWCH Source, ULONG SourceBytes)
-         *
          * With no destination, the bytes the whole would take. A half pair
          * alone is U+FFFD and STATUS_SOME_NOT_MAPPED; whole characters only
          * go where they fit, and the rest is STATUS_BUFFER_TOO_SMALL.
          */
         RtlUnicodeToUTF8N: {
-            argBytes: 20,
+            sig: 'NTSTATUS RtlUnicodeToUTF8N(PCHAR Destination, ULONG Maximum, PULONG Written, '
+                + 'PCWCH Source, ULONG SourceBytes)',
             /** @param {number[]} args */
             handler: ([destination, maximum, written, source, length])=>{
                 if (source === 0)
@@ -814,12 +777,9 @@ export function createStringOperations(host){
             },
         },
 
-        /**
-         * NTSTATUS RtlUTF8ToUnicodeN(PWSTR Destination, ULONG Maximum, PULONG Written,
-         *     PCCH Source, ULONG SourceBytes)
-         */
         RtlUTF8ToUnicodeN: {
-            argBytes: 20,
+            sig: 'NTSTATUS RtlUTF8ToUnicodeN(PWSTR Destination, ULONG Maximum, PULONG Written, '
+                + 'PCCH Source, ULONG SourceBytes)',
             /** @param {number[]} args */
             handler: ([destination, maximum, written, source, length])=>{
                 if (source === 0)
@@ -840,17 +800,15 @@ export function createStringOperations(host){
         },
 
         /**
-         * NTSTATUS RtlFormatMessage(PWSTR Message, ULONG MaxWidth, BOOLEAN IgnoreInserts,
-         *     BOOLEAN ArgumentsAreAnsi, BOOLEAN ArgumentsAreAnArray, va_list *Arguments,
-         *     PWSTR Buffer, ULONG BufferSize, PULONG ReturnLength)
-         *
          * FormatMessageW's formatter over a wide message, into a buffer counted
          * in bytes: the text and its terminator, their bytes in ReturnLength;
          * STATUS_BUFFER_OVERFLOW, with ReturnLength left alone, when they do
          * not fit.
          */
         RtlFormatMessage: {
-            argBytes: 36,
+            sig: 'NTSTATUS RtlFormatMessage(PWSTR Message, ULONG MaxWidth, '
+                + 'BOOLEAN IgnoreInserts, BOOLEAN ArgumentsAreAnsi, BOOLEAN ArgumentsAreAnArray, '
+                + 'va_list *Arguments, PWSTR Buffer, ULONG BufferSize, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([message, width, ignoreInserts, ansi, isArray, list, buffer, size,
                 returned])=>{
@@ -898,22 +856,33 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlMultiByteToUnicodeN(PWCH, ULONG, PULONG, const CHAR *, ULONG) */
-        RtlMultiByteToUnicodeN: plain(bytes=>utf16(decodeAnsi(bytes)), 1, 2),
-        /** NTSTATUS RtlOemToUnicodeN(PWCH, ULONG, PULONG, PCCH, ULONG) */
-        RtlOemToUnicodeN: plain(bytes=>utf16(decodeOem(bytes)), 1, 2),
-        /** NTSTATUS RtlUnicodeToMultiByteN(PCHAR, ULONG, PULONG, PCWCH, ULONG) */
-        RtlUnicodeToMultiByteN: plain(bytes=>encodeAnsi(unitsText(bytes)), 2, 1),
-        /** NTSTATUS RtlUnicodeToOemN(PCHAR, ULONG, PULONG, PCWCH, ULONG) */
-        RtlUnicodeToOemN: plain(bytes=>encodeOem(unitsText(bytes)), 2, 1),
-        /** NTSTATUS RtlUpcaseUnicodeToMultiByteN(PCHAR, ULONG, PULONG, PCWCH, ULONG) */
-        RtlUpcaseUnicodeToMultiByteN: plain(bytes=>encodeAnsi(foldName(unitsText(bytes))), 2, 1),
-        /** NTSTATUS RtlUpcaseUnicodeToOemN(PCHAR, ULONG, PULONG, PCWCH, ULONG) */
-        RtlUpcaseUnicodeToOemN: plain(bytes=>encodeOem(foldName(unitsText(bytes))), 2, 1),
+        RtlMultiByteToUnicodeN: signed(
+            'NTSTATUS RtlMultiByteToUnicodeN(PWCH, ULONG, '
+                + 'PULONG, const CHAR *, ULONG)',
+            plain(bytes=>utf16(decodeAnsi(bytes)), 1, 2)),
+        RtlOemToUnicodeN: signed(
+            'NTSTATUS RtlOemToUnicodeN(PWCH, ULONG, PULONG, PCCH, ULONG)',
+            plain(bytes=>utf16(decodeOem(bytes)), 1, 2)),
+        RtlUnicodeToMultiByteN: signed(
+            'NTSTATUS RtlUnicodeToMultiByteN(PCHAR, ULONG, '
+                + 'PULONG, PCWCH, ULONG)',
+            plain(bytes=>encodeAnsi(unitsText(bytes)), 2, 1)),
+        RtlUnicodeToOemN: signed(
+            'NTSTATUS RtlUnicodeToOemN(PCHAR, ULONG, PULONG, PCWCH, '
+                + 'ULONG)',
+            plain(bytes=>encodeOem(unitsText(bytes)), 2, 1)),
+        RtlUpcaseUnicodeToMultiByteN: signed(
+            'NTSTATUS RtlUpcaseUnicodeToMultiByteN(PCHAR, '
+                + 'ULONG, PULONG, PCWCH, ULONG)',
+            plain(bytes=>encodeAnsi(foldName(unitsText(bytes))), 2, 1)),
+        RtlUpcaseUnicodeToOemN: signed(
+            'NTSTATUS RtlUpcaseUnicodeToOemN(PCHAR, ULONG, '
+                + 'PULONG, PCWCH, ULONG)',
+            plain(bytes=>encodeOem(foldName(unitsText(bytes))), 2, 1)),
 
-        /** NTSTATUS RtlMultiByteToUnicodeSize(PULONG Bytes, const CHAR *Source, ULONG Length) */
         RtlMultiByteToUnicodeSize: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlMultiByteToUnicodeSize(PULONG Bytes, const CHAR *Source, '
+                + 'ULONG Length)',
             /** @param {number[]} args */
             handler: ([out, , length])=>{
                 guest.set32(wholeAddress(out), wholeAddress(length) * 2);
@@ -921,9 +890,8 @@ export function createStringOperations(host){
             },
         },
 
-        /** NTSTATUS RtlUnicodeToMultiByteSize(PULONG Bytes, PCWCH Source, ULONG Length) */
         RtlUnicodeToMultiByteSize: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlUnicodeToMultiByteSize(PULONG Bytes, PCWCH Source, ULONG Length)',
             /** @param {number[]} args */
             handler: ([out, , length])=>{
                 guest.set32(wholeAddress(out), wholeAddress(length) >>> 1);
@@ -931,30 +899,28 @@ export function createStringOperations(host){
             },
         },
 
-        /** ULONG RtlAnsiStringToUnicodeSize(PCANSI_STRING): widened, with its terminator. */
+        /** Widened, with its terminator. */
         RtlAnsiStringToUnicodeSize: {
-            argBytes: 4,
+            sig: 'ULONG RtlAnsiStringToUnicodeSize(PCANSI_STRING)',
             /** @param {number[]} args */
             handler: ([string])=>(readDescriptor(wholeAddress(string)).length + 1) * 2,
         },
 
-        /** ULONG RtlOemStringToUnicodeSize(PCOEM_STRING) */
         RtlOemStringToUnicodeSize: {
-            argBytes: 4,
+            sig: 'ULONG RtlOemStringToUnicodeSize(PCOEM_STRING)',
             /** @param {number[]} args */
             handler: ([string])=>(readDescriptor(wholeAddress(string)).length + 1) * 2,
         },
 
-        /** ULONG RtlUnicodeStringToAnsiSize(PCUNICODE_STRING): narrowed, with its terminator. */
+        /** Narrowed, with its terminator. */
         RtlUnicodeStringToAnsiSize: {
-            argBytes: 4,
+            sig: 'ULONG RtlUnicodeStringToAnsiSize(PCUNICODE_STRING)',
             /** @param {number[]} args */
             handler: ([string])=>(readDescriptor(wholeAddress(string)).length >>> 1) + 1,
         },
 
-        /** ULONG RtlUnicodeStringToOemSize(PCUNICODE_STRING) */
         RtlUnicodeStringToOemSize: {
-            argBytes: 4,
+            sig: 'ULONG RtlUnicodeStringToOemSize(PCUNICODE_STRING)',
             /** @param {number[]} args */
             handler: ([string])=>(readDescriptor(wholeAddress(string)).length >>> 1) + 1,
         },

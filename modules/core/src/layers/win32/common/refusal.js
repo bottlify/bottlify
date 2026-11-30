@@ -29,7 +29,7 @@
  * @param {{ setLastError?: (code: number) => void,
  *     divergence?: (api: string, detail: string) => void }} host
  * @returns {(name: string, refusal: Refusal)
- *     => { argBytes: number, handler: () => number }}
+ *     => { argBytes?: number, sig?: string, handler: () => number }}
  */
 export function createRefusals(host){
     /** @type {Set<string>} */

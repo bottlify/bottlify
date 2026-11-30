@@ -17,6 +17,7 @@ import {
     areasEqual, combineAreas, polygonArea, roundedArea,
 } from './regions.js';
 import { painted } from './fixtures.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const NULLREGION = 1;
 const SIMPLEREGION = 2;
@@ -173,8 +174,8 @@ test('CreateEllipticRgn and its Indirect twin make an ellipse of either corners'
     assert.equal(fns.EqualRgn.handler([region, same]), 1);
     assert.equal(fns.CreateEllipticRgnIndirect.handler([0]), 0);
     assert.equal(errors.at(-1), ERROR_INVALID_PARAMETER);
-    assert.equal(fns.CreateEllipticRgn.argBytes, 16);
-    assert.equal(fns.CreateEllipticRgnIndirect.argBytes, 4);
+    assert.equal(argBytesOf(fns.CreateEllipticRgn), 16);
+    assert.equal(argBytesOf(fns.CreateEllipticRgnIndirect), 4);
 });
 
 test('CreateRoundRectRgn rounds the corners, and a corner of nothing is the rectangle', ()=>{
@@ -185,7 +186,7 @@ test('CreateRoundRectRgn rounds the corners, and a corner of nothing is the rect
     ]);
     assert.deepEqual(piecesOf(machine, fns.CreateRoundRectRgn.handler([10, 6, 0, 0, 0, 4])),
         [[0, 0, 10, 6]]);
-    assert.equal(fns.CreateRoundRectRgn.argBytes, 24);
+    assert.equal(argBytesOf(fns.CreateRoundRectRgn), 24);
 });
 
 test('CreatePolygonRgn and CreatePolyPolygonRgn fill by the mode they are given', ()=>{
@@ -215,8 +216,8 @@ test('CreatePolygonRgn and CreatePolyPolygonRgn fill by the mode they are given'
     assert.equal(fns.CreatePolyPolygonRgn.handler([POINTS, COUNTS, 2, 1]), 0,
         'a polygon of one point');
     assert.equal(fns.CreatePolyPolygonRgn.handler([POINTS, COUNTS, 0, 1]), 0, 'no polygons');
-    assert.equal(fns.CreatePolygonRgn.argBytes, 12);
-    assert.equal(fns.CreatePolyPolygonRgn.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreatePolygonRgn), 12);
+    assert.equal(argBytesOf(fns.CreatePolyPolygonRgn), 16);
 });
 
 test('ExtCreateRegion reads an RGNDATA as XP does, and transforms it', ()=>{
@@ -252,7 +253,7 @@ test('ExtCreateRegion reads an RGNDATA as XP does, and transforms it', ()=>{
     put([32, 1, 2, 0, 0, 0, 0, 0, 0, 0, 10, 10, 10, 10, 20, 20]);
     assert.deepEqual(piecesOf(machine, fns.ExtCreateRegion.handler([0, 64, DATA])),
         [[0, 0, 10, 10], [10, 10, 20, 20]], 'two rectangles corner to corner stay two');
-    assert.equal(fns.ExtCreateRegion.argBytes, 12);
+    assert.equal(argBytesOf(fns.ExtCreateRegion), 12);
 });
 
 test('PtInRegion and RectInRegion ask about pixels, corners in either order', ()=>{
@@ -273,7 +274,7 @@ test('PtInRegion and RectInRegion ask about pixels, corners in either order', ()
     const swapped = fns.CreateRectRgn.handler([20, 10, 10, 20]);
     [5, 5, 15, 15].forEach((value, index)=>view.setInt32(DATA + index * 4, value, true));
     assert.equal(fns.RectInRegion.handler([swapped, DATA]), 1);
-    assert.equal(fns.PtInRegion.argBytes, 12);
+    assert.equal(argBytesOf(fns.PtInRegion), 12);
 });
 
 test('PaintRgn, FillRgn and InvertRgn touch every pixel of the region and no other', ()=>{
@@ -322,8 +323,8 @@ test('PaintRgn, FillRgn and InvertRgn touch every pixel of the region and no oth
         [0x00ff0000, 0x00ff0000, 0x00ffffff, 0x00ff0000]);
     assert.equal(fns.PaintRgn.handler([0x7777, ring]), 0, 'not a DC');
     assert.equal(fns.InvertRgn.handler([dc, 0x9999]), 0, 'not a region');
-    assert.equal(fns.PaintRgn.argBytes, 8);
-    assert.equal(fns.InvertRgn.argBytes, 8);
+    assert.equal(argBytesOf(fns.PaintRgn), 8);
+    assert.equal(argBytesOf(fns.InvertRgn), 8);
 });
 
 test('FrameRgn frames every edge of a region of several pieces', ()=>{

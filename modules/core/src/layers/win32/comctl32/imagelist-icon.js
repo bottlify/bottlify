@@ -18,15 +18,13 @@ export function createImageListIcons(host, lists){
     const { guest } = host;
     return {
         /**
-         * HICON ImageList_GetIcon(HIMAGELIST himl, int i, UINT flags)
-         *
          * The image and its mask, as the list holds them; the drawing flags
          * play no part beyond that, so an overlay the style names is not
          * drawn into the icon. No list, no such image, or no window manager
          * to make an icon with is NULL.
          */
         ImageList_GetIcon: {
-            argBytes: 12,
+            sig: 'HICON ImageList_GetIcon(HIMAGELIST himl, int i, UINT flags)',
             /** @param {number[]} args */
             handler: ([handle, index])=>{
                 const create = host.user32?.('CreateIcon');

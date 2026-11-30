@@ -784,99 +784,100 @@ export function createConstantTableObjects(host){
     const constantTable = {
         id: IID_ID3DXCONSTANTTABLE,
         methods: inGuest([
-            /** LPVOID GetBufferPointer() */
-            { name: 'GetBufferPointer', returns: 'pointer', argBytes: 4,
-                invoke: object=>tableOf(object).base },
-            /** DWORD GetBufferSize() */
-            { name: 'GetBufferSize', argBytes: 4, invoke: object=>tableOf(object).size },
-            /** HRESULT GetDesc(D3DXCONSTANTTABLE_DESC *pDesc) */
-            { name: 'GetDesc', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                const table = tableOf(object);
-                guest.set32s(out, [...pointerWords(table.creatorAt),
-                    table.version, table.constants.length]);
-                return D3D_OK;
-            } },
-            /** HRESULT GetConstantDesc(D3DXHANDLE, D3DXCONSTANT_DESC *pDesc, UINT *pCount) */
-            { name: 'GetConstantDesc', argBytes: 16, invoke: (object, [handle, out, countAt])=>{
-                const constant = resolve(tableOf(object), handle);
-                if (!constant)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                if ((out >>> 0) !== 0)
-                {
-                    guest.set32s(out, descOut(constant));
-                }
-                if ((countAt >>> 0) !== 0)
-                {
-                    guest.set32(countAt, 1);
-                }
-                return D3D_OK;
-            } },
-            /** UINT GetSamplerIndex(D3DXHANDLE): the sampler, or -1 for none. */
-            { name: 'GetSamplerIndex', argBytes: 8, invoke: (object, [handle])=>{
-                const constant = resolve(tableOf(object), handle);
-                return constant?.set === SET.SAMPLER ? constant.index : 0xffffffff;
-            } },
-            /** D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index) */
-            { name: 'GetConstant', argBytes: 12, invoke: (object, [parent, index])=>{
-                const table = tableOf(object);
-                const scope = (parent >>> 0) === 0 ? table.constants
-                    : resolve(table, parent)?.members ?? [];
-                const constant = scope[index >>> 0];
-                return constant ? handleFor(table, constant) : 0;
-            } },
-            /** D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName) */
-            { name: 'GetConstantByName', argBytes: 12, invoke: (object, [parent, name])=>{
-                const table = tableOf(object);
-                if ((name >>> 0) === 0)
-                {
-                    return 0;
-                }
-                /** @type {Constant | null} */
-                const scope = (parent >>> 0) === 0 ? null : resolve(table, parent);
-                const wanted = guest.cstr(name, 256);
-                const constant = scope ? scope.members.find(one=>one.name === wanted) ?? null
-                    : resolve(table, name);
-                return constant ? handleFor(table, constant) : 0;
-            } },
-            /** D3DXHANDLE GetConstantElement(D3DXHANDLE hConstant, UINT Index) */
-            { name: 'GetConstantElement', argBytes: 12, invoke: (object, [parent, index])=>{
-                const table = tableOf(object);
-                const constant = resolve(table, parent);
-                return constant ? elementHandle(table, constant, index >>> 0) : 0;
-            } },
-            /** HRESULT SetDefaults(LPDIRECT3DDEVICE9) */
-            { name: 'SetDefaults', argBytes: 8, invoke: (object, [device])=>{
-                const table = tableOf(object);
-                const defaults = defaultsOf(table);
-                const valuesOf = defaultValues;
-                if (host.drive)
-                {
+            { sig: 'LPVOID GetBufferPointer()',
+                name: 'GetBufferPointer', invoke: object=>tableOf(object).base },
+            { sig: 'DWORD GetBufferSize()', name: 'GetBufferSize',
+                invoke: object=>tableOf(object).size },
+            { sig: 'HRESULT GetDesc(D3DXCONSTANTTABLE_DESC *pDesc)',
+                name: 'GetDesc', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    const table = tableOf(object);
+                    guest.set32s(out, [...pointerWords(table.creatorAt),
+                        table.version, table.constants.length]);
+                    return D3D_OK;
+                } },
+            { sig: 'HRESULT GetConstantDesc(D3DXHANDLE, D3DXCONSTANT_DESC *pDesc, UINT *pCount)',
+                name: 'GetConstantDesc', invoke: (object, [handle, out, countAt])=>{
+                    const constant = resolve(tableOf(object), handle);
+                    if (!constant)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    if ((out >>> 0) !== 0)
+                    {
+                        guest.set32s(out, descOut(constant));
+                    }
+                    if ((countAt >>> 0) !== 0)
+                    {
+                        guest.set32(countAt, 1);
+                    }
+                    return D3D_OK;
+                } },
+            /** The sampler, or -1 for none. */
+            { sig: 'UINT GetSamplerIndex(D3DXHANDLE)',
+                name: 'GetSamplerIndex', invoke: (object, [handle])=>{
+                    const constant = resolve(tableOf(object), handle);
+                    return constant?.set === SET.SAMPLER ? constant.index : 0xffffffff;
+                } },
+            { sig: 'D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index)',
+                name: 'GetConstant', invoke: (object, [parent, index])=>{
+                    const table = tableOf(object);
+                    const scope = (parent >>> 0) === 0 ? table.constants
+                        : resolve(table, parent)?.members ?? [];
+                    const constant = scope[index >>> 0];
+                    return constant ? handleFor(table, constant) : 0;
+                } },
+            { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
+                name: 'GetConstantByName', invoke: (object, [parent, name])=>{
+                    const table = tableOf(object);
+                    if ((name >>> 0) === 0)
+                    {
+                        return 0;
+                    }
+                    /** @type {Constant | null} */
+                    const scope = (parent >>> 0) === 0 ? null : resolve(table, parent);
+                    const wanted = guest.cstr(name, 256);
+                    const constant = scope ? scope.members.find(one=>one.name === wanted) ?? null
+                        : resolve(table, name);
+                    return constant ? handleFor(table, constant) : 0;
+                } },
+            { sig: 'D3DXHANDLE GetConstantElement(D3DXHANDLE hConstant, UINT Index)',
+                name: 'GetConstantElement', invoke: (object, [parent, index])=>{
+                    const table = tableOf(object);
+                    const constant = resolve(table, parent);
+                    return constant ? elementHandle(table, constant, index >>> 0) : 0;
+                } },
+            { sig: 'HRESULT SetDefaults(LPDIRECT3DDEVICE9)',
+                name: 'SetDefaults', invoke: (object, [device])=>{
+                    const table = tableOf(object);
+                    const defaults = defaultsOf(table);
+                    const valuesOf = defaultValues;
+                    if (host.drive)
+                    {
                     // Each set in turn, the answer the last one's, as below.
-                    return host.drive((function* (){
-                        let answer = D3D_OK;
-                        for (const constant of defaults)
-                        {
-                            answer = yield* storeSteps(table, device, constant, valuesOf(constant));
-                        }
-                        return answer;
-                    })());
-                }
-                // Every store after the first comes after an await.
-                const thread = host.currentThread?.();
-                let chain = Promise.resolve(D3D_OK);
-                for (const constant of defaults)
-                {
-                    chain = chain.then(()=>store(table, device, constant, valuesOf(constant),
-                        thread));
-                }
-                return chain;
-            } },
+                        return host.drive((function* (){
+                            let answer = D3D_OK;
+                            for (const constant of defaults)
+                            {
+                                answer = yield* storeSteps(table, device, constant,
+                                    valuesOf(constant));
+                            }
+                            return answer;
+                        })());
+                    }
+                    // Every store after the first comes after an await.
+                    const thread = host.currentThread?.();
+                    let chain = Promise.resolve(D3D_OK);
+                    for (const constant of defaults)
+                    {
+                        chain = chain.then(()=>store(table, device, constant, valuesOf(constant),
+                            thread));
+                    }
+                    return chain;
+                } },
             /** HRESULT SetValue(LPDIRECT3DDEVICE9, D3DXHANDLE, LPCVOID pData, UINT Bytes) */
             setter('SetValue', 20, (_, constant, [data, bytes])=>(constant.set === SET.FLOAT4
                 ? floats(data, (bytes >>> 0) >>> 2) : ints(data, (bytes >>> 0) >>> 2))),
@@ -989,15 +990,13 @@ export function createConstantTableObjects(host){
 
     const exports = {
         /**
-         * HRESULT D3DXGetShaderConstantTable(const DWORD *pFunction,
-         *     LPD3DXCONSTANTTABLE *ppConstantTable)
-         *
          * The table of a shader whose bytecode carries one; a shader compiled
          * without it is refused with D3DXERR_INVALIDDATA's neighbour, as
          * D3DX refuses it.
          */
         D3DXGetShaderConstantTable: {
-            argBytes: 8,
+            sig: 'HRESULT D3DXGetShaderConstantTable(const DWORD *pFunction, '
+                + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
             /** @param {number[]} args */
             handler: ([code, out])=>{
                 if (wholeAddress(code) === 0 || wholeAddress(out) === 0)

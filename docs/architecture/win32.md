@@ -86,22 +86,22 @@ dword says so in its table entry, by the dword it starts at: `quadwords` for an 
 a POINT by value (two dwords here, one slot there), `floats` for a float or a double (an XMM
 register among the first four), `structs` for a structure wider than eight bytes by value, a GUID or
 a VARIANT (a pointer to the caller's copy there, read where it lies, past 4 GiB too). One decode reads a 64-bit call by these kinds, a slot at a time, for the dispatcher and for every test that calls a handler as a 64-bit caller ([`bridge/internal/arguments.js`](../../modules/core/src/layers/bridge/internal/arguments.js)); its gate holds it to the decode it replaced on seeded registers and stacks; [arguments and answers](arguments.md) is the whole of it, the answer's kinds too. `IStream::Seek` is
-`{ name: 'Seek', argBytes: 20, quadwords: [1] }`, counting `this` as 0. `npm run check:boundaries`
-runs `tools/checks/check-wide-arguments.mjs`, which holds each entry to the signature comment
-above it.
+`{ name: 'Seek', sig: 'HRESULT Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *pos)', ... }`,
+counting `this` as 0: the signature is the declaration, and the bridge reads `argBytes: 20` and
+`quadwords: [1]` from it (`shapeOf`, [arguments and answers](arguments.md)). `npm run
+check:boundaries` runs `tools/checks/check-wide-arguments.mjs`, which holds the fields a spec
+still names beside its `sig`, and the comments that are left, to the signature.
 
 A dword argument reaches the handler as its slot's low half; an address reaches it whole. The
-dwords that carry one are the function's `addresses` (`CreateThread` is `{ argBytes: 24,
-addresses: [2, 3] }`), which the bridge joins to their high half when a 64-bit program keeps the
-address past 4 GiB. A spec that does not declare them gets them from its signature comment:
-`common/pointer-arguments.js`, written by `tools/checks/check-pointer-arguments.mjs` from every
-comment the layers carry (a `P`, `LP` or `REF` typedef, a `*`, a `va_list`), is declared on each
-function when its library is made (`declareAddresses`) - win32's as the layer makes them, the
-graphics, sound, input and media layers' as the process reads them (`declaringOnRead`) - a C++
-member's `this` among them. So a handler keeps an address with `wholeAddress`, never `>>> 0`,
+dwords that carry one are the function's `addresses` (`CreateThread` names `addresses: [2, 3]`
+beside its `sig`), which the bridge joins to their high half when a 64-bit program keeps the
+address past 4 GiB. A spec that does not name them gets them from its own signature (a `P`, `LP`
+or `REF` typedef, a `*`, a `va_list`: `declarationOf`), read when the function is registered - a
+C++ member's `this` among them. No table by name stands between: each spec says its own, so one
+name in two libraries is two declarations. So a handler keeps an address with `wholeAddress`, never `>>> 0`,
 and memory takes it whole. An answer typed an address is written into RAX whole as well, past
 4 GiB too. The same check holds each declared dword to an address of the signature, and fails a
-handler that cuts one back to a dword: under its signature comment (`checkTableCuts`), and by its
+handler that cuts one back to a dword: under its signature (`checkTableCuts`), and by its
 own source in every win32 library as built, a helper's spec too (`check-wide-addresses.mjs`'s
 `cutHandlers`). An undeclared argument whose high half names an address past 4 GiB is watched
 while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,

@@ -485,7 +485,8 @@ export function createLoaderModule(){
                  * @param {{ hooks: (import('./internal/hooks.js').HookEntry
                  *     | import('./internal/hooks.js').SiteHookEntry)[] }} spec
                  * @param {import('./internal/hooks.js').LoadedImage} image
-                 * @param {(options: { name: string, argBytes: number, target: number,
+                 * @param {(options: { name: string, argBytes?: number, sig?: string, target:
+                 *     number,
                  *     handler: Function } | { name: string, site: true, trampoline: number,
                  *     resume: number, stackAdjust: number, handler: Function }) => number} register
                  *     Bound to the bridge by whoever assembles the process; this

@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import { createDxva2Functions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const MONITOR = 0x10001;
 
@@ -56,8 +57,8 @@ test('every DDC/CI query fails as a monitor without an I2C bus does', ()=>{
     assert.equal(fns.GetMonitorCapabilities.handler([handle, 0x10, 0x14]), 0);
     assert.equal(fns.GetMonitorCapabilities.handler([0x999, 0x10, 0x14]), 0);
     assert.equal(errors.at(-1), 6, 'a handle not handed out');
-    assert.equal(fns.GetMonitorCapabilities.argBytes, 12);
-    assert.equal(fns.GetVCPFeatureAndVCPFeatureReply.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetMonitorCapabilities), 12);
+    assert.equal(argBytesOf(fns.GetVCPFeatureAndVCPFeatureReply), 20);
 });
 
 test('in a 64-bit process PHYSICAL_MONITOR is an 8-byte HANDLE and then the name, packed', ()=>{

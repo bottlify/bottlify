@@ -310,26 +310,22 @@ export function createThemeFunctions(host){
     };
 
     const xp = {
-        /** BOOL IsThemeActive(void) */
         IsThemeActive: {
-            argBytes: 0,
+            sig: 'BOOL IsThemeActive(void)',
             handler: ()=>0,
         },
 
-        /** BOOL IsAppThemed(void) */
         IsAppThemed: {
-            argBytes: 0,
+            sig: 'BOOL IsAppThemed(void)',
             handler: ()=>0,
         },
 
         /**
-         * HTHEME OpenThemeData(HWND hwnd, LPCWSTR pszClassList)
-         *
          * No theme data to open, whatever the class: the last error says
          * there is no theme, or that there was no class list to look up.
          */
         OpenThemeData: {
-            argBytes: 8,
+            sig: 'HTHEME OpenThemeData(HWND hwnd, LPCWSTR pszClassList)',
             /** @param {number[]} args */
             handler: ([, classList])=>{
                 host.setLastError?.(classList === 0 ? E_POINTER
@@ -338,344 +334,255 @@ export function createThemeFunctions(host){
             },
         },
 
-        /** HRESULT CloseThemeData(HTHEME hTheme): no handle was ever given out. */
+        /** No handle was ever given out. */
         CloseThemeData: {
-            argBytes: 4,
+            sig: 'HRESULT CloseThemeData(HTHEME hTheme)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT DrawThemeBackground(HTHEME, HDC, int iPartId, int iStateId,
-         *                             LPCRECT pRect, LPCRECT pClipRect)
-         */
         DrawThemeBackground: {
-            argBytes: 24,
+            sig: 'HRESULT DrawThemeBackground(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'LPCRECT pRect, LPCRECT pClipRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT DrawThemeEdge(HTHEME, HDC, int iPartId, int iStateId, LPCRECT pDestRect,
-         *                       UINT uEdge, UINT uFlags, LPRECT pContentRect)
-         */
         DrawThemeEdge: {
-            argBytes: 32,
+            sig: 'HRESULT DrawThemeEdge(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'LPCRECT pDestRect, UINT uEdge, UINT uFlags, LPRECT pContentRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT DrawThemeIcon(HTHEME, HDC, int iPartId, int iStateId, LPCRECT pRect,
-         *                       HIMAGELIST himl, int iImageIndex)
-         */
         DrawThemeIcon: {
-            argBytes: 28,
+            sig: 'HRESULT DrawThemeIcon(HTHEME, HDC, int iPartId, int iStateId, LPCRECT pRect, '
+                + 'HIMAGELIST himl, int iImageIndex)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT DrawThemeText(HTHEME, HDC, int iPartId, int iStateId, LPCWSTR pszText,
-         *                       int iCharCount, DWORD dwTextFlags, DWORD dwTextFlags2,
-         *                       LPCRECT pRect)
-         */
         DrawThemeText: {
-            argBytes: 36,
+            sig: 'HRESULT DrawThemeText(HTHEME, HDC, int iPartId, int iStateId, LPCWSTR pszText, '
+                + 'int iCharCount, DWORD dwTextFlags, DWORD dwTextFlags2, LPCRECT pRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeBackgroundContentRect(HTHEME, HDC, int iPartId, int iStateId,
-         *                                       LPCRECT pBoundingRect, LPRECT pContentRect)
-         */
         GetThemeBackgroundContentRect: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeBackgroundContentRect(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'LPCRECT pBoundingRect, LPRECT pContentRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeBackgroundExtent(HTHEME, HDC, int iPartId, int iStateId,
-         *                                  LPCRECT pContentRect, LPRECT pExtentRect)
-         */
         GetThemeBackgroundExtent: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeBackgroundExtent(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'LPCRECT pContentRect, LPRECT pExtentRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeBackgroundRegion(HTHEME, HDC, int iPartId, int iStateId,
-         *                                  LPCRECT pRect, HRGN *pRegion)
-         */
         GetThemeBackgroundRegion: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeBackgroundRegion(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'LPCRECT pRect, HRGN *pRegion)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemeBool(HTHEME, int iPartId, int iStateId, int iPropId, BOOL *pfVal) */
         GetThemeBool: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeBool(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'BOOL *pfVal)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemeColor(HTHEME, int iPartId, int iStateId, int iPropId, COLORREF *pColor) */
         GetThemeColor: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeColor(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'COLORREF *pColor)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemeEnumValue(HTHEME, int iPartId, int iStateId, int iPropId, int *piVal) */
         GetThemeEnumValue: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeEnumValue(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'int *piVal)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeFilename(HTHEME, int iPartId, int iStateId, int iPropId,
-         *                          LPWSTR pszThemeFilename, int cchMaxBuffChars)
-         */
         GetThemeFilename: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeFilename(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'LPWSTR pszThemeFilename, int cchMaxBuffChars)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeFont(HTHEME, HDC, int iPartId, int iStateId, int iPropId,
-         *                      LOGFONTW *pFont)
-         */
         GetThemeFont: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeFont(HTHEME, HDC, int iPartId, int iStateId, int iPropId, '
+                + 'LOGFONTW *pFont)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemeInt(HTHEME, int iPartId, int iStateId, int iPropId, int *piVal) */
         GetThemeInt: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeInt(HTHEME, int iPartId, int iStateId, int iPropId, int *piVal)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeIntList(HTHEME, int iPartId, int iStateId, int iPropId,
-         *                         INTLIST *pIntList)
-         */
         GetThemeIntList: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeIntList(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'INTLIST *pIntList)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeMargins(HTHEME, HDC, int iPartId, int iStateId, int iPropId,
-         *                         LPCRECT prc, MARGINS *pMargins)
-         */
         GetThemeMargins: {
-            argBytes: 28,
+            sig: 'HRESULT GetThemeMargins(HTHEME, HDC, int iPartId, int iStateId, int iPropId, '
+                + 'LPCRECT prc, MARGINS *pMargins)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemeMetric(HTHEME, HDC, int iPartId, int iStateId, int iPropId, int *piVal) */
         GetThemeMetric: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeMetric(HTHEME, HDC, int iPartId, int iStateId, int iPropId, '
+                + 'int *piVal)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemePartSize(HTHEME, HDC, int iPartId, int iStateId, LPCRECT prc,
-         *                          THEMESIZE eSize, SIZE *psz)
-         */
         GetThemePartSize: {
-            argBytes: 28,
+            sig: 'HRESULT GetThemePartSize(HTHEME, HDC, int iPartId, int iStateId, LPCRECT prc, '
+                + 'THEMESIZE eSize, SIZE *psz)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemePosition(HTHEME, int iPartId, int iStateId, int iPropId, POINT *pPoint) */
         GetThemePosition: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemePosition(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'POINT *pPoint)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemePropertyOrigin(HTHEME, int iPartId, int iStateId, int iPropId,
-         *                                PROPERTYORIGIN *pOrigin)
-         */
         GetThemePropertyOrigin: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemePropertyOrigin(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'PROPERTYORIGIN *pOrigin)',
             handler: noTheme,
         },
 
-        /** HRESULT GetThemeRect(HTHEME, int iPartId, int iStateId, int iPropId, LPRECT pRect) */
         GetThemeRect: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeRect(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'LPRECT pRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeString(HTHEME, int iPartId, int iStateId, int iPropId,
-         *                        LPWSTR pszBuff, int cchMaxBuffChars)
-         */
         GetThemeString: {
-            argBytes: 24,
+            sig: 'HRESULT GetThemeString(HTHEME, int iPartId, int iStateId, int iPropId, '
+                + 'LPWSTR pszBuff, int cchMaxBuffChars)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeTextExtent(HTHEME, HDC, int iPartId, int iStateId, LPCWSTR pszText,
-         *                            int iCharCount, DWORD dwTextFlags,
-         *                            LPCRECT pBoundingRect, LPRECT pExtentRect)
-         */
         GetThemeTextExtent: {
-            argBytes: 36,
+            sig: 'HRESULT GetThemeTextExtent(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'LPCWSTR pszText, int iCharCount, DWORD dwTextFlags, LPCRECT pBoundingRect, '
+                + 'LPRECT pExtentRect)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeTextMetrics(HTHEME, HDC, int iPartId, int iStateId,
-         *                             TEXTMETRICW *ptm)
-         */
         GetThemeTextMetrics: {
-            argBytes: 20,
+            sig: 'HRESULT GetThemeTextMetrics(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'TEXTMETRICW *ptm)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT HitTestThemeBackground(HTHEME, HDC, int iPartId, int iStateId,
-         *                                DWORD dwOptions, LPCRECT pRect, HRGN hrgn,
-         *                                POINT ptTest, WORD *pwHitTestCode)
-         *
-         * The point comes by value, two words of the stack.
-         */
+        /** The point comes by value, two words of the stack. */
         HitTestThemeBackground: {
-            argBytes: 40,
-            quadwords: [7],
+            sig: 'HRESULT HitTestThemeBackground(HTHEME, HDC, int iPartId, int iStateId, '
+                + 'DWORD dwOptions, LPCRECT pRect, HRGN hrgn, POINT ptTest, WORD *pwHitTestCode)',
             handler: noTheme,
         },
 
-        /** BOOL IsThemeBackgroundPartiallyTransparent(HTHEME, int iPartId, int iStateId) */
         IsThemeBackgroundPartiallyTransparent: {
-            argBytes: 12,
+            sig: 'BOOL IsThemeBackgroundPartiallyTransparent(HTHEME, int iPartId, int iStateId)',
             handler: noThemeValue,
         },
 
-        /** BOOL IsThemePartDefined(HTHEME, int iPartId, int iStateId) */
         IsThemePartDefined: {
-            argBytes: 12,
+            sig: 'BOOL IsThemePartDefined(HTHEME, int iPartId, int iStateId)',
             handler: noThemeValue,
         },
 
-        /**
-         * COLORREF GetThemeSysColor(HTHEME hTheme, int iColorId)
-         *
-         * With no theme, the global system colour.
-         */
+        /** With no theme, the global system colour. */
         GetThemeSysColor: {
-            argBytes: 8,
+            sig: 'COLORREF GetThemeSysColor(HTHEME hTheme, int iColorId)',
             /** @param {number[]} args */
             handler: ([theme, colorId])=>((theme >>> 0) === 0
                 ? user32('GetSysColor', [colorId]) : noThemeValue()),
         },
 
         /**
-         * HBRUSH GetThemeSysColorBrush(HTHEME hTheme, int iColorId)
-         *
          * With no theme, the system's own brush for the colour, which the
          * caller must not delete.
          */
         GetThemeSysColorBrush: {
-            argBytes: 8,
+            sig: 'HBRUSH GetThemeSysColorBrush(HTHEME hTheme, int iColorId)',
             /** @param {number[]} args */
             handler: ([theme, colorId])=>((theme >>> 0) === 0
                 ? user32('GetSysColorBrush', [colorId]) : noThemeValue()),
         },
 
-        /**
-         * int GetThemeSysSize(HTHEME hTheme, int iSizeId)
-         *
-         * With no theme, the identifier is GetSystemMetrics' own index.
-         */
+        /** With no theme, the identifier is GetSystemMetrics' own index. */
         GetThemeSysSize: {
-            argBytes: 8,
+            sig: 'int GetThemeSysSize(HTHEME hTheme, int iSizeId)',
             /** @param {number[]} args */
             handler: ([theme, sizeId])=>((theme >>> 0) === 0
                 ? user32('GetSystemMetrics', [sizeId]) : noThemeValue()),
         },
 
-        /** BOOL GetThemeSysBool(HTHEME hTheme, int iBoolId) */
         GetThemeSysBool: {
-            argBytes: 8,
+            sig: 'BOOL GetThemeSysBool(HTHEME hTheme, int iBoolId)',
             /** @param {number[]} args */
             handler: ([theme, boolId])=>((theme >>> 0) === 0
                 ? systemBool(boolId) : noThemeValue()),
         },
 
-        /** HRESULT GetThemeSysFont(HTHEME hTheme, int iFontId, LOGFONTW *plf) */
         GetThemeSysFont: {
-            argBytes: 12,
+            sig: 'HRESULT GetThemeSysFont(HTHEME hTheme, int iFontId, LOGFONTW *plf)',
             /** @param {number[]} args */
             handler: ([theme, fontId, out])=>((theme >>> 0) === 0
                 ? systemFont(fontId, out) : E_HANDLE),
         },
 
         /**
-         * HRESULT GetThemeSysInt(HTHEME hTheme, int iIntId, int *piValue)
-         *
          * A theme's own value -- its minimum colour depth -- that the system
          * has no counterpart of: the handle is required.
          */
         GetThemeSysInt: {
-            argBytes: 12,
+            sig: 'HRESULT GetThemeSysInt(HTHEME hTheme, int iIntId, int *piValue)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetThemeSysString(HTHEME hTheme, int iStringId, LPWSTR pszStringBuff,
-         *                           int cchMaxStringChars)
-         *
-         * The theme's style sheet names: the handle is required.
-         */
+        /** The theme's style sheet names: the handle is required. */
         GetThemeSysString: {
-            argBytes: 16,
+            sig: 'HRESULT GetThemeSysString(HTHEME hTheme, int iStringId, LPWSTR pszStringBuff, '
+                + 'int cchMaxStringChars)',
             handler: noTheme,
         },
 
-        /**
-         * HRESULT GetCurrentThemeName(LPWSTR pszThemeFileName, int cchMaxNameChars,
-         *                             LPWSTR pszColorBuff, int cchMaxColorChars,
-         *                             LPWSTR pszSizeBuff, int cchMaxSizeChars)
-         *
-         * There is no current theme to name; the buffers are left as they were.
-         */
+        /** There is no current theme to name; the buffers are left as they were. */
         GetCurrentThemeName: {
-            argBytes: 24,
+            sig: 'HRESULT GetCurrentThemeName(LPWSTR pszThemeFileName, int cchMaxNameChars, '
+                + 'LPWSTR pszColorBuff, int cchMaxColorChars, LPWSTR pszSizeBuff, '
+                + 'int cchMaxSizeChars)',
             handler: ()=>E_PROP_ID_UNSUPPORTED,
         },
 
         /**
-         * HRESULT GetThemeDocumentationProperty(LPCWSTR pszThemeName,
-         *                                       LPCWSTR pszPropertyName,
-         *                                       LPWSTR pszValueBuff, int cchMaxValChars)
-         *
          * Asked of a style file rather than the current theme, and none is
          * installed for it to be read from.
          */
         GetThemeDocumentationProperty: {
-            argBytes: 16,
+            sig: 'HRESULT GetThemeDocumentationProperty(LPCWSTR pszThemeName, '
+                + 'LPCWSTR pszPropertyName, LPWSTR pszValueBuff, int cchMaxValChars)',
             handler: ()=>E_FILE_NOT_FOUND,
         },
 
-        /**
-         * HRESULT DrawThemeParentBackground(HWND hwnd, HDC hdc, const RECT *prc)
-         *
-         * About a window rather than a theme, so it works with none active.
-         */
+        /** About a window rather than a theme, so it works with none active. */
         DrawThemeParentBackground: {
-            argBytes: 12,
+            sig: 'HRESULT DrawThemeParentBackground(HWND hwnd, HDC hdc, const RECT *prc)',
             /** @param {number[]} args */
             handler: ([hwnd, hdc, rect])=>paintParent(hwnd, hdc, rect),
         },
 
         /**
-         * HTHEME GetWindowTheme(HWND hwnd)
-         *
          * No window has theme data. A handle that is not a window is the
          * one case the last error is set for.
          */
         GetWindowTheme: {
-            argBytes: 4,
+            sig: 'HTHEME GetWindowTheme(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 if (!isWindow(hwnd))
@@ -687,13 +594,11 @@ export function createThemeFunctions(host){
         },
 
         /**
-         * HRESULT SetWindowTheme(HWND hwnd, LPCWSTR pszSubAppName, LPCWSTR pszSubIdList)
-         *
          * The window is sent WM_THEMECHANGED, itself and not its children,
          * so that it looks its theme up again -- and finds none, as before.
          */
         SetWindowTheme: {
-            argBytes: 12,
+            sig: 'HRESULT SetWindowTheme(HWND hwnd, LPCWSTR pszSubAppName, LPCWSTR pszSubIdList)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 if (!isWindow(hwnd))
@@ -706,43 +611,37 @@ export function createThemeFunctions(host){
         },
 
         /**
-         * HRESULT EnableThemeDialogTexture(HWND hwnd, DWORD dwFlags)
-         *
          * A dialog background drawn from a theme, of which there is none:
          * the dialog keeps the colour the classic style erases it with.
          */
         EnableThemeDialogTexture: {
-            argBytes: 8,
+            sig: 'HRESULT EnableThemeDialogTexture(HWND hwnd, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(isWindow(hwnd) ? S_OK : E_HANDLE),
         },
 
-        /** BOOL IsThemeDialogTextureEnabled(HWND hwnd): there is no texture to draw. */
+        /** There is no texture to draw. */
         IsThemeDialogTextureEnabled: {
-            argBytes: 4,
+            sig: 'BOOL IsThemeDialogTextureEnabled(HWND hwnd)',
             handler: ()=>0,
         },
 
         /**
-         * HRESULT EnableTheming(BOOL fEnable)
-         *
          * Turning theming off leaves it off; turning it on brings back the
          * theme the user last had active, and this user had none.
          */
         EnableTheming: {
-            argBytes: 4,
+            sig: 'HRESULT EnableTheming(BOOL fEnable)',
             handler: ()=>S_OK,
         },
 
-        /** DWORD GetThemeAppProperties(void) */
         GetThemeAppProperties: {
-            argBytes: 0,
+            sig: 'DWORD GetThemeAppProperties(void)',
             handler: ()=>appProperties,
         },
 
-        /** void SetThemeAppProperties(DWORD dwFlags) */
         SetThemeAppProperties: {
-            argBytes: 4,
+            sig: 'void SetThemeAppProperties(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 appProperties = flags >>> 0;
@@ -760,7 +659,7 @@ export function createThemeFunctions(host){
              * 1703's: no style, no theme, as OpenThemeData.
              */
             OpenThemeDataForDpi: {
-                argBytes: 12,
+                sig: 'HTHEME OpenThemeDataForDpi(HWND, LPCWSTR pszClassList, UINT dpi)',
                 /** @param {number[]} args */
                 handler: ([hwnd, classList])=>xp.OpenThemeData.handler([hwnd, classList]),
             },
@@ -777,7 +676,7 @@ export function createThemeFunctions(host){
  * @param {ThemeHost} host
  * @param {(name: string, args: number[]) => any} gdi32
  * @param {(hwnd: number) => boolean} isWindow
- * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
  */
 function win7Functions(host, gdi32, isWindow){
     /**
@@ -824,23 +723,20 @@ function win7Functions(host, gdi32, isWindow){
     };
 
     const paint = {
-        /** HRESULT BufferedPaintInit(void): a thread's buffers need no setting up. */
-        BufferedPaintInit: { argBytes: 0, handler: ()=>S_OK },
+        /** A thread's buffers need no setting up. */
+        BufferedPaintInit: { sig: 'HRESULT BufferedPaintInit(void)', handler: ()=>S_OK },
 
-        /** HRESULT BufferedPaintUnInit(void) */
-        BufferedPaintUnInit: { argBytes: 0, handler: ()=>S_OK },
+        BufferedPaintUnInit: { sig: 'HRESULT BufferedPaintUnInit(void)', handler: ()=>S_OK },
 
         /**
-         * HPAINTBUFFER BeginBufferedPaint(HDC hdcTarget, const RECT *prcTarget,
-         *     BP_BUFFERFORMAT dwFormat, BP_PAINTPARAMS *pPaintParams, HDC *phdc)
-         *
          * A memory DC over a DIB section of the rectangle's size, its origin
          * moved so the program draws in the target's coordinates. A new
          * section is zeros, which BPPF_ERASE asks for and the rest may start
          * from. A compatible bitmap is a 32-bit one, as the display's is.
          */
         BeginBufferedPaint: {
-            argBytes: 20,
+            sig: 'HPAINTBUFFER BeginBufferedPaint(HDC hdcTarget, const RECT *prcTarget, '
+                + 'BP_BUFFERFORMAT dwFormat, BP_PAINTPARAMS *pPaintParams, HDC *phdc)',
             /** @param {number[]} args */
             handler: ([target, rect, format, params, dcOut])=>{
                 if ((target >>> 0) === 0 || !rect
@@ -905,13 +801,11 @@ function win7Functions(host, gdi32, isWindow){
         },
 
         /**
-         * HRESULT EndBufferedPaint(HPAINTBUFFER hBufferedPaint, BOOL fUpdateTarget)
-         *
          * The buffer copied to its rectangle of the target, blended where the
          * paint's parameters gave a BLENDFUNCTION, and freed.
          */
         EndBufferedPaint: {
-            argBytes: 8,
+            sig: 'HRESULT EndBufferedPaint(HPAINTBUFFER hBufferedPaint, BOOL fUpdateTarget)',
             /** @param {number[]} args */
             handler: ([handle, update])=>{
                 const buffer = bufferOf(handle);
@@ -941,23 +835,20 @@ function win7Functions(host, gdi32, isWindow){
             },
         },
 
-        /** HDC GetBufferedPaintDC(HPAINTBUFFER hBufferedPaint) */
         GetBufferedPaintDC: {
-            argBytes: 4,
+            sig: 'HDC GetBufferedPaintDC(HPAINTBUFFER hBufferedPaint)',
             /** @param {number[]} args */
             handler: ([handle])=>bufferOf(handle)?.dc ?? 0,
         },
 
-        /** HDC GetBufferedPaintTargetDC(HPAINTBUFFER hBufferedPaint) */
         GetBufferedPaintTargetDC: {
-            argBytes: 4,
+            sig: 'HDC GetBufferedPaintTargetDC(HPAINTBUFFER hBufferedPaint)',
             /** @param {number[]} args */
             handler: ([handle])=>bufferOf(handle)?.target ?? 0,
         },
 
-        /** HRESULT GetBufferedPaintTargetRect(HPAINTBUFFER hBufferedPaint, RECT *prc) */
         GetBufferedPaintTargetRect: {
-            argBytes: 8,
+            sig: 'HRESULT GetBufferedPaintTargetRect(HPAINTBUFFER hBufferedPaint, RECT *prc)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const buffer = bufferOf(handle);
@@ -971,14 +862,12 @@ function win7Functions(host, gdi32, isWindow){
         },
 
         /**
-         * HRESULT GetBufferedPaintBits(HPAINTBUFFER hBufferedPaint, RGBQUAD **ppbBuffer,
-         *     int *pcxRow)
-         *
          * A DIB buffer's pixels and its row in pixels; a compatible bitmap has
          * none a program may address.
          */
         GetBufferedPaintBits: {
-            argBytes: 12,
+            sig: 'HRESULT GetBufferedPaintBits(HPAINTBUFFER hBufferedPaint, RGBQUAD **ppbBuffer, '
+                + 'int *pcxRow)',
             /** @param {number[]} args */
             handler: ([handle, bitsOut, rowOut])=>{
                 const buffer = bufferOf(handle);
@@ -996,9 +885,9 @@ function win7Functions(host, gdi32, isWindow){
             },
         },
 
-        /** HRESULT BufferedPaintClear(HPAINTBUFFER hBufferedPaint, const RECT *prc): ARGB 0. */
+        /** ARGB 0. */
         BufferedPaintClear: {
-            argBytes: 8,
+            sig: 'HRESULT BufferedPaintClear(HPAINTBUFFER hBufferedPaint, const RECT *prc)',
             /** @param {number[]} args */
             handler: ([handle, rect])=>{
                 const buffer = bufferOf(handle);
@@ -1006,9 +895,9 @@ function win7Functions(host, gdi32, isWindow){
             },
         },
 
-        /** HRESULT BufferedPaintSetAlpha(HPAINTBUFFER hBufferedPaint, const RECT *prc, BYTE alpha) */
         BufferedPaintSetAlpha: {
-            argBytes: 12,
+            sig: 'HRESULT BufferedPaintSetAlpha(HPAINTBUFFER hBufferedPaint, const RECT *prc, '
+                + 'BYTE alpha)',
             /** @param {number[]} args */
             handler: ([handle, rect, alpha])=>{
                 const buffer = bufferOf(handle);
@@ -1019,10 +908,6 @@ function win7Functions(host, gdi32, isWindow){
         },
 
         /**
-         * HANIMATIONBUFFER BeginBufferedAnimation(HWND hwnd, HDC hdcTarget, const RECT *prcTarget,
-         *     BP_BUFFERFORMAT dwFormat, BP_PAINTPARAMS *pPaintParams,
-         *     BP_ANIMATIONPARAMS *pAnimationParams, HDC *phdcFrom, HDC *phdcTo)
-         *
          * No transition is played: *phdcFrom is NULL, which tells the caller to
          * paint only the final state, into *phdcTo, a buffered paint of the
          * target that EndBufferedAnimation puts there -- what Windows does for
@@ -1030,7 +915,10 @@ function win7Functions(host, gdi32, isWindow){
          * at once, said once.
          */
         BeginBufferedAnimation: {
-            argBytes: 32,
+            sig: 'HANIMATIONBUFFER BeginBufferedAnimation(HWND hwnd, HDC hdcTarget, '
+                + 'const RECT *prcTarget, BP_BUFFERFORMAT dwFormat, '
+                + 'BP_PAINTPARAMS *pPaintParams, BP_ANIMATIONPARAMS *pAnimationParams, '
+                + 'HDC *phdcFrom, HDC *phdcTo)',
             /** @param {number[]} args */
             handler: ([hwnd, target, rect, format, params, animation, fromOut, toOut])=>{
                 if (!isWindow(hwnd) || !toOut)
@@ -1055,32 +943,35 @@ function win7Functions(host, gdi32, isWindow){
             },
         },
 
-        /** HRESULT EndBufferedAnimation(HANIMATIONBUFFER hbpAnimation, BOOL fUpdateTarget) */
         EndBufferedAnimation: {
-            argBytes: 8,
+            sig: 'HRESULT EndBufferedAnimation(HANIMATIONBUFFER hbpAnimation, BOOL fUpdateTarget)',
             /** @param {number[]} args */
             handler: ([handle, update])=>paint.EndBufferedPaint.handler([handle, update]),
         },
 
         /**
-         * BOOL BufferedPaintRenderAnimation(HWND hwnd, HDC hdcTarget): FALSE, no
+         * FALSE, no
          * transition being under way, so the window paints itself as usual.
          */
-        BufferedPaintRenderAnimation: { argBytes: 8, handler: ()=>0 },
+        BufferedPaintRenderAnimation: {
+            sig: 'BOOL BufferedPaintRenderAnimation(HWND hwnd, '
+                + 'HDC hdcTarget)',
+            handler: ()=>0,
+        },
 
-        /** HRESULT BufferedPaintStopAllAnimations(HWND hwnd): none runs to stop. */
+        /** None runs to stop. */
         BufferedPaintStopAllAnimations: {
-            argBytes: 4,
+            sig: 'HRESULT BufferedPaintStopAllAnimations(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(isWindow(hwnd) ? S_OK : E_HANDLE),
         },
 
-        /** BOOL IsCompositionActive(void): the desktop is composed, as DWM says. */
-        IsCompositionActive: { argBytes: 0, handler: ()=>1 },
+        /** The desktop is composed, as DWM says. */
+        IsCompositionActive: { sig: 'BOOL IsCompositionActive(void)', handler: ()=>1 },
 
-        /** HTHEME OpenThemeDataEx(HWND, LPCWSTR, DWORD): no style, no theme, as OpenThemeData. */
+        /** No style, no theme, as OpenThemeData. */
         OpenThemeDataEx: {
-            argBytes: 12,
+            sig: 'HTHEME OpenThemeDataEx(HWND, LPCWSTR, DWORD)',
             handler: ()=>{
                 host.setLastError?.(E_PROP_ID_UNSUPPORTED);
                 return 0;
@@ -1093,9 +984,8 @@ function win7Functions(host, gdi32, isWindow){
         GetThemeStream: { argBytes: 28, handler: ()=>E_HANDLE },
         GetThemeTransitionDuration: { argBytes: 24, handler: ()=>E_HANDLE },
 
-        /** HRESULT SetWindowThemeAttribute(HWND, WINDOWTHEMEATTRIBUTETYPE, PVOID, DWORD) */
         SetWindowThemeAttribute: {
-            argBytes: 16,
+            sig: 'HRESULT SetWindowThemeAttribute(HWND, WINDOWTHEMEATTRIBUTETYPE, PVOID, DWORD)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(isWindow(hwnd) ? S_OK : E_HANDLE),
         },

@@ -198,49 +198,48 @@ export function createRenderToSurface(host, textures){
     const renderToSurface = {
         id: IID_ID3DXRENDERTOSURFACE,
         methods: [
-            /** HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice) */
-            { name: 'GetDevice', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.setPtr(out, object.state.device);
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>method(thread, object.state.device,
-                    UNKNOWN_ADDREF, [])).then(()=>D3D_OK);
-            } },
-            /** HRESULT GetDesc(D3DXRTS_DESC *pDesc) */
-            { name: 'GetDesc', argBytes: 8, invoke: (object, [at])=>{
-                if ((at >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                const d = object.state.desc;
-                guest.set32s(at, [d.width, d.height, d.format, d.depthStencil, d.depthFormat]);
-                return D3D_OK;
-            } },
-            /** HRESULT BeginScene(LPDIRECT3DSURFACE9 pSurface, CONST D3DVIEWPORT9 *pViewport) */
-            { name: 'BeginScene', argBytes: 12, invoke: (object, [surface, viewport])=>{
-                const state = object.state;
-                if (state.inScene || (surface >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                state.inScene = true;
-                return begin(state, surface, viewport, host.currentThread?.());
-            } },
-            /** HRESULT EndScene(DWORD MipFilter) */
-            { name: 'EndScene', argBytes: 8, invoke: object=>{
-                if (!object.state.inScene)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return end(object.state, host.currentThread?.());
-            } },
-            /** HRESULT OnLostDevice() -- nothing outlives a scene, so nothing to let go. */
-            { name: 'OnLostDevice', argBytes: 4, invoke: ()=>D3D_OK },
-            /** HRESULT OnResetDevice() */
-            { name: 'OnResetDevice', argBytes: 4, invoke: ()=>D3D_OK },
+            { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
+                name: 'GetDevice', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    guest.setPtr(out, object.state.device);
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>method(thread, object.state.device,
+                        UNKNOWN_ADDREF, [])).then(()=>D3D_OK);
+                } },
+            { sig: 'HRESULT GetDesc(D3DXRTS_DESC *pDesc)',
+                name: 'GetDesc', invoke: (object, [at])=>{
+                    if ((at >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    const d = object.state.desc;
+                    guest.set32s(at, [d.width, d.height, d.format, d.depthStencil, d.depthFormat]);
+                    return D3D_OK;
+                } },
+            { sig: 'HRESULT BeginScene(LPDIRECT3DSURFACE9 pSurface, CONST D3DVIEWPORT9 *pViewport)',
+                name: 'BeginScene', invoke: (object, [surface, viewport])=>{
+                    const state = object.state;
+                    if (state.inScene || (surface >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    state.inScene = true;
+                    return begin(state, surface, viewport, host.currentThread?.());
+                } },
+            { sig: 'HRESULT EndScene(DWORD MipFilter)',
+                name: 'EndScene', invoke: object=>{
+                    if (!object.state.inScene)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    return end(object.state, host.currentThread?.());
+                } },
+            /** Nothing outlives a scene, so nothing to let go. */
+            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
+            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
         ],
     };
 

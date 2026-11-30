@@ -421,15 +421,13 @@ export function createMscoreeFunctions(host){
         ...table,
 
         /**
-         * HRESULT _CorValidateImage(PVOID *ImageBase, LPCWSTR FileName)
-         *
          * The operating system loader's question about a managed image. This
          * engine's loader runs an image's own entry point, whose jump to
          * _CorExeMain or _CorDllMain reaches the runtime as on XP; the image
          * is taken as it is and its entry point left alone.
          */
         _CorValidateImage: {
-            argBytes: 8,
+            sig: 'HRESULT _CorValidateImage(PVOID *ImageBase, LPCWSTR FileName)',
             handler: ()=>{
                 host.divergence?.('_CorValidateImage',
                     'the image is not checked and its entry point not changed');
@@ -437,7 +435,7 @@ export function createMscoreeFunctions(host){
             },
         },
 
-        /** VOID _CorImageUnloading(PVOID ImageBase): nothing was kept for it. */
-        _CorImageUnloading: { argBytes: 4, handler: ()=>VOID },
+        /** Nothing was kept for it. */
+        _CorImageUnloading: { sig: 'VOID _CorImageUnloading(PVOID ImageBase)', handler: ()=>VOID },
     };
 }

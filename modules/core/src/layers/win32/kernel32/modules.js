@@ -23,6 +23,7 @@
 import { encodeAnsi } from './locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -469,9 +470,6 @@ export function createModuleFunctions(host){
     };
 
     /**
-     * DWORD K32GetMappedFileNameA/W(HANDLE hProcess, LPVOID lpv, LPSTR/LPWSTR
-     *     lpFilename, DWORD nSize)
-     *
      * The file mapped at an address, in the object manager's terms: here an
      * image of the process, whose span its headers give (SizeOfImage), named
      * as GetModuleFileName names it - one of the system's libraries under the
@@ -624,31 +622,24 @@ export function createModuleFunctions(host){
     return {
         [DLL_SEARCH_PATH]: searchPath,
         /**
-         * HMODULE LoadLibraryA(LPCSTR lpLibFileName)
-         *
          * An HMODULE is the base address the module is mapped at, which is why
          * a program can pass one straight to GetProcAddress and why some pass
          * it to code that reads the PE header there.
          */
         LoadLibraryA: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HMODULE LoadLibraryA(LPCSTR lpLibFileName)',
             /** @param {number[]} args */
             handler: ([name])=>(wholeAddress(name) === 0 ? noName()
                 : load(guest.cstr(wholeAddress(name), WHOLE_NAME))),
         },
 
         /**
-         * HMODULE LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags)
-         * HMODULE LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags)
-         *
          * The flags say how the library is loaded -- as data for its resources,
          * or mapped without its imports resolved or its entry point run -- and
          * the loader acts on them. hFile is reserved and must be NULL.
          */
         LoadLibraryExA: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'HMODULE LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, file, flags])=>{
                 if ((file >>> 0) !== 0 || wholeAddress(name) === 0)
@@ -659,8 +650,7 @@ export function createModuleFunctions(host){
             },
         },
         LoadLibraryExW: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'HMODULE LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, file, flags])=>{
                 if ((file >>> 0) !== 0 || wholeAddress(name) === 0)
@@ -673,8 +663,6 @@ export function createModuleFunctions(host){
 
         /**
          * BOOL SetDllDirectoryA/W(LPCSTR lpPathName) and
-         * DWORD GetDllDirectoryA/W(DWORD nBufferLength, LPSTR lpBuffer)
-         *
          * The directory LoadLibrary looks in for a bare name (`load`); NULL
          * puts the default search back. Getting it answers as the path calls
          * do: the length without the terminator when it fits, the size
@@ -682,7 +670,7 @@ export function createModuleFunctions(host){
          * set.
          */
         SetDllDirectoryA: {
-            argBytes: 4,
+            sig: 'BOOL SetDllDirectoryA(LPCSTR lpPathName)',
             /** @param {number[]} args */
             handler: ([path])=>{
                 dllDirectory = (path >>> 0) === 0 ? null : guest.cstr(wholeAddress(path),
@@ -691,8 +679,6 @@ export function createModuleFunctions(host){
             },
         },
         /**
-         * BOOL SetDefaultDllDirectories(DWORD DirectoryFlags)
-         *
          * Narrows where LoadLibrary looks to the flags' directories, which a
          * program sets once at its start to keep its own directory and the
          * current one out of the search: every load that names no
@@ -700,7 +686,7 @@ export function createModuleFunctions(host){
          * these. A flag outside the documented set is ERROR_INVALID_PARAMETER.
          */
         SetDefaultDllDirectories: {
-            argBytes: 4,
+            sig: 'BOOL SetDefaultDllDirectories(DWORD DirectoryFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 if ((flags >>> 0) === 0 || ((flags >>> 0) & ~DEFAULT_DLL_DIRECTORIES) !== 0)
@@ -713,14 +699,12 @@ export function createModuleFunctions(host){
             },
         },
         /**
-         * DLL_DIRECTORY_COOKIE AddDllDirectory(PCWSTR NewDirectory)
-         *
          * A directory searched for a bare name after the default search (and
          * after SetDllDirectory's), until RemoveDllDirectory takes it out; a
          * path that is not absolute is ERROR_INVALID_PARAMETER and no cookie.
          */
         AddDllDirectory: {
-            argBytes: 4,
+            sig: 'DLL_DIRECTORY_COOKIE AddDllDirectory(PCWSTR NewDirectory)',
             /** @param {number[]} args */
             handler: ([path])=>{
                 const directory = wholeAddress(path) === 0 ? ''
@@ -737,9 +721,9 @@ export function createModuleFunctions(host){
             },
         },
 
-        /** BOOL RemoveDllDirectory(DLL_DIRECTORY_COOKIE Cookie): a cookie never handed out refused. */
+        /** A cookie never handed out refused. */
         RemoveDllDirectory: {
-            argBytes: 4,
+            sig: 'BOOL RemoveDllDirectory(DLL_DIRECTORY_COOKIE Cookie)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
                 if (!userDirectories.delete(cookie >>> 0))
@@ -752,7 +736,7 @@ export function createModuleFunctions(host){
         },
 
         SetDllDirectoryW: {
-            argBytes: 4,
+            sig: 'BOOL SetDllDirectoryW(LPCSTR lpPathName)',
             /** @param {number[]} args */
             handler: ([path])=>{
                 dllDirectory = (path >>> 0) === 0 ? null
@@ -761,32 +745,31 @@ export function createModuleFunctions(host){
             },
         },
         GetDllDirectoryA: {
-            argBytes: 8,
+            sig: 'DWORD GetDllDirectoryA(DWORD nBufferLength, LPSTR lpBuffer)',
             /** @param {number[]} args */
             handler: ([size, buffer])=>getDllDirectory(size >>> 0, wholeAddress(buffer), false),
         },
         GetDllDirectoryW: {
-            argBytes: 8,
+            sig: 'DWORD GetDllDirectoryW(DWORD nBufferLength, LPSTR lpBuffer)',
             /** @param {number[]} args */
             handler: ([size, buffer])=>getDllDirectory(size >>> 0, wholeAddress(buffer), true),
         },
 
-        /** BOOL FreeLibrary(HMODULE hLibModule) */
         FreeLibrary: {
-            argBytes: 4,
+            sig: 'BOOL FreeLibrary(HMODULE hLibModule)',
             /** @param {number[]} args */
             handler: ([handle])=>freeLibrary(handle),
         },
 
         /**
-         * VOID FreeLibraryAndExitThread(HMODULE hLibModule, DWORD dwExitCode) --
+         * -
          * does not return
          *
          * What a thread running a library's code calls to unload that library
          * and end itself, which it could not do in two calls.
          */
         FreeLibraryAndExitThread: {
-            argBytes: 8,
+            sig: 'VOID FreeLibraryAndExitThread(HMODULE hLibModule, DWORD dwExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 // Held before anything can wait: once the library's DllMain
@@ -811,8 +794,6 @@ export function createModuleFunctions(host){
         },
 
         /**
-         * BOOL DisableThreadLibraryCalls(HMODULE hLibModule)
-         *
          * A library saying it does not want DLL_THREAD_ATTACH and
          * DLL_THREAD_DETACH for every thread that comes and goes: from now on
          * neither its entry point nor its TLS callbacks hear of a thread. Asked
@@ -822,7 +803,7 @@ export function createModuleFunctions(host){
          * optimisation" for it (decisions.md).
          */
         DisableThreadLibraryCalls: {
-            argBytes: 4,
+            sig: 'BOOL DisableThreadLibraryCalls(HMODULE hLibModule)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const module = host.byBase(wholeAddress(handle));
@@ -837,25 +818,24 @@ export function createModuleFunctions(host){
         },
 
         /**
-         * FARPROC DelayLoadFailureHook(LPCSTR pszDllName, LPCSTR pszProcName)
-         *
          * The failure hook a library's delay-load helper may call when a
          * delay-loaded library or function is not there. NULL offers no
          * stand-in, and the helper raises its delay-load exception as it would
          * with no hook.
          */
-        DelayLoadFailureHook: { returns: 'pointer', argBytes: 8, handler: ()=>0 },
+        DelayLoadFailureHook: {
+            sig: 'FARPROC DelayLoadFailureHook(LPCSTR pszDllName, '
+                + 'LPCSTR pszProcName)',
+            handler: ()=>0,
+        },
 
         /**
-         * FARPROC GetProcAddress(HMODULE hModule, LPCSTR lpProcName)
-         *
          * The address is the export's own trampoline inside the module, the
          * same one its import table entry was bound to -- so a program that
          * compares the two finds them equal, as it does on Windows.
          */
         GetProcAddress: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'FARPROC GetProcAddress(HMODULE hModule, LPCSTR lpProcName)',
             /** @param {number[]} args */
             handler: ([handle, name])=>{
                 // No module is the program's own, as GetModuleHandle(NULL)
@@ -892,38 +872,32 @@ export function createModuleFunctions(host){
             },
         },
 
-        /** HMODULE LoadLibraryW(LPCWSTR lpLibFileName) */
         LoadLibraryW: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HMODULE LoadLibraryW(LPCWSTR lpLibFileName)',
             /** @param {number[]} args */
             handler: ([name])=>(wholeAddress(name) === 0 ? noName()
                 : load(guest.wstr(wholeAddress(name), MAX_NAME * 2))),
         },
 
         /**
-         * DWORD GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize)
-         *
          * The same path as the ANSI form, written wide. A C runtime asks for its
          * own module path early and compares it with what it finds elsewhere, so
          * the two spellings must name one file.
          */
         GetModuleFileNameW: {
-            argBytes: 12,
+            sig: 'DWORD GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([handle, buffer, size])=>moduleFileName(handle, buffer, size, true),
         },
 
         /**
-         * BOOL K32GetModuleInformation(HANDLE hProcess, HMODULE hModule,
-         *     LPMODULEINFO lpmodinfo, DWORD cb)
-         *
          * psapi's GetModuleInformation as kernel32 exports it: where a module
          * of this process is mapped, the size of its image and where it starts,
          * read from its own headers -- a NULL handle is the program's.
          */
         K32GetModuleInformation: {
-            argBytes: 16,
+            sig: 'BOOL K32GetModuleInformation(HANDLE hProcess, HMODULE hModule, '
+                + 'LPMODULEINFO lpmodinfo, DWORD cb)',
             /** @param {number[]} args */
             handler: ([, handle, info, size])=>{
                 const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
@@ -952,28 +926,24 @@ export function createModuleFunctions(host){
         },
 
         /**
-         * BOOL K32EnumProcessModules(HANDLE hProcess, HMODULE *lphModule, DWORD cb,
-         *     LPDWORD lpcbNeeded)
-         *
          * psapi's EnumProcessModules: as many module handles as fit in `cb`
          * bytes, the image first, and in `lpcbNeeded` the bytes all of them
          * take -- a caller sizes its array from a first call that fits none.
          */
         K32EnumProcessModules: {
-            argBytes: 16,
+            sig: 'BOOL K32EnumProcessModules(HANDLE hProcess, HMODULE *lphModule, DWORD cb, '
+                + 'LPDWORD lpcbNeeded)',
             /** @param {number[]} args */
             handler: ([, handles, size, needed])=>enumModules(handles, size, needed),
         },
 
         /**
-         * BOOL K32EnumProcessModulesEx(HANDLE hProcess, HMODULE *lphModule, DWORD cb,
-         *     LPDWORD lpcbNeeded, DWORD dwFilterFlag)
-         *
          * The same, filtered to the 32- or 64-bit modules: every module of a process
          * is of its own width here, so the filter keeps them all.
          */
         K32EnumProcessModulesEx: {
-            argBytes: 20,
+            sig: 'BOOL K32EnumProcessModulesEx(HANDLE hProcess, HMODULE *lphModule, DWORD cb, '
+                + 'LPDWORD lpcbNeeded, DWORD dwFilterFlag)',
             /** @param {number[]} args */
             handler: ([, handles, size, needed])=>enumModules(handles, size, needed),
         },
@@ -984,12 +954,14 @@ export function createModuleFunctions(host){
          *     asked about a process, which here is always this one.
          */
         K32GetModuleFileNameExA: {
-            argBytes: 16,
+            sig: 'DWORD K32GetModuleFileNameExA(HANDLE hProcess, HMODULE hModule, '
+                + 'LPSTR lpFilename, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, false, false),
         },
         K32GetModuleFileNameExW: {
-            argBytes: 16,
+            sig: 'DWORD K32GetModuleFileNameExW(HANDLE hProcess, HMODULE hModule, '
+                + 'LPSTR lpFilename, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, true, false),
         },
@@ -1000,22 +972,29 @@ export function createModuleFunctions(host){
          *     of a module's path, without its directory.
          */
         K32GetModuleBaseNameA: {
-            argBytes: 16,
+            sig: 'DWORD K32GetModuleBaseNameA(HANDLE hProcess, HMODULE hModule, '
+                + 'LPSTR lpBaseName, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, false, true),
         },
         K32GetModuleBaseNameW: {
-            argBytes: 16,
+            sig: 'DWORD K32GetModuleBaseNameW(HANDLE hProcess, HMODULE hModule, '
+                + 'LPSTR lpBaseName, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, true, true),
         },
 
-        K32GetMappedFileNameA: mappedFileName(false),
-        K32GetMappedFileNameW: mappedFileName(true),
+        K32GetMappedFileNameA: signed(
+            'DWORD K32GetMappedFileNameA(HANDLE hProcess, '
+                + 'LPVOID lpv, LPSTR/LPWSTR lpFilename, DWORD nSize)',
+            mappedFileName(false)),
+        K32GetMappedFileNameW: signed(
+            'DWORD K32GetMappedFileNameW(HANDLE hProcess, '
+                + 'LPVOID lpv, LPSTR/LPWSTR lpFilename, DWORD nSize)',
+            mappedFileName(true)),
 
-        /** DWORD GetModuleFileNameA(HMODULE hModule, LPSTR lpFilename, DWORD nSize) */
         GetModuleFileNameA: {
-            argBytes: 12,
+            sig: 'DWORD GetModuleFileNameA(HMODULE hModule, LPSTR lpFilename, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([handle, buffer, size])=>moduleFileName(handle, buffer, size, false),
         },

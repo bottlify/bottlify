@@ -792,58 +792,42 @@ export function createProfileFunctions(host){
     const WIN_INI = `${WINDOWS_DIRECTORY}\\win.ini`;
 
     return {
-        /**
-         * DWORD GetPrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName,
-         *   LPCSTR lpDefault, LPSTR lpReturnedString, DWORD nSize, LPCSTR lpFileName)
-         */
         GetPrivateProfileStringA: {
-            argBytes: 24,
+            sig: 'DWORD GetPrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, '
+                + 'LPCSTR lpDefault, LPSTR lpReturnedString, DWORD nSize, LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, key, fallback, buffer, size, file])=>
                 profileString(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME),
                     text(fallback, MAX_VALUE), buffer, size),
         },
 
-        /**
-         * DWORD GetPrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName,
-         *   LPCWSTR lpDefault, LPWSTR lpReturnedString, DWORD nSize, LPCWSTR lpFileName)
-         *
-         * The A form in UTF-16, nSize and the answer counted in characters.
-         */
+        /** The A form in UTF-16, nSize and the answer counted in characters. */
         GetPrivateProfileStringW: {
-            argBytes: 24,
+            sig: 'DWORD GetPrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, '
+                + 'LPCWSTR lpDefault, LPWSTR lpReturnedString, DWORD nSize, LPCWSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, key, fallback, buffer, size, file])=>
                 profileString(widePathOf(file), wideText(section, MAX_NAME),
                     wideText(key, MAX_NAME), wideText(fallback, MAX_VALUE), buffer, size, true),
         },
 
-        /**
-         * UINT GetPrivateProfileIntA(LPCSTR lpAppName, LPCSTR lpKeyName,
-         *   INT nDefault, LPCSTR lpFileName)
-         */
         GetPrivateProfileIntA: {
-            argBytes: 16,
+            sig: 'UINT GetPrivateProfileIntA(LPCSTR lpAppName, LPCSTR lpKeyName, INT nDefault, '
+                + 'LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, key, fallback, file])=>
                 profileInt(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME), fallback),
         },
 
-        /**
-         * UINT GetPrivateProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName,
-         *   INT nDefault, LPCWSTR lpFileName)
-         */
         GetPrivateProfileIntW: {
-            argBytes: 16,
+            sig: 'UINT GetPrivateProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault, '
+                + 'LPCWSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, key, fallback, file])=>profileInt(widePathOf(file),
                 wideText(section, MAX_NAME), wideText(key, MAX_NAME), fallback),
         },
 
         /**
-         * DWORD GetPrivateProfileSectionA(LPCSTR lpAppName, LPSTR lpReturnedString,
-         *   DWORD nSize, LPCSTR lpFileName)
-         *
          * Every line of the section as it stands in the file, in one
          * NUL-separated list -- the shape a caller walks with the same loop
          * it walks the key list with. A line with no `=` is one of them: an
@@ -851,14 +835,17 @@ export function createProfileFunctions(host){
          * Blank lines and comments are not.
          */
         GetPrivateProfileSectionA: {
-            argBytes: 16,
+            sig: 'DWORD GetPrivateProfileSectionA(LPCSTR lpAppName, LPSTR lpReturnedString, '
+                + 'DWORD nSize, LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, buffer, size, file])=>
                 readSection(pathOf(file), text(section, MAX_NAME), buffer, size),
         },
 
-        /** DWORD GetPrivateProfileSectionW(...): GetPrivateProfileSectionA in UTF-16 */
+        /** GetPrivateProfileSectionA in UTF-16 */
         GetPrivateProfileSectionW: {
+            sig: 'DWORD GetPrivateProfileSectionW(LPCSTR lpAppName, LPSTR lpReturnedString, '
+                + 'DWORD nSize, LPCSTR lpFileName)',
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([section, buffer, size, file])=>
@@ -866,37 +853,36 @@ export function createProfileFunctions(host){
         },
 
         /**
-         * DWORD GetPrivateProfileSectionNamesA(LPSTR lpszReturnBuffer,
-         *   DWORD nSize, LPCSTR lpFileName)
-         *
          * The list a NULL section name gives GetPrivateProfileString, under
          * its own name.
          */
         GetPrivateProfileSectionNamesA: {
-            argBytes: 12,
+            sig: 'DWORD GetPrivateProfileSectionNamesA(LPSTR lpszReturnBuffer, DWORD nSize, '
+                + 'LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([buffer, size, file])=>sectionNames(pathOf(file), buffer, size),
         },
 
-        /** DWORD GetPrivateProfileSectionNamesW(...): GetPrivateProfileSectionNamesA in UTF-16 */
+        /** GetPrivateProfileSectionNamesA in UTF-16 */
         GetPrivateProfileSectionNamesW: {
+            sig: 'DWORD GetPrivateProfileSectionNamesW(LPSTR lpszReturnBuffer, DWORD nSize, '
+                + 'LPCSTR lpFileName)',
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([buffer, size, file])=>sectionNames(widePathOf(file), buffer, size, true),
         },
 
-        /**
-         * BOOL WritePrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName,
-         *   LPCSTR lpString, LPCSTR lpFileName)
-         */
         WritePrivateProfileStringA: {
-            argBytes: 16,
+            sig: 'BOOL WritePrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, '
+                + 'LPCSTR lpString, LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, key, value, file])=>put(pathOf(file), section, key, value),
         },
 
-        /** BOOL WritePrivateProfileStringW(...): WritePrivateProfileStringA in UTF-16 */
+        /** WritePrivateProfileStringA in UTF-16 */
         WritePrivateProfileStringW: {
+            sig: 'BOOL WritePrivateProfileStringW(LPCSTR lpAppName, LPCSTR lpKeyName, '
+                + 'LPCSTR lpString, LPCSTR lpFileName)',
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([section, key, value, file])=>putText(widePathOf(file),
@@ -904,22 +890,22 @@ export function createProfileFunctions(host){
         },
 
         /**
-         * BOOL WritePrivateProfileSectionA(LPCSTR lpAppName, LPCSTR lpString,
-         *   LPCSTR lpFileName)
-         *
          * The section's lines replaced by the list given, NUL-separated and
          * ended by an empty string, in the order given; a section not there is
          * added at the end, and a NULL list removes it.
          */
         WritePrivateProfileSectionA: {
-            argBytes: 12,
+            sig: 'BOOL WritePrivateProfileSectionA(LPCSTR lpAppName, LPCSTR lpString, '
+                + 'LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: ([section, list, file])=>
                 writeSection(pathOf(file), text(section, MAX_NAME), entriesOf(list, false)),
         },
 
-        /** BOOL WritePrivateProfileSectionW(...): WritePrivateProfileSectionA in UTF-16 */
+        /** WritePrivateProfileSectionA in UTF-16 */
         WritePrivateProfileSectionW: {
+            sig: 'BOOL WritePrivateProfileSectionW(LPCSTR lpAppName, LPCSTR lpString, '
+                + 'LPCSTR lpFileName)',
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([section, list, file])=>
@@ -927,15 +913,13 @@ export function createProfileFunctions(host){
         },
 
         /**
-         * BOOL GetPrivateProfileStructA(LPCSTR lpszSection, LPCSTR lpszKey,
-         *   LPVOID lpStruct, UINT uSizeStruct, LPCSTR szFile)
-         *
          * Only a value of exactly the size asked, with its checksum right,
          * is read back: anything else is a different structure or a damaged
          * one, and a caller given part of it would take it for the whole.
          */
         GetPrivateProfileStructA: {
-            argBytes: 20,
+            sig: 'BOOL GetPrivateProfileStructA(LPCSTR lpszSection, LPCSTR lpszKey, '
+                + 'LPVOID lpStruct, UINT uSizeStruct, LPCSTR szFile)',
             /** @param {number[]} args */
             handler: ([section, key, buffer, size, file])=>{
                 const wanted = { section: text(section, MAX_NAME), key: text(key, MAX_NAME) };
@@ -972,14 +956,10 @@ export function createProfileFunctions(host){
             },
         },
 
-        /**
-         * BOOL WritePrivateProfileStructA(LPCSTR lpszSection, LPCSTR lpszKey,
-         *   LPVOID lpStruct, UINT uSizeStruct, LPCSTR szFile)
-         *
-         * A NULL structure removes the key, as a NULL string does.
-         */
+        /** A NULL structure removes the key, as a NULL string does. */
         WritePrivateProfileStructA: {
-            argBytes: 20,
+            sig: 'BOOL WritePrivateProfileStructA(LPCSTR lpszSection, LPCSTR lpszKey, '
+                + 'LPVOID lpStruct, UINT uSizeStruct, LPCSTR szFile)',
             /** @param {number[]} args */
             handler: ([section, key, structure, size, file])=>{
                 if (wholeAddress(structure) === 0)
@@ -991,49 +971,38 @@ export function createProfileFunctions(host){
             },
         },
 
-        /**
-         * DWORD GetProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName,
-         *   LPCSTR lpDefault, LPSTR lpReturnedString, DWORD nSize)
-         * UINT GetProfileIntA(LPCSTR lpAppName, LPCSTR lpKeyName, INT nDefault)
-         * BOOL WriteProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, LPCSTR lpString)
-         *
-         * win.ini: a private profile whose name is fixed.
-         */
+        /** win.ini: a private profile whose name is fixed. */
         GetProfileStringA: {
-            argBytes: 20,
+            sig: 'DWORD GetProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, LPCSTR lpDefault, '
+                + 'LPSTR lpReturnedString, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([section, key, fallback, buffer, size])=>profileString(WIN_INI,
                 text(section, MAX_NAME), text(key, MAX_NAME), text(fallback, MAX_VALUE),
                 buffer, size),
         },
-        /**
-         * DWORD GetProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName,
-         *   LPCWSTR lpDefault, LPWSTR lpReturnedString, DWORD nSize)
-         *
-         * The A form in UTF-16, nSize and the answer counted in characters.
-         */
+        /** The A form in UTF-16, nSize and the answer counted in characters. */
         GetProfileStringW: {
-            argBytes: 20,
+            sig: 'DWORD GetProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, '
+                + 'LPCWSTR lpDefault, LPWSTR lpReturnedString, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([section, key, fallback, buffer, size])=>profileString(WIN_INI,
                 wideText(section, MAX_NAME), wideText(key, MAX_NAME),
                 wideText(fallback, MAX_VALUE), buffer, size, true),
         },
         GetProfileIntA: {
-            argBytes: 12,
+            sig: 'UINT GetProfileIntA(LPCSTR lpAppName, LPCSTR lpKeyName, INT nDefault)',
             /** @param {number[]} args */
             handler: ([section, key, fallback])=>
                 profileInt(WIN_INI, text(section, MAX_NAME), text(key, MAX_NAME), fallback),
         },
-        /** UINT GetProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault) */
         GetProfileIntW: {
-            argBytes: 12,
+            sig: 'UINT GetProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault)',
             /** @param {number[]} args */
             handler: ([section, key, fallback])=>
                 profileInt(WIN_INI, wideText(section, MAX_NAME), wideText(key, MAX_NAME), fallback),
         },
         WriteProfileStringA: {
-            argBytes: 12,
+            sig: 'BOOL WriteProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, LPCSTR lpString)',
             /** @param {number[]} args */
             handler: ([section, key, value])=>put(WIN_INI, section, key, value),
         },
@@ -1044,13 +1013,13 @@ export function createProfileFunctions(host){
          * the wide forms counting characters.
          */
         GetProfileSectionA: {
-            argBytes: 12,
+            sig: 'DWORD GetProfileSectionA(LPCSTR lpAppName, LPSTR lpReturnedString, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([section, buffer, size])=>
                 readSection(WIN_INI, text(section, MAX_NAME), buffer, size),
         },
         GetProfileSectionW: {
-            argBytes: 12,
+            sig: 'DWORD GetProfileSectionW(LPCSTR lpAppName, LPSTR lpReturnedString, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([section, buffer, size])=>
                 readSection(WIN_INI, wideText(section, MAX_NAME), buffer, size, true),
@@ -1067,9 +1036,8 @@ export function createProfileFunctions(host){
             handler: ([section, list])=>
                 writeSection(WIN_INI, wideText(section, MAX_NAME), entriesOf(list, true)),
         },
-        /** BOOL WriteProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpString) */
         WriteProfileStringW: {
-            argBytes: 12,
+            sig: 'BOOL WriteProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpString)',
             /** @param {number[]} args */
             handler: ([section, key, value])=>putText(WIN_INI, wideText(section, MAX_NAME),
                 wideText(key, MAX_NAME), wideText(value, MAX_VALUE)),

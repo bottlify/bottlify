@@ -25,6 +25,7 @@ import { guestEntry } from './guest-code.js';
 import { COMPILED } from './inguest.x86.js';
 import { unitsAt } from './widetext.js';
 import { wholeAddress } from '../common/pointers.js';
+import { argBytesOf, signed as signedSpec } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} SecureHost
@@ -431,113 +432,146 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
      * every refusal the handler's, as the call came.
      *
      * @param {keyof typeof COMPILED & keyof typeof inGuest} name
-     * @param {{ argBytes: number, handler: (args: number[]) => number }} fallback
+     * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} fallback
      */
     const inGuestWith = (name, fallback)=>(guestCode
         ? guestEntry(/** @type {Function} */ (inGuest[name]), COMPILED[name], host,
-            { argBytes: fallback.argBytes, handler: fallback.handler })
+            { argBytes: argBytesOf(fallback), handler: fallback.handler })
         : { convention: 'cdecl', ...fallback });
 
     return {
-        strcpy_s: inGuestWith('strcpy_s', copy(1)),
-        wcscpy_s: inGuestWith('wcscpy_s', copy(2)),
-        strcat_s: inGuestWith('strcat_s', append(1)),
-        wcscat_s: inGuestWith('wcscat_s', append(2)),
-        strncpy_s: inGuestWith('strncpy_s', copyCounted(1)),
-        wcsncpy_s: inGuestWith('wcsncpy_s', copyCounted(2)),
-        strncat_s: inGuestWith('strncat_s', appendCounted(1)),
-        wcsncat_s: inGuestWith('wcsncat_s', appendCounted(2)),
+        strcpy_s: signedSpec(
+            'errno_t strcpy_s(char *dst, size_t size, const char *src)',
+            inGuestWith('strcpy_s', copy(1))),
+        wcscpy_s: signedSpec(
+            'errno_t wcscpy_s(wchar_t *destination, size_t size, '
+                + 'const wchar_t *source)',
+            inGuestWith('wcscpy_s', copy(2))),
+        strcat_s: signedSpec(
+            'errno_t strcat_s(char *dst, size_t size, const char *src)',
+            inGuestWith('strcat_s', append(1))),
+        wcscat_s: signedSpec(
+            'errno_t wcscat_s(wchar_t *destination, size_t size, '
+                + 'const wchar_t *source)',
+            inGuestWith('wcscat_s', append(2))),
+        strncpy_s: signedSpec(
+            'errno_t strncpy_s(char *dst, size_t size, const char *src, '
+                + 'size_t count)',
+            inGuestWith('strncpy_s', copyCounted(1))),
+        wcsncpy_s: signedSpec(
+            'errno_t wcsncpy_s(wchar_t *destination, size_t size, '
+                + 'const wchar_t *source, size_t count)',
+            inGuestWith('wcsncpy_s', copyCounted(2))),
+        strncat_s: signedSpec(
+            'errno_t strncat_s(char *dst, size_t size, const char *src, '
+                + 'size_t count)',
+            inGuestWith('strncat_s', appendCounted(1))),
+        wcsncat_s: signedSpec(
+            'errno_t wcsncat_s(wchar_t *destination, size_t size, '
+                + 'const wchar_t *source, size_t count)',
+            inGuestWith('wcsncat_s', appendCounted(2))),
         /** size_t strnlen(const char *str, size_t max) and wcsnlen -- in the guest */
-        strnlen: { ...guestEntry(inGuest.strnlen, COMPILED.strnlen, host) },
-        wcsnlen: guestEntry(inGuest.wcsnlen, COMPILED.wcsnlen, host),
+        strnlen: {
+            sig: 'size_t strnlen(const char *str, size_t max)',
+            ...guestEntry(inGuest.strnlen, COMPILED.strnlen, host),
+        },
+        wcsnlen: signedSpec(
+            'size_t wcsnlen(const wchar_t *text, size_t most)',
+            guestEntry(inGuest.wcsnlen, COMPILED.wcsnlen, host)),
 
         /**
-         * errno_t memcpy_s(void *dst, size_t size, const void *src, size_t count)
-         *
          * Nothing to copy is no error, whatever the pointers; no source, or
          * more than the destination holds, zeroes the whole destination.
          */
-        memcpy_s: inGuestWith('memcpy_s', {
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: ([destination, size, source, count])=>{
-                const room = size >>> 0;
-                const length = count >>> 0;
-                if (length === 0)
-                {
-                    return 0;
-                }
-                if (wholeAddress(destination) === 0)
-                {
-                    return fail(EINVAL);
-                }
-                if (wholeAddress(source) === 0 || length > room)
-                {
+        memcpy_s: signedSpec(
+            'errno_t memcpy_s(void *dst, size_t size, const void *src, '
+                + 'size_t count)',
+            inGuestWith('memcpy_s', {
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: ([destination, size, source, count])=>{
+                    const room = size >>> 0;
+                    const length = count >>> 0;
+                    if (length === 0)
+                    {
+                        return 0;
+                    }
+                    if (wholeAddress(destination) === 0)
+                    {
+                        return fail(EINVAL);
+                    }
+                    if (wholeAddress(source) === 0 || length > room)
+                    {
                     // The room is the program's: zeroed a chunk at a time, no
                     // buffer of it made on the host.
-                    guest.fill(wholeAddress(destination), 0, room);
-                    return fail(wholeAddress(source) === 0 ? EINVAL : ERANGE);
-                }
-                guest.setMade(wholeAddress(destination), length, (chunk, offset)=>
-                    void guest.snapshot(wholeAddress(source) + offset, chunk.length, chunk));
-                return 0;
-            },
-        }),
-
-        /**
-         * errno_t memmove_s(void *dst, size_t size, const void *src, size_t count)
-         *
-         * memcpy_s's refusals, the destination left as it was.
-         */
-        memmove_s: inGuestWith('memmove_s', {
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: ([destination, size, source, count])=>{
-                const length = count >>> 0;
-                if (length === 0)
-                {
+                        guest.fill(wholeAddress(destination), 0, room);
+                        return fail(wholeAddress(source) === 0 ? EINVAL : ERANGE);
+                    }
+                    guest.setMade(wholeAddress(destination), length, (chunk, offset)=>
+                        void guest.snapshot(wholeAddress(source) + offset, chunk.length, chunk));
                     return 0;
-                }
-                if (wholeAddress(destination) === 0 || wholeAddress(source) === 0)
-                {
-                    return fail(EINVAL);
-                }
-                if (length > (size >>> 0))
-                {
-                    return fail(ERANGE);
-                }
-                guest.copy(wholeAddress(destination), wholeAddress(source), length);
-                return 0;
-            },
-        }),
+                },
+            })),
 
-        /** errno_t _strlwr_s(char *str, size_t size) */
-        _strlwr_s: fold(1, LOWER),
-        /** errno_t _strupr_s(char *str, size_t size) */
-        _strupr_s: fold(1, UPPER),
-        /** errno_t _wcslwr_s(wchar_t *str, size_t size) */
-        _wcslwr_s: fold(2, LOWER),
-        /** errno_t _wcsupr_s(wchar_t *str, size_t size) */
-        _wcsupr_s: fold(2, UPPER),
+        /** memcpy_s's refusals, the destination left as it was. */
+        memmove_s: signedSpec(
+            'errno_t memmove_s(void *dst, size_t size, const void *src, '
+                + 'size_t count)',
+            inGuestWith('memmove_s', {
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: ([destination, size, source, count])=>{
+                    const length = count >>> 0;
+                    if (length === 0)
+                    {
+                        return 0;
+                    }
+                    if (wholeAddress(destination) === 0 || wholeAddress(source) === 0)
+                    {
+                        return fail(EINVAL);
+                    }
+                    if (length > (size >>> 0))
+                    {
+                        return fail(ERANGE);
+                    }
+                    guest.copy(wholeAddress(destination), wholeAddress(source), length);
+                    return 0;
+                },
+            })),
 
-        /** errno_t _strnset_s(char *str, size_t size, int c, size_t count) */
-        _strnset_s: set(1, true),
-        /** errno_t _wcsnset_s(wchar_t *str, size_t size, wchar_t c, size_t count) */
-        _wcsnset_s: set(2, true),
-        /** errno_t _strset_s(char *str, size_t size, int c) */
-        _strset_s: set(1, false),
-        /** errno_t _wcsset_s(wchar_t *str, size_t size, wchar_t c) */
-        _wcsset_s: set(2, false),
+        _strlwr_s: signedSpec('errno_t _strlwr_s(char *str, size_t size)', fold(1, LOWER)),
+        _strupr_s: signedSpec('errno_t _strupr_s(char *str, size_t size)', fold(1, UPPER)),
+        _wcslwr_s: signedSpec('errno_t _wcslwr_s(wchar_t *str, size_t size)', fold(2, LOWER)),
+        _wcsupr_s: signedSpec('errno_t _wcsupr_s(wchar_t *str, size_t size)', fold(2, UPPER)),
 
-        /** errno_t _itoa_s(int value, char *buffer, size_t size, int radix) */
-        _itoa_s: toText(1, true),
-        /** errno_t _ltoa_s(long value, char *buffer, size_t size, int radix) */
-        _ltoa_s: toText(1, true),
-        /** errno_t _ultoa_s(unsigned long value, char *buffer, size_t size, int radix) */
-        _ultoa_s: toText(1, false),
-        /** errno_t _i64toa_s(__int64 value, char *buffer, size_t size, int radix) */
-        _i64toa_s: toText(2, true),
-        /** errno_t _ui64toa_s(unsigned __int64 value, char *buffer, size_t size, int radix) */
-        _ui64toa_s: toText(2, false),
+        _strnset_s: signedSpec(
+            'errno_t _strnset_s(char *str, size_t size, int c, size_t count)',
+            set(1, true)),
+        _wcsnset_s: signedSpec(
+            'errno_t _wcsnset_s(wchar_t *str, size_t size, wchar_t c, '
+                + 'size_t count)',
+            set(2, true)),
+        _strset_s: signedSpec('errno_t _strset_s(char *str, size_t size, int c)', set(1, false)),
+        _wcsset_s: signedSpec('errno_t _wcsset_s(wchar_t *str, size_t size, wchar_t c)', set(2,
+            false)),
+
+        _itoa_s: signedSpec(
+            'errno_t _itoa_s(int value, char *buffer, size_t size, int radix)',
+            toText(1, true)),
+        _ltoa_s: signedSpec(
+            'errno_t _ltoa_s(long value, char *buffer, size_t size, int radix)',
+            toText(1, true)),
+        _ultoa_s: signedSpec(
+            'errno_t _ultoa_s(unsigned long value, char *buffer, size_t size, '
+                + 'int radix)',
+            toText(1, false)),
+        _i64toa_s: signedSpec(
+            'errno_t _i64toa_s(__int64 value, char *buffer, size_t size, '
+                + 'int radix)',
+            toText(2, true)),
+        _ui64toa_s: signedSpec(
+            'errno_t _ui64toa_s(unsigned __int64 value, char *buffer, '
+                + 'size_t size, int radix)',
+            toText(2, false)),
     };
 }

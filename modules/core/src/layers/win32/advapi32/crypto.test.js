@@ -11,6 +11,7 @@ import { createCryptoFunctions } from './crypto.js';
 import { createHive } from './registry.js';
 import { createRegistryService } from './registry-service.js';
 import { IN_PLACE, externalGrowth } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /* The contract's numbers, restated here so a wrong constant in the module
  * cannot be hidden by the test importing it. */
@@ -370,7 +371,7 @@ test('SystemFunction036 fills its buffer from the generator CryptGenRandom draws
     const { fns, putBytes, getBytes } = setup();
     const zeros = new Uint8Array(32);
     putBytes(BUFFER, zeros);
-    assert.equal(fns.SystemFunction036.argBytes, 8);
+    assert.equal(argBytesOf(fns.SystemFunction036), 8);
     assert.equal(fns.SystemFunction036.handler([BUFFER, 32]), 1);
     assert.notEqual(hex(getBytes(BUFFER, 32)), hex(zeros));
     assert.equal(fns.SystemFunction036.handler([BUFFER, 0]), 1, 'nothing asked for');
@@ -453,7 +454,7 @@ test('an RSA public key verifies a real signature and rejects a tampered one', (
     assert.equal(state.lastError, NTE_BAD_SIGNATURE);
     assert.equal(fns.CryptVerifySignatureW.handler([hash, DATA, 64, pub, 0, 0]), 0);
     assert.equal(state.lastError, NTE_BAD_SIGNATURE);
-    assert.equal(fns.CryptVerifySignatureW.argBytes, 24);
+    assert.equal(argBytesOf(fns.CryptVerifySignatureW), 24);
 });
 
 test('a public key blob exports back the way it was imported', ()=>{
@@ -493,7 +494,7 @@ test('signing without a private key fails, and a bad blob is refused', ()=>{
     assert.equal(state.lastError, NTE_BAD_KEY, 'the wide form fails alike');
     assert.equal(fns.CryptSignHashW.handler([0x9999, 2, 0, 0, BUFFER, SIZE]), 0);
     assert.equal(state.lastError, ERROR_INVALID_PARAMETER);
-    assert.equal(fns.CryptSignHashW.argBytes, 24);
+    assert.equal(argBytesOf(fns.CryptSignHashW), 24);
 
     // An unknown blob type is refused outright.
     putBytes(BLOB, new Uint8Array([9, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));

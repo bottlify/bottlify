@@ -33,6 +33,7 @@ import { encodeAnsi } from './locale.js';
 import { msToFileTime } from './filetime.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -567,15 +568,13 @@ export function createDriveFunctions(host){
      */
     const volumeCalls = (read, encode)=>({
         /**
-         * BOOL DefineDosDevice(DWORD dwFlags, LPCTSTR lpDeviceName, LPCTSTR lpTargetPath)
-         *
          * A name for a path, as QueryDosDevice then reports it -- `\??\` in
          * front and its slashes turned unless the target is raw. What it
          * names is not routed to: a file opened through the new name is not
          * found, as the device's own link would not lead anywhere here.
          */
         DefineDosDevice: {
-            argBytes: 12,
+            sig: 'BOOL DefineDosDevice(DWORD dwFlags, LPCTSTR lpDeviceName, LPCTSTR lpTargetPath)',
             /** @param {number[]} args */
             handler: ([flags, name, target])=>{
                 if (wholeAddress(name) === 0)
@@ -618,14 +617,9 @@ export function createDriveFunctions(host){
             },
         },
 
-        /**
-         * HANDLE FindFirstVolume(LPTSTR lpszVolumeName, DWORD cchBufferLength)
-         * BOOL FindNextVolume(HANDLE hFindVolume, LPTSTR lpszVolumeName, DWORD cchBufferLength)
-         *
-         * Every volume's own name, one at a time, in the letters' order.
-         */
+        /** Every volume's own name, one at a time, in the letters' order. */
         FindFirstVolume: {
-            argBytes: 8,
+            sig: 'HANDLE FindFirstVolume(LPTSTR lpszVolumeName, DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([buffer, room])=>{
                 const [first, ...rest] = letters();
@@ -646,7 +640,8 @@ export function createDriveFunctions(host){
             },
         },
         FindNextVolume: {
-            argBytes: 12,
+            sig: 'BOOL FindNextVolume(HANDLE hFindVolume, LPTSTR lpszVolumeName, '
+                + 'DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([handle, buffer, room])=>{
                 const rest = volumeFinds.get(handle >>> 0);
@@ -671,16 +666,14 @@ export function createDriveFunctions(host){
         },
 
         /**
-         * BOOL GetVolumeNameForVolumeMountPoint(LPCTSTR lpszVolumeMountPoint,
-         *   LPTSTR lpszVolumeName, DWORD cchBufferLength)
-         *
          * A drive's root to the volume's own name. The point must end in a
          * separator; a folder that is no mount point, a drive that is not
          * there and a name DefineDosDevice made are each refused as Windows
          * refuses them.
          */
         GetVolumeNameForVolumeMountPoint: {
-            argBytes: 12,
+            sig: 'BOOL GetVolumeNameForVolumeMountPoint(LPCTSTR lpszVolumeMountPoint, '
+                + 'LPTSTR lpszVolumeName, DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([point, buffer, room])=>{
                 if ((room >>> 0) < VOLUME_NAME_LENGTH + 1)
@@ -723,14 +716,12 @@ export function createDriveFunctions(host){
         },
 
         /**
-         * BOOL GetVolumePathName(LPCTSTR lpszFileName, LPTSTR lpszVolumePathName,
-         *   DWORD cchBufferLength)
-         *
          * The mount point a path is on. A buffer one character short of it
          * takes it without its trailing separator.
          */
         GetVolumePathName: {
-            argBytes: 12,
+            sig: 'BOOL GetVolumePathName(LPCTSTR lpszFileName, LPTSTR lpszVolumePathName, '
+                + 'DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([name, buffer, room])=>{
                 const text = wholeAddress(name) === 0 ? '' : read(wholeAddress(name));
@@ -759,14 +750,12 @@ export function createDriveFunctions(host){
         },
 
         /**
-         * BOOL GetVolumePathNamesForVolumeName(LPCTSTR lpszVolumeName,
-         *   LPTCH lpszVolumePathNames, DWORD cchBufferLength, PDWORD lpcchReturnLength)
-         *
          * Where a volume is mounted, as a list ended by an empty string: its
          * drive's root, the only place anything is mounted here.
          */
         GetVolumePathNamesForVolumeName: {
-            argBytes: 16,
+            sig: 'BOOL GetVolumePathNamesForVolumeName(LPCTSTR lpszVolumeName, '
+                + 'LPTCH lpszVolumePathNames, DWORD cchBufferLength, PDWORD lpcchReturnLength)',
             /** @param {number[]} args */
             handler: ([name, buffer, room, needed])=>{
                 const text = wholeAddress(name) === 0 ? '' : read(wholeAddress(name));
@@ -989,7 +978,8 @@ export function createDriveFunctions(host){
      * its name takes what fits, the length still saying all of it.
      */
     const queryVolumeInformation = {
-        argBytes: 20,
+        sig: 'NTSTATUS NtQueryVolumeInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, '
+            + 'ULONG Length, FS_INFORMATION_CLASS)',
         /** @param {number[]} args */
         handler: ([handle, block, out, length, kind])=>{
             /** @param {number} status @param {number} information */
@@ -1190,35 +1180,79 @@ export function createDriveFunctions(host){
 
     return {
         // The volume calls, each in both widths (`volumeCalls`).
-        DefineDosDeviceA: ansiVolumes.DefineDosDevice,
-        DefineDosDeviceW: wideVolumes.DefineDosDevice,
-        FindFirstVolumeA: ansiVolumes.FindFirstVolume,
-        FindFirstVolumeW: wideVolumes.FindFirstVolume,
-        FindNextVolumeA: ansiVolumes.FindNextVolume,
-        FindNextVolumeW: wideVolumes.FindNextVolume,
-        GetVolumeNameForVolumeMountPointA: ansiVolumes.GetVolumeNameForVolumeMountPoint,
-        GetVolumeNameForVolumeMountPointW: wideVolumes.GetVolumeNameForVolumeMountPoint,
-        GetVolumePathNameA: ansiVolumes.GetVolumePathName,
-        GetVolumePathNameW: wideVolumes.GetVolumePathName,
-        GetVolumePathNamesForVolumeNameA: ansiVolumes.GetVolumePathNamesForVolumeName,
-        GetVolumePathNamesForVolumeNameW: wideVolumes.GetVolumePathNamesForVolumeName,
+        DefineDosDeviceA: signed(
+            'BOOL DefineDosDeviceA(DWORD dwFlags, '
+                + 'LPCTSTR lpDeviceName, LPCTSTR lpTargetPath)',
+            ansiVolumes.DefineDosDevice),
+        DefineDosDeviceW: signed(
+            'BOOL DefineDosDeviceW(DWORD dwFlags, '
+                + 'LPCTSTR lpDeviceName, LPCTSTR lpTargetPath)',
+            wideVolumes.DefineDosDevice),
+        FindFirstVolumeA: signed(
+            'HANDLE FindFirstVolumeA(LPTSTR lpszVolumeName, '
+                + 'DWORD cchBufferLength)',
+            ansiVolumes.FindFirstVolume),
+        FindFirstVolumeW: signed(
+            'HANDLE FindFirstVolumeW(LPTSTR lpszVolumeName, '
+                + 'DWORD cchBufferLength)',
+            wideVolumes.FindFirstVolume),
+        FindNextVolumeA: signed(
+            'BOOL FindNextVolumeA(HANDLE hFindVolume, '
+                + 'LPTSTR lpszVolumeName, DWORD cchBufferLength)',
+            ansiVolumes.FindNextVolume),
+        FindNextVolumeW: signed(
+            'BOOL FindNextVolumeW(HANDLE hFindVolume, '
+                + 'LPTSTR lpszVolumeName, DWORD cchBufferLength)',
+            wideVolumes.FindNextVolume),
+        GetVolumeNameForVolumeMountPointA: signed(
+            'BOOL GetVolumeNameForVolumeMountPointA(LPCTSTR lpszVolumeMountPoint, '
+                + 'LPTSTR lpszVolumeName, DWORD cchBufferLength)',
+            ansiVolumes.GetVolumeNameForVolumeMountPoint),
+        GetVolumeNameForVolumeMountPointW: signed(
+            'BOOL GetVolumeNameForVolumeMountPointW(LPCTSTR lpszVolumeMountPoint, '
+                + 'LPTSTR lpszVolumeName, DWORD cchBufferLength)',
+            wideVolumes.GetVolumeNameForVolumeMountPoint),
+        GetVolumePathNameA: signed(
+            'BOOL GetVolumePathNameA(LPCTSTR lpszFileName, '
+                + 'LPTSTR lpszVolumePathName, DWORD cchBufferLength)',
+            ansiVolumes.GetVolumePathName),
+        GetVolumePathNameW: signed(
+            'BOOL GetVolumePathNameW(LPCTSTR lpszFileName, '
+                + 'LPTSTR lpszVolumePathName, DWORD cchBufferLength)',
+            wideVolumes.GetVolumePathName),
+        GetVolumePathNamesForVolumeNameA: signed(
+            'BOOL GetVolumePathNamesForVolumeNameA(LPCTSTR lpszVolumeName, '
+                + 'LPTCH lpszVolumePathNames, DWORD cchBufferLength, PDWORD lpcchReturnLength)',
+            ansiVolumes.GetVolumePathNamesForVolumeName),
+        GetVolumePathNamesForVolumeNameW: signed(
+            'BOOL GetVolumePathNamesForVolumeNameW(LPCTSTR lpszVolumeName, '
+                + 'LPTCH lpszVolumePathNames, DWORD cchBufferLength, PDWORD lpcchReturnLength)',
+            wideVolumes.GetVolumePathNamesForVolumeName),
 
         /**
-         * BOOL SetVolumeMountPointA/W(LPCTSTR lpszVolumeMountPoint, LPCTSTR lpszVolumeName)
-         * BOOL DeleteVolumeMountPointA/W(LPCTSTR lpszVolumeMountPoint)
-         *
          * No folder is a mount point here: the volume keeps no reparse
          * points. Making one is refused as it is to a user without the right
          * to, and removing one finds none.
          */
-        SetVolumeMountPointA: mountRefused('SetVolumeMountPointA'),
-        SetVolumeMountPointW: mountRefused('SetVolumeMountPointW'),
-        DeleteVolumeMountPointA: { argBytes: 4, handler: notMountPoint },
-        DeleteVolumeMountPointW: { argBytes: 4, handler: notMountPoint },
+        SetVolumeMountPointA: signed(
+            'BOOL SetVolumeMountPointA(LPCTSTR lpszVolumeMountPoint, '
+                + 'LPCTSTR lpszVolumeName)',
+            mountRefused('SetVolumeMountPointA')),
+        SetVolumeMountPointW: signed(
+            'BOOL SetVolumeMountPointW(LPCTSTR lpszVolumeMountPoint, '
+                + 'LPCTSTR lpszVolumeName)',
+            mountRefused('SetVolumeMountPointW')),
+        DeleteVolumeMountPointA: {
+            sig: 'BOOL DeleteVolumeMountPointA(LPCTSTR lpszVolumeMountPoint)',
+            handler: notMountPoint,
+        },
+        DeleteVolumeMountPointW: {
+            sig: 'BOOL DeleteVolumeMountPointW(LPCTSTR lpszVolumeMountPoint)',
+            handler: notMountPoint,
+        },
 
-        /** BOOL FindVolumeClose(HANDLE hFindVolume) */
         FindVolumeClose: {
-            argBytes: 4,
+            sig: 'BOOL FindVolumeClose(HANDLE hFindVolume)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!volumeFinds.delete(handle >>> 0))
@@ -1230,22 +1264,24 @@ export function createDriveFunctions(host){
             },
         },
 
-        /** DWORD QueryDosDeviceA(LPCSTR lpDeviceName, LPSTR lpTargetPath, DWORD ucchMax) */
-        QueryDosDeviceA: queryDosDevice(address=>guest.cstr(address, WHOLE_NAME), encodeAnsi),
+        QueryDosDeviceA: signed(
+            'DWORD QueryDosDeviceA(LPCSTR lpDeviceName, '
+                + 'LPSTR lpTargetPath, DWORD ucchMax)',
+            queryDosDevice(address=>guest.cstr(address, WHOLE_NAME), encodeAnsi)),
 
-        /** DWORD QueryDosDeviceW(LPCWSTR lpDeviceName, LPWSTR lpTargetPath, DWORD ucchMax) */
-        QueryDosDeviceW: queryDosDevice(address=>guest.wstr(address, WHOLE_NAME * 2),
-            utf16),
+        QueryDosDeviceW: signed(
+            'DWORD QueryDosDeviceW(LPCWSTR lpDeviceName, '
+                + 'LPWSTR lpTargetPath, DWORD ucchMax)',
+            queryDosDevice(address=>guest.wstr(address, WHOLE_NAME * 2),
+                utf16)),
 
         /**
-         * DWORD GetLogicalDrives(VOID)
-         *
          * A bitmask where bit 0 is A: and bit 2 is C:. A caller walks it rather
          * than reading a list, so a letter missing here is a drive that does not
          * exist however well it answers elsewhere.
          */
         GetLogicalDrives: {
-            argBytes: 0,
+            sig: 'DWORD GetLogicalDrives(VOID)',
             handler: ()=>{
                 let mask = 0;
                 for (const letter of letters())
@@ -1256,86 +1292,95 @@ export function createDriveFunctions(host){
             },
         },
 
-        /** DWORD GetLogicalDriveStringsA(DWORD nBufferLength, LPSTR lpBuffer) */
-        GetLogicalDriveStringsA: driveStrings(encodeAnsi),
+        GetLogicalDriveStringsA: signed(
+            'DWORD GetLogicalDriveStringsA(DWORD nBufferLength, '
+                + 'LPSTR lpBuffer)',
+            driveStrings(encodeAnsi)),
 
-        /**
-         * DWORD GetLogicalDriveStringsW(DWORD nBufferLength, LPWSTR lpBuffer)
-         *
-         * The same block in wide characters; the sizes are in characters too.
-         */
-        GetLogicalDriveStringsW: driveStrings(utf16),
+        /** The same block in wide characters; the sizes are in characters too. */
+        GetLogicalDriveStringsW: signed(
+            'DWORD GetLogicalDriveStringsW(DWORD nBufferLength, '
+                + 'LPWSTR lpBuffer)',
+            driveStrings(utf16)),
 
-        /** UINT GetDriveTypeA(LPCSTR lpRootPathName) */
         GetDriveTypeA: {
-            argBytes: 4,
+            sig: 'UINT GetDriveTypeA(LPCSTR lpRootPathName)',
             /** @param {number[]} args */
             handler: ([path])=>driveType(
                 path === 0 ? null : guest.cstr(wholeAddress(path), WHOLE_NAME)),
         },
 
-        /** UINT GetDriveTypeW(LPCWSTR lpRootPathName) */
         GetDriveTypeW: {
-            argBytes: 4,
+            sig: 'UINT GetDriveTypeW(LPCWSTR lpRootPathName)',
             /** @param {number[]} args */
             handler: ([path])=>driveType(
                 path === 0 ? null : guest.wstr(wholeAddress(path), WHOLE_NAME * 2)),
         },
 
-        /**
-         * BOOL GetDiskFreeSpaceA(LPCSTR lpRootPathName, LPDWORD lpSectorsPerCluster,
-         *                        LPDWORD lpBytesPerSector, LPDWORD lpNumberOfFreeClusters,
-         *                        LPDWORD lpTotalNumberOfClusters)
-         */
-        GetDiskFreeSpaceA: diskFreeSpace(address=>guest.cstr(address, WHOLE_NAME)),
+        GetDiskFreeSpaceA: signed(
+            'BOOL GetDiskFreeSpaceA(LPCSTR lpRootPathName, '
+                + 'LPDWORD lpSectorsPerCluster, LPDWORD lpBytesPerSector, '
+                + 'LPDWORD lpNumberOfFreeClusters, LPDWORD lpTotalNumberOfClusters)',
+            diskFreeSpace(address=>guest.cstr(address, WHOLE_NAME))),
 
         /** GetDiskFreeSpaceW: the same answers, the root read in UTF-16. */
-        GetDiskFreeSpaceW: diskFreeSpace(address=>guest.wstr(address, WHOLE_NAME * 2)),
+        GetDiskFreeSpaceW: signed(
+            'BOOL GetDiskFreeSpaceW(LPCSTR lpRootPathName, '
+                + 'LPDWORD lpSectorsPerCluster, LPDWORD lpBytesPerSector, '
+                + 'LPDWORD lpNumberOfFreeClusters, LPDWORD lpTotalNumberOfClusters)',
+            diskFreeSpace(address=>guest.wstr(address, WHOLE_NAME * 2))),
 
         /**
-         * BOOL GetDiskFreeSpaceExA(LPCSTR lpDirectoryName,
-         *   PULARGE_INTEGER lpFreeBytesAvailableToCaller,
-         *   PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes)
-         *
          * The volume in bytes, whole -- the cluster call reports the same
          * volume clamped. There is one user and no quota, so what is free is
          * what the caller may have.
          */
-        GetDiskFreeSpaceExA: diskFreeSpaceEx(address=>guest.cstr(address, WHOLE_NAME)),
+        GetDiskFreeSpaceExA: signed(
+            'BOOL GetDiskFreeSpaceExA(LPCSTR lpDirectoryName, '
+                + 'PULARGE_INTEGER lpFreeBytesAvailableToCaller, '
+                + 'PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes)',
+            diskFreeSpaceEx(address=>guest.cstr(address, WHOLE_NAME))),
 
         /** GetDiskFreeSpaceExW: the same answers, the directory read in UTF-16. */
-        GetDiskFreeSpaceExW: diskFreeSpaceEx(address=>guest.wstr(address, WHOLE_NAME * 2)),
+        GetDiskFreeSpaceExW: signed(
+            'BOOL GetDiskFreeSpaceExW(LPCSTR lpDirectoryName, '
+                + 'PULARGE_INTEGER lpFreeBytesAvailableToCaller, '
+                + 'PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes)',
+            diskFreeSpaceEx(address=>guest.wstr(address, WHOLE_NAME * 2))),
 
         /**
-         * BOOL GetVolumeInformationA(LPCSTR lpRootPathName, LPSTR lpVolumeNameBuffer,
-         *   DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber,
-         *   LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags,
-         *   LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
-         *
          * The two name buffers are filled only when they are big enough, and a
          * caller that passed a short one gets FALSE for the whole call rather
          * than a truncated name -- this is the one place in the file surface
          * where a size mismatch fails instead of reporting a size.
          */
-        GetVolumeInformationA: volumeInformation(
-            address=>guest.cstr(address, WHOLE_NAME), encodeAnsi),
+        GetVolumeInformationA: signed(
+            'BOOL GetVolumeInformationA(LPCSTR lpRootPathName, '
+                + 'LPSTR lpVolumeNameBuffer, DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber, '
+                + 'LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags, '
+                + 'LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)',
+            volumeInformation(
+                address=>guest.cstr(address, WHOLE_NAME), encodeAnsi)),
 
         /** GetVolumeInformationW: the same answers, the names in UTF-16 and sized in characters. */
-        GetVolumeInformationW: volumeInformation(
-            address=>guest.wstr(address, WHOLE_NAME * 2), utf16),
+        GetVolumeInformationW: signed(
+            'BOOL GetVolumeInformationW(LPCSTR lpRootPathName, '
+                + 'LPSTR lpVolumeNameBuffer, DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber, '
+                + 'LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags, '
+                + 'LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)',
+            volumeInformation(
+                address=>guest.wstr(address, WHOLE_NAME * 2), utf16)),
 
         /**
-         * BOOL GetVolumeInformationByHandleW(HANDLE, LPWSTR lpVolumeNameBuffer,
-         *     DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber,
-         *     LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags,
-         *     LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
-         *
          * GetVolumeInformationW's answers for the volume an open file or
          * directory is on; a name with no room for its terminator fails
          * with ERROR_BAD_LENGTH. The native query it rests on is ntdll's.
          */
         GetVolumeInformationByHandleW: {
-            argBytes: 32,
+            sig: 'BOOL GetVolumeInformationByHandleW(HANDLE, LPWSTR lpVolumeNameBuffer, '
+                + 'DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber, '
+                + 'LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags, '
+                + 'LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)',
             /** @param {number[]} args */
             handler: ([handle, labelBuffer, labelSize, serial, componentLength, flags,
                 systemName, systemSize])=>{
@@ -1369,13 +1414,11 @@ export function createDriveFunctions(host){
         },
 
         /**
-         * BOOL SetVolumeLabelA(LPCSTR lpRootPathName, LPCSTR lpVolumeName)
-         *
          * The label GetVolumeInformationA reads back from then on; a null
          * name removes it. A root that is no drive fails as the query does.
          */
         SetVolumeLabelA: {
-            argBytes: 8,
+            sig: 'BOOL SetVolumeLabelA(LPCSTR lpRootPathName, LPCSTR lpVolumeName)',
             /** @param {number[]} args */
             handler: ([path, name])=>{
                 const root = path === 0 ? '' : guest.cstr(wholeAddress(path), WHOLE_NAME);
@@ -1397,8 +1440,6 @@ export function createDriveFunctions(host){
         },
 
         /**
-         * BOOL GetComputerNameA(LPSTR lpBuffer, LPDWORD nSize)
-         *
          * The size argument is in and out, and both directions matter. Going in
          * it is the room the caller has; coming back it is the length written,
          * or -- when there was not enough room -- the length *needed including
@@ -1406,16 +1447,22 @@ export function createDriveFunctions(host){
          * two differ by one, and answering with the wrong one leaves a caller
          * allocating a buffer that is exactly one byte short for ever.
          */
-        GetComputerNameA: computerName(encodeAnsi),
+        GetComputerNameA: signed(
+            'BOOL GetComputerNameA(LPSTR lpBuffer, LPDWORD nSize)',
+            computerName(encodeAnsi)),
 
-        /** BOOL GetComputerNameW(LPWSTR lpBuffer, LPDWORD nSize): the size in characters. */
-        GetComputerNameW: computerName(utf16),
+        /** The size in characters. */
+        GetComputerNameW: signed(
+            'BOOL GetComputerNameW(LPWSTR lpBuffer, LPDWORD nSize)',
+            computerName(utf16)),
 
-        /**
-         * BOOL GetComputerNameExA/W(COMPUTER_NAME_FORMAT NameType, LPTSTR lpBuffer,
-         *     LPDWORD nSize)
-         */
-        GetComputerNameExA: computerNameEx(encodeAnsi),
-        GetComputerNameExW: computerNameEx(utf16),
+        GetComputerNameExA: signed(
+            'BOOL GetComputerNameExA(COMPUTER_NAME_FORMAT NameType, '
+                + 'LPTSTR lpBuffer, LPDWORD nSize)',
+            computerNameEx(encodeAnsi)),
+        GetComputerNameExW: signed(
+            'BOOL GetComputerNameExW(COMPUTER_NAME_FORMAT NameType, '
+                + 'LPTSTR lpBuffer, LPDWORD nSize)',
+            computerNameEx(utf16)),
     };
 }

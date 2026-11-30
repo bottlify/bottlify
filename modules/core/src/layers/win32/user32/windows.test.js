@@ -15,6 +15,7 @@ import { createWindowDirectory } from './directory.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { intersectAreas } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * Guest addresses the fixtures use: far enough apart that nothing overlaps, and
@@ -1137,7 +1138,7 @@ test('ShowWindow answers with the visibility it found, not the one it set', ()=>
 test('ShowWindowAsync on the caller\'s own window is ShowWindow, answer included', ()=>{
     const { fns, hwnd } = withWindow();
 
-    assert.equal(fns.ShowWindowAsync.argBytes, 8);
+    assert.equal(argBytesOf(fns.ShowWindowAsync), 8);
     assert.equal(fns.ShowWindowAsync.handler([hwnd, SW_SHOW]), 0, 'it was created hidden');
     assert.equal(fns.IsWindowVisible.handler([hwnd]), 1, 'and is shown at once');
     assert.equal(fns.ShowWindowAsync.handler([hwnd, SW_HIDE]), 1);
@@ -1406,8 +1407,8 @@ test('SetLayeredWindowAttributes records what GetLayeredWindowAttributes reads b
         'no longer layered, then layered again: forgotten');
 
     assert.equal(fns.SetLayeredWindowAttributes.handler([0x1234, 0, 0, 0]), 0, 'not a window');
-    assert.deepEqual([fns.SetLayeredWindowAttributes.argBytes,
-        fns.GetLayeredWindowAttributes.argBytes], [16, 16]);
+    assert.deepEqual([argBytesOf(fns.SetLayeredWindowAttributes),
+        argBytesOf(fns.GetLayeredWindowAttributes)], [16, 16]);
 });
 
 test('a window registers for touch that never comes; its display affinity round-trips', ()=>{
@@ -1450,7 +1451,7 @@ test('UpdateLayeredWindow places a layered window and refuses one that is not', 
         'its alpha, drawn opaque, said');
     assert.equal(fns.UpdateLayeredWindow.handler([layered, 0, 0, 0, 0, 0, 0, 0, 0]), 1,
         'nothing given: left as it is');
-    assert.equal(fns.UpdateLayeredWindow.argBytes, 36);
+    assert.equal(argBytesOf(fns.UpdateLayeredWindow), 36);
 });
 
 test('the extra bytes a class asked for are the window\'s own storage', ()=>{
@@ -1483,7 +1484,7 @@ test('a window word is a 16-bit view of the same extra bytes', ()=>{
     assert.equal(fns.GetWindowWord.handler([hwnd, 0]), 1, 'and keeps only a word');
     assert.equal(fns.GetWindowWord.handler([hwnd, 7]), 0, 'a word at 7 does not fit in 8');
     assert.equal(fns.SetWindowWord.handler([hwnd, 7, 1]), 0);
-    assert.deepEqual([fns.GetWindowWord.argBytes, fns.SetWindowWord.argBytes], [8, 12]);
+    assert.deepEqual([argBytesOf(fns.GetWindowWord), argBytesOf(fns.SetWindowWord)], [8, 12]);
 });
 
 test('a class that asked for no extra bytes has none', ()=>{
@@ -3435,7 +3436,7 @@ test('WaitMessage yields until there is something to retrieve, and takes nothing
     assert.equal(await answer, 1);
     assert.equal(queue.depth(), 1, 'the message is still there for the pump');
     assert.equal(fns.WaitMessage.handler(), 1, 'and with one waiting it answers at once');
-    assert.equal(fns.WaitMessage.argBytes, 0);
+    assert.equal(argBytesOf(fns.WaitMessage), 0);
 });
 
 test('GetMessageA reports an error for a window filter that names nothing', ()=>{
@@ -3507,7 +3508,7 @@ test('EnumChildWindows walks every descendant until the callback says stop', asy
     const second = createWindow(fns, memory, { parent: hwnd, style: WS_CHILD });
     createWindow(fns, memory);
 
-    assert.equal(fns.EnumChildWindows.argBytes, 12);
+    assert.equal(argBytesOf(fns.EnumChildWindows), 12);
     assert.equal(await fns.EnumChildWindows.handler([hwnd, ENUMPROC, 0x77]), 1);
     assert.deepEqual(called.map(one=>one.args), [
         [child, 0x77], [grandchild, 0x77], [second, 0x77],
@@ -3667,7 +3668,7 @@ test('DefFrameProcA is the default procedure with an MDI client it ignores', ()=
         fns.DefWindowProcA.handler([hwnd, WM_USER, 5, 6]));
     assert.equal(fns.DefFrameProcW.handler([hwnd, 0x1234, WM_USER, 5, 6]),
         fns.DefWindowProcW.handler([hwnd, WM_USER, 5, 6]));
-    assert.deepEqual([fns.DefFrameProcA.argBytes, fns.DefFrameProcW.argBytes], [20, 20]);
+    assert.deepEqual([argBytesOf(fns.DefFrameProcA), argBytesOf(fns.DefFrameProcW)], [20, 20]);
 });
 
 test('DefMDIChildProc is the child\'s default procedure, which is DefWindowProc', ()=>{
@@ -3676,7 +3677,8 @@ test('DefMDIChildProc is the child\'s default procedure, which is DefWindowProc'
         fns.DefWindowProcA.handler([hwnd, WM_USER, 5, 6]));
     assert.equal(fns.DefMDIChildProcW.handler([hwnd, WM_USER, 5, 6]),
         fns.DefWindowProcW.handler([hwnd, WM_USER, 5, 6]));
-    assert.deepEqual([fns.DefMDIChildProcA.argBytes, fns.DefMDIChildProcW.argBytes], [16, 16]);
+    assert.deepEqual([argBytesOf(fns.DefMDIChildProcA), argBytesOf(fns.DefMDIChildProcW)], [16,
+        16]);
 });
 
 // --- the stack every one of them pops ---
@@ -3710,14 +3712,14 @@ test('every function declares the stack its arguments occupy', ()=>{
         DefWindowProcA: 16,
     };
 
-    const table = /** @type {Record<string, { argBytes: number }>} */ (
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string }>} */ (
         /** @type {unknown} */ (fns));
 
     for (const [name, argBytes] of Object.entries(expected))
     {
         // stdcall: the callee pops these bytes itself, so a wrong count corrupts
         // the guest stack silently rather than failing here.
-        assert.equal(table[name].argBytes, argBytes, `${name} pops the wrong number of bytes`);
+        assert.equal(argBytesOf(table[name]), argBytes, `${name} pops the wrong number of bytes`);
     }
 
     // Checked over the whole table rather than against a list of names: this
@@ -3725,8 +3727,8 @@ test('every function declares the stack its arguments occupy', ()=>{
     // every time a function lands, which is a list that stops being read.
     for (const [name, entry] of Object.entries(table))
     {
-        assert.equal(Number.isInteger(entry.argBytes) && entry.argBytes % 4 === 0, true,
-            `${name} declares argBytes ${entry.argBytes}, which is not a stack slot count`);
+        assert.equal(Number.isInteger(argBytesOf(entry)) && argBytesOf(entry) % 4 === 0, true,
+            `${name} declares argBytes ${argBytesOf(entry)}, which is not a stack slot count`);
     }
 });
 
@@ -4083,8 +4085,8 @@ test('FindWindowEx searches one parent\'s children and resumes after one', ()=>{
 
 test('both spellings pop the stack their signature declares', ()=>{
     const { fns } = setup();
-    assert.equal(fns.FindWindowA.argBytes, 8);
-    assert.equal(fns.FindWindowExA.argBytes, 16);
+    assert.equal(argBytesOf(fns.FindWindowA), 8);
+    assert.equal(argBytesOf(fns.FindWindowExA), 16);
 });
 
 test('a window procedure that has not returned is named while it is inside', async()=>{
@@ -4248,8 +4250,8 @@ test('SetWindowsHookA hooks the calling thread; UnhookWindowsHook takes it off b
         const { memory, fns, called } = setup({ heap: true, caller, threadExists: ()=>true });
         putClass(memory);
         fns.RegisterClassA.handler([CLASS_STRUCT]);
-        assert.equal(fns.SetWindowsHookA.argBytes, 8);
-        assert.equal(fns.UnhookWindowsHook.argBytes, 8);
+        assert.equal(argBytesOf(fns.SetWindowsHookA), 8);
+        assert.equal(argBytesOf(fns.UnhookWindowsHook), 8);
         const hook = fns.SetWindowsHookA.handler([WH_CBT, HOOK_PROC]);
         assert.notEqual(hook, 0);
 
@@ -5086,9 +5088,9 @@ test('a hook of a type that is never called says so once, and is still installed
 
 test('the hook functions declare the stack they pop', ()=>{
     const { fns } = setup();
-    assert.equal(fns.SetWindowsHookExA.argBytes, 16);
-    assert.equal(fns.UnhookWindowsHookEx.argBytes, 4);
-    assert.equal(fns.CallNextHookEx.argBytes, 16);
+    assert.equal(argBytesOf(fns.SetWindowsHookExA), 16);
+    assert.equal(argBytesOf(fns.UnhookWindowsHookEx), 4);
+    assert.equal(argBytesOf(fns.CallNextHookEx), 16);
 });
 
 // --- what is waiting, without pumping for it ---
@@ -5126,7 +5128,7 @@ test('GetQueueStatus answers only about the classes it was asked about', ()=>{
 
 test('GetInputState says whether a key or a click is waiting, and is not a look', ()=>{
     const { fns, queue } = setup();
-    assert.equal(fns.GetInputState.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetInputState), 0);
     assert.equal(fns.GetInputState.handler(), 0, 'an empty queue');
     queue.post({ hwnd: 0, message: WM_USER, wParam: 0, lParam: 0 });
     assert.equal(fns.GetInputState.handler(), 0, 'a posted message is not input');
@@ -5143,8 +5145,8 @@ test('GetInputState says whether a key or a click is waiting, and is not a look'
 
 test('GetQueueStatus and the thread post pop the stack they were pushed', ()=>{
     const { fns } = setup();
-    assert.equal(fns.GetQueueStatus.argBytes, 4);
-    assert.equal(fns.PostThreadMessageA.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetQueueStatus), 4);
+    assert.equal(argBytesOf(fns.PostThreadMessageA), 16);
 });
 
 test('a message posted to a thread is taken by a retrieval that named no window', ()=>{
@@ -5967,7 +5969,7 @@ test('SetWindowTextW hands an ANSI window its text in the ANSI page, lent for th
     memory.writeMemory(WIDE, new Uint8Array(Buffer.from('Café Ж\0', 'utf16le')));
     released.length = 0;
 
-    assert.equal(fns.SetWindowTextW.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetWindowTextW), 8);
     assert.equal(fns.SetWindowTextW.handler([hwnd, WIDE]), 1);
     const sent = dispatched.at(-1);
     assert.equal(sent.message, 0x000c, 'WM_SETTEXT reached the procedure');
@@ -6044,7 +6046,7 @@ test('EnumWindows hands over every top-level window, topmost first, until told t
         fns.SetForegroundWindow?.handler([first]);
         fns.SetWindowPos.handler([first, 0, 0, 0, 0, 0, 0x3]); // HWND_TOP, no move or size
 
-        assert.equal(fns.EnumWindows.argBytes, 8);
+        assert.equal(argBytesOf(fns.EnumWindows), 8);
         assert.equal(await fns.EnumWindows.handler([ENUMPROC, 0x77]), 1);
         const listed = called.filter(one=>one.entry === ENUMPROC).map(one=>one.args[0]);
         assert.deepEqual(listed, [first, third, second],
@@ -6093,8 +6095,8 @@ test('DrawTextW measures UTF-16 text, terminated or counted in characters', ()=>
     assert.equal(width(-1), 5 * 8, 'up to the terminator');
     assert.equal(width(3), 3 * 8, 'three characters, not three bytes');
     assert.equal(fns.DrawTextExW.handler([0, TEXT_BUFFER, 2, RECT_BUFFER, DT_CALCRECT, 0]), 16);
-    assert.equal(fns.DrawTextW.argBytes, 20);
-    assert.equal(fns.DrawTextExW.argBytes, 24);
+    assert.equal(argBytesOf(fns.DrawTextW), 20);
+    assert.equal(argBytesOf(fns.DrawTextExW), 24);
 });
 
 // --- wide windows ---
@@ -6144,11 +6146,11 @@ test('a class registered wide makes wide windows, whose CREATESTRUCT names are w
     putClass(memory);
     putWide(memory, WIDE_CLASS, 'WideWnd');
     memory.putU32s(CLASS_STRUCT + WNDCLASSA.lpszClassName, [WIDE_CLASS]);
-    assert.equal(fns.RegisterClassW.argBytes, 4);
+    assert.equal(argBytesOf(fns.RegisterClassW), 4);
     assert.ok(fns.RegisterClassW.handler([CLASS_STRUCT]) >= 0xc000);
     putWide(memory, WIDE_TITLE, 'Titre é');
 
-    assert.equal(fns.CreateWindowExW.argBytes, 48);
+    assert.equal(argBytesOf(fns.CreateWindowExW), 48);
     const hwnd = fns.CreateWindowExW.handler(
         [0, WIDE_CLASS, WIDE_TITLE, 0, 0, 0, 100, 100, 0, 0, HINSTANCE, 0]);
     assert.ok(hwnd);
@@ -6206,7 +6208,7 @@ test('SendMessageW and DefWindowProcW carry text wide to an ANSI window and back
     const hwnd = createWindow(fns, memory);
     putWide(memory, WIDE_TITLE, 'Neu €');
 
-    assert.equal(fns.SendMessageW.argBytes, 16);
+    assert.equal(argBytesOf(fns.SendMessageW), 16);
     assert.equal(fns.SendMessageW.handler([hwnd, WM_SETTEXT, 0, WIDE_TITLE]), 1);
     assert.equal(fns.GetWindowTextA.handler([hwnd, TEXT_BUFFER, 64]), 5);
     assert.equal(memory.bytes[TEXT_BUFFER + 4], 0x80, 'the euro sign in the ANSI page');

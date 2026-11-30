@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * Interlocked singly linked lists: a LIFO of entries the program owns, each
@@ -45,7 +46,7 @@ const HEADER = Object.freeze({
  * trap it jumps to, answering the trap's address.
  *
  * @typedef {{ register: (name: string,
- *     fn: { argBytes: number, handler: Function }) => number }} TrapBuilder
+ *     fn: { argBytes?: number, sig?: string, handler: Function }) => number }} TrapBuilder
  */
 
 /** The fastcall push's code: four one-byte instructions and a `jmp rel32`. */
@@ -134,9 +135,6 @@ export function createSListFunctions(host){
     let fastPush = 0;
 
     /**
-     * PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER, PSLIST_ENTRY List,
-     *                                          PSLIST_ENTRY ListEnd, ULONG Count)
-     *
      * __fastcall, the header in ECX and the list in EDX: kernel32's sync tests
      * call it through a thunk that loads them so. The count is added to the
      * depth as given, whatever the chain holds. A trap cannot be bound
@@ -173,9 +171,8 @@ export function createSListFunctions(host){
     };
 
     return {
-        /** VOID InitializeSListHead(PSLIST_HEADER ListHead) */
         InitializeSListHead: {
-            argBytes: 4,
+            sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>{
                 guest.setBytes(wholeAddress(header), new Uint8Array(HEADER.SIZE));
@@ -183,31 +180,26 @@ export function createSListFunctions(host){
             },
         },
 
-        /** USHORT QueryDepthSList(PSLIST_HEADER ListHead) */
         QueryDepthSList: {
-            argBytes: 4,
+            sig: 'USHORT QueryDepthSList(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>readHeader(wholeAddress(header)).depth,
         },
 
-        /** PSLIST_ENTRY InterlockedPushEntrySList(PSLIST_HEADER, PSLIST_ENTRY) */
         InterlockedPushEntrySList: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PSLIST_ENTRY InterlockedPushEntrySList(PSLIST_HEADER, PSLIST_ENTRY)',
             /** @param {number[]} args */
             handler: ([header, entry])=>pushList(wholeAddress(header), wholeAddress(entry),
                 wholeAddress(entry), 1),
             natives: {
-                RtlInterlockedPushListSList: pushListFast,
-                /**
-                 * PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER,
-                 *     PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)
-                 *
-                 * The same push, as an ordinary stdcall.
-                 */
+                RtlInterlockedPushListSList: signed(
+                    'PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER, '
+                        + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
+                    pushListFast),
+                /** The same push, as an ordinary stdcall. */
                 RtlInterlockedPushListSListEx: {
-                    returns: 'pointer',
-                    argBytes: 16,
+                    sig: 'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '
+                        + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
                     /** @param {number[]} args */
                     handler: ([header, first, last, count])=>
                         pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
@@ -216,10 +208,8 @@ export function createSListFunctions(host){
             },
         },
 
-        /** PSLIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER) */
         InterlockedPopEntrySList: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PSLIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER)',
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header), now=>(now.next === 0
                 ? { answer: 0 }
@@ -228,15 +218,12 @@ export function createSListFunctions(host){
         },
 
         /**
-         * PSLIST_ENTRY InterlockedFlushSList(PSLIST_HEADER)
-         *
          * The whole chain, taken off at once and handed back still linked. A
          * list already empty is left as it is, its depth with it -- the
          * answer kernel32's sync tests accept from Windows before 8.
          */
         InterlockedFlushSList: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PSLIST_ENTRY InterlockedFlushSList(PSLIST_HEADER)',
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header),
                 now=>(now.next === 0 ? { answer: 0 } : {

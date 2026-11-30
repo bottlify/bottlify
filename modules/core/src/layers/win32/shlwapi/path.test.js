@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { shlwapiMachine } from './memory.fixture.js';
 import { charClass, compactPath } from './path.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_POINTER = 0x80004003;
 const E_INVALIDARG = 0x80070057;
@@ -86,7 +87,7 @@ test('PathCreateFromUrl reads a file URL by its slashes, as Windows does', ()=>{
         assert.equal(call.handler([m.put('file://foo', wide), 0, kept, 0]) >>> 0, E_INVALIDARG,
             'no buffer');
         assert.equal(m.dwordAt(kept), 0xdeca, 'and the count is not touched');
-        assert.equal(call.argBytes, 16);
+        assert.equal(argBytesOf(call), 16);
     }
 });
 
@@ -283,7 +284,7 @@ test('PathRenameExtension replaces or adds the extension, within MAX_PATH', ()=>
         assert.equal(call.handler([at, m.put('.long', wide)]), 0, 'past MAX_PATH');
         assert.equal(m.read(at, wide), `C:\\${'a'.repeat(254)}.x`, 'untouched');
         assert.equal(call.handler([0, m.put('.x', wide)]), 0);
-        assert.equal(call.argBytes, 8);
+        assert.equal(argBytesOf(call), 8);
     }
 });
 
@@ -401,8 +402,8 @@ test('each path function declares the arguments it pops, in both spellings', ()=
     });
     for (const [name, bytes] of Object.entries(expected))
     {
-        assert.equal(fns[`${name}A`].argBytes, bytes, `${name}A`);
-        assert.equal(fns[`${name}W`].argBytes, bytes, `${name}W`);
+        assert.equal(argBytesOf(fns[`${name}A`]), bytes, `${name}A`);
+        assert.equal(argBytesOf(fns[`${name}W`]), bytes, `${name}W`);
     }
 });
 
@@ -483,7 +484,7 @@ test('PathAddExtension adds only where there is none, ".exe" for an empty one', 
         const long = m.put('a'.repeat(256), wide);
         assert.equal(m.fns[`PathAddExtension${suffix}`].handler([long, m.put('.txt', wide)]), 0);
         assert.equal(m.fns[`PathAddExtension${suffix}`].handler([0, bare]), 0);
-        assert.equal(m.fns[`PathAddExtension${suffix}`].argBytes, 8);
+        assert.equal(argBytesOf(m.fns[`PathAddExtension${suffix}`]), 8);
     }
 });
 

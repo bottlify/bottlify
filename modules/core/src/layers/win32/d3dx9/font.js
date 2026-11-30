@@ -473,47 +473,45 @@ export function createFonts(host, sprites){
     const font = {
         id: IID_ID3DXFONT,
         methods: [
-            /** HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice) */
-            { name: 'GetDevice', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.setPtr(out, object.state.device);
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>method(thread, object.state.device, 1, []))
-                    .then(()=>D3D_OK);
-            } },
-            /** HRESULT GetDescA(D3DXFONT_DESCA *pDesc) */
-            { name: 'GetDescA', argBytes: 8, invoke: (object, [at])=>{
-                writeDesc(object.state, at, false);
-                return D3D_OK;
-            } },
-            /** HRESULT GetDescW(D3DXFONT_DESCW *pDesc) */
-            { name: 'GetDescW', argBytes: 8, invoke: (object, [at])=>{
-                writeDesc(object.state, at, true);
-                return D3D_OK;
-            } },
-            /** BOOL GetTextMetricsA(TEXTMETRICA *pTextMetrics) */
-            { name: 'GetTextMetricsA', argBytes: 8, invoke: (object, [at])=>{
-                writeMetrics(object.state, at, false);
-                return 1;
-            } },
-            /** BOOL GetTextMetricsW(TEXTMETRICW *pTextMetrics) */
-            { name: 'GetTextMetricsW', argBytes: 8, invoke: (object, [at])=>{
-                writeMetrics(object.state, at, true);
-                return 1;
-            } },
-            /** HDC GetDC() */
-            { name: 'GetDC', argBytes: 4, invoke: ()=>{
-                host.divergence?.('ID3DXFont::GetDC', 'no device context: answered NULL');
-                return 0;
-            } },
-            /**
-             * HRESULT GetGlyphData(UINT Glyph, LPDIRECT3DTEXTURE9 *ppTexture, RECT *pBlackBox,
-             *     POINT *pCellInc)
-             */
-            { name: 'GetGlyphData', argBytes: 20, invoke: (object, args)=>{
+            { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
+                name: 'GetDevice', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    guest.setPtr(out, object.state.device);
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>method(thread, object.state.device, 1, []))
+                        .then(()=>D3D_OK);
+                } },
+            { sig: 'HRESULT GetDescA(D3DXFONT_DESCA *pDesc)',
+                name: 'GetDescA', invoke: (object, [at])=>{
+                    writeDesc(object.state, at, false);
+                    return D3D_OK;
+                } },
+            { sig: 'HRESULT GetDescW(D3DXFONT_DESCW *pDesc)',
+                name: 'GetDescW', invoke: (object, [at])=>{
+                    writeDesc(object.state, at, true);
+                    return D3D_OK;
+                } },
+            { sig: 'BOOL GetTextMetricsA(TEXTMETRICA *pTextMetrics)',
+                name: 'GetTextMetricsA', invoke: (object, [at])=>{
+                    writeMetrics(object.state, at, false);
+                    return 1;
+                } },
+            { sig: 'BOOL GetTextMetricsW(TEXTMETRICW *pTextMetrics)',
+                name: 'GetTextMetricsW', invoke: (object, [at])=>{
+                    writeMetrics(object.state, at, true);
+                    return 1;
+                } },
+            { sig: 'HDC GetDC()',
+                name: 'GetDC', invoke: ()=>{
+                    host.divergence?.('ID3DXFont::GetDC', 'no device context: answered NULL');
+                    return 0;
+                } },
+            { sig: 'HRESULT GetGlyphData(UINT Glyph, LPDIRECT3DTEXTURE9 *ppTexture, '
+                  + 'RECT *pBlackBox, POINT *pCellInc)',
+            name: 'GetGlyphData', invoke: (object, args)=>{
                 const [code, textureOut, box, cell] = args;
                 const state = object.state;
                 const glyph = glyphOf(state, code >>> 0);
@@ -536,41 +534,36 @@ export function createFonts(host, sprites){
                     return answer;
                 });
             } },
-            /** HRESULT PreloadCharacters(UINT First, UINT Last) */
-            { name: 'PreloadCharacters', argBytes: 12, invoke: (object, [first, last])=>{
-                for (let code = first >>> 0; code <= Math.min(last >>> 0, 0xffff); code++)
-                {
-                    glyphOf(object.state, code);
-                }
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>upload(object.state, thread));
-            } },
-            /** HRESULT PreloadGlyphs(UINT First, UINT Last) */
-            { name: 'PreloadGlyphs', argBytes: 12, invoke: ()=>D3D_OK },
-            /** HRESULT PreloadTextA(LPCSTR pString, INT Count) */
-            { name: 'PreloadTextA', argBytes: 12, invoke: (object, [text, count])=>{
-                units(text, count | 0, false).forEach(code=>glyphOf(object.state, code));
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>upload(object.state, thread));
-            } },
-            /** HRESULT PreloadTextW(LPCWSTR pString, INT Count) */
-            { name: 'PreloadTextW', argBytes: 12, invoke: (object, [text, count])=>{
-                units(text, count | 0, true).forEach(code=>glyphOf(object.state, code));
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>upload(object.state, thread));
-            } },
-            /**
-             * INT DrawTextA(LPD3DXSPRITE pSprite, LPCSTR pString, INT Count, LPRECT pRect,
-             *     DWORD Format, D3DCOLOR Color)
-             */
-            { name: 'DrawTextA', argBytes: 28,
-                invoke: drawText((_, [at, n])=>units(at, n, false)) },
-            /** INT DrawTextW(..., LPCWSTR pString, ...) */
-            { name: 'DrawTextW', argBytes: 28, invoke: drawText((_, [at, n])=>units(at, n, true)) },
-            /** HRESULT OnLostDevice() */
-            { name: 'OnLostDevice', argBytes: 4, invoke: ()=>D3D_OK },
-            /** HRESULT OnResetDevice() */
-            { name: 'OnResetDevice', argBytes: 4, invoke: ()=>D3D_OK },
+            { sig: 'HRESULT PreloadCharacters(UINT First, UINT Last)',
+                name: 'PreloadCharacters', invoke: (object, [first, last])=>{
+                    for (let code = first >>> 0; code <= Math.min(last >>> 0, 0xffff); code++)
+                    {
+                        glyphOf(object.state, code);
+                    }
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>upload(object.state, thread));
+                } },
+            { sig: 'HRESULT PreloadGlyphs(UINT First, UINT Last)', name: 'PreloadGlyphs',
+                invoke: ()=>D3D_OK },
+            { sig: 'HRESULT PreloadTextA(LPCSTR pString, INT Count)',
+                name: 'PreloadTextA', invoke: (object, [text, count])=>{
+                    units(text, count | 0, false).forEach(code=>glyphOf(object.state, code));
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>upload(object.state, thread));
+                } },
+            { sig: 'HRESULT PreloadTextW(LPCWSTR pString, INT Count)',
+                name: 'PreloadTextW', invoke: (object, [text, count])=>{
+                    units(text, count | 0, true).forEach(code=>glyphOf(object.state, code));
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>upload(object.state, thread));
+                } },
+            { sig: 'INT DrawTextA(LPD3DXSPRITE pSprite, LPCSTR pString, INT Count, LPRECT pRect, '
+                  + 'DWORD Format, D3DCOLOR Color)',
+            name: 'DrawTextA', invoke: drawText((_, [at, n])=>units(at, n, false)) },
+            { sig: 'INT DrawTextW(..., LPCWSTR pString, ...)', name: 'DrawTextW', argBytes: 28,
+                invoke: drawText((_, [at, n])=>units(at, n, true)) },
+            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
+            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
         ],
     };
 

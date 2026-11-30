@@ -636,13 +636,11 @@ export function createProcessFunctions(host){
 
     return {
         /**
-         * NTSTATUS NtResumeThread(HANDLE ThreadHandle, PULONG SuspendCount)
-         *
          * ResumeThread: the count before, through the pointer when there is
          * one; a handle that is no thread is STATUS_INVALID_HANDLE.
          */
         NtResumeThread: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtResumeThread(HANDLE ThreadHandle, PULONG SuspendCount)',
             /** @param {number[]} args */
             handler: ([handle, count])=>{
                 const { result } = quietly('ResumeThread', [handle]);
@@ -662,13 +660,11 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount)
-         *
          * SuspendThread, as NtResumeThread is ResumeThread: the count before,
          * through the pointer when there is one.
          */
         NtSuspendThread: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount)',
             /** @param {number[]} args */
             handler: ([handle, count])=>{
                 const { result } = quietly('SuspendThread', [handle]);
@@ -688,8 +684,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)
-         *
          * A process handle is TerminateProcess's, as a status. No handle at
          * all is the first half of a process ending itself, as ExitProcess
          * does before the libraries are told: every thread but the caller
@@ -699,7 +693,7 @@ export function createProcessFunctions(host){
          * own handle, it ends with the status given then.
          */
         NtTerminateProcess: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 if ((handle >>> 0) !== 0)
@@ -738,12 +732,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtCreateThreadEx(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess,
-         *   POBJECT_ATTRIBUTES ObjectAttributes, HANDLE ProcessHandle,
-         *   PUSER_THREAD_START_ROUTINE StartRoutine, PVOID Argument, ULONG CreateFlags,
-         *   SIZE_T ZeroBits, SIZE_T StackSize, SIZE_T MaximumStackSize,
-         *   PPS_ATTRIBUTE_LIST AttributeList)
-         *
          * CreateRemoteThreadEx's thread: suspended with
          * THREAD_CREATE_FLAGS_CREATE_SUSPENDED, hidden from a debugger with
          * THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER, left running by
@@ -755,8 +743,11 @@ export function createProcessFunctions(host){
          * (`markSkipThreadAttach`). _SKIP_LOADER_INIT is not done, and said.
          */
         NtCreateThreadEx: {
-            argBytes: 44,
-            sizes: [7, 8, 9],
+            sig: 'NTSTATUS NtCreateThreadEx(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, '
+                + 'POBJECT_ATTRIBUTES ObjectAttributes, HANDLE ProcessHandle, '
+                + 'PUSER_THREAD_START_ROUTINE StartRoutine, PVOID Argument, ULONG CreateFlags, '
+                + 'SIZE_T ZeroBits, SIZE_T StackSize, SIZE_T MaximumStackSize, '
+                + 'PPS_ATTRIBUTE_LIST AttributeList)',
             /** @param {number[]} args */
             handler: ([out, , , process, start, argument, flags, , commit, reserve])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(start) === 0)
@@ -802,17 +793,12 @@ export function createProcessFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS RtlCreateUserThread(HANDLE Process, PSECURITY_DESCRIPTOR,
-         *   BOOLEAN CreateSuspended, ULONG StackZeroBits, SIZE_T StackReserve,
-         *   SIZE_T StackCommit, PUSER_THREAD_START_ROUTINE StartAddress, PVOID Parameter,
-         *   PHANDLE Thread, PCLIENT_ID ClientId)
-         *
-         * The same thread, its handle and client id where asked for.
-         */
+        /** The same thread, its handle and client id where asked for. */
         RtlCreateUserThread: {
-            argBytes: 40,
-            sizes: [4, 5],
+            sig: 'NTSTATUS RtlCreateUserThread(HANDLE Process, PSECURITY_DESCRIPTOR, '
+                + 'BOOLEAN CreateSuspended, ULONG StackZeroBits, SIZE_T StackReserve, '
+                + 'SIZE_T StackCommit, PUSER_THREAD_START_ROUTINE StartAddress, PVOID Parameter, '
+                + 'PHANDLE Thread, PCLIENT_ID ClientId)',
             /** @param {number[]} args */
             handler: ([process, , suspended, , reserve, commit, start, argument, out,
                 client])=>{
@@ -849,57 +835,48 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtSuspendProcess(HANDLE ProcessHandle)
-         * NTSTATUS NtResumeProcess(HANDLE ProcessHandle)
-         *
          * Every thread of the process suspended, or resumed, once - but
          * those made to bypass a freeze.
          */
         NtSuspendProcess: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtSuspendProcess(HANDLE ProcessHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>wholeProcess('NtSuspendProcess', handle, 'SuspendThread'),
         },
         NtResumeProcess: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtResumeProcess(HANDLE ProcessHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>wholeProcess('NtResumeProcess', handle, 'ResumeThread'),
         },
 
         /**
-         * NTSTATUS NtGetContextThread(HANDLE ThreadHandle, PCONTEXT Context)
-         *
          * GetThreadContext as a status, the groups the context's flags ask
          * for filled in place.
          */
         NtGetContextThread: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtGetContextThread(HANDLE ThreadHandle, PCONTEXT Context)',
             /** @param {number[]} args */
             handler: ([handle, context])=>threadContextStatus('GetThreadContext', handle, context),
         },
 
         /**
-         * NTSTATUS NtSetContextThread(HANDLE ThreadHandle, PCONTEXT Context)
-         *
          * SetThreadContext as a status: what it refuses is refused here the
          * same way, as the status its last error is made from.
          */
         NtSetContextThread: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtSetContextThread(HANDLE ThreadHandle, PCONTEXT Context)',
             /** @param {number[]} args */
             handler: ([handle, context])=>threadContextStatus('SetThreadContext', handle, context),
         },
 
         /**
-         * NTSTATUS NtOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess,
-         *   POBJECT_ATTRIBUTES ObjectAttributes, PCLIENT_ID ClientId)
-         *
          * OpenProcess by the client id's process: a process has no name to be
          * opened by, so without an id the call names nothing it can take.
          * An id that is no process is STATUS_INVALID_CID.
          */
         NtOpenProcess: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, '
+                + 'POBJECT_ATTRIBUTES ObjectAttributes, PCLIENT_ID ClientId)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, client])=>{
                 void attributes;
@@ -922,16 +899,14 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtGetNextProcess(HANDLE Process, ACCESS_MASK DesiredAccess,
-         *   ULONG HandleAttributes, ULONG Flags, PHANDLE NewProcess)
-         *
          * The process after the one a handle names, or the first with none, in
          * the order the system lists them (Flags 1 walks it backwards), opened
          * with the access asked: one that refuses it is passed over. Past the
          * last, STATUS_NO_MORE_ENTRIES and a null handle.
          */
         NtGetNextProcess: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtGetNextProcess(HANDLE Process, ACCESS_MASK DesiredAccess, '
+                + 'ULONG HandleAttributes, ULONG Flags, PHANDLE NewProcess)',
             /** @param {number[]} args */
             handler: ([process, access, attributes, flags, out])=>nextOpened(
                 ()=>(host.processes?.() ?? []).map(each=>each.id),
@@ -939,14 +914,13 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtGetNextThread(HANDLE Process, HANDLE Thread, ACCESS_MASK
-         *   DesiredAccess, ULONG HandleAttributes, ULONG Flags, PHANDLE NewThread)
-         *
          * The process's thread after the one a handle names, or its first, in
          * the order they were made, as NtGetNextProcess walks processes.
          */
         NtGetNextThread: {
-            argBytes: 24,
+            sig: 'NTSTATUS NtGetNextThread(HANDLE Process, HANDLE Thread, '
+                + 'ACCESS_MASK DesiredAccess, ULONG HandleAttributes, ULONG Flags, '
+                + 'PHANDLE NewThread)',
             /** @param {number[]} args */
             handler: ([process, thread, access, attributes, flags, out])=>{
                 if (wholeAddress(out) === 0)
@@ -966,9 +940,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlFindMessage(PVOID BaseAddress, ULONG Type, ULONG Language,
-         *   ULONG MessageId, PMESSAGE_RESOURCE_ENTRY *MessageResourceEntry)
-         *
          * The module's message table -- the resource of that type named one,
          * in that language or any for a neutral one -- read as the system
          * reads it: the block whose range holds the id, then its entries in
@@ -976,7 +947,8 @@ export function createProcessFunctions(host){
          * entry in the module's own image.
          */
         RtlFindMessage: {
-            argBytes: 20,
+            sig: 'NTSTATUS RtlFindMessage(PVOID BaseAddress, ULONG Type, ULONG Language, '
+                + 'ULONG MessageId, PMESSAGE_RESOURCE_ENTRY *MessageResourceEntry)',
             /** @param {number[]} args */
             handler: ([base, type, language, id, out])=>{
                 const found = quietly('FindResourceExW',
@@ -1023,12 +995,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlCreateProcessParameters(PRTL_USER_PROCESS_PARAMETERS *pProcessParameters,
-         *   PUNICODE_STRING ImagePathName, PUNICODE_STRING DllPath,
-         *   PUNICODE_STRING CurrentDirectory, PUNICODE_STRING CommandLine,
-         *   PWSTR Environment, PUNICODE_STRING WindowTitle, PUNICODE_STRING DesktopInfo,
-         *   PUNICODE_STRING ShellInfo, PUNICODE_STRING RuntimeData)
-         *
          * One block in the process heap: the fixed part, then each string
          * terminated and four-aligned, its pointer an offset from the block
          * -- the form the system hands back, normalised by whoever starts
@@ -1037,33 +1003,32 @@ export function createProcessFunctions(host){
          * command line is the image's path; the rest are empty.
          */
         RtlCreateProcessParameters: {
-            argBytes: 40,
+            sig: 'NTSTATUS RtlCreateProcessParameters(PRTL_USER_PROCESS_PARAMETERS *pProcessParameters, '
+                + 'PUNICODE_STRING ImagePathName, PUNICODE_STRING DllPath, '
+                + 'PUNICODE_STRING CurrentDirectory, PUNICODE_STRING CommandLine, '
+                + 'PWSTR Environment, PUNICODE_STRING WindowTitle, PUNICODE_STRING DesktopInfo, '
+                + 'PUNICODE_STRING ShellInfo, PUNICODE_STRING RuntimeData)',
             /** @param {number[]} args */
             handler: args=>createParameters(args, false),
         },
 
         /**
-         * NTSTATUS RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *pProcessParameters,
-         *   ..., PUNICODE_STRING RuntimeData, ULONG Flags)
-         *
          * RtlCreateProcessParameters' block; with RTL_USER_PROC_PARAMS_NORMALIZED
          * its strings are pointers and its Flags say so, as a running
          * process's are.
          */
         RtlCreateProcessParametersEx: {
+            sig: 'NTSTATUS RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *pProcessParameters, '
+                + '..., PUNICODE_STRING RuntimeData, ULONG Flags)',
             argBytes: 44,
             /** @param {number[]} args */
             handler: args=>createParameters(args.slice(0, 10),
                 ((args[10] >>> 0) & PROCESS_PARAMS_FLAG_NORMALIZED) !== 0),
         },
 
-        /**
-         * NTSTATUS RtlDestroyProcessParameters(PRTL_USER_PROCESS_PARAMETERS)
-         *
-         * The block back to the process heap it came from.
-         */
+        /** The block back to the process heap it came from. */
         RtlDestroyProcessParameters: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlDestroyProcessParameters(PRTL_USER_PROCESS_PARAMETERS)',
             /** @param {number[]} args */
             handler: ([block])=>{
                 if (wholeAddress(block) !== 0)
@@ -1075,13 +1040,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlCreateUserProcess(PUNICODE_STRING ImageFileName, ULONG Attributes,
-         *   PRTL_USER_PROCESS_PARAMETERS ProcessParameters,
-         *   PSECURITY_DESCRIPTOR ProcessSecurityDescriptor,
-         *   PSECURITY_DESCRIPTOR ThreadSecurityDescriptor, HANDLE ParentProcess,
-         *   BOOLEAN InheritHandles, HANDLE DebugPort, HANDLE ExceptionPort,
-         *   PRTL_USER_PROCESS_INFORMATION ProcessInformation)
-         *
          * CreateProcessW over the image the object name points at and the
          * command line, directory and environment of the parameters, with
          * its first thread suspended as this call leaves it: the child is
@@ -1090,7 +1048,12 @@ export function createProcessFunctions(host){
          * until the child takes this process's place.
          */
         RtlCreateUserProcess: {
-            argBytes: 40,
+            sig: 'NTSTATUS RtlCreateUserProcess(PUNICODE_STRING ImageFileName, ULONG Attributes, '
+                + 'PRTL_USER_PROCESS_PARAMETERS ProcessParameters, '
+                + 'PSECURITY_DESCRIPTOR ProcessSecurityDescriptor, '
+                + 'PSECURITY_DESCRIPTOR ThreadSecurityDescriptor, HANDLE ParentProcess, '
+                + 'BOOLEAN InheritHandles, HANDLE DebugPort, HANDLE ExceptionPort, '
+                + 'PRTL_USER_PROCESS_INFORMATION ProcessInformation)',
             /** @param {number[]} args */
             handler: ([image, , parameters, , , , inherit, , , information])=>{
                 if (wholeAddress(image) === 0 || wholeAddress(parameters) === 0
@@ -1120,13 +1083,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * NTSTATUS NtCreateUserProcess(PHANDLE ProcessHandle, PHANDLE ThreadHandle,
-         *   ACCESS_MASK ProcessDesiredAccess, ACCESS_MASK ThreadDesiredAccess,
-         *   POBJECT_ATTRIBUTES ProcessObjectAttributes,
-         *   POBJECT_ATTRIBUTES ThreadObjectAttributes, ULONG ProcessFlags,
-         *   ULONG ThreadFlags, PRTL_USER_PROCESS_PARAMETERS ProcessParameters,
-         *   PPS_CREATE_INFO CreateInfo, PPS_ATTRIBUTE_LIST AttributeList)
-         *
          * The process RtlCreateUserProcess makes, its image named by the
          * attribute list's PS_ATTRIBUTE_IMAGE_NAME, its first thread left
          * suspended only when THREAD_CREATE_FLAGS_CREATE_SUSPENDED asks. A
@@ -1138,7 +1094,12 @@ export function createProcessFunctions(host){
          * here (the handles carry every right).
          */
         NtCreateUserProcess: {
-            argBytes: 44,
+            sig: 'NTSTATUS NtCreateUserProcess(PHANDLE ProcessHandle, PHANDLE ThreadHandle, '
+                + 'ACCESS_MASK ProcessDesiredAccess, ACCESS_MASK ThreadDesiredAccess, '
+                + 'POBJECT_ATTRIBUTES ProcessObjectAttributes, '
+                + 'POBJECT_ATTRIBUTES ThreadObjectAttributes, ULONG ProcessFlags, '
+                + 'ULONG ThreadFlags, PRTL_USER_PROCESS_PARAMETERS ProcessParameters, '
+                + 'PPS_CREATE_INFO CreateInfo, PPS_ATTRIBUTE_LIST AttributeList)',
             /** @param {number[]} args */
             handler: ([processOut, threadOut, , , , , processFlags, threadFlags, parameters,
                 createInfo, attributes])=>{

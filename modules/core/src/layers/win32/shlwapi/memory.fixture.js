@@ -48,7 +48,7 @@ export function shlwapiMachine({ pointerSize = 4, ...extra } = {}){
         },
     };
     const made = /** @type {unknown} */ (createShlwapiFunctions({ ...base, ...extra }));
-    const fns = /** @type {Record<string, { argBytes: number,
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (made);
     /**
      * A string put in memory with room after it.

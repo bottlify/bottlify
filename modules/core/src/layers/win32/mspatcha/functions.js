@@ -436,103 +436,85 @@ export function createMspatchaFunctions(host){
     };
 
     return {
-        /** BOOL ApplyPatchToFileA(LPCSTR, LPCSTR, LPCSTR, ULONG) */
         ApplyPatchToFileA: {
-            argBytes: 16,
+            sig: 'BOOL ApplyPatchToFileA(LPCSTR, LPCSTR, LPCSTR, ULONG)',
             /** @param {number[]} args */
             handler: args=>byName('ApplyPatchToFileA', nameA, [...args, 0, 0], false),
         },
-        /** BOOL ApplyPatchToFileW(LPCWSTR, LPCWSTR, LPCWSTR, ULONG) */
         ApplyPatchToFileW: {
-            argBytes: 16,
+            sig: 'BOOL ApplyPatchToFileW(LPCWSTR, LPCWSTR, LPCWSTR, ULONG)',
             /** @param {number[]} args */
             handler: args=>byName('ApplyPatchToFileW', nameW, [...args, 0, 0], false),
         },
-        /**
-         * BOOL ApplyPatchToFileExA(LPCSTR, LPCSTR, LPCSTR, ULONG,
-         *     PPATCH_PROGRESS_CALLBACK, PVOID)
-         */
         ApplyPatchToFileExA: {
-            argBytes: 24,
+            sig: 'BOOL ApplyPatchToFileExA(LPCSTR, LPCSTR, LPCSTR, ULONG, '
+                + 'PPATCH_PROGRESS_CALLBACK, PVOID)',
             /** @param {number[]} args */
             handler: args=>byName('ApplyPatchToFileExA', nameA, args, false),
         },
-        /** BOOL ApplyPatchToFileExW(...) */
         ApplyPatchToFileExW: {
+            sig: 'BOOL ApplyPatchToFileExW(LPCSTR, LPCSTR, LPCSTR, ULONG, '
+                + 'PPATCH_PROGRESS_CALLBACK, PVOID)',
             argBytes: 24,
             /** @param {number[]} args */
             handler: args=>byName('ApplyPatchToFileExW', nameW, args, false),
         },
-        /** BOOL ApplyPatchToFileByHandles(HANDLE, HANDLE, HANDLE, ULONG) */
         ApplyPatchToFileByHandles: {
-            argBytes: 16,
+            sig: 'BOOL ApplyPatchToFileByHandles(HANDLE, HANDLE, HANDLE, ULONG)',
             /** @param {number[]} args */
             handler: args=>byHandles('ApplyPatchToFileByHandles', [...args, 0, 0], false),
         },
-        /**
-         * BOOL ApplyPatchToFileByHandlesEx(HANDLE, HANDLE, HANDLE, ULONG,
-         *     PPATCH_PROGRESS_CALLBACK, PVOID)
-         */
         ApplyPatchToFileByHandlesEx: {
-            argBytes: 24,
+            sig: 'BOOL ApplyPatchToFileByHandlesEx(HANDLE, HANDLE, HANDLE, ULONG, '
+                + 'PPATCH_PROGRESS_CALLBACK, PVOID)',
             /** @param {number[]} args */
             handler: args=>byHandles('ApplyPatchToFileByHandlesEx', args, false),
         },
-        /**
-         * BOOL ApplyPatchToFileByBuffers(PBYTE, ULONG, PBYTE, ULONG, PBYTE *, ULONG,
-         *     ULONG *, FILETIME *, ULONG, PPATCH_PROGRESS_CALLBACK, PVOID)
-         */
         ApplyPatchToFileByBuffers: {
-            argBytes: 44,
+            sig: 'BOOL ApplyPatchToFileByBuffers(PBYTE, ULONG, PBYTE, ULONG, PBYTE *, ULONG, '
+                + 'ULONG *, FILETIME *, ULONG, PPATCH_PROGRESS_CALLBACK, PVOID)',
             /** @param {number[]} args */
             handler: args=>byBuffers('ApplyPatchToFileByBuffers', args, false),
         },
-        /** BOOL TestApplyPatchToFileA(LPCSTR, LPCSTR, ULONG) */
         TestApplyPatchToFileA: {
-            argBytes: 12,
+            sig: 'BOOL TestApplyPatchToFileA(LPCSTR, LPCSTR, ULONG)',
             /** @param {number[]} args */
             handler: ([patch, old, flags])=>
                 byName('TestApplyPatchToFileA', nameA, [patch, old, 0, flags, 0, 0], true),
         },
-        /** BOOL TestApplyPatchToFileW(LPCWSTR, LPCWSTR, ULONG) */
         TestApplyPatchToFileW: {
-            argBytes: 12,
+            sig: 'BOOL TestApplyPatchToFileW(LPCWSTR, LPCWSTR, ULONG)',
             /** @param {number[]} args */
             handler: ([patch, old, flags])=>
                 byName('TestApplyPatchToFileW', nameW, [patch, old, 0, flags, 0, 0], true),
         },
-        /** BOOL TestApplyPatchToFileByHandles(HANDLE, HANDLE, ULONG) */
         TestApplyPatchToFileByHandles: {
-            argBytes: 12,
+            sig: 'BOOL TestApplyPatchToFileByHandles(HANDLE, HANDLE, ULONG)',
             /** @param {number[]} args */
             handler: ([patch, old, flags])=>byHandles('TestApplyPatchToFileByHandles',
                 [patch, old, INVALID_HANDLE_VALUE, flags, 0, 0], true),
         },
-        /** BOOL TestApplyPatchToFileByBuffers(PBYTE, ULONG, PBYTE, ULONG, ULONG *, ULONG) */
         TestApplyPatchToFileByBuffers: {
-            argBytes: 24,
+            sig: 'BOOL TestApplyPatchToFileByBuffers(PBYTE, ULONG, PBYTE, ULONG, ULONG *, ULONG)',
             /** @param {number[]} args */
             handler: ([patch, patchSize, old, oldSize, newSize, flags])=>
                 byBuffers('TestApplyPatchToFileByBuffers',
                     [patch, patchSize, old, oldSize, 0, 0, newSize, 0, flags, 0, 0], true),
         },
-        /**
-         * BOOL GetFilePatchSignatureA(LPCSTR, ULONG, PVOID, ULONG, PPATCH_IGNORE_RANGE,
-         *     ULONG, PPATCH_RETAIN_RANGE, ULONG, LPSTR)
-         */
         GetFilePatchSignatureA: {
-            argBytes: 36,
+            sig: 'BOOL GetFilePatchSignatureA(LPCSTR, ULONG, PVOID, ULONG, PPATCH_IGNORE_RANGE, '
+                + 'ULONG, PPATCH_RETAIN_RANGE, ULONG, LPSTR)',
             /** @param {number[]} args */
             handler: args=>signByName('GetFilePatchSignatureA', nameA, args, false),
         },
-        /** BOOL GetFilePatchSignatureW(LPCWSTR, ..., LPWSTR) */
         GetFilePatchSignatureW: {
+            sig: 'BOOL GetFilePatchSignatureW(LPCWSTR, ..., LPWSTR)',
             argBytes: 36,
             /** @param {number[]} args */
             handler: args=>signByName('GetFilePatchSignatureW', nameW, args, true),
         },
-        /** BOOL GetFilePatchSignatureByHandle(HANDLE, ULONG, PVOID, ..., LPSTR) */
         GetFilePatchSignatureByHandle: {
+            sig: 'BOOL GetFilePatchSignatureByHandle(HANDLE, ULONG, PVOID, ..., LPSTR)',
             argBytes: 36,
             /** @param {number[]} args */
             handler: async([handle, ...rest])=>{
@@ -546,8 +528,8 @@ export function createMspatchaFunctions(host){
                     thread);
             },
         },
-        /** BOOL GetFilePatchSignatureByBuffer(PBYTE, ULONG, ULONG, PVOID, ..., LPSTR) */
         GetFilePatchSignatureByBuffer: {
+            sig: 'BOOL GetFilePatchSignatureByBuffer(PBYTE, ULONG, ULONG, PVOID, ..., LPSTR)',
             argBytes: 40,
             /** @param {number[]} args */
             handler: ([address, size, ...rest])=>sign('GetFilePatchSignatureByBuffer',
@@ -555,14 +537,12 @@ export function createMspatchaFunctions(host){
                 host.callerThread()),
         },
         /**
-         * INT NormalizeFileForPatchSignature(PVOID, ULONG, ULONG, PATCH_OPTION_DATA *,
-         *     ULONG, ULONG, ULONG, PPATCH_IGNORE_RANGE, ULONG, PPATCH_RETAIN_RANGE)
-         *
          * What it answers for each outcome is not known here, so it answers
          * the failure every outcome but success shares.
          */
         NormalizeFileForPatchSignature: {
-            argBytes: 40,
+            sig: 'INT NormalizeFileForPatchSignature(PVOID, ULONG, ULONG, PATCH_OPTION_DATA *, '
+                + 'ULONG, ULONG, ULONG, PPATCH_IGNORE_RANGE, ULONG, PPATCH_RETAIN_RANGE)',
             handler: ()=>{
                 host.divergence?.('NormalizeFileForPatchSignature', 'not implemented');
                 host.setLastError(ERROR_CALL_NOT_IMPLEMENTED);

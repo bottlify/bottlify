@@ -399,9 +399,8 @@ export function createSyncNatives(host){
     };
 
     return {
-        /** void RtlInitializeResource(PRTL_RWLOCK) */
         RtlInitializeResource: {
-            argBytes: 4,
+            sig: 'void RtlInitializeResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
                 resources.set(wholeAddress(address), { active: 0, owner: null, shared: [],
@@ -409,9 +408,8 @@ export function createSyncNatives(host){
                 return 0;
             },
         },
-        /** void RtlDeleteResource(PRTL_RWLOCK) */
         RtlDeleteResource: {
-            argBytes: 4,
+            sig: 'void RtlDeleteResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
                 resources.delete(wholeAddress(address));
@@ -419,13 +417,11 @@ export function createSyncNatives(host){
             },
         },
         /**
-         * BOOLEAN RtlAcquireResourceExclusive(PRTL_RWLOCK, BOOLEAN Wait)
-         *
          * Taken where nobody holds it, or again by the thread holding it so;
          * otherwise FALSE, or with Wait a park until a release hands it over.
          */
         RtlAcquireResourceExclusive: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlAcquireResourceExclusive(PRTL_RWLOCK, BOOLEAN Wait)',
             /** @param {number[]} args */
             handler: ([address, wait])=>{
                 const resource = resourceAt(address);
@@ -446,13 +442,11 @@ export function createSyncNatives(host){
             },
         },
         /**
-         * BOOLEAN RtlAcquireResourceShared(PRTL_RWLOCK, BOOLEAN Wait)
-         *
          * Shared beside other sharers; the exclusive holder taking it shared
          * holds it once more exclusively.
          */
         RtlAcquireResourceShared: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlAcquireResourceShared(PRTL_RWLOCK, BOOLEAN Wait)',
             /** @param {number[]} args */
             handler: ([address, wait])=>{
                 const resource = resourceAt(address);
@@ -470,9 +464,9 @@ export function createSyncNatives(host){
                     : queueFor(resource.shared, 'RtlAcquireResourceShared');
             },
         },
-        /** void RtlReleaseResource(PRTL_RWLOCK): one hold given up, the last one handed on. */
+        /** One hold given up, the last one handed on. */
         RtlReleaseResource: {
-            argBytes: 4,
+            sig: 'void RtlReleaseResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
                 const resource = resourceAt(address);
@@ -489,12 +483,9 @@ export function createSyncNatives(host){
             },
         },
 
-        /**
-         * NTSTATUS NtCreateEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *                        EVENT_TYPE EventType, BOOLEAN InitialState)
-         */
         NtCreateEvent: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtCreateEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'EVENT_TYPE EventType, BOOLEAN InitialState)',
             /** @param {number[]} args */
             handler: ([out, , attributes, type, initial])=>{
                 if (type !== NOTIFICATION_EVENT && type !== SYNCHRONIZATION_EVENT)
@@ -505,60 +496,53 @@ export function createSyncNatives(host){
                     name, type === NOTIFICATION_EVENT, (initial & 0xff) !== 0, sd, inherit));
             },
         },
-        /** NTSTATUS NtOpenEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenEvent: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open('event', out, access, attributes),
         },
-        /** NTSTATUS NtSetEvent(HANDLE, PLONG PreviousState) */
         NtSetEvent: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtSetEvent(HANDLE, PLONG PreviousState)',
             /** @param {number[]} args */
             handler: ([handle, previous])=>eventChange(handle, previous,
                 event=>kernel.setEvent(event)),
         },
-        /** NTSTATUS NtResetEvent(HANDLE, PLONG PreviousState) */
         NtResetEvent: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtResetEvent(HANDLE, PLONG PreviousState)',
             /** @param {number[]} args */
             handler: ([handle, previous])=>eventChange(handle, previous,
                 event=>kernel.resetEvent(event)),
         },
         /**
-         * NTSTATUS NtSetEventBoostPriority(HANDLE): NtSetEvent, the thread it
+         * NtSetEvent, the thread it
          * releases run at once; this scheduler keeps no priorities to boost.
          */
         NtSetEventBoostPriority: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtSetEventBoostPriority(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>eventChange(handle, 0, event=>kernel.setEvent(event)),
         },
-        /** NTSTATUS NtClearEvent(HANDLE): NtResetEvent with no state handed back. */
+        /** NtResetEvent with no state handed back. */
         NtClearEvent: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtClearEvent(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>eventChange(handle, 0, event=>kernel.resetEvent(event)),
         },
         /**
-         * NTSTATUS NtPulseEvent(HANDLE, PLONG PreviousState): the waiters it can
+         * The waiters it can
          * release released, and the event left unsignalled.
          */
         NtPulseEvent: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtPulseEvent(HANDLE, PLONG PreviousState)',
             /** @param {number[]} args */
             handler: ([handle, previous])=>eventChange(handle, previous, event=>{
                 kernel.setEvent(event);
                 kernel.resetEvent(event);
             }),
         },
-        /**
-         * NTSTATUS NtQueryEvent(HANDLE, EVENT_INFORMATION_CLASS, PVOID, ULONG, PULONG)
-         *
-         * EVENT_BASIC_INFORMATION: its type and whether it is signalled.
-         */
+        /** EVENT_BASIC_INFORMATION: its type and whether it is signalled. */
         NtQueryEvent: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryEvent(HANDLE, EVENT_INFORMATION_CLASS, PVOID, ULONG, PULONG)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, length, returned])=>{
                 const event = target(handle, 'event', QUERY_STATE);
@@ -576,30 +560,24 @@ export function createSyncNatives(host){
             },
         },
 
-        /**
-         * NTSTATUS NtCreateMutant(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *                         BOOLEAN InitialOwner)
-         */
         NtCreateMutant: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtCreateMutant(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'BOOLEAN InitialOwner)',
             /** @param {number[]} args */
             handler: ([out, , attributes, owner])=>create('mutex', out, attributes,
                 (name, sd, inherit)=>host.creates.mutex(name, (owner & 0xff) !== 0, sd, inherit)),
         },
-        /** NTSTATUS NtOpenMutant(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenMutant: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenMutant(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open('mutex', out, access, attributes),
         },
         /**
-         * NTSTATUS NtReleaseMutant(HANDLE, PLONG PreviousCount)
-         *
          * The count handed back is the mutant's signal state before the
          * release: 1 free, 0 owned once, -n owned n + 1 times.
          */
         NtReleaseMutant: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtReleaseMutant(HANDLE, PLONG PreviousCount)',
             /** @param {number[]} args */
             handler: ([handle, previous])=>{
                 const mutex = target(handle, 'mutex');
@@ -617,13 +595,11 @@ export function createSyncNatives(host){
             },
         },
         /**
-         * NTSTATUS NtQueryMutant(HANDLE, MUTANT_INFORMATION_CLASS, PVOID, ULONG, PULONG)
-         *
          * MUTANT_BASIC_INFORMATION: CurrentCount (the signal state, as
          * NtReleaseMutant hands back), OwnedByCaller, AbandonedState.
          */
         NtQueryMutant: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryMutant(HANDLE, MUTANT_INFORMATION_CLASS, PVOID, ULONG, PULONG)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, length, returned])=>{
                 const mutex = target(handle, 'mutex', QUERY_STATE);
@@ -641,12 +617,9 @@ export function createSyncNatives(host){
             },
         },
 
-        /**
-         * NTSTATUS NtCreateSemaphore(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *                            LONG InitialCount, LONG MaximumCount)
-         */
         NtCreateSemaphore: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtCreateSemaphore(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'LONG InitialCount, LONG MaximumCount)',
             /** @param {number[]} args */
             handler: ([out, , attributes, initial, maximum])=>{
                 if ((maximum | 0) <= 0 || (initial | 0) < 0 || (initial | 0) > (maximum | 0))
@@ -657,19 +630,14 @@ export function createSyncNatives(host){
                     host.creates.semaphore(name, initial | 0, maximum | 0, sd, inherit));
             },
         },
-        /** NTSTATUS NtOpenSemaphore(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenSemaphore: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenSemaphore(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open('semaphore', out, access, attributes),
         },
-        /**
-         * NTSTATUS NtReleaseSemaphore(HANDLE, ULONG ReleaseCount, PULONG PreviousCount)
-         *
-         * Past the maximum nothing is released, as ReleaseSemaphore does.
-         */
+        /** Past the maximum nothing is released, as ReleaseSemaphore does. */
         NtReleaseSemaphore: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtReleaseSemaphore(HANDLE, ULONG ReleaseCount, PULONG PreviousCount)',
             /** @param {number[]} args */
             handler: ([handle, count, previous])=>{
                 const semaphore = target(handle, 'semaphore', MODIFY_STATE);
@@ -689,13 +657,10 @@ export function createSyncNatives(host){
                 return STATUS.SUCCESS;
             },
         },
-        /**
-         * NTSTATUS NtQuerySemaphore(HANDLE, SEMAPHORE_INFORMATION_CLASS, PVOID, ULONG, PULONG)
-         *
-         * SEMAPHORE_BASIC_INFORMATION: CurrentCount, MaximumCount.
-         */
+        /** SEMAPHORE_BASIC_INFORMATION: CurrentCount, MaximumCount. */
         NtQuerySemaphore: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQuerySemaphore(HANDLE, SEMAPHORE_INFORMATION_CLASS, PVOID, ULONG, '
+                + 'PULONG)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, length, returned])=>{
                 const semaphore = target(handle, 'semaphore', QUERY_STATE);
@@ -713,14 +678,13 @@ export function createSyncNatives(host){
         },
 
         /**
-         * NTSTATUS NtCreateKeyedEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)
-         *
          * The handle carries the rights asked for: KEYEDEVENT_WAIT to wait on
          * a key, KEYEDEVENT_WAKE to release one, SYNCHRONIZE to wait on the
          * handle itself (which is always signalled).
          */
         NtCreateKeyedEvent: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtCreateKeyedEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'ULONG Flags)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, flags])=>{
                 if ((flags >>> 0) !== 0)
@@ -736,44 +700,34 @@ export function createSyncNatives(host){
                     host.creates.keyedEvent(name, sd, inherit, granted.granted));
             },
         },
-        /** NTSTATUS NtOpenKeyedEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenKeyedEvent: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenKeyedEvent(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open('keyedevent', out, access, attributes),
         },
         /**
-         * NTSTATUS NtWaitForKeyedEvent(HANDLE, PVOID Key, BOOLEAN Alertable,
-         *                              PLARGE_INTEGER Timeout)
-         *
          * Parks until a release names the same key, or answers at once where
          * one is already parked on it.
          */
         NtWaitForKeyedEvent: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtWaitForKeyedEvent(HANDLE, PVOID Key, BOOLEAN Alertable, '
+                + 'PLARGE_INTEGER Timeout)',
             /** @param {number[]} args */
             handler: ([handle, key, alertable, timeout])=>
                 rendezvous(handle, key, alertable, timeout, 'waiting', KEYEDEVENT_WAIT),
         },
-        /**
-         * NTSTATUS NtReleaseKeyedEvent(HANDLE, PVOID Key, BOOLEAN Alertable,
-         *                              PLARGE_INTEGER Timeout)
-         *
-         * Releases one thread waiting on the key, parking until one comes.
-         */
+        /** Releases one thread waiting on the key, parking until one comes. */
         NtReleaseKeyedEvent: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtReleaseKeyedEvent(HANDLE, PVOID Key, BOOLEAN Alertable, '
+                + 'PLARGE_INTEGER Timeout)',
             /** @param {number[]} args */
             handler: ([handle, key, alertable, timeout])=>
                 rendezvous(handle, key, alertable, timeout, 'releasing', KEYEDEVENT_WAKE),
         },
 
-        /**
-         * NTSTATUS NtCreateTimer(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *                        TIMER_TYPE TimerType)
-         */
         NtCreateTimer: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtCreateTimer(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'TIMER_TYPE TimerType)',
             /** @param {number[]} args */
             handler: ([out, , attributes, type])=>{
                 if (type !== NOTIFICATION_TIMER && type !== SYNCHRONIZATION_TIMER)
@@ -784,24 +738,20 @@ export function createSyncNatives(host){
                     host.creates.timer(name, type === NOTIFICATION_TIMER, sd, inherit));
             },
         },
-        /** NTSTATUS NtOpenTimer(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenTimer: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenTimer(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open('timer', out, access, attributes),
         },
         /**
-         * NTSTATUS NtSetTimer(HANDLE, PLARGE_INTEGER DueTime,
-         *   PTIMER_APC_ROUTINE, PVOID TimerContext, BOOLEAN ResumeTimer,
-         *   LONG Period, PBOOLEAN PreviousState)
-         *
          * SetWaitableTimer's arm, the state the timer had handed back. The
          * routine is queued to the thread that set the timer, as
          * SetWaitableTimer's completion routine is: (context, low, high) of the
          * moment it came due.
          */
         NtSetTimer: {
-            argBytes: 28,
+            sig: 'NTSTATUS NtSetTimer(HANDLE, PLARGE_INTEGER DueTime, PTIMER_APC_ROUTINE, '
+                + 'PVOID TimerContext, BOOLEAN ResumeTimer, LONG Period, PBOOLEAN PreviousState)',
             /** @param {number[]} args */
             handler: ([handle, dueTime, routine, context, , period, previous])=>{
                 const timer = target(handle, 'timer', MODIFY_STATE);
@@ -832,9 +782,8 @@ export function createSyncNatives(host){
                 return STATUS.SUCCESS;
             },
         },
-        /** NTSTATUS NtCancelTimer(HANDLE, PBOOLEAN CurrentState) */
         NtCancelTimer: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtCancelTimer(HANDLE, PBOOLEAN CurrentState)',
             /** @param {number[]} args */
             handler: ([handle, current])=>{
                 const timer = target(handle, 'timer', MODIFY_STATE);
@@ -848,13 +797,11 @@ export function createSyncNatives(host){
             },
         },
         /**
-         * NTSTATUS NtQueryTimer(HANDLE, TIMER_INFORMATION_CLASS, PVOID, ULONG, PULONG)
-         *
          * TIMER_BASIC_INFORMATION: RemainingTime (hundreds of nanoseconds to
          * the due time; zero, or how long since, past it) and TimerState.
          */
         NtQueryTimer: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryTimer(HANDLE, TIMER_INFORMATION_CLASS, PVOID, ULONG, PULONG)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, length, returned])=>{
                 const timer = target(handle, 'timer', QUERY_STATE);

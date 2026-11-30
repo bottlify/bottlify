@@ -760,21 +760,17 @@ export function createQueryFunctions(host){
 
     return {
         /**
-         * BOOLEAN RtlAreLongPathsEnabled(void)
-         *
          * Whether paths past MAX_PATH are taken without the long-path prefix:
          * Windows 10's default, the LongPathsEnabled value unset, is FALSE.
          */
-        RtlAreLongPathsEnabled: { argBytes: 0, handler: ()=>0 },
+        RtlAreLongPathsEnabled: { sig: 'BOOLEAN RtlAreLongPathsEnabled(void)', handler: ()=>0 },
 
         /**
-         * NTSTATUS LdrFindEntryForAddress(PVOID Address, PLDR_DATA_TABLE_ENTRY *Entry)
-         *
          * The loaded module whose image holds the address, as its entry in
          * PEB->Ldr's load-order list; none, STATUS_NO_MORE_ENTRIES.
          */
         LdrFindEntryForAddress: {
-            argBytes: 8,
+            sig: 'NTSTATUS LdrFindEntryForAddress(PVOID Address, PLDR_DATA_TABLE_ENTRY *Entry)',
             /** @param {number[]} args */
             handler: ([address, out])=>{
                 const block = peb();
@@ -801,14 +797,12 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation)
-         *
          * The size field says which of the two structures the caller allocated,
          * so an unrecognised one means writing past the end of something and
          * nothing is written at all.
          */
         RtlGetVersion: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const at = wholeAddress(pointer);
@@ -859,17 +853,14 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlVerifyVersionInfo(PRTL_OSVERSIONINFOEXW VersionInfo,
-         *                               ULONG TypeMask, ULONGLONG ConditionMask)
-         *
          * VerifyVersionInfo's comparison against the version RtlGetVersion
          * answers: the machine's own, where kernel32's compares against what
          * the program is told. The request's size field is not read, as
          * VerifyVersionInfo does not read it.
          */
         RtlVerifyVersionInfo: {
-            argBytes: 16,
-            quadwords: [2],
+            sig: 'NTSTATUS RtlVerifyVersionInfo(PRTL_OSVERSIONINFOEXW VersionInfo, '
+                + 'ULONG TypeMask, ULONGLONG ConditionMask)',
             /** @param {number[]} args */
             handler: ([pointer, typeMask, maskLow, maskHigh])=>{
                 const block = peb();
@@ -899,17 +890,13 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS SystemInformationClass,
-         *                                   PVOID SystemInformation,
-         *                                   ULONG SystemInformationLength,
-         *                                   PULONG ReturnLength)
-         *
          * The length a class needs is reported whether or not the buffer was big
          * enough, because that is the two-call protocol every caller of this uses:
          * ask with nothing, allocate, ask again.
          */
         NtQuerySystemInformation: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS SystemInformationClass, '
+                + 'PVOID SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([infoClass, buffer, length, returnLength])=>{
                 // The kernel probes the buffer for a ULONG's alignment before it
@@ -1023,10 +1010,6 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtSetSystemInformation(SYSTEM_INFORMATION_CLASS SystemInformationClass,
-         *                                 PVOID SystemInformation,
-         *                                 ULONG SystemInformationLength)
-         *
          * SystemFileCacheInformation sets the bounds of the system's file cache, which a
          * program of the period asks to lift before it streams its data. The files here
          * are read through the volume, which keeps no cache a program could bound, so a
@@ -1034,7 +1017,8 @@ export function createQueryFunctions(host){
          * engine has no system setting for.
          */
         NtSetSystemInformation: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtSetSystemInformation(SYSTEM_INFORMATION_CLASS SystemInformationClass, '
+                + 'PVOID SystemInformation, ULONG SystemInformationLength)',
             /** @param {number[]} args */
             handler: ([infoClass, buffer, length])=>{
                 if ((infoClass >>> 0) !== SYSTEM_FILECACHE_INFORMATION)
@@ -1050,19 +1034,15 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQueryInformationProcess(HANDLE ProcessHandle,
-         *                                    PROCESSINFOCLASS ProcessInformationClass,
-         *                                    PVOID ProcessInformation,
-         *                                    ULONG ProcessInformationLength,
-         *                                    PULONG ReturnLength)
-         *
          * A handle to a child is answered by the child, about itself, where it
          * runs; one that has ended, or that the run cannot ask, from what this
          * process knows of it: its id, its parent and its exit status, the
          * block it had gone with it.
          */
         NtQueryInformationProcess: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryInformationProcess(HANDLE ProcessHandle, '
+                + 'PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, '
+                + 'ULONG ProcessInformationLength, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 const wanted = wholeAddress(infoClass);
@@ -1165,20 +1145,18 @@ export function createQueryFunctions(host){
 
         /**
          * DWORD RtlGetThreadErrorMode(void) and
-         * NTSTATUS RtlSetThreadErrorMode(DWORD mode, LPDWORD oldmode)
-         *
          * The running thread's error mode, in RTL_SEM_* bits, from its block,
          * where SetThreadErrorMode keeps it too.
          */
         RtlGetThreadErrorMode: {
-            argBytes: 0,
+            sig: 'DWORD RtlGetThreadErrorMode(void)',
             handler: ()=>{
                 const teb = host.teb() >>> 0;
                 return teb === 0 ? 0 : guest.u32(teb + TEB.HARD_ERROR_MODE);
             },
         },
         RtlSetThreadErrorMode: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlSetThreadErrorMode(DWORD mode, LPDWORD oldmode)',
             /** @param {number[]} args */
             handler: ([mode, old])=>{
                 if (((mode >>> 0) & ~RTL_THREAD_ERROR_MODES) !== 0)
@@ -1197,17 +1175,14 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtSetInformationProcess(HANDLE ProcessHandle,
-         *                                  PROCESSINFOCLASS ProcessInformationClass,
-         *                                  PVOID ProcessInformation,
-         *                                  ULONG ProcessInformationLength)
-         *
          * The execute flags are permanent, so changing them is refused as
          * Windows refuses a permanent policy. Every other class is taken and
          * kept nowhere, and says so.
          */
         NtSetInformationProcess: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtSetInformationProcess(HANDLE ProcessHandle, '
+                + 'PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, '
+                + 'ULONG ProcessInformationLength)',
             /** @param {number[]} args */
             handler: ([, infoClass])=>{
                 if (wholeAddress(infoClass) === PROCESS_EXECUTE_FLAGS)
@@ -1221,9 +1196,6 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQueryObject(HANDLE Handle, OBJECT_INFORMATION_CLASS Class,
-         *                        PVOID Information, ULONG Length, PULONG ReturnLength)
-         *
          * The basic class, the type of the object a handle names, and the
          * list of object types. The basic class answers the rights the
          * handle was granted, as the handle table keeps them; the table does
@@ -1233,7 +1205,8 @@ export function createQueryFunctions(host){
          * NULL and takes a refusal for a debugger hiding its objects.
          */
         NtQueryObject: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryObject(HANDLE Handle, OBJECT_INFORMATION_CLASS Class, '
+                + 'PVOID Information, ULONG Length, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 if ((infoClass >>> 0) === OBJECT_TYPES_INFORMATION)
@@ -1322,15 +1295,13 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtOpenThread(PHANDLE Thread, ACCESS_MASK Access,
-         *                       POBJECT_ATTRIBUTES Attributes, PCLIENT_ID Client)
-         *
          * What a crash reporter or a debugger front end asks for. No thread
          * is opened by id, so it is refused as an unsupported request and
          * says so; the program that asked for a diagnostic goes on without it.
          */
         NtOpenThread: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtOpenThread(PHANDLE Thread, ACCESS_MASK Access, '
+                + 'POBJECT_ATTRIBUTES Attributes, PCLIENT_ID Client)',
             handler: ()=>{
                 host.divergence?.('NtOpenThread', 'a thread cannot be opened by id; refused');
                 return STATUS.NOT_IMPLEMENTED;

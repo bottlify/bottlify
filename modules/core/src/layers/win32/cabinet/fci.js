@@ -333,17 +333,15 @@ export function createFciFunctions(host){
 
     return {
         /**
-         * HFCI FCICreate(PERF perf, PFNFCIFILEPLACED pfnfcifp, PFNFCIALLOC pfna,
-         *     PFNFCIFREE pfnf, PFNFCIOPEN pfnopen, PFNFCIREAD pfnread, PFNFCIWRITE pfnwrite,
-         *     PFNFCICLOSE pfnclose, PFNFCISEEK pfnseek, PFNFCIDELETE pfndelete,
-         *     PFNFCIGETTEMPFILE pfnfcigtf, PCCAB pccab, void *pv)
-         *
          * NULL for a missing callback or CCAB, with FCIERR_NONE in the ERF
          * and nothing more, as Windows answers it.
          */
         FCICreate: {
+            sig: 'HFCI FCICreate(PERF perf, PFNFCIFILEPLACED pfnfcifp, PFNFCIALLOC pfna, '
+                + 'PFNFCIFREE pfnf, PFNFCIOPEN pfnopen, PFNFCIREAD pfnread, '
+                + 'PFNFCIWRITE pfnwrite, PFNFCICLOSE pfnclose, PFNFCISEEK pfnseek, '
+                + 'PFNFCIDELETE pfndelete, PFNFCIGETTEMPFILE pfnfcigtf, PCCAB pccab, void *pv)',
             convention: 'cdecl',
-            argBytes: 52,
             /** @param {number[]} args */
             handler: ([erf, placed, alloc, free, open, read, write, close, seek, remove,
                 temp, ccab, pv])=>{
@@ -370,17 +368,15 @@ export function createFciFunctions(host){
         },
 
         /**
-         * BOOL FCIAddFile(HFCI hfci, char *pszSourceFile, char *pszFileName,
-         *     BOOL fExecute, PFNFCIGETNEXTCABINET pfnfcignc, PFNFCISTATUS pfnfcis,
-         *     PFNFCIGETOPENINFO pfnfcigoi, TCOMP typeCompress)
-         *
          * The file read whole through the open-info, read and close
          * callbacks into the folder being filled -- a new one when the
          * compression differs -- and the file-placed callback told.
          */
         FCIAddFile: {
+            sig: 'BOOL FCIAddFile(HFCI hfci, char *pszSourceFile, char *pszFileName, '
+                + 'BOOL fExecute, PFNFCIGETNEXTCABINET pfnfcignc, PFNFCISTATUS pfnfcis, '
+                + 'PFNFCIGETOPENINFO pfnfcigoi, TCOMP typeCompress)',
             convention: 'cdecl',
-            argBytes: 32,
             /** @param {number[]} args */
             handler: ([handle, sourcePointer, namePointer, execute, , progress, openInfo,
                 compress])=>{
@@ -472,13 +468,13 @@ export function createFciFunctions(host){
         },
 
         /**
-         * BOOL FCIFlushFolder(HFCI hfci, PFNFCIGETNEXTCABINET pfnfcignc,
-         *     PFNFCISTATUS pfnfcis) -- the folder being filled closed; the next
+         * The folder being filled closed; the next
          *     file starts another
          */
         FCIFlushFolder: {
+            sig: 'BOOL FCIFlushFolder(HFCI hfci, PFNFCIGETNEXTCABINET pfnfcignc, '
+                + 'PFNFCISTATUS pfnfcis)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([handle, , progress])=>{
                 const context = contextOf(handle);
@@ -499,15 +495,13 @@ export function createFciFunctions(host){
         },
 
         /**
-         * BOOL FCIFlushCabinet(HFCI hfci, BOOL fGetNextCab,
-         *     PFNFCIGETNEXTCABINET pfnfcignc, PFNFCISTATUS pfnfcis)
-         *
          * The cabinet written to CCAB's szCabPath and szCab through the
          * program's open, write and close.
          */
         FCIFlushCabinet: {
+            sig: 'BOOL FCIFlushCabinet(HFCI hfci, BOOL fGetNextCab, '
+                + 'PFNFCIGETNEXTCABINET pfnfcignc, PFNFCISTATUS pfnfcis)',
             convention: 'cdecl',
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([handle, , , progress])=>{
                 const context = contextOf(handle);
@@ -522,10 +516,9 @@ export function createFciFunctions(host){
             },
         },
 
-        /** BOOL FCIDestroy(HFCI hfci) */
         FCIDestroy: {
+            sig: 'BOOL FCIDestroy(HFCI hfci)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const context = contextOf(handle);

@@ -19,6 +19,7 @@ import { TBADDBITMAP, TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETB
 import { createRefusals } from '../common/refusal.js';
 import { after } from '../user32/controls.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const WS_CHILD = 0x40000000;
 const IMAGE_BITMAP = 0;
@@ -117,10 +118,6 @@ export function createHelperFunctions(host){
 
     return {
         /**
-         * HWND CreateToolbarEx(HWND hwnd, DWORD ws, UINT wID, int nBitmaps,
-         *     HINSTANCE hBMInst, UINT_PTR wBMID, LPCTBBUTTON lpButtons, int iNumButtons,
-         *     int dxButton, int dyButton, int dxBitmap, int dyBitmap, UINT uStructSize)
-         *
          * A toolbar child of the window with the id given, told its button
          * structure's size, its image and button sizes where they are given,
          * the bitmap's images where there are any -- a module's resource, or
@@ -128,7 +125,9 @@ export function createHelperFunctions(host){
          * window could not be made.
          */
         CreateToolbarEx: {
-            argBytes: 52,
+            sig: 'HWND CreateToolbarEx(HWND hwnd, DWORD ws, UINT wID, int nBitmaps, '
+                + 'HINSTANCE hBMInst, UINT_PTR wBMID, LPCTBBUTTON lpButtons, int iNumButtons, '
+                + 'int dxButton, int dyButton, int dxBitmap, int dyBitmap, UINT uStructSize)',
             /** @param {number[]} args */
             handler: ([parent, style, id, bitmaps, instance, bitmapId, buttons, count,
                 buttonX, buttonY, bitmapX, bitmapY, structSize])=>{
@@ -185,9 +184,6 @@ export function createHelperFunctions(host){
         },
 
         /**
-         * HBITMAP CreateMappedBitmap(HINSTANCE hInstance, INT_PTR idBitmap,
-         *     UINT wFlags, LPCOLORMAP lpColorMap, int iNumMaps)
-         *
          * Ordinal 8. A module's bitmap resource with each colour a map names
          * replaced: the caller's COLORMAP pairs, or with none the button
          * colours (`DEFAULT_MAP`) made the system's. CMB_MASKED asks for
@@ -195,7 +191,8 @@ export function createHelperFunctions(host){
          * NULL when the resource is not there.
          */
         CreateMappedBitmap: {
-            argBytes: 20,
+            sig: 'HBITMAP CreateMappedBitmap(HINSTANCE hInstance, INT_PTR idBitmap, UINT wFlags, '
+                + 'LPCOLORMAP lpColorMap, int iNumMaps)',
             /** @param {number[]} args */
             handler: ([instance, id, , map, entries])=>{
                 const bitmap = (api('user32', 'LoadImageA', [instance, id, IMAGE_BITMAP, 0, 0,
@@ -260,27 +257,24 @@ export function createHelperFunctions(host){
         },
 
         /**
-         * BOOL MakeDragList(HWND hLB)
-         *
          * Ordinal 13. Would make a list box send its parent the drag-list
          * notifications as an item is dragged; the list box here sends none,
          * and the call fails as it does when the list box cannot be
          * subclassed, so a program knows its items will not be dragged.
          */
-        MakeDragList: refuse('MakeDragList', { argBytes: 4, answer: 0,
-            why: 'a list box is not made a drag list: no drag notifications are sent' }),
+        MakeDragList: signed(
+            'BOOL MakeDragList(HWND hLB)',
+            refuse('MakeDragList', { argBytes: 4, answer: 0,
+                why: 'a list box is not made a drag list: no drag notifications are sent' })),
 
         /**
-         * int LBItemFromPt(HWND hLB, POINT pt, BOOL bAutoScroll)
-         *
          * Ordinal 14. The item of a list box under a point on the screen, or
          * -1. A point above or below the list, with bAutoScroll, scrolls it
          * one item that way -- no more often than every 200 ms, so a drag
          * held there scrolls at a pace -- and is still -1.
          */
         LBItemFromPt: {
-            argBytes: 16,
-            quadwords: [1],
+            sig: 'int LBItemFromPt(HWND hLB, POINT pt, BOOL bAutoScroll)',
             /** @param {number[]} args */
             handler: ([list, x, y, scroll])=>{
                 if (!host.user32)

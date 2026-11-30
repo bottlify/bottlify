@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SHLWAPI_FORWARDS, SHLWAPI_ORDINALS, createForwards } from './forwards.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('every forwarded export has its own ordinal and its own name, and takes whole words', ()=>{
     const ordinals = new Set(SHLWAPI_FORWARDS.map(([ordinal])=>ordinal));
@@ -36,10 +37,10 @@ test('a forwarded export answers what its target does, called with what it was g
         } },
     } : undefined));
     const find = functions.FindResourceWrapW;
-    assert.equal(find.argBytes, 12, 'three words: the module, the name and the type');
+    assert.equal(argBytesOf(find), 12, 'three words: the module, the name and the type');
     assert.equal(find.handler([0x400000, 7, 24]), 0x1234);
     assert.deepEqual(seen, [[0x400000, 7, 24]]);
-    assert.equal(functions.MLGetUILanguage.argBytes, 0);
+    assert.equal(argBytesOf(functions.MLGetUILanguage), 0);
 });
 
 test('a forwarded export whose target is not implemented says so and answers nothing', ()=>{

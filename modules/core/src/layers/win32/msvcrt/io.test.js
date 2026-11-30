@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions, ioinfoExport } from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const O_RDONLY = 0x0000;
 const O_WRONLY = 0x0001;
@@ -183,7 +184,8 @@ test('_read copies what it reads once: binary straight to the buffer, text folde
     /** @type {Uint8Array[]} */
     const answered = [];
     const plain = files.read;
-    files.read = (/** @type {string} */ node, /** @type {number} */ at, /** @type {number} */ length)=>{
+    files.read = (/** @type {string} */ node, /** @type {number} */ at,
+        /** @type {number} */ length)=>{
         const bytes = /** @type {Uint8Array<ArrayBuffer>} */ (plain(node, at, length));
         answered.push(bytes);
         return bytes;
@@ -453,8 +455,8 @@ test('_lseeki64, _telli64 and _filelengthi64 answer in EDX:EAX', ()=>{
     }
     assert.equal(pair(fns._lseeki64.handler([fd, -1, -1, SEEK_SET])), 0xffffffffffffffffn);
     assert.deepEqual(errno, [EBADF, EBADF, EBADF, EINVAL]);
-    assert.deepEqual([fns._lseeki64.argBytes, fns._telli64.argBytes,
-        fns._filelengthi64.argBytes], [16, 4, 4]);
+    assert.deepEqual([argBytesOf(fns._lseeki64), argBytesOf(fns._telli64),
+        argBytesOf(fns._filelengthi64)], [16, 4, 4]);
 });
 
 test('_fstati64 answers as _fstat does, into the record with the 64-bit size', ()=>{
@@ -816,7 +818,8 @@ test('without a handle table the two are not exported', ()=>{
     assert.equal(fns._get_osfhandle, undefined);
     assert.equal(fns._open_osfhandle, undefined);
     const { fns: joined } = withHandles();
-    assert.deepEqual([joined._get_osfhandle.argBytes, joined._open_osfhandle.argBytes], [4, 8]);
+    assert.deepEqual([argBytesOf(joined._get_osfhandle), argBytesOf(joined._open_osfhandle)], [4,
+        8]);
 });
 
 test('every entry is cdecl with the argument count it reads', ()=>{
@@ -827,7 +830,7 @@ test('every entry is cdecl with the argument count it reads', ()=>{
     };
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.deepEqual([fns[name].convention, fns[name].argBytes], ['cdecl', argBytes], name);
+        assert.deepEqual([fns[name].convention, argBytesOf(fns[name])], ['cdecl', argBytes], name);
     }
 });
 
@@ -1024,7 +1027,7 @@ test('_wopen, _sopen and _wsopen open as _open does, the share flag ignored', ()
     assert.equal(fns._wsopen.handler([memory.putWide('C:\\game\\new2.bin'), O_CREAT | O_WRONLY,
         0x40, 0x180]), 5);
     assert.ok('C:\\game\\new.bin' in files.files && 'C:\\game\\new2.bin' in files.files);
-    assert.deepEqual([fns._wopen.argBytes, fns._sopen.argBytes, fns._wsopen.argBytes],
+    assert.deepEqual([argBytesOf(fns._wopen), argBytesOf(fns._sopen), argBytesOf(fns._wsopen)],
         [12, 16, 16]);
     assert.equal(fns._wopen.handler([memory.putWide('C:\\game\\none.bin'), O_RDONLY, 0]), -1);
     assert.deepEqual(errno, [ENOENT]);

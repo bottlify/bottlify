@@ -20,6 +20,7 @@ import { infText, parseInf } from '../setupapi/inf.js';
 import { standardDirids } from '../setupapi/dirids.js';
 import { installRegistry } from '../setupapi/registry.js';
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005;
@@ -160,7 +161,7 @@ export function createAdvpackFunctions(host){
     };
 
 
-    /** @type {{ argBytes: number, handler: (args: number[]) => number }} */
+    /** @type {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} */
     const regInstallA = {
         argBytes: 12,
         handler: ([module, section, table])=>
@@ -168,9 +169,8 @@ export function createAdvpackFunctions(host){
     };
 
     return {
-        /** BOOL IsNTAdmin(DWORD dwReserved, LPDWORD lpdwReserved) */
         IsNTAdmin: {
-            argBytes: 8,
+            sig: 'BOOL IsNTAdmin(DWORD dwReserved, LPDWORD lpdwReserved)',
             handler: ()=>(host.isAdministrator() ? 1 : 0),
         },
 
@@ -182,12 +182,17 @@ export function createAdvpackFunctions(host){
          * INF's own and _MOD_PATH, _SYS_MOD_PATH and SystemRoot defined. The
          * export's older name is the ANSI one.
          */
-        RegInstall: regInstallA,
-        RegInstallA: regInstallA,
+        RegInstall: signed(
+            'HRESULT RegInstall(HMODULE hm, LPCSTR pszSection, '
+                + 'const STRTABLE *pstTable)',
+            regInstallA),
+        RegInstallA: signed(
+            'HRESULT RegInstallA(HMODULE hm, LPCWSTR pszSection, '
+                + 'const STRTABLEW *pstTable)',
+            regInstallA),
 
-        /** HRESULT RegInstallW(HMODULE hm, LPCWSTR pszSection, const STRTABLEW *pstTable) */
         RegInstallW: {
-            argBytes: 12,
+            sig: 'HRESULT RegInstallW(HMODULE hm, LPCWSTR pszSection, const STRTABLEW *pstTable)',
             /** @param {number[]} args */
             handler: ([module, section, table])=>
                 regInstall(module, callerText(section, true), tableEntries(table, true)),

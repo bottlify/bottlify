@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createThreadFunctions } from './threads.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function build(){
     /** @type {any[]} */
@@ -36,7 +37,7 @@ test('_beginthread makes the thread CreateThread makes, and -1 says it could not
         threadIdOut: 0, flags: 0 }], 'without the runtime\'s start routine, the routine itself');
     assert.equal(fns._beginthread.handler([0, 0, 0]), -1);
     assert.equal(fns._beginthread.convention, 'cdecl');
-    assert.equal(fns._beginthread.argBytes, 12);
+    assert.equal(argBytesOf(fns._beginthread), 12);
 });
 
 test('_beginthreadex passes the id slot through and answers the handle, zero on failure', ()=>{
@@ -48,7 +49,7 @@ test('_beginthreadex passes the id slot through and answers the handle, zero on 
     const CREATE_SUSPENDED = 4;
     fns._beginthreadex.handler([0, 0, 0x402000, 0, CREATE_SUSPENDED, 0]);
     assert.equal(started.at(-1).flags, CREATE_SUSPENDED, 'a suspended thread is made suspended');
-    assert.equal(fns._beginthreadex.argBytes, 24);
+    assert.equal(argBytesOf(fns._beginthreadex), 24);
 });
 
 test('a runtime thread ends through the kernel, and the call does not return', ()=>{
@@ -56,7 +57,7 @@ test('a runtime thread ends through the kernel, and the call does not return', (
     assert.equal(fns._endthreadex.handler([7]), PARKED);
     assert.equal(fns._endthread.handler([]), PARKED);
     assert.deepEqual(ended, [7, 0]);
-    assert.deepEqual([fns._endthread.argBytes, fns._endthreadex.argBytes], [0, 4]);
+    assert.deepEqual([argBytesOf(fns._endthread), argBytesOf(fns._endthreadex)], [0, 4]);
 });
 
 test('_sleep waits through the kernel\'s Sleep, a request for none being one millisecond', ()=>{
@@ -76,7 +77,7 @@ test('_sleep waits through the kernel\'s Sleep, a request for none being one mil
     assert.equal(fns._sleep.handler([250]), PARKED);
     assert.equal(fns._sleep.handler([0]), PARKED);
     assert.deepEqual(slept, [250, 1]);
-    assert.deepEqual([fns._sleep.convention, fns._sleep.argBytes], ['cdecl', 4]);
+    assert.deepEqual([fns._sleep.convention, argBytesOf(fns._sleep)], ['cdecl', 4]);
 
     const without = /** @type {Record<string, any>} */ (createThreadFunctions({
         start: ()=>0, exit: ()=>PARKED,

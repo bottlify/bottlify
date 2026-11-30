@@ -18,6 +18,7 @@ import {
     CLSID_ITEM_MONIKER, CLSID_OBJREF_MONIKER, CLSID_POINTER_MONIKER, IID_IBINDCTX, IID_IMONIKER,
     IID_IROTDATA, IID_IUNKNOWN, MKSYS, createMonikerFunctions,
 } from './monikers.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -802,7 +803,7 @@ test('a 64-bit moniker\'s display name is handed out at its pointer\'s whole wid
 test('the exports take the stack Windows gives them', ()=>{
     const t = setup();
     const sizes = Object.fromEntries(Object.entries(t.functions).map(([name, entry])=>
-        [name, entry.argBytes]));
+        [name, argBytesOf(entry)]));
     assert.deepEqual(sizes, {
         CreateBindCtx: 8, CreateItemMoniker: 12, CreateFileMoniker: 8, CreateClassMoniker: 8,
         CreatePointerMoniker: 8, CreateObjrefMoniker: 8, CreateAntiMoniker: 4,

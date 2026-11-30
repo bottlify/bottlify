@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { splitCommandLine } from './commandline.js';
 import { createShellFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('arguments are split at white space, and a quoted part keeps its own', ()=>{
     // The documentation's own table of how a command line is read.
@@ -144,7 +145,7 @@ test('CommandLineToArgvW answers one block: the pointers, a null, then the strin
     assert.equal(m.view.getUint32(block + 12, true), 0, 'argv[argc] is null');
     assert.equal(m.view.getUint32(block, true), block + 16,
         'the strings follow the array, in the block the caller frees with LocalFree');
-    assert.equal(m.shell.CommandLineToArgvW.argBytes, 8);
+    assert.equal(argBytesOf(m.shell.CommandLineToArgvW), 8);
 });
 
 test('a 64-bit caller\'s argv is an array of quadword pointers', ()=>{

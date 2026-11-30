@@ -14,6 +14,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {number} [allocator]  The IMalloc pointer ole32 would hand out, if any. */
 function machine(allocator){
@@ -36,7 +37,7 @@ test('the shell namespace is refused out loud, with a name the reporter can key 
     const m = machine();
     assert.equal(m.shell.SHGetDesktopFolder.handler([0x100]) | 0, 0x80004005 | 0);
     assert.deepEqual([...m.memory.slice(0x100, 0x104)], [0, 0, 0, 0]);
-    assert.equal(m.shell.SHGetDesktopFolder.argBytes, 4);
+    assert.equal(argBytesOf(m.shell.SHGetDesktopFolder), 4);
     assert.deepEqual(m.diverged.map(line=>line.split(':')[0]), ['SHGetDesktopFolder']);
 });
 
@@ -49,7 +50,7 @@ test('DllGetVersion answers the shell of Windows XP SP3 in either structure', ()
     }));
     const view = new DataView(memory.buffer);
     const E_INVALIDARG = 0x80070057 | 0;
-    assert.equal(shell.DllGetVersion.argBytes, 4);
+    assert.equal(argBytesOf(shell.DllGetVersion), 4);
 
     view.setUint32(0x10, 20, true);
     assert.equal(shell.DllGetVersion.handler([0x10]), 0);
@@ -124,7 +125,7 @@ test('a folder this machine does not have is refused, with the pointer and the p
     assert.equal(new DataView(m.memory.buffer).getUint32(0x100, true), 0);
     assert.equal(m.shell.SHGetSpecialFolderPathA.handler([0, 0x200, CSIDL_NETWORK, 0]), 0);
     assert.equal(m.memory[0x200], 0);
-    assert.equal(m.shell.SHGetSpecialFolderLocation.argBytes, 12);
+    assert.equal(argBytesOf(m.shell.SHGetSpecialFolderLocation), 12);
 });
 
 test('the path spellings answer the same folder', ()=>{
@@ -216,7 +217,7 @@ test('the shell starts an executable, with its arguments and a quoted image', ()
     assert.deepEqual(m.launched,
         [{ named: 'C:\\App\\setup.exe', line: '"C:\\App\\setup.exe" /s', flags: 0 }]);
     assert.deepEqual(m.diverged, [], 'starting the program named is what Windows does');
-    assert.equal(m.shell.ShellExecuteA.argBytes, 24);
+    assert.equal(argBytesOf(m.shell.ShellExecuteA), 24);
 });
 
 test('a path with a space in it travels quoted, so its tail is not an argument', ()=>{
@@ -450,7 +451,7 @@ test('an executable is associated with itself, qualified against the directory',
     assert.ok(answer > 32, 'success is a value above 32');
     assert.equal(m.string(0x200), 'C:\\App\\setup.exe',
         'the relative name is qualified against the current directory');
-    assert.equal(m.shell.FindExecutableA.argBytes, 12);
+    assert.equal(argBytesOf(m.shell.FindExecutableA), 12);
 });
 
 test('a qualified executable is answered as itself, and a directory overrides', ()=>{
@@ -522,7 +523,7 @@ test('the extended launch is refused the same way, in the record the caller read
     assert.equal(m.shell.ShellExecuteExA.handler([0x100]), 0);
     assert.deepEqual([...m.memory.slice(0x120, 0x124)], [5, 0, 0, 0],
         'hInstApp is SE_ERR_ACCESSDENIED');
-    assert.equal(m.shell.ShellExecuteExA.argBytes, 4);
+    assert.equal(argBytesOf(m.shell.ShellExecuteExA), 4);
 });
 
 test('a shell file operation is refused as not implemented and marked aborted', ()=>{
@@ -537,7 +538,7 @@ test('a shell file operation is refused as not implemented and marked aborted', 
     assert.equal(m.shell.SHChangeNotify.handler([0x8000000, 0, 0, 0]), 0);
     assert.equal(m.shell.SHGetFileInfoA.handler([0x100, 0, 0x120, 352, 0x100]), 0);
     assert.deepEqual([m.shell.SHFileOperationA, m.shell.SHChangeNotify, m.shell.SHGetFileInfoA]
-        .map(fn=>fn.argBytes), [4, 16, 20]);
+        .map(fn=>argBytesOf(fn)), [4, 16, 20]);
 });
 
 test('a notification icon is kept by its window and id until it is deleted', ()=>{
@@ -566,7 +567,8 @@ test('a notification icon is kept by its window and id until it is deleted', ()=
     assert.equal(fns.Shell_NotifyIconW.handler([NIM_DELETE, icon(152, 1)]), 0);
     assert.equal(errors.at(-1), 0x80004005, 'E_FAIL');
     assert.equal(fns.Shell_NotifyIconA.handler([NIM_ADD, 0]), 0);
-    assert.deepEqual([fns.Shell_NotifyIconA.argBytes, fns.Shell_NotifyIconW.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(fns.Shell_NotifyIconA), argBytesOf(fns.Shell_NotifyIconW)], [8,
+        8]);
 });
 
 /**
@@ -672,7 +674,7 @@ test('SHFileOperation copies, moves, renames and deletes on the volume', async()
     const none = m.record(FO_DELETE, 0, 0, FOF_NO_UI);
     assert.equal(await m.shell.SHFileOperationA.handler([none]), 87, 'ERROR_INVALID_PARAMETER');
     assert.equal(m.view.getUint32(0x112, true), 0xaaaaaaaa, 'and the record left alone');
-    assert.deepEqual([m.shell.SHFileOperationA.argBytes, m.shell.SHFileOperationW.argBytes],
+    assert.deepEqual([argBytesOf(m.shell.SHFileOperationA), argBytesOf(m.shell.SHFileOperationW)],
         [4, 4]);
 });
 
@@ -745,8 +747,9 @@ test('SHCreateDirectoryEx makes the whole path, and says when it was there', asy
     const wide = m.list(['C:\\work\\\u00e9t\u00e9\\three'], true);
     assert.equal(m.shell.SHCreateDirectoryExW.handler([0, wide, 0]), 0);
     assert.ok(m.volume.stat('C:\\work\\\u00e9t\u00e9\\three')?.isDirectory);
-    assert.deepEqual([m.shell.SHCreateDirectoryExA.argBytes, m.shell.SHCreateDirectoryExW.argBytes],
-        [12, 12]);
+    assert.deepEqual([argBytesOf(m.shell.SHCreateDirectoryExA),
+        argBytesOf(m.shell.SHCreateDirectoryExW)],
+    [12, 12]);
 });
 
 test('SHCreateDirectory is the wide one with no attributes, and is shell32\'s ordinal 165',
@@ -757,7 +760,7 @@ test('SHCreateDirectory is the wide one with no attributes, and is shell32\'s or
         const path = m.list(['C:\\work\\voice'], true);
         assert.equal(m.shell.SHCreateDirectory.handler([0, path]), 0);
         assert.ok(m.volume.stat('C:\\work\\voice')?.isDirectory);
-        assert.equal(m.shell.SHCreateDirectory.argBytes, 8);
+        assert.equal(argBytesOf(m.shell.SHCreateDirectory), 8);
         assert.equal(SHELL32_ORDINALS[165], 'SHCreateDirectory');
     });
 
@@ -780,7 +783,7 @@ test('the wide launch reads its strings wide, and starts the same program', ()=>
     putWide(m.memory, 'readme.txt', 0x100);
     assert.equal(m.shell.ShellExecuteW.handler([0, 0, 0x100, 0, 0, 1]), 31,
         'a document is refused in either spelling');
-    assert.equal(m.shell.ShellExecuteW.argBytes, 24);
+    assert.equal(argBytesOf(m.shell.ShellExecuteW), 24);
 });
 
 test('the wide extended launch reads the same record with wide strings', ()=>{
@@ -804,7 +807,7 @@ test('the wide extended launch reads the same record with wide strings', ()=>{
     assert.equal(m.shell.ShellExecuteExW.handler([0x100]), 0);
     assert.equal(view.getUint32(0x120, true), 31);
     assert.equal(m.shell.ShellExecuteExW.handler([0]), 0);
-    assert.equal(m.shell.ShellExecuteExW.argBytes, 4);
+    assert.equal(argBytesOf(m.shell.ShellExecuteExW), 4);
 });
 
 test('a list turns back into its path in UTF-16, and the wide browse is cancelled too', ()=>{
@@ -821,8 +824,9 @@ test('a list turns back into its path in UTF-16, and the wide browse is cancelle
     assert.deepEqual([...m.memory.subarray(0x300, 0x302)], [0, 0], 'a wide empty path');
 
     assert.equal(m.shell.SHBrowseForFolderW.handler([0x100]), 0);
-    assert.deepEqual([m.shell.SHGetPathFromIDListW.argBytes, m.shell.SHBrowseForFolderW.argBytes],
-        [8, 4]);
+    assert.deepEqual([argBytesOf(m.shell.SHGetPathFromIDListW),
+        argBytesOf(m.shell.SHBrowseForFolderW)],
+    [8, 4]);
 });
 
 test('SHGetFileInfoW refuses as its ANSI twin does, and leaves the wider record alone', ()=>{
@@ -837,7 +841,7 @@ test('SHGetFileInfoW refuses as its ANSI twin does, and leaves the wider record 
     assert.equal(shell.SHGetFileInfoW.handler([0x10, 0, 0x40, 692,
         SHGFI_SYSICONINDEX | SHGFI_SMALLICON]), 0);
     assert.ok(memory.subarray(0x40, 0x40 + 692).every(byte=>byte === 0xaa));
-    assert.equal(shell.SHGetFileInfoW.argBytes, 20);
+    assert.equal(argBytesOf(shell.SHGetFileInfoW), 20);
 });
 
 test('SHPathPrepareForWrite finds a directory, refuses a file, makes one asked for', async()=>{
@@ -894,7 +898,7 @@ test('SHPathPrepareForWrite finds a directory, refuses a file, makes one asked f
     assert.equal(m.shell.SHPathPrepareForWriteW.handler([0, 0, 0, SHPPFW_DIRCREATE]) | 0,
         0x80070057 | 0, 'no path is E_INVALIDARG');
     assert.deepEqual(
-        [m.shell.SHPathPrepareForWriteA.argBytes, m.shell.SHPathPrepareForWriteW.argBytes],
+        [argBytesOf(m.shell.SHPathPrepareForWriteA), argBytesOf(m.shell.SHPathPrepareForWriteW)],
         [16, 16]);
 });
 
@@ -928,10 +932,10 @@ test('FindExecutableW is the same association in UTF-16, and DragQueryFileW no d
     wide('readme.txt', 0x100);
     assert.equal(m.shell.FindExecutableW.handler([0x100, 0, 0x200]), 31);
     assert.equal(read(0x200), '', 'cleared');
-    assert.equal(m.shell.FindExecutableW.argBytes, 12);
+    assert.equal(argBytesOf(m.shell.FindExecutableW), 12);
 
     assert.equal(await m.shell.DragQueryFileW.handler([0, 0xffffffff, 0, 0]), 0);
-    assert.equal(m.shell.DragQueryFileW.argBytes, 16);
+    assert.equal(argBytesOf(m.shell.DragQueryFileW), 16);
     assert.equal(m.shell.DragQueryFile, m.shell.DragQueryFileA, 'the bare name is the ANSI one');
     assert.equal(m.shell.ShellExecuteEx, m.shell.ShellExecuteExA);
 });
@@ -973,7 +977,7 @@ test('SHGetKnownFolderPath answers a known folder\'s path in a block of the task
             }
             return text;
         };
-        assert.equal(m.shell.SHGetKnownFolderPath.argBytes, 16);
+        assert.equal(argBytesOf(m.shell.SHGetKnownFolderPath), 16);
         putGuid(0x100, '905e63b6-c1bf-494e-b29c-65b732d3d21a');
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]), 0);
         assert.equal(wideAt(view.getUint32(0x120, true)), 'C:\\Program Files');
@@ -991,7 +995,7 @@ test('SHGetKnownFolderPath answers a known folder\'s path in a block of the task
 test('IsUserAnAdmin is shell32\'s ordinal 680 and says the one user is the administrator', ()=>{
     const m = machineWithFolders();
     assert.equal(SHELL32_ORDINALS[680], 'IsUserAnAdmin');
-    assert.equal(m.shell.IsUserAnAdmin.argBytes, 0);
+    assert.equal(argBytesOf(m.shell.IsUserAnAdmin), 0);
     assert.equal(m.shell.IsUserAnAdmin.handler([]), 1);
 });
 

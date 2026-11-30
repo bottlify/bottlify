@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { OLEDLG_ORDINALS, createOledlgFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const OLEUI_CANCEL = 2;
 const OLEUI_ERR_STRUCTURENULL = 101;
@@ -70,7 +71,7 @@ test('a 64-bit caller\'s structures are checked at their 64-bit sizes', ()=>{
 test('the verb menu for no object is a greyed "&Object" at the place, no cascade, and FALSE', ()=>{
     const { fns, memory, menu, said, setU32 } = setup();
     setU32(0x200, 0xdeadbeef);
-    assert.equal(fns.OleUIAddVerbMenuA.argBytes, 36);
+    assert.equal(argBytesOf(fns.OleUIAddVerbMenuA), 36);
     assert.equal(fns.OleUIAddVerbMenuA.handler([0, 0, 0x55, 3, 100, 200, 0, 0, 0x200]), 0);
     assert.equal(new DataView(memory.buffer).getUint32(0x200, true), 0);
     assert.deepEqual(menu, [['delete', 0x55, 3, MF_BYPOSITION],
@@ -86,5 +87,5 @@ test('MFC\'s numbers name every export', ()=>{
         assert.ok(fns[name], name);
     }
     assert.equal(fns.OleUIPromptUserA.convention, 'cdecl');
-    assert.equal(fns.OleUIUpdateLinksW.argBytes, 16);
+    assert.equal(argBytesOf(fns.OleUIUpdateLinksW), 16);
 });

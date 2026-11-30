@@ -222,9 +222,8 @@ export function createAtomTableFunctions(host){
     };
 
     return {
-        /** NTSTATUS RtlCreateAtomTable(ULONG Buckets, PRTL_ATOM_TABLE *Table) */
         RtlCreateAtomTable: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlCreateAtomTable(ULONG Buckets, PRTL_ATOM_TABLE *Table)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (out === 0)
@@ -243,9 +242,8 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlDestroyAtomTable(PRTL_ATOM_TABLE Table) */
         RtlDestroyAtomTable: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlDestroyAtomTable(PRTL_ATOM_TABLE Table)',
             /** @param {number[]} args */
             handler: ([table])=>{
                 if (!tableAt(table))
@@ -258,9 +256,8 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlEmptyAtomTable(PRTL_ATOM_TABLE Table, BOOLEAN DeletePinned) */
         RtlEmptyAtomTable: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlEmptyAtomTable(PRTL_ATOM_TABLE Table, BOOLEAN DeletePinned)',
             /** @param {number[]} args */
             handler: ([pointer, pinnedToo])=>{
                 const table = tableAt(pointer);
@@ -279,9 +276,9 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlAddAtomToAtomTable(PRTL_ATOM_TABLE Table, PCWSTR Name, PRTL_ATOM Atom) */
         RtlAddAtomToAtomTable: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlAddAtomToAtomTable(PRTL_ATOM_TABLE Table, PCWSTR Name, '
+                + 'PRTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([pointer, name, out])=>{
                 const table = tableAt(pointer);
@@ -298,9 +295,9 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlLookupAtomInAtomTable(PRTL_ATOM_TABLE Table, PCWSTR Name, PRTL_ATOM Atom) */
         RtlLookupAtomInAtomTable: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlLookupAtomInAtomTable(PRTL_ATOM_TABLE Table, PCWSTR Name, '
+                + 'PRTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([pointer, name, out])=>{
                 const table = tableAt(pointer);
@@ -317,9 +314,8 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlDeleteAtomFromAtomTable(PRTL_ATOM_TABLE Table, RTL_ATOM Atom) */
         RtlDeleteAtomFromAtomTable: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlDeleteAtomFromAtomTable(PRTL_ATOM_TABLE Table, RTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([pointer, atom])=>{
                 const table = tableAt(pointer);
@@ -327,9 +323,8 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlPinAtomInAtomTable(PRTL_ATOM_TABLE Table, RTL_ATOM Atom) */
         RtlPinAtomInAtomTable: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlPinAtomInAtomTable(PRTL_ATOM_TABLE Table, RTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([pointer, atom])=>{
                 const table = tableAt(pointer);
@@ -353,16 +348,14 @@ export function createAtomTableFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlQueryAtomInAtomTable(PRTL_ATOM_TABLE Table, RTL_ATOM Atom,
-         *     PULONG RefCount, PULONG PinCount, PWSTR Name, PULONG NameLength)
-         *
          * NameLength is the buffer's bytes on the way in and the name's bytes
          * written on the way out, its terminator not counted; a name longer
          * than the buffer holds is cut to fit with its terminator. No room at
          * all is STATUS_BUFFER_TOO_SMALL, with the whole name's length.
          */
         RtlQueryAtomInAtomTable: {
-            argBytes: 24,
+            sig: 'NTSTATUS RtlQueryAtomInAtomTable(PRTL_ATOM_TABLE Table, RTL_ATOM Atom, '
+                + 'PULONG RefCount, PULONG PinCount, PWSTR Name, PULONG NameLength)',
             /** @param {number[]} args */
             handler: ([pointer, atom, refCount, pinCount, name, nameLength])=>{
                 const table = tableAt(pointer);
@@ -400,9 +393,8 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS NtAddAtom(PCWSTR Name, ULONG Length, PRTL_ATOM Atom) */
         NtAddAtom: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtAddAtom(PCWSTR Name, ULONG Length, PRTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([name, length, out])=>{
                 const { status, atom } = add(global, counted(name, length));
@@ -414,9 +406,8 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS NtFindAtom(PCWSTR Name, ULONG Length, PRTL_ATOM Atom) */
         NtFindAtom: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtFindAtom(PCWSTR Name, ULONG Length, PRTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([name, length, out])=>{
                 const { status, atom } = lookup(global, counted(name, length));
@@ -428,24 +419,21 @@ export function createAtomTableFunctions(host){
             },
         },
 
-        /** NTSTATUS NtDeleteAtom(RTL_ATOM Atom) */
         NtDeleteAtom: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtDeleteAtom(RTL_ATOM Atom)',
             /** @param {number[]} args */
             handler: ([atom])=>remove(global, atom),
         },
 
         /**
-         * NTSTATUS NtQueryInformationAtom(RTL_ATOM Atom, ATOM_INFORMATION_CLASS Class,
-         *     PVOID Buffer, ULONG Length, PULONG ReturnLength)
-         *
          * AtomBasicInformation: the usage count, the flags (1 pinned), the
          * name's length in bytes and the name, cut to the buffer with its
          * terminator. A buffer no larger than the structure's own size holds
          * no name: STATUS_BUFFER_TOO_SMALL, with the length filled in.
          */
         NtQueryInformationAtom: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryInformationAtom(RTL_ATOM Atom, ATOM_INFORMATION_CLASS Class, '
+                + 'PVOID Buffer, ULONG Length, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([atom, infoClass, buffer, length, returned])=>{
                 if (infoClass !== ATOM_BASIC_INFORMATION)

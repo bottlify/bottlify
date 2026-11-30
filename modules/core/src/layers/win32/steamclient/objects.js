@@ -18,7 +18,7 @@ import { pointerWidth } from '../common/pointers.js';
 
 /**
  * @typedef {Object} SteamObjectsHost
- * @property {(name: string, fn: { convention: 'thiscall', argBytes: number,
+ * @property {(name: string, fn: { convention: 'thiscall', argBytes?: number, sig?: string,
  *     handler: (args: number[]) => number | Promise<number>, quadwords?: number[],
  *     floats?: Record<number, 'f32' | 'f64'> }) => number} register
  * @property {(bytes: number) => number} allocate

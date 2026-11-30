@@ -73,9 +73,8 @@ export function createWorkstationFunctions(host){
         : guest.wstr(pointer, 512).replace(/^\\\\/, ''));
 
     return {
-        /** NET_API_STATUS NetApiBufferAllocate(DWORD ByteCount, LPVOID *Buffer) */
         NetApiBufferAllocate: {
-            argBytes: 8,
+            sig: 'NET_API_STATUS NetApiBufferAllocate(DWORD ByteCount, LPVOID *Buffer)',
             /** @param {number[]} args */
             handler: ([bytes, out])=>{
                 if (!out)
@@ -88,9 +87,9 @@ export function createWorkstationFunctions(host){
             },
         },
 
-        /** NET_API_STATUS NetApiBufferFree(LPVOID Buffer): NULL is nothing to free. */
+        /** NULL is nothing to free. */
         NetApiBufferFree: {
-            argBytes: 4,
+            sig: 'NET_API_STATUS NetApiBufferFree(LPVOID Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 const at = buffer;
@@ -102,9 +101,8 @@ export function createWorkstationFunctions(host){
             },
         },
 
-        /** NET_API_STATUS NetApiBufferSize(LPVOID Buffer, LPDWORD ByteCount) */
         NetApiBufferSize: {
-            argBytes: 8,
+            sig: 'NET_API_STATUS NetApiBufferSize(LPVOID Buffer, LPDWORD ByteCount)',
             /** @param {number[]} args */
             handler: ([buffer, out])=>{
                 const size = buffers.get(buffer);
@@ -118,15 +116,13 @@ export function createWorkstationFunctions(host){
         },
 
         /**
-         * NET_API_STATUS NetGetJoinInformation(LPCWSTR lpServer, LPWSTR *lpNameBuffer,
-         *   PNETSETUP_JOIN_STATUS BufferType)
-         *
          * This machine is joined to no domain: it is in its workgroup, whose
          * name comes back in a buffer the caller frees with NetApiBufferFree.
          * Another machine is not on any network here.
          */
         NetGetJoinInformation: {
-            argBytes: 12,
+            sig: 'NET_API_STATUS NetGetJoinInformation(LPCWSTR lpServer, LPWSTR *lpNameBuffer, '
+                + 'PNETSETUP_JOIN_STATUS BufferType)',
             /** @param {number[]} args */
             handler: ([server, out, status])=>{
                 if (!out || !status)
@@ -153,8 +149,6 @@ export function createWorkstationFunctions(host){
         },
 
         /**
-         * NET_API_STATUS NetWkstaGetInfo(LMSTR servername, DWORD level, LPBYTE *bufptr)
-         *
          * Levels 100, 101 and 102 of this machine: WKSTA_INFO_100's platform,
          * name, workgroup and version, 101's LAN root (none) after them, 102's
          * count of users logged on (the one) after that; the strings follow the
@@ -162,7 +156,7 @@ export function createWorkstationFunctions(host){
          * here. Level 502 asks for an administrator's view and is refused.
          */
         NetWkstaGetInfo: {
-            argBytes: 12,
+            sig: 'NET_API_STATUS NetWkstaGetInfo(LMSTR servername, DWORD level, LPBYTE *bufptr)',
             /** @param {number[]} args */
             handler: ([server, level, out])=>{
                 if (!out)

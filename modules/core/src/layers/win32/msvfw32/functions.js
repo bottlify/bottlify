@@ -112,154 +112,152 @@ export function createMsvfwFunctions(host){
     };
 
     return {
-        /** BOOL ICInfo(DWORD fccType, DWORD fccHandler, ICINFO *lpicinfo) */
-        ICInfo: { argBytes: 12, handler: (/** @type {number[]} */ [type, handler, info])=>
-            icm.icInfo(type, handler, info) },
+        ICInfo: { sig: 'BOOL ICInfo(DWORD fccType, DWORD fccHandler, ICINFO *lpicinfo)',
+            handler: (/** @type {number[]} */ [type, handler, info])=>
+                icm.icInfo(type, handler, info) },
 
-        /**
-         * BOOL ICInstall(DWORD fccType, DWORD fccHandler, LPARAM lParam, LPSTR szDesc, UINT wFlags)
-         */
-        ICInstall: { argBytes: 20, handler: (/** @type {number[]} */ [type, handler, param, ,
+        ICInstall: { sig: 'BOOL ICInstall(DWORD fccType, DWORD fccHandler, LPARAM lParam, '
+                         + 'LPSTR szDesc, UINT wFlags)',
+        handler: (/** @type {number[]} */ [type, handler, param, ,
             flags])=>
             icm.install(type, handler, param, flags) },
 
-        /** BOOL ICRemove(DWORD fccType, DWORD fccHandler, UINT wFlags) */
-        ICRemove: { argBytes: 12, handler: (/** @type {number[]} */ [type, handler])=>
-            icm.remove(type, handler) },
+        ICRemove: { sig: 'BOOL ICRemove(DWORD fccType, DWORD fccHandler, UINT wFlags)',
+            handler: (/** @type {number[]} */ [type, handler])=>
+                icm.remove(type, handler) },
 
-        /** HIC ICOpen(DWORD fccType, DWORD fccHandler, UINT wMode) */
-        ICOpen: { argBytes: 12, handler: (/** @type {number[]} */ [type, handler, mode])=>
-            icm.icOpen(type, handler, mode) },
+        ICOpen: { sig: 'HIC ICOpen(DWORD fccType, DWORD fccHandler, UINT wMode)',
+            handler: (/** @type {number[]} */ [type, handler, mode])=>
+                icm.icOpen(type, handler, mode) },
 
         /**
          * HIC ICOpenFunction(DWORD fccType, DWORD fccHandler, UINT wMode, FARPROC lpfnHandler):
          * the function installed for the pair, then opened.
          */
-        ICOpenFunction: { argBytes: 16, handler: (/** @type {number[]} */ [type, handler, mode,
+        ICOpenFunction: { sig: 'HIC ICOpenFunction(DWORD fccType, DWORD fccHandler, UINT wMode, '
+                              + 'FARPROC lpfnHandler)',
+        handler: (/** @type {number[]} */ [type, handler, mode,
             proc])=>{
             icm.install(type, handler, proc, 1);
             return icm.icOpen(type, handler, mode);
         } },
 
-        /** LRESULT ICClose(HIC hic): ICERR_BADHANDLE for a handle never given out. */
-        ICClose: { argBytes: 4, handler: (/** @type {number[]} */ [hic = 0])=>
-            Promise.resolve(icm.close(hic)).then(answer=>answer >>> 0) },
+        /** ICERR_BADHANDLE for a handle never given out. */
+        ICClose: { sig: 'LRESULT ICClose(HIC hic)',
+            handler: (/** @type {number[]} */ [hic = 0])=>
+                Promise.resolve(icm.close(hic)).then(answer=>answer >>> 0) },
 
-        /** LRESULT ICSendMessage(HIC hic, UINT msg, DWORD_PTR dw1, DWORD_PTR dw2) */
-        ICSendMessage: { argBytes: 16, handler: (/** @type {number[]} */ [hic, message, first,
+        ICSendMessage: { sig: 'LRESULT ICSendMessage(HIC hic, UINT msg, DWORD_PTR dw1, '
+                             + 'DWORD_PTR dw2)',
+        handler: (/** @type {number[]} */ [hic, message, first,
             second])=>
             icm.send(hic, message, first, second).then(answer=>answer >>> 0) },
 
-        /** LRESULT ICGetInfo(HIC hic, ICINFO *picinfo, DWORD cb): the bytes written. */
-        ICGetInfo: { argBytes: 12, handler: (/** @type {number[]} */ [hic, info, size])=>
-            icm.icGetInfo(hic, info, size) },
+        /** The bytes written. */
+        ICGetInfo: { sig: 'LRESULT ICGetInfo(HIC hic, ICINFO *picinfo, DWORD cb)',
+            handler: (/** @type {number[]} */ [hic, info, size])=>
+                icm.icGetInfo(hic, info, size) },
 
-        /**
-         * HIC ICLocate(DWORD fccType, DWORD fccHandler, BITMAPINFOHEADER *in, BITMAPINFOHEADER
-         *     *out, WORD wFlags)
-         */
-        ICLocate: { argBytes: 20, handler: (/** @type {number[]} */ [type, handler, input, output,
+        ICLocate: { sig: 'HIC ICLocate(DWORD fccType, DWORD fccHandler, BITMAPINFOHEADER *in, '
+                        + 'BITMAPINFOHEADER *out, WORD wFlags)',
+        handler: (/** @type {number[]} */ [type, handler, input, output,
             mode])=>
             icm.icLocate(type, handler, input, output, mode & 0xffff) },
 
-        /**
-         * HIC ICGetDisplayFormat(HIC hic, BITMAPINFOHEADER *in, BITMAPINFOHEADER *out, int
-         *     BitDepth, int dx, int dy)
-         */
-        ICGetDisplayFormat: { argBytes: 24,
-            handler: (/** @type {number[]} */ [hic, input, output, depth, width, height])=>
-                icm.icGetDisplayFormat(hic, input, output, depth, width, height) },
+        ICGetDisplayFormat: { sig: 'HIC ICGetDisplayFormat(HIC hic, BITMAPINFOHEADER *in, '
+                                  + 'BITMAPINFOHEADER *out, int BitDepth, int dx, int dy)',
+        handler: (/** @type {number[]} */ [hic, input, output, depth, width, height])=>
+            icm.icGetDisplayFormat(hic, input, output, depth, width, height) },
 
         /**
-         * DWORD ICDecompress(HIC hic, DWORD dwFlags, BITMAPINFOHEADER *lpbiFormat, LPVOID lpData,
-         *     BITMAPINFOHEADER *lpbi, LPVOID lpBits): ICM_DECOMPRESS with its arguments as an
+         * ICM_DECOMPRESS with its arguments as an
          * ICDECOMPRESS. A VFWAPIV function, cdecl.
          */
-        ICDecompress: { convention: 'cdecl', argBytes: 24,
-            handler: async(/** @type {number[]} */ [hic, ...fields])=>
-                await decompress(hic, fields) >>> 0 },
+        ICDecompress: { sig: 'DWORD ICDecompress(HIC hic, DWORD dwFlags, '
+                            + 'BITMAPINFOHEADER *lpbiFormat, LPVOID lpData, '
+                            + 'BITMAPINFOHEADER *lpbi, LPVOID lpBits)',
+        convention: 'cdecl', handler: async(/** @type {number[]} */ [hic, ...fields])=>
+            await decompress(hic, fields) >>> 0 },
 
-        /**
-         * DWORD ICCompress(HIC hic, DWORD dwFlags, BITMAPINFOHEADER *lpbiOutput, LPVOID lpData,
-         *     BITMAPINFOHEADER *lpbiInput, LPVOID lpBits, DWORD *lpckid, DWORD *lpdwFlags,
-         *     LONG lFrameNum, DWORD dwFrameSize, DWORD dwQuality, BITMAPINFOHEADER *lpbiPrev,
-         *     LPVOID lpPrev): ICM_COMPRESS with its arguments as an ICCOMPRESS. cdecl.
-         */
-        ICCompress: { convention: 'cdecl', argBytes: 52,
-            handler: async(/** @type {number[]} */ [hic, ...values])=>{
-                const call = host.allocate(C.SIZE);
-                guest.fill(call, 0, C.SIZE);
-                // The arguments in the record's order, each at its width.
-                fieldsOf(C).forEach(({ name, kind }, i)=>(kind === 'ptr'
-                    ? guest.setPtr(call + C[name], wholeAddress(values[i]))
-                    : guest.set32(call + C[name], values[i])));
-                const answer = await icm.send(hic, ICM_COMPRESS, call, C.SIZE);
-                host.free(call);
-                return answer >>> 0;
-            } },
+        /** ICM_COMPRESS with its arguments as an ICCOMPRESS. cdecl. */
+        ICCompress: { sig: 'DWORD ICCompress(HIC hic, DWORD dwFlags, '
+                          + 'BITMAPINFOHEADER *lpbiOutput, LPVOID lpData, '
+                          + 'BITMAPINFOHEADER *lpbiInput, LPVOID lpBits, DWORD *lpckid, '
+                          + 'DWORD *lpdwFlags, LONG lFrameNum, DWORD dwFrameSize, '
+                          + 'DWORD dwQuality, BITMAPINFOHEADER *lpbiPrev, LPVOID lpPrev)',
+        convention: 'cdecl', handler: async(/** @type {number[]} */ [hic, ...values])=>{
+            const call = host.allocate(C.SIZE);
+            guest.fill(call, 0, C.SIZE);
+            // The arguments in the record's order, each at its width.
+            fieldsOf(C).forEach(({ name, kind }, i)=>(kind === 'ptr'
+                ? guest.setPtr(call + C[name], wholeAddress(values[i]))
+                : guest.set32(call + C[name], values[i])));
+            const answer = await icm.send(hic, ICM_COMPRESS, call, C.SIZE);
+            host.free(call);
+            return answer >>> 0;
+        } },
 
-        /** BOOL ICSeqCompressFrameStart(PCOMPVARS pc, LPBITMAPINFO lpbiIn) */
-        ICSeqCompressFrameStart: { argBytes: 8, handler: (/** @type {number[]} */ [pc, info])=>
+        ICSeqCompressFrameStart: { sig: 'BOOL ICSeqCompressFrameStart(PCOMPVARS pc, '
+                                       + 'LPBITMAPINFO lpbiIn)',
+        handler: (/** @type {number[]} */ [pc, info])=>
             icm.seqStart(pc, info) },
 
-        /**
-         * LPVOID ICSeqCompressFrame(PCOMPVARS pc, UINT uiFlags, LPVOID lpBits, BOOL *pfKey, LONG
-         *     *plSize)
-         */
-        ICSeqCompressFrame: { returns: 'pointer', argBytes: 20, handler: (/** @type {number[]} */ [pc, , bits, key,
+        ICSeqCompressFrame: { sig: 'LPVOID ICSeqCompressFrame(PCOMPVARS pc, UINT uiFlags, '
+                                  + 'LPVOID lpBits, BOOL *pfKey, LONG *plSize)',
+        handler: (/** @type {number[]} */ [pc, , bits, key,
             size])=>
             icm.seqFrame(pc, bits, key, size) },
 
-        /** void ICSeqCompressFrameEnd(PCOMPVARS pc) */
-        ICSeqCompressFrameEnd: { argBytes: 4, handler: (/** @type {number[]} */ [pc])=>
-            icm.seqEnd(pc).then(()=>0) },
+        ICSeqCompressFrameEnd: { sig: 'void ICSeqCompressFrameEnd(PCOMPVARS pc)',
+            handler: (/** @type {number[]} */ [pc])=>
+                icm.seqEnd(pc).then(()=>0) },
 
-        /** void ICCompressorFree(PCOMPVARS pc) */
-        ICCompressorFree: { argBytes: 4, handler: (/** @type {number[]} */ [pc])=>
-            icm.compressorFree(pc).then(()=>0) },
+        ICCompressorFree: { sig: 'void ICCompressorFree(PCOMPVARS pc)',
+            handler: (/** @type {number[]} */ [pc])=>
+                icm.compressorFree(pc).then(()=>0) },
 
-        /** HDRAWDIB DrawDibOpen(void) */
-        DrawDibOpen: { argBytes: 0, handler: ()=>{
-            const handle = nextDrawdib;
-            nextDrawdib += 4;
-            drawdibs.set(handle, { hic: 0, format: 0, bits: 0, bitsSize: 0 });
-            return handle;
-        } },
+        DrawDibOpen: { sig: 'HDRAWDIB DrawDibOpen(void)',
+            handler: ()=>{
+                const handle = nextDrawdib;
+                nextDrawdib += 4;
+                drawdibs.set(handle, { hic: 0, format: 0, bits: 0, bitsSize: 0 });
+                return handle;
+            } },
 
-        /** BOOL DrawDibClose(HDRAWDIB hdd): closes its codec and frees its frame. */
-        DrawDibClose: { argBytes: 4, handler: async(/** @type {number[]} */ [handle])=>{
-            const state = drawdibs.get(handle >>> 0);
-            if (!state)
-            {
-                return 0;
-            }
-            drawdibs.delete(handle >>> 0);
-            if (state.hic)
-            {
-                await icm.close(state.hic);
-            }
-            if (state.format)
-            {
-                host.free(state.format);
-            }
-            if (state.bits)
-            {
-                host.free(state.bits);
-            }
-            return 1;
-        } },
+        /** Closes its codec and frees its frame. */
+        DrawDibClose: { sig: 'BOOL DrawDibClose(HDRAWDIB hdd)',
+            handler: async(/** @type {number[]} */ [handle])=>{
+                const state = drawdibs.get(handle >>> 0);
+                if (!state)
+                {
+                    return 0;
+                }
+                drawdibs.delete(handle >>> 0);
+                if (state.hic)
+                {
+                    await icm.close(state.hic);
+                }
+                if (state.format)
+                {
+                    host.free(state.format);
+                }
+                if (state.bits)
+                {
+                    host.free(state.bits);
+                }
+                return 1;
+            } },
 
         /**
-         * BOOL DrawDibDraw(HDRAWDIB hdd, HDC hdc, int xDst, int yDst, int dxDst, int dyDst,
-         *     BITMAPINFOHEADER *lpbi, LPVOID lpBits, int xSrc, int ySrc, int dxSrc, int dySrc,
-         *     UINT wFlags)
-         *
          * A frame of a positive size is drawn by StretchDIBits, decompressed
          * through the ICM first when it is compressed; a destination size of -1
          * is the source's. A negative width or height, or none, is refused: the
          * frame's rows run from the bottom, as a DIB's do.
          */
-        DrawDibDraw: { argBytes: 52, handler: async(/** @type {number[]} */ args)=>{
+        DrawDibDraw: { sig: 'BOOL DrawDibDraw(HDRAWDIB hdd, HDC hdc, int xDst, int yDst, '
+                           + 'int dxDst, int dyDst, BITMAPINFOHEADER *lpbi, LPVOID lpBits, '
+                           + 'int xSrc, int ySrc, int dxSrc, int dySrc, UINT wFlags)',
+        handler: async(/** @type {number[]} */ args)=>{
             const [handle, dc, xDst, yDst, dxDst, dyDst, info, data, xSrc, ySrc, dxSrc,
                 dySrc] = args;
             const state = drawdibs.get(handle >>> 0);
@@ -287,46 +285,55 @@ export function createMsvfwFunctions(host){
             return drawn !== 0 ? 1 : 0;
         } },
 
-        /** BOOL DrawDibBegin(...): the format is read at each DrawDibDraw; nothing to set up. */
-        DrawDibBegin: { argBytes: 32, handler: (/** @type {number[]} */ [handle])=>
+        /** The format is read at each DrawDibDraw; nothing to set up. */
+        DrawDibBegin: { sig: 'BOOL DrawDibBegin(HDRAWDIB hdd, HDC hdc, int dxDest, int dyDest, '
+                + 'LPBITMAPINFOHEADER lpbi, int dxSrc, int dySrc, UINT wFlags)',
+        handler: (/** @type {number[]} */ [handle])=>
             (drawdibs.has(handle >>> 0) ? 1 : 0) },
-        /** BOOL DrawDibEnd(HDRAWDIB hdd) */
-        DrawDibEnd: { argBytes: 4, handler: (/** @type {number[]} */ [handle])=>
-            (drawdibs.has(handle >>> 0) ? 1 : 0) },
-        /** BOOL DrawDibStart(HDRAWDIB hdd, DWORD rate) */
-        DrawDibStart: { argBytes: 8, handler: (/** @type {number[]} */ [handle])=>
-            (drawdibs.has(handle >>> 0) ? 1 : 0) },
-        /** BOOL DrawDibStop(HDRAWDIB hdd) */
-        DrawDibStop: { argBytes: 4, handler: (/** @type {number[]} */ [handle])=>
-            (drawdibs.has(handle >>> 0) ? 1 : 0) },
+        DrawDibEnd: { sig: 'BOOL DrawDibEnd(HDRAWDIB hdd)',
+            handler: (/** @type {number[]} */ [handle])=>
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+        DrawDibStart: { sig: 'BOOL DrawDibStart(HDRAWDIB hdd, DWORD rate)',
+            handler: (/** @type {number[]} */ [handle])=>
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+        DrawDibStop: { sig: 'BOOL DrawDibStop(HDRAWDIB hdd)',
+            handler: (/** @type {number[]} */ [handle])=>
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
         /**
-         * UINT DrawDibRealize(HDRAWDIB hdd, HDC hdc, BOOL fBackground): the
+         * The
          * colours that changed in the system palette - none, the display is
          * true colour.
          */
-        DrawDibRealize: { argBytes: 12, handler: ()=>0 },
-        /** BOOL DrawDibSetPalette(HDRAWDIB hdd, HPALETTE hpal): a true-colour display takes any. */
-        DrawDibSetPalette: { argBytes: 8, handler: (/** @type {number[]} */ [handle])=>
-            (drawdibs.has(handle >>> 0) ? 1 : 0) },
-        /** HPALETTE DrawDibGetPalette(HDRAWDIB hdd): none, on a true-colour display. */
-        DrawDibGetPalette: { argBytes: 4, handler: ()=>0 },
+        DrawDibRealize: {
+            sig: 'UINT DrawDibRealize(HDRAWDIB hdd, HDC hdc, BOOL fBackground)',
+            handler: ()=>0,
+        },
+        /** A true-colour display takes any. */
+        DrawDibSetPalette: { sig: 'BOOL DrawDibSetPalette(HDRAWDIB hdd, HPALETTE hpal)',
+            handler: (/** @type {number[]} */ [handle])=>
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+        /** None, on a true-colour display. */
+        DrawDibGetPalette: { sig: 'HPALETTE DrawDibGetPalette(HDRAWDIB hdd)', handler: ()=>0 },
 
         /**
-         * HWND MCIWndCreateA(HWND hwndParent, HINSTANCE hInstance, DWORD dwStyle,
-         *                    LPCSTR szFile)
-         *
          * Zero when the window cannot be made; there is no MCI video device
          * to open the clip on.
          */
-        MCIWndCreateA: { argBytes: 16, handler: ()=>0 },
-        MCIWndCreateW: { argBytes: 16, handler: ()=>0 },
+        MCIWndCreateA: {
+            sig: 'HWND MCIWndCreateA(HWND hwndParent, HINSTANCE hInstance, '
+                + 'DWORD dwStyle, LPCSTR szFile)',
+            handler: ()=>0,
+        },
+        MCIWndCreateW: {
+            sig: 'HWND MCIWndCreateW(HWND hwndParent, HINSTANCE hInstance, '
+                + 'DWORD dwStyle, LPCSTR szFile)',
+            handler: ()=>0,
+        },
 
         /**
-         * BOOL MCIWndRegisterClass(void)
-         *
          * The class is not provided, and saying so keeps a caller from making
          * a window of a class that does not exist.
          */
-        MCIWndRegisterClass: { argBytes: 0, handler: ()=>0 },
+        MCIWndRegisterClass: { sig: 'BOOL MCIWndRegisterClass(void)', handler: ()=>0 },
     };
 }

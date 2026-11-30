@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * The shell's character helpers: what class a character is of, text moved
@@ -172,28 +173,24 @@ export function createCharacterFunctions(host, { A, W }){
          *
          * The character's CT_CTYPE1 class.
          */
-        IsCharSpaceW: isClass(C1_SPACE),
+        IsCharSpaceW: signed('BOOL IsCharSpaceW(WCHAR wc)', isClass(C1_SPACE)),
         IsCharBlankW: isClass(C1_BLANK),
         IsCharPunctW: isClass(C1_PUNCT),
         IsCharCntrlW: isClass(C1_CNTRL),
         IsCharDigitW: isClass(C1_DIGIT),
         IsCharXDigitW: isClass(C1_XDIGIT),
 
-        /** BOOL IsCharSpaceA(CHAR c): the byte read in the ANSI page. */
+        /** The byte read in the ANSI page. */
         IsCharSpaceA: {
-            argBytes: 4,
+            sig: 'BOOL IsCharSpaceA(CHAR c)',
             /** @param {number[]} args */
             handler: ([byte])=>((typeOf(CT_CTYPE1, A.char(byte).charCodeAt(0)) & C1_SPACE) !== 0
                 ? 1 : 0),
         },
 
-        /**
-         * BOOL GetStringType3ExW(LPWSTR src, INT count, LPWORD type)
-         *
-         * GetStringTypeW's CT_CTYPE3 words for each character.
-         */
+        /** GetStringTypeW's CT_CTYPE3 words for each character. */
         GetStringType3ExW: {
-            argBytes: 12,
+            sig: 'BOOL GetStringType3ExW(LPWSTR src, INT count, LPWORD type)',
             /** @param {number[]} args */
             handler: ([source, count, out])=>{
                 const call = kernel32('GetStringTypeW');
@@ -201,21 +198,23 @@ export function createCharacterFunctions(host, { A, W }){
             },
         },
 
-        /** DWORD SHAnsiToUnicodeCP(DWORD dwCp, LPCSTR lpSrcStr, LPWSTR lpDstStr, int iLen) */
-        SHAnsiToUnicodeCP: convert('MultiByteToWideChar', (page, source, destination, room)=>
-            [page, 0, source, -1, destination, room], W),
-        /** DWORD SHUnicodeToAnsiCP(UINT CodePage, LPCWSTR lpSrcStr, LPSTR lpDstStr, int dstlen) */
-        SHUnicodeToAnsiCP: convert('WideCharToMultiByte', (page, source, destination, room)=>
-            [page, 0, source, -1, destination, room, 0, 0], A),
+        SHAnsiToUnicodeCP: signed(
+            'DWORD SHAnsiToUnicodeCP(DWORD dwCp, LPCSTR lpSrcStr, '
+                + 'LPWSTR lpDstStr, int iLen)',
+            convert('MultiByteToWideChar', (page, source, destination, room)=>
+                [page, 0, source, -1, destination, room], W)),
+        SHUnicodeToAnsiCP: signed(
+            'DWORD SHUnicodeToAnsiCP(UINT CodePage, LPCWSTR lpSrcStr, '
+                + 'LPSTR lpDstStr, int dstlen)',
+            convert('WideCharToMultiByte', (page, source, destination, room)=>
+                [page, 0, source, -1, destination, room, 0, 0], A)),
 
         /**
-         * BOOL DoesStringRoundTripA(LPCSTR lpSrcStr, LPSTR lpDst, INT iLen)
-         *
          * An ANSI string always comes back as it went: it is copied into the
          * buffer, cut to fit, and TRUE.
          */
         DoesStringRoundTripA: {
-            argBytes: 12,
+            sig: 'BOOL DoesStringRoundTripA(LPCSTR lpSrcStr, LPSTR lpDst, INT iLen)',
             /** @param {number[]} args */
             handler: ([source, destination, room])=>{
                 const text = A.read(source) ?? '';
@@ -229,13 +228,11 @@ export function createCharacterFunctions(host, { A, W }){
         },
 
         /**
-         * BOOL DoesStringRoundTripW(LPCWSTR lpSrcStr, LPSTR lpDst, INT iLen)
-         *
          * The text in the ANSI page into the buffer, and TRUE when it reads
          * back as the same UTF-16 - no character was put in its place.
          */
         DoesStringRoundTripW: {
-            argBytes: 12,
+            sig: 'BOOL DoesStringRoundTripW(LPCWSTR lpSrcStr, LPSTR lpDst, INT iLen)',
             /** @param {number[]} args */
             handler: ([source, destination, room])=>{
                 const text = W.read(source) ?? '';
@@ -251,23 +248,19 @@ export function createCharacterFunctions(host, { A, W }){
         },
 
         /**
-         * DWORD SHTruncateString(LPSTR lpStr, DWORD size)
-         *
          * Where a buffer of `size` bytes may end without splitting a
          * double-byte character: the characters it holds before its
          * terminator. Only a lead byte at the very end would be cut, and the
          * ANSI page here has none, so nothing is written.
          */
         SHTruncateString: {
-            argBytes: 8,
+            sig: 'DWORD SHTruncateString(LPSTR lpStr, DWORD size)',
             /** @param {number[]} args */
             handler: ([text, size])=>(wholeAddress(text) !== 0 && (size >>> 0) > 0
                 ? (size >>> 0) - 1 : 0),
         },
 
-        /** CHAR SHStripMneumonicA(LPSTR lpszStr) */
-        SHStripMneumonicA: stripMnemonic(A),
-        /** WCHAR SHStripMneumonicW(LPWSTR lpszStr) */
-        SHStripMneumonicW: stripMnemonic(W),
+        SHStripMneumonicA: signed('CHAR SHStripMneumonicA(LPSTR lpszStr)', stripMnemonic(A)),
+        SHStripMneumonicW: signed('WCHAR SHStripMneumonicW(LPWSTR lpszStr)', stripMnemonic(W)),
     };
 }

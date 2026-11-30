@@ -14,6 +14,7 @@ import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
 import { childThread } from './cross-process.js';
 import { kernelLayerAnswers } from '../kernel.fixture.js';
 import { createProcessors } from './processor.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const CS_LOCK_COUNT = 0x04;
 const CS_RECURSION_COUNT = 0x08;
@@ -430,7 +431,7 @@ test('InitializeCriticalSectionEx makes InitializeCriticalSection\'s section, fl
     const fns = createSyncFunctions(host);
     host.bytes.fill(0xcc, 0x200, 0x200 + 0x18);
 
-    assert.equal(fns.InitializeCriticalSectionEx.argBytes, 12);
+    assert.equal(argBytesOf(fns.InitializeCriticalSectionEx), 12);
     // CRITICAL_SECTION_NO_DEBUG_INFO, as the 2015 runtime passes it.
     assert.equal(fns.InitializeCriticalSectionEx.handler([0x200, 4000, 0x01000000]), 1);
     assert.equal(host.readI32(0x200), -1, 'no debug record');
@@ -480,7 +481,7 @@ test('SetCriticalSectionSpinCount keeps the count in the section and answers the
     const fns = createSyncFunctions(host);
     fns.InitializeCriticalSectionAndSpinCount.handler([0x200, 4000]);
 
-    assert.equal(fns.SetCriticalSectionSpinCount.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetCriticalSectionSpinCount), 8);
     assert.equal(fns.SetCriticalSectionSpinCount.handler([0x200, 1500]), 4000);
     assert.equal(host.readI32(0x200 + CS_SPIN_COUNT), 1500);
     assert.equal(host.readI32(0x200 + CS_LOCK_COUNT), CS_UNLOCKED, 'nothing else in it moves');
@@ -510,7 +511,7 @@ test('the interlocked exports are guest code, placed once where the host keeps c
     {
         const entry = /** @type {any} */ (fns[name]);
         assert.equal('handler' in entry, false, `${name} has nothing to trap into`);
-        assert.equal(entry.argBytes, every[name].argBytes);
+        assert.equal(argBytesOf(entry), argBytesOf(every[name]));
         const at = entry.guest(builder);
         assert.ok(placed.includes(at), `${name} is in the code pages`);
         const { code } = every[name];
@@ -539,9 +540,10 @@ test('each interlocked routine is its one locked instruction, and pops what it w
             'lock xadd [ecx], eax, and nothing after it');
         assert.ok(holds(InterlockedCompareExchange.code, [0xf0, 0x0f, 0xb1, 0x11]),
             'lock cmpxchg [ecx], edx');
-        for (const { argBytes, code } of Object.values(INTERLOCKED))
+        for (const spec of Object.values(INTERLOCKED))
         {
-            assert.deepEqual([...code.slice(-3)], [0xc2, argBytes, 0x00], 'ret argBytes');
+            const { code } = spec;
+            assert.deepEqual([...code.slice(-3)], [0xc2, argBytesOf(spec), 0x00], 'ret argBytes');
             assert.deepEqual([...code.slice(0, 4)], [0x8b, 0x4c, 0x24, 0x04],
                 'the pointer from the first argument');
         }
@@ -1003,15 +1005,15 @@ test('a child no run can ask fails the resume with ERROR_ACCESS_DENIED', ()=>{
 test('argument sizes match what the guest compiled against', ()=>{
     const fns = createSyncFunctions(fakeHost());
 
-    assert.equal(fns.InitializeCriticalSection.argBytes, 4);
-    assert.equal(fns.InitializeCriticalSectionAndSpinCount.argBytes, 8);
-    assert.equal(fns.InterlockedIncrement.argBytes, 4);
-    assert.equal(fns.InterlockedDecrement.argBytes, 4);
-    assert.equal(fns.InterlockedExchange.argBytes, 8);
-    assert.equal(fns.InterlockedExchangeAdd.argBytes, 8);
-    assert.equal(fns.InterlockedCompareExchange.argBytes, 12);
-    assert.equal(fns.WaitForMultipleObjects.argBytes, 16);
-    assert.equal(fns.GetCurrentThread.argBytes, 0);
+    assert.equal(argBytesOf(fns.InitializeCriticalSection), 4);
+    assert.equal(argBytesOf(fns.InitializeCriticalSectionAndSpinCount), 8);
+    assert.equal(argBytesOf(fns.InterlockedIncrement), 4);
+    assert.equal(argBytesOf(fns.InterlockedDecrement), 4);
+    assert.equal(argBytesOf(fns.InterlockedExchange), 8);
+    assert.equal(argBytesOf(fns.InterlockedExchangeAdd), 8);
+    assert.equal(argBytesOf(fns.InterlockedCompareExchange), 12);
+    assert.equal(argBytesOf(fns.WaitForMultipleObjects), 16);
+    assert.equal(argBytesOf(fns.GetCurrentThread), 0);
 });
 
 // --- waiting on a child process ---
@@ -1372,7 +1374,7 @@ test('ReinitializeCriticalSection makes a section new again, as InitializeCritic
     ()=>{
         const host = fakeHost();
         const fns = /** @type {any} */ (createSyncFunctions(host));
-        assert.equal(fns.ReinitializeCriticalSection.argBytes, 4);
+        assert.equal(argBytesOf(fns.ReinitializeCriticalSection), 4);
         host.bytes.fill(0x55, 0x100, 0x118);
         fns.ReinitializeCriticalSection.handler([0x100]);
         const reinitialised = host.bytes.slice(0x100, 0x118);

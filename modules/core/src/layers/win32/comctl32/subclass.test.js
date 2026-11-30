@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSubclassFunctions } from './subclass.js';
 import { COMCTL32_ORDINALS } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HWND = 0x10020;
 const WND_PROC_1 = 0x401000;
@@ -171,8 +172,8 @@ test('SetWindowSubclass and its family are exported by ordinals 410 to 413', ()=
     assert.equal(COMCTL32_ORDINALS[412], 'RemoveWindowSubclass');
     assert.equal(COMCTL32_ORDINALS[413], 'DefSubclassProc');
     const { fns } = setup();
-    assert.deepEqual([fns.SetWindowSubclass.argBytes, fns.GetWindowSubclass.argBytes,
-        fns.RemoveWindowSubclass.argBytes, fns.DefSubclassProc.argBytes], [16, 16, 12, 16]);
+    assert.deepEqual([argBytesOf(fns.SetWindowSubclass), argBytesOf(fns.GetWindowSubclass),
+        argBytesOf(fns.RemoveWindowSubclass), argBytesOf(fns.DefSubclassProc)], [16, 16, 12, 16]);
 });
 
 test('a subclass runs before the window\'s procedure, which it reaches through DefSubclassProc, '

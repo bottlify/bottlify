@@ -18,6 +18,7 @@
 
 import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const STATUS_PRIVILEGE_NOT_HELD = 0xc0000061;
 const STATUS_TIMER_RESOLUTION_NOT_SET = 0xc0000245;
@@ -65,7 +66,7 @@ const DYNAMIC_ZONE_SIZE = 432;
 
 /**
  * @param {TimeHost} host
- * @returns {{ table: Record<string, { argBytes: number, handler: Function }>,
+ * @returns {{ table: Record<string, { argBytes?: number, sig?: string, handler: Function }>,
  *     systemClasses: Record<number, import('./query.js').SystemClass> }}
  */
 export function createTimeFunctions({ guest, kernel32, allocate, free }){
@@ -119,16 +120,14 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         }
     };
 
-    /** @type {Record<string, { argBytes: number, handler: Function }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */
     const table = {
         /**
-         * VOID RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS TimeFields)
-         *
          * Year, month, day, hour, minute, second, milliseconds and the weekday
          * (Sunday 0), each a CSHORT; 1601-01-01 was a Monday.
          */
         RtlTimeToTimeFields: {
-            argBytes: 8,
+            sig: 'VOID RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS TimeFields)',
             /** @param {number[]} args */
             handler: ([time, fields])=>{
                 const value = guest.u64(wholeAddress(time));
@@ -165,13 +164,11 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time)
-         *
          * The weekday is not read; a field out of its range (a 30th of
          * February, a 24th hour, a year before 1601) is FALSE and no time.
          */
         RtlTimeFieldsToTime: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time)',
             /** @param {number[]} args */
             handler: ([fields, time])=>{
                 const at = wholeAddress(fields);
@@ -195,18 +192,26 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             },
         },
 
-        /** BOOLEAN RtlTimeToSecondsSince1970(PLARGE_INTEGER Time, PULONG ElapsedSeconds) */
-        RtlTimeToSecondsSince1970: since(EPOCH_1970),
-        /** BOOLEAN RtlTimeToSecondsSince1980(PLARGE_INTEGER Time, PULONG ElapsedSeconds) */
-        RtlTimeToSecondsSince1980: since(EPOCH_1980),
-        /** VOID RtlSecondsSince1970ToTime(ULONG ElapsedSeconds, PLARGE_INTEGER Time) */
-        RtlSecondsSince1970ToTime: toTime(EPOCH_1970),
-        /** VOID RtlSecondsSince1980ToTime(ULONG ElapsedSeconds, PLARGE_INTEGER Time) */
-        RtlSecondsSince1980ToTime: toTime(EPOCH_1980),
+        RtlTimeToSecondsSince1970: signed(
+            'BOOLEAN RtlTimeToSecondsSince1970(PLARGE_INTEGER Time, '
+                + 'PULONG ElapsedSeconds)',
+            since(EPOCH_1970)),
+        RtlTimeToSecondsSince1980: signed(
+            'BOOLEAN RtlTimeToSecondsSince1980(PLARGE_INTEGER Time, '
+                + 'PULONG ElapsedSeconds)',
+            since(EPOCH_1980)),
+        RtlSecondsSince1970ToTime: signed(
+            'VOID RtlSecondsSince1970ToTime(ULONG ElapsedSeconds, '
+                + 'PLARGE_INTEGER Time)',
+            toTime(EPOCH_1970)),
+        RtlSecondsSince1980ToTime: signed(
+            'VOID RtlSecondsSince1980ToTime(ULONG ElapsedSeconds, '
+                + 'PLARGE_INTEGER Time)',
+            toTime(EPOCH_1980)),
 
-        /** NTSTATUS RtlSystemTimeToLocalTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER LocalTime) */
         RtlSystemTimeToLocalTime: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlSystemTimeToLocalTime(PLARGE_INTEGER SystemTime, '
+                + 'PLARGE_INTEGER LocalTime)',
             /** @param {number[]} args */
             handler: ([system, local])=>{
                 guest.set64(wholeAddress(local),
@@ -214,9 +219,9 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 return STATUS.SUCCESS;
             },
         },
-        /** NTSTATUS RtlLocalTimeToSystemTime(PLARGE_INTEGER LocalTime, PLARGE_INTEGER SystemTime) */
         RtlLocalTimeToSystemTime: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlLocalTimeToSystemTime(PLARGE_INTEGER LocalTime, '
+                + 'PLARGE_INTEGER SystemTime)',
             /** @param {number[]} args */
             handler: ([local, system])=>{
                 guest.set64(wholeAddress(system),
@@ -226,13 +231,11 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS NtQueryTimerResolution(PULONG Minimum, PULONG Maximum, PULONG Current)
-         *
          * The coarsest resolution, the finest, and the one in force: the
          * coarsest until a program asked for another.
          */
         NtQueryTimerResolution: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtQueryTimerResolution(PULONG Minimum, PULONG Maximum, PULONG Current)',
             /** @param {number[]} args */
             handler: ([minimum, maximum, current])=>{
                 if (wholeAddress(minimum) === 0 || wholeAddress(maximum) === 0
@@ -248,15 +251,13 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS NtSetTimerResolution(ULONG Desired, BOOLEAN Set, PULONG Current)
-         *
          * A request between the finest and the coarsest is granted at that
          * value, clamped there otherwise; releasing a request never made is
          * STATUS_TIMER_RESOLUTION_NOT_SET. The engine's timers are not made
          * coarser by the request's absence: this is the figure a program reads.
          */
         NtSetTimerResolution: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtSetTimerResolution(ULONG Desired, BOOLEAN Set, PULONG Current)',
             /** @param {number[]} args */
             handler: ([desired, set, current])=>{
                 if (wholeAddress(current) === 0)
@@ -285,19 +286,17 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS NtSetSystemTime(PLARGE_INTEGER NewTime, PLARGE_INTEGER OldTime)
-         *
          * Refused as Windows refuses a caller without SeSystemtimePrivilege
          * enabled: the clock is the run's own (filetime.js).
          */
         NtSetSystemTime: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtSetSystemTime(PLARGE_INTEGER NewTime, PLARGE_INTEGER OldTime)',
             handler: ()=>STATUS_PRIVILEGE_NOT_HELD,
         },
 
-        /** NTSTATUS RtlSetTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION): refused the same way. */
+        /** Refused the same way. */
         RtlSetTimeZoneInformation: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlSetTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION)',
             handler: ()=>STATUS_PRIVILEGE_NOT_HELD,
         },
     };
@@ -311,7 +310,8 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
          * write is an access violation.
          */
         table.NtQueryPerformanceCounter = {
-            argBytes: 8,
+            sig: 'NTSTATUS NtQueryPerformanceCounter(PLARGE_INTEGER Counter, '
+                + 'PLARGE_INTEGER Frequency)',
             /** @param {number[]} args */
             handler: ([counter, frequency])=>{
                 if ((counter >>> 0) === 0)
@@ -328,14 +328,14 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         };
         /** BOOLEAN RtlQueryPerformanceCounter(PLARGE_INTEGER): kernel32's is forwarded here. */
         table.RtlQueryPerformanceCounter = {
-            argBytes: 4,
+            sig: 'BOOLEAN RtlQueryPerformanceCounter(PLARGE_INTEGER)',
             /** @param {number[]} args */
             handler: ([counter])=>(kernel32.QueryPerformanceCounter.handler(
                 [wholeAddress(counter)]) !== 0 ? 1 : 0),
         };
         /** BOOLEAN RtlQueryPerformanceFrequency(PLARGE_INTEGER) */
         table.RtlQueryPerformanceFrequency = {
-            argBytes: 4,
+            sig: 'BOOLEAN RtlQueryPerformanceFrequency(PLARGE_INTEGER)',
             /** @param {number[]} args */
             handler: ([frequency])=>(kernel32.QueryPerformanceFrequency.handler(
                 [wholeAddress(frequency)]) !== 0 ? 1 : 0),
@@ -345,7 +345,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     {
         /** BOOL RtlQueryUnbiasedInterruptTime(PULONGLONG): kernel32's under it. */
         table.RtlQueryUnbiasedInterruptTime = {
-            argBytes: 4,
+            sig: 'BOOL RtlQueryUnbiasedInterruptTime(PULONGLONG)',
             /** @param {number[]} args */
             handler: ([out])=>kernel32.QueryUnbiasedInterruptTime.handler([wholeAddress(out)]),
         };
@@ -358,7 +358,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
          * The same 172 bytes as TIME_ZONE_INFORMATION, kernel32's report.
          */
         table.RtlQueryTimeZoneInformation = {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
             handler: ([information])=>{
                 if ((information >>> 0) === 0)
@@ -374,7 +374,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
     {
         /** NTSTATUS RtlQueryDynamicTimeZoneInformation(PRTL_DYNAMIC_TIME_ZONE_INFORMATION) */
         table.RtlQueryDynamicTimeZoneInformation = {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlQueryDynamicTimeZoneInformation(PRTL_DYNAMIC_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
             handler: ([information])=>{
                 if ((information >>> 0) === 0)

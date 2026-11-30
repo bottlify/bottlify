@@ -277,30 +277,31 @@ export function createLines(host){
     const line = {
         id: IID_ID3DXLINE,
         methods: [
-            /** HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice) */
-            { name: 'GetDevice', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.setPtr(out, object.state.device);
-                // A reference the caller releases.
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>method(thread, object.state.device,
-                    UNKNOWN_ADDREF, [])).then(()=>D3D_OK);
-            } },
-            /** HRESULT Begin() */
-            { name: 'Begin', argBytes: 4, invoke: object=>{
-                const state = object.state;
-                if (state.begun)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                state.begun = true;
-                return start(state, host.currentThread?.());
-            } },
-            /** HRESULT Draw(CONST D3DXVECTOR2 *pVertexList, DWORD dwVertexListCount, D3DCOLOR) */
-            { name: 'Draw', argBytes: 16, invoke: (object, [list, count, color])=>{
+            { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
+                name: 'GetDevice', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    guest.setPtr(out, object.state.device);
+                    // A reference the caller releases.
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>method(thread, object.state.device,
+                        UNKNOWN_ADDREF, [])).then(()=>D3D_OK);
+                } },
+            { sig: 'HRESULT Begin()',
+                name: 'Begin', invoke: object=>{
+                    const state = object.state;
+                    if (state.begun)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    state.begun = true;
+                    return start(state, host.currentThread?.());
+                } },
+            { sig: 'HRESULT Draw(CONST D3DXVECTOR2 *pVertexList, DWORD dwVertexListCount, '
+                  + 'D3DCOLOR)',
+            name: 'Draw', invoke: (object, [list, count, color])=>{
                 if ((list >>> 0) === 0)
                 {
                     return D3DERR_INVALIDCALL;
@@ -311,11 +312,9 @@ export function createLines(host){
                 return draw(object.state, async()=>points, color,
                     host.currentThread?.());
             } },
-            /**
-             * HRESULT DrawTransform(CONST D3DXVECTOR3 *pVertexList, DWORD dwVertexListCount,
-             *     CONST D3DXMATRIX *pTransform, D3DCOLOR Color)
-             */
-            { name: 'DrawTransform', argBytes: 20, invoke: (object, [list, count, at, color])=>{
+            { sig: 'HRESULT DrawTransform(CONST D3DXVECTOR3 *pVertexList, '
+                  + 'DWORD dwVertexListCount, CONST D3DXMATRIX *pTransform, D3DCOLOR Color)',
+            name: 'DrawTransform', invoke: (object, [list, count, at, color])=>{
                 if ((list >>> 0) === 0 || (at >>> 0) === 0)
                 {
                     return D3DERR_INVALIDCALL;
@@ -347,61 +346,57 @@ export function createLines(host){
                 };
                 return draw(state, pointsOf, color, thread);
             } },
-            /** HRESULT SetPattern(DWORD dwPattern) */
-            { name: 'SetPattern', argBytes: 8, invoke: (object, [pattern])=>{
-                object.state.pattern = pattern >>> 0;
-                return D3D_OK;
-            } },
-            /** DWORD GetPattern() */
-            { name: 'GetPattern', argBytes: 4, invoke: object=>object.state.pattern },
-            /** HRESULT SetPatternScale(FLOAT fPatternScale) */
-            { name: 'SetPatternScale', argBytes: 8, floats: { 1: 'f32' },
-                invoke: (object, [scale])=>{
+            { sig: 'HRESULT SetPattern(DWORD dwPattern)',
+                name: 'SetPattern', invoke: (object, [pattern])=>{
+                    object.state.pattern = pattern >>> 0;
+                    return D3D_OK;
+                } },
+            { sig: 'DWORD GetPattern()', name: 'GetPattern', invoke: object=>object.state.pattern },
+            { sig: 'HRESULT SetPatternScale(FLOAT fPatternScale)',
+                name: 'SetPatternScale', invoke: (object, [scale])=>{
                     object.state.patternScale = floatOf(scale);
                     return D3D_OK;
                 } },
             /** FLOAT GetPatternScale() */
             floatMethod('GetPatternScale', state=>state.patternScale),
-            /** HRESULT SetWidth(FLOAT fWidth) -- a width of zero or less is refused. */
-            { name: 'SetWidth', argBytes: 8, floats: { 1: 'f32' }, invoke: (object, [bits])=>{
-                const width = floatOf(bits);
-                if (!(width > 0))
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                object.state.width = width;
-                return D3D_OK;
-            } },
+            /** A width of zero or less is refused. */
+            { sig: 'HRESULT SetWidth(FLOAT fWidth)',
+                name: 'SetWidth', invoke: (object, [bits])=>{
+                    const width = floatOf(bits);
+                    if (!(width > 0))
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    object.state.width = width;
+                    return D3D_OK;
+                } },
             /** FLOAT GetWidth() */
             floatMethod('GetWidth', state=>state.width),
-            /** HRESULT SetAntialias(BOOL bAntialias) */
-            { name: 'SetAntialias', argBytes: 8, invoke: (object, [on])=>{
-                object.state.antialias = on ? 1 : 0;
-                return D3D_OK;
-            } },
-            /** BOOL GetAntialias() */
-            { name: 'GetAntialias', argBytes: 4, invoke: object=>object.state.antialias },
-            /** HRESULT SetGLLines(BOOL bGLLines) */
-            { name: 'SetGLLines', argBytes: 8, invoke: (object, [on])=>{
-                object.state.glLines = on ? 1 : 0;
-                return D3D_OK;
-            } },
-            /** BOOL GetGLLines() */
-            { name: 'GetGLLines', argBytes: 4, invoke: object=>object.state.glLines },
-            /** HRESULT End() */
-            { name: 'End', argBytes: 4, invoke: object=>{
-                const state = object.state;
-                if (!state.begun)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                state.begun = false;
-                return finish(state, host.currentThread?.());
-            } },
-            /** HRESULT OnLostDevice() */
-            { name: 'OnLostDevice', argBytes: 4, invoke: ()=>D3D_OK },
-            /** HRESULT OnResetDevice() */
-            { name: 'OnResetDevice', argBytes: 4, invoke: ()=>D3D_OK },
+            { sig: 'HRESULT SetAntialias(BOOL bAntialias)',
+                name: 'SetAntialias', invoke: (object, [on])=>{
+                    object.state.antialias = on ? 1 : 0;
+                    return D3D_OK;
+                } },
+            { sig: 'BOOL GetAntialias()', name: 'GetAntialias',
+                invoke: object=>object.state.antialias },
+            { sig: 'HRESULT SetGLLines(BOOL bGLLines)',
+                name: 'SetGLLines', invoke: (object, [on])=>{
+                    object.state.glLines = on ? 1 : 0;
+                    return D3D_OK;
+                } },
+            { sig: 'BOOL GetGLLines()', name: 'GetGLLines', invoke: object=>object.state.glLines },
+            { sig: 'HRESULT End()',
+                name: 'End', invoke: object=>{
+                    const state = object.state;
+                    if (!state.begun)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    state.begun = false;
+                    return finish(state, host.currentThread?.());
+                } },
+            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
+            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
         ],
     };
 

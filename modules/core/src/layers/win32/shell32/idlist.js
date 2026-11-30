@@ -136,18 +136,17 @@ export function createIdListFunctions(host){
     };
 
     return {
-        /** UINT ILGetSize(PCUIDLIST_RELATIVE pidl): its bytes and its terminator's; 0 for NULL. */
+        /** Its bytes and its terminator's; 0 for NULL. */
         ILGetSize: {
-            argBytes: 4,
+            sig: 'UINT ILGetSize(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>(wholeAddress(list) === 0 ? 0 : walk(list).end - wholeAddress(list)
                 + 2),
         },
 
-        /** PUIDLIST_RELATIVE ILGetNext(PCUIDLIST_RELATIVE pidl): NULL past the last item. */
+        /** NULL past the last item. */
         ILGetNext: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PUIDLIST_RELATIVE ILGetNext(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
                 if (wholeAddress(list) === 0 || cbAt(list) === 0)
@@ -159,22 +158,17 @@ export function createIdListFunctions(host){
             },
         },
 
-        /**
-         * PUITEMID_CHILD ILFindLastID(PCUIDLIST_RELATIVE pidl)
-         *
-         * The last item, or the list itself when it is empty.
-         */
+        /** The last item, or the list itself when it is empty. */
         ILFindLastID: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PUITEMID_CHILD ILFindLastID(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>(wholeAddress(list) === 0 ? 0 : walk(list).items.at(-1)
                 ?? wholeAddress(list)),
         },
 
-        /** BOOL ILRemoveLastID(PUIDLIST_RELATIVE pidl): FALSE for an empty list. */
+        /** FALSE for an empty list. */
         ILRemoveLastID: {
-            argBytes: 4,
+            sig: 'BOOL ILRemoveLastID(PUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
                 const last = wholeAddress(list) === 0 ? undefined : walk(list).items.at(-1);
@@ -187,18 +181,15 @@ export function createIdListFunctions(host){
             },
         },
 
-        /** PIDLIST_RELATIVE ILClone(PCUIDLIST_RELATIVE pidl) */
         ILClone: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PIDLIST_RELATIVE ILClone(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>(wholeAddress(list) === 0 ? 0 : allocated(bytesOf(list))),
         },
 
-        /** PITEMID_CHILD ILCloneFirst(PCUIDLIST_RELATIVE pidl): the first item, ended. */
+        /** The first item, ended. */
         ILCloneFirst: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PITEMID_CHILD ILCloneFirst(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
                 if (wholeAddress(list) === 0)
@@ -209,13 +200,9 @@ export function createIdListFunctions(host){
             },
         },
 
-        /**
-         * BOOL ILIsEqual(PCIDLIST_ABSOLUTE pidl1, PCIDLIST_ABSOLUTE pidl2)
-         *
-         * The same items, byte for byte; never for a missing list.
-         */
+        /** The same items, byte for byte; never for a missing list. */
         ILIsEqual: {
-            argBytes: 8,
+            sig: 'BOOL ILIsEqual(PCIDLIST_ABSOLUTE pidl1, PCIDLIST_ABSOLUTE pidl2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 if (wholeAddress(first) === 0 || wholeAddress(second) === 0)
@@ -229,14 +216,12 @@ export function createIdListFunctions(host){
         },
 
         /**
-         * BOOL ILIsParent(PCIDLIST_ABSOLUTE pidlParent, PCIDLIST_ABSOLUTE pidlBelow,
-         *                 BOOL fImmediate)
-         *
          * Whether the parent's items lead the other's, which has more; with
          * fImmediate, exactly one more.
          */
         ILIsParent: {
-            argBytes: 12,
+            sig: 'BOOL ILIsParent(PCIDLIST_ABSOLUTE pidlParent, PCIDLIST_ABSOLUTE pidlBelow, '
+                + 'BOOL fImmediate)',
             /** @param {number[]} args */
             handler: ([parent, child, immediate])=>{
                 if (wholeAddress(parent) === 0 || wholeAddress(child) === 0)
@@ -253,15 +238,12 @@ export function createIdListFunctions(host){
         },
 
         /**
-         * PUIDLIST_RELATIVE ILFindChild(PCIDLIST_ABSOLUTE pidlParent,
-         *                               PCIDLIST_ABSOLUTE pidlChild)
-         *
          * Where in the child the parent's items end: the child itself for an
          * empty parent, its terminator for the same list.
          */
         ILFindChild: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PUIDLIST_RELATIVE ILFindChild(PCIDLIST_ABSOLUTE pidlParent, '
+                + 'PCIDLIST_ABSOLUTE pidlChild)',
             /** @param {number[]} args */
             handler: ([parent, child])=>{
                 if (wholeAddress(parent) === 0 || wholeAddress(child) === 0)
@@ -274,14 +256,11 @@ export function createIdListFunctions(host){
         },
 
         /**
-         * PIDLIST_ABSOLUTE ILCombine(PCIDLIST_ABSOLUTE pidl1, PCUIDLIST_RELATIVE pidl2)
-         *
          * A new list of the first's items then the second's; one missing is
          * a copy of the other, both missing NULL.
          */
         ILCombine: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PIDLIST_ABSOLUTE ILCombine(PCIDLIST_ABSOLUTE pidl1, PCUIDLIST_RELATIVE pidl2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 if (wholeAddress(first) === 0 && wholeAddress(second) === 0)
@@ -294,14 +273,12 @@ export function createIdListFunctions(host){
         },
 
         /**
-         * PIDLIST_RELATIVE ILAppendID(PIDLIST_RELATIVE pidl, LPCSHITEMID pmkid, BOOL fAppend)
-         *
          * A new list with the item at its end, or its start, the old list
          * freed: what the caller holds afterwards is the answer.
          */
         ILAppendID: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'PIDLIST_RELATIVE ILAppendID(PIDLIST_RELATIVE pidl, LPCSHITEMID pmkid, '
+                + 'BOOL fAppend)',
             /** @param {number[]} args */
             handler: ([list, item, append])=>{
                 const old = wholeAddress(list) === 0 ? new Uint8Array(0) : itemsBytes(list);
@@ -316,9 +293,9 @@ export function createIdListFunctions(host){
             },
         },
 
-        /** void ILFree(PIDLIST_RELATIVE pidl): NULL is nothing to free. */
+        /** NULL is nothing to free. */
         ILFree: {
-            argBytes: 4,
+            sig: 'void ILFree(PIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
                 if (wholeAddress(list) !== 0)
@@ -329,9 +306,9 @@ export function createIdListFunctions(host){
             },
         },
 
-        /** void SHFree(LPVOID pv): the task allocator's free. */
+        /** The task allocator's free. */
         SHFree: {
-            argBytes: 4,
+            sig: 'void SHFree(LPVOID pv)',
             /** @param {number[]} args */
             handler: ([block])=>{
                 if (wholeAddress(block) !== 0)
@@ -342,11 +319,9 @@ export function createIdListFunctions(host){
             },
         },
 
-        /** LPVOID SHAlloc(SIZE_T cb): the task allocator's memory. */
+        /** The task allocator's memory. */
         SHAlloc: {
-            returns: 'pointer',
-            argBytes: 4,
-            sizes: [0],
+            sig: 'LPVOID SHAlloc(SIZE_T cb)',
             /** @param {number[]} args */
             handler: ([bytes])=>host.allocate?.(Math.max(bytes >>> 0, 1)) ?? 0,
         },

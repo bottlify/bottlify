@@ -27,6 +27,7 @@ import { stableSort } from './stable-sort.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} DataHost
@@ -394,28 +395,27 @@ export function createDataStructureFunctions(host){
     const release = (/** @type {number} */ block)=>kernel('HeapFree', [processHeap(), 0, block]);
 
     return {
-        /** HDPA DPA_Create(int cpGrow) */
-        DPA_Create: { returns: 'pointer', argBytes: 4, handler: (/** @type {number[]} */ [grow])=>createDpa(grow, 0) },
+        DPA_Create: { sig: 'HDPA DPA_Create(int cpGrow)', returns: 'pointer', handler: (/** @type {number[]} */ [grow])=>createDpa(grow, 0) },
 
-        /** HDPA DPA_CreateEx(int cpGrow, HANDLE hheap) */
-        DPA_CreateEx: { returns: 'pointer', argBytes: 8, handler: (/** @type {number[]} */ [grow, heap])=>
-            createDpa(grow, heap) },
+        DPA_CreateEx: { sig: 'HDPA DPA_CreateEx(int cpGrow, HANDLE hheap)',
+            returns: 'pointer', handler: (/** @type {number[]} */ [grow, heap])=>
+                createDpa(grow, heap) },
 
-        /** BOOL DPA_Destroy(HDPA hdpa) */
-        DPA_Destroy: { argBytes: 4, handler: (/** @type {number[]} */ [dpa])=>
-            destroyDpa(dpa >>> 0) },
+        DPA_Destroy: { sig: 'BOOL DPA_Destroy(HDPA hdpa)',
+            handler: (/** @type {number[]} */ [dpa])=>
+                destroyDpa(dpa >>> 0) },
 
-        /** BOOL DPA_Grow(HDPA hdpa, int cp) - room for that many pointers. */
+        /** Room for that many pointers. */
         DPA_Grow: {
-            argBytes: 8,
+            sig: 'BOOL DPA_Grow(HDPA hdpa, int cp)',
             handler: (/** @type {number[]} */ [dpa, slots])=>
                 dpa >>> 0 !== 0 && reserve(dpa >>> 0, slots | 0) ? 1 : 0,
         },
 
-        /** HDPA DPA_Clone(const HDPA hdpaSource, HDPA hdpaNew) - into hdpaNew, or a new one. */
+        /** Into hdpaNew, or a new one. */
         DPA_Clone: {
+            sig: 'HDPA DPA_Clone(const HDPA hdpaSource, HDPA hdpaNew)',
             returns: 'pointer',
-            argBytes: 8,
             handler: (/** @type {number[]} */ [source, into])=>{
                 if (source >>> 0 === 0)
                 {
@@ -443,34 +443,30 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** void *DPA_GetPtr(HDPA hdpa, INT_PTR i) - NULL past either end. */
+        /** NULL past either end. */
         DPA_GetPtr: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'void *DPA_GetPtr(HDPA hdpa, INT_PTR i)',
             handler: (/** @type {number[]} */ [dpa, index])=>
                 dpa >>> 0 !== 0 && (index | 0) >= 0 && (index | 0) < count(dpa >>> 0)
                     ? item(dpa >>> 0, index | 0) : 0,
         },
 
-        /** int DPA_GetPtrIndex(HDPA hdpa, const void *p) */
         DPA_GetPtrIndex: {
-            argBytes: 8,
+            sig: 'int DPA_GetPtrIndex(HDPA hdpa, const void *p)',
             handler: (/** @type {number[]} */ [dpa, pointer])=>
                 dpa >>> 0 === 0 ? DPA_ERR : items(wholeAddress(dpa)).indexOf(wholeAddress(pointer)),
         },
 
         /** int DPA_InsertPtr(HDPA hdpa, int i, void *p) - past the end (or DPA_APPEND) appends. */
         DPA_InsertPtr: {
-            argBytes: 12,
+            sig: 'int DPA_InsertPtr(HDPA hdpa, int i, void *p)',
             handler: (/** @type {number[]} */ [dpa, index, pointer])=>
                 insert(dpa >>> 0, (index | 0) === DPA_APPEND ? 0x7fffffff : index, pointer),
         },
 
-        /**
-         * BOOL DPA_SetPtr(HDPA hdpa, int i, void *p) - past the end, the gap is filled with NULL.
-         */
+        /** Past the end, the gap is filled with NULL. */
         DPA_SetPtr: {
-            argBytes: 12,
+            sig: 'BOOL DPA_SetPtr(HDPA hdpa, int i, void *p)',
             handler: (/** @type {number[]} */ [handle, index, pointer])=>{
                 const dpa = wholeAddress(handle);
                 if (dpa === 0 || (index | 0) < 0)
@@ -496,16 +492,15 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** void *DPA_DeletePtr(HDPA hdpa, int i) - the pointer removed, NULL past either end. */
+        /** The pointer removed, NULL past either end. */
         DPA_DeletePtr: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'void *DPA_DeletePtr(HDPA hdpa, int i)',
             handler: (/** @type {number[]} */ [dpa, index])=>remove(dpa >>> 0, index),
         },
 
-        /** BOOL DPA_DeleteAllPtrs(HDPA hdpa) - empty, its slots given back. */
+        /** Empty, its slots given back. */
         DPA_DeleteAllPtrs: {
-            argBytes: 4,
+            sig: 'BOOL DPA_DeleteAllPtrs(HDPA hdpa)',
             handler: (/** @type {number[]} */ [handle])=>{
                 const dpa = wholeAddress(handle);
                 if (dpa === 0)
@@ -524,23 +519,20 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** BOOL DPA_Sort(HDPA hdpa, PFNDPACOMPARE pfnCompare, LPARAM lParam) */
         DPA_Sort: {
-            argBytes: 12,
+            sig: 'BOOL DPA_Sort(HDPA hdpa, PFNDPACOMPARE pfnCompare, LPARAM lParam)',
             handler: (/** @type {number[]} */ [dpa, compare, lParam])=>sort(dpa >>> 0,
                 wholeAddress(compare), lParam),
         },
 
         /**
-         * int DPA_Search(HDPA hdpa, void *pFind, int iStart, PFNDPACOMPARE pfnCompare,
-         *                LPARAM lParam, UINT options)
-         *
          * A linear search from iStart; a sorted array's is binary and from the
          * start, and with DPAS_INSERTBEFORE or DPAS_INSERTAFTER answers where
          * the item would go when it is not there.
          */
         DPA_Search: {
-            argBytes: 24,
+            sig: 'int DPA_Search(HDPA hdpa, void *pFind, int iStart, PFNDPACOMPARE pfnCompare, '
+                + 'LPARAM lParam, UINT options)',
             handler: async(/** @type {number[]} */ [handle, find, start, compare, lParam,
                 options])=>{
                 const dpa = wholeAddress(handle);
@@ -584,9 +576,6 @@ export function createDataStructureFunctions(host){
         },
 
         /**
-         * BOOL DPA_Merge(HDPA hdpaDest, HDPA hdpaSrc, DWORD dwFlags, PFNDPACOMPARE pfnCompare,
-         *                PFNDPAMERGE pfnMerge, LPARAM lParam)
-         *
          * Both arrays sorted (unless DPAM_SORTED says they are), then walked
          * together from their ends: an item in both is merged (DPAMM_MERGE, its
          * answer replacing the destination's); one only in the destination is
@@ -596,7 +585,8 @@ export function createDataStructureFunctions(host){
          * answers NULL stops the merge, FALSE.
          */
         DPA_Merge: {
-            argBytes: 24,
+            sig: 'BOOL DPA_Merge(HDPA hdpaDest, HDPA hdpaSrc, DWORD dwFlags, '
+                + 'PFNDPACOMPARE pfnCompare, PFNDPAMERGE pfnMerge, LPARAM lParam)',
             handler: async(/** @type {number[]} */ [destHandle, sourceHandle, flags, compare,
                 merge, lParam])=>{
                 const dest = wholeAddress(destHandle);
@@ -666,9 +656,8 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** void DPA_EnumCallback(HDPA hdpa, PFNDAENUMCALLBACK pfnCB, void *pData) */
         DPA_EnumCallback: {
-            argBytes: 12,
+            sig: 'void DPA_EnumCallback(HDPA hdpa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dpa, callback, data])=>{
                 if (dpa >>> 0 !== 0)
                 {
@@ -679,9 +668,8 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** void DPA_DestroyCallback(HDPA hdpa, PFNDAENUMCALLBACK pfnCB, void *pData) */
         DPA_DestroyCallback: {
-            argBytes: 12,
+            sig: 'void DPA_DestroyCallback(HDPA hdpa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dpa, callback, data])=>{
                 if (dpa >>> 0 !== 0)
                 {
@@ -694,14 +682,13 @@ export function createDataStructureFunctions(host){
         },
 
         /**
-         * HRESULT DPA_SaveStream(HDPA hdpa, PFNDPASTREAM pfn, IStream *pstm, void *pvInstData)
-         *
          * A header (its size, format 1, the number of items) and then whatever
          * the callback writes for each item, told the item and its place; the
          * header is written again at the end with what was written.
          */
         DPA_SaveStream: {
-            argBytes: 16,
+            sig: 'HRESULT DPA_SaveStream(HDPA hdpa, PFNDPASTREAM pfn, IStream *pstm, '
+                + 'void *pvInstData)',
             handler: async(/** @type {number[]} */ [handle, pfn, stm, data])=>{
                 const dpa = wholeAddress(handle);
                 if (dpa === 0 || wholeAddress(pfn) === 0 || wholeAddress(stm) === 0)
@@ -760,14 +747,13 @@ export function createDataStructureFunctions(host){
         },
 
         /**
-         * HRESULT DPA_LoadStream(HDPA *phdpa, PFNDPASTREAM pfn, IStream *pstm, void *pvInstData)
-         *
          * The header DPA_SaveStream writes, and the callback told each place to
          * read an item for. A short header puts the stream back where it was;
          * one of another format is refused, both E_FAIL.
          */
         DPA_LoadStream: {
-            argBytes: 16,
+            sig: 'HRESULT DPA_LoadStream(HDPA *phdpa, PFNDPASTREAM pfn, IStream *pstm, '
+                + 'void *pvInstData)',
             handler: async(/** @type {number[]} */ [out, pfn, stm, data])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(pfn) === 0 || wholeAddress(stm) === 0)
                 {
@@ -827,10 +813,9 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** HDSA DSA_Create(int cbItem, int cItemGrow) */
         DSA_Create: {
+            sig: 'HDSA DSA_Create(int cbItem, int cItemGrow)',
             returns: 'pointer',
-            argBytes: 8,
             handler: (/** @type {number[]} */ [size, grow])=>{
                 if ((size | 0) <= 0)
                 {
@@ -847,13 +832,13 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** BOOL DSA_Destroy(HDSA hdsa) */
-        DSA_Destroy: { argBytes: 4, handler: (/** @type {number[]} */ [dsa])=>
-            destroyDsa(dsa >>> 0) },
+        DSA_Destroy: { sig: 'BOOL DSA_Destroy(HDSA hdsa)',
+            handler: (/** @type {number[]} */ [dsa])=>
+                destroyDsa(dsa >>> 0) },
 
-        /** BOOL DSA_GetItem(HDSA hdsa, int i, void *pitem) - copied out. */
+        /** Copied out. */
         DSA_GetItem: {
-            argBytes: 12,
+            sig: 'BOOL DSA_GetItem(HDSA hdsa, int i, void *pitem)',
             handler: (/** @type {number[]} */ [handle, index, dest])=>{
                 const dsa = wholeAddress(handle);
                 if (dsa === 0 || wholeAddress(dest) === 0 || (index | 0) < 0
@@ -866,10 +851,8 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** void *DSA_GetItemPtr(HDSA hdsa, int i) */
         DSA_GetItemPtr: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'void *DSA_GetItemPtr(HDSA hdsa, int i)',
             handler: (/** @type {number[]} */ [handle, index])=>{
                 const dsa = wholeAddress(handle);
                 return dsa !== 0 && (index | 0) >= 0 && (index | 0) < dsaCount(dsa)
@@ -877,11 +860,9 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /**
-         * int DSA_InsertItem(HDSA hdsa, int i, const void *pitem) - a copy, past the end appended.
-         */
+        /** A copy, past the end appended. */
         DSA_InsertItem: {
-            argBytes: 12,
+            sig: 'int DSA_InsertItem(HDSA hdsa, int i, const void *pitem)',
             handler: (/** @type {number[]} */ [handle, index, source])=>{
                 const dsa = wholeAddress(handle);
                 if (dsa === 0 || (index | 0) < 0 || wholeAddress(source) === 0)
@@ -906,11 +887,11 @@ export function createDataStructureFunctions(host){
         },
 
         /**
-         * BOOL DSA_SetItem(HDSA hdsa, int i, const void *pitem) - past the end, the array grows to
+         * Past the end, the array grows to
          * it.
          */
         DSA_SetItem: {
-            argBytes: 12,
+            sig: 'BOOL DSA_SetItem(HDSA hdsa, int i, const void *pitem)',
             handler: (/** @type {number[]} */ [handle, index, source])=>{
                 const dsa = wholeAddress(handle);
                 if (dsa === 0 || (index | 0) < 0 || wholeAddress(source) === 0)
@@ -930,9 +911,8 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** BOOL DSA_DeleteItem(HDSA hdsa, int i) */
         DSA_DeleteItem: {
-            argBytes: 8,
+            sig: 'BOOL DSA_DeleteItem(HDSA hdsa, int i)',
             handler: (/** @type {number[]} */ [handle, index])=>{
                 const dsa = wholeAddress(handle);
                 const n = dsa === 0 ? 0 : dsaCount(dsa);
@@ -951,9 +931,8 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** BOOL DSA_DeleteAllItems(HDSA hdsa) */
         DSA_DeleteAllItems: {
-            argBytes: 4,
+            sig: 'BOOL DSA_DeleteAllItems(HDSA hdsa)',
             handler: (/** @type {number[]} */ [handle])=>{
                 const dsa = wholeAddress(handle);
                 if (dsa === 0)
@@ -973,11 +952,11 @@ export function createDataStructureFunctions(host){
         },
 
         /**
-         * void DSA_EnumCallback(HDSA hdsa, PFNDAENUMCALLBACK pfnCB, void *pData) - each item's
+         * Each item's
          * address.
          */
         DSA_EnumCallback: {
-            argBytes: 12,
+            sig: 'void DSA_EnumCallback(HDSA hdsa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dsa, callback, data])=>{
                 if (dsa >>> 0 !== 0)
                 {
@@ -988,9 +967,8 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** void DSA_DestroyCallback(HDSA hdsa, PFNDAENUMCALLBACK pfnCB, void *pData) */
         DSA_DestroyCallback: {
-            argBytes: 12,
+            sig: 'void DSA_DestroyCallback(HDSA hdsa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dsa, callback, data])=>{
                 if (dsa >>> 0 !== 0)
                 {
@@ -1002,44 +980,42 @@ export function createDataStructureFunctions(host){
             },
         },
 
-        /** LPVOID Alloc(DWORD cb) - #71: zeroed, from LocalAlloc as the library's own memory is. */
+        /** #71: zeroed, from LocalAlloc as the library's own memory is. */
         '#71': {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPVOID Alloc(DWORD cb)',
             handler: (/** @type {number[]} */ [bytes])=>wholeAddress(kernel('LocalAlloc', [LMEM_ZEROINIT,
                 bytes >>> 0])),
         },
 
-        /** LPVOID ReAlloc(LPVOID lpSrc, DWORD cb) - #72: NULL is a new block; the growth zeroed. */
+        /** #72: NULL is a new block; the growth zeroed. */
         '#72': {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPVOID ReAlloc(LPVOID lpSrc, DWORD cb)',
             handler: (/** @type {number[]} */ [block, bytes])=>wholeAddress(block >>> 0 === 0
                 ? kernel('LocalAlloc', [LMEM_ZEROINIT, bytes >>> 0])
                 : kernel('LocalReAlloc', [wholeAddress(block), bytes >>> 0,
                     LMEM_ZEROINIT | LMEM_MOVEABLE])),
         },
 
-        /** BOOL Free(LPVOID lpMem) - #73: NULL is nothing to free, TRUE. */
+        /** #73: NULL is nothing to free, TRUE. */
         '#73': {
-            argBytes: 4,
+            sig: 'BOOL Free(LPVOID lpMem)',
             handler: (/** @type {number[]} */ [block])=>
                 block >>> 0 === 0 || kernel('LocalFree', [wholeAddress(block)]) >>> 0 === 0 ? 1 : 0,
         },
 
-        /** DWORD GetSize(LPVOID lpMem) - #74: what the block was asked for. */
+        /** #74: what the block was asked for. */
         '#74': {
-            argBytes: 4,
-            handler: (/** @type {number[]} */ [block])=>kernel('LocalSize', [block >>> 0]) >>> 0,
+            sig: 'DWORD GetSize(LPVOID lpMem)',
+            handler: (/** @type {number[]} */ [block])=>kernel('LocalSize', [wholeAddress(block)]) >>> 0,
         },
 
-        /** INT Str_GetPtrA(LPCSTR, LPSTR, INT) - #233 */
-        '#233': strGetPtr(false),
-        /** BOOL Str_SetPtrA(LPSTR *, LPCSTR) - #234 */
-        '#234': strSetPtr(false),
-        /** INT Str_GetPtrW(LPCWSTR, LPWSTR, INT) - #235 */
-        '#235': strGetPtr(true),
-        /** BOOL Str_SetPtrW(LPWSTR *, LPCWSTR) - #236 */
-        '#236': strSetPtr(true),
+        /** #233 */
+        '#233': signed('INT Str_GetPtrA(LPCSTR, LPSTR, INT)', strGetPtr(false)),
+        /** #234 */
+        '#234': signed('BOOL Str_SetPtrA(LPSTR *, LPCSTR)', strSetPtr(false)),
+        /** #235 */
+        '#235': signed('INT Str_GetPtrW(LPCWSTR, LPWSTR, INT)', strGetPtr(true)),
+        /** #236 */
+        '#236': signed('BOOL Str_SetPtrW(LPWSTR *, LPCWSTR)', strSetPtr(true)),
     };
 }

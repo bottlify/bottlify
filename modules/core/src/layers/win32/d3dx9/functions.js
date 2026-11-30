@@ -70,6 +70,7 @@ import { COMPILED as VECTOR_LONG } from './inguest-vector.x64.js';
 import { COMPILED as QUATERNION_LONG } from './inguest-quaternion.x64.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createCompileCache } from './compile-cache.js';
+import { signedAll } from '../../../system/signature.js';
 
 const E_NOTIMPL = 0x80004001;
 const E_OUTOFMEMORY = 0x8007000e;
@@ -108,19 +109,18 @@ const D3D_SDK_VERSION = 32;
 export function d3dxVersionFunctions(version){
     let muted = 0;
     return {
-        /** BOOL D3DXCheckVersion(UINT D3DSdkVersion, UINT D3DXSdkVersion) */
         D3DXCheckVersion: {
-            argBytes: 8,
+            sig: 'BOOL D3DXCheckVersion(UINT D3DSdkVersion, UINT D3DXSdkVersion)',
             /** @param {number[]} args */
             handler: ([d3d, d3dx])=>((d3d >>> 0) === D3D_SDK_VERSION && (d3dx >>> 0) === version
                 ? 1 : 0),
         },
         /**
-         * BOOL D3DXDebugMute(BOOL Mute): the setting before this call. A retail
+         * The setting before this call. A retail
          * library prints no debug output either way.
          */
         D3DXDebugMute: {
-            argBytes: 4,
+            sig: 'BOOL D3DXDebugMute(BOOL Mute)',
             /** @param {number[]} args */
             handler: ([mute])=>{
                 const before = muted;
@@ -209,11 +209,10 @@ export function createD3dxFunctions(host, options = {}){
     const buffer = {
         id: IID_ID3DXBUFFER,
         methods: [
-            /** LPVOID GetBufferPointer() */
-            { name: 'GetBufferPointer', returns: 'pointer', argBytes: 4,
-                invoke: object=>object.state.data },
-            /** DWORD GetBufferSize() */
-            { name: 'GetBufferSize', argBytes: 4, invoke: object=>object.state.size },
+            { sig: 'LPVOID GetBufferPointer()',
+                name: 'GetBufferPointer', invoke: object=>object.state.data },
+            { sig: 'DWORD GetBufferSize()', name: 'GetBufferSize',
+                invoke: object=>object.state.size },
         ],
     };
 
@@ -520,7 +519,8 @@ export function createD3dxFunctions(host, options = {}){
      * @param {(api: string, rest: number[], source: (include: number) => ShaderSource,
      *     given: boolean) => number | Promise<number>} run
      *     `given` false where the call names no source at all.
-     * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any }>}
+     * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any
+     *     }>}
      */
     const shaderForms = (name, argBytes, run)=>Object.fromEntries([
         [name, { argBytes, handler: (/** @type {number[]} */ [data, size, ...rest])=>
@@ -805,9 +805,8 @@ export function createD3dxFunctions(host, options = {}){
         /** See texture.js. */
         ...textures.exports,
 
-        /** HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite) */
         D3DXCreateSprite: {
-            argBytes: 8,
+            sig: 'HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)',
             /** @param {number[]} args */
             handler: ([device, out])=>{
                 if (wholeAddress(out) !== 0)
@@ -829,40 +828,53 @@ export function createD3dxFunctions(host, options = {}){
         },
 
         /** See line.js. */
-        D3DXCreateLine: { argBytes: 8, handler: polylines.create },
+        D3DXCreateLine: {
+            sig: 'HRESULT D3DXCreateLine(LPDIRECT3DDEVICE9 pDevice, '
+                + 'LPD3DXLINE *ppLine)',
+            handler: polylines.create,
+        },
         /** See render-to-surface.js. */
-        D3DXCreateRenderToSurface: { argBytes: 28, handler: renderTargets.create },
+        D3DXCreateRenderToSurface: {
+            sig: 'HRESULT D3DXCreateRenderToSurface(LPDIRECT3DDEVICE9 pDevice, '
+                + 'UINT Width, UINT Height, D3DFORMAT Format, '
+                + 'BOOL DepthStencil, D3DFORMAT DepthStencilFormat, '
+                + 'LPD3DXRENDERTOSURFACE *ppRenderToSurface)',
+            handler: renderTargets.create,
+        },
 
-        /**
-         * HRESULT D3DXCreateFontA(LPDIRECT3DDEVICE9 pDevice, INT Height, UINT Width,
-         *     UINT Weight, UINT MipLevels, BOOL Italic, DWORD CharSet, DWORD OutputPrecision,
-         *     DWORD Quality, DWORD PitchAndFamily, LPCSTR pFaceName, LPD3DXFONT *ppFont)
-         */
-        D3DXCreateFontA: { argBytes: 48,
-            handler: (/** @type {number[]} */ args)=>createFont(args, false) },
+        D3DXCreateFontA: { sig: 'HRESULT D3DXCreateFontA(LPDIRECT3DDEVICE9 pDevice, INT Height, '
+                               + 'UINT Width, UINT Weight, UINT MipLevels, BOOL Italic, '
+                               + 'DWORD CharSet, DWORD OutputPrecision, DWORD Quality, '
+                               + 'DWORD PitchAndFamily, LPCSTR pFaceName, LPD3DXFONT *ppFont)',
+        handler: (/** @type {number[]} */ args)=>createFont(args, false) },
         /** The same, the face name wide. */
-        D3DXCreateFontW: { argBytes: 48,
-            handler: (/** @type {number[]} */ args)=>createFont(args, true) },
-        /**
-         * HRESULT D3DXCreateFontIndirectA(LPDIRECT3DDEVICE9 pDevice,
-         *     CONST D3DXFONT_DESCA *pDesc, LPD3DXFONT *ppFont)
-         */
-        D3DXCreateFontIndirectA: { argBytes: 12, handler: (/** @type {number[]} */ args)=>
-            createFontIndirect(args, false) },
+        D3DXCreateFontW: { sig: 'HRESULT D3DXCreateFontW(LPDIRECT3DDEVICE9 pDevice, INT Height, '
+                               + 'UINT Width, UINT Weight, UINT MipLevels, BOOL Italic, '
+                               + 'DWORD CharSet, DWORD OutputPrecision, DWORD Quality, '
+                               + 'DWORD PitchAndFamily, LPCSTR pFaceName, LPD3DXFONT *ppFont)',
+        handler: (/** @type {number[]} */ args)=>createFont(args, true) },
+        D3DXCreateFontIndirectA: {
+            sig: 'HRESULT D3DXCreateFontIndirectA(LPDIRECT3DDEVICE9 pDevice, '
+            + 'CONST D3DXFONT_DESCA *pDesc, LPD3DXFONT *ppFont)',
+            handler: (/** @type {number[]} */ args)=>
+                createFontIndirect(args, false),
+        },
         /** The same, D3DXFONT_DESCW. */
-        D3DXCreateFontIndirectW: { argBytes: 12, handler: (/** @type {number[]} */ args)=>
-            createFontIndirect(args, true) },
+        D3DXCreateFontIndirectW: {
+            sig: 'HRESULT D3DXCreateFontIndirectW(LPDIRECT3DDEVICE9 pDevice, '
+            + 'CONST D3DXFONT_DESCA *pDesc, LPD3DXFONT *ppFont)',
+            handler: (/** @type {number[]} */ args)=>
+                createFontIndirect(args, true),
+        },
 
         /**
-         * HRESULT D3DXCreateBuffer(DWORD NumBytes, LPD3DXBUFFER *ppBuffer)
-         *
          * An ID3DXBuffer over a block of that many bytes, zeroed, which goes
          * back to the heap with the last Release. A program fills one with
          * what it hands a shader or an effect, and does not check the answer
          * before it writes.
          */
         D3DXCreateBuffer: {
-            argBytes: 8,
+            sig: 'HRESULT D3DXCreateBuffer(DWORD NumBytes, LPD3DXBUFFER *ppBuffer)',
             /** @param {number[]} args */
             handler: ([bytes, out])=>{
                 if (wholeAddress(out) === 0)
@@ -878,38 +890,29 @@ export function createD3dxFunctions(host, options = {}){
             },
         },
 
-        /**
-         * HRESULT D3DXPreprocessShader(LPCSTR pSrcData, UINT SrcDataSize,
-         *     const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude,
-         *     LPD3DXBUFFER *ppShaderText, LPD3DXBUFFER *ppErrorMsgs)
-         *
-         * And its FromFile and FromResource forms. See preprocessWork.
-         */
-        ...shaderForms('D3DXPreprocessShader', 24, preprocessRun),
+        /** And its FromFile and FromResource forms. See preprocessWork. */
+        ...signedAll(
+            'HRESULT D3DXPreprocessShader(LPCSTR pSrcData, UINT SrcDataSize, '
+                + 'const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, LPD3DXBUFFER *ppShaderText, '
+                + 'LPD3DXBUFFER *ppErrorMsgs)',
+            shaderForms('D3DXPreprocessShader', 24, preprocessRun)),
+
+        /** And its FromFile and FromResource forms. See compileWork. */
+        ...signedAll(
+            'HRESULT D3DXCompileShader(LPCSTR pSrcData, UINT SrcDataLen, '
+                + 'const D3DXMACRO*, LPD3DXINCLUDE, LPCSTR pFunctionName, LPCSTR pProfile, '
+                + 'DWORD Flags, LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs, '
+                + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
+            shaderForms('D3DXCompileShader', 40, compileRun)),
+
+        /** And its FromFile and FromResource forms. See assembleWork. */
+        ...signedAll(
+            'HRESULT D3DXAssembleShader(LPCSTR pSrcData, UINT SrcDataLen, '
+                + 'const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, DWORD Flags, '
+                + 'LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs)',
+            shaderForms('D3DXAssembleShader', 28, assembleRun)),
 
         /**
-         * HRESULT D3DXCompileShader(LPCSTR pSrcData, UINT SrcDataLen, const D3DXMACRO*,
-         *     LPD3DXINCLUDE, LPCSTR pFunctionName, LPCSTR pProfile, DWORD Flags,
-         *     LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs,
-         *     LPD3DXCONSTANTTABLE *ppConstantTable)
-         *
-         * And its FromFile and FromResource forms. See compileWork.
-         */
-        ...shaderForms('D3DXCompileShader', 40, compileRun),
-
-        /**
-         * HRESULT D3DXAssembleShader(LPCSTR pSrcData, UINT SrcDataLen,
-         *     const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, DWORD Flags,
-         *     LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs)
-         *
-         * And its FromFile and FromResource forms. See assembleWork.
-         */
-        ...shaderForms('D3DXAssembleShader', 28, assembleRun),
-
-        /**
-         * HRESULT D3DXDisassembleShader(const DWORD *pShader, BOOL EnableColorCode,
-         *     LPCSTR pComments, LPD3DXBUFFER *ppDisassembly)
-         *
          * The listing of a shader (`shader-asm.js`) as text in a buffer, the
          * comment the program gave first. The colour codes are not written: they
          * are HTML-like markup for a viewer, and a program that asks for them
@@ -917,7 +920,8 @@ export function createD3dxFunctions(host, options = {}){
          * D3DERR_INVALIDCALL.
          */
         D3DXDisassembleShader: {
-            argBytes: 16,
+            sig: 'HRESULT D3DXDisassembleShader(const DWORD *pShader, BOOL EnableColorCode, '
+                + 'LPCSTR pComments, LPD3DXBUFFER *ppDisassembly)',
             /** @param {number[]} args */
             handler: ([shader, , comments, out])=>{
                 if (wholeAddress(out) !== 0)

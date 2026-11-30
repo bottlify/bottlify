@@ -27,6 +27,7 @@ import {
     isThisMachine, isTokenMember, parseSid, sidBytes, sidText,
 } from './tokens.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_NOACCESS = 998;
@@ -687,7 +688,7 @@ export function createSecurityFunctions(host){
         handler: ([trustee])=>guest.u32(trustee + ONE[field]),
     });
 
-    /** LPTSTR GetTrusteeNameA/GetTrusteeNameW(PTRUSTEE pTrustee): the name as it is. */
+    /** The name as it is. */
     const trusteeName = {
         returns: 'pointer',
         argBytes: 4,
@@ -699,20 +700,15 @@ export function createSecurityFunctions(host){
     let nextLuid = 0x10000;
 
     return {
-        /** DWORD GetSidLengthRequired(UCHAR nSubAuthorityCount) */
         GetSidLengthRequired: {
-            argBytes: 4,
+            sig: 'DWORD GetSidLengthRequired(UCHAR nSubAuthorityCount)',
             /** @param {number[]} args */
             handler: ([count])=>8 + 4 * (count & 0xff),
         },
 
-        /**
-         * BOOL InitializeSid(PSID Sid, PSID_IDENTIFIER_AUTHORITY, BYTE nSubAuthorityCount)
-         *
-         * The header only: the sub-authorities are the caller's to write.
-         */
+        /** The header only: the sub-authorities are the caller's to write. */
         InitializeSid: {
-            argBytes: 12,
+            sig: 'BOOL InitializeSid(PSID Sid, PSID_IDENTIFIER_AUTHORITY, BYTE nSubAuthorityCount)',
             /** @param {number[]} args */
             handler: ([sid, authority, count])=>{
                 if ((count & 0xff) > 15)
@@ -729,13 +725,11 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL EqualPrefixSid(PSID pSid1, PSID pSid2)
-         *
          * The same but for the last sub-authority: the same revision, count
          * and authority, and every sub-authority before the last.
          */
         EqualPrefixSid: {
-            argBytes: 8,
+            sig: 'BOOL EqualPrefixSid(PSID pSid1, PSID pSid2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const left = sidAt(first);
@@ -752,13 +746,11 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL EqualDomainSid(PSID pSid1, PSID pSid2, BOOL *pfEqual)
-         *
          * Whether two SIDs are of one domain -- the built-in one, or an
          * account domain; a SID in neither is ERROR_NON_DOMAIN_SID.
          */
         EqualDomainSid: {
-            argBytes: 12,
+            sig: 'BOOL EqualDomainSid(PSID pSid1, PSID pSid2, BOOL *pfEqual)',
             /** @param {number[]} args */
             handler: ([first, second, out])=>{
                 const left = sidAt(first);
@@ -784,13 +776,11 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL GetWindowsAccountDomainSid(PSID pSid, PSID pDomainSid, DWORD *cbDomainSid)
-         *
          * S-1-5-21 and the three numbers after it, for a SID of an account
          * domain; the size needed is answered before the buffer is looked at.
          */
         GetWindowsAccountDomainSid: {
-            argBytes: 12,
+            sig: 'BOOL GetWindowsAccountDomainSid(PSID pSid, PSID pDomainSid, DWORD *cbDomainSid)',
             /** @param {number[]} args */
             handler: ([sid, out, size])=>{
                 const held = sidAt(sid);
@@ -823,15 +813,13 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL CreateWellKnownSid(WELL_KNOWN_SID_TYPE, PSID DomainSid, PSID pSid,
-         *   DWORD *cbSid)
-         *
          * The SID a type names; one relative to a domain takes the domain
          * given and its RID, the rest ignore it. The size is checked before
          * the buffer, so a NULL buffer with too small a size learns it.
          */
         CreateWellKnownSid: {
-            argBytes: 16,
+            sig: 'BOOL CreateWellKnownSid(WELL_KNOWN_SID_TYPE, PSID DomainSid, PSID pSid, '
+                + 'DWORD *cbSid)',
             /** @param {number[]} args */
             handler: ([type, domain, out, size])=>{
                 const text = WELL_KNOWN_SIDS[type >>> 0] ?? null;
@@ -861,13 +849,11 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL IsWellKnownSid(PSID pSid, WELL_KNOWN_SID_TYPE WellKnownSidType)
-         *
          * A type relative to a domain matches its RID after any account
          * domain's three numbers.
          */
         IsWellKnownSid: {
-            argBytes: 8,
+            sig: 'BOOL IsWellKnownSid(PSID pSid, WELL_KNOWN_SID_TYPE WellKnownSidType)',
             /** @param {number[]} args */
             handler: ([sid, type])=>{
                 const held = sidAt(sid);
@@ -896,13 +882,11 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL AllocateLocallyUniqueId(PLUID Luid)
-         *
          * A number no other call of this process has been given, and none of
          * the privileges' -- they are LUIDs too.
          */
         AllocateLocallyUniqueId: {
-            argBytes: 4,
+            sig: 'BOOL AllocateLocallyUniqueId(PLUID Luid)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -915,37 +899,65 @@ export function createSecurityFunctions(host){
             },
         },
 
-        LookupPrivilegeNameA: lookupPrivilegeName(false),
-        LookupPrivilegeNameW: lookupPrivilegeName(true),
+        LookupPrivilegeNameA: signed(
+            'BOOL LookupPrivilegeNameA(LPCTSTR lpSystemName, '
+                + 'PLUID lpLuid, LPTSTR lpName, LPDWORD cchName)',
+            lookupPrivilegeName(false)),
+        LookupPrivilegeNameW: signed(
+            'BOOL LookupPrivilegeNameW(LPCTSTR lpSystemName, '
+                + 'PLUID lpLuid, LPTSTR lpName, LPDWORD cchName)',
+            lookupPrivilegeName(true)),
 
-        BuildTrusteeWithSidA: buildTrustee(TRUSTEE_IS_SID),
-        BuildTrusteeWithSidW: buildTrustee(TRUSTEE_IS_SID),
-        BuildTrusteeWithNameA: buildTrustee(TRUSTEE_IS_NAME),
-        BuildTrusteeWithNameW: buildTrustee(TRUSTEE_IS_NAME),
-        BuildTrusteeWithObjectsAndSidA: buildTrusteeWithObjectsAndSid,
-        BuildTrusteeWithObjectsAndSidW: buildTrusteeWithObjectsAndSid,
-        BuildTrusteeWithObjectsAndNameA: buildTrusteeWithObjectsAndName,
-        BuildTrusteeWithObjectsAndNameW: buildTrusteeWithObjectsAndName,
+        BuildTrusteeWithSidA: signed(
+            'void BuildTrusteeWithSidA(PTRUSTEE pTrustee, PSID pSid)',
+            buildTrustee(TRUSTEE_IS_SID)),
+        BuildTrusteeWithSidW: signed(
+            'void BuildTrusteeWithSidW(PTRUSTEE pTrustee, PSID pSid)',
+            buildTrustee(TRUSTEE_IS_SID)),
+        BuildTrusteeWithNameA: signed(
+            'void BuildTrusteeWithNameA(PTRUSTEE pTrustee, '
+                + 'LPTSTR pName)',
+            buildTrustee(TRUSTEE_IS_NAME)),
+        BuildTrusteeWithNameW: signed(
+            'void BuildTrusteeWithNameW(PTRUSTEE pTrustee, '
+                + 'LPTSTR pName)',
+            buildTrustee(TRUSTEE_IS_NAME)),
+        BuildTrusteeWithObjectsAndSidA: signed(
+            'void BuildTrusteeWithObjectsAndSidA(PTRUSTEE, '
+                + 'POBJECTS_AND_SID pObjSid, GUID *pObjectGuid, GUID *pInheritedObjectGuid, '
+                + 'PSID pSid)',
+            buildTrusteeWithObjectsAndSid),
+        BuildTrusteeWithObjectsAndSidW: signed(
+            'void BuildTrusteeWithObjectsAndSidW(PTRUSTEE, '
+                + 'POBJECTS_AND_SID pObjSid, GUID *pObjectGuid, GUID *pInheritedObjectGuid, '
+                + 'PSID pSid)',
+            buildTrusteeWithObjectsAndSid),
+        BuildTrusteeWithObjectsAndNameA: signed(
+            'void BuildTrusteeWithObjectsAndNameA(PTRUSTEE, '
+                + 'POBJECTS_AND_NAME pObjName, SE_OBJECT_TYPE ObjectType, LPTSTR ObjectTypeName, '
+                + 'LPTSTR InheritedObjectTypeName, LPTSTR Name)',
+            buildTrusteeWithObjectsAndName),
+        BuildTrusteeWithObjectsAndNameW: signed(
+            'void BuildTrusteeWithObjectsAndNameW(PTRUSTEE, '
+                + 'POBJECTS_AND_NAME pObjName, SE_OBJECT_TYPE ObjectType, LPTSTR ObjectTypeName, '
+                + 'LPTSTR InheritedObjectTypeName, LPTSTR Name)',
+            buildTrusteeWithObjectsAndName),
 
-        GetTrusteeNameA: trusteeName,
-        GetTrusteeNameW: trusteeName,
+        GetTrusteeNameA: signed('LPTSTR GetTrusteeNameA(PTRUSTEE pTrustee)', trusteeName),
+        GetTrusteeNameW: signed('LPTSTR GetTrusteeNameW(PTRUSTEE pTrustee)', trusteeName),
         /**
          * TRUSTEE_FORM GetTrusteeForm(PTRUSTEE), TRUSTEE_TYPE GetTrusteeType(PTRUSTEE):
          * the fields as they are.
          */
-        GetTrusteeFormA: trusteeField('FORM'),
-        GetTrusteeFormW: trusteeField('FORM'),
+        GetTrusteeFormA: signed('TRUSTEE_FORM GetTrusteeForm(PTRUSTEE)', trusteeField('FORM')),
+        GetTrusteeFormW: signed('TRUSTEE_FORM GetTrusteeFormW(PTRUSTEE)', trusteeField('FORM')),
         GetTrusteeTypeA: trusteeField('TYPE'),
         GetTrusteeTypeW: trusteeField('TYPE'),
 
-        /**
-         * BOOL GetAclInformation(PACL pAcl, LPVOID pAclInformation,
-         *   DWORD nAclInformationLength, ACL_INFORMATION_CLASS)
-         *
-         * The revision, or the count and the bytes used and free.
-         */
+        /** The revision, or the count and the bytes used and free. */
         GetAclInformation: {
-            argBytes: 16,
+            sig: 'BOOL GetAclInformation(PACL pAcl, LPVOID pAclInformation, '
+                + 'DWORD nAclInformationLength, ACL_INFORMATION_CLASS)',
             /** @param {number[]} args */
             handler: ([acl, out, length, kind])=>{
                 const bytes = aclAt(acl);
@@ -978,26 +990,32 @@ export function createSecurityFunctions(host){
             },
         },
 
-        GetExplicitEntriesFromAclA: explicitEntries(false),
-        GetExplicitEntriesFromAclW: explicitEntries(true),
-        /**
-         * DWORD GetEffectiveRightsFromAcl(PACL pacl, PTRUSTEE pTrustee,
-         *     PACCESS_MASK pAccessRights)
-         */
-        GetEffectiveRightsFromAclA: effectiveRights(false),
-        GetEffectiveRightsFromAclW: effectiveRights(true),
+        GetExplicitEntriesFromAclA: signed(
+            'DWORD GetExplicitEntriesFromAclA(PACL pacl, '
+                + 'PULONG pcCountOfExplicitEntries, PEXPLICIT_ACCESS *pListOfExplicitEntries)',
+            explicitEntries(false)),
+        GetExplicitEntriesFromAclW: signed(
+            'DWORD GetExplicitEntriesFromAclW(PACL pacl, '
+                + 'PULONG pcCountOfExplicitEntries, PEXPLICIT_ACCESS *pListOfExplicitEntries)',
+            explicitEntries(true)),
+        GetEffectiveRightsFromAclA: signed(
+            'DWORD GetEffectiveRightsFromAcl(PACL pacl, '
+                + 'PTRUSTEE pTrustee, PACCESS_MASK pAccessRights)',
+            effectiveRights(false)),
+        GetEffectiveRightsFromAclW: signed(
+            'DWORD GetEffectiveRightsFromAclW(PACL pacl, '
+                + 'PTRUSTEE pTrustee, PACCESS_MASK pAccessRights)',
+            effectiveRights(true)),
 
         /**
-         * BOOL SetSecurityDescriptorControl(PSECURITY_DESCRIPTOR,
-         *   SECURITY_DESCRIPTOR_CONTROL ControlBitsOfInterest,
-         *   SECURITY_DESCRIPTOR_CONTROL ControlBitsToSet)
-         *
          * The bits of interest set or cleared as asked; a bit either word
          * names that only the setters and the form decide is refused, and
          * nothing is changed.
          */
         SetSecurityDescriptorControl: {
-            argBytes: 12,
+            sig: 'BOOL SetSecurityDescriptorControl(PSECURITY_DESCRIPTOR, '
+                + 'SECURITY_DESCRIPTOR_CONTROL ControlBitsOfInterest, '
+                + 'SECURITY_DESCRIPTOR_CONTROL ControlBitsToSet)',
             /** @param {number[]} args */
             handler: ([descriptor, interest, set])=>{
                 if (wholeAddress(descriptor) === 0 || guest.snapshot(descriptor,
@@ -1019,15 +1037,13 @@ export function createSecurityFunctions(host){
         SetSecurityDescriptorSacl: setSecurityDescriptorSacl,
 
         /**
-         * BOOL MakeSelfRelativeSD(PSECURITY_DESCRIPTOR pAbsoluteSD,
-         *   PSECURITY_DESCRIPTOR pSelfRelativeSD, LPDWORD lpdwBufferLength)
-         *
          * The parts gathered behind the header; too small a buffer is told
          * the size, a fit leaves the length as it was. A descriptor already
          * self-relative is not one to make so.
          */
         MakeSelfRelativeSD: {
-            argBytes: 12,
+            sig: 'BOOL MakeSelfRelativeSD(PSECURITY_DESCRIPTOR pAbsoluteSD, '
+                + 'PSECURITY_DESCRIPTOR pSelfRelativeSD, LPDWORD lpdwBufferLength)',
             /** @param {number[]} args */
             handler: ([absolute, out, size])=>{
                 const parts = partsOf(absolute);
@@ -1055,18 +1071,15 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL MakeAbsoluteSD(PSECURITY_DESCRIPTOR pSelfRelativeSD,
-         *   PSECURITY_DESCRIPTOR pAbsoluteSD, LPDWORD lpdwAbsoluteSDSize,
-         *   PACL pDacl, LPDWORD lpdwDaclSize, PACL pSacl, LPDWORD lpdwSaclSize,
-         *   PSID pOwner, LPDWORD lpdwOwnerSize, PSID pPrimaryGroup,
-         *   LPDWORD lpdwPrimaryGroupSize)
-         *
          * Each part into the buffer the caller gave for it, the header
          * pointing at them. When any buffer is too small every size is set to
          * what its part needs, and nothing is written.
          */
         MakeAbsoluteSD: {
-            argBytes: 44,
+            sig: 'BOOL MakeAbsoluteSD(PSECURITY_DESCRIPTOR pSelfRelativeSD, '
+                + 'PSECURITY_DESCRIPTOR pAbsoluteSD, LPDWORD lpdwAbsoluteSDSize, PACL pDacl, '
+                + 'LPDWORD lpdwDaclSize, PACL pSacl, LPDWORD lpdwSaclSize, PSID pOwner, '
+                + 'LPDWORD lpdwOwnerSize, PSID pPrimaryGroup, LPDWORD lpdwPrimaryGroupSize)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [relative, absolute, absoluteSize, dacl, daclSize,
                 sacl, saclSize, owner, ownerSize, group, groupSize])=>{
@@ -1120,15 +1133,13 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * BOOL GetPrivateObjectSecurity(PSECURITY_DESCRIPTOR ObjectDescriptor,
-         *   SECURITY_INFORMATION, PSECURITY_DESCRIPTOR ResultantDescriptor,
-         *   DWORD DescriptorLength, PDWORD ReturnLength)
-         *
          * The parts asked for, self-relative; too small a buffer is told the
          * size needed.
          */
         GetPrivateObjectSecurity: {
-            argBytes: 20,
+            sig: 'BOOL GetPrivateObjectSecurity(PSECURITY_DESCRIPTOR ObjectDescriptor, '
+                + 'SECURITY_INFORMATION, PSECURITY_DESCRIPTOR ResultantDescriptor, '
+                + 'DWORD DescriptorLength, PDWORD ReturnLength)',
             /** @param {number[]} args */
             handler: ([descriptor, wanted, out, length, needed])=>{
                 const parts = partsOf(descriptor);
@@ -1151,20 +1162,35 @@ export function createSecurityFunctions(host){
         },
 
         /**
-         * DWORD BuildSecurityDescriptor(PTRUSTEE pOwner, PTRUSTEE pGroup,
-         *   ULONG cCountOfAccessEntries, PEXPLICIT_ACCESS pListOfAccessEntries,
-         *   ULONG cCountOfAuditEntries, PEXPLICIT_ACCESS pListOfAuditEntries,
-         *   PSECURITY_DESCRIPTOR pOldSD, PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)
-         *
          * A self-relative descriptor in a LocalAlloc block: the old one's
          * parts -- which must be self-relative -- with the owner and group
          * given by SID over them. The answer is the error code.
          */
-        BuildSecurityDescriptorA: buildSecurityDescriptor(),
-        BuildSecurityDescriptorW: buildSecurityDescriptor(),
+        BuildSecurityDescriptorA: signed(
+            'DWORD BuildSecurityDescriptor(PTRUSTEE pOwner, '
+                + 'PTRUSTEE pGroup, ULONG cCountOfAccessEntries, '
+                + 'PEXPLICIT_ACCESS pListOfAccessEntries, ULONG cCountOfAuditEntries, '
+                + 'PEXPLICIT_ACCESS pListOfAuditEntries, PSECURITY_DESCRIPTOR pOldSD, '
+                + 'PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)',
+            buildSecurityDescriptor()),
+        BuildSecurityDescriptorW: signed(
+            'DWORD BuildSecurityDescriptorW(PTRUSTEE pOwner, '
+                + 'PTRUSTEE pGroup, ULONG cCountOfAccessEntries, '
+                + 'PEXPLICIT_ACCESS pListOfAccessEntries, ULONG cCountOfAuditEntries, '
+                + 'PEXPLICIT_ACCESS pListOfAuditEntries, PSECURITY_DESCRIPTOR pOldSD, '
+                + 'PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)',
+            buildSecurityDescriptor()),
 
-        ConvertSecurityDescriptorToStringSecurityDescriptorA: descriptorToString(false),
-        ConvertSecurityDescriptorToStringSecurityDescriptorW: descriptorToString(true),
+        ConvertSecurityDescriptorToStringSecurityDescriptorA: signed(
+            'BOOL ConvertSecurityDescriptorToStringSecurityDescriptorA(PSECURITY_DESCRIPTOR, '
+                + 'DWORD RequestedStringSDRevision, SECURITY_INFORMATION, '
+                + 'LPTSTR *StringSecurityDescriptor, PULONG StringSecurityDescriptorLen)',
+            descriptorToString(false)),
+        ConvertSecurityDescriptorToStringSecurityDescriptorW: signed(
+            'BOOL ConvertSecurityDescriptorToStringSecurityDescriptorW(PSECURITY_DESCRIPTOR, '
+                + 'DWORD RequestedStringSDRevision, SECURITY_INFORMATION, '
+                + 'LPTSTR *StringSecurityDescriptor, PULONG StringSecurityDescriptorLen)',
+            descriptorToString(true)),
     };
 
     function buildSecurityDescriptor(){

@@ -1790,37 +1790,32 @@ export function createPropertySheetFunctions(host){
     };
 
     return {
-        /** HPROPSHEETPAGE CreatePropertySheetPageA(LPCPROPSHEETPAGEA constPropSheetPagePointer) */
         CreatePropertySheetPageA: {
-            argBytes: 4,
+            sig: 'HPROPSHEETPAGE CreatePropertySheetPageA(LPCPROPSHEETPAGEA constPropSheetPagePointer)',
             /** @param {number[]} args */
             handler: ([description])=>createPage(description, false, host.callerThread?.()),
         },
 
-        /** HPROPSHEETPAGE CreatePropertySheetPageW(LPCPROPSHEETPAGEW constPropSheetPagePointer) */
         CreatePropertySheetPageW: {
-            argBytes: 4,
+            sig: 'HPROPSHEETPAGE CreatePropertySheetPageW(LPCPROPSHEETPAGEW constPropSheetPagePointer)',
             /** @param {number[]} args */
             handler: ([description])=>createPage(description, true, host.callerThread?.()),
         },
 
-        /** BOOL DestroyPropertySheetPage(HPROPSHEETPAGE) */
         DestroyPropertySheetPage: {
-            argBytes: 4,
+            sig: 'BOOL DestroyPropertySheetPage(HPROPSHEETPAGE)',
             /** @param {number[]} args */
             handler: ([handle])=>destroyPage(handle, host.callerThread?.()),
         },
 
-        /** INT_PTR PropertySheetA(LPCPROPSHEETHEADERA) */
         PropertySheetA: {
-            argBytes: 4,
+            sig: 'INT_PTR PropertySheetA(LPCPROPSHEETHEADERA)',
             /** @param {number[]} args */
             handler: ([header])=>propertySheet(header, false),
         },
 
-        /** INT_PTR PropertySheetW(LPCPROPSHEETHEADERW) */
         PropertySheetW: {
-            argBytes: 4,
+            sig: 'INT_PTR PropertySheetW(LPCPROPSHEETHEADERW)',
             /** @param {number[]} args */
             handler: ([header])=>propertySheet(header, true),
         },

@@ -339,13 +339,11 @@ export function createIjlLibrary({ guest, allocate, warn }){
         }
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number,
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number,
         returns?: string }>} */
     const library = {
-        /** IJLibVersion* ijlGetLibVersion(void) */
         ijlGetLibVersion: {
-            returns: 'pointer',
-            argBytes: 0,
+            sig: 'IJLibVersion* ijlGetLibVersion(void)',
             handler: ()=>{
                 if (version === 0)
                 {
@@ -367,9 +365,8 @@ export function createIjlLibrary({ guest, allocate, warn }){
                 return version;
             },
         },
-        /** IJLERR ijlInit(JPEG_CORE_PROPERTIES* jcprops) */
         ijlInit: {
-            argBytes: 4,
+            sig: 'IJLERR ijlInit(JPEG_CORE_PROPERTIES* jcprops)',
             handler: ([props])=>{
                 if ((props >>> 0) === 0)
                 {
@@ -383,31 +380,26 @@ export function createIjlLibrary({ guest, allocate, warn }){
                 return IJL.OK;
             },
         },
-        /** IJLERR ijlFree(JPEG_CORE_PROPERTIES* jcprops) */
         ijlFree: {
-            argBytes: 4,
+            sig: 'IJLERR ijlFree(JPEG_CORE_PROPERTIES* jcprops)',
             handler: ([props])=>{
                 open.delete(wholeAddress(props));
                 return IJL.OK;
             },
         },
-        /** IJLERR ijlRead(JPEG_CORE_PROPERTIES* jcprops, IJLIOTYPE iotype) */
         ijlRead: {
-            argBytes: 8,
+            sig: 'IJLERR ijlRead(JPEG_CORE_PROPERTIES* jcprops, IJLIOTYPE iotype)',
             handler: ([props, iotype])=>read(wholeAddress(props), iotype | 0),
         },
-        /** IJLERR ijlWrite(JPEG_CORE_PROPERTIES* jcprops, IJLIOTYPE iotype) */
         ijlWrite: {
-            argBytes: 8,
+            sig: 'IJLERR ijlWrite(JPEG_CORE_PROPERTIES* jcprops, IJLIOTYPE iotype)',
             handler: ()=>{
                 warn?.('ijl: encoding is not supported');
                 return IJL.INVALID_ENCODER;
             },
         },
-        /** const char* ijlErrorStr(IJLERR code) */
         ijlErrorStr: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'const char* ijlErrorStr(IJLERR code)',
             handler: ([code])=>handOut(ERROR_TEXT[code | 0] ?? `IJL error ${code | 0}`),
         },
     };

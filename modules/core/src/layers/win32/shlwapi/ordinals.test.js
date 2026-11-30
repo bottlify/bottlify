@@ -10,6 +10,7 @@ import { shlwapiMachine } from './memory.fixture.js';
 import { SHLWAPI_ORDINALS } from './forwards.js';
 import { SHLWAPI_NAMED_ORDINALS } from './ordinals.js';
 import { parseGuid } from '../../../system/guid.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -73,7 +74,7 @@ test('each numbered export has one number, and the loader is told every one', ()
     {
         assert.equal(SHLWAPI_ORDINALS[ordinal], name, `#${ordinal}`);
         assert.ok(fns[name], name);
-        assert.equal(fns[name].argBytes % 4, 0, name);
+        assert.equal(argBytesOf(fns[name]) % 4, 0, name);
     }
 });
 

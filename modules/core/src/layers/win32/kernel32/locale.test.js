@@ -11,6 +11,7 @@ import { createLocaleFunctions } from './locale.js';
 import { UI_LANGUAGE } from '../../loader/internal/resources.js';
 import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** The run's constant tables, in a real cache. */
 const tables = runTables(roomy.api.space('tables', { idle: 'stay' }));
@@ -129,8 +130,8 @@ test('EnumTimeFormatsA hands each format to the callback until it stops', async(
         'the locale formats, first three then stopped');
     // Three arguments, as winnls.h declares it: a fourth popped moved the
     // caller's stack, and a program that enumerated twice returned to nowhere.
-    assert.equal(fns.EnumTimeFormatsA.argBytes, 12);
-    assert.equal(fns.EnumTimeFormatsW.argBytes, 12);
+    assert.equal(argBytesOf(fns.EnumTimeFormatsA), 12);
+    assert.equal(argBytesOf(fns.EnumTimeFormatsW), 12);
 });
 
 test('EnumSystemLocales hands out every locale, as eight hex digits, sorts apart', async()=>{
@@ -172,7 +173,7 @@ test('EnumSystemLocales hands out every locale, as eight hex digits, sorts apart
     assert.equal(await fns.EnumSystemLocalesA.handler([0x1234, LCID_ALTERNATE_SORTS]), 1);
     assert.ok(seen.includes('00010407'), 'German phone-book order');
     assert.ok(seen.every(lcid=>!lcid.startsWith('0000')), 'the alternate sorts alone');
-    assert.equal(fns.EnumSystemLocalesW.argBytes, 8);
+    assert.equal(argBytesOf(fns.EnumSystemLocalesW), 8);
 });
 
 test("EnumDateFormatsA hands out each kind of date, the locale's own picture first", async()=>{
@@ -215,7 +216,7 @@ test("EnumDateFormatsA hands out each kind of date, the locale's own picture fir
     assert.equal(await first(2), 'dddd, MMMM dd, yyyy');
     assert.equal(await first(8), 'MMMM, yyyy');
     assert.equal(fns.EnumDateFormatsA.handler([0x1234, 0x0409, 0x10]), 0, 'an unknown kind');
-    assert.equal(fns.EnumDateFormatsA.argBytes, 12);
+    assert.equal(argBytesOf(fns.EnumDateFormatsA), 12);
 });
 
 test('EnumTimeFormatsA fails without a callback or a bridge to call through', ()=>{
@@ -582,9 +583,9 @@ test('the wide form of GetStringType has no locale argument', ()=>{
     const host = fakeHost();
     const fns = createLocaleFunctions(host);
 
-    assert.equal(fns.GetStringTypeA.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetStringTypeA), 20);
     assert.equal(fns.GetStringTypeExA, fns.GetStringTypeA, 'the Ex form is the A form');
-    assert.equal(fns.GetStringTypeW.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetStringTypeW), 16);
 
     host.plantWide(0x100, 'Q');
     assert.equal(fns.GetStringTypeW.handler([CT_CTYPE1, 0x100, 1, 0x200]), 1);
@@ -594,7 +595,7 @@ test('the wide form of GetStringType has no locale argument', ()=>{
 test('the wide Ex form of GetStringType keeps the locale argument', ()=>{
     const host = fakeHost();
     const fns = createLocaleFunctions(host);
-    assert.equal(fns.GetStringTypeExW.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetStringTypeExW), 20);
 
     host.plantWide(0x100, 'q7');
     assert.equal(fns.GetStringTypeExW.handler([0x0409, CT_CTYPE1, 0x100, 2, 0x200]), 1);
@@ -631,10 +632,10 @@ test('the UI language is the language everything else here is in', ()=>{
     const fns = createLocaleFunctions(fakeHost());
     assert.equal(fns.GetSystemDefaultUILanguage.handler(),
         fns.GetSystemDefaultLangID.handler());
-    assert.equal(fns.GetSystemDefaultUILanguage.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetSystemDefaultUILanguage), 0);
     assert.equal(fns.GetUserDefaultUILanguage.handler(), fns.GetUserDefaultLangID.handler(),
         'the user\'s UI language too');
-    assert.equal(fns.GetUserDefaultUILanguage.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetUserDefaultUILanguage), 0);
     assert.equal(fns.GetUserDefaultUILanguage.handler(), UI_LANGUAGE,
         'the language a resource lookup naming none prefers');
 });
@@ -670,7 +671,7 @@ test('a caller\'s own NUMBERFMT decides the decimals, the grouping and the separ
 test('no byte leads a double-byte character on the pages this build carries', ()=>{
     const fns = createLocaleFunctions(fakeHost());
     assert.equal(fns.IsDBCSLeadByte.handler(), 0);
-    assert.equal(fns.IsDBCSLeadByte.argBytes, 4);
+    assert.equal(argBytesOf(fns.IsDBCSLeadByte), 4);
 });
 
 test('the thread locale is the one locale, and the default placeholders resolve to it', ()=>{
@@ -680,13 +681,13 @@ test('the thread locale is the one locale, and the default placeholders resolve 
     assert.equal(fns.GetThreadLocale.handler(), 0x0407, 'the thread keeps what it set');
     assert.equal(fns.SetThreadLocale.handler([0x0400]), 1);
     assert.equal(fns.GetThreadLocale.handler(), 0x0409, 'a placeholder is the one locale');
-    assert.equal(fns.SetThreadLocale.argBytes, 4);
+    assert.equal(argBytesOf(fns.SetThreadLocale), 4);
     assert.equal(fns.GetSystemDefaultLCID.handler(), 0x0409, 'the system has the same one');
-    assert.equal(fns.GetSystemDefaultLCID.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetSystemDefaultLCID), 0);
     assert.equal(fns.ConvertDefaultLocale.handler([0x0400]), 0x0409, 'LOCALE_USER_DEFAULT');
     assert.equal(fns.ConvertDefaultLocale.handler([0x0800]), 0x0409, 'LOCALE_SYSTEM_DEFAULT');
     assert.equal(fns.ConvertDefaultLocale.handler([0x0407]), 0x0407, 'a real locale is itself');
-    assert.equal(fns.ConvertDefaultLocale.argBytes, 4);
+    assert.equal(argBytesOf(fns.ConvertDefaultLocale), 4);
 });
 
 const LOCALE_RETURN_NUMBER = 0x20000000;
@@ -815,7 +816,7 @@ test('the preferred UI languages are listed as Windows lists them, sized and ref
 
     for (const fn of [fns.GetSystemPreferredUILanguages, fns.GetUserPreferredUILanguages])
     {
-        assert.equal(fn.argBytes, 16);
+        assert.equal(argBytesOf(fn), 16);
         assert.equal(ask(fn, 0, 0, 0), 1);
         assert.equal(size(), 7, 'a name and two terminators');
         assert.equal(view.getUint32(COUNT, true), 1);
@@ -883,7 +884,7 @@ test("a thread's preferred UI languages are its own: the ones known kept, the re
         return host.readWide(BUFFER, view.getUint32(SIZE, true));
     };
 
-    assert.equal(fns.SetThreadPreferredUILanguages.argBytes, 12);
+    assert.equal(argBytesOf(fns.SetThreadPreferredUILanguages), 12);
     assert.equal(fns.SetThreadPreferredUILanguages.handler([MUI_LANGUAGE_NAME, 0, 0]), 1,
         'no list clears, and no count is fine');
     assert.equal(threadList(), '\0\0', 'a thread names nothing of its own');
@@ -986,7 +987,7 @@ test('numbers and money are rounded half up, grouped as Grouping says, refused a
     host.plantAnsi(0x100, '23');
     assert.equal(fns.GetCurrencyFormatA.handler([0x0409, 0, 0x100, 0, 0, 64]), 0,
         'no buffer but room claimed');
-    assert.equal(fns.GetCurrencyFormatW.argBytes, 24);
+    assert.equal(argBytesOf(fns.GetCurrencyFormatW), 24);
 });
 
 test("GetDateFormatW takes the date's own weekday and refuses a date before 1601", ()=>{
@@ -1139,7 +1140,7 @@ test('VerLanguageName names a version resource\'s language, cut to the buffer', 
         }
         return text;
     };
-    assert.equal(fns.VerLanguageNameA.argBytes, 12);
+    assert.equal(argBytesOf(fns.VerLanguageNameA), 12);
     assert.equal(fns.VerLanguageNameA.handler([0x0409, 0x100, 64]), 23);
     assert.equal(readAnsi(0x100), 'English (United States)');
     assert.equal(fns.VerLanguageNameA.handler([0x0407, 0x100, 64]), 16);
@@ -1176,7 +1177,7 @@ test('EnumUILanguages hands the UI language to the callback, and succeeds when i
         });
         const MUI_LANGUAGE_ID = 4;
         const MUI_LANGUAGE_NAME = 8;
-        assert.equal(fns.EnumUILanguagesW.argBytes, 12);
+        assert.equal(argBytesOf(fns.EnumUILanguagesW), 12);
         assert.equal(await fns.EnumUILanguagesW.handler([0x1234, 0, 0x77]), 1);
         assert.equal(await fns.EnumUILanguagesW.handler([0x1234, MUI_LANGUAGE_ID, 0]), 1);
         assert.equal(await fns.EnumUILanguagesW.handler([0x1234, MUI_LANGUAGE_NAME, 0]), 1);
@@ -1202,7 +1203,7 @@ test('GetCalendarInfo answers the Gregorian calendar, a number in lpValue when a
     const CAL_RETURN_NUMBER = 0x20000000;
     const CAL_SDAYNAME1 = 7;
     const view = new DataView(host.bytes.buffer);
-    assert.equal(fns.GetCalendarInfoA.argBytes, 24);
+    assert.equal(argBytesOf(fns.GetCalendarInfoA), 24);
 
     assert.equal(fns.GetCalendarInfoA.handler([0x0409, CAL_GREGORIAN,
         CAL_ITWODIGITYEARMAX | CAL_RETURN_NUMBER, 0, 0, 0x300]), 4);
@@ -1267,7 +1268,7 @@ test('GetGeoInfo answers for the machine\'s own location, by the types Windows X
     const US = 244;
     const ansi = (/** @type {number} */ at, /** @type {number} */ count)=>
         String.fromCharCode(...host.bytes.subarray(at, at + count));
-    assert.equal(fns.GetGeoInfoA.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetGeoInfoA), 20);
     assert.equal(fns.GetGeoInfoA.handler([US, 4, 0, 0, 0]), 3, 'GEO_ISO2\'s size');
     assert.equal(fns.GetGeoInfoA.handler([US, 5, 0x100, 4, 0]), 4);
     assert.equal(ansi(0x100, 4), 'USA\0');
@@ -1492,7 +1493,7 @@ test('the name-based forms answer as the LCID forms for the locale the name name
     const wanted = fns.GetDateFormatW.handler([0x0409, 0, 0x500, 0, 0x600, 64]);
     assert.equal(fns.GetDateFormatEx.handler([0x200, 0, 0x500, 0, 0x700, 64, 0]), wanted);
     assert.equal(host.readWide(0x700, wanted), host.readWide(0x600, wanted));
-    assert.equal(fns.GetDateFormatEx.argBytes, 28);
+    assert.equal(argBytesOf(fns.GetDateFormatEx), 28);
     host.plantWide(0x520, '1234.5');
     assert.equal(fns.GetNumberFormatEx.handler([0x200, 0, 0x520, 0, 0x700, 64]),
         fns.GetNumberFormatW.handler([0x0409, 0, 0x520, 0, 0x600, 64]));
@@ -1630,7 +1631,7 @@ test('IsValidLanguageGroup: the one locale\'s group installed, seventeen known',
     const fns = createLocaleFunctions(host);
     const LGRPID_INSTALLED = 1;
     const LGRPID_SUPPORTED = 2;
-    assert.equal(fns.IsValidLanguageGroup.argBytes, 8);
+    assert.equal(argBytesOf(fns.IsValidLanguageGroup), 8);
     assert.equal(fns.IsValidLanguageGroup.handler([1, LGRPID_INSTALLED]), 1, 'Western Europe');
     assert.equal(fns.IsValidLanguageGroup.handler([10, LGRPID_INSTALLED]), 0,
         'Simplified Chinese is known, not installed');

@@ -8,6 +8,7 @@ import { LOCKED_RECT_BYTES, SURFACE, TEXTURE, createDeviceCalls } from './device
 import { IFF } from './images.js';
 import { FMT, decodeTexels, isCompressed, isSupported, layoutOf } from './pixels.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * D3DXSaveTextureToFile, D3DXSaveSurfaceToFile and their InMemory forms: a
@@ -386,7 +387,8 @@ export function createTextureSaver(host, buffers){
      * D3DXSaveTextureToFile and D3DXSaveSurfaceToFile: the file made, then written whole.
      *
      * @param {string} api @param {boolean} wide @param {boolean} surface
-     * @returns {{ argBytes: number, handler: (args: number[]) => number | Promise<number> }}
+     * @returns {{ argBytes?: number, sig?: string, handler: (args: number[]) => number |
+     *     Promise<number> }}
      */
     const toFile = (api, wide, surface)=>({
         argBytes: surface ? 20 : 16,
@@ -421,7 +423,8 @@ export function createTextureSaver(host, buffers){
      * made, in an ID3DXBuffer.
      *
      * @param {string} api @param {boolean} surface
-     * @returns {{ argBytes: number, handler: (args: number[]) => number | Promise<number> }}
+     * @returns {{ argBytes?: number, sig?: string, handler: (args: number[]) => number |
+     *     Promise<number> }}
      */
     const toMemory = (api, surface)=>({
         argBytes: surface ? 20 : 16,
@@ -449,16 +452,28 @@ export function createTextureSaver(host, buffers){
          *     D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture,
          *     CONST PALETTEENTRY *pSrcPalette)
          */
-        D3DXSaveTextureToFileA: toFile('D3DXSaveTextureToFileA', false, false),
+        D3DXSaveTextureToFileA: signed(
+            'HRESULT D3DXSaveTextureToFileA(LPCSTR pDestFile, '
+                + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture, '
+                + 'CONST PALETTEENTRY *pSrcPalette)',
+            toFile('D3DXSaveTextureToFileA', false, false)),
         /** The same, the name wide. */
-        D3DXSaveTextureToFileW: toFile('D3DXSaveTextureToFileW', true, false),
+        D3DXSaveTextureToFileW: signed(
+            'HRESULT D3DXSaveTextureToFileW(LPCSTR pDestFile, '
+                + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture, '
+                + 'CONST PALETTEENTRY *pSrcPalette)',
+            toFile('D3DXSaveTextureToFileW', true, false)),
 
         /**
          * HRESULT D3DXSaveTextureToFileInMemory(LPD3DXBUFFER *ppDestBuf,
          *     D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture,
          *     CONST PALETTEENTRY *pSrcPalette)
          */
-        D3DXSaveTextureToFileInMemory: toMemory('D3DXSaveTextureToFileInMemory', false),
+        D3DXSaveTextureToFileInMemory: signed(
+            'HRESULT D3DXSaveTextureToFileInMemory(LPD3DXBUFFER *ppDestBuf, '
+                + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DBASETEXTURE9 pSrcTexture, '
+                + 'CONST PALETTEENTRY *pSrcPalette)',
+            toMemory('D3DXSaveTextureToFileInMemory', false)),
 
         /**
          * HRESULT D3DXSaveSurfaceToFileA(LPCSTR pDestFile, D3DXIMAGE_FILEFORMAT DestFormat,
@@ -467,14 +482,26 @@ export function createTextureSaver(host, buffers){
          *
          * The surface's rectangle, the whole surface for a null one, as one level.
          */
-        D3DXSaveSurfaceToFileA: toFile('D3DXSaveSurfaceToFileA', false, true),
+        D3DXSaveSurfaceToFileA: signed(
+            'HRESULT D3DXSaveSurfaceToFileA(LPCSTR pDestFile, '
+                + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DSURFACE9 pSrcSurface, '
+                + 'CONST PALETTEENTRY *pSrcPalette, CONST RECT *pSrcRect)',
+            toFile('D3DXSaveSurfaceToFileA', false, true)),
         /** The same, the name wide. */
-        D3DXSaveSurfaceToFileW: toFile('D3DXSaveSurfaceToFileW', true, true),
+        D3DXSaveSurfaceToFileW: signed(
+            'HRESULT D3DXSaveSurfaceToFileW(LPCSTR pDestFile, '
+                + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DSURFACE9 pSrcSurface, '
+                + 'CONST PALETTEENTRY *pSrcPalette, CONST RECT *pSrcRect)',
+            toFile('D3DXSaveSurfaceToFileW', true, true)),
         /**
          * HRESULT D3DXSaveSurfaceToFileInMemory(LPD3DXBUFFER *ppDestBuf,
          *     D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DSURFACE9 pSrcSurface,
          *     CONST PALETTEENTRY *pSrcPalette, CONST RECT *pSrcRect)
          */
-        D3DXSaveSurfaceToFileInMemory: toMemory('D3DXSaveSurfaceToFileInMemory', true),
+        D3DXSaveSurfaceToFileInMemory: signed(
+            'HRESULT D3DXSaveSurfaceToFileInMemory(LPD3DXBUFFER *ppDestBuf, '
+                + 'D3DXIMAGE_FILEFORMAT DestFormat, LPDIRECT3DSURFACE9 pSrcSurface, '
+                + 'CONST PALETTEENTRY *pSrcPalette, CONST RECT *pSrcRect)',
+            toMemory('D3DXSaveSurfaceToFileInMemory', true)),
     };
 }

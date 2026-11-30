@@ -14,6 +14,7 @@ import { guestThrough, guestWindow } from './guest-window.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import { COMPILED } from './inguest.x86.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * A stand-in for guest memory, with the same contract as the real one.
@@ -387,7 +388,7 @@ test('atoi wraps rather than saturating, as msvcrt.dll does, and atol is the sam
     assert.equal(fns.atoi.handler([put(0x150, '2147483647')]), 0x7fffffff);
     assert.equal(fns.atoi.handler([put(0x160, '-2147483648')]), -0x80000000);
     assert.equal(fns.atol.handler([put(0x170, '-17')]), -17);
-    assert.equal(fns.atol.argBytes, fns.atoi.argBytes);
+    assert.equal(argBytesOf(fns.atol), argBytesOf(fns.atoi));
 });
 
 test('_isnan is nonzero for any NaN and zero for every other double, infinities too', ()=>{
@@ -401,7 +402,7 @@ test('_isnan is nonzero for any NaN and zero for every other double, infinities 
     {
         assert.equal(fns._isnan.handler(doubleSlots(value)), 0, String(value));
     }
-    assert.equal(fns._isnan.argBytes, 8);
+    assert.equal(argBytesOf(fns._isnan), 8);
 });
 
 test('_finite is zero for the infinities and NaN and nonzero for every finite double', ()=>{
@@ -484,7 +485,7 @@ test('_vsnprintf formats from a list in memory and truncates the way _snprintf d
     assert.equal(fns._vsnprintf.handler([0x300, 3, format, 0x140]), -1, 'too long: negative');
     assert.deepEqual([...host.bytes.subarray(0x300, 0x304)], [0x78, 0x3d, 0x34, 0],
         'and the buffer holds what fit, with nothing written past it');
-    assert.equal(fns._vsnprintf.argBytes, 16);
+    assert.equal(argBytesOf(fns._vsnprintf), 16);
 });
 
 test('sprintf reads %S and %ls as the wide strings they are', ()=>{
@@ -570,7 +571,7 @@ test('_vsnwprintf formats wide text from a list, terminated only when there is r
     assert.equal(fns._vsnwprintf.handler([0x200, 8, wide(0x240, '%s|%S'),
         slots(0x1a0, [wide(0x100, 'w'), put(0x120, 'n')])]), 3, '%s wide, %S narrow');
     assert.equal(units(0x200, 3), 'w|n');
-    assert.equal(fns._vsnwprintf.argBytes, 16);
+    assert.equal(argBytesOf(fns._vsnwprintf), 16);
 });
 
 test('vswprintf is swprintf from a list: no count, the text and its terminator', ()=>{
@@ -588,7 +589,7 @@ test('vswprintf is swprintf from a list: no count, the text and its terminator',
     [wide(0x100, 'w\u3042'), put(0x120, 'n'), -5].forEach(
         (value, at)=>view.setUint32(list + at * 4, value, true));
 
-    assert.equal(fns.vswprintf.argBytes, 12);
+    assert.equal(argBytesOf(fns.vswprintf), 12);
     assert.equal(fns.vswprintf.handler([0x200, wide(0x140, '%s|%S|%d'), list]), 7);
     assert.equal(units(0x200, 8), 'w\u3042|n|-5\0');
 });
@@ -753,33 +754,33 @@ test('every function is cdecl and declares the stack its arguments occupy', ()=>
         const expected = /@@[AEIMQU][AB]E/.test(name) ? 'thiscall' : 'cdecl';
         const entry = /** @type {any} */ (fn);
         assert.equal(entry.convention, expected, `${name} is ${expected}`);
-        assert.equal(entry.argBytes % 4, 0, `${name} takes whole DWORDs`);
+        assert.equal(argBytesOf(entry) % 4, 0, `${name} takes whole DWORDs`);
     }
 
-    assert.equal(fns.strlen.argBytes, 4);
-    assert.equal(fns.strcmp.argBytes, 8);
-    assert.equal(fns.strncmp.argBytes, 12);
-    assert.equal(fns.strcpy.argBytes, 8);
-    assert.equal(fns.strncpy.argBytes, 12);
-    assert.equal(fns.strcat.argBytes, 8);
-    assert.equal(fns.strchr.argBytes, 8);
-    assert.equal(fns.strstr.argBytes, 8);
-    assert.equal(fns._stricmp.argBytes, 8);
-    assert.equal(fns.toupper.argBytes, 4);
-    assert.equal(fns.tolower.argBytes, 4);
-    assert.equal(fns.memcpy.argBytes, 12);
-    assert.equal(fns.memmove.argBytes, 12);
-    assert.equal(fns.memset.argBytes, 12);
-    assert.equal(fns.memcmp.argBytes, 12);
-    assert.equal(fns.atoi.argBytes, 4);
-    assert.equal(fns.itoa.argBytes, 12);
-    assert.equal(fns.puts.argBytes, 4);
+    assert.equal(argBytesOf(fns.strlen), 4);
+    assert.equal(argBytesOf(fns.strcmp), 8);
+    assert.equal(argBytesOf(fns.strncmp), 12);
+    assert.equal(argBytesOf(fns.strcpy), 8);
+    assert.equal(argBytesOf(fns.strncpy), 12);
+    assert.equal(argBytesOf(fns.strcat), 8);
+    assert.equal(argBytesOf(fns.strchr), 8);
+    assert.equal(argBytesOf(fns.strstr), 8);
+    assert.equal(argBytesOf(fns._stricmp), 8);
+    assert.equal(argBytesOf(fns.toupper), 4);
+    assert.equal(argBytesOf(fns.tolower), 4);
+    assert.equal(argBytesOf(fns.memcpy), 12);
+    assert.equal(argBytesOf(fns.memmove), 12);
+    assert.equal(argBytesOf(fns.memset), 12);
+    assert.equal(argBytesOf(fns.memcmp), 12);
+    assert.equal(argBytesOf(fns.atoi), 4);
+    assert.equal(argBytesOf(fns.itoa), 12);
+    assert.equal(argBytesOf(fns.puts), 4);
 
     // Variadic: the bridge reads exactly argBytes off the stack, so the tail
     // has to be declared, and under cdecl declaring it pops nothing.
-    assert.ok(fns.printf.argBytes >= 4 + 4 * 4, 'printf reads a tail');
-    assert.ok(fns.sprintf.argBytes >= 8 + 4 * 4, 'sprintf reads a tail');
-    assert.ok(fns._snprintf.argBytes >= 12 + 4 * 4, '_snprintf reads a tail');
+    assert.ok(argBytesOf(fns.printf) >= 4 + 4 * 4, 'printf reads a tail');
+    assert.ok(argBytesOf(fns.sprintf) >= 8 + 4 * 4, 'sprintf reads a tail');
+    assert.ok(argBytesOf(fns._snprintf) >= 12 + 4 * 4, '_snprintf reads a tail');
 });
 
 test('qsort is code in the guest\'s msvcrt, which calls the comparator itself', ()=>{
@@ -861,8 +862,8 @@ test('rand stays inside RAND_MAX, because a caller scales its range by it', ()=>
         const value = fns.rand.handler();
         assert.ok(value >= 0 && value <= 0x7fff, `rand gave ${value}`);
     }
-    assert.equal(fns.rand.argBytes, 0);
-    assert.equal(fns.srand.argBytes, 4);
+    assert.equal(argBytesOf(fns.rand), 0);
+    assert.equal(argBytesOf(fns.srand), 4);
     assert.equal(fns.rand.convention, 'cdecl');
 });
 
@@ -1091,8 +1092,8 @@ test('sprintf_s and vsprintf_s write what fits with its terminator, and refuse t
     host.writeMemory(errno, new Uint8Array(4));
     assert.equal(fns.vsprintf_s.handler([0x400, 0, format, 0x140]), -1);
     assert.equal(u32(errno), EINVAL);
-    assert.deepEqual([fns.sprintf_s.convention, fns.vsprintf_s.argBytes], ['cdecl', 16]);
-    assert.ok(fns.sprintf_s.argBytes >= 12 + 4 * 4, 'sprintf_s reads a tail');
+    assert.deepEqual([fns.sprintf_s.convention, argBytesOf(fns.vsprintf_s)], ['cdecl', 16]);
+    assert.ok(argBytesOf(fns.sprintf_s) >= 12 + 4 * 4, 'sprintf_s reads a tail');
 });
 
 test('bytes in the upper half of the ANSI page are copied and printed as themselves', ()=>{
@@ -1154,7 +1155,7 @@ test('__crtGetStringTypeW is the system\'s GetStringTypeW behind an argument of 
     assert.equal(fns.__crtGetStringTypeW.handler([0, 3, 0x5000, -1, 0x6000]), 0,
         'what the system refuses, refused');
     assert.deepEqual(asked, [[1, 0x5000, 1, 0x6000], [3, 0x5000, -1, 0x6000]]);
-    assert.equal(fns.__crtGetStringTypeW.argBytes, 20);
+    assert.equal(argBytesOf(fns.__crtGetStringTypeW), 20);
     const without = /** @type {any} */ (createMsvcrtFunctions({ ...fakeMemory(),
         write: ()=>{}, callGuest: async()=>0 }));
     assert.equal(without.__crtGetStringTypeW, undefined, 'unexported without the system\'s');

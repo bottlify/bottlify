@@ -11,6 +11,7 @@ import { createDwmapiFunctions, createSessionInformationFunctions, createShcoreF
     DWMAPI_ORDINALS }
     from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {4 | 8} [pointerSize] */
 function setup(pointerSize = 4){
@@ -75,7 +76,7 @@ test('composition on, a window\'s frame its rectangle, attributes kept as set', 
     assert.equal(fns.DwmIsCompositionEnabled.handler([0x100]), 0);
     assert.equal(view.getUint32(0x100, true), 1);
     assert.equal(DWMAPI_ORDINALS[102], 'DwmEnableComposition', 'by its number, as exported');
-    assert.equal(fns.DwmEnableMMCSS.argBytes, 4);
+    assert.equal(argBytesOf(fns.DwmEnableMMCSS), 4);
     assert.equal(fns.DwmEnableMMCSS.handler(), 0, 'MMCSS on is accepted');
 });
 

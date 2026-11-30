@@ -22,6 +22,7 @@ import { createWindowFunctions } from './windows.js';
 import { DIALOG_LAYOUT } from './dialogs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const TEMPLATE = 0x12000;
 const TEXT = 0x10400;
@@ -128,7 +129,7 @@ function setup({ resources = {}, dispatch = ()=>0, allocate, call, unattended, a
         moduleBase: instance=>(instance === HINSTANCE ? MODULE_BASE : 0),
         bitmapFromDib,
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
     return { memory, queue, fns: table };
 }
@@ -348,7 +349,7 @@ test('a dialog named in the resources is the template read where it was mapped',
     assert.notEqual(fns.GetDlgItem.handler([dialog, 100]), 0);
     assert.equal(fns.CreateDialogParamA.handler([HINSTANCE, 201, 0, DIALOGPROC, 0]), 0,
         'a name the module does not carry is no dialog');
-    assert.equal(fns.CreateDialogParamA.argBytes, 20);
+    assert.equal(argBytesOf(fns.CreateDialogParamA), 20);
 });
 
 test('DialogBox pumps until EndDialog and answers what it was given', async()=>{
@@ -384,8 +385,8 @@ test('DialogBox pumps until EndDialog and answers what it was given', async()=>{
     ]);
     assert.equal(fns.DialogBoxIndirectParamA.handler([HINSTANCE, 0, 0, DIALOGPROC, 0]), -1,
         'and a dialog that cannot be made answers -1 at once');
-    assert.equal(fns.DialogBoxIndirectParamA.argBytes, 20);
-    assert.equal(fns.DialogBoxParamA.argBytes, 20);
+    assert.equal(argBytesOf(fns.DialogBoxIndirectParamA), 20);
+    assert.equal(argBytesOf(fns.DialogBoxParamA), 20);
 });
 
 /**
@@ -656,7 +657,7 @@ test('IsDialogMessage takes Enter for IDOK and dispatches anything else inside t
     memory.writeMemory(MSG, Uint8Array.of(0x99, 0, 0, 0, 0, 0x01, 0, 0, 0x0d));
     assert.equal(fns.IsDialogMessageA.handler([dialog, MSG]), 0,
         'nor is Enter in a window outside the dialog');
-    assert.equal(fns.IsDialogMessageA.argBytes, 8);
+    assert.equal(argBytesOf(fns.IsDialogMessageA), 8);
 });
 
 test('Enter presses nothing when the default button is disabled', ()=>{
@@ -747,7 +748,7 @@ test('CheckRadioButton tells every button in the range, and only the one named i
     // CheckRadioButton sends are what this test is about.
     sent.length = 0;
 
-    assert.equal(fns.CheckRadioButton.argBytes, 16);
+    assert.equal(argBytesOf(fns.CheckRadioButton), 16);
     assert.equal(fns.CheckRadioButton.handler([dialog, 10, 12, 11]), 1);
     assert.deepEqual(sent.map(one=>[one.wndProc, one.hwnd, one.message, one.wParam]), [
         [BUTTONPROC, fns.GetDlgItem.handler([dialog, 10]), BM_SETCHECK, 0],
@@ -1278,7 +1279,7 @@ test('CheckDlgButton tells the one button, passing the state through', ()=>{
     const button = fns.GetDlgItem.handler([dialog, 10]);
     fns.SetWindowLongA.handler([button, GWL_WNDPROC, BUTTONPROC]);
 
-    assert.equal(fns.CheckDlgButton.argBytes, 12);
+    assert.equal(argBytesOf(fns.CheckDlgButton), 12);
     assert.equal(fns.CheckDlgButton.handler([dialog, 10, 1]), 1);
     // Passed through rather than reduced to a boolean: the third state is one a
     // three-state button keeps and a program reads back.
@@ -1709,7 +1710,7 @@ test('SetDlgItemTextW sets a control\'s text through the ANSI page', ()=>{
         [HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0]);
     memory.writeMemory(TEXT, new Uint8Array(Buffer.from('Fertig ü\0', 'utf16le')));
 
-    assert.equal(fns.SetDlgItemTextW.argBytes, 12);
+    assert.equal(argBytesOf(fns.SetDlgItemTextW), 12);
     assert.equal(fns.SetDlgItemTextW.handler([dialog, 300, TEXT]), 1);
     assert.equal(fns.GetDlgItemTextA.handler([dialog, 300, OUT, 32]), 8);
     assert.deepEqual([...memory.readMemory(OUT, 9)],
@@ -1842,8 +1843,8 @@ test('a dialog made through the wide call is a Unicode window, its procedure rea
 
     assert.equal(fns.GetDlgItemTextW.handler([dialog, 100, 0x3100, 16]), 2);
     assert.deepEqual([...memory.bytes.subarray(0x3100, 0x3106)], [0x4f, 0, 0x4b, 0, 0, 0]);
-    assert.equal(fns.SendDlgItemMessageW.argBytes, 20);
-    assert.equal(fns.DialogBoxParamW.argBytes, 20);
+    assert.equal(argBytesOf(fns.SendDlgItemMessageW), 20);
+    assert.equal(argBytesOf(fns.DialogBoxParamW), 20);
 });
 
 test('a dialog procedure hears a text as the window took it, whatever encoding it is of', ()=>{
@@ -1923,7 +1924,7 @@ test('IsDlgButtonChecked asks the one button, and answers what it says', ()=>{
     const button = fns.GetDlgItem.handler([dialog, 10]);
     fns.SetWindowLongA.handler([button, -4, 0x403000]);
 
-    assert.equal(fns.IsDlgButtonChecked.argBytes, 8);
+    assert.equal(argBytesOf(fns.IsDlgButtonChecked), 8);
     assert.equal(fns.IsDlgButtonChecked.handler([dialog, 10]), 2, 'BST_INDETERMINATE as it is');
     assert.deepEqual(asked, [button]);
     assert.equal(fns.IsDlgButtonChecked.handler([dialog, 99]), 0, 'no such control');
@@ -2053,7 +2054,7 @@ test('GetDlgItemInt reads a number after spaces, up to the first non-digit, and 
         return [value, memory.u32(TRANSLATED)];
     };
 
-    assert.equal(fns.GetDlgItemInt.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetDlgItemInt), 16);
     assert.deepEqual(read('42', 0), [42, 1]);
     assert.deepEqual(read('0', 0), [0, 1], 'a real zero is translated');
     assert.deepEqual(read('   17', 0), [17, 1], 'spaces before it are skipped');
@@ -2094,7 +2095,7 @@ test('SetDlgItemInt sets the number as text, signed when asked', ()=>{
         return memory.readCString(OUT, 32);
     };
 
-    assert.equal(fns.SetDlgItemInt.argBytes, 16);
+    assert.equal(argBytesOf(fns.SetDlgItemInt), 16);
     assert.equal(set(1234, 0), '1234');
     assert.equal(set(-5, 1), '-5');
     assert.equal(set(-5, 0), '4294967291', 'unsigned, the same bits are a large number');
@@ -2127,14 +2128,14 @@ test('the AorW calls make the Unicode dialog for flags zero and the ANSI one oth
     const ansi = fns.CreateDialogIndirectParamAorW.handler(
         [HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0, DLG_ISANSI]);
     assert.equal(fns.IsWindowUnicode.handler([ansi]), 0);
-    assert.equal(fns.CreateDialogIndirectParamAorW.argBytes, 24);
+    assert.equal(argBytesOf(fns.CreateDialogIndirectParamAorW), 24);
 
     assert.equal(await fns.DialogBoxIndirectParamAorW.handler(
         [HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0, 0]), 41, 'modal and Unicode');
     assert.equal(await fns.DialogBoxIndirectParamAorW.handler(
         [HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0, DLG_ISANSI]), 40, 'modal and ANSI');
     assert.equal(fns.DialogBoxIndirectParamAorW.handler([HINSTANCE, 0, 0, DIALOGPROC, 0, 0]), -1);
-    assert.equal(fns.DialogBoxIndirectParamAorW.argBytes, 24);
+    assert.equal(argBytesOf(fns.DialogBoxIndirectParamAorW), 24);
 });
 
 test('DialogBoxParam with an owner that is no window answers zero and makes nothing', ()=>{

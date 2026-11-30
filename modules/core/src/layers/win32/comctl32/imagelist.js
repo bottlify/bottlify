@@ -33,6 +33,7 @@
 import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** ImageList_Add and friends report failure with this, not with zero. */
 const FAILED = -1;
@@ -948,27 +949,23 @@ export function createImageLists(host){
 
     const functions = {
         /**
-         * HRESULT HIMAGELIST_QueryInterface(HIMAGELIST himl, REFIID riid, void **ppv)
-         *
          * The list is the object: IImageList, IImageList2 and IUnknown are its
          * handle, referenced once more.
          */
         HIMAGELIST_QueryInterface: {
-            argBytes: 12,
+            sig: 'HRESULT HIMAGELIST_QueryInterface(HIMAGELIST himl, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([handle, riid, out])=>(objects ? objects.queryInterface(handle, riid, out)
                 : E_NOINTERFACE),
         },
 
         /**
-         * HRESULT ImageList_CoCreateInstance(REFCLSID rclsid, const IUnknown *punkOuter,
-         *     REFIID riid, void **ppv)
-         *
          * CLSID_ImageList without COM's registry: an empty list, sized by
          * IImageList2::Initialize. No aggregation.
          */
         ImageList_CoCreateInstance: {
-            argBytes: 16,
+            sig: 'HRESULT ImageList_CoCreateInstance(REFCLSID rclsid, const IUnknown *punkOuter, '
+                + 'REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([clsid, outer, riid, out])=>{
                 if (!objects)
@@ -991,12 +988,8 @@ export function createImageLists(host){
             },
         },
 
-        /**
-         * HIMAGELIST ImageList_Create(int cx, int cy, UINT flags, int cInitial,
-         *                             int cGrow)
-         */
         ImageList_Create: {
-            argBytes: 20,
+            sig: 'HIMAGELIST ImageList_Create(int cx, int cy, UINT flags, int cInitial, int cGrow)',
             /** @param {number[]} args */
             handler: ([cx, cy, flags, initial, grow])=>{
                 if ((cx | 0) <= 0 || (cy | 0) <= 0)
@@ -1008,24 +1001,23 @@ export function createImageLists(host){
         },
 
         /**
-         * HIMAGELIST ImageList_LoadImageA(HINSTANCE hi, LPCSTR lpbmp, int cx,
-         *     int cGrow, COLORREF crMask, UINT uType, UINT uFlags)
-         *
          * A bitmap resource cut into images cx wide -- as wide as it is high
          * for a cx of 0 -- and masked where it is the colour named, unless that
          * is CLR_NONE. The bitmap is loaded and let go of; the list keeps its
          * copy. An icon or a cursor resource is not loaded.
          */
-        ImageList_LoadImageA: loadImage('LoadImageA'),
-        /**
-         * HIMAGELIST ImageList_LoadImageW(HINSTANCE hi, LPCWSTR lpbmp, int cx,
-         *     int cGrow, COLORREF crMask, UINT uType, UINT uFlags)
-         */
-        ImageList_LoadImageW: loadImage('LoadImageW'),
+        ImageList_LoadImageA: signed(
+            'HIMAGELIST ImageList_LoadImageA(HINSTANCE hi, '
+                + 'LPCSTR lpbmp, int cx, int cGrow, COLORREF crMask, UINT uType, UINT uFlags)',
+            loadImage('LoadImageA')),
+        ImageList_LoadImageW: signed(
+            'HIMAGELIST ImageList_LoadImageW(HINSTANCE hi, '
+                + 'LPCWSTR lpbmp, int cx, int cGrow, COLORREF crMask, UINT uType, UINT uFlags)',
+            loadImage('LoadImageW')),
 
-        /** BOOL ImageList_Destroy(HIMAGELIST himl): its bitmaps go with it. */
+        /** Its bitmaps go with it. */
         ImageList_Destroy: {
-            argBytes: 4,
+            sig: 'BOOL ImageList_Destroy(HIMAGELIST himl)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!listOf(handle))
@@ -1048,28 +1040,24 @@ export function createImageLists(host){
         },
 
         /**
-         * int ImageList_Add(HIMAGELIST himl, HBITMAP hbmImage, HBITMAP hbmMask)
-         * int ImageList_AddMasked(HIMAGELIST himl, HBITMAP hbmImage, COLORREF crMask)
-         *
          * Answer with the index of the *first* image added, which is what a
          * caller keeps when it adds several at once. The bitmaps are copied
          * and stay the caller's; AddMasked's mask is where the image is the
          * colour named.
          */
         ImageList_Add: {
-            argBytes: 12,
+            sig: 'int ImageList_Add(HIMAGELIST himl, HBITMAP hbmImage, HBITMAP hbmMask)',
             /** @param {number[]} args */
             handler: ([handle, bitmap, mask])=>add(handle, bitmap, mask ?? 0, null),
         },
         ImageList_AddMasked: {
-            argBytes: 12,
+            sig: 'int ImageList_AddMasked(HIMAGELIST himl, HBITMAP hbmImage, COLORREF crMask)',
             /** @param {number[]} args */
             handler: ([handle, bitmap, key])=>add(handle, bitmap, 0, key >>> 0),
         },
 
-        /** BOOL ImageList_Replace(HIMAGELIST, int i, HBITMAP, HBITMAP) */
         ImageList_Replace: {
-            argBytes: 16,
+            sig: 'BOOL ImageList_Replace(HIMAGELIST, int i, HBITMAP, HBITMAP)',
             /** @param {number[]} args */
             handler: ([handle, index, bitmap, mask])=>{
                 const list = listOf(handle);
@@ -1086,15 +1074,13 @@ export function createImageLists(host){
         },
 
         /**
-         * int ImageList_ReplaceIcon(HIMAGELIST himl, int i, HICON hicon)
-         *
          * An icon into place i, or appended when i is -1; the index it went to,
          * or -1. The place is made and counted as Windows makes it, but its
          * pixels stay blank: an icon is drawn by user32, which this list
          * cannot reach, and a list that refused would stop the program.
          */
         ImageList_ReplaceIcon: {
-            argBytes: 12,
+            sig: 'int ImageList_ReplaceIcon(HIMAGELIST himl, int i, HICON hicon)',
             /** @param {number[]} args */
             handler: ([handle, index, icon])=>{
                 const list = listOf(handle);
@@ -1118,13 +1104,11 @@ export function createImageLists(host){
         },
 
         /**
-         * BOOL ImageList_Remove(HIMAGELIST himl, int i)
-         *
          * The images after it move down one; -1 removes them all, and leaves
          * room for cGrow (Wine's test_imagelist_storage).
          */
         ImageList_Remove: {
-            argBytes: 8,
+            sig: 'BOOL ImageList_Remove(HIMAGELIST himl, int i)',
             /** @param {number[]} args */
             handler: ([handle, index])=>{
                 const list = listOf(handle);
@@ -1151,16 +1135,14 @@ export function createImageLists(host){
             },
         },
 
-        /** int ImageList_GetImageCount(HIMAGELIST himl) */
         ImageList_GetImageCount: {
-            argBytes: 4,
+            sig: 'int ImageList_GetImageCount(HIMAGELIST himl)',
             /** @param {number[]} args */
             handler: ([handle])=>listOf(handle)?.count ?? 0,
         },
 
-        /** BOOL ImageList_GetIconSize(HIMAGELIST himl, int *cx, int *cy) */
         ImageList_GetIconSize: {
-            argBytes: 12,
+            sig: 'BOOL ImageList_GetIconSize(HIMAGELIST himl, int *cx, int *cy)',
             /** @param {number[]} args */
             handler: ([handle, cx, cy])=>{
                 const list = listOf(handle);
@@ -1175,8 +1157,6 @@ export function createImageLists(host){
         },
 
         /**
-         * BOOL ImageList_SetIconSize(HIMAGELIST himl, int cx, int cy)
-         *
          * A new image size empties the list -- no image is cut or stretched
          * to fit -- and it starts over with the room it was made with and no
          * overlays. A size of nothing is refused, as ImageList_Create refuses
@@ -1184,7 +1164,7 @@ export function createImageLists(host){
          * as it was.
          */
         ImageList_SetIconSize: {
-            argBytes: 12,
+            sig: 'BOOL ImageList_SetIconSize(HIMAGELIST himl, int cx, int cy)',
             /** @param {number[]} args */
             handler: ([handle, cx, cy])=>{
                 const list = listOf(handle);
@@ -1205,15 +1185,13 @@ export function createImageLists(host){
         },
 
         /**
-         * BOOL ImageList_SetImageCount(HIMAGELIST himl, UINT uNewCount)
-         *
          * The list is cut to that many images or grown to it, and keeps room
          * for one more (Wine's test_imagelist_storage). The images it keeps
          * are its first; the places it gains are blank until the program
          * replaces them, as it is documented to.
          */
         ImageList_SetImageCount: {
-            argBytes: 8,
+            sig: 'BOOL ImageList_SetImageCount(HIMAGELIST himl, UINT uNewCount)',
             /** @param {number[]} args */
             handler: ([handle, count])=>{
                 const list = listOf(handle);
@@ -1228,14 +1206,11 @@ export function createImageLists(host){
         },
 
         /**
-         * COLORREF ImageList_SetBkColor(HIMAGELIST himl, COLORREF clrBk)
-         * COLORREF ImageList_GetBkColor(HIMAGELIST himl)
-         *
          * What ILD_NORMAL draws behind an image's transparent pixels; CLR_NONE,
          * the default, draws nothing there.
          */
         ImageList_SetBkColor: {
-            argBytes: 8,
+            sig: 'COLORREF ImageList_SetBkColor(HIMAGELIST himl, COLORREF clrBk)',
             /** @param {number[]} args */
             handler: ([handle, color])=>{
                 const list = listOf(handle);
@@ -1249,21 +1224,18 @@ export function createImageLists(host){
             },
         },
         ImageList_GetBkColor: {
-            argBytes: 4,
+            sig: 'COLORREF ImageList_GetBkColor(HIMAGELIST himl)',
             /** @param {number[]} args */
             handler: ([handle])=>listOf(handle)?.background ?? CLR_NONE,
         },
 
         /**
-         * BOOL ImageList_BeginDrag(HIMAGELIST, int iTrack, int dxHotspot,
-         *                          int dyHotspot)
-         *
          * The drag is state, and the only thing that reads it is the rest of
          * this family. Beginning one on an index the list does not have is the
          * failure a caller checks.
          */
         ImageList_BeginDrag: {
-            argBytes: 16,
+            sig: 'BOOL ImageList_BeginDrag(HIMAGELIST, int iTrack, int dxHotspot, int dyHotspot)',
             /** @param {number[]} args */
             handler: ([handle, track, dx, dy])=>{
                 const list = listOf(handle);
@@ -1281,9 +1253,8 @@ export function createImageLists(host){
             },
         },
 
-        /** void ImageList_EndDrag(void) */
         ImageList_EndDrag: {
-            argBytes: 0,
+            sig: 'void ImageList_EndDrag(void)',
             handler: ()=>{
                 dragging = false;
                 letGo();
@@ -1291,9 +1262,8 @@ export function createImageLists(host){
             },
         },
 
-        /** BOOL ImageList_DragEnter(HWND hwndLock, int x, int y) */
         ImageList_DragEnter: {
-            argBytes: 12,
+            sig: 'BOOL ImageList_DragEnter(HWND hwndLock, int x, int y)',
             /** @param {number[]} args */
             handler: ([window, x, y])=>{
                 if (!dragging)
@@ -1305,18 +1275,16 @@ export function createImageLists(host){
             },
         },
 
-        /** BOOL ImageList_DragLeave(HWND hwndLock) */
         ImageList_DragLeave: {
-            argBytes: 4,
+            sig: 'BOOL ImageList_DragLeave(HWND hwndLock)',
             handler: ()=>{
                 drag = { ...drag, window: 0 };
                 return dragging ? 1 : 0;
             },
         },
 
-        /** BOOL ImageList_DragMove(int x, int y) */
         ImageList_DragMove: {
-            argBytes: 8,
+            sig: 'BOOL ImageList_DragMove(int x, int y)',
             /** @param {number[]} args */
             handler: ([x, y])=>{
                 if (!dragging)
@@ -1328,9 +1296,8 @@ export function createImageLists(host){
             },
         },
 
-        /** BOOL ImageList_DragShowNolock(BOOL fShow) */
         ImageList_DragShowNolock: {
-            argBytes: 4,
+            sig: 'BOOL ImageList_DragShowNolock(BOOL fShow)',
             /** @param {number[]} args */
             handler: ([show])=>{
                 drag = { ...drag, shown: (show | 0) !== 0 };
@@ -1339,14 +1306,12 @@ export function createImageLists(host){
         },
 
         /**
-         * HIMAGELIST ImageList_GetDragImage(POINT *ppt, POINT *pptHotspot)
-         *
          * What the drag family has been told, read back. Both pointers are
          * optional, which is the only reason the state above is kept at all --
          * a caller asks where the drag thinks it is.
          */
         ImageList_GetDragImage: {
-            argBytes: 8,
+            sig: 'HIMAGELIST ImageList_GetDragImage(POINT *ppt, POINT *pptHotspot)',
             /** @param {number[]} args */
             handler: ([point, hotspot])=>{
                 if (!dragging)
@@ -1366,11 +1331,6 @@ export function createImageLists(host){
         },
 
         /**
-         * BOOL ImageList_Draw(HIMAGELIST, int i, HDC, int x, int y, UINT fStyle)
-         * BOOL ImageList_DrawEx(HIMAGELIST, int i, HDC, int x, int y, int dx, int dy,
-         *                       COLORREF rgbBk, COLORREF rgbFg, UINT fStyle)
-         * BOOL ImageList_DrawIndirect(IMAGELISTDRAWPARAMS *pimldp)
-         *
          * One drawing, three spellings: ImageList_Draw takes the list's own
          * background colour, DrawEx names one and how much of the image,
          * DrawIndirect names everything, a raster operation included, in a
@@ -1378,14 +1338,15 @@ export function createImageLists(host){
          * test_DrawIndirect). No list, no DC or an index past the end fails.
          */
         ImageList_Draw: {
-            argBytes: 24,
+            sig: 'BOOL ImageList_Draw(HIMAGELIST, int i, HDC, int x, int y, UINT fStyle)',
             /** @param {number[]} args */
             handler: ([handle, index, hdc, x, y, style])=>(drawImage({
                 handle, index, hdc, x: x | 0, y: y | 0, style,
             }) ? 1 : 0),
         },
         ImageList_DrawEx: {
-            argBytes: 40,
+            sig: 'BOOL ImageList_DrawEx(HIMAGELIST, int i, HDC, int x, int y, int dx, int dy, '
+                + 'COLORREF rgbBk, COLORREF rgbFg, UINT fStyle)',
             /** @param {number[]} args */
             handler: ([handle, index, hdc, x, y, dx, dy, background, , style])=>(drawImage({
                 handle, index, hdc, x: x | 0, y: y | 0, cx: dx | 0, cy: dy | 0,
@@ -1393,7 +1354,7 @@ export function createImageLists(host){
             }) ? 1 : 0),
         },
         ImageList_DrawIndirect: {
-            argBytes: 4,
+            sig: 'BOOL ImageList_DrawIndirect(IMAGELISTDRAWPARAMS *pimldp)',
             /** @param {number[]} args */
             handler: ([params])=>{
                 if (wholeAddress(params) === 0)
@@ -1424,25 +1385,20 @@ export function createImageLists(host){
         },
 
         /**
-         * HIMAGELIST ImageList_Merge(HIMAGELIST himl1, int i1, HIMAGELIST himl2,
-         *                            int i2, int dx, int dy)
-         *
          * A new list of one image: the second drawn over the first at
          * (dx, dy) from it, as large as both together. An image either list
          * does not have is left out rather than refused (Wine's test_merge);
          * only a list that is not one fails.
          */
         ImageList_Merge: {
-            argBytes: 24,
+            sig: 'HIMAGELIST ImageList_Merge(HIMAGELIST himl1, int i1, HIMAGELIST himl2, int i2, '
+                + 'int dx, int dy)',
             /** @param {number[]} args */
             handler: ([first, firstIndex, second, secondIndex, dx, dy])=>merge(first,
                 firstIndex | 0, second, secondIndex | 0, dx | 0, dy | 0),
         },
 
         /**
-         * BOOL ImageList_SetDragCursorImage(HIMAGELIST himlDrag, int iDrag,
-         *                                   int dxHotspot, int dyHotspot)
-         *
          * The image being dragged, with a cursor's image merged over it at
          * the offset given: the drag's image becomes that merged list, as
          * large as both, and its hot spot stays where BeginDrag put it (Wine's
@@ -1450,7 +1406,8 @@ export function createImageLists(host){
          * so a cursor that changes does not pile up. No drag is FALSE.
          */
         ImageList_SetDragCursorImage: {
-            argBytes: 16,
+            sig: 'BOOL ImageList_SetDragCursorImage(HIMAGELIST himlDrag, int iDrag, '
+                + 'int dxHotspot, int dyHotspot)',
             /** @param {number[]} args */
             handler: ([cursor, index, dx, dy])=>{
                 if (!dragging)
@@ -1469,15 +1426,13 @@ export function createImageLists(host){
         },
 
         /**
-         * BOOL ImageList_SetOverlayImage(HIMAGELIST himl, int iImage, int iOverlay)
-         *
          * Names an image as one of the list's fifteen overlay masks, which a
          * drawing style picks with INDEXTOOVERLAYMASK and draws over the image
          * through its own mask; -1 clears it. An overlay out of 1..15, or an
          * image the list does not have, is refused.
          */
         ImageList_SetOverlayImage: {
-            argBytes: 12,
+            sig: 'BOOL ImageList_SetOverlayImage(HIMAGELIST himl, int iImage, int iOverlay)',
             /** @param {number[]} args */
             handler: ([handle, image, overlay])=>{
                 const list = listOf(handle);
@@ -1493,13 +1448,11 @@ export function createImageLists(host){
         },
 
         /**
-         * HIMAGELIST ImageList_Duplicate(HIMAGELIST himl)
-         *
          * A list of its own with the same images, room, growth, background and
          * overlays.
          */
         ImageList_Duplicate: {
-            argBytes: 4,
+            sig: 'HIMAGELIST ImageList_Duplicate(HIMAGELIST himl)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const list = listOf(handle);
@@ -1527,24 +1480,22 @@ export function createImageLists(host){
             },
         },
 
-        /** DWORD ImageList_GetFlags(HIMAGELIST himl) - the ILC_ flags it was made with. */
+        /** The ILC_ flags it was made with. */
         ImageList_GetFlags: {
-            argBytes: 4,
+            sig: 'DWORD ImageList_GetFlags(HIMAGELIST himl)',
             /** @param {number[]} args */
             handler: ([handle])=>listOf(handle)?.flags ?? 0,
         },
 
         /**
-         * BOOL ImageList_Copy(HIMAGELIST himlDst, int iDst, HIMAGELIST himlSrc, int iSrc,
-         *                     UINT uFlags)
-         *
          * An image copied over another of the same list (ILCF_MOVE), or the
          * two exchanged (ILCF_SWAP), masks with them. Between two lists, or
          * at an index past the end, it is refused, as the documentation says
          * the call works within one list.
          */
         ImageList_Copy: {
-            argBytes: 20,
+            sig: 'BOOL ImageList_Copy(HIMAGELIST himlDst, int iDst, HIMAGELIST himlSrc, '
+                + 'int iSrc, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([destination, to, source, from, flags])=>{
                 const list = listOf(source);
@@ -1583,14 +1534,14 @@ export function createImageLists(host){
         },
 
         /**
-         * UINT ImageList_SetColorTable(HIMAGELIST himl, UINT uStartIndex, UINT cEntries,
-         *                              const RGBQUAD *prgb) - #390
+         * #390
          *
          * The palette of a list of four or eight bits a pixel, its image's
          * colour table: how many entries were set, none for a list of more.
          */
         '#390': {
-            argBytes: 16,
+            sig: 'UINT ImageList_SetColorTable(HIMAGELIST himl, UINT uStartIndex, UINT cEntries, '
+                + 'const RGBQUAD *prgb)',
             /** @param {number[]} args */
             handler: ([handle, start, entries, quads])=>{
                 const list = listOf(handle);
@@ -1608,13 +1559,9 @@ export function createImageLists(host){
             },
         },
 
-        /**
-         * BOOL ImageList_GetImageInfo(HIMAGELIST, int i, IMAGEINFO *)
-         *
-         * The list's own bitmap and mask, and where in them the image is.
-         */
+        /** The list's own bitmap and mask, and where in them the image is. */
         ImageList_GetImageInfo: {
-            argBytes: 12,
+            sig: 'BOOL ImageList_GetImageInfo(HIMAGELIST, int i, IMAGEINFO *)',
             /** @param {number[]} args */
             handler: (args = [])=>{
                 const [handle, index, info] = args;

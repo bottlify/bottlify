@@ -41,6 +41,7 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { bufferPort } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -1181,22 +1182,19 @@ export function createMmioFunctions(host){
 
     return {
         /**
-         * HMMIO mmioOpenA(LPSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags)
-         *
          * Null when the file cannot be opened, with the reason in the
          * caller's MMIOINFO when it passed one.
          */
         mmioOpenA: {
-            argBytes: 12,
+            sig: 'HMMIO mmioOpenA(LPSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags)',
             /** @param {number[]} args */
             handler: ([name, info, flags])=>openFile(
                 !name ? null : guest.cstr(name, WHOLE_NAME),
                 info, flags >>> 0, false),
         },
 
-        /** HMMIO mmioOpenW(LPWSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags) */
         mmioOpenW: {
-            argBytes: 12,
+            sig: 'HMMIO mmioOpenW(LPWSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags)',
             /** @param {number[]} args */
             handler: ([name, info, flags])=>openFile(
                 !name ? null : guest.wstr(name, MAX_PATH * 2), info, flags >>> 0,
@@ -1204,8 +1202,6 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioClose(HMMIO hmmio, UINT wFlags)
-         *
          * A file opened by the program's own handle closes that handle too,
          * unless MMIO_FHOPEN keeps it open for the program -- standing where
          * mmio left the file, as a handle mmio read through would. A file
@@ -1213,7 +1209,7 @@ export function createMmioFunctions(host){
          * it answers once the buffer is written.
          */
         mmioClose: {
-            argBytes: 8,
+            sig: 'MMRESULT mmioClose(HMMIO hmmio, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, flags])=>{
                 const file = fileOf(handle);
@@ -1257,13 +1253,11 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * LONG mmioRead(HMMIO hmmio, HPSTR pch, LONG cch)
-         *
          * The bytes read, which is fewer than asked at the end of the file
          * and zero there; -1 for a handle that is not one.
          */
         mmioRead: {
-            argBytes: 12,
+            sig: 'LONG mmioRead(HMMIO hmmio, HPSTR pch, LONG cch)',
             /** @param {number[]} args */
             handler: ([handle, buffer, count])=>{
                 const file = fileOf(handle);
@@ -1286,13 +1280,11 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * LONG mmioWrite(HMMIO hmmio, const char *pch, LONG cch)
-         *
          * The bytes written; -1 for a handle that is not one or a file opened
          * only to be read.
          */
         mmioWrite: {
-            argBytes: 12,
+            sig: 'LONG mmioWrite(HMMIO hmmio, const char *pch, LONG cch)',
             /** @param {number[]} args */
             handler: ([handle, buffer, count])=>{
                 const file = fileOf(handle);
@@ -1309,14 +1301,12 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * LONG mmioSeek(HMMIO hmmio, LONG lOffset, int iOrigin)
-         *
          * The new position, which is what a program reads to learn where a
          * chunk's data starts; -1 for a seek before the start. SEEK_END counts
          * the offset back from the end, as mmio's own tests find it does.
          */
         mmioSeek: {
-            argBytes: 12,
+            sig: 'LONG mmioSeek(HMMIO hmmio, LONG lOffset, int iOrigin)',
             /** @param {number[]} args */
             handler: ([handle, offset, origin])=>{
                 const file = fileOf(handle);
@@ -1351,15 +1341,12 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioGetInfo(HMMIO hmmio, LPMMIOINFO lpmmioinfo, UINT wFlags)
-         * MMRESULT mmioSetInfo(HMMIO hmmio, LPCMMIOINFO lpmmioinfo, UINT wFlags)
-         *
          * The buffer's pointers out to the program, and back: between the
          * two it reads and writes the buffer itself, and nothing here knows
          * until mmioSetInfo or mmioAdvance is told.
          */
         mmioGetInfo: {
-            argBytes: 12,
+            sig: 'MMRESULT mmioGetInfo(HMMIO hmmio, LPMMIOINFO lpmmioinfo, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, record])=>{
                 const file = fileOf(handle);
@@ -1372,7 +1359,7 @@ export function createMmioFunctions(host){
             },
         },
         mmioSetInfo: {
-            argBytes: 12,
+            sig: 'MMRESULT mmioSetInfo(HMMIO hmmio, LPCMMIOINFO lpmmioinfo, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, record])=>{
                 const file = fileOf(handle);
@@ -1386,8 +1373,6 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioAdvance(HMMIO hmmio, LPMMIOINFO lpmmioinfo, UINT wFlags)
-         *
          * The program has reached the end of the buffer it was reading or
          * writing directly: what it wrote goes to the file, the buffer moves
          * on to where it stands, and for reading is filled from there. At
@@ -1396,7 +1381,7 @@ export function createMmioFunctions(host){
          * read, and grows for writing when it can.
          */
         mmioAdvance: {
-            argBytes: 12,
+            sig: 'MMRESULT mmioAdvance(HMMIO hmmio, LPMMIOINFO lpmmioinfo, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, record, flags])=>{
                 const file = fileOf(handle);
@@ -1445,8 +1430,6 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioSetBuffer(HMMIO hmmio, LPSTR pchBuffer, LONG cchBuffer, UINT wFlags)
-         *
          * What the buffer holds is written first, and the new one starts
          * empty where the file stands: the caller's when it gives a pointer,
          * one mmio makes when it gives a size and no pointer (freeing any it
@@ -1455,7 +1438,8 @@ export function createMmioFunctions(host){
          * the file, so a memory file given another is a new, empty one.
          */
         mmioSetBuffer: {
-            argBytes: 16,
+            sig: 'MMRESULT mmioSetBuffer(HMMIO hmmio, LPSTR pchBuffer, LONG cchBuffer, '
+                + 'UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, pointer, count])=>{
                 const file = fileOf(handle);
@@ -1470,15 +1454,13 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioFlush(HMMIO hmmio, UINT fuFlush)
-         *
          * Writes what the buffer holds that the file does not, and keeps it
          * unless MMIO_EMPTYBUF asks for the buffer to start again, empty,
          * where the file stands. A memory file has nothing to write, and its
          * block is the file, so it is never emptied.
          */
         mmioFlush: {
-            argBytes: 8,
+            sig: 'MMRESULT mmioFlush(HMMIO hmmio, UINT fuFlush)',
             /** @param {number[]} args */
             handler: ([handle, flags])=>{
                 const file = fileOf(handle);
@@ -1503,9 +1485,6 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioDescend(HMMIO hmmio, LPMMCKINFO lpck, const MMCKINFO *lpckParent,
-         *   UINT wFlags)
-         *
          * With no find flag, the chunk at the current position; with one, the
          * first chunk from here on whose id (or, for RIFF and LIST, whose
          * form type) matches -- a zero one matching any -- within the parent
@@ -1514,7 +1493,8 @@ export function createMmioFunctions(host){
          * leaves the last header it read in the record.
          */
         mmioDescend: {
-            argBytes: 16,
+            sig: 'MMRESULT mmioDescend(HMMIO hmmio, LPMMCKINFO lpck, const MMCKINFO *lpckParent, '
+                + 'UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, info, parent, flags])=>{
                 const file = fileOf(handle);
@@ -1575,15 +1555,13 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioAscend(HMMIO hmmio, LPMMCKINFO lpck, UINT wFlags)
-         *
          * Steps past the chunk, pad byte included. A chunk mmioCreateChunk
          * made here (MMIO_DIRTY in its record) ends where the program stands:
          * its size is written into its header if it is not what the header
          * says, and a pad byte after odd-sized data.
          */
         mmioAscend: {
-            argBytes: 12,
+            sig: 'MMRESULT mmioAscend(HMMIO hmmio, LPMMCKINFO lpck, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, info])=>{
                 const file = fileOf(handle);
@@ -1622,14 +1600,12 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioCreateChunk(HMMIO hmmio, LPMMCKINFO lpck, UINT wFlags)
-         *
          * Writes a chunk header where the file stands -- a RIFF or LIST with
          * its form type when asked for one -- and marks the record so that
          * mmioAscend fixes the size once the data is written.
          */
         mmioCreateChunk: {
-            argBytes: 12,
+            sig: 'MMRESULT mmioCreateChunk(HMMIO hmmio, LPMMCKINFO lpck, UINT wFlags)',
             /** @param {number[]} args */
             handler: ([handle, info, flags])=>{
                 const file = fileOf(handle);
@@ -1658,8 +1634,6 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * LRESULT mmioSendMessage(HMMIO hmmio, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
-         *
          * A message to the file's procedure, answered by it: the way a
          * program reaches its own procedure with messages of its own,
          * MMIOM_USER and up. The built-in procedures recognise none of
@@ -1668,7 +1642,7 @@ export function createMmioFunctions(host){
          * built-in procedure is not moved by one.
          */
         mmioSendMessage: {
-            argBytes: 16,
+            sig: 'LRESULT mmioSendMessage(HMMIO hmmio, UINT uMsg, LPARAM lParam1, LPARAM lParam2)',
             /** @param {number[]} args */
             handler: ([handle, message, first, second])=>{
                 const file = fileOf(handle);
@@ -1690,23 +1664,20 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * MMRESULT mmioRenameA(LPCSTR pszFileName, LPCSTR pszNewFileName,
-         *   LPCMMIOINFO pmmioinfo, DWORD fdwRename)
-         * MMRESULT mmioRenameW(LPCWSTR, LPCWSTR, LPCMMIOINFO, DWORD)
-         *
          * Zero once renamed; MMIOERR_FILENOTFOUND for a file that is not
          * there, as MMIOM_RENAME is documented to answer, and
          * MMIOERR_ACCESSDENIED when the volume will not rename it.
          */
         mmioRenameA: {
-            argBytes: 16,
+            sig: 'MMRESULT mmioRenameA(LPCSTR pszFileName, LPCSTR pszNewFileName, '
+                + 'LPCMMIOINFO pmmioinfo, DWORD fdwRename)',
             /** @param {number[]} args */
             handler: ([from, to, info])=>renameFile(
                 !from ? '' : guest.cstr(from, WHOLE_NAME),
                 !to ? '' : guest.cstr(to, WHOLE_NAME), info, false),
         },
         mmioRenameW: {
-            argBytes: 16,
+            sig: 'MMRESULT mmioRenameW(LPCWSTR, LPCWSTR, LPCMMIOINFO, DWORD)',
             /** @param {number[]} args */
             handler: ([from, to, info])=>renameFile(
                 !from ? '' : guest.wstr(from, MAX_PATH * 2),
@@ -1714,26 +1685,22 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * FOURCC mmioStringToFOURCCA(LPCSTR sz, UINT uFlags)
-         *
          * Up to four characters, padded with spaces; MMIO_TOUPPER upper-cases
          * them first.
          */
         mmioStringToFOURCCA: {
-            argBytes: 8,
+            sig: 'FOURCC mmioStringToFOURCCA(LPCSTR sz, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([text, flags])=>fourccOf(!text ? ''
                 : guest.cstr(text, 4), ((flags >>> 0) & MMIO_TOUPPER) !== 0),
         },
 
         /**
-         * FOURCC mmioStringToFOURCCW(LPCWSTR sz, UINT uFlags)
-         *
          * The same code from a UTF-16 string, whose characters are narrowed
          * into the ANSI page first, as the ANSI spelling's are read in it.
          */
         mmioStringToFOURCCW: {
-            argBytes: 8,
+            sig: 'FOURCC mmioStringToFOURCCW(LPCWSTR sz, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([text,
                 flags])=>fourccOf(!text ? '' : guest.wstr(text, 4 * 2),
@@ -1741,14 +1708,17 @@ export function createMmioFunctions(host){
         },
 
         /**
-         * LPMMIOPROC mmioInstallIOProcA(FOURCC fccIOProc, LPMMIOPROC pIOProc, DWORD dwFlags)
-         * LPMMIOPROC mmioInstallIOProcW(FOURCC, LPMMIOPROC, DWORD)
-         *
          * The table itself, one for both: installing answers the procedure,
          * finding and removing answer the one installed, or null. A file
          * already open keeps the procedure it was opened through.
          */
-        mmioInstallIOProcA: { ...install(false), returns: 'pointer' },
-        mmioInstallIOProcW: install(true),
+        mmioInstallIOProcA: {
+            sig: 'LPMMIOPROC mmioInstallIOProcA(FOURCC fccIOProc, '
+                + 'LPMMIOPROC pIOProc, DWORD dwFlags)',
+            ...install(false),
+        },
+        mmioInstallIOProcW: signed(
+            'LPMMIOPROC mmioInstallIOProcW(FOURCC, LPMMIOPROC, DWORD)',
+            install(true)),
     };
 }

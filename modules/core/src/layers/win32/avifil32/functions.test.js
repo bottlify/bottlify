@@ -10,6 +10,7 @@ import {
     AVIERR_BADHANDLE, AVIERR_FILEOPEN, AVIERR_UNSUPPORTED, createAvifilFunctions,
 } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const make = (/** @type {4 | 8} */ pointerSize = 4)=>{
     const memory = new Uint8Array(64).fill(0xcc);
@@ -31,7 +32,7 @@ test('no file opens: the out pointer is cleared and AVIERR_FILEOPEN answered', (
     assert.equal(memory[12], 0xcc, 'only the pointer is written');
     assert.equal(fns.AVIFileOpenW.handler([0, 0x100, 0, 0]), AVIERR_FILEOPEN,
         'a null out pointer is not written');
-    assert.equal(fns.AVIFileOpenA.argBytes, 16);
+    assert.equal(argBytesOf(fns.AVIFileOpenA), 16);
 });
 
 test('calls on a file or stream nobody holds fail without writing past their outputs', ()=>{
@@ -41,7 +42,7 @@ test('calls on a file or stream nobody holds fail without writing past their out
     assert.equal(fns.AVIStreamWrite.handler([0, 0, 1, 0, 0, 0, 20, 24]), AVIERR_BADHANDLE);
     assert.equal(dword(20), 0);
     assert.equal(dword(24), 0);
-    assert.equal(fns.AVIStreamWrite.argBytes, 32);
+    assert.equal(argBytesOf(fns.AVIStreamWrite), 32);
     assert.equal(fns.AVIMakeCompressedStream.handler([28, 0, 0, 0]), AVIERR_UNSUPPORTED);
     assert.equal(dword(28), 0);
     assert.equal(fns.AVIFileRelease.handler(), 0);
@@ -58,7 +59,7 @@ test('the reading calls a film player links fail as for a stream nobody holds', 
     assert.equal(dword(36), 0);
     assert.equal(dword(40), 0);
     assert.equal(memory[44], 0xcc, 'nothing past the counts is written');
-    assert.equal(fns.AVIStreamRead.argBytes, 28);
+    assert.equal(argBytesOf(fns.AVIStreamRead), 28);
     assert.equal(fns.AVIFileInfoA.handler(), AVIERR_BADHANDLE);
     assert.equal(fns.AVIStreamInfoA.handler(), AVIERR_BADHANDLE);
     assert.equal(fns.AVIStreamReadFormat.handler(), AVIERR_BADHANDLE);
@@ -68,7 +69,7 @@ test('the reading calls a film player links fail as for a stream nobody holds', 
     assert.equal(fns.AVIStreamGetFrame.handler(), 0);
     assert.equal(fns.AVIStreamGetFrameClose.handler(), AVIERR_BADHANDLE);
     assert.equal(fns.AVISaveOptions.handler(), 0);
-    assert.equal(fns.AVISaveOptions.argBytes, 20);
+    assert.equal(argBytesOf(fns.AVISaveOptions), 20);
 });
 
 test('in a 64-bit process an interface out is NULL at eight bytes, a count at four', ()=>{

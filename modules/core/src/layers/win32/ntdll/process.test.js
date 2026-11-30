@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createProcessFunctions } from './process.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const STATUS_SUCCESS = 0;
 const STATUS_UNSUCCESSFUL = 0xc0000001;
@@ -166,7 +167,7 @@ test('NtResumeThread is ResumeThread as a status, the last error left alone', ()
     assert.equal(fns.NtResumeThread.handler([0x10, 0]), STATUS_SUCCESS, 'no count asked for');
     assert.equal(fns.NtResumeThread.handler([0x99, OUT]), STATUS_INVALID_HANDLE);
     assert.equal(lastError(), 0x77, 'a native call leaves no last error');
-    assert.equal(fns.NtResumeThread.argBytes, 8);
+    assert.equal(argBytesOf(fns.NtResumeThread), 8);
 });
 
 test('NtSuspendThread is SuspendThread as a status', ()=>{
@@ -175,7 +176,7 @@ test('NtSuspendThread is SuspendThread as a status', ()=>{
     assert.equal(view.getUint32(OUT, true), 1, 'the count before');
     assert.equal(fns.NtSuspendThread.handler([0x99, OUT]), STATUS_INVALID_HANDLE);
     assert.equal(lastError(), 0x77, 'a native call leaves no last error');
-    assert.equal(fns.NtSuspendThread.argBytes, 8);
+    assert.equal(argBytesOf(fns.NtSuspendThread), 8);
 });
 
 test('Nt[GS]etContextThread answer the status the thread call\'s failure is made from', ()=>{
@@ -188,8 +189,8 @@ test('Nt[GS]etContextThread answer the status the thread call\'s failure is made
         'the registers refused as SetThreadContext refuses them');
     assert.equal(fns.NtSetContextThread.handler([0x99, OUT]), STATUS_INVALID_HANDLE);
     assert.equal(lastError(), 0x77, 'a native call leaves no last error');
-    assert.equal(fns.NtGetContextThread.argBytes, 8);
-    assert.equal(fns.NtSetContextThread.argBytes, 8);
+    assert.equal(argBytesOf(fns.NtGetContextThread), 8);
+    assert.equal(argBytesOf(fns.NtSetContextThread), 8);
 });
 
 test('NtOpenProcess opens by the client id, and refuses what names nothing', ()=>{
@@ -203,7 +204,7 @@ test('NtOpenProcess opens by the client id, and refuses what names nothing', ()=
     assert.equal(fns.NtOpenProcess.handler([OUT, 0x1f0fff, 0, 0]), STATUS_INVALID_PARAMETER_MIX);
     assert.equal(fns.NtOpenProcess.handler([0, 0x1f0fff, 0, 0x300]), STATUS_ACCESS_VIOLATION);
     assert.equal(lastError(), 0x77);
-    assert.equal(fns.NtOpenProcess.argBytes, 16);
+    assert.equal(argBytesOf(fns.NtOpenProcess), 16);
 });
 
 test('RtlFindMessage walks the message table to the entry, in the module\'s own image', ()=>{
@@ -230,7 +231,7 @@ test('RtlFindMessage walks the message table to the entry, in the module\'s own 
     assert.equal(fns.RtlFindMessage.handler([MODULE, 11, 0, 3, OUT]), STATUS_MESSAGE_NOT_FOUND);
     assert.equal(fns.RtlFindMessage.handler([MODULE, 6, 0, 1, OUT]),
         STATUS_RESOURCE_TYPE_NOT_FOUND, 'no table of that type');
-    assert.equal(fns.RtlFindMessage.argBytes, 20);
+    assert.equal(argBytesOf(fns.RtlFindMessage), 20);
 });
 
 test('RtlCreateProcessParameters builds the block with offsets, the image as the command line',
@@ -281,14 +282,14 @@ test('RtlCreateProcessParameters builds the block with offsets, the image as the
         assert.deepEqual(freed, [block]);
         assert.equal(fns.RtlCreateProcessParameters.handler([OUT, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             0xc000000d, 'no image is STATUS_INVALID_PARAMETER');
-        assert.equal(fns.RtlCreateProcessParameters.argBytes, 40);
+        assert.equal(argBytesOf(fns.RtlCreateProcessParameters), 40);
     });
 
 test('RtlCreateProcessParametersEx with RTL_USER_PROC_PARAMS_NORMALIZED hands out addresses',
     ()=>{
         const { bytes, view, fns, counted } = setup();
         const image = counted(STRING, 'C:\\game\\child.exe');
-        assert.equal(fns.RtlCreateProcessParametersEx.argBytes, 44);
+        assert.equal(argBytesOf(fns.RtlCreateProcessParametersEx), 44);
         assert.equal(fns.RtlCreateProcessParametersEx.handler(
             [OUT, image, 0, 0, 0, 0, 0, 0, 0, 0, 1]), STATUS_SUCCESS);
         const block = view.getUint32(OUT, true);
@@ -329,7 +330,7 @@ test('RtlCreateUserProcess is CreateProcessW over the parameters, its thread sus
     assert.equal(fns.RtlCreateUserProcess.handler(
         [missing, 0, parameters, 0, 0, 0, 0, 0, 0, INFO]), STATUS_OBJECT_NAME_NOT_FOUND);
     assert.equal(lastError(), 0x77);
-    assert.equal(fns.RtlCreateUserProcess.argBytes, 40);
+    assert.equal(argBytesOf(fns.RtlCreateUserProcess), 40);
 });
 
 test('NtCreateUserProcess makes the child its attribute list names, suspended when asked', ()=>{
@@ -381,7 +382,7 @@ test('NtCreateUserProcess makes the child its attribute list names, suspended wh
     view.setUint32(LIST, 4, true);
     assert.equal(call(0x1), 0xc000000d, 'no image named');
     assert.equal(lastError(), 0x77);
-    assert.equal(fns.NtCreateUserProcess.argBytes, 44);
+    assert.equal(argBytesOf(fns.NtCreateUserProcess), 44);
     void bytes;
 });
 
@@ -441,7 +442,7 @@ test('NtTerminateProcess with no handle ends the other threads, then the process
     assert.deepEqual(calls, [['TerminateProcess', 0x44, 3]]);
     assert.equal(fns.NtTerminateProcess.handler([0x66, 3]), STATUS_INVALID_HANDLE);
     assert.equal(lastError, 0x77, 'the last error left alone');
-    assert.equal(fns.NtTerminateProcess.argBytes, 8);
+    assert.equal(argBytesOf(fns.NtTerminateProcess), 8);
 });
 
 test('NtCreateThreadEx and RtlCreateUserThread are CreateRemoteThreadEx, their flags read', ()=>{
@@ -570,8 +571,8 @@ test('NtCreateThreadEx and RtlCreateUserThread are CreateRemoteThreadEx, their f
         [['ResumeThread', 0x109]]);
     assert.equal(fns.NtSuspendProcess.handler([0x44]), 0xc0000002, 'another process: said');
     assert.equal(said.length, 1);
-    assert.deepEqual([fns.NtCreateThreadEx.argBytes, fns.RtlCreateUserThread.argBytes,
-        fns.NtSuspendProcess.argBytes], [44, 40, 4]);
+    assert.deepEqual([argBytesOf(fns.NtCreateThreadEx), argBytesOf(fns.RtlCreateUserThread),
+        argBytesOf(fns.NtSuspendProcess)], [44, 40, 4]);
 });
 
 test('NtGetNextProcess and NtGetNextThread walk the system\'s list, opening what lets them', ()=>{

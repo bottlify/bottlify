@@ -30,15 +30,18 @@ and layer:
   written twice.
 
 The checks read signatures through it (`tools/checks/check-wide-arguments.mjs`,
-`check-wide-addresses.mjs`, `check-pointer-outs.mjs`), and `check-pointer-arguments.mjs` writes
-[`common/pointer-arguments.js`](../../modules/core/src/layers/win32/common/pointer-arguments.js)
-from it: the dwords of each function that hold an address, declared on every function as its
-library is made (`declareAddresses`).
+`check-wide-addresses.mjs`, `check-pointer-outs.mjs`). A signature written as a comment over a
+spec is moved into it by `tools/generators/sign-specs.mjs`, which takes out of the spec each
+field the signature derives; a spec a helper makes is given its signature as
+`signed(sig, spec)`, and what a helper makes at once (`...both('PathIsUNC', ...)`) as
+`signedAll(sig, specs)`. `tools/checks/diff-declarations.mjs` is the proof that such a change
+declares every export as before: the set of exports and each one's bytes, wide arguments,
+addresses, sizes and result, name by name, before and after.
 
 ## The decode
 
 A function's spec declares what its arguments are beyond a dword - `quadwords`, `floats`,
-`structs`, `addresses` (from the table above when the spec does not say), `sizes` - and
+`structs`, `addresses`, `sizes` - and
 `argumentPlan` ([`bridge/internal/arguments.js`](../../modules/core/src/layers/bridge/internal/arguments.js))
 turns that into one kind per x64 slot when the function is registered. At a 64-bit call,
 `readLongArguments` reads each slot by its kind: the first four in RCX, RDX (kept in R11 by the

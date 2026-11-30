@@ -10,6 +10,7 @@ import {
     COMCTL32_ORDINALS, VERSION_6_EXPORTS, commonControlsFaces, createComctlFunctions,
 } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {((bitmap: number) => { width: number, height: number }) | undefined} bitmapSize */
 function machine(bitmapSize = undefined){
@@ -129,17 +130,17 @@ test('_TrackMouseEvent is user32\'s TrackMouseEvent when there is one to hand it
 test('InitCommonControls is the export ordinal 17 names, and takes nothing', ()=>{
     const m = machine();
     assert.equal(COMCTL32_ORDINALS[17], 'InitCommonControls');
-    assert.equal(m.comctl.InitCommonControls.argBytes, 0);
+    assert.equal(argBytesOf(m.comctl.InitCommonControls), 0);
     assert.equal(m.comctl.InitCommonControls.handler([]), 0);
 });
 
 test('the ordinal-only entry point and the two drawing calls declare what they pop', ()=>{
     const fns = createComctlFunctions({ guest: guestOver(new Uint8Array(4)) });
-    assert.equal(fns.InitCommonControls.argBytes, 0);
+    assert.equal(argBytesOf(fns.InitCommonControls), 0);
     assert.equal(fns.InitCommonControls.handler(), 0);
-    assert.equal(fns.ImageList_Draw.argBytes, 24);
+    assert.equal(argBytesOf(fns.ImageList_Draw), 24);
     assert.equal(fns.ImageList_Draw.handler([0x40, 0, 0x50, 0, 0, 0]), 0);
-    assert.equal(fns.ImageList_GetImageInfo.argBytes, 12);
+    assert.equal(argBytesOf(fns.ImageList_GetImageInfo), 12);
     assert.equal(fns.ImageList_GetImageInfo.handler(), 0);
 });
 
@@ -151,7 +152,7 @@ test('DllGetVersion answers the 5.82 common controls of Windows XP SP3', ()=>{
     m.memory.fill(0xaa);
     const view = new DataView(m.memory.buffer);
     const E_INVALIDARG = 0x80070057 | 0;
-    assert.equal(m.comctl.DllGetVersion.argBytes, 4);
+    assert.equal(argBytesOf(m.comctl.DllGetVersion), 4);
 
     view.setUint32(0x10, 20, true);
     assert.equal(m.comctl.DllGetVersion.handler([0x10]), 0);
@@ -229,7 +230,7 @@ test('CreateUpDownControl makes the control by its class and sets its buddy, ran
             },
         }),
     }));
-    assert.equal(comctl.CreateUpDownControl.argBytes, 48);
+    assert.equal(argBytesOf(comctl.CreateUpDownControl), 48);
     const hwnd = await comctl.CreateUpDownControl.handler([0x50800000, 0, 0, 10, 10, 0x10010,
         1, 0x400000, 0x10020, 100, 10, 50]);
     assert.equal(hwnd, 0x10040);

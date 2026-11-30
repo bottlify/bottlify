@@ -30,15 +30,14 @@ const CLASS_E_CLASSNOTAVAILABLE = 0x80040111;
  */
 export function createDpnhpastFunctions(host){
     return {
-        /** HRESULT DllCanUnloadNow(void): nothing it made is held. */
+        /** Nothing it made is held. */
         DllCanUnloadNow: {
-            argBytes: 0,
+            sig: 'HRESULT DllCanUnloadNow(void)',
             handler: ()=>S_OK,
         },
 
-        /** HRESULT DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv) */
         DllGetClassObject: {
-            argBytes: 12,
+            sig: 'HRESULT DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([, , out])=>{
                 host.divergence?.('DllGetClassObject', 'dpnhpast.dll makes no NAT helper: '
@@ -51,15 +50,13 @@ export function createDpnhpastFunctions(host){
             },
         },
 
-        /** HRESULT DllRegisterServer(void) */
         DllRegisterServer: {
-            argBytes: 0,
+            sig: 'HRESULT DllRegisterServer(void)',
             handler: ()=>S_OK,
         },
 
-        /** HRESULT DllUnregisterServer(void) */
         DllUnregisterServer: {
-            argBytes: 0,
+            sig: 'HRESULT DllUnregisterServer(void)',
             handler: ()=>S_OK,
         },
     };

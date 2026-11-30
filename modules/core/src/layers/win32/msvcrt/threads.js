@@ -21,6 +21,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} ThreadSeam
@@ -161,13 +162,10 @@ export function createThreadFunctions(seam){
     const cdecl = (argBytes, handler)=>({ convention: 'cdecl', argBytes, handler });
 
     return {
-        /**
-         * uintptr_t _beginthread(void(__cdecl *start)(void *), unsigned stackSize,
-         *   void *argList)
-         *
-         * -1 when no thread could be made, which is what a caller tests for.
-         */
-        _beginthread: { ...cdecl(12, ([routine, stackSize, argument])=>{
+        /** -1 when no thread could be made, which is what a caller tests for. */
+        _beginthread: { sig: 'uintptr_t _beginthread(void(__cdecl *start)(void *), '
+                            + 'unsigned stackSize, void *argList)',
+        ...cdecl(12, ([routine, stackSize, argument])=>{
             const entry = startAddress();
             const block = entry === 0 || !runtime ? 0 : runtime.allocate(BLOCK.BYTES);
             if (block === 0 || !runtime)
@@ -197,39 +195,34 @@ export function createThreadFunctions(seam){
         }), returns: 'pointer' },
 
         /**
-         * uintptr_t _beginthreadex(void *security, unsigned stackSize,
-         *   unsigned(__stdcall *start)(void *), void *argList, unsigned initFlag,
-         *   unsigned *threadId)
-         *
          * Zero when no thread could be made. CREATE_SUSPENDED is CreateThread's:
          * the thread waits for ResumeThread.
          */
-        _beginthreadex: { ...cdecl(24, ([, stackSize, routine, argument, flags, threadIdOut])=>
+        _beginthreadex: { sig: 'uintptr_t _beginthreadex(void *security, unsigned stackSize, '
+                              + 'unsigned(__stdcall *start)(void *), void *argList, '
+                              + 'unsigned initFlag, unsigned *threadId)',
+        ...cdecl(24, ([, stackSize, routine, argument, flags, threadIdOut])=>
             seam.start({
                 entry: wholeAddress(routine), stackSize: stackSize >>> 0,
                 parameter: wholeAddress(argument), threadIdOut: wholeAddress(threadIdOut),
                 flags: flags >>> 0,
             })), returns: 'pointer' },
 
-        /**
-         * void _endthread(void)
-         *
-         * Ends the thread, closing its handle when `_beginthread` made it.
-         */
-        _endthread: cdecl(0, ()=>{
-            release(true);
-            return seam.exit(0);
-        }),
+        /** Ends the thread, closing its handle when `_beginthread` made it. */
+        _endthread: signed(
+            'void _endthread(void)',
+            cdecl(0, ()=>{
+                release(true);
+                return seam.exit(0);
+            })),
 
-        /**
-         * void _endthreadex(unsigned code)
-         *
-         * Ends the thread with the code; the handle stays open, whoever made it.
-         */
-        _endthreadex: cdecl(4, ([code])=>{
-            release(false);
-            return seam.exit(code >>> 0);
-        }),
+        /** Ends the thread with the code; the handle stays open, whoever made it. */
+        _endthreadex: signed(
+            'void _endthreadex(unsigned code)',
+            cdecl(4, ([code])=>{
+                release(false);
+                return seam.exit(code >>> 0);
+            })),
 
         /**
          * void _sleep(unsigned long milliseconds)

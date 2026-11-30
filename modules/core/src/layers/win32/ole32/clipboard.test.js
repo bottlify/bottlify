@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createClipboardFunctions } from './clipboard.js';
 import { E_INVALIDARG, S_FALSE, S_OK, oleProcess } from './ole2.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_FAIL = 0x80004005 | 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -81,7 +82,7 @@ function source(p, text, options = {}){
 function setup(options){
     const p = oleProcess(options);
     const { table, uninitialize } = createClipboardFunctions(p.env);
-    const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (table);
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (table);
     /** @param {string} name @param {number[]} args */
     const run = async(name, args)=>(await fns[name].handler(args)) | 0;
     /** The clipboard's data object, as OleGetClipboard hands it out. */
@@ -102,7 +103,7 @@ function setup(options){
 test('OleSetClipboard needs OleInitialize, then puts the source and its text there', async()=>{
     const { p, fns, run } = setup();
     assert.deepEqual(['OleSetClipboard', 'OleGetClipboard', 'OleFlushClipboard',
-        'OleIsCurrentClipboard'].map(name=>fns[name].argBytes), [4, 4, 0, 4]);
+        'OleIsCurrentClipboard'].map(name=>argBytesOf(fns[name])), [4, 4, 0, 4]);
     const first = source(p, 'one');
     const second = source(p, 'two');
     p.thread.ole32.oleDepth = 0;

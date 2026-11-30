@@ -151,13 +151,11 @@ export function createDropFunctions(host, decode, encode){
         DragQueryFileW: dragQueryFile(true),
 
         /**
-         * BOOL DragQueryPoint(HDROP hDrop, POINT *ppt)
-         *
          * Where the drop fell, in the window's client coordinates; TRUE when
          * that was inside the client area.
          */
         DragQueryPoint: {
-            argBytes: 8,
+            sig: 'BOOL DragQueryPoint(HDROP hDrop, POINT *ppt)',
             /** @param {number[]} args */
             handler: async([drop, point])=>{
                 const read = await readDrop(drop);
@@ -177,9 +175,9 @@ export function createDropFunctions(host, decode, encode){
             },
         },
 
-        /** void DragFinish(HDROP hDrop): the block freed. */
+        /** The block freed. */
         DragFinish: {
-            argBytes: 4,
+            sig: 'void DragFinish(HDROP hDrop)',
             /** @param {number[]} args */
             handler: async([drop])=>{
                 await kernel32('GlobalFree', [drop]);

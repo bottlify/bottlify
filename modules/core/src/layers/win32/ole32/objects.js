@@ -30,6 +30,7 @@
 
 import { canonicalGuid } from '../../../system/guid.js';
 import { IID_IUNKNOWN, IUNKNOWN_METHODS, methodTable } from '../../bridge/com-seam.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 // The head of every vtable is the bridge's; the library objects here and in
 // the layers beside it take it from where they take the rest of COM.
@@ -38,7 +39,8 @@ export { IID_IUNKNOWN, IUNKNOWN_METHODS };
 /**
  * @typedef {Object} ComMethod
  * @property {string} name
- * @property {number} argBytes
+ * @property {number} [argBytes]
+ * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
  *           stdcall, counted the way the bridge counts it: every argument
  *           including `this`, so at least 4. `this` arrives in ECX and is not
  *           popped, which is the convention's business and not this file's.
@@ -163,11 +165,11 @@ function checkDescriptor(descriptor){
     {
         // A method whose argBytes forgot `this` builds a vtable slot that pops
         // four bytes too few, and the caller's stack is wrong from there on.
-        if (!Number.isInteger(method.argBytes) || method.argBytes < 4
-            || method.argBytes % 4 !== 0)
+        const bytes = argBytesOf(method, { method: true });
+        if (bytes === undefined || !Number.isInteger(bytes) || bytes < 4 || bytes % 4 !== 0)
         {
             throw new Error(
-                `${id}::${method.name} argBytes must count \`this\`, got ${method.argBytes}`);
+                `${id}::${method.name} argBytes must count \`this\`, got ${bytes}`);
         }
     }
     return [id, descriptor];

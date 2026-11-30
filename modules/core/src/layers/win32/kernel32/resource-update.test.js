@@ -17,6 +17,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createResourceUpdates, peChecksum } from './resource-update.js';
 import { parsePe } from '../../loader/internal/pe.js';
 import { findResource, listResources } from '../../loader/internal/resources.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const PAGE = 0x1000;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -333,8 +334,8 @@ test('Begin refuses what is not an image, End with discard writes nothing', ()=>
     assert.equal(fns.EndUpdateResourceA.handler([h, 0]), 0, 'and the handle is gone');
     assert.equal(errors.at(-1), ERROR_INVALID_HANDLE);
     assert.equal(fns.UpdateResourceA.handler([h, 1, 1, 0, 0, 0]), 0);
-    assert.deepEqual([fns.BeginUpdateResourceA.argBytes, fns.UpdateResourceA.argBytes,
-        fns.EndUpdateResourceA.argBytes], [8, 24, 8]);
+    assert.deepEqual([argBytesOf(fns.BeginUpdateResourceA), argBytesOf(fns.UpdateResourceA),
+        argBytesOf(fns.EndUpdateResourceA)], [8, 24, 8]);
 });
 
 /**
@@ -389,7 +390,7 @@ test('GetFileMUIInfo reads an image\'s MUI resource into a FILEMUIINFO', ()=>{
     const setDword = (/** @type {number} */ at, /** @type {number} */ value)=>
         new DataView(memory.buffer).setUint32(at, value, true);
     const all = 0x2 | 0x4 | 0x8 | 0x1;
-    assert.equal(fns.GetFileMUIInfo.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetFileMUIInfo), 16);
     assert.equal(fns.GetFileMUIInfo.handler([0, wideName, 0, size]), 0);
     assert.equal(errors.at(-1), ERROR_FILE_NOT_FOUND);
 

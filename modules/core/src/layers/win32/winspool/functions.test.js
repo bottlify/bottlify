@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSpoolerFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('with no printer installed, opening one fails by name and properties are refused', ()=>{
     /** @type {number[]} */
@@ -20,9 +21,9 @@ test('with no printer installed, opening one fails by name and properties are re
     assert.equal(fns.DocumentPropertiesA.handler(), -1);
     assert.equal(fns.ClosePrinter.handler(), 0);
 
-    assert.equal(fns.OpenPrinterA.argBytes, 12);
-    assert.equal(fns.ClosePrinter.argBytes, 4);
-    assert.equal(fns.DocumentPropertiesA.argBytes, 24);
+    assert.equal(argBytesOf(fns.OpenPrinterA), 12);
+    assert.equal(argBytesOf(fns.ClosePrinter), 4);
+    assert.equal(argBytesOf(fns.DocumentPropertiesA), 24);
 });
 
 test('there is no default printer to name or to set', ()=>{
@@ -38,7 +39,7 @@ test('there is no default printer to name or to set', ()=>{
     assert.equal(fns.SetDefaultPrinterW.handler(), 0);
     assert.deepEqual(errors, [2, 87, 1801],
         'ERROR_FILE_NOT_FOUND, a missing count, no such printer');
-    assert.equal(fns.GetDefaultPrinterA.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetDefaultPrinterA), 8);
 });
 
 test('there is no port to list', ()=>{
@@ -47,7 +48,7 @@ test('there is no port to list', ()=>{
     assert.equal(fns.EnumPortsA.handler([0, 1, 0, 0, 4, 8]), 1);
     assert.deepEqual([...bytes.subarray(4, 8)], [0, 0, 0, 0], 'none needed');
     assert.deepEqual([...bytes.subarray(8, 12)], [0, 0, 0, 0], 'none returned');
-    assert.equal(fns.EnumPortsA.argBytes, 24);
+    assert.equal(argBytesOf(fns.EnumPortsA), 24);
 });
 
 const ERROR_SUCCESS = 0;
@@ -79,7 +80,7 @@ function spooler(){
     const view = new DataView(bytes.buffer);
     /** @type {number[]} */
     const errors = [];
-    const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         createSpoolerFunctions({
             setLastError: code=>errors.push(code),
             guest: guestOver(bytes),
@@ -127,7 +128,7 @@ test('every listing succeeds with nothing in it, after checking its level and en
     {
         const fx = spooler();
         fx.wide(ENVIRONMENT, 'Windows 3.1');
-        assert.equal(fx.fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fx.fns[name]), argBytes, name);
         assert.equal(fx.fns[name].handler(args), answer, name);
         assert.deepEqual(fx.errors, [lastError], name);
         if (answer === 1)
@@ -150,7 +151,7 @@ test('no printer, job or form handle exists, and the data calls answer with the 
     for (const [name, argBytes] of failing)
     {
         const fx = spooler();
-        assert.equal(fx.fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fx.fns[name]), argBytes, name);
         assert.equal(fx.fns[name].handler([0x1234]), 0, name);
         assert.deepEqual(fx.errors, [ERROR_INVALID_HANDLE], name);
     }
@@ -162,12 +163,12 @@ test('no printer, job or form handle exists, and the data calls answer with the 
     for (const [name, argBytes] of answering)
     {
         const fx = spooler();
-        assert.equal(fx.fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fx.fns[name]), argBytes, name);
         assert.equal(fx.fns[name].handler([0x1234]), ERROR_INVALID_HANDLE, name);
     }
     const fx = spooler();
     assert.equal(fx.fns.AdvancedDocumentPropertiesW.handler([0, 0x1234, 0, 0, 0]), -1);
-    assert.equal(fx.fns.AdvancedDocumentPropertiesW.argBytes, 20);
+    assert.equal(argBytesOf(fx.fns.AdvancedDocumentPropertiesW), 20);
     assert.deepEqual(fx.errors, [ERROR_INVALID_HANDLE]);
 });
 
@@ -185,13 +186,13 @@ test('a printer by name is not there, and the dialogs close with none chosen', (
     for (const [name, argBytes, answer, lastError] of cases)
     {
         const fx = spooler();
-        assert.equal(fx.fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fx.fns[name]), argBytes, name);
         assert.equal(fx.fns[name].handler([0, NAME, 0, 0, 0]), answer, name);
         assert.deepEqual(fx.errors, [lastError], name);
     }
     const fx = spooler();
     assert.equal(fx.fns.SpoolerInit.handler(), 1);
-    assert.equal(fx.fns.SpoolerInit.argBytes, 0);
+    assert.equal(argBytesOf(fx.fns.SpoolerInit), 0);
 });
 
 test('changing the spooler\'s setup is refused as for a user who may not, or names nothing', ()=>{
@@ -224,7 +225,7 @@ test('changing the spooler\'s setup is refused as for a user who may not, or nam
         const fx = spooler();
         fx.wide(NAME, 'Something');
         fx.wide(ENVIRONMENT, 'Windows 3.1');
-        assert.equal(fx.fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fx.fns[name]), argBytes, name);
         assert.equal(fx.fns[name].handler(args), 0, name);
         assert.deepEqual(fx.errors, [lastError], name);
     }
@@ -268,7 +269,7 @@ test('the spooler\'s directories are there with no printer, sized in bytes', ()=
     for (const name of ['GetPrinterDriverDirectoryA', 'GetPrinterDriverDirectoryW',
         'GetPrintProcessorDirectoryA', 'GetPrintProcessorDirectoryW'])
     {
-        assert.equal(fx.fns[name].argBytes, 24, name);
+        assert.equal(argBytesOf(fx.fns[name]), 24, name);
     }
 });
 

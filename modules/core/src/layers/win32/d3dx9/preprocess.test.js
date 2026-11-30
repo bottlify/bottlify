@@ -10,6 +10,7 @@ import { freshSpace } from '../../cache/testing.fixture.js';
 import { evaluate, preprocess } from './preprocess.js';
 import { createD3dxFunctions } from './functions.js';
 import { guestOver, recordingGuest } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('macros expand, with and without parameters, and the program\'s own are defined', async()=>{
     const result = await preprocess([
@@ -105,7 +106,7 @@ test('D3DXPreprocessShader answers the text in a buffer; D3DXCompileShader fails
         memory.set(new TextEncoder().encode('LIGHTS\x004\0'), 0x1100);
         view.setUint32(0x1200, 0x1100, true);
         view.setUint32(0x1204, 0x1107, true);
-        assert.equal(fns.D3DXPreprocessShader.argBytes, 24);
+        assert.equal(argBytesOf(fns.D3DXPreprocessShader), 24);
         assert.equal(await fns.D3DXPreprocessShader.handler([0x1000, source.length, 0x1200, 0,
             0x50, 0x54]), 0);
         assert.equal(view.getUint32(0x50, true), 0x110);
@@ -114,7 +115,7 @@ test('D3DXPreprocessShader answers the text in a buffer; D3DXCompileShader fails
             '\nfloat x = 2;\0', 'the text, ended by a NUL');
 
         memory.set(new TextEncoder().encode('main\0ps_2_0\0'), 0x1300);
-        assert.equal(fns.D3DXCompileShader.argBytes, 40);
+        assert.equal(argBytesOf(fns.D3DXCompileShader), 40);
         assert.equal(await fns.D3DXCompileShader.handler([0x1000, source.length, 0, 0, 0x1300,
             0x1305, 0, 0x60, 0x64, 0x68]) >>> 0, 0x80004005, 'E_FAIL');
         assert.deepEqual([0x60, 0x68].map(at=>view.getUint32(at, true)), [0, 0],

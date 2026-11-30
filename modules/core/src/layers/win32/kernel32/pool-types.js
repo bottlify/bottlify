@@ -14,7 +14,8 @@
  * @property {any} kernel  `createThread`, `block`, `alertably`, `wake`, `currentThread`, the
  *           timers (`createTimer`, `armTimer`, `cancelTimer`), `setEvent`,
  *           `handles` and the guest clock.
- * @property {(name: string, fn: { argBytes: number, handler: Function }) => number} register
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: Function }) => number}
+ *     register
  *           Puts a host function behind a guest address: the loop's trap.
  * @property {(bytes: number) => number} allocate
  * @property {number} [pointerSize]  8 in a 64-bit process; absent, 4.

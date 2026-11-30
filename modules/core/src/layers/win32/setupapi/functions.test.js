@@ -23,6 +23,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { decodeShellLink } from '../common/shell-link.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -648,7 +649,7 @@ test('the default callback: go on with everything, and where the media is', asyn
     const path = m.buffer(260);
     assert.equal(answer(SPFILENOTIFY.NEEDMEDIA, media, path), FILEOP.DOIT);
     assert.equal(m.readCString(path, 260), 'C:\\disk');
-    assert.equal(m.fns.SetupDefaultQueueCallbackA.argBytes, 16);
+    assert.equal(argBytesOf(m.fns.SetupDefaultQueueCallbackA), 16);
 });
 
 test('a file queue is a handle, closed once', async()=>{
@@ -744,7 +745,7 @@ test('SetupCopyOEMInf puts an INF in the INF directory as oemN.inf, once', async
     assert.equal(m.readCString(dest, 260), 'C:\\WINDOWS\\inf\\oem1.inf', 'naming the one there');
     assert.equal(copy([inf, 0, 1, 0, dest, 5, size, 0]), 0);
     assert.equal(m.lastError(), ERROR_INSUFFICIENT_BUFFER);
-    assert.equal(m.fns.SetupCopyOEMInfA.argBytes, 32);
+    assert.equal(argBytesOf(m.fns.SetupCopyOEMInfA), 32);
 });
 
 test('this machine\'s device tree has no devices to enumerate or change', async()=>{
@@ -949,7 +950,7 @@ test('the default callback\'s context is a block of its own, given back once', a
     assert.notEqual(one, 0);
     assert.notEqual(two, 0);
     assert.notEqual(one, two);
-    assert.equal(m.fns.SetupInitDefaultQueueCallbackEx.argBytes, 20);
+    assert.equal(argBytesOf(m.fns.SetupInitDefaultQueueCallbackEx), 20);
     m.fns.SetupTermDefaultQueueCallback.handler([one]);
     m.fns.SetupTermDefaultQueueCallback.handler([two]);
     m.fns.SetupTermDefaultQueueCallback.handler([0]);

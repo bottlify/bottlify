@@ -217,54 +217,52 @@ export function createSprites(host){
     const sprite = {
         id: IID_ID3DXSPRITE,
         methods: [
-            /** HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice) */
-            { name: 'GetDevice', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.setPtr(out, object.state.device);
-                // A reference the caller releases.
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>method(thread, object.state.device, 1, []))
-                    .then(()=>D3D_OK);
-            } },
-            /** HRESULT GetTransform(D3DXMATRIX *pTransform) */
-            { name: 'GetTransform', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.setBytes(out,
-                    new Uint8Array(Float32Array.from(object.state.transform).buffer));
-                return D3D_OK;
-            } },
-            /** HRESULT SetTransform(CONST D3DXMATRIX *pTransform) */
-            { name: 'SetTransform', argBytes: 8, invoke: (object, [at])=>{
-                if ((at >>> 0) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                object.state.transform = floats(at, 16);
-                return D3D_OK;
-            } },
-            /** HRESULT SetWorldViewRH(CONST D3DXMATRIX *pWorld, CONST D3DXMATRIX *pView) */
-            { name: 'SetWorldViewRH', argBytes: 12, invoke: ()=>D3D_OK },
-            /** HRESULT SetWorldViewLH(CONST D3DXMATRIX *pWorld, CONST D3DXMATRIX *pView) */
-            { name: 'SetWorldViewLH', argBytes: 12, invoke: ()=>D3D_OK },
-            /** HRESULT Begin(DWORD Flags) */
-            { name: 'Begin', argBytes: 8, invoke: (object, [flags])=>{
-                if (object.state.begun)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return start(object.state, flags, host.currentThread?.());
-            } },
-            /**
-             * HRESULT Draw(LPDIRECT3DTEXTURE9 pTexture, CONST RECT *pSrcRect,
-             *     CONST D3DXVECTOR3 *pCenter, CONST D3DXVECTOR3 *pPosition, D3DCOLOR Color)
-             */
-            { name: 'Draw', argBytes: 24, invoke: (object, args)=>{
+            { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
+                name: 'GetDevice', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    guest.setPtr(out, object.state.device);
+                    // A reference the caller releases.
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>method(thread, object.state.device, 1, []))
+                        .then(()=>D3D_OK);
+                } },
+            { sig: 'HRESULT GetTransform(D3DXMATRIX *pTransform)',
+                name: 'GetTransform', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    guest.setBytes(out,
+                        new Uint8Array(Float32Array.from(object.state.transform).buffer));
+                    return D3D_OK;
+                } },
+            { sig: 'HRESULT SetTransform(CONST D3DXMATRIX *pTransform)',
+                name: 'SetTransform', invoke: (object, [at])=>{
+                    if ((at >>> 0) === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    object.state.transform = floats(at, 16);
+                    return D3D_OK;
+                } },
+            { sig: 'HRESULT SetWorldViewRH(CONST D3DXMATRIX *pWorld, CONST D3DXMATRIX *pView)',
+                name: 'SetWorldViewRH', invoke: ()=>D3D_OK },
+            { sig: 'HRESULT SetWorldViewLH(CONST D3DXMATRIX *pWorld, CONST D3DXMATRIX *pView)',
+                name: 'SetWorldViewLH', invoke: ()=>D3D_OK },
+            { sig: 'HRESULT Begin(DWORD Flags)',
+                name: 'Begin', invoke: (object, [flags])=>{
+                    if (object.state.begun)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    return start(object.state, flags, host.currentThread?.());
+                } },
+            { sig: 'HRESULT Draw(LPDIRECT3DTEXTURE9 pTexture, CONST RECT *pSrcRect, '
+                  + 'CONST D3DXVECTOR3 *pCenter, CONST D3DXVECTOR3 *pPosition, D3DCOLOR Color)',
+            name: 'Draw', invoke: (object, args)=>{
                 const [texture, source, center, position, color] = args;
                 const state = object.state;
                 if (!state.begun || (texture >>> 0) === 0)
@@ -279,27 +277,25 @@ export function createSprites(host){
                     color: color >>> 0, transform: state.transform });
                 return D3D_OK;
             } },
-            /** HRESULT Flush() */
-            { name: 'Flush', argBytes: 4, invoke: object=>{
-                if (!object.state.begun)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>flush(object.state, thread));
-            } },
-            /** HRESULT End() */
-            { name: 'End', argBytes: 4, invoke: object=>{
-                if (!object.state.begun)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return finish(object.state, host.currentThread?.());
-            } },
-            /** HRESULT OnLostDevice() */
-            { name: 'OnLostDevice', argBytes: 4, invoke: ()=>D3D_OK },
-            /** HRESULT OnResetDevice() */
-            { name: 'OnResetDevice', argBytes: 4, invoke: ()=>D3D_OK },
+            { sig: 'HRESULT Flush()',
+                name: 'Flush', invoke: object=>{
+                    if (!object.state.begun)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    const thread = host.currentThread?.();
+                    return Promise.resolve().then(()=>flush(object.state, thread));
+                } },
+            { sig: 'HRESULT End()',
+                name: 'End', invoke: object=>{
+                    if (!object.state.begun)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    return finish(object.state, host.currentThread?.());
+                } },
+            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
+            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
         ],
     };
 

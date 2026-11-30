@@ -16,9 +16,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAutomationFunctions } from './functions.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
-import { declareAddresses } from '../common/pointers.js';
-import { POINTER_ARGUMENTS } from '../common/pointer-arguments.js';
+import { shapeOf } from '../../../system/signature.js';
 import { wholeAddresses } from '../../bridge/internal/arguments.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const BASE = 0x140000000;
 const S_OK = 0;
@@ -48,7 +48,6 @@ function setup(){
         },
         divergence: ()=>{},
     }));
-    declareAddresses({ 'OLEAUT32.dll': table }, POINTER_ARGUMENTS);
     /** @type {Record<string, any>} */
     const specs = table;
     /**
@@ -60,7 +59,7 @@ function setup(){
         const spec = specs[name];
         const args = words.map(word=>word % 2 ** 32);
         const high = words.map(word=>Math.floor(word / 2 ** 32));
-        wholeAddresses(spec.addresses ?? null, args, high);
+        wholeAddresses(shapeOf(spec).addresses ?? null, args, high);
         return /** @type {number} */ (spec.handler(Object.assign(args, { high }))) >>> 0;
     };
     /** @param {number} at */
@@ -79,8 +78,8 @@ test('every conversion declares its out pointer and the DECIMAL or string it rea
     for (const name of generated)
     {
         const spec = specs[name];
-        const out = spec.argBytes / 4 - 1;
-        const places = spec.addresses ?? POINTER_ARGUMENTS[name] ?? [];
+        const out = argBytesOf(spec) / 4 - 1;
+        const places = shapeOf(spec).addresses ?? [];
         assert.ok(places.includes(out), `${name} declares its out pointer, dword ${out}`);
         if (/From(?:Dec|Str|Disp)$|^VarDec(?:Add|Sub|Mul|Div|Fix|Int|Round|Abs|Neg)$/.test(name))
         {

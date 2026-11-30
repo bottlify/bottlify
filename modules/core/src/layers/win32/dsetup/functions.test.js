@@ -12,6 +12,7 @@ import { DIRECTX_VERSION_WORDS, DSETUPERR_SUCCESS, createDsetupFunctions } from 
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { rewriteResources } from '../kernel32/resource-update.js';
 import { synthesiseProgram } from '../../loader/internal/synth.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function machine(){
     const bytes = new Uint8Array(0x100).fill(0xcc);
@@ -45,8 +46,8 @@ test('DirectXSetup installs nothing over a runtime as new as its own and asks fo
     const { fns } = machine();
     assert.equal(fns.DirectXSetupA.handler([0, 0x40, 0]), DSETUPERR_SUCCESS);
     assert.equal(fns.DirectXSetupW.handler([0, 0x40, 0]), DSETUPERR_SUCCESS);
-    assert.equal(fns.DirectXSetupA.argBytes, 12, 'hWnd, the root path and the flags');
-    assert.equal(fns.DirectXSetupGetVersion.argBytes, 8);
+    assert.equal(argBytesOf(fns.DirectXSetupA), 12, 'hWnd, the root path and the flags');
+    assert.equal(argBytesOf(fns.DirectXSetupGetVersion), 8);
 });
 
 test('what a program finds in its own copy is here too, answered as done', ()=>{
@@ -57,7 +58,7 @@ test('what a program finds in its own copy is here too, answered as done', ()=>{
     const fns = /** @type {any} */
         (createDsetupFunctions({ guest: guestOver(new Uint8Array(16)),
             divergence: api=>said.push(api) }));
-    const sizes = Object.fromEntries(Object.entries(fns).map(([name, fn])=>[name, fn.argBytes]));
+    const sizes = Object.fromEntries(Object.entries(fns).map(([name, fn])=>[name, argBytesOf(fn)]));
     assert.deepEqual(sizes, {
         DirectXSetupGetVersion: 8, DirectXSetupA: 12, DirectXSetupW: 12,
         DirectXSetupGetEULAA: 12, DirectXSetupGetEULAW: 12,

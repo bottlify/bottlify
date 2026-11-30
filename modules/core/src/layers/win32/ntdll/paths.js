@@ -314,43 +314,36 @@ export function createPathFunctions(host){
 
     return {
         /**
-         * BOOLEAN RtlDosPathNameToNtPathName_U(PCWSTR DosFileName,
-         *   PUNICODE_STRING NtFileName, PWSTR *FilePart, PRTL_RELATIVE_NAME_U RelativeName)
-         *
          * The name is allocated from the process heap and given back with
          * RtlFreeUnicodeString.
          */
         RtlDosPathNameToNtPathName_U: {
-            argBytes: 16,
+            sig: 'BOOLEAN RtlDosPathNameToNtPathName_U(PCWSTR DosFileName, '
+                + 'PUNICODE_STRING NtFileName, PWSTR *FilePart, '
+                + 'PRTL_RELATIVE_NAME_U RelativeName)',
             /** @param {number[]} args */
             handler: args=>(convert(args) === STATUS.SUCCESS ? 1 : 0),
         },
 
-        /**
-         * NTSTATUS RtlDosPathNameToNtPathName_U_WithStatus(PCWSTR, PUNICODE_STRING,
-         *                                                  PWSTR *, PRTL_RELATIVE_NAME_U)
-         */
         RtlDosPathNameToNtPathName_U_WithStatus: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlDosPathNameToNtPathName_U_WithStatus(PCWSTR, PUNICODE_STRING, '
+                + 'PWSTR *, PRTL_RELATIVE_NAME_U)',
             handler: convert,
         },
 
-        /** ULONG RtlDetermineDosPathNameType_U(PCWSTR Path) */
         RtlDetermineDosPathNameType_U: {
-            argBytes: 4,
+            sig: 'ULONG RtlDetermineDosPathNameType_U(PCWSTR Path)',
             /** @param {number[]} args */
             handler: ([path])=>(path === 0 ? 0
                 : dosPathType(guest.wstr(wholeAddress(path), 0x10000))),
         },
 
         /**
-         * ULONG RtlIsDosDeviceName_U(PCWSTR Path)
-         *
          * The device's offset in the high word and its length in the low,
          * both in bytes; zero when the path names none.
          */
         RtlIsDosDeviceName_U: {
-            argBytes: 4,
+            sig: 'ULONG RtlIsDosDeviceName_U(PCWSTR Path)',
             /** @param {number[]} args */
             handler: ([path])=>{
                 const found = path === 0 ? null
@@ -360,14 +353,12 @@ export function createPathFunctions(host){
         },
 
         /**
-         * BOOLEAN RtlIsNameLegalDOS8Dot3(PCUNICODE_STRING Name, POEM_STRING OemName,
-         *     PBOOLEAN NameContainsSpaces)
-         *
          * The name upper-cased goes to OemName whatever the answer, where it
          * fits; whether it holds spaces is said only of a legal one.
          */
         RtlIsNameLegalDOS8Dot3: {
-            argBytes: 12,
+            sig: 'BOOLEAN RtlIsNameLegalDOS8Dot3(PCUNICODE_STRING Name, POEM_STRING OemName, '
+                + 'PBOOLEAN NameContainsSpaces)',
             /** @param {number[]} args */
             handler: ([name, oem, spaces])=>{
                 const text = unicodeText(name);
@@ -396,14 +387,13 @@ export function createPathFunctions(host){
         },
 
         /**
-         * ULONG RtlGetFullPathName_U(PCWSTR Name, ULONG Size, PWSTR Buffer, PWSTR *FilePart)
-         *
          * GetFullPathNameW counted in bytes: the path's length when it fits,
          * and the room it needs with its terminator when it does not. No name
          * at all leaves the buffer as it was.
          */
         RtlGetFullPathName_U: {
-            argBytes: 16,
+            sig: 'ULONG RtlGetFullPathName_U(PCWSTR Name, ULONG Size, PWSTR Buffer, '
+                + 'PWSTR *FilePart)',
             /** @param {number[]} args */
             handler: ([name, size, buffer, filePart])=>{
                 if (name === 0 || guest.wstr(wholeAddress(name), 2 * 2) === '')
@@ -418,21 +408,16 @@ export function createPathFunctions(host){
 
         ...(host.kernel32.GetCurrentDirectoryW && host.kernel32.SetCurrentDirectoryW
             ? {
-                /**
-                 * ULONG RtlGetCurrentDirectory_U(ULONG Size, PWSTR Buffer)
-                 *
-                 * GetCurrentDirectoryW counted in bytes, as RtlGetFullPathName_U.
-                 */
+                /** GetCurrentDirectoryW counted in bytes, as RtlGetFullPathName_U. */
                 RtlGetCurrentDirectory_U: {
-                    argBytes: 8,
+                    sig: 'ULONG RtlGetCurrentDirectory_U(ULONG Size, PWSTR Buffer)',
                     /** @param {number[]} args */
                     handler: ([size, buffer])=>(host.kernel32.GetCurrentDirectoryW.handler(
                         [(size >>> 0) >>> 1, buffer]) >>> 0) * 2,
                 },
 
-                /** NTSTATUS RtlSetCurrentDirectory_U(PCUNICODE_STRING Path) */
                 RtlSetCurrentDirectory_U: {
-                    argBytes: 4,
+                    sig: 'NTSTATUS RtlSetCurrentDirectory_U(PCUNICODE_STRING Path)',
                     /** @param {number[]} args */
                     handler: ([path])=>{
                         const text = unicodeText(path);

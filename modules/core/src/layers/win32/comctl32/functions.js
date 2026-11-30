@@ -19,6 +19,7 @@ import { createPropertySheetFunctions } from './propsheet.js';
 import { createSubclassFunctions } from './subclass.js';
 import { UDM_SETBUDDY, UDM_SETPOS, UDM_SETRANGE, UPDOWN_CLASS } from './updown.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} ComctlHost
@@ -137,10 +138,18 @@ export function commonControlsFaces(host){
     const system = Object.fromEntries(Object.entries(table)
         .filter(([name])=>!VERSION_6_EXPORTS.includes(name)));
     return {
-        system: { ...system, DllGetVersion: dllGetVersion(host, VERSION_5),
-            RegisterClassNameW: registerClassName(host, CLASSES_5) },
-        assembly: { ...table, DllGetVersion: dllGetVersion(host, VERSION_6),
-            RegisterClassNameW: registerClassName(host, CLASSES_6) },
+        system: { ...system, DllGetVersion: signed(
+            'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
+            dllGetVersion(host, VERSION_5)),
+        RegisterClassNameW: signed(
+            'BOOL RegisterClassNameW(LPCWSTR className)',
+            registerClassName(host, CLASSES_5)) },
+        assembly: { ...table, DllGetVersion: signed(
+            'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
+            dllGetVersion(host, VERSION_6)),
+        RegisterClassNameW: signed(
+            'BOOL RegisterClassNameW(LPCWSTR className)',
+            registerClassName(host, CLASSES_6)) },
     };
 }
 
@@ -154,26 +163,22 @@ export function createComctlFunctions(host){
     return {
         ...createDataStructureFunctions(host),
         /**
-         * void InitCommonControls(void)
-         *
          * The older form, which registers every class at once and reports
          * nothing. Imported by ordinal 17 as often as by name.
          */
         InitCommonControls: {
-            argBytes: 0,
+            sig: 'void InitCommonControls(void)',
             handler: ()=>0,
         },
 
         /**
-         * BOOL InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce)
-         *
          * The structure names which control classes to register. There are no
          * common controls here to register, but the size check is what a caller
          * of the wrong vintage trips on, and reporting that honestly is better
          * than accepting a structure we did not understand.
          */
         InitCommonControlsEx: {
-            argBytes: 4,
+            sig: 'BOOL InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce)',
             /** @param {number[]} args */
             handler: ([controls])=>{
                 const size = guest.u32(controls);
@@ -182,8 +187,6 @@ export function createComctlFunctions(host){
         },
 
         /**
-         * BOOL _TrackMouseEvent(LPTRACKMOUSEEVENT lpEventTrack)
-         *
          * A request to be sent WM_MOUSELEAVE or WM_MOUSEHOVER later, which
          * is documented as TrackMouseEvent's where the system has one, and is
          * handed to user32's. Without user32 behind it the request is
@@ -192,7 +195,7 @@ export function createComctlFunctions(host){
          * worse of the two.
          */
         _TrackMouseEvent: {
-            argBytes: 4,
+            sig: 'BOOL _TrackMouseEvent(LPTRACKMOUSEEVENT lpEventTrack)',
             /** @param {number[]} args */
             handler: ([track])=>{
                 if (host.trackMouseEvent)
@@ -205,15 +208,13 @@ export function createComctlFunctions(host){
         },
 
         /**
-         * HWND CreateUpDownControl(DWORD dwStyle, int x, int y, int cx, int cy,
-         *     HWND hParent, int nID, HINSTANCE hInst, HWND hBuddy, int nUpper,
-         *     int nLower, int nPos)
-         *
          * An up-down control made and set up in one call: its buddy, its range
          * and its position, each as its message sets it.
          */
         CreateUpDownControl: {
-            argBytes: 48,
+            sig: 'HWND CreateUpDownControl(DWORD dwStyle, int x, int y, int cx, int cy, '
+                + 'HWND hParent, int nID, HINSTANCE hInst, HWND hBuddy, int nUpper, int nLower, '
+                + 'int nPos)',
             /** @param {number[]} args */
             handler: ([style, x, y, cx, cy, parent, id, instance, buddy, upper, lower, pos])=>{
                 const create = host.user32?.('CreateWindowExA');

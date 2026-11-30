@@ -61,12 +61,9 @@ export function createHandleTableFunctions(host){
     };
 
     return {
-        /**
-         * void RtlInitializeHandleTable(ULONG MaxHandleCount, ULONG HandleSize,
-         *                               PRTL_HANDLE_TABLE HandleTable)
-         */
         RtlInitializeHandleTable: {
-            argBytes: 12,
+            sig: 'void RtlInitializeHandleTable(ULONG MaxHandleCount, ULONG HandleSize, '
+                + 'PRTL_HANDLE_TABLE HandleTable)',
             /** @param {number[]} args */
             handler: ([count, size, handed])=>{
                 const table = wholeAddress(handed);
@@ -77,14 +74,11 @@ export function createHandleTableFunctions(host){
             },
         },
         /**
-         * PRTL_HANDLE RtlAllocateHandle(PRTL_HANDLE_TABLE, PULONG HandleIndex)
-         *
          * A freed record first, else the next never given out; NULL where the
          * table is full or there is no memory for it.
          */
         RtlAllocateHandle: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PRTL_HANDLE RtlAllocateHandle(PRTL_HANDLE_TABLE, PULONG HandleIndex)',
             /** @param {number[]} args */
             handler: ([given, index])=>{
                 const table = wholeAddress(given);
@@ -125,13 +119,9 @@ export function createHandleTableFunctions(host){
                 return record;
             },
         },
-        /**
-         * BOOLEAN RtlFreeHandle(PRTL_HANDLE_TABLE, PRTL_HANDLE Handle)
-         *
-         * A record not in use is refused; a freed one goes first on the free list.
-         */
+        /** A record not in use is refused; a freed one goes first on the free list. */
         RtlFreeHandle: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlFreeHandle(PRTL_HANDLE_TABLE, PRTL_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([handed, given])=>{
                 const table = wholeAddress(handed);
@@ -147,11 +137,8 @@ export function createHandleTableFunctions(host){
                 return 1;
             },
         },
-        /**
-         * BOOLEAN RtlIsValidHandle(PRTL_HANDLE_TABLE, PRTL_HANDLE Handle)
-         */
         RtlIsValidHandle: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlIsValidHandle(PRTL_HANDLE_TABLE, PRTL_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([handed, given])=>{
                 const table = wholeAddress(handed);
@@ -165,12 +152,9 @@ export function createHandleTableFunctions(host){
                 return inUseAt(table, (record - first) / size) === record ? 1 : 0;
             },
         },
-        /**
-         * BOOLEAN RtlIsValidIndexHandle(PRTL_HANDLE_TABLE, ULONG Index,
-         *                               PRTL_HANDLE *ValidHandle)
-         */
         RtlIsValidIndexHandle: {
-            argBytes: 12,
+            sig: 'BOOLEAN RtlIsValidIndexHandle(PRTL_HANDLE_TABLE, ULONG Index, '
+                + 'PRTL_HANDLE *ValidHandle)',
             /** @param {number[]} args */
             handler: ([table, index, out])=>{
                 const record = inUseAt(wholeAddress(table), index >>> 0);
@@ -182,9 +166,8 @@ export function createHandleTableFunctions(host){
                 return 1;
             },
         },
-        /** NTSTATUS RtlDestroyHandleTable(PRTL_HANDLE_TABLE) */
         RtlDestroyHandleTable: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlDestroyHandleTable(PRTL_HANDLE_TABLE)',
             /** @param {number[]} args */
             handler: ([handed])=>{
                 const table = wholeAddress(handed);

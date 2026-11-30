@@ -46,7 +46,7 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/common.mjs';
 import {
     ADDRESS_HANDLES, layoutOf, namesOf, pointersOf, resultOf,
@@ -223,6 +223,9 @@ function helperBody(text, name){
  * @param {string} text
  * @returns {{ name: string, line: number, problem: string | null, trusted: boolean }[]}
  */
+/** A spec that has its `sig` (an object that begins with it, or `signed(...)`). */
+const SIGNED_SPEC = /^\s*[\w$'"#]+\s*:\s*(?:signed(?:All)?\(|\{\s*sig\s*:)/;
+
 export function checkText(text){
     const found = [];
     const comment = /\/\*\*\s*(?:\r?\n\s*\*)?\s*(?:[A-Za-z_]\w*\s+)+?\**\s*(\w+(?:\/\w+)*)\s*\(/g;
@@ -256,6 +259,11 @@ export function checkText(text){
         }
         const next = text.indexOf('/**', end);
         const spec = text.slice(end + 2, next < 0 ? text.length : next);
+        // A spec that has its `sig` is declared by it: the bridge derives what a comment said.
+        if (SIGNED_SPEC.test(spec))
+        {
+            continue;
+        }
         // A spec a helper makes is the line right under the comment
         // (`Name: toBstr(20, ...)`, `...both('Name', ...)`): what it is told
         // of its wide arguments is passed to it, and read here.
@@ -325,7 +333,7 @@ export function checkText(text){
  *
  * @param {string} written  The return type as the comment writes it.
  * @param {string} name @param {string | undefined} declared
- * @returns {{ pointer: boolean, problem: string | null }}
+ * @returns {{ pointer: boolean, problem: string | null, result: string }}
  */
 function resultProblem(written, name, declared){
     const kind = ADDRESS_HANDLES.has(name) ? 'address' : resultOf(written);
@@ -334,7 +342,7 @@ function resultProblem(written, name, declared){
         ? `returns ${written.trim()}, an address, without returns: 'pointer'`
         : kind === 'value' && declared !== undefined
             ? `returns: '${declared}' over ${written.trim()}, which is no address` : null;
-    return { pointer, problem };
+    return { pointer, problem, result: written.trim() };
 }
 
 
@@ -357,7 +365,7 @@ function resultProblem(written, name, declared){
  * @param {string} text
  * @param {{ exported?: boolean }} [options]
  * @returns {{ name: string, key?: string, line: number, pointer: boolean,
- *     problem: string | null, params?: string | null }[]}
+ *     problem: string | null, params?: string | null, result: string }[]}
  */
 export function checkReturns(text, { exported = false } = {}){
     const found = [];
@@ -408,6 +416,11 @@ export function checkReturns(text, { exported = false } = {}){
         }
         const next = text.indexOf('/**', end);
         const spec = text.slice(end + 2, next < 0 ? text.length : next);
+        // A spec that has its `sig` is declared by it, whatever the comment says.
+        if (SIGNED_SPEC.test(spec))
+        {
+            continue;
+        }
         const helper = /^\s*(?:\w+\s*:|\.\.\.)\s*(?!async\b|function\b)(\w+)\(/.exec(spec)?.[1];
         // A spec named by a constant of the file (`malloc: allocator,`) is
         // that constant's object.
@@ -613,8 +626,8 @@ export function checkAddresses(text){
 
 /**
  * Each spec of `text` that declares no addresses of its own but whose
- * signature the table names (`pointer-arguments.js`, which `declareAddresses`
- * gives it), with the places its handler cuts back to a dword (`cutAddresses`):
+ * signature comment the table (the places the comments name, by function)
+ * names, with the places its handler cuts back to a dword (`cutAddresses`):
  * the bridge hands it those arguments whole as surely as a literal list. A COM
  * method (`invoke`, `name: '...'`), a hook and a call site are declared no
  * places by the table and are not read.
@@ -844,8 +857,24 @@ if (isMain(import.meta.url))
             }
         }
     }
-    const { POINTER_ARGUMENTS } = await import(pathToFileURL(join(ROOT, 'modules', 'core', 'src',
-        'layers', 'win32', 'common', 'pointer-arguments.js')).href);
+    // The places the signature comments left name, by function: what the comments say once
+    // read (a spec that has its `sig` is read by the bridge, not by this table).
+    /** @type {Map<string, string | null>} */
+    const named = new Map();
+    for (const file of sources(src))
+    {
+        for (const one of checkReturns(readFileSync(file, 'utf8'), { exported: true }))
+        {
+            const list = one.params == null ? null
+                : pointersOf(one.params, { addresses: true }).join(',');
+            for (const each of one.key ? [one.name, one.key] : [one.name])
+            {
+                named.set(each, named.has(each) && named.get(each) !== list ? null : list);
+            }
+        }
+    }
+    const POINTER_ARGUMENTS = Object.fromEntries([...named].filter(([, list])=>list !== null)
+        .map(([name, list])=>[name, list ? String(list).split(',').map(Number) : []]));
     /** @type {Set<string>} */
     const cutNow = new Set();
     for (const file of sources(src))

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNetworkFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -53,10 +54,10 @@ test('with no network, a drive is not a connection, in either form, and pops twe
     assert.equal(fns.WNetGetConnectionA.handler(), ERROR_NOT_CONNECTED);
     assert.equal(fns.WNetGetConnectionW.handler(), ERROR_NOT_CONNECTED);
     assert.deepEqual(errors, [ERROR_NOT_CONNECTED, ERROR_NOT_CONNECTED]);
-    assert.equal(fns.WNetGetConnectionA.argBytes, 12);
-    assert.equal(fns.WNetGetConnectionW.argBytes, 12);
+    assert.equal(argBytesOf(fns.WNetGetConnectionA), 12);
+    assert.equal(argBytesOf(fns.WNetGetConnectionW), 12);
     assert.equal(fns.WNetGetUserA.handler(), ERROR_NO_NETWORK);
-    assert.equal(fns.WNetGetUserA.argBytes, 12);
+    assert.equal(argBytesOf(fns.WNetGetUserA), 12);
 });
 
 test('the connections and the remembered ones open as lists that run out at once', ()=>{
@@ -85,11 +86,11 @@ test('the connections and the remembered ones open as lists that run out at once
                 'nor closes twice');
         }
     }
-    assert.equal(fns.WNetOpenEnumA.argBytes, 20);
-    assert.equal(fns.WNetOpenEnumW.argBytes, 20);
-    assert.equal(fns.WNetEnumResourceA.argBytes, 16);
-    assert.equal(fns.WNetEnumResourceW.argBytes, 16);
-    assert.equal(fns.WNetCloseEnum.argBytes, 4);
+    assert.equal(argBytesOf(fns.WNetOpenEnumA), 20);
+    assert.equal(argBytesOf(fns.WNetOpenEnumW), 20);
+    assert.equal(argBytesOf(fns.WNetEnumResourceA), 16);
+    assert.equal(argBytesOf(fns.WNetEnumResourceW), 16);
+    assert.equal(argBytesOf(fns.WNetCloseEnum), 4);
 });
 
 test('two open enumerations are two handles, and a closed one is not handed out again', ()=>{
@@ -160,7 +161,7 @@ test('a local path has no network name at either level, and nothing is written f
         assert.equal(call.handler([PATH, 3, BUFFER, SIZE]), ERROR_INVALID_LEVEL);
         assert.equal(call.handler([0, UNIVERSAL_NAME_INFO_LEVEL, BUFFER, SIZE]),
             ERROR_INVALID_ADDRESS, 'no path');
-        assert.equal(call.argBytes, 16);
+        assert.equal(argBytesOf(call), 16);
     }
     assert.equal(errors.at(-1), ERROR_INVALID_ADDRESS, 'the last error is the answer too');
     assert.ok(bytes.subarray(BUFFER, BUFFER + 0x100).every(byte=>byte === 0));
@@ -182,9 +183,9 @@ test('with no provider, no connection is made, cancelled or restored, and no dia
     for (const [name, argBytes, args, expected] of cases)
     {
         const { errors, fns } = setup();
-        const entry = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
+        const entry = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
             fns)[name];
-        assert.equal(entry.argBytes, argBytes, name);
+        assert.equal(argBytesOf(entry), argBytes, name);
         assert.equal(entry.handler(args), expected, name);
         assert.deepEqual(errors, [expected], `${name}: the last error too`);
     }

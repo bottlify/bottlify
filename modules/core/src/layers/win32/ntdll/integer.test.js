@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createIntegerFunctions, INTEGER_CODE } from './integer.js';
 import { KEPT, random, runCode } from '../../../../scripts/guest-code/equivalence.mjs';
+import { argBytesOf } from '../../../system/signature.js';
 
 function fakeHost(){
     /** @type {Record<string, number>} */
@@ -114,7 +115,7 @@ test('each helper pops both operands, sixteen bytes of them', ()=>{
 
     for (const name of ['_allmul', '_alldiv', '_allrem', '_aulldiv', '_aullrem'])
     {
-        assert.equal(fns[/** @type {keyof typeof fns} */ (name)].argBytes, 16, name);
+        assert.equal(argBytesOf(fns[/** @type {keyof typeof fns} */ (name)]), 16, name);
     }
 });
 
@@ -231,7 +232,7 @@ test('each export is its code; the shifts pop nothing, the rest their sixteen by
     for (const [name, code] of Object.entries(INTEGER_CODE))
     {
         assert.equal(fns[name].code(), code, name);
-        assert.equal(fns[name].argBytes, name.includes('sh') ? 0 : 16, name);
+        assert.equal(argBytesOf(fns[name]), name.includes('sh') ? 0 : 16, name);
     }
     for (const name of ['_allshl', '_allshr', '_aullshr'])
     {

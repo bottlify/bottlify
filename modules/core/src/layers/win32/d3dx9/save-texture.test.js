@@ -10,6 +10,7 @@ import { createTextureSaver, writeBmp, writeDds } from './save-texture.js';
 import { deviceRig } from './device.fixture.js';
 import { readImage } from './images.js';
 import { FMT } from './pixels.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const E_NOTIMPL = 0x80004001;
@@ -137,7 +138,7 @@ test('a surface is saved as one level: its rectangle, or all of it, read through
     async()=>{
         const { r, saver, texture, written, given, name } = setup();
         const [top] = r.objects.get(texture).surfaces;
-        assert.equal(saver.D3DXSaveSurfaceToFileA.argBytes, 20);
+        assert.equal(argBytesOf(saver.D3DXSaveSurfaceToFileA), 20);
         assert.equal(await r.call(saver.D3DXSaveSurfaceToFileA, [name, IFF_DDS, top, 0, 0]), 0);
         const whole = readImage(/** @type {Uint8Array} */ (written.get('shot.dds')));
         assert.deepEqual([whole.width, whole.height, whole.mipLevels], [4, 2, 1]);

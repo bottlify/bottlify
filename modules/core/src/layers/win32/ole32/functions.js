@@ -53,6 +53,7 @@ import {
     SIGNATURE as OBJREF_SIGNATURE, decodeObjref, encodeCustomHeader, encodeObjref,
 } from './objref.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** HRESULTs this file produces. */
 const S_OK = 0x00000000;
@@ -2935,30 +2936,26 @@ export function createOleFunctions(host){
             allocateBstr: bytes=>host.strings?.allocate?.(bytes) ?? 0 });
 
     const functions = {
-        /** HRESULT CoInitialize(LPVOID pvReserved) */
         CoInitialize: {
-            argBytes: 4,
+            sig: 'HRESULT CoInitialize(LPVOID pvReserved)',
             // Documented as equivalent to CoInitializeEx with
             // COINIT_APARTMENTTHREADED, which is what makes the two nest together.
             handler: ()=>spiedEnter(COINIT_APARTMENTTHREADED),
         },
 
-        /** HRESULT CoInitializeEx(LPVOID pvReserved, DWORD dwCoInit) */
         CoInitializeEx: {
-            argBytes: 8,
+            sig: 'HRESULT CoInitializeEx(LPVOID pvReserved, DWORD dwCoInit)',
             /** @param {number[]} args */
             handler: ([, mode])=>spiedEnter(mode >>> 0),
         },
 
         /**
-         * HRESULT CoIncrementMTAUsage(CO_MTA_USAGE_COOKIE *pCookie)
-         *
          * Keeps the multithreaded apartment open with no thread in it, so a
          * thread that entered none is in it implicitly; the cookie is what
          * CoDecrementMTAUsage takes back.
          */
         CoIncrementMTAUsage: {
-            argBytes: 4,
+            sig: 'HRESULT CoIncrementMTAUsage(CO_MTA_USAGE_COOKIE *pCookie)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
                 if (wholeAddress(cookie) === 0 || !host.registry?.mtaUsage)
@@ -2971,9 +2968,8 @@ export function createOleFunctions(host){
             },
         },
 
-        /** HRESULT CoDecrementMTAUsage(CO_MTA_USAGE_COOKIE cookie) */
         CoDecrementMTAUsage: {
-            argBytes: 4,
+            sig: 'HRESULT CoDecrementMTAUsage(CO_MTA_USAGE_COOKIE cookie)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
                 if ((cookie >>> 0) === 0 || !host.registry?.mtaUsage?.users)
@@ -2987,8 +2983,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetApartmentType(APTTYPE *pAptType, APTTYPEQUALIFIER *pAptQualifier)
-         *
          * The apartment the calling thread is in: the main single-threaded
          * one, another single-threaded one, the multithreaded one -- entered,
          * or implicitly while another thread is in it -- or none, which is
@@ -2996,7 +2990,7 @@ export function createOleFunctions(host){
          * required, and a call missing one writes nothing.
          */
         CoGetApartmentType: {
-            argBytes: 8,
+            sig: 'HRESULT CoGetApartmentType(APTTYPE *pAptType, APTTYPEQUALIFIER *pAptQualifier)',
             /** @param {number[]} args */
             handler: ([type, qualifier])=>{
                 if (wholeAddress(type) === 0 || wholeAddress(qualifier) === 0)
@@ -3011,14 +3005,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetCurrentLogicalThreadId(GUID *pguid)
-         *
          * A GUID naming the calling thread's logical thread, the same one
          * every time that thread asks and another for any other thread; never
          * GUID_NULL. Its last word is the thread's id, which makes it its own.
          */
         CoGetCurrentLogicalThreadId: {
-            argBytes: 4,
+            sig: 'HRESULT CoGetCurrentLogicalThreadId(GUID *pguid)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -3031,15 +3023,13 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetObjectContext(REFIID riid, LPVOID *ppv)
-         *
          * The context the calling thread is in, as `riid`, with a count: its
          * apartment's, one object answering as IObjContext, IContext,
          * IComThreadingInfo and IContextCallback, the same every time. Outside
          * any apartment, CO_E_NOTINITIALIZED with the pointer cleared.
          */
         CoGetObjectContext: {
-            argBytes: 8,
+            sig: 'HRESULT CoGetObjectContext(REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([iid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -3058,14 +3048,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetContextToken(ULONG_PTR *pToken)
-         *
          * The calling thread's context as a token: its IObjContext pointer,
          * with no count taken -- the apartment holds it. Nothing is written
          * outside any apartment.
          */
         CoGetContextToken: {
-            argBytes: 4,
+            sig: 'HRESULT CoGetContextToken(ULONG_PTR *pToken)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const context = currentContext();
@@ -3090,8 +3078,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetDefaultContext(APTTYPE aptType, REFIID riid, LPVOID *ppv)
-         *
          * The default context of an apartment type, as `riid`: the calling
          * thread's own for APTTYPE_CURRENT or the type it is in, the
          * multithreaded apartment's while it exists. A single-threaded
@@ -3099,7 +3085,7 @@ export function createOleFunctions(host){
          * the type does not say (roadmap/decisions.md, A32).
          */
         CoGetDefaultContext: {
-            argBytes: 12,
+            sig: 'HRESULT CoGetDefaultContext(APTTYPE aptType, REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([type, iid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -3133,10 +3119,7 @@ export function createOleFunctions(host){
             },
         },
 
-        /** void CoUninitialize(void) */
         /**
-         * void CoFreeUnusedLibraries(void)
-         *
          * A hint that any in-process server with no objects left may be
          * unloaded. Nothing here is unloaded ever -- an address handed out
          * earlier has to keep working -- so the honest answer is to accept the
@@ -3144,58 +3127,51 @@ export function createOleFunctions(host){
          * every server says it is still needed.
          */
         /**
-         * HRESULT CoSetProxyBlanket(IUnknown *pProxy, DWORD dwAuthnSvc,
-         *     DWORD dwAuthzSvc, OLECHAR *pServerPrincName, DWORD dwAuthnLevel,
-         *     DWORD dwImpLevel, RPC_AUTH_IDENTITY_HANDLE pAuthInfo, DWORD dwCapabilities)
-         * HRESULT CoInitializeSecurity(PSECURITY_DESCRIPTOR pSecDesc, LONG cAuthSvc,
-         *     SOLE_AUTHENTICATION_SERVICE *asAuthSvc, void *pReserved1, DWORD dwAuthnLevel,
-         *     DWORD dwImpLevel, void *pAuthList, DWORD dwCapabilities, void *pReserved3)
-         *
          * Security for calls that cross a process. Every object here lives in
          * the caller's process, so there is nothing to secure, and a program
          * that sets a blanket on the WMI services it was handed goes on to
          * use them only if this succeeds.
          */
         CoSetProxyBlanket: {
-            argBytes: 32,
+            sig: 'HRESULT CoSetProxyBlanket(IUnknown *pProxy, DWORD dwAuthnSvc, '
+                + 'DWORD dwAuthzSvc, OLECHAR *pServerPrincName, DWORD dwAuthnLevel, '
+                + 'DWORD dwImpLevel, RPC_AUTH_IDENTITY_HANDLE pAuthInfo, DWORD dwCapabilities)',
             handler: ()=>0,
         },
         CoInitializeSecurity: {
-            argBytes: 36,
+            sig: 'HRESULT CoInitializeSecurity(PSECURITY_DESCRIPTOR pSecDesc, LONG cAuthSvc, '
+                + 'SOLE_AUTHENTICATION_SERVICE *asAuthSvc, void *pReserved1, DWORD dwAuthnLevel, '
+                + 'DWORD dwImpLevel, void *pAuthList, DWORD dwCapabilities, void *pReserved3)',
             handler: ()=>0,
         },
 
         CoFreeUnusedLibraries: {
-            argBytes: 0,
+            sig: 'void CoFreeUnusedLibraries(void)',
             handler: ()=>0,
         },
 
         /**
-         * void CoFreeAllLibraries(void): a library COM loaded stays mapped for
+         * A library COM loaded stays mapped for
          * the process here, as CoFreeUnusedLibraries leaves it.
          */
         CoFreeAllLibraries: {
-            argBytes: 0,
+            sig: 'void CoFreeAllLibraries(void)',
             handler: ()=>0,
         },
 
         /**
-         * HINSTANCE CoLoadLibrary(LPOLESTR lpszLibName, BOOL bAutoFree)
-         * void CoFreeLibrary(HINSTANCE hInst)
-         *
          * LoadLibrary and FreeLibrary under COM's names, and the same
          * mapping: an address this hands out is one GetProcAddress accepts.
          * The auto-free flag only says whether CoFreeUnusedLibraries may
          * unload the library later, and nothing here ever does.
          */
         CoLoadLibrary: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'HINSTANCE CoLoadLibrary(LPOLESTR lpszLibName, BOOL bAutoFree)',
             /** @param {number[]} args */
             handler: ([name])=>host.libraries?.load(wholeAddress(name)) ?? 0,
         },
         CoFreeLibrary: {
-            argBytes: 4,
+            sig: 'void CoFreeLibrary(HINSTANCE hInst)',
             /** @param {number[]} args */
             handler: ([module])=>{
                 host.libraries?.free(wholeAddress(module));
@@ -3204,19 +3180,18 @@ export function createOleFunctions(host){
         },
 
         CoUninitialize: {
-            argBytes: 0,
+            sig: 'void CoUninitialize(void)',
             handler: ()=>spiedLeave(),
         },
 
         /**
-         * HRESULT CoRegisterInitializeSpy(IInitializeSpy *pSpy, ULARGE_INTEGER *puliCookie)
-         *
          * A spy on the calling thread's CoInitializeEx and CoUninitialize,
          * held by its IInitializeSpy; the cookie is the spy's slot and the
          * thread's id.
          */
         CoRegisterInitializeSpy: {
-            argBytes: 8,
+            sig: 'HRESULT CoRegisterInitializeSpy(IInitializeSpy *pSpy, '
+                + 'ULARGE_INTEGER *puliCookie)',
             /** @param {number[]} args */
             handler: async([spy, cookie])=>{
                 if (wholeAddress(spy) === 0 || wholeAddress(cookie) === 0)
@@ -3240,14 +3215,9 @@ export function createOleFunctions(host){
             },
         },
 
-        /**
-         * HRESULT CoRevokeInitializeSpy(ULARGE_INTEGER uliCookie)
-         *
-         * Only on the thread that registered it, and once.
-         */
+        /** Only on the thread that registered it, and once. */
         CoRevokeInitializeSpy: {
-            argBytes: 8,
-            quadwords: [0],
+            sig: 'HRESULT CoRevokeInitializeSpy(ULARGE_INTEGER uliCookie)',
             /** @param {number[]} args */
             handler: ([slot, owner])=>{
                 const thread = host.currentThread();
@@ -3263,15 +3233,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoRegisterMallocSpy(LPMALLOCSPY pMallocSpy)
-         * HRESULT CoRevokeMallocSpy(void)
-         *
          * One spy for the process, held by its IMallocSpy until revoked.
          * The task allocator's blocks do not pass through it: the allocator
          * is ours and keeps no header a spy could grow, which is said once.
          */
         CoRegisterMallocSpy: {
-            argBytes: 4,
+            sig: 'HRESULT CoRegisterMallocSpy(LPMALLOCSPY pMallocSpy)',
             /** @param {number[]} args */
             handler: async([spy])=>{
                 if (wholeAddress(spy) === 0)
@@ -3296,7 +3263,7 @@ export function createOleFunctions(host){
         },
 
         CoRevokeMallocSpy: {
-            argBytes: 0,
+            sig: 'HRESULT CoRevokeMallocSpy(void)',
             handler: ()=>{
                 const spy = mallocSpy;
                 if (spy === 0)
@@ -3309,7 +3276,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT OleInitialize(LPVOID pvReserved)
          * void OleUninitialize(void)
          *
          * The apartment calls under another name: OleInitialize is documented
@@ -3318,7 +3284,7 @@ export function createOleFunctions(host){
          * below. It nests with the Co* pair, so one leave serves either.
          */
         OleInitialize: {
-            argBytes: 4,
+            sig: 'HRESULT OleInitialize(LPVOID pvReserved)',
             handler: ()=>{
                 const thread = host.currentThread();
                 return andThen(spiedEnter(COINIT_APARTMENTTHREADED), (/** @type {number} */ answer)=>{
@@ -3336,8 +3302,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
-         *
          * The window accepts drops, and the target is kept with a reference
          * of its own until RevokeDragDrop, and is the window's
          * "OleDropTargetInterface" property meanwhile. Nothing ever drags
@@ -3345,7 +3309,7 @@ export function createOleFunctions(host){
          * desktop where nobody drags anything.
          */
         RegisterDragDrop: {
-            argBytes: 8,
+            sig: 'HRESULT RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)',
             /** @param {number[]} args */
             handler: ([window, target])=>{
                 if (wholeAddress(target) === 0)
@@ -3376,9 +3340,8 @@ export function createOleFunctions(host){
             },
         },
 
-        /** HRESULT RevokeDragDrop(HWND hwnd) */
         RevokeDragDrop: {
-            argBytes: 4,
+            sig: 'HRESULT RevokeDragDrop(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([window])=>{
                 const target = dropTargets.get(window >>> 0);
@@ -3402,13 +3365,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * void OleUninitialize(void)
-         *
          * The last one of a thread takes its data object off the clipboard
          * as OleFlushClipboard does, then leaves the apartment.
          */
         OleUninitialize: {
-            argBytes: 0,
+            sig: 'void OleUninitialize(void)',
             handler: ()=>{
                 const thread = host.currentThread();
                 const apartment = thread?.ole32;
@@ -3425,9 +3386,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoRegisterMessageFilter(LPMESSAGEFILTER lpMessageFilter,
-         *   LPMESSAGEFILTER *lplpMessageFilter)
-         *
          * A single-threaded apartment's filter, kept with a reference and the
          * one it replaces handed back to the caller, or let go of when the
          * caller asked not to have it; a thread in the multithreaded
@@ -3436,7 +3394,8 @@ export function createOleFunctions(host){
          * messages arrive.
          */
         CoRegisterMessageFilter: {
-            argBytes: 8,
+            sig: 'HRESULT CoRegisterMessageFilter(LPMESSAGEFILTER lpMessageFilter, '
+                + 'LPMESSAGEFILTER *lplpMessageFilter)',
             /** @param {number[]} args */
             handler: ([filter, previous])=>{
                 const apartment = host.currentThread()?.ole32;
@@ -3459,16 +3418,14 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT OleSetMenuDescriptor(HOLEMENU holemenu, HWND hwndFrame,
-         *   HWND hwndActiveObject, LPOLEINPLACEFRAME lpFrame,
-         *   LPOLEINPLACEACTIVEOBJECT lpActiveObj)
-         *
          * No object is ever active in place here, so there are no menu
          * messages to send one: a NULL descriptor -- taking the dispatching
          * off a frame -- has nothing to undo, and a composite menu is told so.
          */
         OleSetMenuDescriptor: {
-            argBytes: 20,
+            sig: 'HRESULT OleSetMenuDescriptor(HOLEMENU holemenu, HWND hwndFrame, '
+                + 'HWND hwndActiveObject, LPOLEINPLACEFRAME lpFrame, '
+                + 'LPOLEINPLACEACTIVEOBJECT lpActiveObj)',
             /** @param {number[]} args */
             handler: ([holemenu, frame])=>{
                 if ((holemenu >>> 0) === 0)
@@ -3486,9 +3443,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter,
-         *   DWORD dwClsContext, REFIID riid, LPVOID *ppv)
-         *
          * A class built in here is in-process whatever dwClsContext says: a
          * program asking for CLSCTX_LOCAL_SERVER gets the same object rather
          * than a failure it has no fallback for. A class whose server is an
@@ -3496,14 +3450,12 @@ export function createOleFunctions(host){
          * process serves it yet, and the caller holds a proxy (`remote.js`).
          */
         CoCreateInstance: {
-            argBytes: 20,
+            sig: 'HRESULT CoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter, '
+                + 'DWORD dwClsContext, REFIID riid, LPVOID *ppv)',
             handler: coCreateInstance,
         },
 
         /**
-         * HRESULT CoCreateInstanceEx(REFCLSID rclsid, IUnknown *punkOuter,
-         *   DWORD dwClsCtx, COSERVERINFO *pServerInfo, DWORD dwCount, MULTI_QI *pResults)
-         *
          * The object is made as CoCreateInstance makes it, asked for the
          * first interface of the array, and then for each of the rest, every
          * entry told its own answer: S_OK when all were found,
@@ -3512,7 +3464,8 @@ export function createOleFunctions(host){
          * other.
          */
         CoCreateInstanceEx: {
-            argBytes: 24,
+            sig: 'HRESULT CoCreateInstanceEx(REFCLSID rclsid, IUnknown *punkOuter, '
+                + 'DWORD dwClsCtx, COSERVERINFO *pServerInfo, DWORD dwCount, MULTI_QI *pResults)',
             /** @param {number[]} args */
             handler: ([classId, outer, context, server, count, results])=>{
                 if ((count >>> 0) === 0 || wholeAddress(results) === 0)
@@ -3570,15 +3523,13 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetClassObject(REFCLSID rclsid, DWORD dwClsContext,
-         *   COSERVERINFO *pServerInfo, REFIID riid, LPVOID *ppv)
-         *
          * The class object itself: one the program registered, a class
          * factory of our own over a class built in here, or what the class's
          * InprocServer32 exports.
          */
         CoGetClassObject: {
-            argBytes: 20,
+            sig: 'HRESULT CoGetClassObject(REFCLSID rclsid, DWORD dwClsContext, '
+                + 'COSERVERINFO *pServerInfo, REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([classId, context, , interfaceId, ppv])=>{
                 const out = wholeAddress(ppv);
@@ -3646,16 +3597,14 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoRegisterClassObject(REFCLSID rclsid, LPUNKNOWN pUnk,
-         *   DWORD dwClsContext, DWORD flags, LPDWORD lpdwRegister)
-         *
          * A program's own class object, found by CoCreateInstance and
          * CoGetClassObject before anything the registry names -- how a
          * program serves its own classes to itself and to the components it
          * hosts. The registration holds a reference until it is revoked.
          */
         CoRegisterClassObject: {
-            argBytes: 20,
+            sig: 'HRESULT CoRegisterClassObject(REFCLSID rclsid, LPUNKNOWN pUnk, '
+                + 'DWORD dwClsContext, DWORD flags, LPDWORD lpdwRegister)',
             /** @param {number[]} args */
             handler: ([classId, object, context, flags, cookieOut])=>{
                 const thread = host.currentThread();
@@ -3682,9 +3631,8 @@ export function createOleFunctions(host){
             },
         },
 
-        /** HRESULT CoRevokeClassObject(DWORD dwRegister) */
         CoRevokeClassObject: {
-            argBytes: 4,
+            sig: 'HRESULT CoRevokeClassObject(DWORD dwRegister)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
                 const released = revoke(cookie >>> 0, host.callerThread?.());
@@ -3693,13 +3641,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoResumeClassObjects(void)
-         *
          * What a server registered with REGCLS_SUSPENDED becomes visible to
          * other processes, all at once.
          */
         CoResumeClassObjects: {
-            argBytes: 0,
+            sig: 'HRESULT CoResumeClassObjects(void)',
             handler: ()=>{
                 remote()?.resume();
                 return S_OK;
@@ -3707,14 +3653,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoSuspendClassObjects(void)
-         *
          * This process's registrations stay, and no new client is handed one
          * until CoResumeClassObjects: what a server does as it starts to shut
          * down, so a client arriving late starts another.
          */
         CoSuspendClassObjects: {
-            argBytes: 0,
+            sig: 'HRESULT CoSuspendClassObjects(void)',
             handler: ()=>{
                 remote()?.suspend();
                 return S_OK;
@@ -3722,20 +3666,17 @@ export function createOleFunctions(host){
         },
 
         /**
-         * ULONG CoAddRefServerProcess(void)
-         * ULONG CoReleaseServerProcess(void)
-         *
          * The server's own count of what keeps it running, across its
          * objects and locks; the release that brings it to zero suspends its
          * class objects, as the documentation says COM does, so no client is
          * handed one while the server goes.
          */
         CoAddRefServerProcess: {
-            argBytes: 0,
+            sig: 'ULONG CoAddRefServerProcess(void)',
             handler: ()=>++serverProcessRefs >>> 0,
         },
         CoReleaseServerProcess: {
-            argBytes: 0,
+            sig: 'ULONG CoReleaseServerProcess(void)',
             handler: ()=>{
                 serverProcessRefs = Math.max(0, serverProcessRefs - 1);
                 if (serverProcessRefs === 0)
@@ -3747,14 +3688,13 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoLockObjectExternal(LPUNKNOWN pUnk, BOOL fLock, BOOL fLastUnlockReleases)
-         *
          * A hold on an object as another process's is: it stays exported
          * while nobody holds it from afar. Unlocking an object that was never
          * exported does nothing, and says nothing, as Windows does.
          */
         CoLockObjectExternal: {
-            argBytes: 12,
+            sig: 'HRESULT CoLockObjectExternal(LPUNKNOWN pUnk, BOOL fLock, '
+                + 'BOOL fLastUnlockReleases)',
             /** @param {number[]} args */
             handler: ([object, lock, lastUnlockReleases])=>{
                 if (!inApartment(host.currentThread()))
@@ -3775,14 +3715,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoDisconnectObject(LPUNKNOWN pUnk, DWORD dwReserved)
-         *
          * Every other process's hold on the object goes at once, and their
          * proxies answer RPC_E_DISCONNECTED from then on. An object that
          * marshals itself is asked to, through IMarshal::DisconnectObject.
          */
         CoDisconnectObject: {
-            argBytes: 8,
+            sig: 'HRESULT CoDisconnectObject(LPUNKNOWN pUnk, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([object, reserved])=>{
                 if (wholeAddress(object) === 0)
@@ -3810,25 +3748,21 @@ export function createOleFunctions(host){
         },
 
         /**
-         * BOOL CoIsHandlerConnected(LPUNKNOWN pUnk)
-         *
          * Whether an in-process handler's object is connected to its server:
          * no handler is ever made here, and an object that is not one is
          * taken as connected, as Windows takes it.
          */
         CoIsHandlerConnected: {
-            argBytes: 4,
+            sig: 'BOOL CoIsHandlerConnected(LPUNKNOWN pUnk)',
             handler: ()=>1,
         },
 
         /**
-         * DWORD CoGetCurrentProcess(void)
-         *
          * A number unique to the calling thread among every thread of the
          * run's processes, which COM numbers on first asking.
          */
         CoGetCurrentProcess: {
-            argBytes: 0,
+            sig: 'DWORD CoGetCurrentProcess(void)',
             handler: ()=>{
                 const thread = /** @type {any} */ (host.currentThread());
                 if (!thread)
@@ -3841,13 +3775,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetCallContext(REFIID riid, void **ppInterface)
-         *
          * The call another process made that this thread is running, as an
          * IServerSecurity: outside of one, RPC_E_CALL_COMPLETE.
          */
         CoGetCallContext: {
-            argBytes: 8,
+            sig: 'HRESULT CoGetCallContext(REFIID riid, void **ppInterface)',
             /** @param {number[]} args */
             handler: ([iid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -3876,26 +3808,22 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoImpersonateClient(void)
-         * HRESULT CoRevertToSelf(void)
-         * HRESULT CoQueryClientBlanket(DWORD *pAuthnSvc, DWORD *pAuthzSvc,
-         *     OLECHAR **pServerPrincName, DWORD *pAuthnLevel, DWORD *pImpLevel,
-         *     RPC_AUTHZ_HANDLE *pPrivs, DWORD *pCapabilities)
-         *
          * The calling client's security, inside a call another process made:
          * one user, so impersonating it changes nothing, and the blanket is
          * the one every local call has.
          */
         CoImpersonateClient: {
-            argBytes: 0,
+            sig: 'HRESULT CoImpersonateClient(void)',
             handler: ()=>(remote()?.serving() ? S_OK : RPC_E_CALL_COMPLETE),
         },
         CoRevertToSelf: {
-            argBytes: 0,
+            sig: 'HRESULT CoRevertToSelf(void)',
             handler: ()=>(remote()?.serving() ? S_OK : RPC_E_CALL_COMPLETE),
         },
         CoQueryClientBlanket: {
-            argBytes: 28,
+            sig: 'HRESULT CoQueryClientBlanket(DWORD *pAuthnSvc, DWORD *pAuthzSvc, '
+                + 'OLECHAR **pServerPrincName, DWORD *pAuthnLevel, DWORD *pImpLevel, '
+                + 'RPC_AUTHZ_HANDLE *pPrivs, DWORD *pCapabilities)',
             /** @param {number[]} args */
             handler: ([authn, authz, principal, level, impersonation, privileges, capabilities])=>{
                 if (!remote()?.serving())
@@ -3909,11 +3837,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoQueryProxyBlanket(IUnknown *pProxy, DWORD *pwAuthnSvc,
-         *     DWORD *pAuthzSvc, OLECHAR **pServerPrincName, DWORD *pAuthnLevel,
-         *     DWORD *pImpLevel, RPC_AUTH_IDENTITY_HANDLE *pAuthInfo, DWORD *pCapabilites)
-         * HRESULT CoCopyProxy(IUnknown *pProxy, IUnknown **ppCopy)
-         *
          * What a proxy to another process's object authenticates with, and a
          * copy of it to set another blanket on: an object that is no proxy has
          * no blanket, and is E_NOINTERFACE, as its missing IClientSecurity is.
@@ -3921,7 +3844,9 @@ export function createOleFunctions(host){
          * same one here, so nothing tells the two apart but their address.
          */
         CoQueryProxyBlanket: {
-            argBytes: 32,
+            sig: 'HRESULT CoQueryProxyBlanket(IUnknown *pProxy, DWORD *pwAuthnSvc, '
+                + 'DWORD *pAuthzSvc, OLECHAR **pServerPrincName, DWORD *pAuthnLevel, '
+                + 'DWORD *pImpLevel, RPC_AUTH_IDENTITY_HANDLE *pAuthInfo, DWORD *pCapabilites)',
             /** @param {number[]} args */
             handler: ([proxy, ...outs])=>{
                 if (!remote()?.isProxy(wholeAddress(proxy)))
@@ -3933,7 +3858,7 @@ export function createOleFunctions(host){
             },
         },
         CoCopyProxy: {
-            argBytes: 8,
+            sig: 'HRESULT CoCopyProxy(IUnknown *pProxy, IUnknown **ppCopy)',
             /** @param {number[]} args */
             handler: ([proxy, out])=>{
                 if (wholeAddress(out) === 0)
@@ -3953,14 +3878,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetCallerTID(LPDWORD lpdwTID)
-         *
          * Which thread of which process made the call being run: what crosses
          * from another process carries no thread, so this is not answered,
          * as Wine does not answer it either.
          */
         CoGetCallerTID: {
-            argBytes: 4,
+            sig: 'HRESULT CoGetCallerTID(LPDWORD lpdwTID)',
             handler: ()=>{
                 host.divergence?.('CoGetCallerTID', 'the calling thread is not known');
                 return E_NOTIMPL;
@@ -3968,14 +3891,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoEnableCallCancellation(LPVOID pReserved)
-         * HRESULT CoDisableCallCancellation(LPVOID pReserved)
-         *
          * Counted per thread; a disable with nothing enabled is
          * CO_E_CANCEL_DISABLED. A call here is never cancelled either way.
          */
         CoEnableCallCancellation: {
-            argBytes: 4,
+            sig: 'HRESULT CoEnableCallCancellation(LPVOID pReserved)',
             handler: ()=>{
                 const thread = /** @type {any} */ (host.currentThread());
                 if (thread)
@@ -3986,7 +3906,7 @@ export function createOleFunctions(host){
             },
         },
         CoDisableCallCancellation: {
-            argBytes: 4,
+            sig: 'HRESULT CoDisableCallCancellation(LPVOID pReserved)',
             handler: ()=>{
                 const thread = /** @type {any} */ (host.currentThread());
                 if (!thread?.comCancel)
@@ -3999,14 +3919,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoRegisterChannelHook(REFGUID ExtensionUuid, IChannelHook *pChannelHook)
-         *
          * A hook on every call's channel, to carry data of its own with it.
          * Taken and kept; nothing calls it, since a call between processes
          * here carries no extensions.
          */
         CoRegisterChannelHook: {
-            argBytes: 8,
+            sig: 'HRESULT CoRegisterChannelHook(REFGUID ExtensionUuid, IChannelHook *pChannelHook)',
             /** @param {number[]} args */
             handler: ([extension, hook])=>{
                 if (guidAt(extension) === null || wholeAddress(hook) === 0)
@@ -4021,14 +3939,9 @@ export function createOleFunctions(host){
             },
         },
 
-        /**
-         * HRESULT CoMarshalHresult(LPSTREAM pstm, HRESULT hresult)
-         * HRESULT CoUnmarshalHresult(LPSTREAM pstm, HRESULT *phresult)
-         *
-         * An HRESULT through a stream: its four bytes, little-endian.
-         */
+        /** An HRESULT through a stream: its four bytes, little-endian. */
         CoMarshalHresult: {
-            argBytes: 8,
+            sig: 'HRESULT CoMarshalHresult(LPSTREAM pstm, HRESULT hresult)',
             /** @param {number[]} args */
             handler: ([stream, hresult])=>{
                 const thread = host.callerThread?.();
@@ -4046,7 +3959,7 @@ export function createOleFunctions(host){
             },
         },
         CoUnmarshalHresult: {
-            argBytes: 8,
+            sig: 'HRESULT CoUnmarshalHresult(LPSTREAM pstm, HRESULT *phresult)',
             /** @param {number[]} args */
             handler: ([stream, out])=>{
                 const thread = host.callerThread?.();
@@ -4068,9 +3981,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoWaitForMultipleHandles(DWORD dwFlags, DWORD dwTimeout,
-         *     ULONG cHandles, LPHANDLE pHandles, LPDWORD lpdwindex)
-         *
          * A wait that goes on serving the thread's apartment: in a
          * single-threaded one the thread's messages are dispatched while it
          * waits -- which is how a call from another process reaches an
@@ -4080,7 +3990,8 @@ export function createOleFunctions(host){
          * alertable wait is not alertable here.
          */
         CoWaitForMultipleHandles: {
-            argBytes: 20,
+            sig: 'HRESULT CoWaitForMultipleHandles(DWORD dwFlags, DWORD dwTimeout, '
+                + 'ULONG cHandles, LPHANDLE pHandles, LPDWORD lpdwindex)',
             /** @param {number[]} args */
             handler: ([flags, timeout, count, handles, indexOut])=>{
                 if (wholeAddress(indexOut) === 0)
@@ -4185,9 +4096,8 @@ export function createOleFunctions(host){
             },
         },
 
-        /** HRESULT CoCreateGuid(GUID *pguid) */
         CoCreateGuid: {
-            argBytes: 4,
+            sig: 'HRESULT CoCreateGuid(GUID *pguid)',
             /** @param {number[]} args */
             handler: ([pguid])=>{
                 const address = wholeAddress(pguid);
@@ -4207,11 +4117,8 @@ export function createOleFunctions(host){
             },
         },
 
-        /** LPVOID CoTaskMemAlloc(SIZE_T cb) */
         CoTaskMemAlloc: {
-            returns: 'pointer',
-            argBytes: 4,
-            sizes: [0],
+            sig: 'LPVOID CoTaskMemAlloc(SIZE_T cb)',
             /** @param {number[]} args */
             // A zero-byte request still yields a pointer that is not NULL, which
             // is what the caller tests for.
@@ -4219,13 +4126,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetMalloc(DWORD dwMemContext, LPMALLOC *ppMalloc)
-         *
          * The task allocator, and only that: the shared context of 16-bit
          * OLE is gone and is refused as the documentation says.
          */
         CoGetMalloc: {
-            argBytes: 8,
+            sig: 'HRESULT CoGetMalloc(DWORD dwMemContext, LPMALLOC *ppMalloc)',
             /** @param {number[]} args */
             handler: ([context, out])=>{
                 if (wholeAddress(out) === 0)
@@ -4244,9 +4149,8 @@ export function createOleFunctions(host){
             },
         },
 
-        /** void CoTaskMemFree(LPVOID pv) */
         CoTaskMemFree: {
-            argBytes: 4,
+            sig: 'void CoTaskMemFree(LPVOID pv)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const address = wholeAddress(pointer);
@@ -4259,18 +4163,14 @@ export function createOleFunctions(host){
             },
         },
 
-        /** LPVOID CoTaskMemRealloc(LPVOID pv, SIZE_T cb) */
         CoTaskMemRealloc: {
-            returns: 'pointer',
-            argBytes: 8,
-            sizes: [1],
+            sig: 'LPVOID CoTaskMemRealloc(LPVOID pv, SIZE_T cb)',
             /** @param {number[]} args */
             handler: ([pointer, size])=>reallocate(host.heap, guest, pointer, size),
         },
 
-        /** int StringFromGUID2(REFGUID rguid, LPOLESTR lpsz, int cchMax) */
         StringFromGUID2: {
-            argBytes: 12,
+            sig: 'int StringFromGUID2(REFGUID rguid, LPOLESTR lpsz, int cchMax)',
             /** @param {number[]} args */
             handler: ([rguid, lpsz, cchMax])=>{
                 const out = wholeAddress(lpsz);
@@ -4309,15 +4209,13 @@ export function createOleFunctions(host){
             }) }),
 
         /**
-         * HRESULT CoTreatAsClass(REFCLSID clsidOld, REFCLSID clsidNew)
-         *
          * Writes the emulation into the registry, as the call does: the old
          * class's TreatAs key names the new one, and a new class of GUID_NULL
          * or the old class itself takes the emulation away -- which fails as
          * a write when there is none to take (compobj.c test_TreatAsClass).
          */
         CoTreatAsClass: {
-            argBytes: 8,
+            sig: 'HRESULT CoTreatAsClass(REFCLSID clsidOld, REFCLSID clsidNew)',
             /** @param {number[]} args */
             handler: ([oldClass, newClass])=>{
                 const old = guidAt(oldClass);
@@ -4345,19 +4243,15 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT ProgIDFromCLSID(REFCLSID clsid, LPOLESTR *lplpszProgID)
-         *
          * The class's ProgID key in the registry, as a string in task
          * memory; a class with no key is not registered.
          */
         /**
-         * HRESULT CoGetTreatAsClass(REFCLSID clsidOld, LPCLSID pClsidNew)
-         *
          * The class the registry says emulates this one, or the class itself
          * and S_FALSE when none does.
          */
         CoGetTreatAsClass: {
-            argBytes: 8,
+            sig: 'HRESULT CoGetTreatAsClass(REFCLSID clsidOld, LPCLSID pClsidNew)',
             /** @param {number[]} args */
             handler: ([oldClass, out])=>{
                 const old = (oldClass >>> 0) === 0 ? null : guidAt(oldClass);
@@ -4386,7 +4280,7 @@ export function createOleFunctions(host){
         },
 
         ProgIDFromCLSID: {
-            argBytes: 8,
+            sig: 'HRESULT ProgIDFromCLSID(REFCLSID clsid, LPOLESTR *lplpszProgID)',
             /** @param {number[]} args */
             handler: ([rclsid, out])=>{
                 const slot = wholeAddress(out);
@@ -4420,14 +4314,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CLSIDFromProgID(LPCOLESTR lpszProgID, LPCLSID lpclsid)
-         *
          * The other direction: the ProgID's own key, whose CLSID subkey
          * holds the class as a string. A ProgID with no key is not
          * registered, which is the code a program branches on.
          */
         CLSIDFromProgID: {
-            argBytes: 8,
+            sig: 'HRESULT CLSIDFromProgID(LPCOLESTR lpszProgID, LPCLSID lpclsid)',
             /** @param {number[]} args */
             handler: ([lpszProgID, lpclsid])=>{
                 const out = wholeAddress(lpclsid);
@@ -4460,9 +4352,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoMarshalInterface(IStream *pStm, REFIID riid, IUnknown *pUnk,
-         *     DWORD dwDestContext, void *pvDestContext, DWORD mshlflags)
-         *
          * An object that marshals itself is asked to: the class its IMarshal
          * says unmarshals it heads a custom OBJREF, and the object writes the
          * rest. Otherwise -- or where that class is the standard marshaler's --
@@ -4472,7 +4361,8 @@ export function createOleFunctions(host){
          * hands a reference to every reader until CoReleaseMarshalData.
          */
         CoMarshalInterface: {
-            argBytes: 24,
+            sig: 'HRESULT CoMarshalInterface(IStream *pStm, REFIID riid, IUnknown *pUnk, '
+                + 'DWORD dwDestContext, void *pvDestContext, DWORD mshlflags)',
             /** @param {number[]} args */
             handler: ([stream, riid, unknown, context, contextData, flags])=>{
                 const thread = host.callerThread?.();
@@ -4488,8 +4378,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoUnmarshalInterface(IStream *pStm, REFIID riid, LPVOID *ppv)
-         *
          * The pointer an OBJREF stands for: a standard one's object itself if
          * this process exported it, a proxy if another did -- holding the
          * packet's reference, or one taken for this reader from a table's; a
@@ -4497,7 +4385,7 @@ export function createOleFunctions(host){
          * the packet's is asked for of it.
          */
         CoUnmarshalInterface: {
-            argBytes: 12,
+            sig: 'HRESULT CoUnmarshalInterface(IStream *pStm, REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([stream, riid, ppv])=>{
                 const thread = host.callerThread?.();
@@ -4512,9 +4400,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoMarshalInterThreadInterfaceInStream(REFIID riid, LPUNKNOWN pUnk,
-         *                                               LPSTREAM *ppStm)
-         *
          * CoMarshalInterface into a stream of its own, for another thread of
          * this process, left at its start: the object exported from the
          * caller's apartment. A thread of another single-threaded apartment
@@ -4525,7 +4410,8 @@ export function createOleFunctions(host){
          * any destination.
          */
         CoMarshalInterThreadInterfaceInStream: {
-            argBytes: 12,
+            sig: 'HRESULT CoMarshalInterThreadInterfaceInStream(REFIID riid, LPUNKNOWN pUnk, '
+                + 'LPSTREAM *ppStm)',
             /** @param {number[]} args */
             handler: ([riid, unknown, ppStm])=>{
                 const thread = host.callerThread?.();
@@ -4564,13 +4450,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetInterfaceAndReleaseStream(LPSTREAM pStm, REFIID iid, LPVOID *ppv)
-         *
          * CoUnmarshalInterface off the stream, which is released whatever
          * the answer, as the name promises.
          */
         CoGetInterfaceAndReleaseStream: {
-            argBytes: 12,
+            sig: 'HRESULT CoGetInterfaceAndReleaseStream(LPSTREAM pStm, REFIID iid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([stream, riid, ppv])=>{
                 const thread = host.callerThread?.();
@@ -4591,14 +4475,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetMarshalSizeMax(ULONG *pulSize, REFIID riid, IUnknown *pUnk,
-         *     DWORD dwDestContext, void *pvDestContext, DWORD mshlflags)
-         *
          * A standard OBJREF's size, or a custom one's header and what the
          * object's own marshaler says it writes.
          */
         CoGetMarshalSizeMax: {
-            argBytes: 24,
+            sig: 'HRESULT CoGetMarshalSizeMax(ULONG *pulSize, REFIID riid, IUnknown *pUnk, '
+                + 'DWORD dwDestContext, void *pvDestContext, DWORD mshlflags)',
             /** @param {number[]} args */
             handler: ([size, riid, unknown, context, contextData, flags])=>{
                 if (wholeAddress(size) === 0)
@@ -4648,14 +4530,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetStandardMarshal(REFIID riid, IUnknown *pUnk, DWORD dwDestContext,
-         *     LPVOID pvDestContext, DWORD mshlflags, LPMARSHAL *ppMarshal)
-         *
          * The standard marshaler, for a custom marshaler that hands some
          * destinations to it.
          */
         CoGetStandardMarshal: {
-            argBytes: 24,
+            sig: 'HRESULT CoGetStandardMarshal(REFIID riid, IUnknown *pUnk, DWORD dwDestContext, '
+                + 'LPVOID pvDestContext, DWORD mshlflags, LPMARSHAL *ppMarshal)',
             /** @param {number[]} args */
             handler: ([, unknown, , , , out])=>{
                 if (wholeAddress(out) === 0)
@@ -4670,13 +4550,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoCreateFreeThreadedMarshaler(LPUNKNOWN punkOuter, LPUNKNOWN *ppunkMarshal)
-         *
          * The free-threaded marshaler, which an object aggregates to be called
          * from any of its process's threads.
          */
         CoCreateFreeThreadedMarshaler: {
-            argBytes: 8,
+            sig: 'HRESULT CoCreateFreeThreadedMarshaler(LPUNKNOWN punkOuter, '
+                + 'LPUNKNOWN *ppunkMarshal)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (wholeAddress(out) === 0)
@@ -4690,14 +4569,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoReleaseMarshalData(IStream *pStm)
-         *
          * The reference an OBJREF nobody unmarshaled carries -- or a table's,
          * which every reader took one of its own from -- given back; a custom
          * one's, through its unmarshaler.
          */
         CoReleaseMarshalData: {
-            argBytes: 4,
+            sig: 'HRESULT CoReleaseMarshalData(IStream *pStm)',
             /** @param {number[]} args */
             handler: ([stream])=>{
                 const thread = host.callerThread?.();
@@ -4730,15 +4607,13 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoRegisterPSClsid(REFIID riid, REFCLSID rclsid)
-         *
          * The proxy/stub class for an interface, for this process alone:
          * what CoGetPSClsid answers, and marshaling uses, ahead of the
          * registry. Any apartment's registration is the process's, and stays
          * when that apartment goes (compobj.c test_CoRegisterPSClsid).
          */
         CoRegisterPSClsid: {
-            argBytes: 8,
+            sig: 'HRESULT CoRegisterPSClsid(REFIID riid, REFCLSID rclsid)',
             /** @param {number[]} args */
             handler: ([riid, rclsid])=>{
                 if (!inApartment(host.currentThread()))
@@ -4757,13 +4632,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoGetPSClsid(REFIID riid, CLSID *pClsid)
-         *
          * The proxy/stub class the process registered for an interface, or
          * else the one the registry names.
          */
         CoGetPSClsid: {
-            argBytes: 8,
+            sig: 'HRESULT CoGetPSClsid(REFIID riid, CLSID *pClsid)',
             /** @param {number[]} args */
             handler: ([riid, pclsid])=>{
                 const iid = guidAt(riid);
@@ -4783,7 +4656,6 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT GetRunningObjectTable(DWORD reserved, LPRUNNINGOBJECTTABLE *pprot)
          * HRESULT CreateItemMoniker(LPCOLESTR lpszDelim, LPCOLESTR lpszItem, LPMONIKER *ppmk)
          *
          * Monikers and the running object table are how one process finds
@@ -4792,7 +4664,7 @@ export function createOleFunctions(host){
          * written to handle, and say so.
          */
         GetRunningObjectTable: {
-            argBytes: 8,
+            sig: 'HRESULT GetRunningObjectTable(DWORD reserved, LPRUNNINGOBJECTTABLE *pprot)',
             /** @param {number[]} args */
             handler: ([reserved, out])=>{
                 if (wholeAddress(out) === 0)
@@ -4826,18 +4698,14 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT RegisterActiveObject(IUnknown *punk, REFCLSID rclsid, DWORD dwFlags,
-         *     DWORD *pdwRegister)
-         * HRESULT RevokeActiveObject(DWORD dwRegister, void *pvReserved)
-         * HRESULT GetActiveObject(REFCLSID rclsid, void *pvReserved, IUnknown **ppunk)
-         *
          * Automation's running objects, by class: an item moniker of the class
          * in the run's running object table, held strongly unless the caller
          * asks for a weak registration -- so another process's GetActiveObject
          * finds the object the first registered. oleaut32 exports these.
          */
         RegisterActiveObject: {
-            argBytes: 16,
+            sig: 'HRESULT RegisterActiveObject(IUnknown *punk, REFCLSID rclsid, DWORD dwFlags, '
+                + 'DWORD *pdwRegister)',
             /** @param {number[]} args */
             handler: async([unknown, clsid, flags, cookieOut])=>{
                 const thread = host.callerThread?.();
@@ -4858,12 +4726,12 @@ export function createOleFunctions(host){
             },
         },
         RevokeActiveObject: {
-            argBytes: 8,
+            sig: 'HRESULT RevokeActiveObject(DWORD dwRegister, void *pvReserved)',
             /** @param {number[]} args */
             handler: ([cookie])=>runningObjects.revoke(cookie >>> 0, host.callerThread?.()),
         },
         GetActiveObject: {
-            argBytes: 12,
+            sig: 'HRESULT GetActiveObject(REFCLSID rclsid, void *pvReserved, IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: async([clsid, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -4892,15 +4760,13 @@ export function createOleFunctions(host){
         ...createMonikerFunctions(monikerEnv),
 
         /**
-         * HRESULT CoGetObject(LPCWSTR pszName, BIND_OPTS *pBindOptions, REFIID riid,
-         *                     void **ppv)
-         *
          * An object bound by its display name, as Windows makes the call: a
          * bind context with the options asked for, the name parsed into a
          * moniker, and the moniker bound.
          */
         CoGetObject: {
-            argBytes: 16,
+            sig: 'HRESULT CoGetObject(LPCWSTR pszName, BIND_OPTS *pBindOptions, REFIID riid, '
+                + 'void **ppv)',
             /** @param {number[]} args */
             handler: ([name, options, iid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -4962,18 +4828,17 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT StringFromCLSID(REFCLSID rclsid, LPOLESTR *ppsz)
-         * HRESULT StringFromIID(REFIID rclsid, LPOLESTR *ppsz)
-         *
          * The same string as StringFromGUID2, in a block the caller frees
          * with CoTaskMemFree.
          */
-        StringFromCLSID: stringFromGuid,
-        StringFromIID: stringFromGuid,
+        StringFromCLSID: signed(
+            'HRESULT StringFromCLSID(REFCLSID rclsid, LPOLESTR *ppsz)',
+            stringFromGuid),
+        StringFromIID: signed(
+            'HRESULT StringFromIID(REFIID rclsid, LPOLESTR *ppsz)',
+            stringFromGuid),
 
         /**
-         * HRESULT CLSIDFromString(LPCOLESTR lpsz, LPCLSID pclsid)
-         *
          * On Windows this also resolves a ProgID through the registry, which is
          * why its documented failure is CO_E_CLASSSTRING rather than E_INVALIDARG.
          * There is no ProgID registry here, so anything that is not a GUID string
@@ -4983,7 +4848,7 @@ export function createOleFunctions(host){
          * is the observable behaviour rather than anything the documentation says.
          */
         CLSIDFromString: {
-            argBytes: 8,
+            sig: 'HRESULT CLSIDFromString(LPCOLESTR lpsz, LPCLSID pclsid)',
             /** @param {number[]} args */
             handler: ([lpsz, pclsid])=>{
                 const out = wholeAddress(pclsid);
@@ -5003,13 +4868,11 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT IIDFromString(LPCOLESTR lpsz, LPIID lpiid)
-         *
          * The same conversion, but an interface is never named by a ProgID, so a
          * malformed string is simply a bad argument.
          */
         IIDFromString: {
-            argBytes: 8,
+            sig: 'HRESULT IIDFromString(LPCOLESTR lpsz, LPIID lpiid)',
             /** @param {number[]} args */
             handler: ([lpsz, lpiid])=>{
                 const out = wholeAddress(lpiid);
@@ -5029,15 +4892,13 @@ export function createOleFunctions(host){
         },
 
         /**
-         * BOOL IsEqualGUID(REFGUID rguid1, REFGUID rguid2)
-         *
          * A BOOL, not an HRESULT: the SDK also has this as an inline comparison,
          * and code that calls the export expects the same 0 or 1. Windows would
          * fault on a NULL argument; answering FALSE keeps a guest bug from
          * becoming a host one.
          */
         IsEqualGUID: {
-            argBytes: 8,
+            sig: 'BOOL IsEqualGUID(REFGUID rguid1, REFGUID rguid2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const left = guidAt(first);
@@ -5047,35 +4908,27 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CLSIDFromProgIDEx(LPCOLESTR lpszProgID, LPCLSID lpclsid)
-         *
          * CLSIDFromProgID, which on Windows also looks in the activation
          * context's manifests first; none is ever active here.
          */
         CLSIDFromProgIDEx: {
-            argBytes: 8,
+            sig: 'HRESULT CLSIDFromProgIDEx(LPCOLESTR lpszProgID, LPCLSID lpclsid)',
             /** @param {number[]} args */
             handler: args=>functions.CLSIDFromProgID.handler(args),
         },
 
-        /**
-         * BOOL CoIsOle1Class(REFCLSID rclsid)
-         *
-         * No OLE 1 server is ever registered here, so no class is one.
-         */
+        /** No OLE 1 server is ever registered here, so no class is one. */
         CoIsOle1Class: {
-            argBytes: 4,
+            sig: 'BOOL CoIsOle1Class(REFCLSID rclsid)',
             handler: ()=>0,
         },
 
         /**
-         * HRESULT CoFileTimeNow(FILETIME *lpFileTime)
-         *
          * The current time as UTC FILETIME, the time stamps of the running
          * object table use.
          */
         CoFileTimeNow: {
-            argBytes: 4,
+            sig: 'HRESULT CoFileTimeNow(FILETIME *lpFileTime)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -5090,14 +4943,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoAllowSetForegroundWindow(IUnknown *pUnk, LPVOID lpvReserved)
-         *
          * Passed to the object's IForegroundTransfer, which a proxy to a
          * local server has; an object without one cannot take the
          * foreground (E_NOINTERFACE), and the reserved word must be NULL.
          */
         CoAllowSetForegroundWindow: {
-            argBytes: 8,
+            sig: 'HRESULT CoAllowSetForegroundWindow(IUnknown *pUnk, LPVOID lpvReserved)',
             /** @param {number[]} args */
             handler: async([unknown, reserved])=>{
                 if (wholeAddress(reserved) !== 0 || wholeAddress(unknown) === 0)
@@ -5119,15 +4970,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoSetState(IUnknown *pv)
-         * HRESULT CoGetState(IUnknown **ppv)
-         *
          * One object per thread that the thread holds a reference on until
          * it is replaced; CoGetState hands it out with a reference of the
          * caller's, or S_FALSE and NULL with none set.
          */
         CoSetState: {
-            argBytes: 4,
+            sig: 'HRESULT CoSetState(IUnknown *pv)',
             /** @param {number[]} args */
             handler: async([pv])=>{
                 const state = threadState(host.currentThread());
@@ -5146,7 +4994,7 @@ export function createOleFunctions(host){
             },
         },
         CoGetState: {
-            argBytes: 4,
+            sig: 'HRESULT CoGetState(IUnknown **ppv)',
             /** @param {number[]} args */
             handler: async([out])=>{
                 if (wholeAddress(out) === 0)
@@ -5165,14 +5013,12 @@ export function createOleFunctions(host){
         },
 
         /**
-         * HRESULT CoSwitchCallContext(IUnknown *pNewObject, IUnknown **ppOldObject)
-         *
          * The thread's call context, as CoGetCallContext then answers it,
          * switched without a reference taken or given (compobj.c
          * test_CoGetCallContext); the previous one handed back.
          */
         CoSwitchCallContext: {
-            argBytes: 8,
+            sig: 'HRESULT CoSwitchCallContext(IUnknown *pNewObject, IUnknown **ppOldObject)',
             /** @param {number[]} args */
             handler: ([context, old])=>{
                 if (wholeAddress(old) === 0)

@@ -648,16 +648,14 @@ export function createIphlpapiTables(host, model){
         },
 
         /**
-         * DWORD GetExtendedTcpTable(PVOID pTcpTable, PDWORD pdwSize, BOOL bOrder,
-         *   ULONG ulAf, TCP_TABLE_CLASS TableClass, ULONG Reserved)
-         *
          * The connections the socket layer holds, in the class asked:
          * basic rows, rows with the owner's process id, rows with its module
          * (a time and sixteen bytes of module information, zero here); the
          * listeners, the connections or both. IPv6 has none.
          */
         GetExtendedTcpTable: {
-            argBytes: 24,
+            sig: 'DWORD GetExtendedTcpTable(PVOID pTcpTable, PDWORD pdwSize, BOOL bOrder, '
+                + 'ULONG ulAf, TCP_TABLE_CLASS TableClass, ULONG Reserved)',
             /** @param {number[]} args */
             handler: ([out, size, order, family, tableClass])=>{
                 const kind = wholeAddress(tableClass);
@@ -689,12 +687,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /**
-         * DWORD GetExtendedUdpTable(PVOID pUdpTable, PDWORD pdwSize, BOOL bOrder,
-         *   ULONG ulAf, UDP_TABLE_CLASS TableClass, ULONG Reserved)
-         */
         GetExtendedUdpTable: {
-            argBytes: 24,
+            sig: 'DWORD GetExtendedUdpTable(PVOID pUdpTable, PDWORD pdwSize, BOOL bOrder, '
+                + 'ULONG ulAf, UDP_TABLE_CLASS TableClass, ULONG Reserved)',
             /** @param {number[]} args */
             handler: ([out, size, order, family, tableClass])=>{
                 const kind = wholeAddress(tableClass);
@@ -718,9 +713,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIOAPI_API GetIpInterfaceTable(ADDRESS_FAMILY Family, PMIB_IPINTERFACE_TABLE *Table) */
         GetIpInterfaceTable: {
-            argBytes: 8,
+            sig: 'NETIOAPI_API GetIpInterfaceTable(ADDRESS_FAMILY Family, '
+                + 'PMIB_IPINTERFACE_TABLE *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
                 if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
@@ -747,9 +742,8 @@ export function createIphlpapiTables(host, model){
         NotifyIpInterfaceChange: notifier('NotifyIpInterfaceChange'),
         NotifyRouteChange2: notifier('NotifyRouteChange2'),
 
-        /** NETIOAPI_API CancelMibChangeNotify2(HANDLE NotificationHandle) */
         CancelMibChangeNotify2: {
-            argBytes: 4,
+            sig: 'NETIOAPI_API CancelMibChangeNotify2(HANDLE NotificationHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!notifications.delete(handle >>> 0))
@@ -762,11 +756,6 @@ export function createIphlpapiTables(host, model){
         },
 
         /**
-         * NETIOAPI_API CreateSortedAddressPairs(const PSOCKADDR_IN6 SourceAddressList,
-         *   ULONG SourceAddressCount, const PSOCKADDR_IN6 DestinationAddressList,
-         *   ULONG DestinationAddressCount, ULONG AddressSortOptions,
-         *   PSOCKADDR_IN6_PAIR *SortedAddressPairList, ULONG *SortedAddressPairCount)
-         *
          * Each destination with the source this machine would send to it
          * from, in a list FreeMibTable frees: the pairs first, then the
          * addresses they point to. A source list is not taken, as on Windows.
@@ -774,7 +763,10 @@ export function createIphlpapiTables(host, model){
          * machine has no route to keeps an unspecified source.
          */
         CreateSortedAddressPairs: {
-            argBytes: 28,
+            sig: 'NETIOAPI_API CreateSortedAddressPairs(const PSOCKADDR_IN6 SourceAddressList, '
+                + 'ULONG SourceAddressCount, const PSOCKADDR_IN6 DestinationAddressList, '
+                + 'ULONG DestinationAddressCount, ULONG AddressSortOptions, '
+                + 'PSOCKADDR_IN6_PAIR *SortedAddressPairList, ULONG *SortedAddressPairCount)',
             /** @param {number[]} args */
             handler: ([sources, sourceCount, destinations, count, , out, outCount])=>{
                 const n = count >>> 0;
@@ -825,9 +817,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** DWORD GetIfTable(PMIB_IFTABLE pIfTable, PULONG pdwSize, BOOL bOrder) */
         GetIfTable: {
-            argBytes: 12,
+            sig: 'DWORD GetIfTable(PMIB_IFTABLE pIfTable, PULONG pdwSize, BOOL bOrder)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>{
                 const rows = interfaces().map(one=>one.index);
@@ -842,9 +833,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIOAPI_API GetIfTable2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_TABLE2 *Table) */
         GetIfTable2Ex: {
-            argBytes: 8,
+            sig: 'NETIOAPI_API GetIfTable2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([level, out])=>{
                 if (wholeAddress(out) === 0 || (level >>> 0) > 2)
@@ -858,16 +848,16 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** DWORD GetIpForwardTable(PMIB_IPFORWARDTABLE pIpForwardTable, PULONG pdwSize, BOOL bOrder) */
         GetIpForwardTable: {
-            argBytes: 12,
+            sig: 'DWORD GetIpForwardTable(PMIB_IPFORWARDTABLE pIpForwardTable, PULONG pdwSize, '
+                + 'BOOL bOrder)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size, forwardTable((order | 0) !== 0)),
         },
 
-        /** NETIOAPI_API GetIpForwardTable2(ADDRESS_FAMILY Family, PMIB_IPFORWARD_TABLE2 *Table) */
         GetIpForwardTable2: {
-            argBytes: 8,
+            sig: 'NETIOAPI_API GetIpForwardTable2(ADDRESS_FAMILY Family, '
+                + 'PMIB_IPFORWARD_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
                 if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
@@ -880,9 +870,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** ULONG GetIpNetTable(PMIB_IPNETTABLE IpNetTable, PULONG SizePointer, BOOL Order) */
         GetIpNetTable: {
-            argBytes: 12,
+            sig: 'ULONG GetIpNetTable(PMIB_IPNETTABLE IpNetTable, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>{
                 const rows = neighbours();
@@ -904,9 +893,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIOAPI_API GetIpNetTable2(ADDRESS_FAMILY Family, PMIB_IPNET_TABLE2 *Table) */
         GetIpNetTable2: {
-            argBytes: 8,
+            sig: 'NETIOAPI_API GetIpNetTable2(ADDRESS_FAMILY Family, PMIB_IPNET_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
                 if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
@@ -928,9 +916,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** DWORD GetTcpTable(PMIB_TCPTABLE TcpTable, PULONG SizePointer, BOOL Order) */
         GetTcpTable: {
-            argBytes: 12,
+            sig: 'DWORD GetTcpTable(PMIB_TCPTABLE TcpTable, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size,
                 table(tcpRows((order | 0) !== 0), 20, 4, (view, at, row)=>{
@@ -942,9 +929,8 @@ export function createIphlpapiTables(host, model){
                 })),
         },
 
-        /** DWORD GetUdpTable(PMIB_UDPTABLE UdpTable, PULONG SizePointer, BOOL Order) */
         GetUdpTable: {
-            argBytes: 12,
+            sig: 'DWORD GetUdpTable(PMIB_UDPTABLE UdpTable, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size,
                 table(udpRows((order | 0) !== 0), 8, 4, (view, at, local)=>{
@@ -954,12 +940,12 @@ export function createIphlpapiTables(host, model){
         },
 
         /**
-         * DWORD SetTcpEntry(PMIB_TCPROW pTcpRow): only MIB_TCP_STATE_DELETE_TCB
+         * Only MIB_TCP_STATE_DELETE_TCB
          * is a state a row can be set to; a connection this machine does not
          * hold is ERROR_NOT_FOUND.
          */
         SetTcpEntry: {
-            argBytes: 4,
+            sig: 'DWORD SetTcpEntry(PMIB_TCPROW pTcpRow)',
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0 || readU32(wholeAddress(row)) !== TCP_DELETE_TCB)
@@ -1024,7 +1010,7 @@ export function createIphlpapiTables(host, model){
          * through the transport, not through a server this machine knows.
          */
         GetNetworkParams: {
-            argBytes: 8,
+            sig: 'DWORD GetNetworkParams(PFIXED_INFO pFixedInfo, PULONG pOutBufLen)',
             /** @param {number[]} args */
             handler: ([out, size])=>{
                 const bytes = new Uint8Array(FIXED.SIZE);
@@ -1049,12 +1035,12 @@ export function createIphlpapiTables(host, model){
         },
 
         /**
-         * DWORD GetPerAdapterInfo(ULONG IfIndex, PIP_PER_ADAPTER_INFO
-         *   pPerAdapterInfo, PULONG pOutBufLen): autoconfiguration on, not
+         * Autoconfiguration on, not
          * active (the address is the network's), no DNS server.
          */
         GetPerAdapterInfo: {
-            argBytes: 12,
+            sig: 'DWORD GetPerAdapterInfo(ULONG IfIndex, PIP_PER_ADAPTER_INFO pPerAdapterInfo, '
+                + 'PULONG pOutBufLen)',
             /** @param {number[]} args */
             handler: ([index, out, size])=>{
                 if (wholeAddress(size) === 0)
@@ -1079,9 +1065,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** DWORD GetAdapterIndex(LPWSTR AdapterName, PULONG IfIndex) */
         GetAdapterIndex: {
-            argBytes: 8,
+            sig: 'DWORD GetAdapterIndex(LPWSTR AdapterName, PULONG IfIndex)',
             /** @param {number[]} args */
             handler: ([name, out])=>{
                 if (wholeAddress(name) === 0 || wholeAddress(out) === 0)
@@ -1099,9 +1084,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** DWORD GetBestRoute(DWORD dwDestAddr, DWORD dwSourceAddr, PMIB_IPFORWARDROW pBestRoute) */
         GetBestRoute: {
-            argBytes: 12,
+            sig: 'DWORD GetBestRoute(DWORD dwDestAddr, DWORD dwSourceAddr, '
+                + 'PMIB_IPFORWARDROW pBestRoute)',
             /** @param {number[]} args */
             handler: ([destination, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -1118,9 +1103,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** DWORD GetBestInterfaceEx(struct sockaddr *pDestAddr, PDWORD pdwBestIfIndex) */
         GetBestInterfaceEx: {
-            argBytes: 8,
+            sig: 'DWORD GetBestInterfaceEx(struct sockaddr *pDestAddr, PDWORD pdwBestIfIndex)',
             /** @param {number[]} args */
             handler: ([address, out])=>{
                 if (wholeAddress(address) === 0 || wholeAddress(out) === 0)
@@ -1144,14 +1128,11 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /**
-         * NETIOAPI_API GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX
-         *   InterfaceIndex, const SOCKADDR_INET *SourceAddress, const
-         *   SOCKADDR_INET *DestinationAddress, ULONG AddressSortOptions,
-         *   PMIB_IPFORWARD_ROW2 BestRoute, SOCKADDR_INET *BestSourceAddress)
-         */
         GetBestRoute2: {
-            argBytes: 28,
+            sig: 'NETIOAPI_API GetBestRoute2(NET_LUID *InterfaceLuid, '
+                + 'NET_IFINDEX InterfaceIndex, const SOCKADDR_INET *SourceAddress, '
+                + 'const SOCKADDR_INET *DestinationAddress, ULONG AddressSortOptions, '
+                + 'PMIB_IPFORWARD_ROW2 BestRoute, SOCKADDR_INET *BestSourceAddress)',
             /** @param {number[]} args */
             handler: ([, , , destination, , out, source])=>{
                 if (wholeAddress(destination) === 0 || wholeAddress(out) === 0
@@ -1181,9 +1162,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIOAPI_API GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row) */
         GetIpInterfaceEntry: {
-            argBytes: 4,
+            sig: 'NETIOAPI_API GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)',
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0)
@@ -1206,9 +1186,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIOAPI_API GetUnicastIpAddressEntry(PMIB_UNICASTIPADDRESS_ROW Row) */
         GetUnicastIpAddressEntry: {
-            argBytes: 4,
+            sig: 'NETIOAPI_API GetUnicastIpAddressEntry(PMIB_UNICASTIPADDRESS_ROW Row)',
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0)
@@ -1237,9 +1216,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIOAPI_API GetUnicastIpAddressTable(ADDRESS_FAMILY Family, PMIB_UNICASTIPADDRESS_TABLE *Table) */
         GetUnicastIpAddressTable: {
-            argBytes: 8,
+            sig: 'NETIOAPI_API GetUnicastIpAddressTable(ADDRESS_FAMILY Family, '
+                + 'PMIB_UNICASTIPADDRESS_TABLE *Table)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
                 if (wholeAddress(out) === 0 || ![AF_UNSPEC, AF_INET,
@@ -1252,9 +1231,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIO_STATUS ConvertInterfaceIndexToLuid(NET_IFINDEX InterfaceIndex, PNET_LUID InterfaceLuid) */
         ConvertInterfaceIndexToLuid: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceIndexToLuid(NET_IFINDEX InterfaceIndex, '
+                + 'PNET_LUID InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([index, luid])=>{
                 if (wholeAddress(luid) === 0)
@@ -1267,9 +1246,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIO_STATUS ConvertInterfaceLuidToIndex(const NET_LUID *InterfaceLuid, PNET_IFINDEX InterfaceIndex) */
         ConvertInterfaceLuidToIndex: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceLuidToIndex(const NET_LUID *InterfaceLuid, '
+                + 'PNET_IFINDEX InterfaceIndex)',
             /** @param {number[]} args */
             handler: ([luid, index])=>{
                 if (wholeAddress(luid) === 0 || wholeAddress(index) === 0)
@@ -1282,9 +1261,9 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIO_STATUS ConvertInterfaceLuidToGuid(const NET_LUID *InterfaceLuid, GUID *InterfaceGuid) */
         ConvertInterfaceLuidToGuid: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceLuidToGuid(const NET_LUID *InterfaceLuid, '
+                + 'GUID *InterfaceGuid)',
             /** @param {number[]} args */
             handler: ([luid, guid])=>{
                 if (wholeAddress(luid) === 0 || wholeAddress(guid) === 0)
@@ -1330,9 +1309,9 @@ export function createIphlpapiTables(host, model){
             handler: ([alias, luid])=>textToLuid(alias, luid, true, one=>one.alias),
         },
 
-        /** NET_IFINDEX if_nametoindex(PCSTR InterfaceName): 0 for no such name. */
+        /** 0 for no such name. */
         if_nametoindex: {
-            argBytes: 4,
+            sig: 'NET_IFINDEX if_nametoindex(PCSTR InterfaceName)',
             /** @param {number[]} args */
             handler: ([name])=>{
                 if (wholeAddress(name) === 0)
@@ -1344,10 +1323,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** PCHAR if_indextoname(NET_IFINDEX InterfaceIndex, PCHAR InterfaceName) */
         if_indextoname: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PCHAR if_indextoname(NET_IFINDEX InterfaceIndex, PCHAR InterfaceName)',
             /** @param {number[]} args */
             handler: ([index, name])=>{
                 const one = byIndex(index >>> 0);
@@ -1360,9 +1337,8 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NETIO_STATUS ConvertLengthToIpv4Mask(ULONG MaskLength, PULONG Mask) */
         ConvertLengthToIpv4Mask: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertLengthToIpv4Mask(ULONG MaskLength, PULONG Mask)',
             /** @param {number[]} args */
             handler: ([length, mask])=>{
                 if ((length >>> 0) > 32)
@@ -1391,9 +1367,8 @@ export function createIphlpapiTables(host, model){
             handler: ([guid, out, length])=>guidToString(guid, out, length, true),
         },
 
-        /** DWORD ConvertStringToGuidW(PCWSTR String, GUID *Guid) */
         ConvertStringToGuidW: {
-            argBytes: 8,
+            sig: 'DWORD ConvertStringToGuidW(PCWSTR String, GUID *Guid)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
                 const value = wholeAddress(text) === 0 ? '' : guest.wstr(wholeAddress(text), 128);
@@ -1407,15 +1382,14 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /** NET_IF_COMPARTMENT_ID GetCurrentThreadCompartmentId(void): the primary one. */
+        /** The primary one. */
         GetCurrentThreadCompartmentId: {
-            argBytes: 0,
+            sig: 'NET_IF_COMPARTMENT_ID GetCurrentThreadCompartmentId(void)',
             handler: ()=>1,
         },
 
-        /** HANDLE IcmpCreateFile(void) */
         IcmpCreateFile: {
-            argBytes: 0,
+            sig: 'HANDLE IcmpCreateFile(void)',
             handler: ()=>{
                 const handle = host.handles?.open('icmp', {}) ?? 0;
                 if (handle === 0)
@@ -1428,20 +1402,19 @@ export function createIphlpapiTables(host, model){
         },
 
         /**
-         * HANDLE Icmp6CreateFile(void): there is no IPv6 stack here, as on a
+         * There is no IPv6 stack here, as on a
          * machine with IPv6 removed.
          */
         Icmp6CreateFile: {
-            argBytes: 0,
+            sig: 'HANDLE Icmp6CreateFile(void)',
             handler: ()=>{
                 host.setLastError?.(ERROR_NOT_SUPPORTED);
                 return INVALID_HANDLE_VALUE;
             },
         },
 
-        /** BOOL IcmpCloseHandle(HANDLE IcmpHandle) */
         IcmpCloseHandle: {
-            argBytes: 4,
+            sig: 'BOOL IcmpCloseHandle(HANDLE IcmpHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!echoHandles.delete(handle >>> 0))
@@ -1453,13 +1426,10 @@ export function createIphlpapiTables(host, model){
             },
         },
 
-        /**
-         * DWORD IcmpSendEcho(HANDLE IcmpHandle, IPAddr DestinationAddress,
-         *   LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION
-         *   RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)
-         */
         IcmpSendEcho: {
-            argBytes: 32,
+            sig: 'DWORD IcmpSendEcho(HANDLE IcmpHandle, IPAddr DestinationAddress, '
+                + 'LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, '
+                + 'LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)',
             /** @param {number[]} args */
             handler: ([handle, destination, data, size, , reply, replySize])=>(
                 echoHandles.has(handle >>> 0)
@@ -1496,9 +1466,9 @@ export function createIphlpapiTables(host, model){
             handler: badHandle,
         },
 
-        /** DWORD IcmpParseReplies(LPVOID ReplyBuffer, DWORD ReplySize): the replies the buffer holds. */
+        /** The replies the buffer holds. */
         IcmpParseReplies: {
-            argBytes: 8,
+            sig: 'DWORD IcmpParseReplies(LPVOID ReplyBuffer, DWORD ReplySize)',
             /** @param {number[]} args */
             handler: ([reply])=>{
                 const count = wholeAddress(reply) !== 0 && readU32(wholeAddress(reply)
@@ -1521,7 +1491,8 @@ export function createIphlpapiTables(host, model){
          * with an owner, so no row is one this machine can name the owner of.
          */
         GetOwnerModuleFromTcpEntry: {
-            argBytes: 16,
+            sig: 'DWORD GetOwnerModuleFromTcpEntry(PMIB_TCPROW_OWNER_MODULE pTcpEntry, '
+                + 'TCPIP_OWNER_MODULE_INFO_CLASS Class, PVOID pBuffer, PDWORD pdwSize)',
             /** @param {number[]} args */
             handler: ([entry, , , size])=>(wholeAddress(entry) === 0 || wholeAddress(size) === 0
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_FOUND),

@@ -18,6 +18,8 @@
  * against the library at load time only needs it present and answering so.
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** CONFIGRET codes, cfgmgr32.h. */
 export const CR = Object.freeze({
     SUCCESS: 0x00,
@@ -60,7 +62,7 @@ export function createCfgmgrFunctions(host){
 
     /** CM_Get_Parent, CM_Get_Child and CM_Get_Sibling: the root has no relative. */
     const noRelative = {
-        argBytes: 12,
+        sig: 'CONFIGRET CM_Get_Parent(PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags)',
         /** @param {number[]} args */
         handler: ([out, devnode, flags])=>{
             if (!out)
@@ -106,14 +108,12 @@ export function createCfgmgrFunctions(host){
 
     return {
         /**
-         * CONFIGRET CM_Locate_DevNodeA(PDEVINST pdnDevInst, DEVINSTID_A pDeviceID,
-         *                              ULONG ulFlags)
-         *
          * A null or empty ID names the root. The handle is cleared before the
          * search, so a miss leaves 0 behind.
          */
         CM_Locate_DevNodeA: {
-            argBytes: 12,
+            sig: 'CONFIGRET CM_Locate_DevNodeA(PDEVINST pdnDevInst, DEVINSTID_A pDeviceID, '
+                + 'ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([out, id, flags])=>{
                 if (!out)
@@ -135,14 +135,10 @@ export function createCfgmgrFunctions(host){
             },
         },
 
-        /**
-         * CONFIGRET CM_Get_First_Log_Conf(PLOG_CONF plcLogConf, DEVINST dnDevInst,
-         *                                 ULONG ulFlags)
-         *
-         * The out pointer may be null, to ask only whether one exists.
-         */
+        /** The out pointer may be null, to ask only whether one exists. */
         CM_Get_First_Log_Conf: {
-            argBytes: 12,
+            sig: 'CONFIGRET CM_Get_First_Log_Conf(PLOG_CONF plcLogConf, DEVINST dnDevInst, '
+                + 'ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([out, devnode, flags])=>{
                 if (out !== 0)
@@ -158,14 +154,12 @@ export function createCfgmgrFunctions(host){
         },
 
         /**
-         * CONFIGRET CM_Get_Next_Res_Des(PRES_DES prdResDes, RES_DES rdResDes,
-         *     RESOURCEID ForResource, PRESOURCEID pResourceID, ULONG ulFlags)
-         *
          * No configuration is ever handed out, so whatever it is asked to
          * start from is not one of ours.
          */
         CM_Get_Next_Res_Des: {
-            argBytes: 20,
+            sig: 'CONFIGRET CM_Get_Next_Res_Des(PRES_DES prdResDes, RES_DES rdResDes, '
+                + 'RESOURCEID ForResource, PRESOURCEID pResourceID, ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (!out)
@@ -177,9 +171,9 @@ export function createCfgmgrFunctions(host){
             },
         },
 
-        /** CONFIGRET CM_Get_Res_Des_Data_Size(PULONG pulSize, RES_DES rdResDes, ULONG ulFlags) */
         CM_Get_Res_Des_Data_Size: {
-            argBytes: 12,
+            sig: 'CONFIGRET CM_Get_Res_Des_Data_Size(PULONG pulSize, RES_DES rdResDes, '
+                + 'ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (!out)
@@ -191,25 +185,18 @@ export function createCfgmgrFunctions(host){
             },
         },
 
-        /**
-         * CONFIGRET CM_Get_Res_Des_Data(RES_DES rdResDes, PVOID Buffer,
-         *                               ULONG BufferLen, ULONG ulFlags)
-         */
         CM_Get_Res_Des_Data: {
-            argBytes: 16,
+            sig: 'CONFIGRET CM_Get_Res_Des_Data(RES_DES rdResDes, PVOID Buffer, ULONG BufferLen, '
+                + 'ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([,
                 buffer])=>(!buffer ? CR.INVALID_POINTER : CR.INVALID_RES_DES),
         },
 
-        /**
-         * CONFIGRET CM_Get_DevNode_Status(PULONG pulStatus, PULONG pulProblemNumber,
-         *     DEVINST dnDevInst, ULONG ulFlags)
-         *
-         * The root is up, its driver loaded, with no problem.
-         */
+        /** The root is up, its driver loaded, with no problem. */
         CM_Get_DevNode_Status: {
-            argBytes: 16,
+            sig: 'CONFIGRET CM_Get_DevNode_Status(PULONG pulStatus, PULONG pulProblemNumber, '
+                + 'DEVINST dnDevInst, ULONG ulFlags)',
             /** @param {number[]} args */
             handler: ([status, problem, devnode, flags])=>{
                 if (!status || !problem)
@@ -231,7 +218,6 @@ export function createCfgmgrFunctions(host){
         },
 
         /**
-         * CONFIGRET CM_Get_Parent(PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags),
          * CM_Get_Child and CM_Get_Sibling alike
          *
          * The root is the whole tree: it has no parent, no child and no
@@ -249,12 +235,17 @@ export function createCfgmgrFunctions(host){
          * with as much as fits, a buffer with no room for the terminator
          * takes the ID without one.
          */
-        CM_Get_Device_IDA: deviceId(false),
-        CM_Get_Device_IDW: deviceId(true),
+        CM_Get_Device_IDA: signed(
+            'CONFIGRET CM_Get_Device_IDA(DEVINST dnDevInst, '
+                + 'PSTR Buffer, ULONG BufferLen, ULONG ulFlags)',
+            deviceId(false)),
+        CM_Get_Device_IDW: signed(
+            'CONFIGRET CM_Get_Device_IDW(DEVINST dnDevInst, '
+                + 'PSTR Buffer, ULONG BufferLen, ULONG ulFlags)',
+            deviceId(true)),
 
-        /** CONFIGRET CM_Free_Log_Conf_Handle(LOG_CONF lcLogConf) */
         CM_Free_Log_Conf_Handle: {
-            argBytes: 4,
+            sig: 'CONFIGRET CM_Free_Log_Conf_Handle(LOG_CONF lcLogConf)',
             handler: ()=>CR.INVALID_LOG_CONF,
         },
     };

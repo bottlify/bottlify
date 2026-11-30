@@ -29,6 +29,7 @@ import { WIDE_READINGS } from '../msvcrt/convert.js';
 import { KERNEL_SCAN } from '../msvcrt/scan.js';
 import { WINDOWS_SORT } from '../msvcrt/sort.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed as signedSpec } from '../../../system/signature.js';
 
 /**
  * The CT_CTYPE1 classes ntdll's wide classifiers answer for the first 256
@@ -240,24 +241,49 @@ export function createNtdllCrt(host){
     const crt = host.crt ?? {};
     return {
         ...crt[WIDE_READINGS]?.(isLatin1Space) ?? {},
-        ...crt[KERNEL_SCAN] ? { sscanf: crt[KERNEL_SCAN] } : {},
-        ...crt[WINDOWS_SORT] ? { qsort: crt[WINDOWS_SORT] } : {},
+        ...crt[KERNEL_SCAN] ? {
+            sscanf: { ...crt[KERNEL_SCAN],
+                sig: 'int sscanf(const char *buffer, const char *format, ...)' },
+        } : {},
+        ...crt[WINDOWS_SORT] ? {
+            qsort: { ...crt[WINDOWS_SORT], sig: 'void qsort(void *base, size_t num, size_t width, '
+                + 'int (*cmp)(const void*, const void*))' },
+        } : {},
 
-        _itoa: toText(1, true, false),
-        _ltoa: toText(1, true, false),
-        _ultoa: toText(1, false, false),
-        _i64toa: toText(2, true, false),
-        _ui64toa: toText(2, false, false),
-        _itow: toText(1, true, true),
-        _ltow: toText(1, true, true),
-        _ultow: toText(1, false, true),
-        _i64tow: toText(2, true, true),
-        _ui64tow: toText(2, false, true),
+        _itoa: signedSpec('char * _itoa(int value, char *buffer, int radix)', toText(1, true,
+            false)),
+        _ltoa: signedSpec('char * _ltoa(long value, char *buffer, int radix)', toText(1, true,
+            false)),
+        _ultoa: signedSpec(
+            'char * _ultoa(unsigned long value, char *buffer, int radix)',
+            toText(1, false, false)),
+        _i64toa: signedSpec(
+            'char * _i64toa(__int64 value, char *buffer, int radix)',
+            toText(2, true, false)),
+        _ui64toa: signedSpec(
+            'char * _ui64toa(unsigned __int64 value, char *buffer, int radix)',
+            toText(2, false, false)),
+        _itow: signedSpec(
+            'wchar_t * _itow(int value, wchar_t *buffer, int radix)',
+            toText(1, true, true)),
+        _ltow: signedSpec(
+            'wchar_t * _ltow(long value, wchar_t *buffer, int radix)',
+            toText(1, true, true)),
+        _ultow: signedSpec(
+            'wchar_t * _ultow(unsigned long value, wchar_t *buffer, int radix)',
+            toText(1, false, true)),
+        _i64tow: signedSpec(
+            'wchar_t * _i64tow(__int64 value, wchar_t *buffer, int radix)',
+            toText(2, true, true)),
+        _ui64tow: signedSpec(
+            'wchar_t * _ui64tow(unsigned __int64 value, wchar_t *buffer, '
+                + 'int radix)',
+            toText(2, false, true)),
 
-        /** WCHAR towlower(WCHAR): the ASCII and Latin-1 capitals, nothing past them. */
+        /** The ASCII and Latin-1 capitals, nothing past them. */
         towlower: {
+            sig: 'WCHAR towlower(WCHAR)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([value])=>{
                 const unit = value & 0xffff;
@@ -266,23 +292,28 @@ export function createNtdllCrt(host){
             },
         },
 
-        /** WCHAR towupper(WCHAR): RtlUpcaseUnicodeChar. */
+        /** RtlUpcaseUnicodeChar. */
         towupper: {
+            sig: 'WCHAR towupper(WCHAR)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([value])=>upcaseUnit(value & 0xffff),
         },
 
-        _wcslwr: asciiCase(0x41, 0x5a, 32),
-        _wcsupr: asciiCase(0x61, 0x7a, -32),
-        _wcsicmp: asciiCompare(false),
-        _wcsnicmp: asciiCompare(true),
+        _wcslwr: signedSpec('wchar_t * _wcslwr(wchar_t *text)', asciiCase(0x41, 0x5a, 32)),
+        _wcsupr: signedSpec('wchar_t * _wcsupr(wchar_t *text)', asciiCase(0x61, 0x7a, -32)),
+        _wcsicmp: signedSpec(
+            'int _wcsicmp(const wchar_t *left, const wchar_t *right)',
+            asciiCompare(false)),
+        _wcsnicmp: signedSpec(
+            'int _wcsnicmp(const wchar_t *left, const wchar_t *right, '
+                + 'size_t count)',
+            asciiCompare(true)),
 
-        /** int tolower(int): an ASCII capital in the low byte lowered, the rest as it came. */
+        /** An ASCII capital in the low byte lowered, the rest as it came. */
         tolower: {
+            sig: 'int tolower(int)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([value])=>{
                 const low = value & 0xff;
@@ -291,12 +322,12 @@ export function createNtdllCrt(host){
         },
 
         /**
-         * int toupper(int): the low byte as the ANSI page's character, its
+         * The low byte as the ANSI page's character, its
          * upper case written back in the page (`?` where the page has none).
          */
         toupper: {
+            sig: 'int toupper(int)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([value])=>{
                 const unit = upcaseUnit(decodeAnsi(Uint8Array.of(value & 0xff)).charCodeAt(0));

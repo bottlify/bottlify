@@ -132,20 +132,17 @@ export function createCatalogFunctions(host){
     };
 
     return {
-        /** BOOL CryptCATAdminAcquireContext(HCATADMIN *phCatAdmin, const GUID *pgSubsystem, DWORD) */
         CryptCATAdminAcquireContext: {
-            argBytes: 12,
+            sig: 'BOOL CryptCATAdminAcquireContext(HCATADMIN *phCatAdmin, '
+                + 'const GUID *pgSubsystem, DWORD)',
             handler: (/** @type {number[]} */ [out])=>acquire(out, OID.SHA1),
         },
 
-        /**
-         * BOOL CryptCATAdminAcquireContext2(HCATADMIN *phCatAdmin, const GUID *pgSubsystem,
-         *     PCWSTR pwszHashAlgorithm, PCCERT_STRONG_SIGN_PARA pStrongHashPolicy, DWORD)
-         *
-         * SHA1 when no algorithm is named, as before Windows 8; SHA256 by name.
-         */
+        /** SHA1 when no algorithm is named, as before Windows 8; SHA256 by name. */
         CryptCATAdminAcquireContext2: {
-            argBytes: 20,
+            sig: 'BOOL CryptCATAdminAcquireContext2(HCATADMIN *phCatAdmin, '
+                + 'const GUID *pgSubsystem, PCWSTR pwszHashAlgorithm, '
+                + 'PCCERT_STRONG_SIGN_PARA pStrongHashPolicy, DWORD)',
             handler: (/** @type {number[]} */ [out, , algorithm])=>{
                 const name = !algorithm ? 'SHA1'
                     : guest.wstr(algorithm, 32 * 2).toUpperCase();
@@ -154,54 +151,44 @@ export function createCatalogFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptCATAdminCalcHashFromFileHandle(HANDLE hFile, DWORD *pcbHash,
-         *     BYTE *pbHash, DWORD dwFlags)
-         */
         CryptCATAdminCalcHashFromFileHandle: {
-            argBytes: 16,
+            sig: 'BOOL CryptCATAdminCalcHashFromFileHandle(HANDLE hFile, DWORD *pcbHash, '
+                + 'BYTE *pbHash, DWORD dwFlags)',
             handler: (/** @type {number[]} */ [file, size, out])=>
                 hashFile(file, size, out, OID.SHA1),
         },
 
-        /**
-         * BOOL CryptCATAdminCalcHashFromFileHandle2(HCATADMIN hCatAdmin, HANDLE hFile,
-         *     DWORD *pcbHash, BYTE *pbHash, DWORD dwFlags)
-         */
         CryptCATAdminCalcHashFromFileHandle2: {
-            argBytes: 20,
+            sig: 'BOOL CryptCATAdminCalcHashFromFileHandle2(HCATADMIN hCatAdmin, HANDLE hFile, '
+                + 'DWORD *pcbHash, BYTE *pbHash, DWORD dwFlags)',
             handler: (/** @type {number[]} */ [admin, file, size, out])=>{
                 const oid = admins.get(admin);
                 return oid ? hashFile(file, size, out, oid) : refuse(ERROR_INVALID_PARAMETER);
             },
         },
 
-        /**
-         * HCATINFO CryptCATAdminEnumCatalogFromHash(HCATADMIN hCatAdmin, BYTE *pbHash,
-         *     DWORD cbHash, DWORD dwFlags, HCATINFO *phPrevCatInfo)
-         */
         CryptCATAdminEnumCatalogFromHash: {
-            argBytes: 20,
+            sig: 'HCATINFO CryptCATAdminEnumCatalogFromHash(HCATADMIN hCatAdmin, BYTE *pbHash, '
+                + 'DWORD cbHash, DWORD dwFlags, HCATINFO *phPrevCatInfo)',
             handler: (/** @type {number[]} */ [admin])=>refuse(admins.has(admin)
                 ? ERROR_NOT_FOUND : ERROR_INVALID_PARAMETER),
         },
 
-        /** BOOL CryptCATAdminReleaseCatalogContext(HCATADMIN, HCATINFO, DWORD): there are none. */
+        /** There are none. */
         CryptCATAdminReleaseCatalogContext: {
-            argBytes: 12,
+            sig: 'BOOL CryptCATAdminReleaseCatalogContext(HCATADMIN, HCATINFO, DWORD)',
             handler: ()=>refuse(ERROR_INVALID_PARAMETER),
         },
 
-        /** BOOL CryptCATAdminReleaseContext(HCATADMIN hCatAdmin, DWORD dwFlags) */
         CryptCATAdminReleaseContext: {
-            argBytes: 8,
+            sig: 'BOOL CryptCATAdminReleaseContext(HCATADMIN hCatAdmin, DWORD dwFlags)',
             handler: (/** @type {number[]} */ [admin])=>(admins.delete(admin) ? 1
                 : refuse(ERROR_INVALID_PARAMETER)),
         },
 
-        /** BOOL CryptCATCatalogInfoFromContext(HCATINFO, CATALOG_INFO *, DWORD): there are none. */
+        /** There are none. */
         CryptCATCatalogInfoFromContext: {
-            argBytes: 12,
+            sig: 'BOOL CryptCATCatalogInfoFromContext(HCATINFO, CATALOG_INFO *, DWORD)',
             handler: ()=>refuse(ERROR_INVALID_PARAMETER),
         },
     };

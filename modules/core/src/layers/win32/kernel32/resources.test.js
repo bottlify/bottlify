@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { recordingGuest } from '../common/guest.fixture.js';
 import { createResourceFunctions } from './resources.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** RT_STRING and RT_BITMAP, the two types these tests ask for. */
 const RT_BITMAP = 2;
@@ -106,7 +107,7 @@ test('FindResourceExA is FindResource with the type and name swapped in order', 
         'the language asked for is the language looked up');
     assert.equal(fns.LoadResource.handler([0, found]), 0x00402000,
         'and it lands where FindResourceA would');
-    assert.equal(fns.FindResourceExA.argBytes, 16, 'four arguments, so the stack stays whole');
+    assert.equal(argBytesOf(fns.FindResourceExA), 16, 'four arguments, so the stack stays whole');
     assert.equal(fns.FindResourceExA.handler([0, RT_BITMAP, 999, 0]), 0);
     assert.deepEqual(asked.at(-1), { instance: 0, type: RT_BITMAP, name: 999 },
         'a language of zero is whatever is there');
@@ -161,7 +162,7 @@ test('FindResourceExA takes the type before the name, and the language after bot
     const { fns, asked } = setup();
     assert.notEqual(fns.FindResourceExA.handler([0, RT_BITMAP, 101, 1033]), 0);
     assert.deepEqual(asked, [{ instance: 0, type: RT_BITMAP, name: 101, language: 1033 }]);
-    assert.equal(fns.FindResourceExA.argBytes, 16);
+    assert.equal(argBytesOf(fns.FindResourceExA), 16);
 });
 
 test('the languages of a resource are enumerated as the caller named it, until one says stop', ()=>{
@@ -175,7 +176,7 @@ test('the languages of a resource are enumerated as the caller named it, until o
     const stopping = setup({ reply: ()=>0 });
     assert.equal(stopping.fns.EnumResourceLanguagesA.handler([0, RT_STRING, 1, 0x401000, 0]), 1);
     assert.equal(stopping.called.length, 1, 'FALSE from the callback ends the enumeration');
-    assert.equal(fns.EnumResourceLanguagesA.argBytes, 20);
+    assert.equal(argBytesOf(fns.EnumResourceLanguagesA), 20);
 });
 
 test('a named resource is enumerated whatever the case, and a missing one is an error', ()=>{
@@ -205,7 +206,7 @@ test('FindResourceW takes the name before the type and reads both as wide string
     assert.deepEqual(asked.at(-1), { instance: 0, type: 'TestDll', name: 'OTHER' });
     assert.equal(fns.LoadResource.handler([0, found]), 0x00403000);
     assert.equal(fns.SizeofResource.handler([0, found]), 16);
-    assert.equal(fns.FindResourceW.argBytes, 12);
+    assert.equal(argBytesOf(fns.FindResourceW), 12);
     assert.notEqual(fns.FindResourceW.handler([0, 101, RT_BITMAP]), 0, 'and integers as integers');
 });
 
@@ -215,7 +216,7 @@ test('FindResourceExW takes the type first and the language after the name', ()=
     assert.deepEqual(asked.at(-1), { instance: 0, type: RT_BITMAP, name: 101, language: 1033 });
     assert.notEqual(fns.FindResourceExW.handler([0, RT_BITMAP, 101, 0]), 0,
         'LANG_NEUTRAL is whatever is there');
-    assert.equal(fns.FindResourceExW.argBytes, 16);
+    assert.equal(argBytesOf(fns.FindResourceExW), 16);
 });
 
 test('a name that is # and digits is the integer it spells, in either width', ()=>{
@@ -243,7 +244,7 @@ test('EnumResourceLanguagesW reads the names wide and passes them on as given', 
     assert.deepEqual(called, [
         { entry: 0x401000, args: [0, 0x1b000, 0x2a000, 1033, 5], thread: 'main' },
     ]);
-    assert.equal(fns.EnumResourceLanguagesW.argBytes, 20);
+    assert.equal(argBytesOf(fns.EnumResourceLanguagesW), 20);
 });
 
 test('the names of a type are enumerated once each, a string name placed for its callback', ()=>{
@@ -259,7 +260,7 @@ test('the names of a type are enumerated once each, a string name placed for its
     assert.deepEqual(named.text(), [{ bytes: 7, text: 'myname ' }]);
     assert.deepEqual(named.freed, [0x50000], 'the string lives for its callback only');
     assert.equal(placed.length + freed.length, 0);
-    assert.equal(fns.EnumResourceNamesA.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumResourceNamesA), 16);
 });
 
 test('a callback that says stop ends the name enumeration with FALSE', ()=>{
@@ -279,7 +280,7 @@ test('the types of an image are enumerated once each, a string type placed for i
         'a type with several names is one type');
     assert.deepEqual(text(), [{ bytes: 8, text: 'TESTDLL\0' }]);
     assert.deepEqual(freed, [0x50000], 'the string lives for its callback only');
-    assert.equal(fns.EnumResourceTypesW.argBytes, 12);
+    assert.equal(argBytesOf(fns.EnumResourceTypesW), 12);
 
     const stopped = setup({ reply: ()=>0 });
     assert.equal(stopped.fns.EnumResourceTypesW.handler([0, 0x401000, 0]), 0, 'stopped: FALSE');

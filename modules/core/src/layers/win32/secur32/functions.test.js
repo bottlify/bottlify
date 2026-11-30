@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createNcryptFunctions, createSecur32Functions } from './functions.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
 const SEC_E_SECPKG_NOT_FOUND = 0x80090305 | 0;
@@ -34,9 +35,9 @@ test('no security package: no credentials, so every context call is an invalid h
     // offers a system TLS or a proxy sign-in falls back on these codes.
     const { view, sspi } = machine();
     view.setUint32(0x200, 0xdead, true);
-    assert.equal(sspi.AcquireCredentialsHandleW.argBytes, 36);
+    assert.equal(argBytesOf(sspi.AcquireCredentialsHandleW), 36);
     assert.equal(sspi.AcquireCredentialsHandleW.handler([]), SEC_E_SECPKG_NOT_FOUND);
-    assert.equal(sspi.InitializeSecurityContextA.argBytes, 48);
+    assert.equal(argBytesOf(sspi.InitializeSecurityContextA), 48);
     assert.equal(sspi.InitializeSecurityContextA.handler([]), SEC_E_INVALID_HANDLE);
     assert.equal(sspi.DecryptMessage.handler([]), SEC_E_INVALID_HANDLE);
     assert.equal(sspi.QuerySecurityPackageInfoW.handler([0x100, 0x200]), SEC_E_SECPKG_NOT_FOUND);
@@ -71,7 +72,7 @@ test('the local authority connects and knows no package to log on through', ()=>
     assert.equal(sspi.LsaConnectUntrusted.handler([0x100]), 0);
     const handle = view.getUint32(0x100, true);
     assert.notEqual(handle, 0);
-    assert.equal(sspi.LsaLogonUser.argBytes, 56);
+    assert.equal(argBytesOf(sspi.LsaLogonUser), 56);
     assert.equal(sspi.LsaLogonUser.handler([]), 0xc00000fe | 0, 'STATUS_NO_SUCH_PACKAGE');
     assert.equal(sspi.LsaDeregisterLogonProcess.handler([handle]), 0);
     assert.equal(sspi.LsaDeregisterLogonProcess.handler([handle]), 0xc0000008 | 0, 'once');
@@ -84,7 +85,7 @@ test('ncrypt has no storage provider to open and no key behind any handle', ()=>
         'NTE_NOT_SUPPORTED');
     assert.equal(view.getUint32(0x100, true), 0);
     assert.equal(ncrypt.NCryptOpenStorageProvider.handler([0, 0x200, 0]), 0x80090027 | 0);
-    assert.equal(ncrypt.NCryptCreatePersistedKey.argBytes, 24);
+    assert.equal(argBytesOf(ncrypt.NCryptCreatePersistedKey), 24);
     assert.equal(ncrypt.NCryptImportKey.handler([]), 0x80090026 | 0, 'NTE_INVALID_HANDLE');
 });
 

@@ -27,6 +27,7 @@ import { EINVAL, ERANGE } from './globals.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** A string is read no further than this many bytes. */
 const MAX_STRING = 1 << 20;
@@ -315,15 +316,12 @@ export function createEnvironment(host){
 
     const functions = {
         /**
-         * char *getenv(const char *name)
-         *
          * A pointer into the variable's own string in `_environ`, found
          * without regard to case; null for none, and for no name.
          */
         getenv: {
-            returns: 'pointer',
+            sig: 'char *getenv(const char *name)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([name])=>{
                 if (wholeAddress(name) === 0)
@@ -335,11 +333,9 @@ export function createEnvironment(host){
             },
         },
 
-        /** wchar_t *_wgetenv(const wchar_t *name) */
         _wgetenv: {
-            returns: 'pointer',
+            sig: 'wchar_t *_wgetenv(const wchar_t *name)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([name])=>{
                 if (wholeAddress(name) === 0)
@@ -353,14 +349,12 @@ export function createEnvironment(host){
         },
 
         /**
-         * int _putenv(const char *text)
-         *
          * "NAME=value" sets, "NAME=" removes -- an absent variable too; no
          * '=', or no name before it, is -1.
          */
         _putenv: {
+            sig: 'int _putenv(const char *text)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([text])=>{
                 const pair = wholeAddress(text) === 0 ? null : parse(guest.cstr(text, MAX_STRING));
@@ -374,10 +368,9 @@ export function createEnvironment(host){
             },
         },
 
-        /** int _wputenv(const wchar_t *text) */
         _wputenv: {
+            sig: 'int _wputenv(const wchar_t *text)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([text])=>{
                 startWide();
@@ -392,20 +385,18 @@ export function createEnvironment(host){
             },
         },
 
-        /** errno_t _putenv_s(const char *name, const char *value) */
         _putenv_s: {
+            sig: 'errno_t _putenv_s(const char *name, const char *value)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([name, value])=>putenvPair(
                 wholeAddress(name) === 0 ? null : guest.cstr(name, MAX_STRING),
                 wholeAddress(value) === 0 ? null : guest.cstr(value, MAX_STRING), false),
         },
 
-        /** errno_t _wputenv_s(const wchar_t *name, const wchar_t *value) */
         _wputenv_s: {
+            sig: 'errno_t _wputenv_s(const wchar_t *name, const wchar_t *value)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([name, value])=>{
                 startWide();
@@ -414,55 +405,48 @@ export function createEnvironment(host){
             },
         },
 
-        /** errno_t getenv_s(size_t *length, char *buffer, size_t size, const char *name) */
         getenv_s: {
+            sig: 'errno_t getenv_s(size_t *length, char *buffer, size_t size, const char *name)',
             convention: 'cdecl',
-            argBytes: 16,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([length, buffer, size, name])=>getenvInto(length, buffer, size,
                 wholeAddress(name) === 0 ? null : guest.cstr(name, MAX_STRING), 1),
         },
 
-        /** errno_t _wgetenv_s(size_t *length, wchar_t *buffer, size_t size, const wchar_t *name) */
         _wgetenv_s: {
+            sig: 'errno_t _wgetenv_s(size_t *length, wchar_t *buffer, size_t size, '
+                + 'const wchar_t *name)',
             convention: 'cdecl',
-            argBytes: 16,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([length, buffer, size, name])=>getenvInto(length, buffer, size,
                 wholeAddress(name) === 0 ? null : guest.wstr(name, MAX_STRING), 2),
         },
 
         /**
-         * errno_t _dupenv_s(char **buffer, size_t *length, const char *name)
-         *
          * The value on the heap, for the caller to free; null and a length of
          * none for a variable not set.
          */
-        _dupenv_s: dupenv(1),
+        _dupenv_s: signed(
+            'errno_t _dupenv_s(char **buffer, size_t *length, const char *name)',
+            dupenv(1)),
 
         /**
-         * errno_t _wdupenv_s(wchar_t **buffer, size_t *length, const wchar_t *name)
-         *
          * _dupenv_s in wide characters, the length counted in them (Wine's
          * msvcr80 test_wdupenv_s).
          */
-        _wdupenv_s: dupenv(2),
+        _wdupenv_s: signed(
+            'errno_t _wdupenv_s(wchar_t **buffer, size_t *length, '
+                + 'const wchar_t *name)',
+            dupenv(2)),
 
-        /** char ***__p__environ(void) */
-        __p__environ: { ...accessor('_environ'), returns: 'pointer' },
-        /** wchar_t ***__p__wenviron(void) */
-        __p__wenviron: { ...accessor('_wenviron'), returns: 'pointer' },
-        /** char ***__p___initenv(void) */
-        __p___initenv: { ...accessor('__initenv'), returns: 'pointer' },
-        /** wchar_t ***__p___winitenv(void) */
-        __p___winitenv: { ...accessor('__winitenv'), returns: 'pointer' },
+        __p__environ: { sig: 'char *** __p__environ(void)', ...accessor('_environ') },
+        __p__wenviron: { sig: 'wchar_t *** __p__wenviron(void)', ...accessor('_wenviron') },
+        __p___initenv: { sig: 'char *** __p___initenv(void)', ...accessor('__initenv') },
+        __p___winitenv: { sig: 'wchar_t *** __p___winitenv(void)', ...accessor('__winitenv') },
 
-        /** void _get_environ(char ***environ) */
         _get_environ: {
+            sig: 'void _get_environ(char ***environ)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>{
                 start();
@@ -474,10 +458,10 @@ export function createEnvironment(host){
             },
         },
 
-        /** void _get_wenviron(wchar_t ***environ): null before the wide copy exists. */
+        /** Null before the wide copy exists. */
         _get_wenviron: {
+            sig: 'void _get_wenviron(wchar_t ***environ)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) !== 0)

@@ -23,6 +23,7 @@ import { Status, fn } from './kit.js';
 import { invert } from './matrix.js';
 import { CombineMode, combine, rectNode, transformNode } from './region.js';
 import { Unit, pixelsPer } from './graphics.js';
+import { signed } from '../../../system/signature.js';
 
 /** The most of a NUL-terminated string read, as GDI+'s host reads a name. */
 const STRING_BYTES = 0x8000;
@@ -396,52 +397,61 @@ export function createTextFunctions(kit, deps){
          * Clipped to the layout rectangle unless the format says NoClip, or
          * the rectangle has no size.
          */
-        GdipDrawString: fn(28, ([g, string, length, fontAt, rect, formatAt, brushAt])=>{
-            if (graphics.busy(g))
-            {
-                return ObjectBusy;
-            }
-            const brush = brushes.get(brushAt);
-            const call = resolve(g, string, length, fontAt, rect, formatAt);
-            if (!call || !brush)
-            {
-                return InvalidParameter;
-            }
-            const laid = layout(call.text, call.font, call.em, call.box, call.format);
-            const [, , w, h] = call.box;
-            const clip = (call.format.flags & NoClip) !== 0 || w <= 0 || h <= 0 ? null : call.box;
-            return drawRuns(g, call.font, call.em, laid.lines.map(line=>({
-                text: laid.text.slice(line.start, line.end).replace(/[\r\n]/g, ''), x: line.x,
-                y: line.y })), brush, clip);
-        }),
+        GdipDrawString: signed(
+            'Status GdipDrawString(GpGraphics *graphics, '
+                + 'const WCHAR *string, INT length, const GpFont *font, const RectF *layoutRect, '
+                + 'const GpStringFormat *format, const GpBrush *brush)',
+            fn(28, ([g, string, length, fontAt, rect, formatAt, brushAt])=>{
+                if (graphics.busy(g))
+                {
+                    return ObjectBusy;
+                }
+                const brush = brushes.get(brushAt);
+                const call = resolve(g, string, length, fontAt, rect, formatAt);
+                if (!call || !brush)
+                {
+                    return InvalidParameter;
+                }
+                const laid = layout(call.text, call.font, call.em, call.box, call.format);
+                const [, , w, h] = call.box;
+                const clip = (call.format.flags & NoClip) !== 0 || w <= 0 || h <= 0 ? null : call.box;
+                return drawRuns(g, call.font, call.em, laid.lines.map(line=>({
+                    text: laid.text.slice(line.start, line.end).replace(/[\r\n]/g, ''), x: line.x,
+                    y: line.y })), brush, clip);
+            })),
         /**
          * Status GdipMeasureString(GpGraphics *graphics, const WCHAR *string, INT length,
          *   const GpFont *font, const RectF *layoutRect, const GpStringFormat *format,
          *   RectF *bounds, INT *codepointsFitted, INT *linesFilled)
          */
-        GdipMeasureString: fn(36, ([g, string, length, fontAt, rect, formatAt, bounds, fitted,
-            lines])=>{
-            if (graphics.busy(g))
-            {
-                return ObjectBusy;
-            }
-            const call = resolve(g, string, length, fontAt, rect, formatAt);
-            if (!call || !bounds)
-            {
-                return InvalidParameter;
-            }
-            const laid = layout(call.text, call.font, call.em, call.box, call.format);
-            kit.putF32s(bounds, worldBox(call.m, laid.bounds));
-            if (fitted !== 0)
-            {
-                guest.set32(fitted, laid.fitted);
-            }
-            if (lines !== 0)
-            {
-                guest.set32(lines, laid.lines.length);
-            }
-            return Ok;
-        }),
+        GdipMeasureString: signed(
+            'Status GdipMeasureString(GpGraphics *graphics, '
+                + 'const WCHAR *string, INT length, const GpFont *font, const RectF *layoutRect, '
+                + 'const GpStringFormat *format, RectF *bounds, INT *codepointsFitted, '
+                + 'INT *linesFilled)',
+            fn(36, ([g, string, length, fontAt, rect, formatAt, bounds, fitted,
+                lines])=>{
+                if (graphics.busy(g))
+                {
+                    return ObjectBusy;
+                }
+                const call = resolve(g, string, length, fontAt, rect, formatAt);
+                if (!call || !bounds)
+                {
+                    return InvalidParameter;
+                }
+                const laid = layout(call.text, call.font, call.em, call.box, call.format);
+                kit.putF32s(bounds, worldBox(call.m, laid.bounds));
+                if (fitted !== 0)
+                {
+                    guest.set32(fitted, laid.fitted);
+                }
+                if (lines !== 0)
+                {
+                    guest.set32(lines, laid.lines.length);
+                }
+                return Ok;
+            })),
         /**
          * Status GdipMeasureCharacterRanges(GpGraphics *graphics, const WCHAR *string,
          *   INT length, const GpFont *font, const RectF *layoutRect,
@@ -450,41 +460,46 @@ export function createTextFunctions(kit, deps){
          * Each of the format's ranges: the union of the boxes its laid
          * characters take on each line, in world space.
          */
-        GdipMeasureCharacterRanges: fn(32, ([g, string, length, fontAt, rect, formatAt, count,
-            out])=>{
-            if (graphics.busy(g))
-            {
-                return ObjectBusy;
-            }
-            const call = resolve(g, string, length, fontAt, rect, formatAt);
-            if (!call || !out || (count | 0) < call.format.ranges.length)
-            {
-                return InvalidParameter;
-            }
-            const laid = layout(call.text, call.font, call.em, call.box, call.format);
-            const inverse = invert(call.m) ?? [1, 0, 0, 1, 0, 0];
-            call.format.ranges.forEach(([first, size], i)=>{
-                /** @type {import('./region.js').Node} */
-                let node = { type: 'empty' };
-                for (const line of laid.lines)
+        GdipMeasureCharacterRanges: signed(
+            'Status GdipMeasureCharacterRanges(GpGraphics *graphics, '
+                + 'const WCHAR *string, INT length, const GpFont *font, const RectF *layoutRect, '
+                + 'const GpStringFormat *format, INT regionCount, GpRegion **regions)',
+            fn(32, ([g, string, length, fontAt, rect, formatAt, count,
+                out])=>{
+                if (graphics.busy(g))
                 {
-                    const from = Math.max(line.start, laid.source.findIndex(s=>s >= first));
-                    const to = Math.min(line.end, laid.source.findIndex(s=>s >= first + size)
-                        < 0 ? laid.text.length : laid.source.findIndex(s=>s >= first + size));
-                    if (to <= from)
-                    {
-                        continue;
-                    }
-                    const x0 = from === line.start ? 0 : line.advances[from - line.start - 1];
-                    const x1 = line.advances[to - line.start - 1] ?? x0;
-                    node = combine(node, rectNode([line.x + x0, line.y, x1 - x0,
-                        laid.lineHeight]), CombineMode.Union);
+                    return ObjectBusy;
                 }
-                const region = guest.ptr(out + i * guest.pointerSize);
-                regions.set(region, node.type === 'empty' ? node : transformNode(node, inverse));
-            });
-            return Ok;
-        }),
+                const call = resolve(g, string, length, fontAt, rect, formatAt);
+                if (!call || !out || (count | 0) < call.format.ranges.length)
+                {
+                    return InvalidParameter;
+                }
+                const laid = layout(call.text, call.font, call.em, call.box, call.format);
+                const inverse = invert(call.m) ?? [1, 0, 0, 1, 0, 0];
+                call.format.ranges.forEach(([first, size], i)=>{
+                /** @type {import('./region.js').Node} */
+                    let node = { type: 'empty' };
+                    for (const line of laid.lines)
+                    {
+                        const from = Math.max(line.start, laid.source.findIndex(s=>s >= first));
+                        const to = Math.min(line.end, laid.source.findIndex(s=>s >= first + size)
+                        < 0 ? laid.text.length : laid.source.findIndex(s=>s >= first + size));
+                        if (to <= from)
+                        {
+                            continue;
+                        }
+                        const x0 = from === line.start ? 0 : line.advances[from - line.start - 1];
+                        const x1 = line.advances[to - line.start - 1] ?? x0;
+                        node = combine(node, rectNode([line.x + x0, line.y, x1 - x0,
+                            laid.lineHeight]), CombineMode.Union);
+                    }
+                    const region = guest.ptr(out + i * guest.pointerSize);
+                    regions.set(region, node.type === 'empty' ? node : transformNode(node,
+                        inverse));
+                });
+                return Ok;
+            })),
         /**
          * Status GdipDrawDriverString(GpGraphics *graphics, const UINT16 *text, INT length,
          *   const GpFont *font, const GpBrush *brush, const PointF *positions, INT flags,
@@ -493,72 +508,82 @@ export function createTextFunctions(kit, deps){
          * Characters at their baselines' positions - the first alone with
          * DriverStringOptionsRealizedAdvance; glyph indices cannot be drawn.
          */
-        GdipDrawDriverString: fn(32, ([g, text, length, fontAt, brushAt, positions, flags])=>{
-            if (graphics.busy(g))
-            {
-                return ObjectBusy;
-            }
-            const font = fonts.font(fontAt);
-            const brush = brushes.get(brushAt);
-            if (!graphics.isGraphics(g) || !text || !font || !brush
+        GdipDrawDriverString: signed(
+            'Status GdipDrawDriverString(GpGraphics *graphics, '
+                + 'const UINT16 *text, INT length, const GpFont *font, const GpBrush *brush, '
+                + 'const PointF *positions, INT flags, const GpMatrix *matrix)',
+            fn(32, ([g, text, length, fontAt, brushAt, positions, flags])=>{
+                if (graphics.busy(g))
+                {
+                    return ObjectBusy;
+                }
+                const font = fonts.font(fontAt);
+                const brush = brushes.get(brushAt);
+                if (!graphics.isGraphics(g) || !text || !font || !brush
                 || !positions || (length | 0) === 0)
-            {
-                return InvalidParameter;
-            }
-            if ((flags & DriverStringOptionsCmapLookup) === 0)
-            {
-                diverge('GdipDrawDriverString', 'glyph indices are not drawn', 'loss');
-                return Ok;
-            }
-            const string = stringArg(text, length);
-            const { em, m } = emOf(g, font);
-            const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
-                designCell(font.face) ?? designCell('Arial'));
-            const ascent = em * cell.ascent / cell.unitsPerEm;
-            const realized = (flags & DriverStringOptionsRealizedAdvance) !== 0;
-            const points = kit.points(positions, realized ? 1 : string.length, false)
-                .map(([x, y])=>[x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]]);
-            const runs = realized ? [{ text: string, x: points[0][0], y: points[0][1] - ascent }]
-                : Array.from(string, (c, i)=>({ text: c, x: points[i][0],
-                    y: points[i][1] - ascent }));
-            return drawRuns(g, font, em, runs, brush, null);
-        }),
+                {
+                    return InvalidParameter;
+                }
+                if ((flags & DriverStringOptionsCmapLookup) === 0)
+                {
+                    diverge('GdipDrawDriverString', 'glyph indices are not drawn', 'loss');
+                    return Ok;
+                }
+                const string = stringArg(text, length);
+                const { em, m } = emOf(g, font);
+                const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
+                    designCell(font.face) ?? designCell('Arial'));
+                const ascent = em * cell.ascent / cell.unitsPerEm;
+                const realized = (flags & DriverStringOptionsRealizedAdvance) !== 0;
+                const points = kit.points(positions, realized ? 1 : string.length, false)
+                    .map(([x, y])=>[x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]]);
+                const runs = realized ? [{ text: string, x: points[0][0],
+                    y: points[0][1] - ascent }]
+                    : Array.from(string, (c, i)=>({ text: c, x: points[i][0],
+                        y: points[i][1] - ascent }));
+                return drawRuns(g, font, em, runs, brush, null);
+            })),
         /**
          * Status GdipMeasureDriverString(GpGraphics *graphics, const UINT16 *text, INT length,
          *   const GpFont *font, const PointF *positions, INT flags, const GpMatrix *matrix,
          *   RectF *bounds)
          */
-        GdipMeasureDriverString: fn(32, ([g, text, length, fontAt, positions, flags, ,
-            bounds])=>{
-            if (graphics.busy(g))
-            {
-                return ObjectBusy;
-            }
-            const font = fonts.font(fontAt);
-            if (!graphics.isGraphics(g) || !text || !font || !positions
+        GdipMeasureDriverString: signed(
+            'Status GdipMeasureDriverString(GpGraphics *graphics, '
+                + 'const UINT16 *text, INT length, const GpFont *font, const PointF *positions, '
+                + 'INT flags, const GpMatrix *matrix, RectF *bounds)',
+            fn(32, ([g, text, length, fontAt, positions, flags, ,
+                bounds])=>{
+                if (graphics.busy(g))
+                {
+                    return ObjectBusy;
+                }
+                const font = fonts.font(fontAt);
+                if (!graphics.isGraphics(g) || !text || !font || !positions
                 || !bounds || (length | 0) === 0)
-            {
-                return InvalidParameter;
-            }
-            const string = stringArg(text, length);
-            const { em, m } = emOf(g, font);
-            const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
-                designCell(font.face) ?? designCell('Arial'));
-            const ascent = em * cell.ascent / cell.unitsPerEm;
-            const descent = em * cell.descent / cell.unitsPerEm;
-            const realized = (flags & DriverStringOptionsRealizedAdvance) !== 0;
-            const advances = advancesOf(font, em, string);
-            const points = kit.points(positions, realized ? 1 : string.length, false)
-                .map(([x, y])=>[x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]]);
-            const xs = realized ? [points[0][0], points[0][0] + (advances.at(-1) ?? 0)]
-                : points.flatMap(([x], i)=>[x, x + advances[i] - (i > 0 ? advances[i - 1] : 0)]);
-            const ys = points.map(([, y])=>y);
-            const left = Math.min(...xs);
-            const top = Math.min(...ys) - ascent;
-            kit.putF32s(bounds, worldBox(m, [left, top, Math.max(...xs) - left,
-                Math.max(...ys) + descent - top]));
-            return Ok;
-        }),
+                {
+                    return InvalidParameter;
+                }
+                const string = stringArg(text, length);
+                const { em, m } = emOf(g, font);
+                const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
+                    designCell(font.face) ?? designCell('Arial'));
+                const ascent = em * cell.ascent / cell.unitsPerEm;
+                const descent = em * cell.descent / cell.unitsPerEm;
+                const realized = (flags & DriverStringOptionsRealizedAdvance) !== 0;
+                const advances = advancesOf(font, em, string);
+                const points = kit.points(positions, realized ? 1 : string.length, false)
+                    .map(([x, y])=>[x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]]);
+                const xs = realized ? [points[0][0], points[0][0] + (advances.at(-1) ?? 0)]
+                    : points.flatMap(([x], i)=>[x,
+                        x + advances[i] - (i > 0 ? advances[i - 1] : 0)]);
+                const ys = points.map(([, y])=>y);
+                const left = Math.min(...xs);
+                const top = Math.min(...ys) - ascent;
+                kit.putF32s(bounds, worldBox(m, [left, top, Math.max(...xs) - left,
+                    Math.max(...ys) + descent - top]));
+                return Ok;
+            })),
     };
     return { functions };
 }

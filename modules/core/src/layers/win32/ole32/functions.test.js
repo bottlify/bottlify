@@ -11,6 +11,7 @@ import { IID_IUNKNOWN, createComObject, createComRegistry } from './objects.js';
 import { createOleFunctions, createTaskAllocator } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { HKEY_CLASSES_ROOT, createHive } from '../advapi32/registry.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
@@ -1085,7 +1086,7 @@ test('the table declares stdcall argument sizes and nothing else', ()=>{
     assert.deepEqual(Object.keys(table).sort(), Object.keys(expected).sort());
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.equal(table[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(table[name]), argBytes, name);
         // stdcall is the bridge's default; naming it here would be the one place
         // it could disagree with the stub the bridge emits.
         assert.equal('convention' in table[name], false, name);
@@ -1727,8 +1728,8 @@ test('CoIsOle1Class, CoFileTimeNow and CLSIDFromProgIDEx answer as their documen
         host.putWide(STRING_BUFFER, 'No.Such.Class');
         assert.equal(fns.CLSIDFromProgIDEx.handler([STRING_BUFFER, GUID_OUT]) >>> 0,
             CO_E_CLASSSTRING);
-        assert.deepEqual([fns.CoIsOle1Class.argBytes, fns.CoFileTimeNow.argBytes,
-            fns.CLSIDFromProgIDEx.argBytes], [4, 4, 8]);
+        assert.deepEqual([argBytesOf(fns.CoIsOle1Class), argBytesOf(fns.CoFileTimeNow),
+            argBytesOf(fns.CLSIDFromProgIDEx)], [4, 4, 8]);
     });
 
 test('CoAllowSetForegroundWindow goes through IForegroundTransfer', async()=>{
@@ -1755,7 +1756,7 @@ test('CoAllowSetForegroundWindow goes through IForegroundTransfer', async()=>{
     };
     /** @type {any} */ (host).call = call;
     const fns = createOleFunctions(host);
-    assert.equal(fns.CoAllowSetForegroundWindow.argBytes, 8);
+    assert.equal(argBytesOf(fns.CoAllowSetForegroundWindow), 8);
     assert.equal(await fns.CoAllowSetForegroundWindow.handler([GUEST_OBJECT, 0]), 0x1234,
         'AllowForegroundTransfer\'s answer');
     assert.deepEqual(slots, [0, 3, 2]);

@@ -213,15 +213,12 @@ export function createProcessFunctions(host){
 
     const table = {
         /**
-         * void **__pxcptinfoptrs(void)
-         *
          * Where the calling thread's runtime keeps the EXCEPTION_POINTERS of
          * the exception a signal handler was called for: null until one is.
          */
         __pxcptinfoptrs: {
-            returns: 'pointer',
+            sig: 'void **__pxcptinfoptrs(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>exceptionPointers(),
         },
 
@@ -251,8 +248,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * int raise(int sig)
-         *
          * A signal the runtime does not know is -1 and EINVAL. SIG_IGN drops
          * it; SIG_DFL ends the process with exit code 3, the runtime's default
          * action; a handler the program set is put back to SIG_DFL first and
@@ -260,8 +255,8 @@ export function createProcessFunctions(host){
          * the runtime does, and raise answers zero once it returns.
          */
         raise: {
+            sig: 'int raise(int sig)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: async([signal])=>{
                 const number = signal | 0;
@@ -302,15 +297,13 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * int system(const char *command)
-         *
          * NULL asks whether an interpreter is there: zero, none is. Any
          * command is -1 with ENOENT, the runtime's answer when the
          * interpreter cannot be found.
          */
         system: {
+            sig: 'int system(const char *command)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([command])=>(wholeAddress(command) === 0 ? 0 : noInterpreter.handler()),
         },
@@ -321,18 +314,19 @@ export function createProcessFunctions(host){
          * Null with ENOENT, as `system` answers: the command interpreter
          * that would run the command and be piped to is not there.
          */
-        _popen: { ...noPipeTo('_popen'), returns: 'pointer' },
+        _popen: {
+            sig: 'FILE * _popen(const char *command, const char *mode)',
+            ...noPipeTo('_popen'),
+        },
         _wpopen: noPipeTo('_wpopen'),
 
         /**
-         * int _pclose(FILE *stream)
-         *
          * -1 with EBADF for a stream `_popen` did not open, which, with no
          * stream ever opened by it, is every one.
          */
         _pclose: {
+            sig: 'int _pclose(FILE *stream)',
             convention: 'cdecl',
-            argBytes: 4,
             handler: ()=>{
                 host.errno?.(EBADF);
                 return 0xffffffff;
@@ -340,12 +334,11 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ..., NULL)
-         *
          * A mode that is none, or no image named, is -1 and EINVAL, as the
          * runtime checks them; an image that is not there is -1 and ENOENT.
          */
         _spawnl: {
+            sig: 'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ..., NULL)',
             convention: 'cdecl',
             argBytes: 8 + VARIADIC_SLOTS * 4,
             /** @param {number[]} args */
@@ -359,14 +352,10 @@ export function createProcessFunctions(host){
             },
         },
 
-        /**
-         * intptr_t _spawnv(int mode, const char *cmdname, const char *const *argv)
-         *
-         * _spawnl's answers, the arguments in an array rather than on the stack.
-         */
+        /** _spawnl's answers, the arguments in an array rather than on the stack. */
         _spawnv: {
+            sig: 'intptr_t _spawnv(int mode, const char *cmdname, const char *const *argv)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([mode, name, argv])=>{
                 if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
@@ -387,8 +376,8 @@ export function createProcessFunctions(host){
      * image run in the caller's place, as _spawnv's _P_OVERLAY.
      */
     const execv = {
+        sig: 'intptr_t _execv(const char *cmdname, const char *const *argv)',
         convention: 'cdecl',
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([name, argv])=>table._spawnv.handler([P_OVERLAY, name, argv]),
     };

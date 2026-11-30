@@ -17,6 +17,7 @@ import { createStartupFunctions, splitCommandLine } from './startup.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { decodeAnsi } from '../kernel32/locale.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HEAP_BASE = 0x00500000;
 
@@ -162,7 +163,7 @@ test('__wgetmainargs hands back the same arguments in UTF-16', ()=>{
 
 test('__p___wargv points at __wgetmainargs\'s vector, made by whichever asks first', ()=>{
     const { machine, fns } = fakeMachine('"C:\\App\\Setup.exe" /S');
-    assert.equal(fns.__p___wargv.argBytes, 0);
+    assert.equal(argBytesOf(fns.__p___wargv), 0);
     const cell = fns.__p___wargv.handler([]);
     const vector = machine.u32(cell);
     assert.notEqual(vector, 0);
@@ -354,7 +355,7 @@ test('exit runs what _onexit registered, last first, and then ends the process',
     assert.deepEqual(machine.exited, [7]);
 
     assert.equal(fns.exit.handler([8]), 'parked', 'with nothing registered, exit parks at once');
-    assert.equal(fns._onexit.argBytes, 4);
+    assert.equal(argBytesOf(fns._onexit), 4);
 });
 
 test('__dllonexit grows the table a library keeps in its own variables', ()=>{
@@ -371,7 +372,7 @@ test('__dllonexit grows the table a library keeps in its own variables', ()=>{
     const begin = machine.u32(PBEGIN);
     assert.equal(machine.u32(PEND), begin + 8);
     assert.deepEqual([machine.u32(begin), machine.u32(begin + 4)], [0x401000, 0x402000]);
-    assert.equal(fns.__dllonexit.argBytes, 12);
+    assert.equal(argBytesOf(fns.__dllonexit), 12);
 });
 
 test('_acmdln is a variable holding the command line, and _adjust_fdiv is zero', ()=>{
@@ -409,7 +410,7 @@ test('_cexit runs what atexit and _onexit registered, last first, and returns', 
 
     assert.equal(fns.exit.handler([2]), 'parked', 'nothing is left for exit to run');
     assert.deepEqual(machine.called, [0x403000, 0x402000, 0x401000]);
-    assert.equal(fns.atexit.argBytes, 4);
+    assert.equal(argBytesOf(fns.atexit), 4);
 });
 
 test('_c_exit returns without running what atexit registered', ()=>{
@@ -434,10 +435,10 @@ test('every entry point is cdecl and declares the stack it does not pop', ()=>{
         }
         assert.equal(entry.convention, 'cdecl', `${name} is cdecl`);
     }
-    assert.equal(fns.__getmainargs.argBytes, 20);
-    assert.equal(fns._initterm.argBytes, 8);
-    assert.equal(fns.__p__commode.argBytes, 0);
-    assert.equal(fns.exit.argBytes, 4);
+    assert.equal(argBytesOf(fns.__getmainargs), 20);
+    assert.equal(argBytesOf(fns._initterm), 8);
+    assert.equal(argBytesOf(fns.__p__commode), 0);
+    assert.equal(argBytesOf(fns.exit), 4);
 });
 
 test('the version variables are the Windows the process is told it runs on', ()=>{

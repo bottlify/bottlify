@@ -11,6 +11,7 @@ import { booleanOf } from './registry.js';
 import { createRegistryFunctions } from '../advapi32/functions.js';
 import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HKEY_CURRENT_USER = 0x80000001;
 const HKEY_LOCAL_MACHINE = 0x80000002;
@@ -103,7 +104,7 @@ test('SHRegGetBoolUSValue reads the user\'s value, then the machine\'s, then the
         assert.equal(get('Missing', 0, 0), 0);
         assert.equal(get('Odd', 0, 1), 1, 'a value that says neither is the default');
     }
-    assert.equal(m.fns.SHRegGetBoolUSValueW.argBytes, 16);
+    assert.equal(argBytesOf(m.fns.SHRegGetBoolUSValueW), 16);
     assert.equal(shlwapiMachine().fns.SHRegGetBoolUSValueA.handler([0x10000, 0x10000, 0, 1]), 1,
         'without a registry, the default');
 });
@@ -138,7 +139,7 @@ test('SHAutoComplete leaves the edit control as it is and says so once', ()=>{
     assert.equal(m.fns.SHAutoComplete.handler([0x10010, 0x10000000]), 0);
     assert.equal(m.divergences.length, 1);
     assert.equal(m.fns.SHAutoComplete.handler([0, 0]) >>> 0, E_INVALIDARG, 'no window');
-    assert.equal(m.fns.SHAutoComplete.argBytes, 8);
+    assert.equal(argBytesOf(m.fns.SHAutoComplete), 8);
 });
 
 test('SHQueryValueEx and SHGetValue answer an expandable string expanded, as REG_SZ', async()=>{
@@ -195,7 +196,7 @@ test('SHRegGetUSValue reads the user\'s value, then the machine\'s, then the def
     const given = get('Missing', 0, fallback);
     assert.equal(given.status, 0);
     assert.equal(given.data, 7, 'the default copied in');
-    assert.equal(m.fns.SHRegGetUSValueA.argBytes, 32);
+    assert.equal(argBytesOf(m.fns.SHRegGetUSValueA), 32);
 });
 
 test('AssocQueryString answers that nothing is associated, and says so once', ()=>{
@@ -203,7 +204,7 @@ test('AssocQueryString answers that nothing is associated, and says so once', ()
     const E_NO_ASSOCIATION = 0x80070483 | 0;
     for (const name of ['AssocQueryStringA', 'AssocQueryStringW'])
     {
-        assert.equal(m.fns[name].argBytes, 24);
+        assert.equal(argBytesOf(m.fns[name]), 24);
         assert.equal(m.fns[name].handler([0, 2, m.put('.htm', name.endsWith('W')), 0, 0,
             m.count(0)]), E_NO_ASSOCIATION);
     }
@@ -226,7 +227,7 @@ test('SHSetValue makes the subkey and writes the value SHGetValue reads back', a
             m.put(`Software\\Set${suffix}`, wide), m.put('Number', wide), type, out, size]), 0);
         assert.deepEqual([m.dwordAt(type), m.dwordAt(out)], [REG_DWORD, 0x1234]);
     }
-    assert.equal(m.fns.SHSetValueA.argBytes, 24);
+    assert.equal(argBytesOf(m.fns.SHSetValueA), 24);
 });
 
 test('a US key enumerates and counts as advapi32 does, and is closed once', ()=>{
@@ -264,7 +265,7 @@ test('SHEnumKeyEx, SHEnumValue and SHQueryInfoKey take a plain key', ()=>{
     const name = m.put('', true, 128);
     assert.equal(m.fns.SHEnumKeyExW.handler([HKEY_CURRENT_USER, 0, name, m.count(64)]), 0);
     assert.equal(m.read(name, true), 'Software');
-    assert.equal(m.fns.SHEnumValueA.argBytes, 28);
+    assert.equal(argBytesOf(m.fns.SHEnumValueA), 28);
 });
 
 test('a US key reads the user\'s value first, writes where its flags say', ()=>{

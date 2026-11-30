@@ -142,7 +142,8 @@ export function longTimerLoopCode(stub, at){
  * @property {(bytes: number) => number} allocate
  *           Guest memory the processor may execute and the host may write.
  * @property {import('../common/guest.js').Guest} guest
- * @property {(name: string, fn: { argBytes: number, handler: () => any }) => number} register
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: () => any }) =>
+ *     number} register
  *           Binds the loop's trap; answers the stub's guest address.
  * @property {(options: { entry: number, name: string }) => any} createThread
  * @property {() => any} currentThread

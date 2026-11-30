@@ -15,6 +15,7 @@
 
 import { u32Of } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const S_OK = 0;
@@ -648,7 +649,6 @@ export function createRegistryHelpers(host){
 
     /** @param {string} name */
     const noAssociation = name=>({
-        argBytes: 24,
         handler: ()=>{
             host.divergence?.(name, 'file associations are not looked up: none is answered');
             return E_NO_ASSOCIATION;
@@ -656,53 +656,58 @@ export function createRegistryHelpers(host){
     });
 
     return {
-        /**
-         * DWORD SHQueryValueExA(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved,
-         *                       DWORD *pdwType, void *pvData, DWORD *pcbData)
-         */
         SHQueryValueExA: {
-            argBytes: 24,
+            sig: 'DWORD SHQueryValueExA(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved, '
+                + 'DWORD *pdwType, void *pvData, DWORD *pcbData)',
             handler: (/** @type {number[]} */ args)=>queryValue('A', args),
         },
         SHQueryValueExW: {
-            argBytes: 24,
+            sig: 'DWORD SHQueryValueExW(HKEY hkey, LPCSTR pszValue, DWORD *pdwReserved, '
+                + 'DWORD *pdwType, void *pvData, DWORD *pcbData)',
             handler: (/** @type {number[]} */ args)=>queryValue('W', args),
         },
 
-        /**
-         * DWORD SHGetValueA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue, DWORD *pdwType,
-         *                   void *pvData, DWORD *pcbData)
-         */
-        SHGetValueA: getValue('A'),
-        SHGetValueW: getValue('W'),
+        SHGetValueA: signed(
+            'DWORD SHGetValueA(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, DWORD *pdwType, void *pvData, DWORD *pcbData)',
+            getValue('A')),
+        SHGetValueW: signed(
+            'DWORD SHGetValueW(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, DWORD *pdwType, void *pvData, DWORD *pcbData)',
+            getValue('W')),
 
         /**
-         * HRESULT AssocQueryStringA(ASSOCF flags, ASSOCSTR str, LPCSTR pszAssoc,
-         *   LPCSTR pszExtra, LPSTR pszOut, DWORD *pcchOut)
-         *
          * No association is looked up: every query is answered as one for a
          * type nothing is associated with, HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION),
          * which a caller is written to handle (the .NET Framework setups' interface
          * asks it which program opens a link), and said once.
          */
-        AssocQueryStringA: noAssociation('AssocQueryStringA'),
+        AssocQueryStringA: signed(
+            'HRESULT AssocQueryStringA(ASSOCF flags, ASSOCSTR str, '
+                + 'LPCSTR pszAssoc, LPCSTR pszExtra, LPSTR pszOut, DWORD *pcchOut)',
+            noAssociation('AssocQueryStringA')),
+
+        /** As AssocQueryString: nothing is associated. */
+        AssocQueryKeyA: {
+            sig: 'HRESULT AssocQueryKeyA(ASSOCF cfFlags, ASSOCKEY assockey, '
+                + 'LPCSTR pszAssoc, LPCSTR pszExtra, HKEY *phkeyOut)',
+            ...noAssociation('AssocQueryKeyA'),
+        },
+        AssocQueryKeyW: {
+            sig: 'HRESULT AssocQueryKeyW(ASSOCF cfFlags, ASSOCKEY assockey, '
+                + 'LPCSTR pszAssoc, LPCSTR pszExtra, HKEY *phkeyOut)',
+            ...noAssociation('AssocQueryKeyW'),
+        },
+        AssocQueryStringByKeyA: signed(
+            'HRESULT AssocQueryStringByKeyA(ASSOCF cfFlags, '
+                + 'ASSOCSTR str, HKEY hkAssoc, LPCSTR pszExtra, LPSTR pszOut, DWORD *pcchOut)',
+            noAssociation('AssocQueryStringByKeyA')),
+        AssocQueryStringByKeyW: signed(
+            'HRESULT AssocQueryStringByKeyW(ASSOCF cfFlags, '
+                + 'ASSOCSTR str, HKEY hkAssoc, LPCSTR pszExtra, LPSTR pszOut, DWORD *pcchOut)',
+            noAssociation('AssocQueryStringByKeyW')),
 
         /**
-         * HRESULT AssocQueryKeyA(ASSOCF cfFlags, ASSOCKEY assockey, LPCSTR pszAssoc,
-         *     LPCSTR pszExtra, HKEY *phkeyOut)
-         * HRESULT AssocQueryStringByKeyA(ASSOCF cfFlags, ASSOCSTR str, HKEY hkAssoc,
-         *     LPCSTR pszExtra, LPSTR pszOut, DWORD *pcchOut)
-         *
-         * As AssocQueryString: nothing is associated.
-         */
-        AssocQueryKeyA: { ...noAssociation('AssocQueryKeyA'), argBytes: 20 },
-        AssocQueryKeyW: { ...noAssociation('AssocQueryKeyW'), argBytes: 20 },
-        AssocQueryStringByKeyA: noAssociation('AssocQueryStringByKeyA'),
-        AssocQueryStringByKeyW: noAssociation('AssocQueryStringByKeyW'),
-
-        /**
-         * HRESULT AssocCreate(CLSID clsid, REFIID riid, void **ppv)
-         *
          * The class is passed by value, four words. Nowhere to put an object
          * is E_INVALIDARG and another class CLASS_E_CLASSNOTAVAILABLE, as
          * Windows answers; the IQueryAssociations object itself is not made,
@@ -710,8 +715,7 @@ export function createRegistryHelpers(host){
          * where it had none, NULL is written, and that is said once.
          */
         AssocCreate: {
-            argBytes: 24,
-            structs: { 0: 4 },
+            sig: 'HRESULT AssocCreate(CLSID clsid, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: args=>{
                 const out = wholeAddress(args[5]);
@@ -734,14 +738,12 @@ export function createRegistryHelpers(host){
         },
 
         /**
-         * BOOL AssocIsDangerous(LPCWSTR pszAssoc)
-         *
          * Whether opening a file of the type may run code: one of the kinds
          * that run as programs or scripts (decisions.md A260: the list is
          * chosen, the per-type EditFlags are not read).
          */
         AssocIsDangerous: {
-            argBytes: 4,
+            sig: 'BOOL AssocIsDangerous(LPCWSTR pszAssoc)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const text = wholeAddress(pointer) === 0 ? null
@@ -755,92 +757,127 @@ export function createRegistryHelpers(host){
                 return DANGEROUS_EXTENSIONS.has(extension) ? 1 : 0;
             },
         },
-        AssocQueryStringW: noAssociation('AssocQueryStringW'),
+        AssocQueryStringW: signed(
+            'HRESULT AssocQueryStringW(ASSOCF flags, ASSOCSTR str, '
+                + 'LPCSTR pszAssoc, LPCSTR pszExtra, LPSTR pszOut, DWORD *pcchOut)',
+            noAssociation('AssocQueryStringW')),
+
+        SHRegGetUSValueA: signed(
+            'LSTATUS SHRegGetUSValueA(LPCSTR pszSubKey, LPCSTR pszValue, DWORD *pdwType, '
+                + 'void *pvData, DWORD *pcbData, BOOL fIgnoreHKCU, void *pvDefaultData, '
+                + 'DWORD dwDefaultDataSize)',
+            getUSValue('A')),
+        SHRegGetUSValueW: signed(
+            'LSTATUS SHRegGetUSValueW(LPCSTR pszSubKey, LPCSTR pszValue, DWORD *pdwType, '
+                + 'void *pvData, DWORD *pcbData, BOOL fIgnoreHKCU, void *pvDefaultData, '
+                + 'DWORD dwDefaultDataSize)',
+            getUSValue('W')),
+
+        SHRegGetBoolUSValueA: signed(
+            'BOOL SHRegGetBoolUSValueA(LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, BOOL fIgnoreHKCU, BOOL fDefault)',
+            getBool('A')),
+        SHRegGetBoolUSValueW: signed(
+            'BOOL SHRegGetBoolUSValueW(LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, BOOL fIgnoreHKCU, BOOL fDefault)',
+            getBool('W')),
+
+        SHOpenRegStream2A: {
+            sig: 'IStream * SHOpenRegStream2A(HKEY hkey, LPCSTR pszSubkey, '
+                + 'LPCSTR pszValue, DWORD grfMode)',
+            ...openStream('A'),
+        },
+        SHOpenRegStream2W: signed(
+            'IStream * SHOpenRegStream2W(HKEY hkey, LPCSTR pszSubkey, '
+                + 'LPCSTR pszValue, DWORD grfMode)',
+            openStream('W')),
+
+        SHOpenRegStreamA: {
+            sig: 'IStream * SHOpenRegStreamA(HKEY hkey, LPCSTR pszSubkey, '
+                + 'LPCSTR pszValue, DWORD grfMode)',
+            ...openStreamOrEmpty('A'),
+        },
+        SHOpenRegStreamW: signed(
+            'IStream * SHOpenRegStreamW(HKEY hkey, LPCSTR pszSubkey, '
+                + 'LPCSTR pszValue, DWORD grfMode)',
+            openStreamOrEmpty('W')),
 
         /**
-         * LSTATUS SHRegGetUSValueA(LPCSTR pszSubKey, LPCSTR pszValue, DWORD *pdwType,
-         *     void *pvData, DWORD *pcbData, BOOL fIgnoreHKCU, void *pvDefaultData,
-         *     DWORD dwDefaultDataSize)
-         */
-        SHRegGetUSValueA: getUSValue('A'),
-        SHRegGetUSValueW: getUSValue('W'),
-
-        /**
-         * BOOL SHRegGetBoolUSValueA(LPCSTR pszSubKey, LPCSTR pszValue,
-         *                           BOOL fIgnoreHKCU, BOOL fDefault)
-         */
-        SHRegGetBoolUSValueA: getBool('A'),
-        SHRegGetBoolUSValueW: getBool('W'),
-
-        /**
-         * IStream *SHOpenRegStream2A(HKEY hkey, LPCSTR pszSubkey, LPCSTR pszValue,
-         *                            DWORD grfMode)
-         */
-        SHOpenRegStream2A: { ...openStream('A'), returns: 'pointer' },
-        SHOpenRegStream2W: openStream('W'),
-
-        /**
-         * IStream *SHOpenRegStreamA(HKEY hkey, LPCSTR pszSubkey, LPCSTR pszValue,
-         *                           DWORD grfMode)
-         */
-        SHOpenRegStreamA: { ...openStreamOrEmpty('A'), returns: 'pointer' },
-        SHOpenRegStreamW: openStreamOrEmpty('W'),
-
-        /**
-         * DWORD SHSetValueA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue, DWORD dwType,
-         *                   LPCVOID pvData, DWORD cbData)
-         *
          * The subkey made when it is not there and the value written in it:
          * RegSetKeyValue's work.
          */
-        SHSetValueA: passed('RegSetKeyValueA', 24, args=>args),
-        SHSetValueW: passed('RegSetKeyValueW', 24, args=>args),
+        SHSetValueA: signed(
+            'DWORD SHSetValueA(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, DWORD dwType, LPCVOID pvData, DWORD cbData)',
+            passed('RegSetKeyValueA', 24, args=>args)),
+        SHSetValueW: signed(
+            'DWORD SHSetValueW(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, DWORD dwType, LPCVOID pvData, DWORD cbData)',
+            passed('RegSetKeyValueW', 24, args=>args)),
 
-        /** LONG SHEnumKeyExA(HKEY hkey, DWORD dwIndex, LPSTR pszName, LPDWORD pcchName) */
-        SHEnumKeyExA: passed('RegEnumKeyExA', 16, ([key, index, name, size])=>
-            [key, index, name, size, 0, 0, 0, 0]),
-        SHEnumKeyExW: passed('RegEnumKeyExW', 16, ([key, index, name, size])=>
-            [key, index, name, size, 0, 0, 0, 0]),
+        SHEnumKeyExA: signed(
+            'LONG SHEnumKeyExA(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
+                + 'LPDWORD pcchName)',
+            passed('RegEnumKeyExA', 16, ([key, index, name, size])=>
+                [key, index, name, size, 0, 0, 0, 0])),
+        SHEnumKeyExW: signed(
+            'LONG SHEnumKeyExW(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
+                + 'LPDWORD pcchName)',
+            passed('RegEnumKeyExW', 16, ([key, index, name, size])=>
+                [key, index, name, size, 0, 0, 0, 0])),
 
-        /**
-         * LONG SHEnumValueA(HKEY hkey, DWORD dwIndex, LPSTR pszValueName,
-         *     LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, LPDWORD pcbData)
-         */
-        SHEnumValueA: passed('RegEnumValueA', 28, ([key, index, name, size, type, data, length])=>
-            [key, index, name, size, 0, type, data, length]),
-        SHEnumValueW: passed('RegEnumValueW', 28, ([key, index, name, size, type, data, length])=>
-            [key, index, name, size, 0, type, data, length]),
+        SHEnumValueA: signed(
+            'LONG SHEnumValueA(HKEY hkey, DWORD dwIndex, '
+                + 'LPSTR pszValueName, LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, '
+                + 'LPDWORD pcbData)',
+            passed('RegEnumValueA', 28, ([key, index, name, size, type, data, length])=>
+                [key, index, name, size, 0, type, data, length])),
+        SHEnumValueW: signed(
+            'LONG SHEnumValueW(HKEY hkey, DWORD dwIndex, '
+                + 'LPSTR pszValueName, LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, '
+                + 'LPDWORD pcbData)',
+            passed('RegEnumValueW', 28, ([key, index, name, size, type, data, length])=>
+                [key, index, name, size, 0, type, data, length])),
 
-        /**
-         * LONG SHQueryInfoKeyA(HKEY hkey, LPDWORD pcSubKeys, LPDWORD pcchMaxSubKeyLen,
-         *     LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)
-         */
-        SHQueryInfoKeyA: passed('RegQueryInfoKeyA', 20, ([key, subKeys, subKeyLength, values,
-            valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0, 0]),
-        SHQueryInfoKeyW: passed('RegQueryInfoKeyW', 20, ([key, subKeys, subKeyLength, values,
-            valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0, 0]),
+        SHQueryInfoKeyA: signed(
+            'LONG SHQueryInfoKeyA(HKEY hkey, LPDWORD pcSubKeys, '
+                + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)',
+            passed('RegQueryInfoKeyA', 20, ([key, subKeys, subKeyLength, values,
+                valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0,
+                0])),
+        SHQueryInfoKeyW: signed(
+            'LONG SHQueryInfoKeyW(HKEY hkey, LPDWORD pcSubKeys, '
+                + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)',
+            passed('RegQueryInfoKeyW', 20, ([key, subKeys, subKeyLength, values,
+                valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0,
+                0])),
 
-        /** DWORD SHDeleteOrphanKeyA(HKEY hkey, LPCSTR pszSubKey) */
-        SHDeleteOrphanKeyA: deleteOrphan('A'),
-        SHDeleteOrphanKeyW: deleteOrphan('W'),
+        SHDeleteOrphanKeyA: signed(
+            'DWORD SHDeleteOrphanKeyA(HKEY hkey, LPCSTR pszSubKey)',
+            deleteOrphan('A')),
+        SHDeleteOrphanKeyW: signed(
+            'DWORD SHDeleteOrphanKeyW(HKEY hkey, LPCSTR pszSubKey)',
+            deleteOrphan('W')),
 
-        /**
-         * DWORD SHGetValueGoodBootA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue,
-         *     DWORD *pdwType, void *pvData, DWORD *pcbData)
-         *
-         * SHGetValue, refused only in a safe-mode boot, which this machine never is.
-         */
-        SHGetValueGoodBootA: getValue('A'),
-        SHGetValueGoodBootW: getValue('W'),
+        /** SHGetValue, refused only in a safe-mode boot, which this machine never is. */
+        SHGetValueGoodBootA: signed(
+            'DWORD SHGetValueGoodBootA(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, DWORD *pdwType, void *pvData, DWORD *pcbData)',
+            getValue('A')),
+        SHGetValueGoodBootW: signed(
+            'DWORD SHGetValueGoodBootW(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue, DWORD *pdwType, void *pvData, DWORD *pcbData)',
+            getValue('W')),
 
-        /** int SHRegGetIntW(HKEY hk, LPCWSTR pwzKey, int iDefault) */
-        SHRegGetIntW: getInt,
+        SHRegGetIntW: signed('int SHRegGetIntW(HKEY hk, LPCWSTR pwzKey, int iDefault)', getInt),
 
-        /**
-         * HRESULT SHRegGetCLSIDKeyA(REFGUID guid, LPCSTR lpszValue, BOOL bUseHKCU,
-         *     BOOL bCreate, PHKEY phKey)
-         */
-        SHRegGetCLSIDKeyA: clsidKey('A'),
-        SHRegGetCLSIDKeyW: clsidKey('W'),
+        SHRegGetCLSIDKeyA: signed(
+            'HRESULT SHRegGetCLSIDKeyA(REFGUID guid, '
+                + 'LPCSTR lpszValue, BOOL bUseHKCU, BOOL bCreate, PHKEY phKey)',
+            clsidKey('A')),
+        SHRegGetCLSIDKeyW: signed(
+            'HRESULT SHRegGetCLSIDKeyW(REFGUID guid, '
+                + 'LPCSTR lpszValue, BOOL bUseHKCU, BOOL bCreate, PHKEY phKey)',
+            clsidKey('W')),
     };
 }

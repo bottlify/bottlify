@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addSecondNames, MSVCRT_SECOND_NAMES, UCRTBASE_SECOND_NAMES } from './second-names.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {number} argBytes */
 const entry = argBytes=>({ convention: 'cdecl', argBytes, handler: ()=>0 });
@@ -22,9 +23,9 @@ test('a second name is the entry it names, an _l form with the locale after the 
     assert.equal(table._fseeki64_nolock, table._fseeki64);
     assert.equal(table.logbl, table.logb, 'long double is the double');
     assert.equal(table._strtol_l.handler, table.strtol.handler);
-    assert.equal(table._strtol_l.argBytes, 16, 'the locale is one argument more');
+    assert.equal(argBytesOf(table._strtol_l), 16, 'the locale is one argument more');
     assert.equal(table._o__strtol_l, table._strtol_l, 'a name over a second name');
-    assert.equal(table._mbsicmp_l.argBytes, 12);
+    assert.equal(argBytesOf(table._mbsicmp_l), 12);
     assert.equal(table._tolower_l.handler, table.tolower.handler,
         '_tolower_l is tolower\'s, which checks the character, not _tolower\'s');
     assert.equal(Object.hasOwn(table, '_strtoull_l'), false, 'no strtoull, no second name');

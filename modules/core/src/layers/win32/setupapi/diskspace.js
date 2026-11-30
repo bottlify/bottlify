@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { signed } from '../../../system/signature.js';
 
 /**
  * Disk space lists: what a set of copies and deletes would take on each
@@ -262,20 +263,27 @@ export function createDiskSpaceFunctions(host){
     });
 
     return {
-        /** HDSKSPC SetupCreateDiskSpaceListA(PVOID Reserved1, DWORD Reserved2, UINT Flags) */
-        SetupCreateDiskSpaceListA: create(false),
-        SetupCreateDiskSpaceListW: create(true),
+        SetupCreateDiskSpaceListA: signed(
+            'HDSKSPC SetupCreateDiskSpaceListA(PVOID Reserved1, '
+                + 'DWORD Reserved2, UINT Flags)',
+            create(false)),
+        SetupCreateDiskSpaceListW: signed(
+            'HDSKSPC SetupCreateDiskSpaceListW(PVOID Reserved1, '
+                + 'DWORD Reserved2, UINT Flags)',
+            create(true)),
 
-        /**
-         * HDSKSPC SetupDuplicateDiskSpaceListA(HDSKSPC DiskSpace, PVOID Reserved1,
-         *     DWORD Reserved2, UINT Flags) -- the reserved arguments checked first
-         */
-        SetupDuplicateDiskSpaceListA: duplicate(false),
-        SetupDuplicateDiskSpaceListW: duplicate(true),
+        /** The reserved arguments checked first */
+        SetupDuplicateDiskSpaceListA: signed(
+            'HDSKSPC SetupDuplicateDiskSpaceListA(HDSKSPC DiskSpace, '
+                + 'PVOID Reserved1, DWORD Reserved2, UINT Flags)',
+            duplicate(false)),
+        SetupDuplicateDiskSpaceListW: signed(
+            'HDSKSPC SetupDuplicateDiskSpaceListW(HDSKSPC DiskSpace, '
+                + 'PVOID Reserved1, DWORD Reserved2, UINT Flags)',
+            duplicate(true)),
 
-        /** BOOL SetupDestroyDiskSpaceList(HDSKSPC DiskSpace) */
         SetupDestroyDiskSpaceList: {
-            argBytes: 4,
+            sig: 'BOOL SetupDestroyDiskSpaceList(HDSKSPC DiskSpace)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!listOf(handle))
@@ -288,33 +296,44 @@ export function createDiskSpaceFunctions(host){
         },
 
         /**
-         * BOOL SetupAddToDiskSpaceListA(HDSKSPC DiskSpace, PCSTR TargetFilespec,
-         *     LONGLONG FileSize, UINT Operation, PVOID Reserved1, UINT Reserved2)
-         *
          * A copy or a delete of a file, by its path: a directory, a UNC or a
          * device path is ERROR_INVALID_PARAMETER, an empty one ERROR_INVALID_NAME.
          */
-        SetupAddToDiskSpaceListA: add(false),
-        SetupAddToDiskSpaceListW: add(true),
+        SetupAddToDiskSpaceListA: signed(
+            'BOOL SetupAddToDiskSpaceListA(HDSKSPC DiskSpace, '
+                + 'PCSTR TargetFilespec, LONGLONG FileSize, UINT Operation, PVOID Reserved1, '
+                + 'UINT Reserved2)',
+            add(false)),
+        SetupAddToDiskSpaceListW: signed(
+            'BOOL SetupAddToDiskSpaceListW(HDSKSPC DiskSpace, '
+                + 'PCSTR TargetFilespec, LONGLONG FileSize, UINT Operation, PVOID Reserved1, '
+                + 'UINT Reserved2)',
+            add(true)),
 
         /**
-         * BOOL SetupQuerySpaceRequiredOnDriveA(HDSKSPC DiskSpace, PCSTR DriveSpec,
-         *     LONGLONG *SpaceRequired, PVOID Reserved1, UINT Reserved2)
-         *
          * A drive as `X:` the list has a file on; anything else is
          * ERROR_INVALID_DRIVE.
          */
-        SetupQuerySpaceRequiredOnDriveA: query(false),
-        SetupQuerySpaceRequiredOnDriveW: query(true),
+        SetupQuerySpaceRequiredOnDriveA: signed(
+            'BOOL SetupQuerySpaceRequiredOnDriveA(HDSKSPC DiskSpace, '
+                + 'PCSTR DriveSpec, LONGLONG *SpaceRequired, PVOID Reserved1, UINT Reserved2)',
+            query(false)),
+        SetupQuerySpaceRequiredOnDriveW: signed(
+            'BOOL SetupQuerySpaceRequiredOnDriveW(HDSKSPC DiskSpace, '
+                + 'PCSTR DriveSpec, LONGLONG *SpaceRequired, PVOID Reserved1, UINT Reserved2)',
+            query(true)),
 
         /**
-         * BOOL SetupQueryDrivesInDiskSpaceListA(HDSKSPC DiskSpace, PSTR ReturnBuffer,
-         *     DWORD ReturnBufferSize, PDWORD RequiredSize)
-         *
          * The drives the list has files on, lower case and in order, each
          * terminated and an empty string after the last.
          */
-        SetupQueryDrivesInDiskSpaceListA: drives(false),
-        SetupQueryDrivesInDiskSpaceListW: drives(true),
+        SetupQueryDrivesInDiskSpaceListA: signed(
+            'BOOL SetupQueryDrivesInDiskSpaceListA(HDSKSPC DiskSpace, '
+                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            drives(false)),
+        SetupQueryDrivesInDiskSpaceListW: signed(
+            'BOOL SetupQueryDrivesInDiskSpaceListW(HDSKSPC DiskSpace, '
+                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
+            drives(true)),
     };
 }

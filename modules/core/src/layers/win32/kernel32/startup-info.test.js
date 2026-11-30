@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { STARTUPINFO, readStartupInfo, startupInfoBytes } from './startup-info.js';
 import { createEnvironmentFunctions } from './environment.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** A parent's STARTUPINFO, as Wine's kernel32 test_Startup fills it. */
 function parentStartup({ flags = 1, desktop = 0, title = 0, handles = [0, 0, 0] } = {}){
@@ -121,5 +122,5 @@ test('GetStartupInfoA and W answer the record, their strings in their width and 
     fns.GetStartupInfoW.handler([0x100]);
     assert.equal(text(view.getUint32(0x100 + STARTUPINFO.TITLE, true), true),
         'I\'m the title string');
-    assert.equal(fns.GetStartupInfoW.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetStartupInfoW), 4);
 });

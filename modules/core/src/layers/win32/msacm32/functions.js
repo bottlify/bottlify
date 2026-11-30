@@ -22,6 +22,7 @@ import {
     MS_COEFFICIENTS, decodeImaBlock, decodeMsBlock, imaSamplesPerBlock, msSamplesPerBlock,
 } from './codecs.js';
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 const MMSYSERR_NOERROR = 0;
 const MMSYSERR_INVALHANDLE = 5;
@@ -818,14 +819,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
     /** An entry point answering `result`. @param {number} argCount @param {number} result */
     const answers = (argCount, result)=>({ argBytes: argCount * 4, handler: ()=>result });
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const functions = {
-        /** DWORD acmGetVersion(void) */
-        acmGetVersion: answers(0, ACM_VERSION),
+        acmGetVersion: signed('DWORD acmGetVersion(void)', answers(0, ACM_VERSION)),
 
-        /** MMRESULT acmMetrics(HACMOBJ hao, UINT uMetric, LPVOID pMetric) */
         acmMetrics: {
-            argBytes: 12,
+            sig: 'MMRESULT acmMetrics(HACMOBJ hao, UINT uMetric, LPVOID pMetric)',
             handler: ([object, metric, out])=>{
                 const named = (object >>> 0) === 0 ? null
                     : driverOf(object) ?? (streams.has(object >>> 0) ? 'stream' : null);
@@ -879,14 +878,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         },
 
         /**
-         * MMRESULT acmDriverEnum(ACMDRIVERENUMCB fnCallback, DWORD_PTR dwInstance,
-         *     DWORD fdwEnum)
-         *
          * Each driver's id and support flags to the program's callback, which
          * is guest code, until it answers FALSE.
          */
         acmDriverEnum: {
-            argBytes: 12,
+            sig: 'MMRESULT acmDriverEnum(ACMDRIVERENUMCB fnCallback, DWORD_PTR dwInstance, '
+                + 'DWORD fdwEnum)',
             handler: ([callback, instance])=>{
                 if (!callback)
                 {
@@ -912,9 +909,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 })();
             },
         },
-        /** MMRESULT acmDriverOpen(LPHACMDRIVER phad, HACMDRIVERID hadid, DWORD fdwOpen) */
         acmDriverOpen: {
-            argBytes: 12,
+            sig: 'MMRESULT acmDriverOpen(LPHACMDRIVER phad, HACMDRIVERID hadid, DWORD fdwOpen)',
             handler: ([out, id, flags])=>{
                 if (!out)
                 {
@@ -935,9 +931,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        /** MMRESULT acmDriverClose(HACMDRIVER had, DWORD fdwClose) */
         acmDriverClose: {
-            argBytes: 8,
+            sig: 'MMRESULT acmDriverClose(HACMDRIVER had, DWORD fdwClose)',
             handler: ([handle, flags])=>{
                 if (!opened.has(handle >>> 0))
                 {
@@ -951,9 +946,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        /** MMRESULT acmDriverID(HACMOBJ hao, LPHACMDRIVERID phadid, DWORD fdwDriverID) */
         acmDriverID: {
-            argBytes: 12,
+            sig: 'MMRESULT acmDriverID(HACMOBJ hao, LPHACMDRIVERID phadid, DWORD fdwDriverID)',
             handler: ([object, out, flags])=>{
                 const driver = driverOf(object);
                 if (!driver)
@@ -977,9 +971,6 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmDriverRemove: answers(2, MMSYSERR_NOTSUPPORTED),
 
         /**
-         * MMRESULT acmFormatSuggest(HACMDRIVER had, LPWAVEFORMATEX pwfxSrc,
-         *     LPWAVEFORMATEX pwfxDst, DWORD cbwfxDst, DWORD fdwSuggest)
-         *
          * What the driver would turn the source into, with whatever of the
          * destination the flags say the caller has fixed; with no driver,
          * what the first that can would. Each driver suggests only what it
@@ -989,7 +980,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
          * into PCM -- a codec asked for its own tag back is not possible.
          */
         acmFormatSuggest: {
-            argBytes: 20,
+            sig: 'MMRESULT acmFormatSuggest(HACMDRIVER had, LPWAVEFORMATEX pwfxSrc, '
+                + 'LPWAVEFORMATEX pwfxDst, DWORD cbwfxDst, DWORD fdwSuggest)',
             handler: ([handle, source, destination, room, flags])=>{
                 const from = readFormat(source);
                 if (!from || !destination)
@@ -1061,13 +1053,10 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             },
         },
 
-        /**
-         * MMRESULT acmStreamOpen(LPHACMSTREAM phas, HACMDRIVER had, LPWAVEFORMATEX pwfxSrc,
-         *     LPWAVEFORMATEX pwfxDst, LPWAVEFILTER pwfltr, DWORD_PTR dwCallback,
-         *     DWORD_PTR dwInstance, DWORD fdwOpen)
-         */
         acmStreamOpen: {
-            argBytes: 32,
+            sig: 'MMRESULT acmStreamOpen(LPHACMSTREAM phas, HACMDRIVER had, '
+                + 'LPWAVEFORMATEX pwfxSrc, LPWAVEFORMATEX pwfxDst, LPWAVEFILTER pwfltr, '
+                + 'DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)',
             handler: ([out, , source, destination, filter, , , flags])=>{
                 const from = readFormat(source);
                 const to = readFormat(destination);
@@ -1096,21 +1085,18 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        /** MMRESULT acmStreamClose(HACMSTREAM has, DWORD fdwClose) */
         acmStreamClose: {
-            argBytes: 8,
+            sig: 'MMRESULT acmStreamClose(HACMSTREAM has, DWORD fdwClose)',
             handler: ([handle])=>(streams.delete(handle >>> 0)
                 ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
         },
         /**
-         * MMRESULT acmStreamSize(HACMSTREAM has, DWORD cbInput, LPDWORD pdwOutputBytes,
-         *     DWORD fdwSize)
-         *
          * From the source, what it converts to; from the destination, the
          * source that fills it. ADPCM goes in whole blocks.
          */
         acmStreamSize: {
-            argBytes: 16,
+            sig: 'MMRESULT acmStreamSize(HACMSTREAM has, DWORD cbInput, LPDWORD pdwOutputBytes, '
+                + 'DWORD fdwSize)',
             handler: ([handle, input, out, flags])=>{
                 const stream = streams.get(handle >>> 0);
                 if (!stream)
@@ -1155,9 +1141,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        /** MMRESULT acmStreamPrepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD) */
         acmStreamPrepareHeader: {
-            argBytes: 12,
+            sig: 'MMRESULT acmStreamPrepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD)',
             handler: ([handle, header])=>{
                 if (!streams.has(handle >>> 0))
                 {
@@ -1173,9 +1158,8 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        /** MMRESULT acmStreamUnprepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD) */
         acmStreamUnprepareHeader: {
-            argBytes: 12,
+            sig: 'MMRESULT acmStreamUnprepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD)',
             handler: ([handle, header])=>{
                 if (!streams.has(handle >>> 0))
                 {
@@ -1195,13 +1179,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             },
         },
         /**
-         * MMRESULT acmStreamConvert(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD fdwConvert)
-         *
          * As much of the source as fits the destination, ADPCM in whole
          * blocks, done in the call: the header says how much of each was used.
          */
         acmStreamConvert: {
-            argBytes: 12,
+            sig: 'MMRESULT acmStreamConvert(HACMSTREAM has, LPACMSTREAMHEADER pash, '
+                + 'DWORD fdwConvert)',
             handler: ([handle, header])=>{
                 const stream = streams.get(handle >>> 0);
                 if (!stream)
@@ -1280,9 +1263,9 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             },
         },
         acmStreamMessage: answers(4, MMSYSERR_NOTSUPPORTED),
-        /** MMRESULT acmStreamReset(HACMSTREAM has, DWORD fdwReset): nothing is ever pending. */
+        /** Nothing is ever pending. */
         acmStreamReset: {
-            argBytes: 8,
+            sig: 'MMRESULT acmStreamReset(HACMSTREAM has, DWORD fdwReset)',
             handler: ([handle])=>(streams.has(handle >>> 0)
                 ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
         },

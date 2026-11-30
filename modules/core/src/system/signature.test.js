@@ -44,7 +44,7 @@ test('a signature comment is read in its parts, its line breaks and their stars 
 test('a signature declares the call of a function: bytes, wide arguments, addresses', ()=>{
     const call = declarationOf('LPVOID MapIt(HANDLE h, LARGE_INTEGER offset, SIZE_T size,'
         + ' LPCSTR name, double d, float f)');
-    assert.equal(call.argBytes, 4 * (1 + 2 + 1 + 1 + 2 + 1));
+    assert.equal(argBytesOf(call), 4 * (1 + 2 + 1 + 1 + 2 + 1));
     assert.deepEqual(call.quadwords, [1]);
     // A double is two dwords here and a slot there; the float is the sixth slot, past the
     // registers, where it is its stack slot's low dword and needs no word.
@@ -59,11 +59,11 @@ test('a signature declares the call of a function: bytes, wide arguments, addres
 test('a method has its interface pointer first: on the stack it is a dword of argBytes', ()=>{
     const method = declarationOf('HRESULT Seek(LARGE_INTEGER move, DWORD origin,'
         + ' ULARGE_INTEGER *pos)', { method: true });
-    assert.equal(method.argBytes, 4 * (1 + 2 + 1 + 1));
+    assert.equal(argBytesOf(method), 4 * (1 + 2 + 1 + 1));
     assert.deepEqual(method.quadwords, [1]);
     assert.deepEqual(method.addresses, [], 'the COM layer places addresses');
     const thiscall = declarationOf('void Set(double d, int n)', { thiscall: true });
-    assert.equal(thiscall.argBytes, 12, 'this is in ECX');
+    assert.equal(argBytesOf(thiscall), 12, 'this is in ECX');
     assert.deepEqual(thiscall.floats, { 1: 'f64' });
 });
 

@@ -14,6 +14,7 @@ import {
     GUARD_PAGES, IMAGE_MAPPED, RELEASE_PART, TABLES, arenaRegion, createAddressIndex,
     createHeapAllocator, createHeapFunctions,
 } from './heap.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HEAP_ZERO_MEMORY = 0x8;
 const HEAP_REALLOC_IN_PLACE_ONLY = 0x10;
@@ -581,8 +582,8 @@ test('a heap turns the low-fragmentation heap on once and reports it, as Wine\'s
         const HeapEnableTerminationOnCorruption = 1;
         assert.equal(fns.HeapSetInformation.handler([0, HeapEnableTerminationOnCorruption, 0, 0]),
             1, 'asked of no heap in particular, as a runtime asks at startup');
-        assert.equal(fns.HeapSetInformation.argBytes, 16);
-        assert.equal(fns.HeapQueryInformation.argBytes, 20);
+        assert.equal(argBytesOf(fns.HeapSetInformation), 16);
+        assert.equal(argBytesOf(fns.HeapQueryInformation), 20);
     });
 
 test('VirtualAlloc commits granular, zeroed memory', ()=>{
@@ -907,15 +908,15 @@ test('every function declares the stack it pops', ()=>{
     const { fns } = setup();
     // stdcall: the callee cleans up, so a wrong count corrupts the guest stack
     // silently. These are the documented signatures, in bytes.
-    assert.equal(fns.GetProcessHeap.argBytes, 0);
-    assert.equal(fns.HeapCreate.argBytes, 12);
-    assert.equal(fns.HeapDestroy.argBytes, 4);
-    assert.equal(fns.HeapAlloc.argBytes, 12);
-    assert.equal(fns.HeapReAlloc.argBytes, 16);
-    assert.equal(fns.HeapFree.argBytes, 12);
-    assert.equal(fns.HeapSize.argBytes, 12);
-    assert.equal(fns.VirtualAlloc.argBytes, 16);
-    assert.equal(fns.VirtualFree.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetProcessHeap), 0);
+    assert.equal(argBytesOf(fns.HeapCreate), 12);
+    assert.equal(argBytesOf(fns.HeapDestroy), 4);
+    assert.equal(argBytesOf(fns.HeapAlloc), 12);
+    assert.equal(argBytesOf(fns.HeapReAlloc), 16);
+    assert.equal(argBytesOf(fns.HeapFree), 12);
+    assert.equal(argBytesOf(fns.HeapSize), 12);
+    assert.equal(argBytesOf(fns.VirtualAlloc), 16);
+    assert.equal(argBytesOf(fns.VirtualFree), 12);
 });
 
 test('a moveable allocation is an entry of the handle table, locked into its block', ()=>{
@@ -1024,7 +1025,7 @@ test('GlobalWire and GlobalFix lock a block, GlobalUnWire and GlobalUnfix unlock
     assert.equal(fns.GlobalUnWire.handler([handle]), 0, 'the last unlock');
     assert.equal(fns.GlobalWire.handler([handle + 0x10000]), 0, 'no entry, no pointer');
     assert.deepEqual([fns.GlobalWire, fns.GlobalFix, fns.GlobalUnWire, fns.GlobalUnfix]
-        .map(fn=>fn.argBytes), [4, 4, 4, 4]);
+        .map(fn=>argBytesOf(fn)), [4, 4, 4, 4]);
 });
 
 test('a zero-initialised global allocation is actually zeroed', ()=>{
@@ -1071,8 +1072,8 @@ test('the local heap is the global heap, flags and handles alike', ()=>{
     assert.equal(fns.LocalHandle.handler([handle]), handle);
     assert.equal(fns.LocalUnlock.handler([handle]), 1);
     assert.equal(fns.GlobalFree.handler([handle]), 0, 'and the other spelling frees it');
-    assert.equal(fns.LocalAlloc.argBytes, 8);
-    assert.equal(fns.LocalLock.argBytes, 4);
+    assert.equal(argBytesOf(fns.LocalAlloc), 8);
+    assert.equal(argBytesOf(fns.LocalLock), 4);
 });
 
 test('a global block grows in place when it can and moves only when allowed to', ()=>{
@@ -1096,7 +1097,7 @@ test('a global block grows in place when it can and moves only when allowed to',
         'the data went with it');
     assert.equal(all(host.bytes.subarray(moved + 8, moved + 4096), 0), true, 'the tail is zeroed');
     assert.equal(fns.GlobalSize.handler([handle]), 0, 'the old block is gone');
-    assert.equal(fns.GlobalReAlloc.argBytes, 12);
+    assert.equal(argBytesOf(fns.GlobalReAlloc), 12);
 });
 
 test('a live fixed block has no flags and a stranger is GMEM_INVALID_HANDLE', ()=>{
@@ -1104,8 +1105,8 @@ test('a live fixed block has no flags and a stranger is GMEM_INVALID_HANDLE', ()
     const handle = fns.GlobalAlloc.handler([0, 16]);
     assert.equal(fns.GlobalFlags.handler([handle]), 0);
     assert.equal(fns.GlobalFlags.handler([0x1234]), 0x8000);
-    assert.equal(fns.GlobalFlags.argBytes, 4);
-    assert.equal(fns.LocalFlags.argBytes, 4);
+    assert.equal(argBytesOf(fns.GlobalFlags), 4);
+    assert.equal(argBytesOf(fns.LocalFlags), 4);
 });
 
 test('HeapSummary adds up the heap\'s live blocks, and wants its own size first', ()=>{
@@ -1135,24 +1136,24 @@ test('HeapSummary adds up the heap\'s live blocks, and wants its own size first'
     assert.equal(dword(summary + 4), 0x300, 'the blocks still allocated in that heap');
     assert.ok(dword(summary + 8) >= dword(summary + 4), 'committed covers allocated');
     assert.ok(dword(summary + 12) >= dword(summary + 8), 'reserved covers committed');
-    assert.equal(fns.HeapSummary.argBytes, 12);
+    assert.equal(argBytesOf(fns.HeapSummary), 12);
 });
 
 test('the global functions declare the stack they pop', ()=>{
     const { fns } = setup();
-    assert.equal(fns.GlobalAlloc.argBytes, 8);
-    assert.equal(fns.GlobalFree.argBytes, 4);
-    assert.equal(fns.GlobalLock.argBytes, 4);
-    assert.equal(fns.GlobalUnlock.argBytes, 4);
-    assert.equal(fns.GlobalSize.argBytes, 4);
-    assert.equal(fns.LocalFree.argBytes, 4);
+    assert.equal(argBytesOf(fns.GlobalAlloc), 8);
+    assert.equal(argBytesOf(fns.GlobalFree), 4);
+    assert.equal(argBytesOf(fns.GlobalLock), 4);
+    assert.equal(argBytesOf(fns.GlobalUnlock), 4);
+    assert.equal(argBytesOf(fns.GlobalSize), 4);
+    assert.equal(argBytesOf(fns.LocalFree), 4);
 });
 
 test('GlobalMemoryStatusEx reports the arena in 64-bit fields and insists on its own size', ()=>{
     const { host, fns } = setup();
     const view = new DataView(host.bytes.buffer);
     const at = 0x100;
-    assert.equal(fns.GlobalMemoryStatusEx.argBytes, 4);
+    assert.equal(argBytesOf(fns.GlobalMemoryStatusEx), 4);
 
     view.setUint32(at, 32, true);
     assert.equal(fns.GlobalMemoryStatusEx.handler([at]), 0,
@@ -1179,7 +1180,7 @@ test('GetProcessMemoryInfo reports what the arena handed out, in the form cb ask
     const fns = createHeapFunctions(host);
     const view = new DataView(host.bytes.buffer);
     const at = 0x100;
-    assert.equal(fns.K32GetProcessMemoryInfo.argBytes, 12);
+    assert.equal(argBytesOf(fns.K32GetProcessMemoryInfo), 12);
 
     assert.equal(fns.K32GetProcessMemoryInfo.handler([-1, at, 36]), 0, 'too small');
     assert.deepEqual(errors, [24], 'ERROR_BAD_LENGTH');
@@ -1207,7 +1208,7 @@ test('GetPerformanceInfo reports the arena in pages and takes only its own size'
     const fns = createHeapFunctions(host);
     const view = new DataView(host.bytes.buffer);
     const at = 0x100;
-    assert.equal(fns.K32GetPerformanceInfo.argBytes, 8);
+    assert.equal(argBytesOf(fns.K32GetPerformanceInfo), 8);
     assert.equal(fns.K32GetPerformanceInfo.handler([at, 55]), 0, 'one byte short');
     assert.equal(fns.K32GetPerformanceInfo.handler([at, 57]), 0, 'one byte over');
     assert.deepEqual(errors, [24, 24], 'ERROR_BAD_LENGTH both ways');
@@ -1287,7 +1288,7 @@ test('FlushInstructionCache succeeds, because a program that has written code ch
     // A runtime writes a thunk, flushes, and jumps into it. Failure here is a
     // reason not to jump, and the processor already notices a written code page.
     assert.equal(fns.FlushInstructionCache.handler([0xffffffff, 0x401000, 16]), 1);
-    assert.equal(fns.FlushInstructionCache.argBytes, 12);
+    assert.equal(argBytesOf(fns.FlushInstructionCache), 12);
 });
 
 test('the pages of COM\'s method tables are writable data to VirtualQuery and VirtualProtect, the'
@@ -2120,10 +2121,10 @@ test('the Ex forms act on the running process, and refuse any other', ()=>{
 
     assert.equal(fns.VirtualAllocEx.handler([0x44, 0, 0x8000, 0x1000, 0x40]), 0,
         'a child\'s address space does not exist before it runs');
-    assert.equal(fns.VirtualAllocEx.argBytes, 20);
-    assert.equal(fns.VirtualFreeEx.argBytes, 16);
-    assert.equal(fns.VirtualProtectEx.argBytes, 20);
-    assert.equal(fns.VirtualQueryEx.argBytes, 16);
+    assert.equal(argBytesOf(fns.VirtualAllocEx), 20);
+    assert.equal(argBytesOf(fns.VirtualFreeEx), 16);
+    assert.equal(argBytesOf(fns.VirtualProtectEx), 20);
+    assert.equal(argBytesOf(fns.VirtualQueryEx), 16);
 });
 
 test('GetWriteWatch tells every committed page written where the engine cannot tell writes', ()=>{
@@ -2416,7 +2417,7 @@ test('kernel32\'s Rtl memory routines move, zero and fill, overlap either way', 
     const fns = /** @type {any} */ (typed);
     const at = ARENA.base;
     host.bytes.set([1, 2, 3, 4, 5, 6, 7, 8], at);
-    assert.equal(fns.RtlMoveMemory.argBytes, 12);
+    assert.equal(argBytesOf(fns.RtlMoveMemory), 12);
     fns.RtlMoveMemory.handler([at + 2, at, 6]);
     assert.deepEqual([...host.bytes.subarray(at, at + 8)], [1, 2, 1, 2, 3, 4, 5, 6],
         'forward over itself, as memmove');
@@ -2424,11 +2425,11 @@ test('kernel32\'s Rtl memory routines move, zero and fill, overlap either way', 
     assert.deepEqual([...host.bytes.subarray(at, at + 8)], [1, 2, 3, 4, 5, 6, 5, 6],
         'and backward');
 
-    assert.equal(fns.RtlFillMemory.argBytes, 12);
+    assert.equal(argBytesOf(fns.RtlFillMemory), 12);
     fns.RtlFillMemory.handler([at, 3, 0x1ab]);
     assert.deepEqual([...host.bytes.subarray(at, at + 4)], [0xab, 0xab, 0xab, 4],
         'the fill comes last, and only its low byte');
-    assert.equal(fns.RtlZeroMemory.argBytes, 8);
+    assert.equal(argBytesOf(fns.RtlZeroMemory), 8);
     fns.RtlZeroMemory.handler([at, 2]);
     assert.deepEqual([...host.bytes.subarray(at, at + 4)], [0, 0, 0xab, 4]);
 
@@ -2447,8 +2448,8 @@ test('GlobalCompact, LocalCompact and LocalShrink answer the process heap\'s lar
         assert.equal(fns.GlobalCompact.handler([0]), largest);
         assert.equal(fns.LocalCompact.handler([0]), largest);
         assert.equal(fns.LocalShrink.handler([0, 0]), largest);
-        assert.deepEqual([fns.GlobalCompact.argBytes, fns.LocalCompact.argBytes,
-            fns.LocalShrink.argBytes], [4, 4, 8]);
+        assert.deepEqual([argBytesOf(fns.GlobalCompact), argBytesOf(fns.LocalCompact),
+            argBytesOf(fns.LocalShrink)], [4, 4, 8]);
         fns.HeapAlloc.handler([heap, 0, 0x100]);
         assert.ok(fns.GlobalCompact.handler([0]) < largest, 'and it is measured, not fixed');
     });

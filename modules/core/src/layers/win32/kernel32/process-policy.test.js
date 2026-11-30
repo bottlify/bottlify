@@ -61,7 +61,7 @@ function machine(given = {}){
         processCpuMs: ()=>5,
         flushProcessWrites,
     };
-    const fns = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         createProcessPolicyFunctions({
             kernel,
             guest: guestOver(bytes),

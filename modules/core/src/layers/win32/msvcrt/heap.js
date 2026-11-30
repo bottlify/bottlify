@@ -28,6 +28,7 @@ import {
     bindLong, callocLongCode, freeLongCode, mallocLongCode, msizeLongCode, reallocLongCode,
 } from '../kernel32/guest-heap-long.js';
 import { wholeAddress } from '../common/pointers.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 
 /** The key the heap's later functions are carried under in msvcrt's table. */
@@ -256,14 +257,14 @@ export function createHeapFunctions(host){
         const allocateCode = /** @type {(bytes: number) => number} */ (host.allocateCode);
         /**
          * @param {string} label
-         * @param {{ argBytes: number, handler: Function, returns?: string,
+         * @param {{ argBytes?: number, sig?: string, handler: Function, returns?: string,
          *     sizes?: number[] }} entry
          * @param {(p: import('../kernel32/guest-heap.js').Placement, at: number, trap: number)
          *     => Uint8Array} code
          */
         const place = (label, entry, code)=>{
             const trap = builder.register(label, {
-                convention: 'cdecl', argBytes: entry.argBytes, handler: entry.handler,
+                convention: 'cdecl', argBytes: argBytesOf(entry), handler: entry.handler,
                 returns: entry.returns, ...entry.sizes ? { sizes: entry.sizes } : {},
             });
             if (placement === null || !guestHeap.isHeap(heap))
@@ -293,7 +294,8 @@ export function createHeapFunctions(host){
      * over the tables' placement and the heap.
      *
      * @type {Record<'malloc' | 'new' | 'free' | 'calloc' | 'realloc' | 'msize',
-     *     [() => { argBytes: number, handler: Function, returns?: string, sizes?: number[] },
+     *     [() => { argBytes?: number, sig?: string, handler: Function, returns?: string, sizes?:
+     *         number[] },
      *     (p: import('../kernel32/guest-heap.js').Placement, heap: number)
      *         => import('../kernel32/guest-heap-long.js').LongRoutine]>}
      */
@@ -319,7 +321,7 @@ export function createHeapFunctions(host){
                 const entry = entryOf();
                 return bindLong(builder, placement === null || !guestHeap.isHeap(heap) ? null
                     : make(placement, heap), {
-                    convention: 'cdecl', argBytes: entry.argBytes, handler: entry.handler,
+                    convention: 'cdecl', argBytes: argBytesOf(entry), handler: entry.handler,
                     returns: entry.returns, ...entry.sizes ? { sizes: entry.sizes } : {},
                 });
             },
@@ -350,8 +352,8 @@ export function createHeapFunctions(host){
     };
 
     const deallocator = {
+        sig: 'void operator delete(void *pointer)',
         convention: 'cdecl',
-        argBytes: 4,
         handler: freeHandler,
         ...routine('free'),
     };
@@ -369,18 +371,13 @@ export function createHeapFunctions(host){
     };
 
     const table = {
-        /** void *malloc(size_t size) */
-        malloc: allocator,
+        malloc: signed('void * malloc(size_t size)', allocator),
 
-        /** void free(void *block) */
         free: deallocator,
 
-        /** void *calloc(size_t count, size_t size) */
         calloc: {
-            returns: 'pointer',
+            sig: 'void *calloc(size_t count, size_t size)',
             convention: 'cdecl',
-            argBytes: 8,
-            sizes: [0, 1],
             ...routine('calloc'),
             /** @param {number[]} args */
             handler: ([count, size])=>{
@@ -398,12 +395,9 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** void *realloc(void *block, size_t size) */
         realloc: {
-            returns: 'pointer',
+            sig: 'void *realloc(void *block, size_t size)',
             convention: 'cdecl',
-            argBytes: 8,
-            sizes: [1],
             ...routine('realloc'),
             /** @param {number[]} args */
             handler: ([address, size])=>{
@@ -442,43 +436,35 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * int _heapchk(void) -- _HEAPOK (-2): the heap is the host's, and a
+         * The heap is the host's, and a
          * guest write past a block cannot corrupt anything the check walks.
          */
         _heapchk: {
+            sig: 'int _heapchk(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>0xfffffffe,
         },
 
-        /** size_t _msize(void *block) */
         _msize: {
+            sig: 'size_t _msize(void *block)',
             convention: 'cdecl',
-            argBytes: 4,
             ...routine('msize'),
             /** @param {number[]} args */
             handler: ([address])=>host.block(address)?.size ?? 0,
         },
 
         /**
-         * void *_expand(void *block, size_t size)
-         *
          * Grows or shrinks without moving, and answers null rather than moving
          * -- the whole point of it is that the pointer stays valid.
          */
         _expand: {
-            returns: 'pointer',
+            sig: 'void *_expand(void *block, size_t size)',
             convention: 'cdecl',
-            argBytes: 8,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([address, size])=>host.resize(address, size >>> 0) ? address : 0,
         },
 
         /**
-         * void *_aligned_malloc(size_t size, size_t alignment)
-         * void *_aligned_offset_malloc(size_t size, size_t alignment, size_t offset)
-         *
          * A block whose byte at `offset` -- none, for the first -- sits at a
          * multiple of `alignment`, a power of two (zero counts), carved from
          * a malloc block large enough to move it up that far. The address
@@ -489,28 +475,20 @@ export function createHeapFunctions(host){
          * test_aligned, and the documentation).
          */
         _aligned_malloc: {
-            returns: 'pointer',
+            sig: 'void * _aligned_malloc(size_t size, size_t alignment)',
             convention: 'cdecl',
-            argBytes: 8,
-            sizes: [0, 1],
             /** @param {number[]} args */
             handler: ([size, alignment])=>alignedAllocate(size >>> 0, alignment >>> 0, 0),
         },
         _aligned_offset_malloc: {
-            returns: 'pointer',
+            sig: 'void * _aligned_offset_malloc(size_t size, size_t alignment, size_t offset)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [0, 1, 2],
             /** @param {number[]} args */
             handler: ([size, alignment, offset])=>
                 alignedAllocate(size >>> 0, alignment >>> 0, offset >>> 0),
         },
 
         /**
-         * void *_aligned_realloc(void *block, size_t size, size_t alignment)
-         * void *_aligned_offset_realloc(void *block, size_t size, size_t alignment,
-         *                               size_t offset)
-         *
          * A new aligned block with as much of the old one's bytes as both
          * hold, the old one freed: no block is an allocation, a size of zero
          * a free answering NULL. A request the allocation would refuse is
@@ -518,19 +496,16 @@ export function createHeapFunctions(host){
          * may differ from the ones it was made with.
          */
         _aligned_realloc: {
-            returns: 'pointer',
+            sig: 'void * _aligned_realloc(void *block, size_t size, size_t alignment)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [1, 2],
             /** @param {number[]} args */
             handler: ([block, size, alignment])=>
                 alignedResize(wholeAddress(block), size >>> 0, alignment >>> 0, 0),
         },
         _aligned_offset_realloc: {
-            returns: 'pointer',
+            sig: 'void * _aligned_offset_realloc(void *block, size_t size, size_t alignment, '
+                + 'size_t offset)',
             convention: 'cdecl',
-            argBytes: 16,
-            sizes: [1, 2, 3],
             /** @param {number[]} args */
             handler: ([block, size, alignment, offset])=>
                 alignedResize(wholeAddress(block), size >>> 0, alignment >>> 0, offset >>> 0),
@@ -540,28 +515,22 @@ export function createHeapFunctions(host){
         // none of them, and that runtime and the universal one take them here.
         [LATER_HEAP]: {
             /**
-             * void *_aligned_recalloc(void *block, size_t count, size_t size, size_t alignment)
-             * void *_aligned_offset_recalloc(void *block, size_t count, size_t size,
-             *                                size_t alignment, size_t offset)
-             *
              * _aligned_realloc to count times size, what the block did not hold
              * before zeroed.
              */
             _aligned_recalloc: {
-                returns: 'pointer',
+                sig: 'void * _aligned_recalloc(void *block, size_t count, size_t size, '
+                    + 'size_t alignment)',
                 convention: 'cdecl',
-                argBytes: 16,
-                sizes: [1, 2, 3],
                 /** @param {number[]} args */
                 handler: ([block, count, size, alignment])=>
                     alignedRecalloc(wholeAddress(block), count >>> 0, size >>> 0, alignment >>> 0,
                         0),
             },
             _aligned_offset_recalloc: {
-                returns: 'pointer',
+                sig: 'void * _aligned_offset_recalloc(void *block, size_t count, size_t size, '
+                    + 'size_t alignment, size_t offset)',
                 convention: 'cdecl',
-                argBytes: 20,
-                sizes: [1, 2, 3, 4],
                 /** @param {number[]} args */
                 handler: ([block, count, size, alignment,
                     offset])=>alignedRecalloc(wholeAddress(block),
@@ -569,14 +538,12 @@ export function createHeapFunctions(host){
             },
 
             /**
-             * size_t _aligned_msize(void *block, size_t alignment, size_t offset)
-             *
              * The bytes the aligned block was made with; no block is EINVAL and
              * the size's -1.
              */
             _aligned_msize: {
+                sig: 'size_t _aligned_msize(void *block, size_t alignment, size_t offset)',
                 convention: 'cdecl',
-                argBytes: 12,
                 /** @param {number[]} args */
                 handler: ([block, alignment])=>{
                     if (wholeAddress(block) === 0)
@@ -589,16 +556,12 @@ export function createHeapFunctions(host){
             },
 
             /**
-             * void *_recalloc(void *block, size_t count, size_t size)
-             *
              * realloc to count times size, the bytes past what the block held
              * zeroed; a product past the address space is NULL and ENOMEM.
              */
             _recalloc: {
-                returns: 'pointer',
+                sig: 'void *_recalloc(void *block, size_t count, size_t size)',
                 convention: 'cdecl',
-                argBytes: 12,
-                sizes: [1, 2],
                 /** @param {number[]} args */
                 handler: ([block, count, size])=>{
                     const bytes = (count >>> 0) * (size >>> 0);
@@ -619,10 +582,10 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** void _aligned_free(void *block) -- NULL does nothing. */
+        /** NULL does nothing. */
         _aligned_free: {
+            sig: 'void _aligned_free(void *block)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([block])=>{
                 if (wholeAddress(block) !== 0)
@@ -634,17 +597,14 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * int _set_sbh_threshold(size_t size) and size_t _get_sbh_threshold(void)
-         *
          * The size below which the old runtime took a block from its
          * small-block heap: kept rounded up to sixteen, up to 1016 -- past it
          * the call fails with 0 -- and zero for none. Every block here comes
          * from one heap, so the number is only kept.
          */
         _set_sbh_threshold: {
+            sig: 'int _set_sbh_threshold(size_t size)',
             convention: 'cdecl',
-            argBytes: 4,
-            sizes: [0],
             /** @param {number[]} args */
             handler: ([size])=>{
                 if ((size >>> 0) > SBH_MAX)
@@ -658,11 +618,11 @@ export function createHeapFunctions(host){
         _get_sbh_threshold: { convention: 'cdecl', argBytes: 0, handler: ()=>sbhThreshold },
 
         ...host.heapHandle ? {
-            /** intptr_t _get_heap_handle(void) -- the runtime's own heap, not the process's. */
+            /** The runtime's own heap, not the process's. */
             _get_heap_handle: {
+                sig: 'intptr_t _get_heap_handle(void)',
                 returns: 'pointer',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>/** @type {() => number} */ (host.heapHandle)(),
             },
         } : {},
@@ -685,7 +645,9 @@ export function createHeapFunctions(host){
          * _PNH _set_new_handler(_PNH handler), by its C++ name, and
          * _PNH _query_new_handler(void). Zero is no handler.
          */
-        '?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z': setNewHandler,
+        '?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z': signed(
+            '_PNH _set_new_handler(_PNH handler)',
+            setNewHandler),
         '?_query_new_handler@@YAP6AHI@ZXZ': {
             convention: 'cdecl',
             argBytes: 0,
@@ -693,13 +655,13 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * int _set_new_mode(int mode) and int _query_new_mode(void): with 1,
+         * With 1,
          * a failed malloc calls the new handler as operator new does. Only 0
          * and 1 are modes; anything else is -1 and EINVAL, the mode kept.
          */
         '?_set_new_mode@@YAHH@Z': {
+            sig: 'int _set_new_mode(int mode)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([mode])=>{
                 if ((mode >>> 0) > 1)
@@ -719,15 +681,12 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * int _callnewh(size_t size)
-         *
          * The new handler called once for `size`: 1 when it answered that it
          * freed something, 0 when it did not or there is none.
          */
         _callnewh: {
+            sig: 'int _callnewh(size_t size)',
             convention: 'cdecl',
-            argBytes: 4,
-            sizes: [0],
             /** @param {number[]} args */
             handler: ([size])=>(newHandler === 0 || !host.callGuest
                 ? 0

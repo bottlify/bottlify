@@ -96,159 +96,158 @@ export function createEndpointVolume(host){
     const descriptor = {
         id: IID_IAUDIO_ENDPOINT_VOLUME,
         methods: [
-            /** HRESULT RegisterControlChangeNotify(IAudioEndpointVolumeCallback *pNotify) */
-            { name: 'RegisterControlChangeNotify', argBytes: 8, invoke: (_, [notify])=>{
-                if ((notify >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                state.listeners.push(notify >>> 0);
-                if (!toldOfListeners)
-                {
-                    toldOfListeners = true;
-                    host.divergence?.('IAudioEndpointVolume::RegisterControlChangeNotify',
-                        'kept; no change of the endpoint\'s volume is told to it');
-                }
-                return S_OK;
-            } },
-            /** HRESULT UnregisterControlChangeNotify(IAudioEndpointVolumeCallback *pNotify) */
-            { name: 'UnregisterControlChangeNotify', argBytes: 8, invoke: (_, [notify])=>{
-                if ((notify >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                const at = state.listeners.indexOf(notify >>> 0);
-                if (at < 0)
-                {
-                    return E_NOTFOUND;
-                }
-                state.listeners.splice(at, 1);
-                return S_OK;
-            } },
-            /** HRESULT GetChannelCount(UINT *pnChannelCount) */
-            { name: 'GetChannelCount', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, host.channels);
-                return S_OK;
-            } },
-            /** HRESULT SetMasterVolumeLevel(float fLevelDB, LPCGUID pguidEventContext) */
-            { name: 'SetMasterVolumeLevel', argBytes: 12, floats: { 1: 'f32' },
-                invoke: (_, [bits])=>setLevel(db=>{
+            { sig: 'HRESULT RegisterControlChangeNotify(IAudioEndpointVolumeCallback *pNotify)',
+                name: 'RegisterControlChangeNotify', invoke: (_, [notify])=>{
+                    if ((notify >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    state.listeners.push(notify >>> 0);
+                    if (!toldOfListeners)
+                    {
+                        toldOfListeners = true;
+                        host.divergence?.('IAudioEndpointVolume::RegisterControlChangeNotify',
+                            'kept; no change of the endpoint\'s volume is told to it');
+                    }
+                    return S_OK;
+                } },
+            { sig: 'HRESULT UnregisterControlChangeNotify(IAudioEndpointVolumeCallback *pNotify)',
+                name: 'UnregisterControlChangeNotify', invoke: (_, [notify])=>{
+                    if ((notify >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    const at = state.listeners.indexOf(notify >>> 0);
+                    if (at < 0)
+                    {
+                        return E_NOTFOUND;
+                    }
+                    state.listeners.splice(at, 1);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetChannelCount(UINT *pnChannelCount)',
+                name: 'GetChannelCount', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, host.channels);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT SetMasterVolumeLevel(float fLevelDB, LPCGUID pguidEventContext)',
+                name: 'SetMasterVolumeLevel', invoke: (_, [bits])=>setLevel(db=>{
                     state.master = db;
                 }, floatOf(bits)) },
-            /** HRESULT SetMasterVolumeLevelScalar(float fLevel, LPCGUID pguidEventContext) */
-            { name: 'SetMasterVolumeLevelScalar', argBytes: 12, floats: { 1: 'f32' },
-                invoke: (_, [bits])=>{
+            { sig: 'HRESULT SetMasterVolumeLevelScalar(float fLevel, LPCGUID pguidEventContext)',
+                name: 'SetMasterVolumeLevelScalar', invoke: (_, [bits])=>{
                     const scalar = floatOf(bits);
                     return scalar >= 0 && scalar <= 1 ? setLevel(db=>{
                         state.master = db;
                     }, levelOf(scalar)) : E_INVALIDARG;
                 } },
-            /** HRESULT GetMasterVolumeLevel(float *pfLevelDB) */
-            { name: 'GetMasterVolumeLevel', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.setF32(out, state.master);
-                return S_OK;
-            } },
-            /** HRESULT GetMasterVolumeLevelScalar(float *pfLevel) */
-            { name: 'GetMasterVolumeLevelScalar', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.setF32(out, scalarOf(state.master));
-                return S_OK;
-            } },
-            /** HRESULT SetChannelVolumeLevel(UINT nChannel, float fLevelDB, LPCGUID) */
-            { name: 'SetChannelVolumeLevel', argBytes: 16, floats: { 2: 'f32' },
-                invoke: (_, [channel, bits])=>(knownChannel(channel) ? setLevel(db=>{
+            { sig: 'HRESULT GetMasterVolumeLevel(float *pfLevelDB)',
+                name: 'GetMasterVolumeLevel', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.setF32(out, state.master);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetMasterVolumeLevelScalar(float *pfLevel)',
+                name: 'GetMasterVolumeLevelScalar', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.setF32(out, scalarOf(state.master));
+                    return S_OK;
+                } },
+            { sig: 'HRESULT SetChannelVolumeLevel(UINT nChannel, float fLevelDB, LPCGUID)',
+                name: 'SetChannelVolumeLevel', invoke: (_, [channel,
+                    bits])=>(knownChannel(channel) ? setLevel(db=>{
                     state.channels[channel >>> 0] = db;
                 }, floatOf(bits)) : E_INVALIDARG) },
-            /** HRESULT SetChannelVolumeLevelScalar(UINT nChannel, float fLevel, LPCGUID) */
-            { name: 'SetChannelVolumeLevelScalar', argBytes: 16, floats: { 2: 'f32' },
-                invoke: (_, [channel, bits])=>{
+            { sig: 'HRESULT SetChannelVolumeLevelScalar(UINT nChannel, float fLevel, LPCGUID)',
+                name: 'SetChannelVolumeLevelScalar', invoke: (_, [channel, bits])=>{
                     const scalar = floatOf(bits);
                     return knownChannel(channel) && scalar >= 0 && scalar <= 1 ? setLevel(db=>{
                         state.channels[channel >>> 0] = db;
                     }, levelOf(scalar)) : E_INVALIDARG;
                 } },
-            /** HRESULT GetChannelVolumeLevel(UINT nChannel, float *pfLevelDB) */
-            { name: 'GetChannelVolumeLevel', argBytes: 12, invoke: (_, [channel, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                if (!knownChannel(channel))
-                {
-                    return E_INVALIDARG;
-                }
-                guest.setF32(out, state.channels[channel >>> 0]);
-                return S_OK;
-            } },
-            /** HRESULT GetChannelVolumeLevelScalar(UINT nChannel, float *pfLevel) */
-            { name: 'GetChannelVolumeLevelScalar', argBytes: 12, invoke: (_, [channel, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                if (!knownChannel(channel))
-                {
-                    return E_INVALIDARG;
-                }
-                guest.setF32(out, scalarOf(state.channels[channel >>> 0]));
-                return S_OK;
-            } },
-            /** HRESULT SetMute(BOOL bMute, LPCGUID): S_FALSE when it already was so. */
-            { name: 'SetMute', argBytes: 12, invoke: (_, [mute])=>{
-                const wanted = mute !== 0;
-                if (wanted === state.muted)
-                {
-                    return S_FALSE;
-                }
-                state.muted = wanted;
-                host.changed();
-                return S_OK;
-            } },
-            /** HRESULT GetMute(BOOL *pbMute) */
-            { name: 'GetMute', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, state.muted ? 1 : 0);
-                return S_OK;
-            } },
-            /** HRESULT GetVolumeStepInfo(UINT *pnStep, UINT *pnStepCount) */
-            { name: 'GetVolumeStepInfo', argBytes: 12, invoke: (_, [current, count])=>{
-                if ((current >>> 0) === 0 || (count >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(current, Math.round((state.master - LEVEL_FLOOR) / LEVEL_STEP));
-                guest.set32(count, STEPS);
-                return S_OK;
-            } },
-            /** HRESULT VolumeStepUp(LPCGUID pguidEventContext) */
-            { name: 'VolumeStepUp', argBytes: 8, invoke: ()=>step(1) },
-            /** HRESULT VolumeStepDown(LPCGUID pguidEventContext) */
-            { name: 'VolumeStepDown', argBytes: 8, invoke: ()=>step(-1) },
-            /** HRESULT QueryHardwareSupport(DWORD *pdwHardwareSupportMask) */
-            { name: 'QueryHardwareSupport', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, 0);
-                return S_OK;
-            } },
-            /** HRESULT GetVolumeRange(float *pflVolumeMindB, float *pflVolumeMaxdB, float *pflVolumeIncrementdB) */
-            { name: 'GetVolumeRange', argBytes: 16, invoke: (_, [min, max, increment])=>{
+            { sig: 'HRESULT GetChannelVolumeLevel(UINT nChannel, float *pfLevelDB)',
+                name: 'GetChannelVolumeLevel', invoke: (_, [channel, out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    if (!knownChannel(channel))
+                    {
+                        return E_INVALIDARG;
+                    }
+                    guest.setF32(out, state.channels[channel >>> 0]);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetChannelVolumeLevelScalar(UINT nChannel, float *pfLevel)',
+                name: 'GetChannelVolumeLevelScalar', invoke: (_, [channel, out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    if (!knownChannel(channel))
+                    {
+                        return E_INVALIDARG;
+                    }
+                    guest.setF32(out, scalarOf(state.channels[channel >>> 0]));
+                    return S_OK;
+                } },
+            /** S_FALSE when it already was so. */
+            { sig: 'HRESULT SetMute(BOOL bMute, LPCGUID)',
+                name: 'SetMute', invoke: (_, [mute])=>{
+                    const wanted = mute !== 0;
+                    if (wanted === state.muted)
+                    {
+                        return S_FALSE;
+                    }
+                    state.muted = wanted;
+                    host.changed();
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetMute(BOOL *pbMute)',
+                name: 'GetMute', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, state.muted ? 1 : 0);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetVolumeStepInfo(UINT *pnStep, UINT *pnStepCount)',
+                name: 'GetVolumeStepInfo', invoke: (_, [current, count])=>{
+                    if ((current >>> 0) === 0 || (count >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(current, Math.round((state.master - LEVEL_FLOOR) / LEVEL_STEP));
+                    guest.set32(count, STEPS);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT VolumeStepUp(LPCGUID pguidEventContext)', name: 'VolumeStepUp',
+                invoke: ()=>step(1) },
+            { sig: 'HRESULT VolumeStepDown(LPCGUID pguidEventContext)', name: 'VolumeStepDown',
+                invoke: ()=>step(-1) },
+            { sig: 'HRESULT QueryHardwareSupport(DWORD *pdwHardwareSupportMask)',
+                name: 'QueryHardwareSupport', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, 0);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetVolumeRange(float *pflVolumeMindB, float *pflVolumeMaxdB, '
+                  + 'float *pflVolumeIncrementdB)',
+            name: 'GetVolumeRange', invoke: (_, [min, max, increment])=>{
                 if ((min >>> 0) === 0 || (max >>> 0) === 0 || (increment >>> 0) === 0)
                 {
                     return E_POINTER;

@@ -13,6 +13,7 @@ import { GUEST_EXCEPTION } from '../common/raise.js';
 import { EDOM, ERANGE } from './globals.js';
 import { fakeMemory, fakeFpu, doubleSlots } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
@@ -34,7 +35,7 @@ test('a double argument arrives as two slots, low half first', ()=>{
     const { fpu, table } = build();
     table.sqrt.handler(doubleSlots(2));
     assert.equal(fpu.result, Math.SQRT2);
-    assert.equal(table.sqrt.argBytes, 8, 'one double is eight bytes of arguments');
+    assert.equal(argBytesOf(table.sqrt), 8, 'one double is eight bytes of arguments');
 });
 
 test('the result goes to the FPU rather than to EAX', ()=>{
@@ -49,7 +50,7 @@ test('a two-argument function reads four slots in order', ()=>{
     const { fpu, table } = build();
     table.pow.handler([...doubleSlots(2), ...doubleSlots(10)]);
     assert.equal(fpu.result, 1024);
-    assert.equal(table.pow.argBytes, 16);
+    assert.equal(argBytesOf(table.pow), 16);
 });
 
 test('fmod keeps the sign of the dividend', ()=>{
@@ -64,7 +65,7 @@ test('the _CI form takes its argument off the FPU stack and consumes it', ()=>{
     table._CIsqrt.handler([]);
     assert.equal(fpu.result, 2);
     assert.equal(fpu.stack.length, 1, 'the argument was replaced, not stacked on');
-    assert.equal(table._CIsqrt.argBytes, 0, 'nothing is on the caller\'s stack');
+    assert.equal(argBytesOf(table._CIsqrt), 0, 'nothing is on the caller\'s stack');
 });
 
 test('the _CI form of a binary function reads ST(1) as the left operand', ()=>{
@@ -185,7 +186,7 @@ test('_cabs reads its structure\'s two doubles where _hypot reads its two argume
     const { fpu, table, errors } = build();
     table._cabs.handler([...doubleSlots(3), ...doubleSlots(4)]);
     assert.equal(fpu.result, 5);
-    assert.equal(table._cabs.argBytes, 16, 'a struct _complex by value: two doubles');
+    assert.equal(argBytesOf(table._cabs), 16, 'a struct _complex by value: two doubles');
     assert.equal(table._cabs.convention, 'cdecl');
     table._cabs.handler([...doubleSlots(1.5e308), ...doubleSlots(1.5e308)]);
     assert.deepEqual(errors, [ERANGE], 'an overflow is ERANGE, as _hypot\'s is');

@@ -20,6 +20,7 @@ import { createGdiFunctions } from '../gdi32/functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ILC_MASK = 0x0001;
 const ILC_COLOR = 0x0000;
@@ -132,7 +133,7 @@ function machine(pointerSize = 4){
         call: (entry, args, thread)=>call(entry, /** @type {number[]} */ (args), thread),
         callerThread: ()=>'caller',
     });
-    const fns = /** @type {Record<string, { argBytes: number,
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (comctl));
 
     /**
@@ -267,8 +268,8 @@ async function checkStorage(m, list, expected, comment){
 
 test('ImageList_Write writes the header and the bitmaps Windows writes', async()=>{
     const m = machine();
-    assert.equal(m.fns.ImageList_Write.argBytes, 8);
-    assert.equal(m.fns.ImageList_Read.argBytes, 4);
+    assert.equal(argBytesOf(m.fns.ImageList_Write), 8);
+    assert.equal(argBytesOf(m.fns.ImageList_Read), 4);
     const list = m.fns.ImageList_Create.handler([4, 4, ILC_COLOR24, 1, 1]);
     await checkStorage(m, list, { cx: 4, cy: 4, cur: 0, max: 2, grow: 1, flags: ILC_COLOR24 },
         'empty');

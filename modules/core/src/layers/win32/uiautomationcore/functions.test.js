@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { guestOver } from '../common/guest.fixture.js';
 import { createUiaFunctions } from './functions.js';
 import { UIA_IDS } from './ids.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const IID_UNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 const IID_PROVIDER = '{D6DD68D1-86FD-4332-8666-9ABEDEA2D24C}';
@@ -112,7 +113,7 @@ test('no client listens: events go nowhere, WM_GETOBJECT is answered with nothin
     assert.equal(fns.UiaClientsAreListening.handler(), 0);
     assert.equal(fns.UiaRaiseAutomationEvent.handler([0x8010, 20000]), 0);
     assert.equal(fns.UiaRaiseAutomationEvent.handler([0, 20000]) >>> 0, 0x80070057);
-    assert.equal(fns.UiaRaiseAutomationPropertyChangedEvent.argBytes, 40);
+    assert.equal(argBytesOf(fns.UiaRaiseAutomationPropertyChangedEvent), 40);
     assert.equal(fns.UiaReturnRawElementProvider.handler([0x10010, 0, -25, 0x8010]), 0);
 });
 

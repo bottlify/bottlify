@@ -10,6 +10,7 @@ import {
     WINEVENT_INCONTEXT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WINEVENT_SKIPOWNTHREAD,
     createWinEventHooks,
 } from './hooks.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const EVENT_MIN = 0x00000001;
 const EVENT_MAX = 0x7fffffff;
@@ -82,7 +83,7 @@ function setup({ reply } = {}){
 
 test('SetWinEventHook refuses what Windows refuses, each with its reason', ()=>{
     const { table, errors } = setup();
-    assert.equal(table.SetWinEventHook.argBytes, 28);
+    assert.equal(argBytesOf(table.SetWinEventHook), 28);
     const hook = (/** @type {number[]} */ ...args)=>table.SetWinEventHook.handler(args);
 
     assert.equal(hook(EVENT_MIN, EVENT_MAX, 0, PROC, PROCESS, 0, WINEVENT_INCONTEXT), 0,
@@ -114,7 +115,7 @@ test('SetWinEventHook takes an empty range and a process that does not exist, er
 
 test('UnhookWinEvent takes a hook off once; a handle that is no hook is ERROR_INVALID_HANDLE', ()=>{
     const { table, errors, handles } = setup();
-    assert.equal(table.UnhookWinEvent.argBytes, 4);
+    assert.equal(argBytesOf(table.UnhookWinEvent), 4);
     const hook = table.SetWinEventHook.handler([EVENT_MIN, EVENT_MAX, MODULE, PROC, 0,
         MAIN.id, WINEVENT_INCONTEXT]);
     assert.equal(handles.size, 1);
@@ -132,7 +133,7 @@ test('an in-context hook is called before NotifyWinEvent returns, with the seven
     // hook like this one and compare it with the messages around it, so it
     // must arrive in order, synchronously.
     const { table, called } = setup();
-    assert.equal(table.NotifyWinEvent.argBytes, 16);
+    assert.equal(argBytesOf(table.NotifyWinEvent), 16);
     const hook = table.SetWinEventHook.handler([EVENT_MIN, EVENT_MAX, MODULE, PROC, 0,
         MAIN.id, WINEVENT_INCONTEXT]);
     assert.equal(table.NotifyWinEvent.handler([EVENT_OBJECT_VALUECHANGE, HWND, OBJID_CLIENT,

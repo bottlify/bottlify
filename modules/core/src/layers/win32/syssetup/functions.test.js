@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSyssetupFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_INVALID_PARAMETER = 87;
@@ -67,5 +68,5 @@ test('an OS component a setup registers is answered with what it gave, and goes 
         'too small to hold a GUID');
     assert.equal(errors.at(-1), ERROR_INVALID_PARAMETER);
     assert.deepEqual([fns.SetupRegisterOsComponent, fns.SetupUnRegisterOsComponent,
-        fns.SetupQueryRegisteredOsComponent].map(fn=>fn.argBytes), [8, 4, 12]);
+        fns.SetupQueryRegisteredOsComponent].map(fn=>argBytesOf(fn)), [8, 4, 12]);
 });

@@ -175,14 +175,12 @@ export function createAdviseFunctions(env){
 
     return {
         /**
-         * HRESULT CreateDataAdviseHolder(LPDATAADVISEHOLDER *ppDAHolder)
-         *
          * IDataAdviseHolder: Advise (with ADVF_PRIMEFIRST the sink is told
          * at once), Unadvise, EnumAdvise and SendOnDataChange, which honours
          * each sink's ADVF_NODATA and ADVF_ONLYONCE.
          */
         CreateDataAdviseHolder: {
-            argBytes: 4,
+            sig: 'HRESULT CreateDataAdviseHolder(LPDATAADVISEHOLDER *ppDAHolder)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -272,13 +270,11 @@ export function createAdviseFunctions(env){
         },
 
         /**
-         * HRESULT CreateOleAdviseHolder(LPOLEADVISEHOLDER *ppOAHolder)
-         *
          * IOleAdviseHolder: Advise, Unadvise, EnumAdvise, and the three
          * notices sent to every sink -- renamed, saved, closed.
          */
         CreateOleAdviseHolder: {
-            argBytes: 4,
+            sig: 'HRESULT CreateOleAdviseHolder(LPOLEADVISEHOLDER *ppOAHolder)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)

@@ -13,6 +13,7 @@ import { __RTDynamicCast } from './inguest-rtti.js';
 import { COMPILED as RTTI_CODE } from './inguest-rtti.x86.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * The classes' table over a fake memory, its variables placed there as the
@@ -221,7 +222,7 @@ test('__unDName undecorates a type into the buffer given, or memory from the all
     assert.equal(memory.text(unread), '?nothing', 'what cannot be read comes back as it is');
     const typeOnly = await run([0, memory.put('P8test@@BACXZ'), 0, 0x1234, 0, 0x2800]);
     assert.equal(memory.text(typeOnly), 'signed char (__cdecl test::*)(void)const ');
-    assert.equal(table.__unDName.argBytes, 24);
+    assert.equal(argBytesOf(table.__unDName), 24);
 });
 
 test('__std_exception_copy copies a message the object owns and points at one it does not', ()=>{

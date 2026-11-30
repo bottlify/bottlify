@@ -76,7 +76,8 @@ export function sameItem(a, b){
     if (a.vt === TYPE.BLOB)
     {
         return a.value.length === b.value.length
-            && a.value.every((/** @type {number} */ byte, /** @type {number} */ i)=>byte === b.value[i]);
+            && a.value.every((/** @type {number} */ byte,
+                /** @type {number} */ i)=>byte === b.value[i]);
     }
     return a.value === b.value;
 }
@@ -402,33 +403,35 @@ export function createAttributes(kit, host){
 
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const methods = [
-        /** HRESULT GetItem(REFGUID key, PROPVARIANT *value) */
-        { name: 'GetItem', argBytes: 12, invoke: (object, [key, out])=>{
-            const item = object.state.items.get(guidAt(key));
-            if (!item)
-            {
-                return MF_E_ATTRIBUTENOTFOUND;
-            }
-            return (out >>> 0) === 0 ? S_OK : putItem(out, item, host.callerThread?.());
-        } },
-        /** HRESULT GetItemType(REFGUID key, MF_ATTRIBUTE_TYPE *type) */
-        { name: 'GetItemType', argBytes: 12, invoke: (object, [key, out])=>{
-            const item = object.state.items.get(guidAt(key));
-            if (!item)
-            {
-                return MF_E_ATTRIBUTENOTFOUND;
-            }
-            putU32s(out, [item.vt]);
-            return S_OK;
-        } },
-        /** HRESULT CompareItem(REFGUID key, REFPROPVARIANT value, BOOL *result) */
-        { name: 'CompareItem', argBytes: 16, invoke: (object, [key, value, out])=>{
-            const given = (value >>> 0) === 0 ? null : itemAt(value);
-            putU32s(out, [given && sameItem(object.state.items.get(guidAt(key)), given) ? 1 : 0]);
-            return S_OK;
-        } },
-        /** HRESULT Compare(IMFAttributes *theirs, MF_ATTRIBUTES_MATCH_TYPE type, BOOL *result) */
-        { name: 'Compare', argBytes: 16, invoke: (object, [theirs, type, out])=>{
+        { sig: 'HRESULT GetItem(REFGUID key, PROPVARIANT *value)',
+            name: 'GetItem', invoke: (object, [key, out])=>{
+                const item = object.state.items.get(guidAt(key));
+                if (!item)
+                {
+                    return MF_E_ATTRIBUTENOTFOUND;
+                }
+                return (out >>> 0) === 0 ? S_OK : putItem(out, item, host.callerThread?.());
+            } },
+        { sig: 'HRESULT GetItemType(REFGUID key, MF_ATTRIBUTE_TYPE *type)',
+            name: 'GetItemType', invoke: (object, [key, out])=>{
+                const item = object.state.items.get(guidAt(key));
+                if (!item)
+                {
+                    return MF_E_ATTRIBUTENOTFOUND;
+                }
+                putU32s(out, [item.vt]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT CompareItem(REFGUID key, REFPROPVARIANT value, BOOL *result)',
+            name: 'CompareItem', invoke: (object, [key, value, out])=>{
+                const given = (value >>> 0) === 0 ? null : itemAt(value);
+                putU32s(out, [given && sameItem(object.state.items.get(guidAt(key)),
+                    given) ? 1 : 0]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT Compare(IMFAttributes *theirs, MF_ATTRIBUTES_MATCH_TYPE type, '
+              + 'BOOL *result)',
+        name: 'Compare', invoke: (object, [theirs, type, out])=>{
             if ((type >>> 0) > MATCH.SMALLER)
             {
                 return E_INVALIDARG;
@@ -443,220 +446,215 @@ export function createAttributes(kit, host){
                 return S_OK;
             })());
         } },
-        /** HRESULT GetUINT32(REFGUID key, UINT32 *value) */
-        { name: 'GetUINT32', argBytes: 12,
-            invoke: getter(TYPE.UINT32, (out, item)=>putU32s(out, [item.value])) },
-        /** HRESULT GetUINT64(REFGUID key, UINT64 *value) */
-        { name: 'GetUINT64', argBytes: 12,
-            invoke: getter(TYPE.UINT64, (out, item)=>putU64(out, item.value)) },
-        /** HRESULT GetDouble(REFGUID key, double *value) */
-        { name: 'GetDouble', argBytes: 12,
-            invoke: getter(TYPE.DOUBLE, (out, item)=>putF64(out, item.value)) },
-        /** HRESULT GetGUID(REFGUID key, GUID *value) */
-        { name: 'GetGUID', argBytes: 12,
-            invoke: getter(TYPE.GUID, (out, item)=>putGuid(out, item.value)) },
-        /** HRESULT GetStringLength(REFGUID key, UINT32 *length) */
-        { name: 'GetStringLength', argBytes: 12,
-            invoke: getter(TYPE.STRING, (out, item)=>putU32s(out, [item.value.length])) },
-        /** HRESULT GetString(REFGUID key, LPWSTR buffer, UINT32 size, UINT32 *length) */
-        { name: 'GetString', argBytes: 20, invoke: (object, [key, buffer, size, length])=>{
-            const item = typed(object, key, TYPE.STRING);
-            if (typeof item === 'number')
-            {
-                return item;
-            }
-            if ((length >>> 0) !== 0)
-            {
-                putU32s(length, [item.value.length]);
-            }
-            if (item.value.length + 1 > (size >>> 0))
-            {
-                return E_NOT_SUFFICIENT_BUFFER;
-            }
-            host.guest.writeWide(wholeAddress(buffer), item.value);
-            return S_OK;
-        } },
-        /** HRESULT GetAllocatedString(REFGUID key, LPWSTR *value, UINT32 *length) */
-        { name: 'GetAllocatedString', argBytes: 16, invoke: (object, [key, out, length])=>{
-            const item = typed(object, key, TYPE.STRING);
-            if (typeof item === 'number')
-            {
-                return item;
-            }
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const copy = taskCopy(utf16z(item.value));
-            if (copy === 0)
-            {
-                return E_OUTOFMEMORY;
-            }
-            putU32s(out, [copy]);
-            if ((length >>> 0) !== 0)
-            {
-                putU32s(length, [item.value.length]);
-            }
-            return S_OK;
-        } },
-        /** HRESULT GetBlobSize(REFGUID key, UINT32 *size) */
-        { name: 'GetBlobSize', argBytes: 12,
-            invoke: getter(TYPE.BLOB, (out, item)=>putU32s(out, [item.value.length])) },
-        /** HRESULT GetBlob(REFGUID key, UINT8 *buffer, UINT32 size, UINT32 *written) */
-        { name: 'GetBlob', argBytes: 20, invoke: (object, [key, buffer, size, written])=>{
-            const item = typed(object, key, TYPE.BLOB);
-            if (typeof item === 'number')
-            {
-                return item;
-            }
-            if (item.value.length > (size >>> 0))
-            {
-                return E_NOT_SUFFICIENT_BUFFER;
-            }
-            if (item.value.length > 0)
-            {
-                host.guest.setBytes(wholeAddress(buffer), item.value);
-            }
-            if ((written >>> 0) !== 0)
-            {
-                putU32s(written, [item.value.length]);
-            }
-            return S_OK;
-        } },
-        /** HRESULT GetAllocatedBlob(REFGUID key, UINT8 **buffer, UINT32 *size) */
-        { name: 'GetAllocatedBlob', argBytes: 16, invoke: (object, [key, out, size])=>{
-            const item = typed(object, key, TYPE.BLOB);
-            if (typeof item === 'number')
-            {
-                return item;
-            }
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const copy = taskCopy(item.value);
-            if (copy === 0)
-            {
-                return E_OUTOFMEMORY;
-            }
-            putU32s(out, [copy]);
-            if ((size >>> 0) !== 0)
-            {
-                putU32s(size, [item.value.length]);
-            }
-            return S_OK;
-        } },
-        /** HRESULT GetUnknown(REFGUID key, REFIID riid, void **out) */
-        { name: 'GetUnknown', argBytes: 16, invoke: (object, [key, iid, out])=>{
-            const item = typed(object, key, TYPE.IUNKNOWN);
-            if (typeof item === 'number')
-            {
-                return item;
-            }
-            if ((item.value >>> 0) === 0)
-            {
-                return MF_E_INVALIDTYPE;
-            }
-            return kit.query(item.value, iid, out, host.callerThread?.());
-        } },
-        /** HRESULT SetItem(REFGUID key, REFPROPVARIANT value) */
-        { name: 'SetItem', argBytes: 12, invoke: (object, [key, value])=>{
-            const item = (value >>> 0) === 0 ? null : itemAt(value);
-            const thread = host.callerThread?.();
-            if (!item || !HELD.has(item.vt))
-            {
+        { sig: 'HRESULT GetUINT32(REFGUID key, UINT32 *value)',
+            name: 'GetUINT32', invoke: getter(TYPE.UINT32, (out, item)=>putU32s(out,
+                [item.value])) },
+        { sig: 'HRESULT GetUINT64(REFGUID key, UINT64 *value)',
+            name: 'GetUINT64', invoke: getter(TYPE.UINT64, (out, item)=>putU64(out, item.value)) },
+        { sig: 'HRESULT GetDouble(REFGUID key, double *value)',
+            name: 'GetDouble', invoke: getter(TYPE.DOUBLE, (out, item)=>putF64(out, item.value)) },
+        { sig: 'HRESULT GetGUID(REFGUID key, GUID *value)',
+            name: 'GetGUID', invoke: getter(TYPE.GUID, (out, item)=>putGuid(out, item.value)) },
+        { sig: 'HRESULT GetStringLength(REFGUID key, UINT32 *length)',
+            name: 'GetStringLength', invoke: getter(TYPE.STRING, (out, item)=>putU32s(out,
+                [item.value.length])) },
+        { sig: 'HRESULT GetString(REFGUID key, LPWSTR buffer, UINT32 size, UINT32 *length)',
+            name: 'GetString', invoke: (object, [key, buffer, size, length])=>{
+                const item = typed(object, key, TYPE.STRING);
+                if (typeof item === 'number')
+                {
+                    return item;
+                }
+                if ((length >>> 0) !== 0)
+                {
+                    putU32s(length, [item.value.length]);
+                }
+                if (item.value.length + 1 > (size >>> 0))
+                {
+                    return E_NOT_SUFFICIENT_BUFFER;
+                }
+                host.guest.writeWide(wholeAddress(buffer), item.value);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetAllocatedString(REFGUID key, LPWSTR *value, UINT32 *length)',
+            name: 'GetAllocatedString', invoke: (object, [key, out, length])=>{
+                const item = typed(object, key, TYPE.STRING);
+                if (typeof item === 'number')
+                {
+                    return item;
+                }
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                const copy = taskCopy(utf16z(item.value));
+                if (copy === 0)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                putU32s(out, [copy]);
+                if ((length >>> 0) !== 0)
+                {
+                    putU32s(length, [item.value.length]);
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetBlobSize(REFGUID key, UINT32 *size)',
+            name: 'GetBlobSize', invoke: getter(TYPE.BLOB, (out, item)=>putU32s(out,
+                [item.value.length])) },
+        { sig: 'HRESULT GetBlob(REFGUID key, UINT8 *buffer, UINT32 size, UINT32 *written)',
+            name: 'GetBlob', invoke: (object, [key, buffer, size, written])=>{
+                const item = typed(object, key, TYPE.BLOB);
+                if (typeof item === 'number')
+                {
+                    return item;
+                }
+                if (item.value.length > (size >>> 0))
+                {
+                    return E_NOT_SUFFICIENT_BUFFER;
+                }
+                if (item.value.length > 0)
+                {
+                    host.guest.setBytes(wholeAddress(buffer), item.value);
+                }
+                if ((written >>> 0) !== 0)
+                {
+                    putU32s(written, [item.value.length]);
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetAllocatedBlob(REFGUID key, UINT8 **buffer, UINT32 *size)',
+            name: 'GetAllocatedBlob', invoke: (object, [key, out, size])=>{
+                const item = typed(object, key, TYPE.BLOB);
+                if (typeof item === 'number')
+                {
+                    return item;
+                }
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                const copy = taskCopy(item.value);
+                if (copy === 0)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                putU32s(out, [copy]);
+                if ((size >>> 0) !== 0)
+                {
+                    putU32s(size, [item.value.length]);
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetUnknown(REFGUID key, REFIID riid, void **out)',
+            name: 'GetUnknown', invoke: (object, [key, iid, out])=>{
+                const item = typed(object, key, TYPE.IUNKNOWN);
+                if (typeof item === 'number')
+                {
+                    return item;
+                }
+                if ((item.value >>> 0) === 0)
+                {
+                    return MF_E_INVALIDTYPE;
+                }
+                return kit.query(item.value, iid, out, host.callerThread?.());
+            } },
+        { sig: 'HRESULT SetItem(REFGUID key, REFPROPVARIANT value)',
+            name: 'SetItem', invoke: (object, [key, value])=>{
+                const item = (value >>> 0) === 0 ? null : itemAt(value);
+                const thread = host.callerThread?.();
+                if (!item || !HELD.has(item.vt))
+                {
                 // The key is kept, empty: Windows' own store does (Wine's
                 // test_attributes reads it back as VT_EMPTY and deletes it).
+                    return drive((function* (){
+                        yield store(object, guidAt(key), { vt: TYPE.EMPTY, value: null }, thread);
+                        return MF_E_INVALIDTYPE;
+                    })());
+                }
+                return store(object, guidAt(key), item, thread);
+            } },
+        { sig: 'HRESULT DeleteItem(REFGUID key)',
+            name: 'DeleteItem', invoke: (object, [key])=>{
+                const id = guidAt(key);
+                const old = object.state.items.get(id);
+                object.state.items.delete(id);
+                const thread = host.callerThread?.();
+                return old?.vt === TYPE.IUNKNOWN
+                    ? drive((function* (){
+                        yield kit.release(old.value, thread);
+                        return yield kit.settle(S_OK, thread);
+                    })())
+                    : S_OK;
+            } },
+        { sig: 'HRESULT DeleteAllItems(void)',
+            name: 'DeleteAllItems', invoke: object=>{
+                const thread = host.callerThread?.();
                 return drive((function* (){
-                    yield store(object, guidAt(key), { vt: TYPE.EMPTY, value: null }, thread);
-                    return MF_E_INVALIDTYPE;
-                })());
-            }
-            return store(object, guidAt(key), item, thread);
-        } },
-        /** HRESULT DeleteItem(REFGUID key) */
-        { name: 'DeleteItem', argBytes: 8, invoke: (object, [key])=>{
-            const id = guidAt(key);
-            const old = object.state.items.get(id);
-            object.state.items.delete(id);
-            const thread = host.callerThread?.();
-            return old?.vt === TYPE.IUNKNOWN
-                ? drive((function* (){
-                    yield kit.release(old.value, thread);
+                    yield clear(object.state.items, thread);
                     return yield kit.settle(S_OK, thread);
-                })())
-                : S_OK;
-        } },
-        /** HRESULT DeleteAllItems(void) */
-        { name: 'DeleteAllItems', argBytes: 4, invoke: object=>{
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                yield clear(object.state.items, thread);
-                return yield kit.settle(S_OK, thread);
-            })());
-        } },
-        /** HRESULT SetUINT32(REFGUID key, UINT32 value) */
-        { name: 'SetUINT32', argBytes: 12, invoke: setter(TYPE.UINT32, ([, value])=>value >>> 0) },
-        /** HRESULT SetUINT64(REFGUID key, UINT64 value) */
-        { name: 'SetUINT64', argBytes: 16, quadwords: [2],
-            invoke: setter(TYPE.UINT64, ([, low, high])=>kit.wide(low, high)) },
-        /** HRESULT SetDouble(REFGUID key, double value) */
-        { name: 'SetDouble', argBytes: 16, floats: { 2: 'f64' },
-            invoke: setter(TYPE.DOUBLE, ([, low, high])=>kit.double(low, high)) },
-        /** HRESULT SetGUID(REFGUID key, REFGUID value) */
-        { name: 'SetGUID', argBytes: 12, invoke: (object, args)=>((args[1] >>> 0) === 0 ? E_POINTER
-            : setter(TYPE.GUID, ([, value])=>guidAt(value))(object, args)) },
-        /** HRESULT SetString(REFGUID key, LPCWSTR value) */
-        { name: 'SetString', argBytes: 12, invoke: (object, args)=>((args[1] >>> 0) === 0
-            ? E_POINTER : setter(TYPE.STRING, ([, value])=>wideString(value))(object, args)) },
-        /** HRESULT SetBlob(REFGUID key, const UINT8 *buffer, UINT32 size) */
-        { name: 'SetBlob', argBytes: 16, invoke: setter(TYPE.BLOB, ([, buffer, size])=>
-            ((size >>> 0) === 0 ? new Uint8Array(0)
-                : host.guest.snapshot(wholeAddress(buffer), size >>> 0))) },
-        /** HRESULT SetUnknown(REFGUID key, IUnknown *value) */
-        { name: 'SetUnknown', argBytes: 12,
-            invoke: setter(TYPE.IUNKNOWN, ([, value])=>value >>> 0) },
+                })());
+            } },
+        { sig: 'HRESULT SetUINT32(REFGUID key, UINT32 value)', name: 'SetUINT32',
+            invoke: setter(TYPE.UINT32, ([, value])=>value >>> 0) },
+        { sig: 'HRESULT SetUINT64(REFGUID key, UINT64 value)',
+            name: 'SetUINT64', invoke: setter(TYPE.UINT64, ([, low, high])=>kit.wide(low, high)) },
+        { sig: 'HRESULT SetDouble(REFGUID key, double value)',
+            name: 'SetDouble', invoke: setter(TYPE.DOUBLE, ([, low, high])=>kit.double(low,
+                high)) },
+        { sig: 'HRESULT SetGUID(REFGUID key, REFGUID value)',
+            name: 'SetGUID', invoke: (object, args)=>((args[1] >>> 0) === 0 ? E_POINTER
+                : setter(TYPE.GUID, ([, value])=>guidAt(value))(object, args)) },
+        { sig: 'HRESULT SetString(REFGUID key, LPCWSTR value)',
+            name: 'SetString', invoke: (object, args)=>((args[1] >>> 0) === 0
+                ? E_POINTER : setter(TYPE.STRING, ([, value])=>wideString(value))(object, args)) },
+        { sig: 'HRESULT SetBlob(REFGUID key, const UINT8 *buffer, UINT32 size)',
+            name: 'SetBlob', invoke: setter(TYPE.BLOB, ([, buffer, size])=>
+                ((size >>> 0) === 0 ? new Uint8Array(0)
+                    : host.guest.snapshot(wholeAddress(buffer), size >>> 0))) },
+        { sig: 'HRESULT SetUnknown(REFGUID key, IUnknown *value)',
+            name: 'SetUnknown', invoke: setter(TYPE.IUNKNOWN, ([, value])=>value >>> 0) },
         /**
-         * HRESULT LockStore(void), UnlockStore(void): every call on the store
+         * Every call on the store
          * is one host call already, which nothing else runs inside.
          */
-        { name: 'LockStore', argBytes: 4, invoke: ()=>S_OK },
+        { sig: 'HRESULT LockStore(void)', name: 'LockStore', invoke: ()=>S_OK },
         { name: 'UnlockStore', argBytes: 4, invoke: ()=>S_OK },
-        /** HRESULT GetCount(UINT32 *count) */
-        { name: 'GetCount', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            putU32s(out, [object.state.items.size]);
-            return S_OK;
-        } },
-        /** HRESULT GetItemByIndex(UINT32 index, GUID *key, PROPVARIANT *value) */
-        { name: 'GetItemByIndex', argBytes: 16, invoke: (object, [index, key, out])=>{
+        { sig: 'HRESULT GetCount(UINT32 *count)',
+            name: 'GetCount', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                putU32s(out, [object.state.items.size]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetItemByIndex(UINT32 index, GUID *key, PROPVARIANT *value)',
+            name: 'GetItemByIndex', invoke: (object, [index, key, out])=>{
             /** @type {[string, Item] | undefined} */
-            const entry = [...object.state.items][index >>> 0];
-            if (!entry)
-            {
-                return E_INVALIDARG;
-            }
-            if ((key >>> 0) !== 0)
-            {
-                putGuid(key, entry[0]);
-            }
-            return (out >>> 0) === 0 ? S_OK : putItem(out, entry[1], host.callerThread?.());
-        } },
-        /** HRESULT CopyAllItems(IMFAttributes *destination) */
-        { name: 'CopyAllItems', argBytes: 8, invoke: (object, [destination])=>{
-            if ((destination >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const thread = host.callerThread?.();
-            return drive((function* (){
-                yield copyInto(destination, new Map(object.state.items), thread);
-                return yield kit.settle(S_OK, thread);
-            })());
-        } },
+                const entry = [...object.state.items][index >>> 0];
+                if (!entry)
+                {
+                    return E_INVALIDARG;
+                }
+                if ((key >>> 0) !== 0)
+                {
+                    putGuid(key, entry[0]);
+                }
+                return (out >>> 0) === 0 ? S_OK : putItem(out, entry[1], host.callerThread?.());
+            } },
+        { sig: 'HRESULT CopyAllItems(IMFAttributes *destination)',
+            name: 'CopyAllItems', invoke: (object, [destination])=>{
+                if ((destination >>> 0) === 0)
+                {
+                    return E_POINTER;
+                }
+                const thread = host.callerThread?.();
+                return drive((function* (){
+                    yield copyInto(destination, new Map(object.state.items), thread);
+                    return yield kit.settle(S_OK, thread);
+                })());
+            } },
     ];
 
     return { methods, itemsOf, copyInto, clear, store, itemAt, putItem, typed };

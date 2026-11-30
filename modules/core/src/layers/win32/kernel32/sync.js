@@ -22,13 +22,15 @@ import { floatGroupsOf, writeFloatGroups } from './fpu-context.js';
 import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 /**
  * What the export binding hands an entry that is guest code rather than a
  * trap: the means to register the traps it falls back to.
  *
  * @typedef {Object} GuestBuilder
- * @property {(name: string, fn: { argBytes: number, handler: Function }) => number} register
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: Function }) => number}
+ *     register
  */
 
 /**
@@ -394,10 +396,11 @@ export function createSyncFunctions(host){
      * @param {keyof typeof INTERLOCKED | keyof typeof INTERLOCKED_64} name
      */
     const interlockedExport = name=>{
-        const { argBytes, long } = name in INTERLOCKED
+        const spec = name in INTERLOCKED
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
-        return { argBytes, guest: ()=>interlockedAt(name), long: ()=>long };
+        const { long } = spec;
+        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long };
     };
 
     /**
@@ -847,7 +850,7 @@ export function createSyncFunctions(host){
          * whatever was waiting on it forgotten with it.
          */
         ReinitializeCriticalSection: {
-            argBytes: 4,
+            sig: 'VOID ReinitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 initialise(wholeAddress(pointer), 0);
@@ -859,9 +862,8 @@ export function createSyncFunctions(host){
         // their own kind over the kernel's events.
         ...createChangeNotifications(host),
 
-        /** VOID InitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection) */
         InitializeCriticalSection: {
-            argBytes: 4,
+            sig: 'VOID InitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 initialise(wholeAddress(pointer), 0);
@@ -870,15 +872,13 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION, DWORD)
-         *
          * The spin count is recorded and not honoured. Spinning is a bet that a
          * section will be released within a few thousand cycles on another core,
          * and there is no other core here -- a spin would burn the quantum of the
          * only thread that could release it.
          */
         InitializeCriticalSectionAndSpinCount: {
-            argBytes: 8,
+            sig: 'BOOL InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION, DWORD)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
                 initialise(wholeAddress(pointer), spinCount | 0);
@@ -887,16 +887,14 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL InitializeCriticalSectionEx(LPCRITICAL_SECTION, DWORD dwSpinCount,
-         *     DWORD Flags)
-         *
          * As InitializeCriticalSectionAndSpinCount, with no debug information
          * unless RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO asks for it, as
          * Windows 8 on; a flag outside the high byte the flags occupy is
          * refused.
          */
         InitializeCriticalSectionEx: {
-            argBytes: 12,
+            sig: 'BOOL InitializeCriticalSectionEx(LPCRITICAL_SECTION, DWORD dwSpinCount, '
+                + 'DWORD Flags)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount, flags])=>{
                 if (((flags >>> 0) & ~CS_FLAG_BITS) !== 0)
@@ -925,14 +923,12 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * DWORD SetCriticalSectionSpinCount(LPCRITICAL_SECTION, DWORD dwSpinCount)
-         *
          * The count is kept in the section, where
          * InitializeCriticalSectionAndSpinCount put it; the answer is the one it
          * replaced.
          */
         SetCriticalSectionSpinCount: {
-            argBytes: 8,
+            sig: 'DWORD SetCriticalSectionSpinCount(LPCRITICAL_SECTION, DWORD dwSpinCount)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
                 const at = wholeAddress(pointer) + cs.SPIN_COUNT;
@@ -943,13 +939,9 @@ export function createSyncFunctions(host){
             },
         },
 
-        /**
-         * BOOL TryEnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection)
-         *
-         * Guest code, never a trap: a try that would wait answers FALSE.
-         */
+        /** Guest code, never a trap: a try that would wait answers FALSE. */
         TryEnterCriticalSection: {
-            argBytes: 4,
+            sig: 'BOOL TryEnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {GuestBuilder} builder */
             guest: builder=>placed(builder).tryEnter,
             long: ()=>tryEnterLongCode(host.critical.counters()),
@@ -957,8 +949,6 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * VOID DeleteCriticalSection(LPCRITICAL_SECTION lpCriticalSection)
-         *
          * The section is left free, as Wine's RtlDeleteCriticalSection leaves
          * it (LockCount -1, no owner, no debug record): a program that enters
          * a section after deleting it, as Crysis's renderer does on its way
@@ -966,7 +956,7 @@ export function createSyncFunctions(host){
          * nobody, and that entry waited for good.
          */
         DeleteCriticalSection: {
-            argBytes: 4,
+            sig: 'VOID DeleteCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const address = wholeAddress(pointer);
@@ -978,14 +968,12 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * VOID EnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection)
-         *
          * Guest code: the increment that takes the lock and the recursion are
          * the program's own instructions, and only a section somebody else
          * holds brings the thread here to be queued.
          */
         EnterCriticalSection: {
-            argBytes: 4,
+            sig: 'VOID EnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {GuestBuilder} builder */
             guest: builder=>placed(builder).enter,
             long: longSection(enterLongCode, 'wait'),
@@ -993,13 +981,11 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * VOID LeaveCriticalSection(LPCRITICAL_SECTION lpCriticalSection)
-         *
          * Guest code too; a release that finds the count saying somebody
          * waited traps to hand the section over.
          */
         LeaveCriticalSection: {
-            argBytes: 4,
+            sig: 'VOID LeaveCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {GuestBuilder} builder */
             guest: builder=>placed(builder).leave,
             long: longSection(leaveLongCode, 'wake'),
@@ -1010,16 +996,32 @@ export function createSyncFunctions(host){
         // for the other three. The two families disagree on purpose: a
         // reference count that answered the value before would release an
         // object one call early, a long way from here.
-        InterlockedIncrement: interlockedExport('InterlockedIncrement'),
-        InterlockedDecrement: interlockedExport('InterlockedDecrement'),
-        InterlockedExchange: interlockedExport('InterlockedExchange'),
-        InterlockedExchangeAdd: interlockedExport('InterlockedExchangeAdd'),
-        InterlockedCompareExchange: interlockedExport('InterlockedCompareExchange'),
-        InterlockedCompareExchange64: interlockedExport('InterlockedCompareExchange64'),
+        InterlockedIncrement: signed(
+            'LONG InterlockedIncrement(LONG volatile *Addend)',
+            interlockedExport('InterlockedIncrement')),
+        InterlockedDecrement: signed(
+            'LONG InterlockedDecrement(LONG volatile *Addend)',
+            interlockedExport('InterlockedDecrement')),
+        InterlockedExchange: signed(
+            'LONG InterlockedExchange(LONG volatile *Target, '
+                + 'LONG Value)',
+            interlockedExport('InterlockedExchange')),
+        InterlockedExchangeAdd: signed(
+            'LONG InterlockedExchangeAdd(LONG volatile *Addend, '
+                + 'LONG Value)',
+            interlockedExport('InterlockedExchangeAdd')),
+        InterlockedCompareExchange: signed(
+            'LONG InterlockedCompareExchange(LONG volatile *Destination, '
+                + 'LONG Exchange, LONG Comparand)',
+            interlockedExport('InterlockedCompareExchange')),
+        InterlockedCompareExchange64: signed(
+            'LONGLONG InterlockedCompareExchange64(LONGLONG volatile *Destination, '
+                + 'LONGLONG Exchange, LONGLONG Comparand)',
+            interlockedExport('InterlockedCompareExchange64')),
 
-        /** DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, BOOL bWaitAll, DWORD dwMilliseconds) */
         WaitForMultipleObjects: {
-            argBytes: 16,
+            sig: 'DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, '
+                + 'BOOL bWaitAll, DWORD dwMilliseconds)',
             /** @param {number[]} args */
             handler: ([count, handles, waitAll, timeout])=>{
                 const total = count >>> 0;
@@ -1140,17 +1142,13 @@ export function createSyncFunctions(host){
             },
         },
 
-        /** HANDLE GetCurrentThread(VOID) */
         GetCurrentThread: {
-            argBytes: 0,
+            sig: 'HANDLE GetCurrentThread(VOID)',
             handler: ()=>CURRENT_THREAD,
             code: ()=>Uint8Array.from([0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3]), // mov eax, -2; ret
         },
 
         /**
-         * BOOL GetThreadTimes(HANDLE hThread, LPFILETIME lpCreationTime,
-         *     LPFILETIME lpExitTime, LPFILETIME lpKernelTime, LPFILETIME lpUserTime)
-         *
          * The thread's creation time, its exit time (zero while it runs), and
          * its CPU time in each mode. The clock this build keeps is one wall
          * clock, so the creation time is now and the times are zero -- a
@@ -1158,7 +1156,8 @@ export function createSyncFunctions(host){
          * left unwritten.
          */
         GetThreadTimes: {
-            argBytes: 20,
+            sig: 'BOOL GetThreadTimes(HANDLE hThread, LPFILETIME lpCreationTime, '
+                + 'LPFILETIME lpExitTime, LPFILETIME lpKernelTime, LPFILETIME lpUserTime)',
             /** @param {number[]} args */
             handler: ([handle, creation, exit, kernelTime, userTime])=>{
                 const thread = threadOf(handle);
@@ -1173,14 +1172,12 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL GetProcessTimes(HANDLE hProcess, LPFILETIME lpCreationTime,
-         *     LPFILETIME lpExitTime, LPFILETIME lpKernelTime, LPFILETIME lpUserTime)
-         *
          * The same four times for a process -- this one, or a child it holds
          * a handle to -- on the same one clock.
          */
         GetProcessTimes: {
-            argBytes: 20,
+            sig: 'BOOL GetProcessTimes(HANDLE hProcess, LPFILETIME lpCreationTime, '
+                + 'LPFILETIME lpExitTime, LPFILETIME lpKernelTime, LPFILETIME lpUserTime)',
             /** @param {number[]} args */
             handler: ([handle, creation, exit, kernelTime, userTime])=>{
                 const CURRENT_PROCESS = 0xffffffff;
@@ -1198,16 +1195,14 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL GetSystemTimes(LPFILETIME lpIdleTime, LPFILETIME lpKernelTime,
-         *     LPFILETIME lpUserTime)
-         *
          * The machine's processor time since it started, summed over its
          * processors: user time is what this process's threads ran, idle
          * the rest, and kernel time includes the idle time, as Windows
          * counts it. Each pointer may be null.
          */
         GetSystemTimes: {
-            argBytes: 12,
+            sig: 'BOOL GetSystemTimes(LPFILETIME lpIdleTime, LPFILETIME lpKernelTime, '
+                + 'LPFILETIME lpUserTime)',
             /** @param {number[]} args */
             handler: ([idle, kernelTime, userTime])=>{
                 const total = kernel.clock.virtualTime() * processors.count();
@@ -1230,8 +1225,6 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * DWORD_PTR SetThreadAffinityMask(HANDLE hThread, DWORD_PTR dwThreadAffinityMask)
-         *
          * The processors a thread may run on, which the scheduler keeps it to,
          * and the mask it had before -- its process's, until one is set. A
          * mask naming none of the process's processors, or one it does not
@@ -1241,8 +1234,8 @@ export function createSyncFunctions(host){
          * pins itself to each processor in turn reads each one's APIC id next.
          */
         SetThreadAffinityMask: {
+            sig: 'DWORD_PTR SetThreadAffinityMask(HANDLE hThread, DWORD_PTR dwThreadAffinityMask)',
             returns: 'pointer',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([handle, mask])=>{
                 const thread = threadOf(handle);
@@ -1275,8 +1268,6 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL GetThreadGroupAffinity(HANDLE hThread, PGROUP_AFFINITY GroupAffinity)
-         *
          * The thread's mask in the one processor group a machine of fewer than
          * 64 processors has: GROUP_AFFINITY's KAFFINITY Mask, a pointer wide,
          * then the group, zero, and three reserved words, zero. No structure
@@ -1284,7 +1275,7 @@ export function createSyncFunctions(host){
          * test_thread_processor), never a fault.
          */
         GetThreadGroupAffinity: {
-            argBytes: 8,
+            sig: 'BOOL GetThreadGroupAffinity(HANDLE hThread, PGROUP_AFFINITY GroupAffinity)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1306,15 +1297,13 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * DWORD SetThreadIdealProcessor(HANDLE hThread, DWORD dwIdealProcessor)
-         *
          * The processor a thread would prefer to run on: recorded, and the
          * previous one handed back. MAXIMUM_PROCESSORS only reads it; a
          * processor the machine does not have is (DWORD)-1 with
          * ERROR_INVALID_PARAMETER (Wine's kernel32 test_thread_processor).
          */
         SetThreadIdealProcessor: {
-            argBytes: 8,
+            sig: 'DWORD SetThreadIdealProcessor(HANDLE hThread, DWORD dwIdealProcessor)',
             /** @param {number[]} args */
             handler: ([handle, ideal])=>{
                 const thread = threadOf(handle);
@@ -1340,8 +1329,6 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL GetThreadContext(HANDLE hThread, LPCONTEXT lpContext)
-         *
          * The groups ContextFlags asks for, from the running registers for
          * the calling thread and from the state saved when another was last
          * switched away -- one running on another executor brought back first,
@@ -1349,7 +1336,7 @@ export function createSyncFunctions(host){
          * that has ended has no context to read.
          */
         GetThreadContext: {
-            argBytes: 8,
+            sig: 'BOOL GetThreadContext(HANDLE hThread, LPCONTEXT lpContext)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 // The flags it asks for travel in the structure, and the rest comes back.
@@ -1411,8 +1398,6 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL SetThreadContext(HANDLE hThread, const CONTEXT *lpContext)
-         *
          * The groups ContextFlags names replace the thread's registers where
          * it next runs, as Windows replaces the context a thread returns to
          * user mode with: one stopped between instructions goes on from the
@@ -1427,7 +1412,7 @@ export function createSyncFunctions(host){
          * A 32-bit context's x87 and SSE state goes back with the rest (`fpu-context.js`).
          */
         SetThreadContext: {
-            argBytes: 8,
+            sig: 'BOOL SetThreadContext(HANDLE hThread, const CONTEXT *lpContext)',
             /** @param {number[]} args */
             handler: ([handle, context])=>{
                 const child = onChildThread(handle, 'SetThreadContext',
@@ -1496,13 +1481,11 @@ export function createSyncFunctions(host){
         },
 
         /**
-         * BOOL GetThreadSelectorEntry(HANDLE hThread, DWORD dwSelector, LPLDT_ENTRY)
-         *
          * The flat descriptors a 32-bit thread runs under -- code, data, and
          * the thread's own block behind FS -- and nothing for the null one.
          */
         GetThreadSelectorEntry: {
-            argBytes: 12,
+            sig: 'BOOL GetThreadSelectorEntry(HANDLE hThread, DWORD dwSelector, LPLDT_ENTRY)',
             /** @param {number[]} args */
             handler: ([handle, selector, out])=>{
                 const thread = threadOf(handle);
@@ -1546,9 +1529,8 @@ export function createSyncFunctions(host){
             },
         },
 
-        /** DWORD SuspendThread(HANDLE hThread) */
         SuspendThread: {
-            argBytes: 4,
+            sig: 'DWORD SuspendThread(HANDLE hThread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const child = onChildThread(handle, 'SuspendThread', []);
@@ -1578,9 +1560,8 @@ export function createSyncFunctions(host){
             },
         },
 
-        /** DWORD ResumeThread(HANDLE hThread) */
         ResumeThread: {
-            argBytes: 4,
+            sig: 'DWORD ResumeThread(HANDLE hThread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 // A child's first thread is resumed where the child runs: one
@@ -1605,9 +1586,8 @@ export function createSyncFunctions(host){
             },
         },
 
-        /** BOOL TerminateThread(HANDLE hThread, DWORD dwExitCode) */
         TerminateThread: {
-            argBytes: 8,
+            sig: 'BOOL TerminateThread(HANDLE hThread, DWORD dwExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 const thread = threadOf(handle);

@@ -53,6 +53,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { loopbackDirect3D } from '../remote/loopback.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ENTRY = 0x7000;
 const PROGRAM = 0x8000;
@@ -295,7 +296,7 @@ function machine(version, options){
             const trap = traps.get(at - 1);
             assert.ok(trap, `halted at ${hex(at)}, which is no trap`);
             const esp = host.readReg32('esp') >>> 0;
-            const words = trap.fn.argBytes >>> 2;
+            const words = argBytesOf(trap.fn) >>> 2;
             const given = Array.from({ length: words },
                 (unused, i)=>host.readU32(esp + 4 + 4 * i) | 0);
             reached.set(trap.name, (reached.get(trap.name) ?? 0) + 1);

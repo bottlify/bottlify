@@ -232,16 +232,16 @@ import { CLSID_MF_READ_WRITE_CLASS_FACTORY, createMfReadWriteFunctions }
     from './mfreadwrite/functions.js';
 import { createPropsysFunctions } from './propsys/functions.js';
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
-import { declareAddresses, paramsOf, wholeAddress } from './common/pointers.js';
+import { paramsOf, wholeAddress } from './common/pointers.js';
 import { createEventSignals } from './event-signals.js';
 import { safeArrayLayout } from './common/safearray.js';
 import { SECURITY_ATTRIBUTES } from './common/security-attributes.js';
-import { POINTER_ARGUMENTS } from './common/pointer-arguments.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
 import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
+import { signed } from '../../system/signature.js';
 
 // MultiByteToWideChar, WideCharToMultiByte and FlushInstructionCache carry x86-64 a
 // 64-bit process places (`withLongCode`), the conversions here and the flush in heap.js.
@@ -258,10 +258,17 @@ withLongCode(KERNEL32_COMPILED, KERNEL32_LONG);
 export function conversionsInGuest(table, memory){
     return {
         ...table,
-        MultiByteToWideChar: guestEntry(kernel32InGuest.MultiByteToWideChar,
-            KERNEL32_COMPILED.MultiByteToWideChar, memory, table.MultiByteToWideChar),
-        WideCharToMultiByte: guestEntry(kernel32InGuest.WideCharToMultiByte,
-            KERNEL32_COMPILED.WideCharToMultiByte, memory, table.WideCharToMultiByte),
+        MultiByteToWideChar: signed(
+            'int MultiByteToWideChar(UINT CodePage, DWORD dwFlags, '
+                + 'LPCCH lpMultiByteStr, int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar)',
+            guestEntry(kernel32InGuest.MultiByteToWideChar,
+                KERNEL32_COMPILED.MultiByteToWideChar, memory, table.MultiByteToWideChar)),
+        WideCharToMultiByte: signed(
+            'int WideCharToMultiByte(UINT CodePage, DWORD dwFlags, '
+                + 'LPCWCH lpWideCharStr, int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte, '
+                + 'LPCCH lpDefaultChar, LPBOOL lpUsedDefaultChar)',
+            guestEntry(kernel32InGuest.WideCharToMultiByte,
+                KERNEL32_COMPILED.WideCharToMultiByte, memory, table.WideCharToMultiByte)),
     };
 }
 
@@ -680,7 +687,8 @@ export function createWin32Module(){
              */
             const isMapped = address=>memory.find(address) !== undefined;
             const kernel = host.requireApi('kernel');
-            const eventSignals = createEventSignals(/** @type {any} */ (kernel), config?.divergence);
+            const eventSignals = createEventSignals(/** @type {any} */ (kernel),
+                config?.divergence);
             const bridge = host.requireApi('bridge');
             const filesystem = host.requireApi('filesystem');
             const journal = host.requireApi('log');
@@ -1175,14 +1183,15 @@ export function createWin32Module(){
              * @param {string} name
              */
             const nvapi = name=>({
-                /** void *nvapi_QueryInterface(unsigned int id) */
-                nvapi_QueryInterface: { returns: 'pointer', argBytes: 4, convention: 'cdecl',
-                    /** @param {number[]} args */
-                    handler: ([id])=>{
+                nvapi_QueryInterface: {
+                    sig: 'void *nvapi_QueryInterface(unsigned int id)',
+                    convention: 'cdecl',
+                    handler: (/** @type {number[]} */ [id])=>{
                         const found = NVAPI_INTERFACES.get(id >>> 0);
                         return found ? /** @type {any} */ (modules.find(name))?.addressOf(found) ?? 0
                             : 0;
-                    } },
+                    },
+                },
                 // NVAPI_OK: started, and nothing it offers.
                 NvAPI_Initialize: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
                 NvAPI_Unload: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
@@ -1910,7 +1919,8 @@ export function createWin32Module(){
                     allocateString: text=>lent(utf16z(text),
                         at=>libraries['OLEAUT32.dll'].SysAllocString.handler([at])),
                     allocateBytes: byteVector,
-                    createInstance: (clsid, iid, out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)), at=>
+                    createInstance: (clsid, iid,
+                        out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)), at=>
                         libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
                     // A DMO enumerates as the DMO wrapper filter registers it: at
                     // MERIT_NORMAL + 0x800, its pins its registered types.
@@ -1920,11 +1930,13 @@ export function createWin32Module(){
                         display: `@device:dmo:${dmo.clsid}${dmo.category}`,
                         pins: [
                             { name: 'in0', output: false, renderer: false, zero: false,
-                                many: false, types: dmo.inputs.map(type=>/** @type {[string, string]} */ (
-                                    [type.type, type.subtype])) },
+                                many: false, types: dmo.inputs.map(type=>/** @type {[string,
+                                    string]} */ (
+                                        [type.type, type.subtype])) },
                             { name: 'out0', output: true, renderer: false, zero: false,
-                                many: false, types: dmo.outputs.map(type=>/** @type {[string, string]} */ (
-                                    [type.type, type.subtype])) },
+                                many: false, types: dmo.outputs.map(type=>/** @type {[string,
+                                    string]} */ (
+                                        [type.type, type.subtype])) },
                         ],
                     })),
                 },
@@ -3025,7 +3037,8 @@ export function createWin32Module(){
                 // An endpoint activated as DirectSound or DirectShow's renderer is
                 // made through CoCreateInstance, loading its library, and
                 // initialized through its own vtable.
-                createInstance: (clsid, iid, out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)),
+                createInstance: (clsid, iid,
+                    out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)),
                     at=>libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
                 callMethod: (object, slot, args)=>{
                     /** @param {number} at */
@@ -4758,7 +4771,11 @@ export function createWin32Module(){
                     // The C language handler a 64-bit function names in its
                     // unwind data; the dispatcher reads its scope table rather
                     // than running it (`seh64.js`).
-                    ...seh64 ? { __C_specific_handler: seh64.table.__C_specific_handler } : {},
+                    ...seh64 ? { __C_specific_handler: signed(
+                        'EXCEPTION_DISPOSITION __C_specific_handler( struct _EXCEPTION_RECORD *ExceptionRecord, '
+                            + 'void *EstablisherFrame, struct _CONTEXT *ContextRecord, '
+                            + 'struct _DISPATCHER_CONTEXT *DispatcherContext)',
+                        seh64.table.__C_specific_handler) } : {},
                     // And the C++ machinery at 64 bits (`msvcrt/eh64.js`), whose
                     // tables and funclets are not the 32-bit handler's.
                     ...cxx64 ? Object.fromEntries(Object.entries(cxx64.table)
@@ -4770,8 +4787,20 @@ export function createWin32Module(){
                 // another, and they share one error domain.
                 // With the extensions it forwards to mswsock.
                 'WSOCK32.dll': ()=>({ ...winsock.sockets,
-                    AcceptEx: winsock.extensions.AcceptEx,
-                    GetAcceptExSockaddrs: winsock.extensions.GetAcceptExSockaddrs }),
+                    AcceptEx: signed(
+                        'BOOL AcceptEx(SOCKET sListenSocket, '
+                            + 'SOCKET sAcceptSocket, PVOID lpOutputBuffer, '
+                            + 'DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, '
+                            + 'DWORD dwRemoteAddressLength, LPDWORD lpdwBytesReceived, '
+                            + 'LPOVERLAPPED lpOverlapped)',
+                        winsock.extensions.AcceptEx),
+                    GetAcceptExSockaddrs: signed(
+                        'void GetAcceptExSockaddrs(PVOID lpOutputBuffer, '
+                            + 'DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, '
+                            + 'DWORD dwRemoteAddressLength, LPSOCKADDR *LocalSockaddr, '
+                            + 'LPINT LocalSockaddrLength, LPSOCKADDR *RemoteSockaddr, '
+                            + 'LPINT RemoteSockaddrLength)',
+                        winsock.extensions.GetAcceptExSockaddrs) }),
 
                 // The adapters behind the sockets: one, on the network they reach.
                 'IPHLPAPI.dll': ()=>createIphlpapiFunctions({
@@ -4792,7 +4821,12 @@ export function createWin32Module(){
                 'WS2_32.dll': ()=>Object.fromEntries(Object.entries(winsock.sockets)
                     .filter(([name])=>name !== 'TransmitFile')),
                 'MSWSOCK.dll': ()=>({ ...winsock.extensions,
-                    TransmitFile: winsock.sockets.TransmitFile }),
+                    TransmitFile: signed(
+                        'BOOL TransmitFile(SOCKET hSocket, HANDLE hFile, '
+                            + 'DWORD nNumberOfBytesToWrite, DWORD nNumberOfBytesPerSend, '
+                            + 'LPOVERLAPPED lpOverlapped, '
+                            + 'LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers, DWORD dwReserved)',
+                        winsock.sockets.TransmitFile) }),
 
                 'WINMM.dll': ()=>({
                     ...winmm.table,
@@ -6703,7 +6737,11 @@ export function createWin32Module(){
             // program that linked against this small library gets the same answers
             // as one that linked against shell32 directly.
             lazyLibraries.patch('USER32.dll', user32=>{
-                user32.MsgWaitForMultipleObjectsEx = apcs.user32.MsgWaitForMultipleObjectsEx;
+                user32.MsgWaitForMultipleObjectsEx = signed(
+                    'DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, '
+                        + 'const HANDLE *pHandles, DWORD dwMilliseconds, DWORD dwWakeMask, '
+                        + 'DWORD dwFlags)',
+                    apcs.user32.MsgWaitForMultipleObjectsEx);
             });
 
             // ole32 answers the error-information calls oleaut32 does, the
@@ -7172,10 +7210,6 @@ export function createWin32Module(){
                     libraries['POWRPROF.dll'].CallNtPowerInformation;
             }
 
-            // Each function's address arguments, as its signature names them:
-            // a 64-bit caller's past 4 GiB reaches the handler whole.
-            lazyLibraries.each((library, name)=>declareAddresses({ [name]: library },
-                POINTER_ARGUMENTS));
             // The libraries whose factories register COM classes, made when a
             // class is first not found rather than at the start: a program
             // may ask for one by its CLSID without loading the library
@@ -7456,7 +7490,7 @@ export function createWin32Module(){
 
                 /**
                  * @param {string} name
-                 * @returns {{ argBytes: number, handler: Function } | null}
+                 * @returns {{ argBytes?: number, sig?: string, handler: Function } | null}
                  */
                 resolve: name=>anyExport(name),
 
@@ -7894,7 +7928,8 @@ export function createWin32Module(){
                         eflags: fault.eflags,
                     };
                     return seh.onFault(fault, registers).then(result=>(result.handled
-                        ? bridge.continueAt(/** @type {Record<string, number>} */ (result.registers))
+                        ? bridge.continueAt(/** @type {Record<string,
+                            number>} */ (result.registers))
                         : null));
                 },
 

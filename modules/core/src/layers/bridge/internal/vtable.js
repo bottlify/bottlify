@@ -63,7 +63,8 @@ const LONG_WORD = 8;
 /**
  * @typedef {Object} InterfaceMethod
  * @property {string} name
- * @property {number} argBytes            Counting the interface pointer.
+ * @property {number} [argBytes]            Counting the interface pointer.
+ * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
  * @property {Function} [invoke]          Called as (object, args) with `this` removed.
  * @property {((builder: GuestSlotBuilder) => number) & { wide?: boolean }} [guest]
  *           Guest code for the slot instead of a trap: given the method's own

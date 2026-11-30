@@ -13,6 +13,7 @@ import { translateShader } from '../../graphics/d3d9/wgsl.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { compileName } from './compile-cache.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_FAIL = 0x80004005;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -306,7 +307,7 @@ test('D3DXAssembleShaderFromFile reads the file, its includes from beside it whe
     const g = guest({}, { 'shaders\\tint.psh': 'ps_2_0\n#include "body.inc"\n',
         'shaders\\body.inc': ASSEMBLY.replace('ps_2_0', '') });
     const out = 0x800;
-    assert.equal(g.fns.D3DXAssembleShaderFromFileA.argBytes, 24);
+    assert.equal(argBytesOf(g.fns.D3DXAssembleShaderFromFileA), 24);
     assert.equal(await g.fns.D3DXAssembleShaderFromFileA.handler([g.put('shaders\\tint.psh'), 0, 0,
         0, out, out + 4]), 0);
     assert.deepEqual(g.opened, ['disk:shaders\\tint.psh', 'disk:shaders\\body.inc']);
@@ -326,10 +327,10 @@ test('the shader functions read a file or an RT_RCDATA resource as the in-memory
     + ' data', async()=>{
     const g = guest({}, { 'p.hlsl': PIXEL, '4194304:7': ASSEMBLY });
     const out = 0x800;
-    assert.equal(g.fns.D3DXCompileShaderFromFileA.argBytes, 36);
-    assert.equal(g.fns.D3DXCompileShaderFromResourceA.argBytes, 40);
-    assert.equal(g.fns.D3DXPreprocessShaderFromFileA.argBytes, 20);
-    assert.equal(g.fns.D3DXAssembleShaderFromResourceW.argBytes, 28);
+    assert.equal(argBytesOf(g.fns.D3DXCompileShaderFromFileA), 36);
+    assert.equal(argBytesOf(g.fns.D3DXCompileShaderFromResourceA), 40);
+    assert.equal(argBytesOf(g.fns.D3DXPreprocessShaderFromFileA), 20);
+    assert.equal(argBytesOf(g.fns.D3DXAssembleShaderFromResourceW), 28);
     assert.equal(await g.fns.D3DXCompileShaderFromFileA.handler([g.put('p.hlsl'), 0, 0,
         g.put('main'), g.put('ps_2_0'), 0, out, out + 4, out + 8]), 0);
     assert.equal(words(g.buffer(out), g.memory)[0], 0xffff0200);

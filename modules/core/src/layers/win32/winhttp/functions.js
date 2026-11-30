@@ -24,6 +24,7 @@
 
 import { struct } from '../../../system/layout.js';
 import { URL_COMPONENTS, crackUrl } from '../wininet/url.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -137,15 +138,12 @@ export function createWinhttpFunctions(host){
 
     return {
         /**
-         * BOOL WinHttpGetIEProxyConfigForCurrentUser(
-         *     WINHTTP_CURRENT_USER_IE_PROXY_CONFIG *pProxyConfig)
-         *
          * fAutoDetect, then the script URL, the proxy and the bypass list,
          * each a GlobalAlloc'd string or NULL: a direct connection, all of
          * them empty.
          */
         WinHttpGetIEProxyConfigForCurrentUser: {
-            argBytes: 4,
+            sig: 'BOOL WinHttpGetIEProxyConfigForCurrentUser( WINHTTP_CURRENT_USER_IE_PROXY_CONFIG *pProxyConfig)',
             /** @param {number[]} args */
             handler: ([config])=>{
                 if (!config)
@@ -157,13 +155,9 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * BOOL WinHttpGetDefaultProxyConfiguration(WINHTTP_PROXY_INFO *pProxyInfo)
-         *
-         * No proxy, nothing to bypass.
-         */
+        /** No proxy, nothing to bypass. */
         WinHttpGetDefaultProxyConfiguration: {
-            argBytes: 4,
+            sig: 'BOOL WinHttpGetDefaultProxyConfiguration(WINHTTP_PROXY_INFO *pProxyInfo)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 if (!info)
@@ -176,28 +170,20 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * BOOL WinHttpCheckPlatform(void)
-         *
-         * Whether this platform runs WinHTTP: every one since Windows 2000 does.
-         */
+        /** Whether this platform runs WinHTTP: every one since Windows 2000 does. */
         WinHttpCheckPlatform: {
-            argBytes: 0,
+            sig: 'BOOL WinHttpCheckPlatform(void)',
             handler: ()=>1,
         },
 
-        /**
-         * HINTERNET WinHttpOpen(LPCWSTR pszAgentW, DWORD dwAccessType,
-         *     LPCWSTR pszProxyW, LPCWSTR pszProxyBypassW, DWORD dwFlags)
-         */
         WinHttpOpen: {
-            argBytes: 20,
+            sig: 'HINTERNET WinHttpOpen(LPCWSTR pszAgentW, DWORD dwAccessType, '
+                + 'LPCWSTR pszProxyW, LPCWSTR pszProxyBypassW, DWORD dwFlags)',
             handler: ()=>open('session', 0),
         },
 
-        /** BOOL WinHttpCloseHandle(HINTERNET hInternet) */
         WinHttpCloseHandle: {
-            argBytes: 4,
+            sig: 'BOOL WinHttpCloseHandle(HINTERNET hInternet)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!handles.has(handle >>> 0))
@@ -210,14 +196,12 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * BOOL WinHttpSetTimeouts(HINTERNET hInternet, int nResolveTimeout,
-         *     int nConnectTimeout, int nSendTimeout, int nReceiveTimeout)
-         *
          * Kept nowhere, nothing being sent; -1 means forever, and less is
          * refused.
          */
         WinHttpSetTimeouts: {
-            argBytes: 20,
+            sig: 'BOOL WinHttpSetTimeouts(HINTERNET hInternet, int nResolveTimeout, '
+                + 'int nConnectTimeout, int nSendTimeout, int nReceiveTimeout)',
             /** @param {number[]} args */
             handler: ([handle, ...timeouts])=>{
                 if (timeouts.some(timeout=>(timeout | 0) < -1))
@@ -230,14 +214,12 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * BOOL WinHttpSetOption(HINTERNET hInternet, DWORD dwOption, LPVOID lpBuffer,
-         *     DWORD dwBufferLength)
-         *
          * Taken on any open handle, and on none for the options that are the
          * process's: nothing is ever sent for one to change.
          */
         WinHttpSetOption: {
-            argBytes: 16,
+            sig: 'BOOL WinHttpSetOption(HINTERNET hInternet, DWORD dwOption, LPVOID lpBuffer, '
+                + 'DWORD dwBufferLength)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if ((handle >>> 0) === 0)
@@ -249,14 +231,11 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * BOOL WinHttpSetCredentials(HINTERNET hRequest, DWORD AuthTargets,
-         *     DWORD AuthScheme, LPCWSTR pwszUserName, LPCWSTR pwszPassword, LPVOID pAuthParams)
-         *
-         * Kept for a request that is never sent.
-         */
+        /** Kept for a request that is never sent. */
         WinHttpSetCredentials: {
-            argBytes: 24,
+            sig: 'BOOL WinHttpSetCredentials(HINTERNET hRequest, DWORD AuthTargets, '
+                + 'DWORD AuthScheme, LPCWSTR pwszUserName, LPCWSTR pwszPassword, '
+                + 'LPVOID pAuthParams)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const { error } = handleOf(handle, ['request']);
@@ -264,23 +243,20 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /** BOOL WinHttpQueryDataAvailable(HINTERNET hRequest, LPDWORD lpdwNumberOfBytesAvailable) */
-        WinHttpQueryDataAvailable: notSent(8),
+        WinHttpQueryDataAvailable: signed(
+            'BOOL WinHttpQueryDataAvailable(HINTERNET hRequest, '
+                + 'LPDWORD lpdwNumberOfBytesAvailable)',
+            notSent(8)),
 
-        /**
-         * BOOL WinHttpQueryAuthSchemes(HINTERNET hRequest, LPDWORD lpdwSupportedSchemes,
-         *     LPDWORD lpdwFirstScheme, LPDWORD pdwAuthTarget)
-         */
-        WinHttpQueryAuthSchemes: notSent(16),
+        WinHttpQueryAuthSchemes: signed(
+            'BOOL WinHttpQueryAuthSchemes(HINTERNET hRequest, '
+                + 'LPDWORD lpdwSupportedSchemes, LPDWORD lpdwFirstScheme, LPDWORD pdwAuthTarget)',
+            notSent(16)),
 
-        /**
-         * BOOL WinHttpDetectAutoProxyConfigUrl(DWORD dwAutoDetectFlags,
-         *     LPWSTR *ppwszAutoConfigUrl)
-         *
-         * No network announces a configuration script: detection fails.
-         */
+        /** No network announces a configuration script: detection fails. */
         WinHttpDetectAutoProxyConfigUrl: {
-            argBytes: 8,
+            sig: 'BOOL WinHttpDetectAutoProxyConfigUrl(DWORD dwAutoDetectFlags, '
+                + 'LPWSTR *ppwszAutoConfigUrl)',
             /** @param {number[]} args */
             handler: ([flags, out])=>{
                 if ((flags >>> 0) === 0 || !out)
@@ -293,13 +269,11 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * BOOL WinHttpTimeFromSystemTime(const SYSTEMTIME *pst, LPWSTR pwszTime)
-         *
          * The time as HTTP writes one (RFC 1123, "Sun, 06 Nov 1994 08:49:37 GMT"),
          * into a buffer of WINHTTP_TIME_FORMAT_BUFSIZE bytes.
          */
         WinHttpTimeFromSystemTime: {
-            argBytes: 8,
+            sig: 'BOOL WinHttpTimeFromSystemTime(const SYSTEMTIME *pst, LPWSTR pwszTime)',
             /** @param {number[]} args */
             handler: ([time, out])=>{
                 if (!time || !out)
@@ -319,15 +293,13 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * WINHTTP_STATUS_CALLBACK WinHttpSetStatusCallback(HINTERNET hInternet,
-         *     WINHTTP_STATUS_CALLBACK lpfnInternetCallback, DWORD dwNotificationFlags,
-         *     DWORD_PTR dwReserved)
-         *
          * The callback before, NULL the first time; WINHTTP_INVALID_STATUS_CALLBACK
          * for a handle that is none. Nothing happens here to call it for.
          */
         WinHttpSetStatusCallback: {
-            argBytes: 16,
+            sig: 'WINHTTP_STATUS_CALLBACK WinHttpSetStatusCallback(HINTERNET hInternet, '
+                + 'WINHTTP_STATUS_CALLBACK lpfnInternetCallback, DWORD dwNotificationFlags, '
+                + 'DWORD_PTR dwReserved)',
             /** @param {number[]} args */
             handler: ([handle, callback])=>{
                 const entry = handles.get(handle >>> 0);
@@ -342,16 +314,14 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * BOOL WinHttpCrackUrl(LPCWSTR pwszUrl, DWORD dwUrlLength, DWORD dwFlags,
-         *     LPURL_COMPONENTS lpUrlComponents)
-         *
          * WinINet's split, with WinHTTP's two schemes and their numbers
          * (INTERNET_SCHEME_HTTP 1, HTTPS 2). A component asked for with a
          * NULL pointer and a nonzero length is pointed into the URL; one with
          * a buffer is copied with its terminator.
          */
         WinHttpCrackUrl: {
-            argBytes: 16,
+            sig: 'BOOL WinHttpCrackUrl(LPCWSTR pwszUrl, DWORD dwUrlLength, DWORD dwFlags, '
+                + 'LPURL_COMPONENTS lpUrlComponents)',
             /** @param {number[]} args */
             handler: ([url, length, , components])=>{
                 if (!url || !components
@@ -408,12 +378,9 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * HINTERNET WinHttpConnect(HINTERNET hSession, LPCWSTR pswzServerName,
-         *     INTERNET_PORT nServerPort, DWORD dwReserved)
-         */
         WinHttpConnect: {
-            argBytes: 16,
+            sig: 'HINTERNET WinHttpConnect(HINTERNET hSession, LPCWSTR pswzServerName, '
+                + 'INTERNET_PORT nServerPort, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([session, server])=>{
                 const { error } = handleOf(session, ['session']);
@@ -429,13 +396,10 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * HINTERNET WinHttpOpenRequest(HINTERNET hConnect, LPCWSTR pwszVerb,
-         *     LPCWSTR pwszObjectName, LPCWSTR pwszVersion, LPCWSTR pwszReferrer,
-         *     LPCWSTR *ppwszAcceptTypes, DWORD dwFlags)
-         */
         WinHttpOpenRequest: {
-            argBytes: 28,
+            sig: 'HINTERNET WinHttpOpenRequest(HINTERNET hConnect, LPCWSTR pwszVerb, '
+                + 'LPCWSTR pwszObjectName, LPCWSTR pwszVersion, LPCWSTR pwszReferrer, '
+                + 'LPCWSTR *ppwszAcceptTypes, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([connect])=>{
                 const { error } = handleOf(connect, ['connect']);
@@ -443,12 +407,9 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * BOOL WinHttpAddRequestHeaders(HINTERNET hRequest, LPCWSTR lpszHeaders,
-         *     DWORD dwHeadersLength, DWORD dwModifiers)
-         */
         WinHttpAddRequestHeaders: {
-            argBytes: 16,
+            sig: 'BOOL WinHttpAddRequestHeaders(HINTERNET hRequest, LPCWSTR lpszHeaders, '
+                + 'DWORD dwHeadersLength, DWORD dwModifiers)',
             /** @param {number[]} args */
             handler: ([request, headers])=>{
                 const { error } = handleOf(request, ['request']);
@@ -461,15 +422,13 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * BOOL WinHttpSendRequest(HINTERNET hRequest, LPCWSTR lpszHeaders,
-         *     DWORD dwHeadersLength, LPVOID lpOptional, DWORD dwOptionalLength,
-         *     DWORD dwTotalLength, DWORD_PTR dwContext)
-         *
          * There is nothing behind this library to send through: the server
          * cannot be reached, said at once even on an asynchronous session.
          */
         WinHttpSendRequest: {
-            argBytes: 28,
+            sig: 'BOOL WinHttpSendRequest(HINTERNET hRequest, LPCWSTR lpszHeaders, '
+                + 'DWORD dwHeadersLength, LPVOID lpOptional, DWORD dwOptionalLength, '
+                + 'DWORD dwTotalLength, DWORD_PTR dwContext)',
             /** @param {number[]} args */
             handler: ([request])=>{
                 const { error } = handleOf(request, ['request']);
@@ -483,32 +442,28 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /** BOOL WinHttpReceiveResponse(HINTERNET hRequest, LPVOID lpReserved) */
-        WinHttpReceiveResponse: notSent(8),
-        /**
-         * BOOL WinHttpQueryHeaders(HINTERNET hRequest, DWORD dwInfoLevel, LPCWSTR pwszName,
-         *     LPVOID lpBuffer, LPDWORD lpdwBufferLength, LPDWORD lpdwIndex)
-         */
-        WinHttpQueryHeaders: notSent(24),
-        /**
-         * BOOL WinHttpReadData(HINTERNET hRequest, LPVOID lpBuffer,
-         *     DWORD dwNumberOfBytesToRead, LPDWORD lpdwNumberOfBytesRead)
-         */
-        WinHttpReadData: notSent(16),
-        /**
-         * BOOL WinHttpWriteData(HINTERNET hRequest, LPCVOID lpBuffer,
-         *     DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)
-         */
-        WinHttpWriteData: notSent(16),
+        WinHttpReceiveResponse: signed(
+            'BOOL WinHttpReceiveResponse(HINTERNET hRequest, '
+                + 'LPVOID lpReserved)',
+            notSent(8)),
+        WinHttpQueryHeaders: signed(
+            'BOOL WinHttpQueryHeaders(HINTERNET hRequest, '
+                + 'DWORD dwInfoLevel, LPCWSTR pwszName, LPVOID lpBuffer, LPDWORD lpdwBufferLength, '
+                + 'LPDWORD lpdwIndex)',
+            notSent(24)),
+        WinHttpReadData: signed(
+            'BOOL WinHttpReadData(HINTERNET hRequest, LPVOID lpBuffer, '
+                + 'DWORD dwNumberOfBytesToRead, LPDWORD lpdwNumberOfBytesRead)',
+            notSent(16)),
+        WinHttpWriteData: signed(
+            'BOOL WinHttpWriteData(HINTERNET hRequest, LPCVOID lpBuffer, '
+                + 'DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)',
+            notSent(16)),
 
-        /**
-         * BOOL WinHttpGetProxyForUrl(HINTERNET hSession, LPCWSTR lpcwszUrl,
-         *     WINHTTP_AUTOPROXY_OPTIONS *pAutoProxyOptions, WINHTTP_PROXY_INFO *pProxyInfo)
-         *
-         * Detection finds no WPAD server; a script by URL cannot be fetched.
-         */
+        /** Detection finds no WPAD server; a script by URL cannot be fetched. */
         WinHttpGetProxyForUrl: {
-            argBytes: 16,
+            sig: 'BOOL WinHttpGetProxyForUrl(HINTERNET hSession, LPCWSTR lpcwszUrl, '
+                + 'WINHTTP_AUTOPROXY_OPTIONS *pAutoProxyOptions, WINHTTP_PROXY_INFO *pProxyInfo)',
             /** @param {number[]} args */
             handler: ([session, url, options, info])=>{
                 const { error } = handleOf(session, ['session']);
@@ -531,9 +486,8 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /** DWORD WinHttpCreateProxyResolver(HINTERNET hSession, HINTERNET *phResolver) */
         WinHttpCreateProxyResolver: {
-            argBytes: 8,
+            sig: 'DWORD WinHttpCreateProxyResolver(HINTERNET hSession, HINTERNET *phResolver)',
             /** @param {number[]} args */
             handler: ([session, out])=>{
                 const { error } = handleOf(session, ['session']);
@@ -551,14 +505,12 @@ export function createWinhttpFunctions(host){
         },
 
         /**
-         * DWORD WinHttpGetProxyForUrlEx(HINTERNET hResolver, PCWSTR pcwszUrl,
-         *     WINHTTP_AUTOPROXY_OPTIONS *pAutoProxyOptions, DWORD_PTR pContext)
-         *
          * Answered at once rather than through the callback: there is no
          * WPAD server and no script to fetch.
          */
         WinHttpGetProxyForUrlEx: {
-            argBytes: 16,
+            sig: 'DWORD WinHttpGetProxyForUrlEx(HINTERNET hResolver, PCWSTR pcwszUrl, '
+                + 'WINHTTP_AUTOPROXY_OPTIONS *pAutoProxyOptions, DWORD_PTR pContext)',
             /** @param {number[]} args */
             handler: ([resolver, url, options])=>{
                 const { error } = handleOf(resolver, ['resolver']);
@@ -575,17 +527,16 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /** DWORD WinHttpGetProxyResult(HINTERNET hResolver, WINHTTP_PROXY_RESULT *pProxyResult) */
         WinHttpGetProxyResult: {
-            argBytes: 8,
+            sig: 'DWORD WinHttpGetProxyResult(HINTERNET hResolver, '
+                + 'WINHTTP_PROXY_RESULT *pProxyResult)',
             /** @param {number[]} args */
             handler: ([resolver])=>handleOf(resolver, ['resolver']).error
                 ?? ERROR_WINHTTP_INCORRECT_HANDLE_STATE,
         },
 
-        /** VOID WinHttpFreeProxyResult(WINHTTP_PROXY_RESULT *pProxyResult) */
         WinHttpFreeProxyResult: {
-            argBytes: 4,
+            sig: 'VOID WinHttpFreeProxyResult(WINHTTP_PROXY_RESULT *pProxyResult)',
             handler: ()=>0,
         },
     };
@@ -601,9 +552,9 @@ export function createWinhttpFunctions(host){
 export function createDhcpFunctions(host){
     const ERROR_NOT_FOUND = 1168;
     return {
-        /** DWORD DhcpCApiInitialize(LPDWORD Version) -- version 2 of the API */
+        /** Version 2 of the API */
         DhcpCApiInitialize: {
-            argBytes: 4,
+            sig: 'DWORD DhcpCApiInitialize(LPDWORD Version)',
             /** @param {number[]} args */
             handler: ([version])=>{
                 if (version)
@@ -613,16 +564,15 @@ export function createDhcpFunctions(host){
                 return 0;
             },
         },
-        /** VOID DhcpCApiCleanup(void) */
-        DhcpCApiCleanup: { argBytes: 0, handler: ()=>0 },
-        /**
-         * DWORD DhcpRequestParams(DWORD Flags, LPVOID Reserved, LPWSTR AdapterName,
-         *     LPDHCPCAPI_CLASSID ClassId, DHCPCAPI_PARAMS_ARRAY SendParams,
-         *     DHCPCAPI_PARAMS_ARRAY RecdParams, LPBYTE Buffer, LPDWORD pSize,
-         *     LPWSTR RequestIdStr)
-         *
-         * The two PARAMS_ARRAYs are passed by value, two DWORDs each.
-         */
-        DhcpRequestParams: { argBytes: 44, handler: ()=>ERROR_NOT_FOUND },
+        DhcpCApiCleanup: { sig: 'VOID DhcpCApiCleanup(void)', handler: ()=>0 },
+        /** The two PARAMS_ARRAYs are passed by value, two DWORDs each. */
+        DhcpRequestParams: {
+            sig: 'DWORD DhcpRequestParams(DWORD Flags, LPVOID Reserved, '
+                + 'LPWSTR AdapterName, LPDHCPCAPI_CLASSID ClassId, '
+                + 'DHCPCAPI_PARAMS_ARRAY SendParams, '
+                + 'DHCPCAPI_PARAMS_ARRAY RecdParams, LPBYTE Buffer, '
+                + 'LPDWORD pSize, LPWSTR RequestIdStr)',
+            argBytes: 44, handler: ()=>ERROR_NOT_FOUND,
+        },
     };
 }

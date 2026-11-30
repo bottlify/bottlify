@@ -33,6 +33,7 @@ import { createUrlFunctions } from './url.js';
 import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** As long as a path a program hands these may be, terminator included. */
 const MAX_LENGTH = 0x1000;
@@ -311,7 +312,7 @@ const hueToChannel = (low, high, hue)=>{
 
 /**
  * @param {ShlwapiHost} host
- * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any,
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any,
  *     returns?: string }>}
  *     Every export by name: the table is built from parts whose names are made
  *     from a stem and a spelling, which no narrower type can list.
@@ -739,7 +740,7 @@ export function createShlwapiFunctions(host){
         argBytes: 8, answer: S_OK,
         why: 'no folder web view template is registered: there are no folder views' });
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any,
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any,
         returns?: string }>} */
     const table = {
         ...(host.library ? createForwards(host.library, host.divergence) : {}),
@@ -755,8 +756,6 @@ export function createShlwapiFunctions(host){
         ...createDataBlockFunctions(host),
 
         /**
-         * HRESULT SHAutoComplete(HWND hwndEdit, DWORD dwFlags)
-         *
          * Attaches the shell's autocompletion to an edit control. There is
          * no autocompletion object here to attach, and the edit control works
          * as it did: the call is answered S_OK, as an attachment that never
@@ -766,84 +765,85 @@ export function createShlwapiFunctions(host){
          * which is what it does either way. No window is E_INVALIDARG.
          */
         SHAutoComplete: {
-            argBytes: 8,
+            sig: 'HRESULT SHAutoComplete(HWND hwndEdit, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([window])=>((window >>> 0) === 0 ? E_INVALIDARG : unattached.handler()),
         },
 
-        /**
-         * int StrToIntA(LPCSTR pszSrc)
-         * int StrToIntW(LPCWSTR pszSrc)
-         */
-        StrToIntA: strToInt(pathAt),
-        StrToIntW: strToInt(widePathAt),
+        StrToIntA: signed('int StrToIntA(LPCSTR pszSrc)', strToInt(pathAt)),
+        StrToIntW: signed('int StrToIntW(LPCWSTR pszSrc)', strToInt(widePathAt)),
+
+        StrToIntExA: signed(
+            'BOOL StrToIntExA(LPCSTR pszString, DWORD dwFlags, int *piRet)',
+            strToIntEx(pathAt, 4)),
+        StrToIntExW: signed('BOOL StrToIntExW(LPCWSTR, DWORD, int *)', strToIntEx(widePathAt, 4)),
+
+        StrToInt64ExA: signed(
+            'BOOL StrToInt64ExA(LPCSTR pszString, DWORD dwFlags, '
+                + 'LONGLONG *pllRet)',
+            strToIntEx(pathAt, 8)),
+        StrToInt64ExW: signed(
+            'BOOL StrToInt64ExW(LPCWSTR, DWORD, LONGLONG *)',
+            strToIntEx(widePathAt, 8)),
+
+        SHAnsiToUnicode: signed(
+            'int SHAnsiToUnicode(LPCSTR pszSrc, LPWSTR pwszDst, '
+                + 'int cwchBuf)',
+            copyText(pathAt, wideChar, 2)),
+        SHUnicodeToAnsi: signed(
+            'int SHUnicodeToAnsi(LPCWSTR pwszSrc, LPSTR pszDst, '
+                + 'int cchBuf)',
+            copyText(widePathAt, ansiChar, 1)),
+        SHAnsiToAnsi: signed(
+            'int SHAnsiToAnsi(LPCSTR pszSrc, LPSTR pszDst, int cchBuf)',
+            copyText(pathAt, ansiChar, 1)),
+        SHUnicodeToUnicode: signed(
+            'int SHUnicodeToUnicode(LPCWSTR pwzSrc, LPWSTR pwzDst, '
+                + 'int cwchBuf)',
+            copyText(widePathAt, wideChar, 2)),
+
+        /** RegGetValue's work: the SRRF flags are its RRF ones, bit for bit. */
+        SHRegGetValueA: signed(
+            'LSTATUS SHRegGetValueA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue, '
+                + 'SRRFLAGS srrfFlags, DWORD *pdwType, void *pvData, DWORD *pcbData)',
+            through('RegGetValueA', 28)),
+        SHRegGetValueW: signed(
+            'LSTATUS SHRegGetValueW(HKEY, LPCWSTR, LPCWSTR, SRRFLAGS, '
+                + 'DWORD *, void *, DWORD *)',
+            through('RegGetValueW', 28)),
 
         /**
-         * BOOL StrToIntExA(LPCSTR pszString, DWORD dwFlags, int *piRet)
-         * BOOL StrToIntExW(LPCWSTR, DWORD, int *)
-         */
-        StrToIntExA: strToIntEx(pathAt, 4),
-        StrToIntExW: strToIntEx(widePathAt, 4),
-
-        /**
-         * BOOL StrToInt64ExA(LPCSTR pszString, DWORD dwFlags, LONGLONG *pllRet)
-         * BOOL StrToInt64ExW(LPCWSTR, DWORD, LONGLONG *)
-         */
-        StrToInt64ExA: strToIntEx(pathAt, 8),
-        StrToInt64ExW: strToIntEx(widePathAt, 8),
-
-        /** int SHAnsiToUnicode(LPCSTR pszSrc, LPWSTR pwszDst, int cwchBuf) */
-        SHAnsiToUnicode: copyText(pathAt, wideChar, 2),
-        /** int SHUnicodeToAnsi(LPCWSTR pwszSrc, LPSTR pszDst, int cchBuf) */
-        SHUnicodeToAnsi: copyText(widePathAt, ansiChar, 1),
-        /** int SHAnsiToAnsi(LPCSTR pszSrc, LPSTR pszDst, int cchBuf) */
-        SHAnsiToAnsi: copyText(pathAt, ansiChar, 1),
-        /** int SHUnicodeToUnicode(LPCWSTR pwzSrc, LPWSTR pwzDst, int cwchBuf) */
-        SHUnicodeToUnicode: copyText(widePathAt, wideChar, 2),
-
-        /**
-         * LSTATUS SHRegGetValueA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue,
-         *   SRRFLAGS srrfFlags, DWORD *pdwType, void *pvData, DWORD *pcbData)
-         *
-         * RegGetValue's work: the SRRF flags are its RRF ones, bit for bit.
-         */
-        SHRegGetValueA: through('RegGetValueA', 28),
-        /** LSTATUS SHRegGetValueW(HKEY, LPCWSTR, LPCWSTR, SRRFLAGS, DWORD *, void *, DWORD *) */
-        SHRegGetValueW: through('RegGetValueW', 28),
-
-        /**
-         * LSTATUS SHRegGetPathA(HKEY hKey, LPCSTR pcszSubKey, LPCSTR pcszValue,
-         *   LPSTR pszPath, DWORD dwFlags)
-         *
          * A path the registry keeps, into a buffer of MAX_PATH characters: a
          * string value, its environment variables expanded where it is
          * REG_EXPAND_SZ - RegGetValue's answer for RRF_RT_REG_SZ. The flags
          * are reserved.
          */
-        SHRegGetPathA: registryPath('A'),
-        /** LSTATUS SHRegGetPathW(HKEY, LPCWSTR, LPCWSTR, LPWSTR, DWORD) */
-        SHRegGetPathW: registryPath('W'),
+        SHRegGetPathA: signed(
+            'LSTATUS SHRegGetPathA(HKEY hKey, LPCSTR pcszSubKey, '
+                + 'LPCSTR pcszValue, LPSTR pszPath, DWORD dwFlags)',
+            registryPath('A')),
+        SHRegGetPathW: signed(
+            'LSTATUS SHRegGetPathW(HKEY, LPCWSTR, LPCWSTR, LPWSTR, DWORD)',
+            registryPath('W')),
 
         /**
-         * LSTATUS SHCopyKeyA(HKEY hkeySrc, LPCSTR pszSrcSubKey, HKEY hkeyDest, DWORD fReserved)
-         *
          * The subkey's values and every key beneath it into the destination:
          * RegCopyTree's work, the reserved word not passed on.
          */
-        SHCopyKeyA: { argBytes: 16, handler: (/** @type {number[]} */ args)=>
+        SHCopyKeyA: { sig: 'LSTATUS SHCopyKeyA(HKEY hkeySrc, LPCSTR pszSrcSubKey, HKEY hkeyDest, '
+                          + 'DWORD fReserved)',
+        handler: (/** @type {number[]} */ args)=>
             through('RegCopyTreeA', 12).handler(args.slice(0, 3)) },
-        /** LSTATUS SHCopyKeyW(HKEY, LPCWSTR, HKEY, DWORD) */
-        SHCopyKeyW: { argBytes: 16, handler: (/** @type {number[]} */ args)=>
-            through('RegCopyTreeW', 12).handler(args.slice(0, 3)) },
+        SHCopyKeyW: { sig: 'LSTATUS SHCopyKeyW(HKEY, LPCWSTR, HKEY, DWORD)',
+            handler: (/** @type {number[]} */ args)=>
+                through('RegCopyTreeW', 12).handler(args.slice(0, 3)) },
 
         /**
-         * HKEY SHRegDuplicateHKey(HKEY hKey)
-         *
          * A second handle on the same key, which the caller closes on its
          * own: RegOpenKeyEx of no subkey; NULL when it cannot be had.
          */
         SHRegDuplicateHKey: {
-            argBytes: 4,
+            sig: 'HKEY SHRegDuplicateHKey(HKEY hKey)',
             /** @param {number[]} args */
             handler: async([key])=>{
                 if (!host.advapi32 || !host.allocate)
@@ -866,123 +866,132 @@ export function createShlwapiFunctions(host){
             },
         },
 
-        /** HRESULT DllGetVersion(DLLVERSIONINFO *pdvi) */
         DllGetVersion: {
-            argBytes: 4,
+            sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>answerDllVersion(guest, wholeAddress(info), SHLWAPI_VERSION),
         },
 
         /**
-         * DWORD SHDeleteKeyA(HKEY hkey, LPCSTR pszSubKey)
-         *
          * The subkey, its values and every key beneath it: RegDeleteTree's
          * work, where RegDeleteKey refuses a key with subkeys.
          */
-        SHDeleteKeyA: through('RegDeleteTreeA', 8),
-        /** DWORD SHDeleteKeyW(HKEY hkey, LPCWSTR pszSubKey) */
-        SHDeleteKeyW: through('RegDeleteTreeW', 8),
+        SHDeleteKeyA: signed(
+            'DWORD SHDeleteKeyA(HKEY hkey, LPCSTR pszSubKey)',
+            through('RegDeleteTreeA', 8)),
+        SHDeleteKeyW: signed(
+            'DWORD SHDeleteKeyW(HKEY hkey, LPCWSTR pszSubKey)',
+            through('RegDeleteTreeW', 8)),
 
         /**
-         * DWORD SHDeleteEmptyKeyA(HKEY hkey, LPCSTR pszSubKey)
-         *
          * A key with a subkey or a value is not empty, and is kept:
          * ERROR_KEY_HAS_CHILDREN.
          */
-        SHDeleteEmptyKeyA: deleteEmptyKey('A'),
-        /** DWORD SHDeleteEmptyKeyW(HKEY hkey, LPCWSTR pszSubKey) */
-        SHDeleteEmptyKeyW: deleteEmptyKey('W'),
+        SHDeleteEmptyKeyA: signed(
+            'DWORD SHDeleteEmptyKeyA(HKEY hkey, LPCSTR pszSubKey)',
+            deleteEmptyKey('A')),
+        SHDeleteEmptyKeyW: signed(
+            'DWORD SHDeleteEmptyKeyW(HKEY hkey, LPCWSTR pszSubKey)',
+            deleteEmptyKey('W')),
 
-        /** DWORD SHDeleteValueA(HKEY hkey, LPCSTR pszSubKey, LPCSTR pszValue) */
-        SHDeleteValueA: through('RegDeleteKeyValueA', 12),
-        /** DWORD SHDeleteValueW(HKEY hkey, LPCWSTR pszSubKey, LPCWSTR pszValue) */
-        SHDeleteValueW: through('RegDeleteKeyValueW', 12),
+        SHDeleteValueA: signed(
+            'DWORD SHDeleteValueA(HKEY hkey, LPCSTR pszSubKey, '
+                + 'LPCSTR pszValue)',
+            through('RegDeleteKeyValueA', 12)),
+        SHDeleteValueW: signed(
+            'DWORD SHDeleteValueW(HKEY hkey, LPCWSTR pszSubKey, '
+                + 'LPCWSTR pszValue)',
+            through('RegDeleteKeyValueW', 12)),
 
-        /** LPSTR PathFindExtensionA(LPCSTR pszPath) */
-        PathFindExtensionA: { ...pathFindExtension(pathAt, 1), returns: 'pointer' },
+        PathFindExtensionA: {
+            sig: 'LPSTR PathFindExtensionA(LPCSTR pszPath)',
+            ...pathFindExtension(pathAt, 1),
+        },
 
-        /** LPWSTR PathFindExtensionW(LPCWSTR pszPath) */
-        PathFindExtensionW: { ...pathFindExtension(widePathAt, 2), returns: 'pointer' },
+        PathFindExtensionW: {
+            sig: 'LPWSTR PathFindExtensionW(LPCWSTR pszPath)',
+            ...pathFindExtension(widePathAt, 2),
+        },
 
         /**
-         * BOOL PathCompactPathA(HDC hDC, LPSTR pszPath, UINT dx)
-         *
          * The path made to fit dx pixels in the context's font -- the screen's
          * for no context -- in its own buffer, which it only ever shortens.
          */
-        PathCompactPathA: pathCompactPath(pathAt, narrow),
+        PathCompactPathA: signed(
+            'BOOL PathCompactPathA(HDC hDC, LPSTR pszPath, UINT dx)',
+            pathCompactPath(pathAt, narrow)),
 
-        /** BOOL PathCompactPathW(HDC hDC, LPWSTR pszPath, UINT dx) */
-        PathCompactPathW: pathCompactPath(widePathAt, utf16z),
+        PathCompactPathW: signed(
+            'BOOL PathCompactPathW(HDC hDC, LPWSTR pszPath, UINT dx)',
+            pathCompactPath(widePathAt, utf16z)),
 
-        /** LPSTR PathFindFileNameA(LPCSTR pszPath) */
-        PathFindFileNameA: { ...pathFindFileName(pathAt, 1), returns: 'pointer' },
+        PathFindFileNameA: {
+            sig: 'LPSTR PathFindFileNameA(LPCSTR pszPath)',
+            ...pathFindFileName(pathAt, 1),
+        },
 
-        /** LPWSTR PathFindFileNameW(LPCWSTR pszPath) */
-        PathFindFileNameW: { ...pathFindFileName(widePathAt, 2), returns: 'pointer' },
+        PathFindFileNameW: {
+            sig: 'LPWSTR PathFindFileNameW(LPCWSTR pszPath)',
+            ...pathFindFileName(widePathAt, 2),
+        },
+
+        PathIsDirectoryA: signed('BOOL PathIsDirectoryA(LPCSTR pszPath)', pathIsDirectory(pathAt)),
+        PathIsDirectoryW: signed(
+            'BOOL PathIsDirectoryW(LPCWSTR pszPath)',
+            pathIsDirectory(widePathAt)),
+
+        PathIsDirectoryEmptyA: signed(
+            'BOOL PathIsDirectoryEmptyA(LPCSTR pszPath)',
+            pathIsDirectoryEmpty(pathAt)),
+        PathIsDirectoryEmptyW: signed(
+            'BOOL PathIsDirectoryEmptyW(LPCWSTR pszPath)',
+            pathIsDirectoryEmpty(widePathAt)),
+
+        PathCombineA: {
+            sig: 'LPSTR PathCombineA(LPSTR pszDest, LPCSTR pszDir, LPCSTR pszFile)',
+            ...pathCombine(pathAt, narrow),
+        },
+        PathCombineW: signed(
+            'LPWSTR PathCombineW(LPWSTR, LPCWSTR, LPCWSTR)',
+            pathCombine(widePathAt, utf16z)),
+
+        PathAppendA: signed(
+            'BOOL PathAppendA(LPSTR pszPath, LPCSTR pszMore)',
+            pathAppend(pathAt, narrow)),
+        PathAppendW: signed('BOOL PathAppendW(LPWSTR, LPCWSTR)', pathAppend(widePathAt, utf16z)),
+
+        PathStripPathA: signed('void PathStripPathA(LPSTR pszPath)', pathStripPath(pathAt, narrow)),
+        PathStripPathW: signed(
+            'void PathStripPathW(LPWSTR pszPath)',
+            pathStripPath(widePathAt, utf16z)),
+
+        PathMatchSpecA: signed(
+            'BOOL PathMatchSpecA(LPCSTR pszFile, LPCSTR pszSpec)',
+            pathMatchSpec(pathAt)),
+        PathMatchSpecW: signed('BOOL PathMatchSpecW(LPCWSTR, LPCWSTR)', pathMatchSpec(widePathAt)),
 
         /**
-         * BOOL PathIsDirectoryA(LPCSTR pszPath)
-         * BOOL PathIsDirectoryW(LPCWSTR pszPath)
-         */
-        PathIsDirectoryA: pathIsDirectory(pathAt),
-        PathIsDirectoryW: pathIsDirectory(widePathAt),
-
-        /**
-         * BOOL PathIsDirectoryEmptyA(LPCSTR pszPath)
-         * BOOL PathIsDirectoryEmptyW(LPCWSTR pszPath)
-         */
-        PathIsDirectoryEmptyA: pathIsDirectoryEmpty(pathAt),
-        PathIsDirectoryEmptyW: pathIsDirectoryEmpty(widePathAt),
-
-        /**
-         * LPSTR PathCombineA(LPSTR pszDest, LPCSTR pszDir, LPCSTR pszFile)
-         * LPWSTR PathCombineW(LPWSTR, LPCWSTR, LPCWSTR)
-         */
-        PathCombineA: { ...pathCombine(pathAt, narrow), returns: 'pointer' },
-        PathCombineW: pathCombine(widePathAt, utf16z),
-
-        /**
-         * BOOL PathAppendA(LPSTR pszPath, LPCSTR pszMore)
-         * BOOL PathAppendW(LPWSTR, LPCWSTR)
-         */
-        PathAppendA: pathAppend(pathAt, narrow),
-        PathAppendW: pathAppend(widePathAt, utf16z),
-
-        /**
-         * void PathStripPathA(LPSTR pszPath)
-         * void PathStripPathW(LPWSTR pszPath)
-         */
-        PathStripPathA: pathStripPath(pathAt, narrow),
-        PathStripPathW: pathStripPath(widePathAt, utf16z),
-
-        /**
-         * BOOL PathMatchSpecA(LPCSTR pszFile, LPCSTR pszSpec)
-         * BOOL PathMatchSpecW(LPCWSTR, LPCWSTR)
-         */
-        PathMatchSpecA: pathMatchSpec(pathAt),
-        PathMatchSpecW: pathMatchSpec(widePathAt),
-
-        /**
-         * HRESULT PathMatchSpecExA(LPCSTR pszFile, LPCSTR pszSpec, DWORD dwFlags)
-         *
          * S_OK for a match and S_FALSE for none. PMSF_NORMAL takes the spec
          * as one mask; PMSF_MULTIPLE as a `;` list, each mask's leading
          * spaces skipped unless PMSF_DONT_STRIP_SPACES says not to.
          */
-        PathMatchSpecExA: pathMatchSpecEx(pathAt),
-        PathMatchSpecExW: pathMatchSpecEx(widePathAt),
+        PathMatchSpecExA: signed(
+            'HRESULT PathMatchSpecExA(LPCSTR pszFile, LPCSTR pszSpec, '
+                + 'DWORD dwFlags)',
+            pathMatchSpecEx(pathAt)),
+        PathMatchSpecExW: signed(
+            'HRESULT PathMatchSpecExW(LPCSTR pszFile, LPCSTR pszSpec, '
+                + 'DWORD dwFlags)',
+            pathMatchSpecEx(widePathAt)),
 
         /**
-         * void ColorRGBToHLS(COLORREF clrRGB, WORD *pwHue, WORD *pwLuminance,
-         *                    WORD *pwSaturation)
-         *
          * Integer arithmetic rounded at each step, so a colour taken apart and
          * put back together with ColorHLSToRGB lands within a step or two of
          * each channel it started from.
          */
         ColorRGBToHLS: {
-            argBytes: 16,
+            sig: 'void ColorRGBToHLS(COLORREF clrRGB, WORD *pwHue, WORD *pwLuminance, '
+                + 'WORD *pwSaturation)',
             /** @param {number[]} args */
             handler: ([rgb, hueOut, luminanceOut, saturationOut])=>{
                 const red = rgb & 0xff;
@@ -1016,9 +1025,8 @@ export function createShlwapiFunctions(host){
             },
         },
 
-        /** COLORREF ColorHLSToRGB(WORD wHue, WORD wLuminance, WORD wSaturation) */
         ColorHLSToRGB: {
-            argBytes: 12,
+            sig: 'COLORREF ColorHLSToRGB(WORD wHue, WORD wLuminance, WORD wSaturation)',
             /** @param {number[]} args */
             handler: ([hueArgument, luminanceArgument, saturationArgument])=>{
                 const hue = hueArgument & 0xffff;
@@ -1088,22 +1096,22 @@ export function createShlwapiFunctions(host){
     return {
         ...table,
 
-        /**
-         * LSTATUS SHRegSetPathA(HKEY hKey, LPCSTR pcszSubKey, LPCSTR pcszValue,
-         *     LPCSTR pcszPath, DWORD dwFlags)
-         */
-        SHRegSetPathA: registrySetPath(widths.A),
-        SHRegSetPathW: registrySetPath(widths.W),
+        SHRegSetPathA: signed(
+            'LSTATUS SHRegSetPathA(HKEY hKey, LPCSTR pcszSubKey, '
+                + 'LPCSTR pcszValue, LPCSTR pcszPath, DWORD dwFlags)',
+            registrySetPath(widths.A)),
+        SHRegSetPathW: signed(
+            'LSTATUS SHRegSetPathW(HKEY hKey, LPCSTR pcszSubKey, '
+                + 'LPCSTR pcszValue, LPCSTR pcszPath, DWORD dwFlags)',
+            registrySetPath(widths.W)),
 
         /**
-         * COLORREF ColorAdjustLuma(COLORREF clrRGB, int n, BOOL fScale)
-         *
          * The luminance moved by n tenths of a percent: of the luminance the
          * colour has with fScale, of the whole range without, held in range;
          * hue and saturation kept.
          */
         ColorAdjustLuma: {
-            argBytes: 12,
+            sig: 'COLORREF ColorAdjustLuma(COLORREF clrRGB, int n, BOOL fScale)',
             /** @param {number[]} args */
             handler: ([rgb, amount, scale])=>{
                 const scratch = (amount | 0) === 0 ? 0 : host.allocate?.(8) ?? 0;
@@ -1130,49 +1138,37 @@ export function createShlwapiFunctions(host){
             },
         },
 
-        /**
-         * HPALETTE SHCreateShellPalette(HDC hdc)
-         *
-         * The halftone palette of the context, gdi32's own.
-         */
+        /** The halftone palette of the context, gdi32's own. */
         SHCreateShellPalette: {
-            argBytes: 4,
+            sig: 'HPALETTE SHCreateShellPalette(HDC hdc)',
             /** @param {number[]} args */
             handler: ([hdc])=>call('GDI32.dll', 'CreateHalftonePalette', [hdc]) ?? 0,
         },
 
         /**
-         * BOOL IsInternetESCEnabled(void)
-         *
          * Internet Explorer's Enhanced Security Configuration is a server's
          * alone: off.
          */
-        IsInternetESCEnabled: { argBytes: 0, handler: ()=>0 },
+        IsInternetESCEnabled: { sig: 'BOOL IsInternetESCEnabled(void)', handler: ()=>0 },
 
         /**
-         * BOOL SHIsLowMemoryMachine(DWORD dwType)
-         *
          * Whether the machine has too little memory for Internet Explorer 4's
          * features, the only question it is asked: never, here.
          */
-        SHIsLowMemoryMachine: { argBytes: 4, handler: ()=>0 },
+        SHIsLowMemoryMachine: { sig: 'BOOL SHIsLowMemoryMachine(DWORD dwType)', handler: ()=>0 },
 
         /**
-         * HRESULT SHRegisterValidateTemplate(LPCWSTR filename, BOOL unknown)
-         *
          * Registers a web view template as trusted for Explorer's folder views,
          * which this machine does not show: S_OK, and said once.
          */
-        SHRegisterValidateTemplate: unregisteredTemplate,
+        SHRegisterValidateTemplate: signed(
+            'HRESULT SHRegisterValidateTemplate(LPCWSTR filename, '
+                + 'BOOL unknown)',
+            unregisteredTemplate),
 
-        /**
-         * FARPROC DelayLoadFailureHook(LPCSTR pszDllName, LPCSTR pszProcName)
-         *
-         * kernel32's own.
-         */
+        /** kernel32's own. */
         DelayLoadFailureHook: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'FARPROC DelayLoadFailureHook(LPCSTR pszDllName, LPCSTR pszProcName)',
             /** @param {number[]} args */
             handler: args=>call('KERNEL32.dll', 'DelayLoadFailureHook', args) ?? 0,
         },

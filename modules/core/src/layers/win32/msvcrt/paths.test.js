@@ -10,6 +10,7 @@ import { createPathFunctions, splitPath, fullPath } from './paths.js';
 import { fakeMemory, fakeVolume as fakeFiles } from './harness.test.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** A volume with the handful of operations the path functions reach for. */
 function fakeVolume(existing = ['C:\\game', 'C:\\game\\data.mpq']){
@@ -319,8 +320,8 @@ test('_findfirst with nothing to match is -1 and ENOENT, and a null name EINVAL'
     assert.equal(table._findfirst.handler([memory.put('C:\\game\\'), data]), -1);
     assert.equal(table._findfirst.handler([0, data]), -1);
     assert.deepEqual(errno, [2, 2, 2, 22]);
-    assert.deepEqual([table._findfirst.argBytes, table._findnext.argBytes,
-        table._findclose.argBytes], [8, 8, 4]);
+    assert.deepEqual([argBytesOf(table._findfirst), argBytesOf(table._findnext),
+        argBytesOf(table._findclose)], [8, 8, 4]);
 });
 
 /** `struct _finddatai64_t` as msvcrt.dll lays it out: 32-bit times, the size 8-aligned. */
@@ -348,7 +349,7 @@ test('_findfirsti64 and _findnexti64 walk the same way into the 64-bit record', 
     assert.equal(table._findclose.handler([handle]), 0, 'one _findclose for both');
     assert.equal(table._findfirsti64.handler([memory.put('C:\\game\\*.exe'), data]), -1);
     assert.deepEqual(errno, [2, 2]);
-    assert.deepEqual([table._findfirsti64.argBytes, table._findnexti64.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(table._findfirsti64), argBytesOf(table._findnexti64)], [8, 8]);
 });
 
 /** `struct _wfinddatai64_t`: the same, with 260 wide characters of name. */
@@ -376,7 +377,7 @@ test('_wfindfirsti64 and _wfindnexti64 take a wide pattern and write wide names'
     assert.equal(table._wfindfirsti64.handler([memory.putWide('C:\\game\\*.exe'), data]), -1);
     assert.equal(table._wfindfirsti64.handler([0, data]), -1);
     assert.deepEqual(errno, [2, 2, 22]);
-    assert.deepEqual([table._wfindfirsti64.argBytes, table._wfindnexti64.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(table._wfindfirsti64), argBytesOf(table._wfindnexti64)], [8, 8]);
 });
 
 /** `struct _wfinddata_t`: `_finddata_t` with 260 wide characters of name. */
@@ -407,7 +408,7 @@ test('_wfindfirst and _wfindnext take a wide pattern and write the 32-bit record
     assert.equal(table._wfindfirst.handler([memory.putWide('C:\\game\\*.exe'), data]), -1);
     assert.equal(table._wfindfirst.handler([0, data]), -1);
     assert.deepEqual(errno, [2, 2, 22]);
-    assert.deepEqual([table._wfindfirst.argBytes, table._wfindnext.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(table._wfindfirst), argBytesOf(table._wfindnext)], [8, 8]);
 });
 
 test('_findfirsti64 reports a size past 4 GiB whole', ()=>{

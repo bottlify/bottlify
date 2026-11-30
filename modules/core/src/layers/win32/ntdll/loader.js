@@ -89,7 +89,7 @@ export const LOADER_ENTRIES = ['GetModuleHandleExW', 'LoadLibraryW', 'LoadLibrar
 
 /**
  * @param {LoaderHost} host
- * @returns {Record<string, { argBytes: number, handler: Function }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: Function }>}
  */
 export function createLoaderFunctions({
     guest, kernel32, allocate, free, notifications, shutdown,
@@ -203,28 +203,22 @@ export function createLoaderFunctions({
     };
 
     return {
-        /**
-         * NTSTATUS LdrGetDllHandle(PWSTR DllPath, PULONG DllCharacteristics,
-         *     PUNICODE_STRING DllName, PVOID *DllHandle)
-         *
-         * A loaded module by its name, its reference count left as it was.
-         */
+        /** A loaded module by its name, its reference count left as it was. */
         LdrGetDllHandle: {
-            argBytes: 16,
+            sig: 'NTSTATUS LdrGetDllHandle(PWSTR DllPath, PULONG DllCharacteristics, '
+                + 'PUNICODE_STRING DllName, PVOID *DllHandle)',
             /** @param {number[]} args */
             handler: ([, , name, out])=>handleOf(GET_MODULE_HANDLE_EX_UNCHANGED_REFCOUNT,
                 name, out),
         },
 
         /**
-         * NTSTATUS LdrGetDllHandleEx(ULONG Flags, PWSTR DllPath, PULONG DllCharacteristics,
-         *     PUNICODE_STRING DllName, PVOID *DllHandle)
-         *
          * The same, a reference taken unless the flags say otherwise, or the
          * module pinned.
          */
         LdrGetDllHandleEx: {
-            argBytes: 20,
+            sig: 'NTSTATUS LdrGetDllHandleEx(ULONG Flags, PWSTR DllPath, '
+                + 'PULONG DllCharacteristics, PUNICODE_STRING DllName, PVOID *DllHandle)',
             /** @param {number[]} args */
             handler: ([flags, , , name, out])=>{
                 if (((flags >>> 0) & ~(LDR_UNCHANGED_REFCOUNT | LDR_PIN)) !== 0
@@ -239,13 +233,9 @@ export function createLoaderFunctions({
             },
         },
 
-        /**
-         * NTSTATUS LdrAddRefDll(ULONG Flags, PVOID BaseAddress)
-         *
-         * One more reference on a loaded module, or the module pinned.
-         */
+        /** One more reference on a loaded module, or the module pinned. */
         LdrAddRefDll: {
-            argBytes: 8,
+            sig: 'NTSTATUS LdrAddRefDll(ULONG Flags, PVOID BaseAddress)',
             /** @param {number[]} args */
             handler: ([flags, base])=>{
                 if (((flags >>> 0) & ~LDR_ADDREF_DLL_PIN) !== 0)
@@ -267,9 +257,6 @@ export function createLoaderFunctions({
         },
 
         /**
-         * NTSTATUS LdrLoadDll(PWSTR SearchPath, PULONG DllCharacteristics,
-         *     PUNICODE_STRING DllName, PVOID *BaseAddress)
-         *
          * LoadLibraryW's load and search; a module it cannot find is
          * STATUS_DLL_NOT_FOUND, and *BaseAddress is left as it was. A file
          * found that is no image a section takes ends the search with the
@@ -284,7 +271,8 @@ export function createLoaderFunctions({
          * not say where it is is looked for in - those alone, in order.
          */
         LdrLoadDll: {
-            argBytes: 16,
+            sig: 'NTSTATUS LdrLoadDll(PWSTR SearchPath, PULONG DllCharacteristics, '
+                + 'PUNICODE_STRING DllName, PVOID *BaseAddress)',
             /** @param {number[]} args */
             handler: ([path, , name, out])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(name) === 0)
@@ -344,8 +332,6 @@ export function createLoaderFunctions({
         },
 
         /**
-         * NTSTATUS LdrGetDllPath(PCWSTR Module, ULONG Flags, PWSTR *Path, PWSTR *Unknown)
-         *
          * The directories a library is looked for in, `;` apart, in a block of
          * the process heap RtlReleasePath gives back: under LoadLibraryEx's
          * flags `Flags`, for the library `Module` names (its own directory for
@@ -353,7 +339,7 @@ export function createLoaderFunctions({
          * *Unknown is NULL.
          */
         LdrGetDllPath: {
-            argBytes: 16,
+            sig: 'NTSTATUS LdrGetDllPath(PCWSTR Module, ULONG Flags, PWSTR *Path, PWSTR *Unknown)',
             /** @param {number[]} args */
             handler: ([module, flags, out, unknown])=>{
                 const search = /** @type {any} */ (kernel32)[DLL_SEARCH_PATH];
@@ -371,16 +357,14 @@ export function createLoaderFunctions({
 
         ...notifications ? {
             /**
-             * NTSTATUS LdrRegisterDllNotification(ULONG Flags,
-             *     PLDR_DLL_NOTIFICATION_FUNCTION Callback, PVOID Context, PVOID *Cookie)
-             *
              * The callback is told of every library loaded after its mapping
              * and before its DllMain, and of every one unloaded after its
              * DllMain, with the context; the cookie takes it back. Flags must
              * be zero.
              */
             LdrRegisterDllNotification: {
-                argBytes: 16,
+                sig: 'NTSTATUS LdrRegisterDllNotification(ULONG Flags, '
+                    + 'PLDR_DLL_NOTIFICATION_FUNCTION Callback, PVOID Context, PVOID *Cookie)',
                 /** @param {number[]} args */
                 handler: ([flags, callback, context, cookie])=>{
                     if (flags !== 0 || wholeAddress(callback) === 0 || wholeAddress(cookie) === 0)
@@ -392,20 +376,20 @@ export function createLoaderFunctions({
                 },
             },
             /**
-             * NTSTATUS LdrUnregisterDllNotification(PVOID Cookie): a cookie
+             * A cookie
              * not handed out, or already taken back, is STATUS_DLL_NOT_FOUND.
              */
             LdrUnregisterDllNotification: {
-                argBytes: 4,
+                sig: 'NTSTATUS LdrUnregisterDllNotification(PVOID Cookie)',
                 /** @param {number[]} args */
                 handler: ([cookie])=>(notifications.unregister(wholeAddress(cookie))
                     ? STATUS.SUCCESS : STATUS.DLL_NOT_FOUND),
             },
         } : {},
 
-        /** void RtlReleasePath(PWSTR Path): what LdrGetDllPath handed out. */
+        /** What LdrGetDllPath handed out. */
         RtlReleasePath: {
-            argBytes: 4,
+            sig: 'void RtlReleasePath(PWSTR Path)',
             /** @param {number[]} args */
             handler: ([path])=>{
                 if (wholeAddress(path) !== 0)
@@ -416,14 +400,10 @@ export function createLoaderFunctions({
             },
         },
 
-        /**
-         * NTSTATUS LdrGetProcedureAddress(PVOID BaseAddress, PANSI_STRING Name,
-         *     ULONG Ordinal, PVOID *Address)
-         *
-         * An export by name, or by ordinal where no name is given.
-         */
+        /** An export by name, or by ordinal where no name is given. */
         LdrGetProcedureAddress: {
-            argBytes: 16,
+            sig: 'NTSTATUS LdrGetProcedureAddress(PVOID BaseAddress, PANSI_STRING Name, '
+                + 'ULONG Ordinal, PVOID *Address)',
             /** @param {number[]} args */
             handler: ([base, name, ordinal, out])=>{
                 if (wholeAddress(out) === 0)
@@ -460,14 +440,12 @@ export function createLoaderFunctions({
         },
 
         /**
-         * NTSTATUS LdrLockLoaderLock(ULONG Flags, PULONG Disposition, PULONG_PTR Cookie)
-         *
          * The engine's loader runs a load whole, so the lock is always to be
          * had: taken, with a cookie to hand back. A try with nowhere to say
          * whether it was taken is refused.
          */
         LdrLockLoaderLock: {
-            argBytes: 12,
+            sig: 'NTSTATUS LdrLockLoaderLock(ULONG Flags, PULONG Disposition, PULONG_PTR Cookie)',
             /** @param {number[]} args */
             handler: ([flags, disposition, cookie])=>{
                 // Both answers are cleared before anything is judged, a
@@ -501,9 +479,9 @@ export function createLoaderFunctions({
             },
         },
 
-        /** NTSTATUS LdrUnlockLoaderLock(ULONG Flags, ULONG_PTR Cookie): a cookie of none refused. */
+        /** A cookie of none refused. */
         LdrUnlockLoaderLock: {
-            argBytes: 8,
+            sig: 'NTSTATUS LdrUnlockLoaderLock(ULONG Flags, ULONG_PTR Cookie)',
             /** @param {number[]} args */
             handler: ([flags, cookie])=>{
                 if (((flags >>> 0) & ~LDR_LOCK_RAISE_ON_ERRORS) !== 0)
@@ -514,9 +492,9 @@ export function createLoaderFunctions({
             },
         },
 
-        /** NTSTATUS LdrSetDllDirectory(PUNICODE_STRING Directory): SetDllDirectoryW's. */
+        /** SetDllDirectoryW's. */
         LdrSetDllDirectory: {
-            argBytes: 4,
+            sig: 'NTSTATUS LdrSetDllDirectory(PUNICODE_STRING Directory)',
             /** @param {number[]} args */
             handler: ([directory])=>{
                 const text = terminated(wholeAddress(directory), 2);
@@ -533,13 +511,11 @@ export function createLoaderFunctions({
         },
 
         /**
-         * NTSTATUS LdrGetDllDirectory(PUNICODE_STRING Directory)
-         *
          * GetDllDirectoryW's into the string's buffer; one too small is told
          * the bytes it needs, its terminator counted, and left empty.
          */
         LdrGetDllDirectory: {
-            argBytes: 4,
+            sig: 'NTSTATUS LdrGetDllDirectory(PUNICODE_STRING Directory)',
             /** @param {number[]} args */
             handler: ([directory])=>{
                 const string = wholeAddress(directory);
@@ -563,21 +539,24 @@ export function createLoaderFunctions({
         },
 
         /**
-         * BOOLEAN RtlDllShutdownInProgress(void): TRUE once the process has
+         * TRUE once the process has
          * begun to shut down - inside ExitProcess's DLL_PROCESS_DETACH calls,
          * and after LdrShutdownProcess.
          */
-        RtlDllShutdownInProgress: { argBytes: 0, handler: ()=>(shutdown?.inProgress() ? 1 : 0) },
+        RtlDllShutdownInProgress: {
+            sig: 'BOOLEAN RtlDllShutdownInProgress(void)',
+            handler: ()=>(shutdown?.inProgress() ? 1 : 0),
+        },
 
         ...shutdown ? {
             /**
-             * NTSTATUS LdrShutdownProcess(void): every image still attached
+             * Every image still attached
              * is told DLL_PROCESS_DETACH, the last attached first, with
              * lpvReserved non-NULL, on this thread; the process is shutting
              * down from then on and goes on running.
              */
             LdrShutdownProcess: {
-                argBytes: 0,
+                sig: 'NTSTATUS LdrShutdownProcess(void)',
                 handler: ()=>shutdown.begin().then(()=>STATUS.SUCCESS),
             },
         } : {},

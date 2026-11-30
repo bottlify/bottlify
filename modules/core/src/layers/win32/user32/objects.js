@@ -38,6 +38,7 @@ import { readText, writeText } from './unicode.js';
 import { charactersOf } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
 import { ICONINFO } from './structs.js';
+import { signed } from '../../../system/signature.js';
 
 /** The resource directories a cursor and an icon are named in. */
 export const RT_GROUP_CURSOR = 12;
@@ -1793,34 +1794,45 @@ export function createObjectFunctions(options){
     };
 
     return {
-        /** BOOL SetPropA/W(HWND hWnd, LPCSTR lpString, HANDLE hData) */
-        SetPropA: { argBytes: 12, handler: ansiProperties.set },
-        SetPropW: { argBytes: 12, handler: wideProperties.set },
+        SetPropA: {
+            sig: 'BOOL SetPropA/W(HWND hWnd, LPCSTR lpString, HANDLE hData)',
+            handler: ansiProperties.set,
+        },
+        SetPropW: {
+            sig: 'BOOL SetPropA/W(HWND hWnd, LPCSTR lpString, HANDLE hData)',
+            handler: wideProperties.set,
+        },
 
-        /** HANDLE GetPropA/W(HWND hWnd, LPCSTR lpString) */
-        GetPropA: { argBytes: 8, handler: ansiProperties.get },
-        GetPropW: { argBytes: 8, handler: wideProperties.get },
+        GetPropA: {
+            sig: 'HANDLE GetPropA/W(HWND hWnd, LPCSTR lpString)',
+            handler: ansiProperties.get,
+        },
+        GetPropW: {
+            sig: 'HANDLE GetPropA/W(HWND hWnd, LPCSTR lpString)',
+            handler: wideProperties.get,
+        },
 
         /**
-         * HANDLE RemovePropA(HWND hWnd, LPCSTR lpString)
-         *
          * Answers with what was removed, because the value is usually a handle
          * the program now has to free -- and a program that gets zero back has
          * nothing to free.
          */
-        RemovePropA: { argBytes: 8, handler: ansiProperties.remove },
-        RemovePropW: { argBytes: 8, handler: wideProperties.remove },
+        RemovePropA: {
+            sig: 'HANDLE RemovePropA(HWND hWnd, LPCSTR lpString)',
+            handler: ansiProperties.remove,
+        },
+        RemovePropW: {
+            sig: 'HANDLE RemovePropW(HWND hWnd, LPCSTR lpString)',
+            handler: wideProperties.remove,
+        },
 
         /**
-         * BOOL SetWindowContextHelpId(HWND hwnd, DWORD dwContextHelpId)
-         * DWORD GetWindowContextHelpId(HWND hwnd)
-         *
          * A number the program hangs on a window for its own help to find
          * when F1 is pressed over it; it lives on the window record, so it
          * dies with the window as a property does. Zero for no window.
          */
         SetWindowContextHelpId: {
-            argBytes: 8,
+            sig: 'BOOL SetWindowContextHelpId(HWND hwnd, DWORD dwContextHelpId)',
             /** @param {number[]} args */
             handler: ([hwnd, id])=>{
                 const record = live(hwnd);
@@ -1833,14 +1845,13 @@ export function createObjectFunctions(options){
             },
         },
         GetWindowContextHelpId: {
-            argBytes: 4,
+            sig: 'DWORD GetWindowContextHelpId(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>live(hwnd)?.contextHelpId ?? 0,
         },
 
-        /** HMENU CreateMenu(void) */
         CreateMenu: {
-            argBytes: 0,
+            sig: 'HMENU CreateMenu(void)',
             handler: ()=>{
                 const record = { handle: 0, popup: false, items: [] };
                 record.handle = host.handles.open('menu', record);
@@ -1849,9 +1860,8 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** HMENU CreatePopupMenu(void) */
         CreatePopupMenu: {
-            argBytes: 0,
+            sig: 'HMENU CreatePopupMenu(void)',
             handler: ()=>{
                 const record = { handle: 0, popup: true, items: [] };
                 record.handle = host.handles.open('menu', record);
@@ -1861,34 +1871,30 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HMENU LoadMenuA(HINSTANCE hInstance, LPCSTR lpMenuName)
-         *
          * A menu the program's own resources carry, built into the records the
          * menu calls above already read. Zero when there is no such resource,
          * which is what a program checks before it puts the menu on a window.
          */
         LoadMenuA: {
-            argBytes: 8,
+            sig: 'HMENU LoadMenuA(HINSTANCE hInstance, LPCSTR lpMenuName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>loadMenu(instance, name, false),
         },
 
-        /** HMENU LoadMenuW(HINSTANCE, LPCWSTR) -- the same menu, named in wide text. */
+        /** The same menu, named in wide text. */
         LoadMenuW: {
-            argBytes: 8,
+            sig: 'HMENU LoadMenuW(HINSTANCE, LPCWSTR)',
             /** @param {number[]} args */
             handler: ([instance, name])=>loadMenu(instance, name, true),
         },
 
         /**
-         * BOOL DestroyMenu(HMENU hMenu)
-         *
          * A submenu is destroyed with the menu that holds it: it was handed over
          * at the moment it was inserted, and a program that destroyed it itself
          * would be freeing something twice.
          */
         DestroyMenu: {
-            argBytes: 4,
+            sig: 'BOOL DestroyMenu(HMENU hMenu)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const menu = menuOf(handle);
@@ -1917,14 +1923,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL IsMenu(HMENU hMenu)
-         *
          * Whether the handle names a menu that has not been destroyed; a
          * handle that does not is refused with the reason, as Windows refuses
          * it.
          */
         IsMenu: {
-            argBytes: 4,
+            sig: 'BOOL IsMenu(HMENU hMenu)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (menuOf(handle))
@@ -1936,9 +1940,8 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** HMENU GetSubMenu(HMENU hMenu, int nPos) */
         GetSubMenu: {
-            argBytes: 8,
+            sig: 'HMENU GetSubMenu(HMENU hMenu, int nPos)',
             /** @param {number[]} args */
             handler: ([handle, position])=>{
                 const menu = menuOf(handle);
@@ -1948,26 +1951,27 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * int GetMenuStringA(HMENU hMenu, UINT uIDItem, LPSTR lpString, int cchMax,
-         *                    UINT flags)
-         *
          * The item's text, cut to the room given with its terminator, and the
          * count of characters copied; a null buffer asks for the length.
          * An item that is not there answers 0, as a separator does.
          */
-        GetMenuStringA: menuString(false),
+        GetMenuStringA: signed(
+            'int GetMenuStringA(HMENU hMenu, UINT uIDItem, '
+                + 'LPSTR lpString, int cchMax, UINT flags)',
+            menuString(false)),
 
         /** int GetMenuStringW: the same, in UTF-16 and counted in characters. */
-        GetMenuStringW: menuString(true),
+        GetMenuStringW: signed(
+            'int GetMenuStringW(HMENU hMenu, UINT uIDItem, '
+                + 'LPSTR lpString, int cchMax, UINT flags)',
+            menuString(true)),
 
         /**
-         * UINT GetMenuItemID(HMENU hMenu, int nPos)
-         *
          * -1 for an item that opens a submenu, as documented: a submenu has no
          * command of its own.
          */
         GetMenuItemID: {
-            argBytes: 8,
+            sig: 'UINT GetMenuItemID(HMENU hMenu, int nPos)',
             /** @param {number[]} args */
             handler: ([handle, position])=>{
                 const menu = menuOf(handle);
@@ -1982,14 +1986,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * UINT GetMenuState(HMENU hMenu, UINT uId, UINT uFlags)
-         *
          * The item's state and type flags together, which is the shape of the
          * old MF_ bits; for a submenu the low byte is the number of items in
          * it. -1 when there is no such item.
          */
         GetMenuState: {
-            argBytes: 12,
+            sig: 'UINT GetMenuState(HMENU hMenu, UINT uId, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([handle, id, flags])=>{
                 const menu = menuOf(handle);
@@ -2006,14 +2008,11 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL EnableMenuItem(HMENU, UINT uIDEnableItem, UINT uEnable)
-         * DWORD CheckMenuItem(HMENU, UINT uIDCheckItem, UINT uCheck)
-         *
          * Each answers the previous state of the bits it sets, or -1 for no
          * such item, which is the documented shape for both.
          */
         EnableMenuItem: {
-            argBytes: 12,
+            sig: 'BOOL EnableMenuItem(HMENU, UINT uIDEnableItem, UINT uEnable)',
             /** @param {number[]} args */
             handler: ([handle, id, flags])=>{
                 const menu = menuOf(handle);
@@ -2031,7 +2030,7 @@ export function createObjectFunctions(options){
         },
 
         CheckMenuItem: {
-            argBytes: 12,
+            sig: 'DWORD CheckMenuItem(HMENU, UINT uIDCheckItem, UINT uCheck)',
             /** @param {number[]} args */
             handler: ([handle, id, flags])=>{
                 const menu = menuOf(handle);
@@ -2048,26 +2047,28 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL ModifyMenuA(HMENU, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem,
-         *                  LPCSTR lpNewItem)
          * BOOL ModifyMenuW(...)
          *
          * The item named by command or by place made over as AppendMenu
          * would describe it, its check-mark pictures kept; no such item is
          * FALSE (Wine's menu test_system_menu).
          */
-        ModifyMenuA: modifyMenu(false),
-        ModifyMenuW: modifyMenu(true),
+        ModifyMenuA: signed(
+            'BOOL ModifyMenuA(HMENU, UINT uPosition, UINT uFlags, '
+                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
+            modifyMenu(false)),
+        ModifyMenuW: signed(
+            'BOOL ModifyMenuW(HMENU, UINT uPosition, UINT uFlags, '
+                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
+            modifyMenu(true)),
 
         /**
-         * BOOL SetMenuItemBitmaps(HMENU, UINT uPosition, UINT uFlags,
-         *                         HBITMAP hBitmapUnchecked, HBITMAP hBitmapChecked)
-         *
          * The pictures an item shows unchecked and checked, which
          * GetMenuItemInfo's MIIM_CHECKMARKS reads back; no such item is FALSE.
          */
         SetMenuItemBitmaps: {
-            argBytes: 20,
+            sig: 'BOOL SetMenuItemBitmaps(HMENU, UINT uPosition, UINT uFlags, '
+                + 'HBITMAP hBitmapUnchecked, HBITMAP hBitmapChecked)',
             /** @param {number[]} args */
             handler: ([handle, position, flags, unchecked, checked])=>{
                 const menu = menuOf(handle);
@@ -2084,20 +2085,17 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * LONG GetMenuCheckMarkDimensions(VOID)
-         *
          * The size of the check mark a menu draws, width in the low word. A
          * program sizes its owner-drawn items from it, so it is a metric
          * rather than nothing: the one the display's default menu font gives.
          */
         GetMenuCheckMarkDimensions: {
-            argBytes: 0,
+            sig: 'LONG GetMenuCheckMarkDimensions(VOID)',
             handler: ()=>CHECK_MARK_SIZE | CHECK_MARK_SIZE << 16,
         },
 
-        /** BOOL DeleteMenu(HMENU hMenu, UINT uPosition, UINT uFlags) */
         DeleteMenu: {
-            argBytes: 12,
+            sig: 'BOOL DeleteMenu(HMENU hMenu, UINT uPosition, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([handle, position, flags])=>{
                 const menu = menuOf(handle);
@@ -2112,14 +2110,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL RemoveMenu(HMENU hMenu, UINT uPosition, UINT uFlags)
-         *
          * DeleteMenu without the destruction: an item that opens a submenu
          * is taken out and the submenu stays the program's, which is what
          * lets it be put back or hung elsewhere.
          */
         RemoveMenu: {
-            argBytes: 12,
+            sig: 'BOOL RemoveMenu(HMENU hMenu, UINT uPosition, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([handle, position, flags])=>{
                 const menu = menuOf(handle);
@@ -2134,15 +2130,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HMENU GetSystemMenu(HWND hWnd, BOOL bRevert)
-         *
          * A window's system menu is made the first time it is asked for, with
          * the standard commands, and kept: a program asks for it to gray the
          * close command and expects the next ask to find that done. Revert
          * throws the copy away and answers nothing, as documented.
          */
         GetSystemMenu: {
-            argBytes: 8,
+            sig: 'HMENU GetSystemMenu(HWND hWnd, BOOL bRevert)',
             /** @param {number[]} args */
             handler: ([hwnd, revert])=>{
                 const record = live(hwnd);
@@ -2176,8 +2170,6 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL SetMenuInfo(HMENU, LPCMENUINFO) and BOOL GetMenuInfo(HMENU, LPMENUINFO)
-         *
          * A menu's own settings, each field written or read as fMask names
          * it: its style, its greatest height, its background brush, its help
          * context and the program's own value. MIM_APPLYTOSUBMENUS hands what
@@ -2185,41 +2177,38 @@ export function createObjectFunctions(options){
          * neither width's MENUINFO is refused with ERROR_INVALID_PARAMETER,
          * a handle that names no menu with ERROR_INVALID_MENU_HANDLE.
          */
-        SetMenuInfo: menuInfo(true),
+        SetMenuInfo: signed('BOOL SetMenuInfo(HMENU, LPCMENUINFO)', menuInfo(true)),
         GetMenuInfo: menuInfo(false),
 
-        /** int GetMenuItemCount(HMENU hMenu) */
         GetMenuItemCount: {
-            argBytes: 4,
+            sig: 'int GetMenuItemCount(HMENU hMenu)',
             /** @param {number[]} args */
             handler: ([handle])=>menuOf(handle)?.items.length ?? -1,
         },
 
-        /**
-         * BOOL InsertMenuItemA(HMENU hmenu, UINT item, BOOL fByPosition,
-         *                     LPCMENUITEMINFOA lpmi)
-         * BOOL InsertMenuItemW(HMENU hmenu, UINT item, BOOL fByPosition,
-         *                     LPCMENUITEMINFOW lpmi)
-         */
-        InsertMenuItemA: insertMenuItem(false),
-        InsertMenuItemW: insertMenuItem(true),
+        InsertMenuItemA: signed(
+            'BOOL InsertMenuItemA(HMENU hmenu, UINT item, '
+                + 'BOOL fByPosition, LPCMENUITEMINFOA lpmi)',
+            insertMenuItem(false)),
+        InsertMenuItemW: signed(
+            'BOOL InsertMenuItemW(HMENU hmenu, UINT item, '
+                + 'BOOL fByPosition, LPCMENUITEMINFOW lpmi)',
+            insertMenuItem(true)),
 
         /**
-         * BOOL AppendMenuA(HMENU hMenu, UINT uFlags, UINT_PTR uIDNewItem, LPCSTR lpNewItem)
-         * BOOL AppendMenuW(HMENU hMenu, UINT uFlags, UINT_PTR uIDNewItem, LPCWSTR lpNewItem)
-         *
          * The older spelling of an insertion at the end, the item described
          * by flags rather than by a MENUITEMINFO (`flaggedItem`).
          */
-        AppendMenuA: appendMenu(false),
-        AppendMenuW: appendMenu(true),
+        AppendMenuA: signed(
+            'BOOL AppendMenuA(HMENU hMenu, UINT uFlags, '
+                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
+            appendMenu(false)),
+        AppendMenuW: signed(
+            'BOOL AppendMenuW(HMENU hMenu, UINT uFlags, '
+                + 'UINT_PTR uIDNewItem, LPCWSTR lpNewItem)',
+            appendMenu(true)),
 
         /**
-         * BOOL InsertMenuA(HMENU hMenu, UINT uPosition, UINT uFlags,
-         *                  UINT_PTR uIDNewItem, LPCSTR lpNewItem)
-         * BOOL InsertMenuW(HMENU hMenu, UINT uPosition, UINT uFlags,
-         *                  UINT_PTR uIDNewItem, LPCWSTR lpNewItem)
-         *
          * The new item goes before the one uPosition names. MF_BYPOSITION
          * counts places, and -1 or a place past the last item is the end;
          * by command the item is searched for through the submenus as every
@@ -2227,33 +2216,37 @@ export function createObjectFunctions(options){
          * holds it. A command no item has puts the new one at the end of the
          * menu named, as a position past the last does.
          */
-        InsertMenuA: insertMenu(false),
-        InsertMenuW: insertMenu(true),
+        InsertMenuA: signed(
+            'BOOL InsertMenuA(HMENU hMenu, UINT uPosition, UINT uFlags, '
+                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
+            insertMenu(false)),
+        InsertMenuW: signed(
+            'BOOL InsertMenuW(HMENU hMenu, UINT uPosition, UINT uFlags, '
+                + 'UINT_PTR uIDNewItem, LPCWSTR lpNewItem)',
+            insertMenu(true)),
 
-        /**
-         * BOOL GetMenuItemInfoA(HMENU, UINT, BOOL, LPMENUITEMINFOA)
-         * BOOL GetMenuItemInfoW(HMENU, UINT, BOOL, LPMENUITEMINFOW)
-         */
-        GetMenuItemInfoA: getMenuItemInfo(false),
-        GetMenuItemInfoW: getMenuItemInfo(true),
+        GetMenuItemInfoA: signed(
+            'BOOL GetMenuItemInfoA(HMENU, UINT, BOOL, LPMENUITEMINFOA)',
+            getMenuItemInfo(false)),
+        GetMenuItemInfoW: signed(
+            'BOOL GetMenuItemInfoW(HMENU, UINT, BOOL, LPMENUITEMINFOW)',
+            getMenuItemInfo(true)),
 
-        /**
-         * BOOL SetMenuItemInfoA(HMENU, UINT, BOOL, LPCMENUITEMINFOA)
-         * BOOL SetMenuItemInfoW(HMENU, UINT, BOOL, LPCMENUITEMINFOW)
-         */
-        SetMenuItemInfoA: setMenuItemInfo(false),
-        SetMenuItemInfoW: setMenuItemInfo(true),
+        SetMenuItemInfoA: signed(
+            'BOOL SetMenuItemInfoA(HMENU, UINT, BOOL, LPCMENUITEMINFOA)',
+            setMenuItemInfo(false)),
+        SetMenuItemInfoW: signed(
+            'BOOL SetMenuItemInfoW(HMENU, UINT, BOOL, LPCMENUITEMINFOW)',
+            setMenuItemInfo(true)),
 
-        /** HMENU GetMenu(HWND hWnd) */
         GetMenu: {
-            argBytes: 4,
+            sig: 'HMENU GetMenu(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>live(hwnd)?.menu ?? 0,
         },
 
-        /** BOOL SetMenu(HWND hWnd, HMENU hMenu) */
         SetMenu: {
-            argBytes: 8,
+            sig: 'BOOL SetMenu(HWND hWnd, HMENU hMenu)',
             /** @param {number[]} args */
             handler: ([hwnd, menu])=>{
                 const record = live(hwnd);
@@ -2273,14 +2266,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL DrawMenuBar(HWND hWnd)
-         *
          * The bar laid out again for what its menu now holds. Nothing draws
          * a menu bar here yet; its layout is what GetMenuItemRect and
          * GetMenuBarInfo answer from.
          */
         DrawMenuBar: {
-            argBytes: 4,
+            sig: 'BOOL DrawMenuBar(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -2298,15 +2289,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)
-         *
          * Where an item is on the screen. An item of the window's menu bar is
          * laid out now, the bar recomputed for what it holds; an item of a
          * popup has the rectangle its last showing gave it - none, for one
          * never shown - offset by the window's client area.
          */
         GetMenuItemRect: {
-            argBytes: 16,
+            sig: 'BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)',
             /** @param {number[]} args */
             handler: ([hwnd, handle, item, out])=>{
                 const menu = menuOf(handle);
@@ -2326,8 +2315,6 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL GetMenuBarInfo(HWND hwnd, LONG idObject, LONG idItem, PMENUBARINFO pmbi)
-         *
          * A window's menu bar (OBJID_MENU), the whole of it for item 0 and
          * an item from 1, on the screen as it was last laid out - nothing
          * since its menu changed. No window is ERROR_INVALID_WINDOW_HANDLE;
@@ -2337,7 +2324,7 @@ export function createObjectFunctions(options){
          * another size ERROR_INVALID_PARAMETER (Wine's menu test_getmenubarinfo).
          */
         GetMenuBarInfo: {
-            argBytes: 16,
+            sig: 'BOOL GetMenuBarInfo(HWND hwnd, LONG idObject, LONG idItem, PMENUBARINFO pmbi)',
             /** @param {number[]} args */
             handler: ([hwnd, object, item, out])=>{
                 const OBJID_MENU = -3;
@@ -2391,14 +2378,11 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * int MenuItemFromPoint(HWND hWnd, HMENU hMenu, POINT ptScreen)
-         *
          * The item of a window's menu bar under a point on the screen, by
          * its last layout; -1 for none.
          */
         MenuItemFromPoint: {
-            argBytes: 16,
-            quadwords: [2],
+            sig: 'int MenuItemFromPoint(HWND hWnd, HMENU hMenu, POINT ptScreen)',
             /** @param {number[]} args */
             handler: ([hwnd, handle, x, y])=>{
                 const menu = menuOf(handle);
@@ -2416,52 +2400,44 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL TrackPopupMenu(HMENU hMenu, UINT uFlags, int x, int y,
-         *                    int nReserved, HWND hWnd, const RECT *prcRect)
-         *
          * A popup menu is shown and waited on until the person using it chooses.
          * There is nobody to choose, so this reports that the menu was dismissed
          * without a selection -- which is zero, and which every caller already
          * handles because dismissing a menu is ordinary.
          */
         TrackPopupMenu: {
-            argBytes: 28,
+            sig: 'BOOL TrackPopupMenu(HMENU hMenu, UINT uFlags, int x, int y, int nReserved, '
+                + 'HWND hWnd, const RECT *prcRect)',
             /** @param {number[]} args */
             handler: ([handle])=>trackPopup(handle),
         },
 
         /**
-         * BOOL TrackPopupMenuEx(HMENU hMenu, UINT uFlags, int x, int y, HWND hwnd,
-         *                      LPTPMPARAMS lptpm)
-         *
          * TrackPopupMenu with an area to keep clear of instead of the
          * reserved argument: the same menu, dismissed the same way.
          */
         TrackPopupMenuEx: {
-            argBytes: 24,
+            sig: 'BOOL TrackPopupMenuEx(HMENU hMenu, UINT uFlags, int x, int y, HWND hwnd, '
+                + 'LPTPMPARAMS lptpm)',
             /** @param {number[]} args */
             handler: ([handle])=>trackPopup(handle),
         },
 
         /**
-         * BOOL EndMenu(void)
-         *
          * Ends the menu the thread is tracking. A popup menu here is dismissed
          * as soon as it is tracked (`TrackPopupMenu`), so none is ever open to
          * end, and the call succeeds as it does on Windows when none is.
          */
-        EndMenu: { argBytes: 0, handler: ()=>1 },
+        EndMenu: { sig: 'BOOL EndMenu(void)', handler: ()=>1 },
 
         /**
-         * BOOL SetMenuDefaultItem(HMENU hMenu, UINT uItem, UINT fByPos)
-         *
          * One item of a menu is its default, drawn bold and chosen by a
          * double click; marking one unmarks the rest of that menu. -1 leaves
          * none. By command only the menu's own items are looked at, not its
          * submenus': the default is a property of one menu.
          */
         SetMenuDefaultItem: {
-            argBytes: 12,
+            sig: 'BOOL SetMenuDefaultItem(HMENU hMenu, UINT uItem, UINT fByPos)',
             /** @param {number[]} args */
             handler: ([handle, item, byPosition])=>{
                 const menu = menuOf(handle);
@@ -2494,24 +2470,19 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * UINT GetMenuDefaultItem(HMENU hMenu, UINT fByPos, UINT gmdiFlags)
-         *
          * The default item's command or place, or -1 for none -- and for a
          * disabled one unless GMDI_USEDISABLED. With GMDI_GOINTOPOPUPS a
          * default that opens a submenu answers that submenu's default, and
          * itself when the submenu has none.
          */
         GetMenuDefaultItem: {
-            argBytes: 12,
+            sig: 'UINT GetMenuDefaultItem(HMENU hMenu, UINT fByPos, UINT gmdiFlags)',
             /** @param {number[]} args */
             handler: ([handle, byPosition, flags])=>defaultItem(handle, byPosition >>> 0 !== 0,
                 flags >>> 0, 0),
         },
 
         /**
-         * BOOL CheckMenuRadioItem(HMENU hmenu, UINT first, UINT last, UINT check,
-         *                        UINT flags)
-         *
          * The items from first to last are a group of which one is chosen:
          * that one is checked with the radio bullet, the others unchecked.
          * By command the group is the items of the menu the first id found
@@ -2519,7 +2490,8 @@ export function createObjectFunctions(options){
          * among them.
          */
         CheckMenuRadioItem: {
-            argBytes: 20,
+            sig: 'BOOL CheckMenuRadioItem(HMENU hmenu, UINT first, UINT last, UINT check, '
+                + 'UINT flags)',
             /** @param {number[]} args */
             handler: ([handle, first, last, check, flags])=>{
                 const menu = menuOf(handle);
@@ -2581,13 +2553,11 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL HiliteMenuItem(HWND hWnd, HMENU hMenu, UINT uIDHiliteItem, UINT uHilite)
-         *
          * The item drawn highlighted in a menu bar, or not: MF_HILITE in its
          * state, which GetMenuState reads back. FALSE for no such item.
          */
         HiliteMenuItem: {
-            argBytes: 16,
+            sig: 'BOOL HiliteMenuItem(HWND hWnd, HMENU hMenu, UINT uIDHiliteItem, UINT uHilite)',
             /** @param {number[]} args */
             handler: ([, handle, id, flags])=>{
                 const menu = menuOf(handle);
@@ -2604,14 +2574,11 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL SetMenuContextHelpId(HMENU hmenu, DWORD dwContextHelpId)
-         * DWORD GetMenuContextHelpId(HMENU hmenu)
-         *
          * A number the program hangs on a menu for its help to find, as it
          * hangs one on a window; it dies with the menu.
          */
         SetMenuContextHelpId: {
-            argBytes: 8,
+            sig: 'BOOL SetMenuContextHelpId(HMENU hmenu, DWORD dwContextHelpId)',
             /** @param {number[]} args */
             handler: ([handle, id])=>{
                 const menu = menuOf(handle);
@@ -2625,60 +2592,50 @@ export function createObjectFunctions(options){
             },
         },
         GetMenuContextHelpId: {
-            argBytes: 4,
+            sig: 'DWORD GetMenuContextHelpId(HMENU hmenu)',
             /** @param {number[]} args */
             handler: ([handle])=>menuOf(handle)?.help ?? 0,
         },
 
         /**
-         * HMENU LoadMenuIndirectA(const MENUTEMPLATE *lpMenuTemplate)
-         * HMENU LoadMenuIndirectW(const MENUTEMPLATE *lpMenuTemplate)
-         *
          * A menu out of a template in the program's memory rather than its
          * resources, either version of the template; the text in a template
          * is UTF-16 either way, so the two spellings are one call.
          */
         LoadMenuIndirectA: {
-            argBytes: 4,
+            sig: 'HMENU LoadMenuIndirectA(const MENUTEMPLATE *lpMenuTemplate)',
             /** @param {number[]} args */
             handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
         },
         LoadMenuIndirectW: {
-            argBytes: 4,
+            sig: 'HMENU LoadMenuIndirectW(const MENUTEMPLATE *lpMenuTemplate)',
             /** @param {number[]} args */
             handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
         },
 
         /**
-         * HACCEL CreateAcceleratorTableA(LPACCEL paccel, int cAccel)
-         *
          * Each entry is six bytes, not eight. Walking the array at four-byte
          * stride reads every second entry out of the middle of its neighbour,
          * which produces a table of plausible-looking rubbish rather than an
          * error.
          */
         CreateAcceleratorTableA: {
-            argBytes: 8,
+            sig: 'HACCEL CreateAcceleratorTableA(LPACCEL paccel, int cAccel)',
             /** @param {number[]} args */
             handler: args=>createAccelerators(args),
         },
 
         /**
-         * HACCEL CreateAcceleratorTableW(LPACCEL paccel, int cAccel)
-         *
          * The same six-byte entries; a character key is a UTF-16 unit rather
          * than an ANSI byte, which the WORD holds either way.
          */
         CreateAcceleratorTableW: {
-            argBytes: 8,
+            sig: 'HACCEL CreateAcceleratorTableW(LPACCEL paccel, int cAccel)',
             /** @param {number[]} args */
             handler: args=>createAccelerators(args),
         },
 
         /**
-         * HACCEL LoadAcceleratorsA(HINSTANCE hInstance, LPCSTR lpTableName)
-         * HACCEL LoadAcceleratorsW(HINSTANCE hInstance, LPCWSTR lpTableName)
-         *
          * A table out of a module's RT_ACCELERATOR resource. The resource's
          * entries are eight bytes each, a word apiece for the flags, the key
          * and the command and one of padding, and the last says it is the
@@ -2688,25 +2645,35 @@ export function createObjectFunctions(options){
          * why a program never destroys what it loaded. Null for a module
          * that does not carry the resource.
          */
-        LoadAcceleratorsA: loadAccelerators(false),
-        LoadAcceleratorsW: loadAccelerators(true),
+        LoadAcceleratorsA: signed(
+            'HACCEL LoadAcceleratorsA(HINSTANCE hInstance, '
+                + 'LPCSTR lpTableName)',
+            loadAccelerators(false)),
+        LoadAcceleratorsW: signed(
+            'HACCEL LoadAcceleratorsW(HINSTANCE hInstance, '
+                + 'LPCWSTR lpTableName)',
+            loadAccelerators(true)),
 
         /**
-         * int CopyAcceleratorTableA(HACCEL hAccelSrc, LPACCEL lpAccelDst, int cAccelEntries)
-         * int CopyAcceleratorTableW(HACCEL hAccelSrc, LPACCEL lpAccelDst, int cAccelEntries)
-         *
          * A null destination asks how many entries there are, whatever the
          * count says; otherwise as many as fit are written and their number
          * is the answer. The key is written back as it was given, in either
          * spelling, and the flags without their top bit -- user32's
          * resource tests read back 0x7f for a table made with 0xff.
          */
-        CopyAcceleratorTableA: { argBytes: 12, handler: copyAccelerators },
-        CopyAcceleratorTableW: { argBytes: 12, handler: copyAccelerators },
+        CopyAcceleratorTableA: {
+            sig: 'int CopyAcceleratorTableA(HACCEL hAccelSrc, '
+                + 'LPACCEL lpAccelDst, int cAccelEntries)',
+            handler: copyAccelerators,
+        },
+        CopyAcceleratorTableW: {
+            sig: 'int CopyAcceleratorTableW(HACCEL hAccelSrc, '
+                + 'LPACCEL lpAccelDst, int cAccelEntries)',
+            handler: copyAccelerators,
+        },
 
-        /** BOOL DestroyAcceleratorTable(HACCEL hAccel) */
         DestroyAcceleratorTable: {
-            argBytes: 4,
+            sig: 'BOOL DestroyAcceleratorTable(HACCEL hAccel)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const record = accelerators.get(handle >>> 0);
@@ -2725,9 +2692,6 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * int TranslateAcceleratorA(HWND hWnd, HACCEL hAccTable, LPMSG lpMsg)
-         * int TranslateAcceleratorW(HWND hWnd, HACCEL hAccTable, LPMSG lpMsg)
-         *
          * A match turns the key message into WM_COMMAND, and the caller must
          * then *not* translate or dispatch it -- which is what the return value
          * says. Reporting a match without producing the command would swallow
@@ -2741,12 +2705,19 @@ export function createObjectFunctions(options){
          * The two spellings differ only in how a WM_CHAR's character is read,
          * and only virtual-key entries are matched here, so they are one.
          */
-        TranslateAcceleratorA: { argBytes: 12, handler: translateAccelerator },
-        TranslateAcceleratorW: { argBytes: 12, handler: translateAccelerator },
+        TranslateAcceleratorA: {
+            sig: 'int TranslateAcceleratorA(HWND hWnd, HACCEL hAccTable, '
+                + 'LPMSG lpMsg)',
+            handler: translateAccelerator,
+        },
+        TranslateAcceleratorW: {
+            sig: 'int TranslateAcceleratorW(HWND hWnd, HACCEL hAccTable, '
+                + 'LPMSG lpMsg)',
+            handler: translateAccelerator,
+        },
 
-        /** BOOL OpenClipboard(HWND hWndNewOwner) */
         OpenClipboard: {
-            argBytes: 4,
+            sig: 'BOOL OpenClipboard(HWND hWndNewOwner)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 if (clipboard.open)
@@ -2760,15 +2731,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL CloseClipboard(void)
-         *
          * Closing is when a copy is complete, so this is where the text goes
          * to the host -- and only when the contents changed under this open,
          * because a program that opened the clipboard to paste would
          * otherwise push its stale copy over whatever the person took since.
          */
         CloseClipboard: {
-            argBytes: 0,
+            sig: 'BOOL CloseClipboard(void)',
             handler: ()=>{
                 const wasOpen = clipboard.open;
                 clipboard.open = false;
@@ -2788,14 +2757,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL EmptyClipboard(void)
-         *
          * Only while it is open: this is the call that transfers ownership, and
          * a program that has not opened the clipboard is not the owner to
          * transfer it to.
          */
         EmptyClipboard: {
-            argBytes: 0,
+            sig: 'BOOL EmptyClipboard(void)',
             handler: ()=>{
                 if (!clipboard.open)
                 {
@@ -2811,27 +2778,23 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** BOOL IsClipboardFormatAvailable(UINT format) */
         IsClipboardFormatAvailable: {
-            argBytes: 4,
+            sig: 'BOOL IsClipboardFormatAvailable(UINT format)',
             /** @param {number[]} args */
             handler: ([format])=>(clipboardFormats().includes(format >>> 0) ? 1 : 0),
         },
 
-        /** int CountClipboardFormats(void) */
         CountClipboardFormats: {
-            argBytes: 0,
+            sig: 'int CountClipboardFormats(void)',
             handler: ()=>clipboardFormats().length,
         },
 
         /**
-         * UINT EnumClipboardFormats(UINT format)
-         *
          * The format after the one given, zero for the first, and zero at
          * the end -- which is also the answer with the clipboard closed.
          */
         EnumClipboardFormats: {
-            argBytes: 4,
+            sig: 'UINT EnumClipboardFormats(UINT format)',
             /** @param {number[]} args */
             handler: ([format])=>{
                 if (!clipboard.open)
@@ -2844,9 +2807,8 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** HANDLE SetClipboardData(UINT uFormat, HANDLE hMem) */
         SetClipboardData: {
-            argBytes: 8,
+            sig: 'HANDLE SetClipboardData(UINT uFormat, HANDLE hMem)',
             /** @param {number[]} args */
             handler: ([format, memory])=>{
                 if (!clipboard.open)
@@ -2861,15 +2823,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HANDLE GetClipboardData(UINT uFormat)
-         *
          * A handle a program put there goes back as it came in: what it names
          * is the caller's own global memory, and nothing here reads through
          * it. What the host pasted is laid down in guest memory in the
          * format asked for, as a handle GlobalLock answers with itself.
          */
         GetClipboardData: {
-            argBytes: 4,
+            sig: 'HANDLE GetClipboardData(UINT uFormat)',
             /** @param {number[]} args */
             handler: ([format])=>(clipboard.open
                 ? clipboard.formats.get(format >>> 0) ?? pastedHandle(format >>> 0)
@@ -2877,43 +2837,37 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HWND GetClipboardOwner(void)
-         *
          * The window that had the clipboard open when it was last emptied --
          * none once the host's paste has replaced what it put there, or once
          * it is destroyed.
          */
         GetClipboardOwner: {
-            argBytes: 0,
+            sig: 'HWND GetClipboardOwner(void)',
             handler: ()=>ownerNow(),
         },
 
-        /** HWND GetOpenClipboardWindow(void): who has it open now, if anyone. */
+        /** Who has it open now, if anyone. */
         GetOpenClipboardWindow: {
-            argBytes: 0,
+            sig: 'HWND GetOpenClipboardWindow(void)',
             handler: ()=>(clipboard.open ? clipboard.owner : 0),
         },
 
         /**
-         * DWORD GetClipboardSequenceNumber(void)
-         *
          * A count that rises whenever the contents change: emptied, set, or
          * pasted into by the host. Only that it changed means anything.
          */
         GetClipboardSequenceNumber: {
-            argBytes: 0,
+            sig: 'DWORD GetClipboardSequenceNumber(void)',
             handler: ()=>(ownership.changes + (host.pasteboard?.version ?? 0)) >>> 0,
         },
 
         /**
-         * HWND SetClipboardViewer(HWND hWndNewViewer)
-         *
          * The window joins the front of the viewer chain and is told the
          * contents at once, as WM_DRAWCLIPBOARD; the answer is the viewer
          * it now passes the news on to.
          */
         SetClipboardViewer: {
-            argBytes: 4,
+            sig: 'HWND SetClipboardViewer(HWND hWndNewViewer)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -2930,22 +2884,20 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** HWND GetClipboardViewer(void): the first window of the chain. */
+        /** The first window of the chain. */
         GetClipboardViewer: {
-            argBytes: 0,
+            sig: 'HWND GetClipboardViewer(void)',
             handler: ()=>viewerNow(),
         },
 
         /**
-         * BOOL ChangeClipboardChain(HWND hWndRemove, HWND hWndNewNext)
-         *
          * A viewer leaves the chain. The first one leaving hands the front
          * to the one after it; any other is removed by the viewers before
          * it, so the first is told WM_CHANGECBCHAIN to pass along -- and the
          * answer is whether that went unanswered, which is success.
          */
         ChangeClipboardChain: {
-            argBytes: 8,
+            sig: 'BOOL ChangeClipboardChain(HWND hWndRemove, HWND hWndNewNext)',
             /** @param {number[]} args */
             handler: ([remove, next])=>{
                 const first = viewerNow();
@@ -2972,14 +2924,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HCURSOR CreateCursor(HINSTANCE hInst, int xHotSpot, int yHotSpot,
-         *   int nWidth, int nHeight, const VOID *pvANDPlane, const VOID *pvXORPlane)
-         *
          * The two planes are read now, as the call documents copying them:
          * the picture is what SetCursor hands the page.
          */
         CreateCursor: {
-            argBytes: 28,
+            sig: 'HCURSOR CreateCursor(HINSTANCE hInst, int xHotSpot, int yHotSpot, int nWidth, '
+                + 'int nHeight, const VOID *pvANDPlane, const VOID *pvXORPlane)',
             /** @param {number[]} args */
             handler: ([, x, y, width, height, and, xor])=>{
                 const MAX_SIDE = 256;
@@ -3008,15 +2958,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HICON CreateIcon(HINSTANCE hInstance, int nWidth, int nHeight, BYTE cPlanes,
-         *   BYTE cBitsPixel, const BYTE *lpbANDbits, const BYTE *lpbXORbits)
-         *
          * The AND plane monochrome as CreateCursor's, the XOR bitmap of the
          * planes times bits per pixel, device-dependent with its rows padded
          * to a WORD; both read now, as the call copies them.
          */
         CreateIcon: {
-            argBytes: 28,
+            sig: 'HICON CreateIcon(HINSTANCE hInstance, int nWidth, int nHeight, BYTE cPlanes, '
+                + 'BYTE cBitsPixel, const BYTE *lpbANDbits, const BYTE *lpbXORbits)',
             /** @param {number[]} args */
             handler: ([, width, height, planes, bitsPixel, and, xor])=>{
                 const MAX_SIDE = 256;
@@ -3051,9 +2999,6 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HICON CreateIconFromResourceEx(PBYTE presbits, DWORD dwResSize, BOOL fIcon,
-         *   DWORD dwVer, int cxDesired, int cyDesired, UINT Flags)
-         *
          * An icon or cursor made from the bytes of one RT_ICON or RT_CURSOR
          * entry, read now: a BITMAPINFOHEADER image, after a cursor's two
          * WORDs of hot spot. The version must lie in 0x00020000..0x00030000,
@@ -3063,27 +3008,23 @@ export function createObjectFunctions(options){
          * size rather than being stretched to the size desired.
          */
         CreateIconFromResourceEx: {
-            argBytes: 28,
+            sig: 'HICON CreateIconFromResourceEx(PBYTE presbits, DWORD dwResSize, BOOL fIcon, '
+                + 'DWORD dwVer, int cxDesired, int cyDesired, UINT Flags)',
             /** @param {number[]} args */
             handler: ([bits, size, isIcon, version])=>
                 createFromResource(bits, size, isIcon, version),
         },
 
-        /**
-         * HICON CreateIconFromResource(PBYTE presbits, DWORD dwResSize, BOOL fIcon, DWORD dwVer)
-         *
-         * CreateIconFromResourceEx at the image's own size.
-         */
+        /** CreateIconFromResourceEx at the image's own size. */
         CreateIconFromResource: {
-            argBytes: 16,
+            sig: 'HICON CreateIconFromResource(PBYTE presbits, DWORD dwResSize, BOOL fIcon, '
+                + 'DWORD dwVer)',
             /** @param {number[]} args */
             handler: ([bits, size, isIcon, version])=>
                 createFromResource(bits, size, isIcon, version),
         },
 
         /**
-         * HICON CreateIconIndirect(PICONINFO piconinfo)
-         *
          * An icon or cursor made of two bitmaps the program owns, copied now
          * as the call documents: the mask, and the colour drawn where the
          * mask is clear. Without a colour bitmap the mask is twice the
@@ -3096,7 +3037,7 @@ export function createObjectFunctions(options){
          * its size and no picture, and drawing it says so.
          */
         CreateIconIndirect: {
-            argBytes: 4,
+            sig: 'HICON CreateIconIndirect(PICONINFO piconinfo)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 if (wholeAddress(info) === 0)
@@ -3178,13 +3119,11 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * HICON CopyIcon(HICON hIcon)
-         *
          * A new handle to the same picture, the program's to destroy; a
          * shared system icon copies to one too.
          */
         CopyIcon: {
-            argBytes: 4,
+            sig: 'HICON CopyIcon(HICON hIcon)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const raw = wholeAddress(handle);
@@ -3208,23 +3147,20 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** BOOL DestroyCursor(HCURSOR hCursor) */
         DestroyCursor: {
-            argBytes: 4,
+            sig: 'BOOL DestroyCursor(HCURSOR hCursor)',
             /** @param {number[]} args */
             handler: ([handle])=>(destroyObjectHandle(host, handle >>> 0) ? 1 : 0),
         },
 
         /**
-         * HANDLE CopyImage(HANDLE h, UINT type, int cx, int cy, UINT flags)
-         *
          * A bitmap copied by GDI, in the form the flags ask (copyBitmap). An
          * icon or cursor copied at the size asked for, zero keeping a side:
          * a new handle with its own bits, stretched where the size changes.
          * LR_COPYDELETEORG lets the original go.
          */
         CopyImage: {
-            argBytes: 20,
+            sig: 'HANDLE CopyImage(HANDLE h, UINT type, int cx, int cy, UINT flags)',
             /** @param {number[]} args */
             handler: ([handle, type, cx, cy, flags])=>{
                 if (type >>> 0 === IMAGE_BITMAP)
@@ -3281,15 +3217,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL GetIconInfo(HICON hIcon, PICONINFO piconinfo)
-         *
          * Whether it is an icon, where its hot spot is, and its two bitmaps,
          * new ones the caller owns and deletes: the monochrome mask - twice
          * the height for a monochrome icon, which has no colour bitmap - and
          * the colour at the display's depth.
          */
         GetIconInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetIconInfo(HICON hIcon, PICONINFO piconinfo)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 /** @param {string} which */
@@ -3334,32 +3268,28 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** BOOL DestroyIcon(HICON hIcon) */
         DestroyIcon: {
-            argBytes: 4,
+            sig: 'BOOL DestroyIcon(HICON hIcon)',
             /** @param {number[]} args */
             handler: ([handle])=>(destroyObjectHandle(host, handle >>> 0) ? 1 : 0),
         },
 
-        /** HICON LoadIconA(HINSTANCE hInstance, LPCSTR lpIconName) */
         LoadIconA: {
-            argBytes: 8,
+            sig: 'HICON LoadIconA(HINSTANCE hInstance, LPCSTR lpIconName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>
                 loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name),
         },
 
-        /** HICON LoadIconW(HINSTANCE hInstance, LPCWSTR lpIconName) */
         LoadIconW: {
-            argBytes: 8,
+            sig: 'HICON LoadIconW(HINSTANCE hInstance, LPCWSTR lpIconName)',
             /** @param {number[]} args */
             handler: ([instance, name])=>
                 loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, true),
         },
 
-        /** BOOL GetScrollInfo(HWND hwnd, int nBar, LPSCROLLINFO lpsi) */
         GetScrollInfo: {
-            argBytes: 12,
+            sig: 'BOOL GetScrollInfo(HWND hwnd, int nBar, LPSCROLLINFO lpsi)',
             /** @param {number[]} args */
             handler: ([hwnd, bar, info])=>{
                 const record = live(hwnd);
@@ -3391,15 +3321,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * int SetScrollInfo(HWND hwnd, int nBar, LPCSCROLLINFO lpsi, BOOL redraw)
-         *
          * The position is clamped to the range less the page, which is where a
          * thumb can actually sit -- and the return is the position after that
          * clamping rather than the one asked for, because a caller that scrolled
          * past the end needs to know where it ended up.
          */
         SetScrollInfo: {
-            argBytes: 16,
+            sig: 'int SetScrollInfo(HWND hwnd, int nBar, LPCSCROLLINFO lpsi, BOOL redraw)',
             /** @param {number[]} args */
             handler: ([hwnd, bar, info])=>{
                 const record = live(hwnd);
@@ -3427,9 +3355,8 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** int SetScrollPos(HWND hWnd, int nBar, int nPos, BOOL bRedraw) */
         SetScrollPos: {
-            argBytes: 16,
+            sig: 'int SetScrollPos(HWND hWnd, int nBar, int nPos, BOOL bRedraw)',
             /** @param {number[]} args */
             handler: ([hwnd, bar, position])=>{
                 const record = live(hwnd);
@@ -3448,11 +3375,9 @@ export function createObjectFunctions(options){
         /**
          * The older, pre-SCROLLINFO half of the same state: a range set through
          * one is read through the other, since a program of the era mixes them.
-         *
-         * BOOL GetScrollRange(HWND hWnd, int nBar, LPINT lpMinPos, LPINT lpMaxPos)
          */
         GetScrollRange: {
-            argBytes: 16,
+            sig: 'BOOL GetScrollRange(HWND hWnd, int nBar, LPINT lpMinPos, LPINT lpMaxPos)',
             /** @param {number[]} args */
             handler: ([hwnd, bar, minOut, maxOut])=>{
                 const record = live(hwnd);
@@ -3473,9 +3398,8 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** BOOL SetScrollRange(HWND hWnd, int nBar, int nMinPos, int nMaxPos, BOOL bRedraw) */
         SetScrollRange: {
-            argBytes: 20,
+            sig: 'BOOL SetScrollRange(HWND hWnd, int nBar, int nMinPos, int nMaxPos, BOOL bRedraw)',
             /** @param {number[]} args */
             handler: ([hwnd, bar, min, max])=>{
                 const record = live(hwnd);
@@ -3491,9 +3415,8 @@ export function createObjectFunctions(options){
             },
         },
 
-        /** int GetScrollPos(HWND hWnd, int nBar) */
         GetScrollPos: {
-            argBytes: 8,
+            sig: 'int GetScrollPos(HWND hWnd, int nBar)',
             /** @param {number[]} args */
             handler: ([hwnd, bar])=>{
                 const record = live(hwnd);
@@ -3502,27 +3425,23 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL ShowScrollBar(HWND hWnd, int wBar, BOOL bShow)
-         *
          * Nothing here draws a window's own scroll bars, so there is nothing
          * to show or hide; the call succeeds for a live window, which is all
          * a caller checks.
          */
         ShowScrollBar: {
-            argBytes: 12,
+            sig: 'BOOL ShowScrollBar(HWND hWnd, int wBar, BOOL bShow)',
             /** @param {number[]} args */
             handler: ([hwnd])=>live(hwnd) ? 1 : 0,
         },
 
         /**
-         * BOOL EnableScrollBar(HWND hWnd, UINT wSBflags, UINT wArrows)
-         *
          * Zero when the arrows were already in the state asked for: a caller
          * that tracks its own state counts on the answer to say whether
          * anything changed.
          */
         EnableScrollBar: {
-            argBytes: 12,
+            sig: 'BOOL EnableScrollBar(HWND hWnd, UINT wSBflags, UINT wArrows)',
             /** @param {number[]} args */
             handler: ([hwnd, bar, arrows])=>{
                 const record = live(hwnd);

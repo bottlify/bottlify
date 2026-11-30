@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { shlwapiMachine } from './memory.fixture.js';
 import { canonicalizeUrl, combineUrl } from './url.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -342,8 +343,8 @@ test('each URL function declares the arguments it pops, in both spellings', ()=>
         UrlIs: 8 });
     for (const [name, bytes] of Object.entries(expected))
     {
-        assert.equal(fns[`${name}A`].argBytes, bytes, `${name}A`);
-        assert.equal(fns[`${name}W`].argBytes, bytes, `${name}W`);
+        assert.equal(argBytesOf(fns[`${name}A`]), bytes, `${name}A`);
+        assert.equal(argBytesOf(fns[`${name}W`]), bytes, `${name}W`);
     }
 });
 

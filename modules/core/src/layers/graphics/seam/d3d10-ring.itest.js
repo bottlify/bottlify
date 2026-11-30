@@ -58,6 +58,7 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** D3D11_SDK_VERSION. */
 const D3D11_SDK_VERSION = 7;
@@ -349,13 +350,13 @@ function machine(guestCode, worker, eleven = false){
             const entry = handlers.get(eip - 1);
             assert.ok(entry, `${call.method} stopped at 0x${eip.toString(16)}, no trap`);
             const esp = host.readReg32('esp');
-            const words = entry.fn.argBytes >>> 2;
+            const words = argBytesOf(entry.fn) >>> 2;
             const args = Array.from({ length: words }, (unused, i)=>readU32(esp + 4 + 4 * i));
             const answer = entry.fn.handler(args);
             assert.ok(typeof answer?.then !== 'function', `${entry.name} answers at once`);
             traps.push(entry.name.replace(/^.*::/, ''));
             host.writeReg32('eax', (answer ?? 0) >>> 0);
-            host.writeReg32('esp', esp + 4 + entry.fn.argBytes);
+            host.writeReg32('esp', esp + 4 + argBytesOf(entry.fn));
             host.writeReg32('eip', readU32(esp));
         }
         assert.equal(host.readReg32('esp'), STACK, `${call.method} popped what it was handed`);

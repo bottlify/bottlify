@@ -5,6 +5,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * netapi32's NetBIOS, tapi32 and SensApi -- the libraries a program links to
@@ -52,15 +53,13 @@ const LINEERR_INVALPOINTER = 0x80000035;
 export function createNetbiosFunctions(host){
     return {
         /**
-         * UCHAR Netbios(PNCB pncb)
-         *
          * NCBENUM lists the adapters: a LANA_ENUM whose count is 0. Every
          * other command names an adapter, and none is there. The answer goes
          * into the NCB's return and completion codes as well, which is where
          * a caller polling an asynchronous command reads it.
          */
         Netbios: {
-            argBytes: 4,
+            sig: 'UCHAR Netbios(PNCB pncb)',
             /** @param {number[]} args */
             handler: ([ncb])=>{
                 const { guest } = host;
@@ -105,12 +104,9 @@ export function createTelephonyFunctions(host){
     });
 
     return {
-        /**
-         * LONG lineInitialize(LPHLINEAPP lphLineApp, HINSTANCE hInstance,
-         *   LINECALLBACK lpfnCallback, LPCSTR lpszAppName, LPDWORD lpdwNumDevs)
-         */
         lineInitialize: {
-            argBytes: 20,
+            sig: 'LONG lineInitialize(LPHLINEAPP lphLineApp, HINSTANCE hInstance, '
+                + 'LINECALLBACK lpfnCallback, LPCSTR lpszAppName, LPDWORD lpdwNumDevs)',
             /** @param {number[]} args */
             handler: ([out, , , , count])=>{
                 if (!out || !count)
@@ -125,26 +121,37 @@ export function createTelephonyFunctions(host){
                 return 0;
             },
         },
-        /** LONG lineShutdown(HLINEAPP hLineApp) */
         lineShutdown: {
-            argBytes: 4,
+            sig: 'LONG lineShutdown(HLINEAPP hLineApp)',
             /** @param {number[]} args */
             handler: ([app])=>apps.delete(app >>> 0) ? 0 : LINEERR_INVALAPPHANDLE,
         },
-        /** LONG lineNegotiateAPIVersion(hLineApp, dwDeviceID, dwAPILowVersion, dwAPIHighVersion, lpdwAPIVersion, lpExtensionID) */
-        lineNegotiateAPIVersion: device(24),
-        /** LONG lineGetDevCaps(hLineApp, dwDeviceID, dwAPIVersion, dwExtVersion, lpLineDevCaps) */
-        lineGetDevCaps: device(20),
-        /** LONG lineOpen(hLineApp, dwDeviceID, lphLine, dwAPIVersion, dwExtVersion, dwCallbackInstance, dwPrivileges, dwMediaModes, lpCallParams) */
-        lineOpen: device(36),
-        /** LONG lineClose(HLINE hLine) -- no line was ever opened. */
-        lineClose: refuse(4, LINEERR_INVALLINEHANDLE),
-        /** LONG lineMakeCall(hLine, lphCall, lpszDestAddress, dwCountryCode, lpCallParams) */
-        lineMakeCall: refuse(20, LINEERR_INVALLINEHANDLE),
-        /** LONG lineGetID(hLine, dwAddressID, hCall, dwSelect, lpDeviceID, lpszDeviceClass) */
-        lineGetID: refuse(24, LINEERR_INVALLINEHANDLE),
-        /** LONG lineAnswer(HCALL hCall, LPCSTR lpsUserUserInfo, DWORD dwSize) */
-        lineAnswer: refuse(12, LINEERR_INVALCALLHANDLE),
+        lineNegotiateAPIVersion: signed(
+            'LONG lineNegotiateAPIVersion(hLineApp, dwDeviceID, '
+                + 'dwAPILowVersion, dwAPIHighVersion, lpdwAPIVersion, lpExtensionID)',
+            device(24)),
+        lineGetDevCaps: signed(
+            'LONG lineGetDevCaps(hLineApp, dwDeviceID, dwAPIVersion, '
+                + 'dwExtVersion, lpLineDevCaps)',
+            device(20)),
+        lineOpen: signed(
+            'LONG lineOpen(hLineApp, dwDeviceID, lphLine, dwAPIVersion, '
+                + 'dwExtVersion, dwCallbackInstance, dwPrivileges, dwMediaModes, lpCallParams)',
+            device(36)),
+        /** No line was ever opened. */
+        lineClose: signed('LONG lineClose(HLINE hLine)', refuse(4, LINEERR_INVALLINEHANDLE)),
+        lineMakeCall: signed(
+            'LONG lineMakeCall(hLine, lphCall, lpszDestAddress, '
+                + 'dwCountryCode, lpCallParams)',
+            refuse(20, LINEERR_INVALLINEHANDLE)),
+        lineGetID: signed(
+            'LONG lineGetID(hLine, dwAddressID, hCall, dwSelect, lpDeviceID, '
+                + 'lpszDeviceClass)',
+            refuse(24, LINEERR_INVALLINEHANDLE)),
+        lineAnswer: signed(
+            'LONG lineAnswer(HCALL hCall, LPCSTR lpsUserUserInfo, '
+                + 'DWORD dwSize)',
+            refuse(12, LINEERR_INVALCALLHANDLE)),
     };
 }
 
@@ -155,10 +162,15 @@ export function createTelephonyFunctions(host){
  */
 export function createSessionNotificationFunctions(){
     return {
-        /** BOOL WTSRegisterSessionNotification(HWND hWnd, DWORD dwFlags) */
-        WTSRegisterSessionNotification: { argBytes: 8, handler: ()=>1 },
-        /** BOOL WTSUnRegisterSessionNotification(HWND hWnd) */
-        WTSUnRegisterSessionNotification: { argBytes: 4, handler: ()=>1 },
+        WTSRegisterSessionNotification: {
+            sig: 'BOOL WTSRegisterSessionNotification(HWND hWnd, '
+                + 'DWORD dwFlags)',
+            handler: ()=>1,
+        },
+        WTSUnRegisterSessionNotification: {
+            sig: 'BOOL WTSUnRegisterSessionNotification(HWND hWnd)',
+            handler: ()=>1,
+        },
     };
 }
 
@@ -166,13 +178,11 @@ export function createSessionNotificationFunctions(){
 export function createSensFunctions(host){
     return {
         /**
-         * BOOL IsNetworkAlive(LPDWORD lpdwFlags)
-         *
          * FALSE with a last error of 0 is the documented answer for "no
          * connectivity", as opposed to a failure to find out.
          */
         IsNetworkAlive: {
-            argBytes: 4,
+            sig: 'BOOL IsNetworkAlive(LPDWORD lpdwFlags)',
             handler: ()=>{
                 host.setLastError?.(0);
                 return 0;

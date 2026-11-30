@@ -24,6 +24,7 @@
 import { createRefusals } from '../common/refusal.js';
 import { applyCommSettings, DCB_SIZE, parseCommString, TIMEOUTS_SIZE } from './comm-dcb.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_INVALID_FUNCTION = 1;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -138,13 +139,23 @@ export function createCommFunctions(host){
     });
     const builders = [
         /** BOOL BuildCommDCBA(LPCSTR lpDef, LPDCB lpDCB) */
-        ['BuildCommDCBA', buildDcb(false, false)],
+        ['BuildCommDCBA', signed(
+            'BOOL BuildCommDCBA(LPCSTR lpDef, LPDCB lpDCB)',
+            buildDcb(false, false))],
         /** BOOL BuildCommDCBW(LPCWSTR lpDef, LPDCB lpDCB) */
-        ['BuildCommDCBW', buildDcb(true, false)],
+        ['BuildCommDCBW', signed(
+            'BOOL BuildCommDCBW(LPCSTR lpDef, LPDCB lpDCB)',
+            buildDcb(true, false))],
         /** BOOL BuildCommDCBAndTimeoutsA(LPCSTR, LPDCB, LPCOMMTIMEOUTS) */
-        ['BuildCommDCBAndTimeoutsA', buildDcb(false, true)],
+        ['BuildCommDCBAndTimeoutsA', signed(
+            'BOOL BuildCommDCBAndTimeoutsA(LPCSTR, LPDCB, '
+                + 'LPCOMMTIMEOUTS)',
+            buildDcb(false, true))],
         /** BOOL BuildCommDCBAndTimeoutsW(LPCWSTR, LPDCB, LPCOMMTIMEOUTS) */
-        ['BuildCommDCBAndTimeoutsW', buildDcb(true, true)],
+        ['BuildCommDCBAndTimeoutsW', signed(
+            'BOOL BuildCommDCBAndTimeoutsW(LPCSTR, LPDCB, '
+                + 'LPCOMMTIMEOUTS)',
+            buildDcb(true, true))],
     ];
 
     const handled = Object.entries(SERIAL_CALLS).map(([name, argBytes])=>{

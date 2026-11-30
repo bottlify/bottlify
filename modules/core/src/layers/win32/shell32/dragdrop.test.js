@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
 import { CLSID_DRAG_DROP_HELPER, registerDragDropHelperClass } from './dragdrop.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const IID_IDROP_TARGET_HELPER = '{4657278B-411B-11D2-839A-00C04FD918D0}';
 const IID_IDRAG_SOURCE_HELPER = '{DE5BF786-477A-11D2-839D-00C04FD918D0}';
@@ -20,7 +21,7 @@ test('one helper object is the drop target\'s and both drag sources\' helper', a
     assert.ok(object);
     const target = object.queryInterface(IID_IDROP_TARGET_HELPER);
     assert.deepEqual(target.methods.slice(3).map((/** @type {any} */ method)=>
-        [method.name, method.argBytes]), [['DragEnter', 20], ['DragLeave', 4],
+        [method.name, argBytesOf(method, { method: true })]), [['DragEnter', 20], ['DragLeave', 4],
         ['DragOver', 12], ['Drop', 16], ['Show', 8]]);
     for (const method of target.methods.slice(3))
     {

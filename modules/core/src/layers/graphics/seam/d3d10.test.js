@@ -66,6 +66,7 @@ import { PCI_VENDOR_IDS } from './adapter.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { REFRESH_HZ, displayModes } from '../../win32/user32/display.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_NOTIMPL = 0x80004001;
 
@@ -1276,7 +1277,7 @@ test('D3D10CompileShader compiles, and a compile that fails says why in the erro
         const good = 'float4 c; float4 main() : SV_Target { return c * 2; }';
         const args = [h.box.placeString(good), good.length, 0, 0, 0,
             h.box.placeString('main'), h.box.placeString('ps_4_0'), 0, outs, outs + 4];
-        assert.equal(h.d3d10.D3D10CompileShader.argBytes, 40);
+        assert.equal(argBytesOf(h.d3d10.D3D10CompileShader), 40);
         assert.equal(await h.d3d10.D3D10CompileShader.handler(args) >>> 0, 0);
         const code = blobBytes(h, h.box.memory.readU32(outs));
         assert.equal(String.fromCharCode(...code.subarray(0, 4)), 'DXBC');
@@ -1291,17 +1292,17 @@ test('D3D10CompileShader compiles, and a compile that fails says why in the erro
         assert.match(text, /memory\(1,\d+\): error X3004: undeclared identifier 'undefined_thing'/);
         assert.ok(h.divergences.some(line=>line.includes('D3D10CompileShader')));
 
-        assert.equal(h.d3d10.D3D10DisassembleShader.argBytes, 20);
+        assert.equal(argBytesOf(h.d3d10.D3D10DisassembleShader), 20);
         assert.equal(h.d3d10.D3D10DisassembleShader.handler([0, 0, 0, 0, outs]) >>> 0, E_NOTIMPL);
         // An effect or a pool without a device is D3DERR_INVALIDCALL, with the
         // out pointer cleared.
         const effectAt = h.box.place([0xdeadbeef]);
-        assert.equal(h.d3d10.D3D10CreateEffectFromMemory.argBytes, 24);
+        assert.equal(argBytesOf(h.d3d10.D3D10CreateEffectFromMemory), 24);
         assert.equal(h.d3d10.D3D10CreateEffectFromMemory.handler([0, 0, 0, 0, 0, effectAt])
             >>> 0, 0x8876086c);
         assert.equal(h.box.memory.readU32(effectAt), 0);
         h.box.memory.writeU32(effectAt, 0xdeadbeef);
-        assert.equal(h.d3d10.D3D10CreateEffectPoolFromMemory.argBytes, 20);
+        assert.equal(argBytesOf(h.d3d10.D3D10CreateEffectPoolFromMemory), 20);
         assert.equal(h.d3d10.D3D10CreateEffectPoolFromMemory.handler([0, 0, 0, 0, effectAt])
             >>> 0, 0x8876086c);
         assert.equal(h.box.memory.readU32(effectAt), 0);
@@ -1326,7 +1327,7 @@ test('D3D10CompileEffectFromMemory compiles an effect D3D10CreateEffectFromMemor
         ].join('\n');
         const compile = (/** @type {string} */ text)=>h.d3d10.D3D10CompileEffectFromMemory
             .handler([h.box.placeString(text), text.length, 0, 0, 0, 0, 0, outs, outs + 4]);
-        assert.equal(h.d3d10.D3D10CompileEffectFromMemory.argBytes, 36);
+        assert.equal(argBytesOf(h.d3d10.D3D10CompileEffectFromMemory), 36);
         assert.equal(await compile(source) >>> 0, S_OK);
         assert.equal(h.box.memory.readU32(outs + 4), 0, 'no messages, no error blob');
         const code = blobBytes(h, h.box.memory.readU32(outs));
@@ -1366,8 +1367,8 @@ test('D3DCompile: model 4 and 5 containers, model 2 and 3 tokens, macros, and re
         const h = seamed();
         const compiler = h.seam.libraries['D3DCompiler_43.dll'];
         assert.equal(h.seam.libraries['D3DCOMPILER_47.dll'], compiler);
-        assert.equal(compiler.D3DCompile.argBytes, 44);
-        assert.equal(compiler.D3DCompile2.argBytes, 56);
+        assert.equal(argBytesOf(compiler.D3DCompile), 44);
+        assert.equal(argBytesOf(compiler.D3DCompile2), 56);
         const outs = h.box.place([0, 0]);
         /** @param {string} source @param {string} profile @param {number} [defines] */
         const compile = async(source, profile, defines = 0)=>{
@@ -1554,8 +1555,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
 test('the entry points of D3D10.dll that are not compiles take their arguments', ()=>{
     const h = seamed();
-    assert.equal(h.d3d10.D3D10DisassembleEffect.argBytes, 12);
-    assert.equal(h.d3d10.D3D10PreprocessShader.argBytes, 28);
+    assert.equal(argBytesOf(h.d3d10.D3D10DisassembleEffect), 12);
+    assert.equal(argBytesOf(h.d3d10.D3D10PreprocessShader), 28);
     /** @type {Record<string, any>} */
     const entries = h.d3d10;
     /** @type {[string, number][]} */
@@ -1566,7 +1567,7 @@ test('the entry points of D3D10.dll that are not compiles take their arguments',
         ['D3D10GetGeometryShaderProfile', 4]];
     for (const [entry, bytes] of arities)
     {
-        assert.equal(entries[entry].argBytes, bytes, entry);
+        assert.equal(argBytesOf(entries[entry]), bytes, entry);
     }
 });
 
@@ -1605,8 +1606,8 @@ test('d3d10_1.dll makes an ID3D10Device1 at 10.0, and forwards the rest to d3d10
     // After Wine's d3d10_1 test_create_device and test_create_blend_state.
     const h = seamed();
     const library = /** @type {Record<string, any>} */ (h.seam.libraries['D3D10_1.dll']);
-    assert.equal(library.D3D10CreateDevice1.argBytes, 28);
-    assert.equal(library.D3D10CreateDeviceAndSwapChain1.argBytes, 36);
+    assert.equal(argBytesOf(library.D3D10CreateDevice1), 28);
+    assert.equal(argBytesOf(library.D3D10CreateDeviceAndSwapChain1), 36);
     assert.equal(library.D3D10CreateDevice, undefined, 'its own creates, not 10.0\'s');
     assert.equal(library.D3D10CreateBlob, h.d3d10.D3D10CreateBlob, 'forwarded');
     assert.equal(library.D3D10CreateStateBlock, h.d3d10.D3D10CreateStateBlock);
@@ -1756,7 +1757,7 @@ test('a state block is made from a mask in guest memory and captures through its
         ['D3D10StateBlockMaskGetSetting', 12], ['D3D10StateBlockMaskIntersect', 12],
         ['D3D10StateBlockMaskUnion', 12]]))
     {
-        assert.equal(entries[name].argBytes, bytes, name);
+        assert.equal(argBytesOf(entries[name]), bytes, name);
     }
 });
 

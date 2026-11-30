@@ -33,6 +33,7 @@ import {
     SHIFT_JIS, jisToShiftJis, shiftJisToJis, toHiragana, toKatakana, isKatakana, toFullWidth,
     toHalfWidth, jisLevel,
 } from './kana.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -162,18 +163,21 @@ export function createWideFunctions(host){
     });
 
     const wide = {
-        /** size_t wcslen(const wchar_t *) -- in the guest */
-        wcslen: { ...guestEntry(inGuest.wcslen, COMPILED.wcslen, host) },
+        /** In the guest */
+        wcslen: {
+            sig: 'size_t wcslen(const wchar_t *)',
+            ...guestEntry(inGuest.wcslen, COMPILED.wcslen, host),
+        },
 
-        /** wchar_t *wcscpy(wchar_t *dest, const wchar_t *src) -- in the guest */
-        wcscpy: { ...guestEntry(inGuest.wcscpy, COMPILED.wcscpy, host), returns: 'pointer' },
+        /** In the guest */
+        wcscpy: {
+            sig: 'wchar_t * wcscpy(wchar_t *dest, const wchar_t *src)',
+            ...guestEntry(inGuest.wcscpy, COMPILED.wcscpy, host),
+        },
 
-        /** wchar_t *wcsncpy(wchar_t *dest, const wchar_t *src, size_t count) */
         wcsncpy: {
-            returns: 'pointer',
+            sig: 'wchar_t *wcsncpy(wchar_t *dest, const wchar_t *src, size_t count)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 const length = count >>> 0;
@@ -186,17 +190,14 @@ export function createWideFunctions(host){
         },
 
         /**
-         * size_t wcsxfrm(wchar_t *destination, const wchar_t *source, size_t count)
-         *
          * strxfrm over wide strings: under the C locale a string is its own
          * key, as much of it and its terminator as `count` characters hold,
          * its length whatever fits. No source, or no destination for a count,
          * is INT_MAX and EINVAL.
          */
         wcsxfrm: {
+            sig: 'size_t wcsxfrm(wchar_t *destination, const wchar_t *source, size_t count)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 const room = count >>> 0;
@@ -216,15 +217,12 @@ export function createWideFunctions(host){
 
         ...host.allocate ? {
             /**
-             * wchar_t *_wcsdup(const wchar_t *text)
-             *
              * On the heap the caller frees it from; no string duplicates to
              * null, errno untouched.
              */
             _wcsdup: {
-                returns: 'pointer',
+                sig: 'wchar_t *_wcsdup(const wchar_t *text)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([text])=>{
                     if (wholeAddress(text) === 0)
@@ -243,41 +241,61 @@ export function createWideFunctions(host){
             },
         } : {},
 
-        /** wchar_t *wcscat(wchar_t *dest, const wchar_t *src) -- in the guest */
-        wcscat: { ...guestEntry(inGuest.wcscat, COMPILED.wcscat, host), returns: 'pointer' },
+        /** In the guest */
+        wcscat: {
+            sig: 'wchar_t * wcscat(wchar_t *dest, const wchar_t *src)',
+            ...guestEntry(inGuest.wcscat, COMPILED.wcscat, host),
+        },
 
-        /** wchar_t *wcsncat(wchar_t *dest, const wchar_t *src, size_t count) -- in the guest */
-        wcsncat: { ...guestEntry(inGuest.wcsncat, COMPILED.wcsncat, host), returns: 'pointer' },
+        /** In the guest */
+        wcsncat: {
+            sig: 'wchar_t * wcsncat(wchar_t *dest, const wchar_t *src, size_t count)',
+            ...guestEntry(inGuest.wcsncat, COMPILED.wcsncat, host),
+        },
 
-        /** int wcscmp(const wchar_t *, const wchar_t *) -- in the guest */
-        wcscmp: guestEntry(inGuest.wcscmp, COMPILED.wcscmp, host),
+        /** In the guest */
+        wcscmp: signed(
+            'int wcscmp(const wchar_t *, const wchar_t *)',
+            guestEntry(inGuest.wcscmp, COMPILED.wcscmp, host)),
 
-        /** int wcsncmp(const wchar_t *, const wchar_t *, size_t) -- in the guest */
-        wcsncmp: guestEntry(inGuest.wcsncmp, COMPILED.wcsncmp, host),
+        /** In the guest */
+        wcsncmp: signed(
+            'int wcsncmp(const wchar_t *, const wchar_t *, size_t)',
+            guestEntry(inGuest.wcsncmp, COMPILED.wcsncmp, host)),
 
-        /** int _wcsicmp(const wchar_t *, const wchar_t *) -- in the guest, ASCII folded */
-        _wcsicmp: guestEntry(inGuest._wcsicmp, COMPILED._wcsicmp, host),
+        /** In the guest, ASCII folded */
+        _wcsicmp: signed(
+            'int _wcsicmp(const wchar_t *, const wchar_t *)',
+            guestEntry(inGuest._wcsicmp, COMPILED._wcsicmp, host)),
 
-        /** wchar_t *wcschr(const wchar_t *, wchar_t) -- in the guest */
-        wcschr: { ...guestEntry(inGuest.wcschr, COMPILED.wcschr, host), returns: 'pointer' },
+        /** In the guest */
+        wcschr: {
+            sig: 'wchar_t * wcschr(const wchar_t *, wchar_t)',
+            ...guestEntry(inGuest.wcschr, COMPILED.wcschr, host),
+        },
 
-        /** wchar_t *wcsrchr(const wchar_t *, wchar_t) -- in the guest */
-        wcsrchr: { ...guestEntry(inGuest.wcsrchr, COMPILED.wcsrchr, host), returns: 'pointer' },
+        /** In the guest */
+        wcsrchr: {
+            sig: 'wchar_t * wcsrchr(const wchar_t *, wchar_t)',
+            ...guestEntry(inGuest.wcsrchr, COMPILED.wcsrchr, host),
+        },
 
-        /** int _wcsnicmp(const wchar_t *left, const wchar_t *right, size_t count) -- in the guest, ASCII folded */
-        _wcsnicmp: guestEntry(inGuest._wcsnicmp, COMPILED._wcsnicmp, host),
+        /** In the guest, ASCII folded */
+        _wcsnicmp: signed(
+            'int _wcsnicmp(const wchar_t *left, const wchar_t *right, '
+                + 'size_t count)',
+            guestEntry(inGuest._wcsnicmp, COMPILED._wcsnicmp, host)),
 
-        /** wchar_t *_wcslwr(wchar_t *text) -- ASCII lowered in place, as the C locale has it */
-        _wcslwr: { ...foldInPlace(LOWER), returns: 'pointer' },
+        /** ASCII lowered in place, as the C locale has it */
+        _wcslwr: { sig: 'wchar_t * _wcslwr(wchar_t *text)', ...foldInPlace(LOWER) },
 
-        /** wchar_t *_wcsupr(wchar_t *text) -- ASCII raised in place */
-        _wcsupr: { ...foldInPlace(UPPER), returns: 'pointer' },
+        /** ASCII raised in place */
+        _wcsupr: { sig: 'wchar_t * _wcsupr(wchar_t *text)', ...foldInPlace(UPPER) },
 
-        /** wchar_t *_wcsrev(wchar_t *text) -- the units reversed in place, as `_strrev` reverses bytes */
+        /** The units reversed in place, as `_strrev` reverses bytes */
         _wcsrev: {
-            returns: 'pointer',
+            sig: 'wchar_t *_wcsrev(wchar_t *text)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([string])=>{
                 putUnits(string, guest.wstr(string, MAX_WIDE * 2).split('').reverse().join(''),
@@ -287,15 +305,12 @@ export function createWideFunctions(host){
         },
 
         /**
-         * wchar_t *wcstok(wchar_t *text, const wchar_t *delimiters)
-         *
          * strtok over units: a terminator written over the delimiter that
          * ends each token, and null for the text carries on from there.
          */
         wcstok: {
-            returns: 'pointer',
+            sig: 'wchar_t *wcstok(wchar_t *text, const wchar_t *delimiters)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([string, delimiters])=>{
                 if (wholeAddress(string) !== 0)
@@ -337,29 +352,38 @@ export function createWideFunctions(host){
             },
         },
 
-        /** size_t wcsspn(const wchar_t *text, const wchar_t *accept) -- in the guest */
-        wcsspn: { ...guestEntry(inGuest.wcsspn, COMPILED.wcsspn, host) },
+        /** In the guest */
+        wcsspn: {
+            sig: 'size_t wcsspn(const wchar_t *text, const wchar_t *accept)',
+            ...guestEntry(inGuest.wcsspn, COMPILED.wcsspn, host),
+        },
 
-        /** size_t wcscspn(const wchar_t *text, const wchar_t *reject) -- in the guest */
-        wcscspn: { ...guestEntry(inGuest.wcscspn, COMPILED.wcscspn, host) },
+        /** In the guest */
+        wcscspn: {
+            sig: 'size_t wcscspn(const wchar_t *text, const wchar_t *reject)',
+            ...guestEntry(inGuest.wcscspn, COMPILED.wcscspn, host),
+        },
 
-        /** wchar_t *wcspbrk(const wchar_t *text, const wchar_t *accept) -- in the guest */
-        wcspbrk: { ...guestEntry(inGuest.wcspbrk, COMPILED.wcspbrk, host), returns: 'pointer' },
+        /** In the guest */
+        wcspbrk: {
+            sig: 'wchar_t * wcspbrk(const wchar_t *text, const wchar_t *accept)',
+            ...guestEntry(inGuest.wcspbrk, COMPILED.wcspbrk, host),
+        },
 
-        /** wchar_t *wcsstr(const wchar_t *, const wchar_t *) -- in the guest */
-        wcsstr: { ...guestEntry(inGuest.wcsstr, COMPILED.wcsstr, host), returns: 'pointer' },
+        /** In the guest */
+        wcsstr: {
+            sig: 'wchar_t * wcsstr(const wchar_t *, const wchar_t *)',
+            ...guestEntry(inGuest.wcsstr, COMPILED.wcsstr, host),
+        },
 
         /**
-         * size_t mbstowcs(wchar_t *dest, const char *src, size_t count)
-         *
          * A null destination means "how many units would this need", which is
          * how a caller sizes the buffer before the call that fills it; no
          * source is -1 and EINVAL.
          */
         mbstowcs: {
+            sig: 'size_t mbstowcs(wchar_t *dest, const char *src, size_t count)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 if (wholeAddress(source) === 0)
@@ -382,17 +406,14 @@ export function createWideFunctions(host){
         },
 
         /**
-         * size_t wcstombs(char *dest, const wchar_t *src, size_t count)
-         *
          * A byte for each character it converts -- all of them with no
          * destination, which asks how many bytes that is -- and -1 with
          * EILSEQ, nothing written, when one of those has no byte in the C
          * locale, as wctomb refuses it.
          */
         wcstombs: {
+            sig: 'size_t wcstombs(char *dest, const wchar_t *src, size_t count)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 const text = guest.wstr(source, MAX_WIDE * 2);
@@ -415,14 +436,12 @@ export function createWideFunctions(host){
         },
 
         /**
-         * int wctomb(char *dest, wchar_t unit)
-         *
          * One byte for a character to U+00FF; the C locale has none for a
          * character past it, which is -1 and EILSEQ with nothing written.
          */
         wctomb: {
+            sig: 'int wctomb(char *dest, wchar_t unit)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([destination, unit])=>{
                 if (wholeAddress(destination) === 0)
@@ -441,17 +460,14 @@ export function createWideFunctions(host){
         },
 
         /**
-         * size_t mbrtowc(wchar_t *dest, const char *src, size_t count, mbstate_t *state)
-         *
          * mbtowc with a state, which the C locale never needs, a byte being a
          * character: 1 for a character, 0 for the terminator, (size_t)-2 when
          * the count holds no byte at all. No string is the call that resets
          * the state, and answers 0.
          */
         mbrtowc: {
+            sig: 'size_t mbrtowc(wchar_t *dest, const char *src, size_t count, mbstate_t *state)',
             convention: 'cdecl',
-            argBytes: 16,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 if (wholeAddress(source) === 0)
@@ -471,11 +487,9 @@ export function createWideFunctions(host){
             },
         },
 
-        /** size_t mbrlen(const char *src, size_t count, mbstate_t *state) */
         mbrlen: {
+            sig: 'size_t mbrlen(const char *src, size_t count, mbstate_t *state)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([source, count])=>{
                 if (wholeAddress(source) === 0)
@@ -491,15 +505,13 @@ export function createWideFunctions(host){
         },
 
         /**
-         * size_t wcrtomb(char *dest, wchar_t unit, mbstate_t *state)
-         *
          * wctomb with a state: one byte for a character to U+00FF, (size_t)-1
          * and EILSEQ for one past it. No destination is the reset, which is
          * the terminator's one byte.
          */
         wcrtomb: {
+            sig: 'size_t wcrtomb(char *dest, wchar_t unit, mbstate_t *state)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([destination, unit])=>{
                 if (wholeAddress(destination) === 0)
@@ -517,17 +529,15 @@ export function createWideFunctions(host){
         },
 
         /**
-         * size_t mbsrtowcs(wchar_t *dest, const char **src, size_t count, mbstate_t *state)
-         *
          * mbstowcs through the caller's pointer, which it moves: past the last
          * character converted when the count ran out, to null when the
          * terminator was reached -- and converted, into a destination there.
          * No destination counts the whole string and moves nothing.
          */
         mbsrtowcs: {
+            sig: 'size_t mbsrtowcs(wchar_t *dest, const char **src, size_t count, '
+                + 'mbstate_t *state)',
             convention: 'cdecl',
-            argBytes: 16,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, from, count])=>{
                 const source = guest.ptr(from);
@@ -546,16 +556,14 @@ export function createWideFunctions(host){
         },
 
         /**
-         * size_t wcsrtombs(char *dest, const wchar_t **src, size_t count, mbstate_t *state)
-         *
          * wcstombs through the caller's pointer, moved as mbsrtowcs moves it;
          * a character with no byte is (size_t)-1 and EILSEQ, the pointer left
          * at it.
          */
         wcsrtombs: {
+            sig: 'size_t wcsrtombs(char *dest, const wchar_t **src, size_t count, '
+                + 'mbstate_t *state)',
             convention: 'cdecl',
-            argBytes: 16,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, from, count])=>{
                 const source = guest.ptr(from);
@@ -584,11 +592,9 @@ export function createWideFunctions(host){
             },
         },
 
-        /** int mbtowc(wchar_t *dest, const char *src, size_t count) */
         mbtowc: {
+            sig: 'int mbtowc(wchar_t *dest, const char *src, size_t count)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 if (wholeAddress(source) === 0 || (count >>> 0) === 0)
@@ -643,14 +649,12 @@ export function createWideClassificationFunctions(){
             .map(name=>[name, inGuestEntry(name)])),
 
         /**
-         * int iswctype(wint_t c, wctype_t type)
-         *
          * The bits of `type` that `c` has: what each classifier above asks
          * with its own mask.
          */
         iswctype: {
+            sig: 'int iswctype(wint_t c, wctype_t type)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([code, type])=>wideClassOf(code & 0xffff) & type & 0xffff,
         },
@@ -740,7 +744,7 @@ export function createMultiByteFunctions(narrow, host){
         return {
             ...returns ? { returns } : {},
             convention: 'cdecl',
-            argBytes: twin?.argBytes ?? 8,
+            argBytes: twin ? argBytesOf(twin) : 8,
             /** @param {number[]} args */
             handler: args=>(page.doubleByte() || !twin ? handler(args) : twin.handler(args)),
         };
@@ -791,50 +795,109 @@ export function createMultiByteFunctions(narrow, host){
         _mbsnbicmp: guestCoded('_mbsnbicmp', '_mbsnicmp'),
         _mbsnbcpy: guestCoded('_mbsnbcpy', '_mbsncpy'),
 
-        _mbspbrk: byPage('_mbspbrk', 'strpbrk', 'pointer'),
-        _mbsspn: byPage('_mbsspn', 'strspn'),
-        _mbscspn: byPage('_mbscspn', 'strcspn'),
-        _mbsncat: byPage('_mbsncat', 'strncat', 'pointer'),
-        _mbsnbcat: byPage('_mbsnbcat', 'strncat', 'pointer'),
-        _mbsrev: byPage('_mbsrev', '_strrev', 'pointer'),
+        _mbspbrk: signed(
+            'unsigned char * _mbspbrk(const unsigned char *string, '
+                + 'const unsigned char *set)',
+            byPage('_mbspbrk', 'strpbrk', 'pointer')),
+        _mbsspn: signed(
+            'size_t _mbsspn(const unsigned char *string, '
+                + 'const unsigned char *set)',
+            byPage('_mbsspn', 'strspn')),
+        _mbscspn: signed(
+            'size_t _mbscspn(const unsigned char *string, '
+                + 'const unsigned char *set)',
+            byPage('_mbscspn', 'strcspn')),
+        _mbsncat: signed(
+            'unsigned char * _mbsncat(unsigned char *dest, '
+                + 'const unsigned char *src, size_t count)',
+            byPage('_mbsncat', 'strncat', 'pointer')),
+        _mbsnbcat: signed(
+            'unsigned char * _mbsnbcat(unsigned char *dest, '
+                + 'const unsigned char *src, size_t count)',
+            byPage('_mbsnbcat', 'strncat', 'pointer')),
+        _mbsrev: signed(
+            'unsigned char * _mbsrev(unsigned char *string)',
+            byPage('_mbsrev', '_strrev', 'pointer')),
 
-        _mbsspnp: onHost('_mbsspnp', 8, 'pointer'),
-        _mbstok: onHost('_mbstok', 8, 'pointer'),
-        _mbsninc: onHost('_mbsninc', 8, 'pointer'),
-        _mbsnextc: onHost('_mbsnextc', 4),
-        _mbccpy: onHost('_mbccpy', 8),
+        _mbsspnp: signed(
+            'unsigned char * _mbsspnp(const unsigned char *string, '
+                + 'const unsigned char *set)',
+            onHost('_mbsspnp', 8, 'pointer')),
+        _mbstok: signed(
+            'unsigned char * _mbstok(unsigned char *string, '
+                + 'const unsigned char *delimiters)',
+            onHost('_mbstok', 8, 'pointer')),
+        _mbsninc: signed(
+            'unsigned char * _mbsninc(const unsigned char *string, size_t count)',
+            onHost('_mbsninc', 8, 'pointer')),
+        _mbsnextc: signed(
+            'unsigned int _mbsnextc(const unsigned char *string)',
+            onHost('_mbsnextc', 4)),
+        _mbccpy: signed(
+            'void _mbccpy(unsigned char *dest, const unsigned char *src)',
+            onHost('_mbccpy', 8)),
         _ismbbtrail: onHost('_ismbbtrail', 4),
-        _ismbslead: onHost('_ismbslead', 8),
-        _ismbstrail: onHost('_ismbstrail', 8),
+        _ismbslead: signed(
+            'int _ismbslead(const unsigned char *start, '
+                + 'const unsigned char *at)',
+            onHost('_ismbslead', 8)),
+        _ismbstrail: signed(
+            'int _ismbstrail(const unsigned char *start, '
+                + 'const unsigned char *at)',
+            onHost('_ismbstrail', 8)),
         _mbbtype: onHost('_mbbtype', 8),
-        _mbsbtype: onHost('_mbsbtype', 8),
+        _mbsbtype: signed(
+            'int _mbsbtype(const unsigned char *string, size_t index)',
+            onHost('_mbsbtype', 8)),
         _ismbclegal: onHost('_ismbclegal', 4),
-        _mbsnlen: onHost('_mbsnlen', 8),
-        _mbccpy_s: onHost('_mbccpy_s', 16),
-        _mbscpy_s: onHost('_mbscpy_s', 12),
-        _mbscat_s: onHost('_mbscat_s', 12),
-        _mbsnbcpy_s: onHost('_mbsnbcpy_s', 16),
-        _mbsnbcat_s: onHost('_mbsnbcat_s', 16),
-        _mbsupr_s: onHost('_mbsupr_s', 8),
-        _mbslwr_s: onHost('_mbslwr_s', 8),
+        _mbsnlen: signed(
+            'size_t _mbsnlen(const unsigned char *string, size_t max)',
+            onHost('_mbsnlen', 8)),
+        _mbccpy_s: signed(
+            'errno_t _mbccpy_s(unsigned char *dest, size_t size, int *copied, '
+                + 'const unsigned char *src)',
+            onHost('_mbccpy_s', 16)),
+        _mbscpy_s: signed(
+            'errno_t _mbscpy_s(unsigned char *dest, size_t size, '
+                + 'const unsigned char *src)',
+            onHost('_mbscpy_s', 12)),
+        _mbscat_s: signed(
+            'errno_t _mbscat_s(unsigned char *dest, size_t size, '
+                + 'const unsigned char *src)',
+            onHost('_mbscat_s', 12)),
+        _mbsnbcpy_s: signed(
+            'errno_t _mbsnbcpy_s(unsigned char *dest, size_t size, '
+                + 'const unsigned char *src, size_t count)',
+            onHost('_mbsnbcpy_s', 16)),
+        _mbsnbcat_s: signed(
+            'errno_t _mbsnbcat_s(unsigned char *dest, size_t size, '
+                + 'const unsigned char *src, size_t count)',
+            onHost('_mbsnbcat_s', 16)),
+        _mbsupr_s: signed(
+            'errno_t _mbsupr_s(unsigned char *string, size_t size)',
+            onHost('_mbsupr_s', 8)),
+        _mbslwr_s: signed(
+            'errno_t _mbslwr_s(unsigned char *string, size_t size)',
+            onHost('_mbslwr_s', 8)),
         // The `_l` forms take a locale, and the C locale is the only one a
         // program can hold here: each is its plain form.
         _mbsnextc_l: onHost('_mbsnextc', 8),
         _mbscmp_l: { ...guestCoded('_mbscmp'), argBytes: 12 },
 
         /**
-         * unsigned int _mbcjistojms/_mbcjmstojis/_mbctohira/_mbctokata/_mbbtombc/_mbctombb(
-         *     unsigned int c)
-         *
          * The Japanese conversions and tests (kana.js): under any page but
          * 932 a conversion is its argument and a test is false.
          */
-        _mbcjistojms: underShiftJis(jisToShiftJis),
-        _mbcjmstojis: underShiftJis(shiftJisToJis),
-        _mbctohira: underShiftJis(toHiragana),
-        _mbctokata: underShiftJis(toKatakana),
-        _mbbtombc: underShiftJis(toFullWidth),
-        _mbctombb: underShiftJis(toHalfWidth),
+        _mbcjistojms: signed(
+            'unsigned int _mbcjistojms(unsigned int c)',
+            underShiftJis(jisToShiftJis)),
+        _mbcjmstojis: signed(
+            'unsigned int _mbcjmstojis(unsigned int c)',
+            underShiftJis(shiftJisToJis)),
+        _mbctohira: signed('unsigned int _mbctohira(unsigned int c)', underShiftJis(toHiragana)),
+        _mbctokata: signed('unsigned int _mbctokata(unsigned int c)', underShiftJis(toKatakana)),
+        _mbbtombc: signed('unsigned int _mbbtombc(unsigned int c)', underShiftJis(toFullWidth)),
+        _mbctombb: signed('unsigned int _mbctombb(unsigned int c)', underShiftJis(toHalfWidth)),
         _ismbckata: underShiftJis(c=>(isKatakana(c) ? 1 : 0), 0),
         _ismbchira: underShiftJis(c=>(c >= 0x829f && c <= 0x82f1 ? 1 : 0), 0),
         _ismbcl0: underShiftJis(c=>(jisLevel(c) === 0 ? 1 : 0), 0),
@@ -842,16 +905,13 @@ export function createMultiByteFunctions(narrow, host){
         _ismbcl2: underShiftJis(c=>(jisLevel(c) === 2 ? 1 : 0), 0),
 
         /**
-         * int mblen(const char *text, size_t count) / size_t _mbstrlen(const char *text)
-         *
          * By the locale rather than the multibyte code page, and the C locale
          * is a byte a character: one byte for a character, none for the
          * terminator or no string, -1 when the count holds nothing.
          */
         mblen: {
+            sig: 'int mblen(const char *text, size_t count)',
             convention: 'cdecl',
-            argBytes: 8,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([text, count])=>{
                 if (wholeAddress(text) === 0)
@@ -868,8 +928,6 @@ export function createMultiByteFunctions(narrow, host){
         ...narrow.strlen ? { _mbstrlen: narrow.strlen } : {},
 
         /**
-         * int _setmbcp(int codepage)
-         *
          * Zero once the page is selected -- by number, or as `_MB_CP_ANSI`,
          * `_MB_CP_OEM`, `_MB_CP_LOCALE` (the C locale's is the ANSI page) or
          * `_MB_CP_SBCS`; a page Windows does not have is -1 and EINVAL, and
@@ -877,8 +935,8 @@ export function createMultiByteFunctions(narrow, host){
          * not move.
          */
         _setmbcp: {
+            sig: 'int _setmbcp(int codepage)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([codepage])=>{
                 if (!page.select(codepage))
@@ -891,10 +949,10 @@ export function createMultiByteFunctions(narrow, host){
             },
         },
 
-        /** int _getmbcp(void): 0 for the single-byte page a program starts in. */
+        /** 0 for the single-byte page a program starts in. */
         _getmbcp: {
+            sig: 'int _getmbcp(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>page.page(),
         },
 

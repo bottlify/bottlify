@@ -12,6 +12,7 @@ import { createRegistryService } from './registry-service.js';
 import { HKEY_LOCAL_MACHINE, createHive } from './registry.js';
 import { SERVICE_BY_NAME, createServiceFunctions } from './services.js';
 import { createTokenFunctions } from './tokens.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -96,8 +97,8 @@ function setup(){
 
 test('a directory that had none set has the NTFS DACL: full control, inheritable', ()=>{
     const { bytes, fns, dword, narrow, clearOuts } = setup();
-    assert.equal(fns.GetNamedSecurityInfoA.argBytes, 32);
-    assert.equal(fns.GetNamedSecurityInfoW.argBytes, 32);
+    assert.equal(argBytesOf(fns.GetNamedSecurityInfoA), 32);
+    assert.equal(argBytesOf(fns.GetNamedSecurityInfoW), 32);
 
     clearOuts();
     assert.equal(fns.GetNamedSecurityInfoA.handler([narrow('C:\\WINDOWS'), SE_FILE_OBJECT,
@@ -241,8 +242,8 @@ test('setting a file\'s security keeps it for the run; a key\'s is accepted and 
         // not there is ERROR_FILE_NOT_FOUND, with the last error untouched --
         // this table has no way to touch it.
         const { bytes, fns, dword, narrow, wide } = setup();
-        assert.equal(fns.SetNamedSecurityInfoA.argBytes, 28);
-        assert.equal(fns.SetNamedSecurityInfoW.argBytes, 28);
+        assert.equal(argBytesOf(fns.SetNamedSecurityInfoA), 28);
+        assert.equal(argBytesOf(fns.SetNamedSecurityInfoW), 28);
         const ACL_AT = PART;
         bytes.set([2, 0, 8, 0, 0, 0, 0, 0], ACL_AT);
 
@@ -304,7 +305,7 @@ test('DecryptFile: a file that is there is in the clear already; one that is not
     const errors = [];
     const answered = createNamedSecurityFunctions({ ...host,
         setLastError: code=>errors.push(code) });
-    assert.equal(fns.DecryptFileW.argBytes, 8);
+    assert.equal(argBytesOf(fns.DecryptFileW), 8);
     assert.equal(answered.DecryptFileW.handler([wide('C:\\WINDOWS\\win.ini'), 0]), 1);
     assert.equal(answered.DecryptFileA.handler([narrow('C:\\WINDOWS\\win.ini'), 0]), 1);
     assert.deepEqual(errors, [], 'nothing said of a success');

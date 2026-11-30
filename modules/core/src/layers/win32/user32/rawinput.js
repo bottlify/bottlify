@@ -16,6 +16,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const WM_INPUT = 0x00ff;
 const WM_KEYDOWN = 0x0100;
@@ -380,14 +381,12 @@ export function createRawInput({ host, isWindow, focus, foreground }){
 
     const table = {
         /**
-         * BOOL RegisterRawInputDevices(PCRAWINPUTDEVICE pRawInputDevices,
-         *   UINT uiNumDevices, UINT cbSize)
-         *
          * A registration replaces the one its collection had, RIDEV_REMOVE
          * takes it away and must name no window, and a sink must name one.
          */
         RegisterRawInputDevices: {
-            argBytes: 12,
+            sig: 'BOOL RegisterRawInputDevices(PCRAWINPUTDEVICE pRawInputDevices, '
+                + 'UINT uiNumDevices, UINT cbSize)',
             /** @param {number[]} args */
             handler: ([array, count, size])=>{
                 if (wholeAddress(array) === 0 || (count >>> 0) === 0
@@ -401,14 +400,12 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         },
 
         /**
-         * UINT GetRegisteredRawInputDevices(PRAWINPUTDEVICE pRawInputDevices,
-         *   PUINT puiNumDevices, UINT cbSize)
-         *
          * The registrations, ordered by page and usage: a null buffer is told
          * how many there are, a buffer too small is told so and how many.
          */
         GetRegisteredRawInputDevices: {
-            argBytes: 12,
+            sig: 'UINT GetRegisteredRawInputDevices(PRAWINPUTDEVICE pRawInputDevices, '
+                + 'PUINT puiNumDevices, UINT cbSize)',
             /** @param {number[]} args */
             handler: ([array, countAt, size])=>{
                 if (wholeAddress(countAt) === 0 || (size >>> 0) !== RAWINPUTDEVICE_SIZE)
@@ -440,14 +437,12 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         },
 
         /**
-         * UINT GetRawInputDeviceList(PRAWINPUTDEVICELIST pRawInputDeviceList,
-         *   PUINT puiNumDevices, UINT cbSize)
-         *
          * The mouse and the keyboard: a null list is told how many, a list
          * too small is told so and how many.
          */
         GetRawInputDeviceList: {
-            argBytes: 12,
+            sig: 'UINT GetRawInputDeviceList(PRAWINPUTDEVICELIST pRawInputDeviceList, '
+                + 'PUINT puiNumDevices, UINT cbSize)',
             /** @param {number[]} args */
             handler: ([list, countAt, size])=>{
                 if (wholeAddress(countAt) === 0 || (size >>> 0) !== RAWINPUTDEVICELIST_SIZE)
@@ -480,32 +475,34 @@ export function createRawInput({ host, isWindow, focus, foreground }){
          * keyboard has none of. A null buffer is told the size; one too
          * small is told it and answered -1.
          */
-        GetRawInputDeviceInfoA: deviceInfo(false),
-        GetRawInputDeviceInfoW: deviceInfo(true),
+        GetRawInputDeviceInfoA: signed(
+            'UINT GetRawInputDeviceInfoA(HANDLE hDevice, '
+                + 'UINT uiCommand, LPVOID pData, PUINT pcbSize)',
+            deviceInfo(false)),
+        GetRawInputDeviceInfoW: signed(
+            'UINT GetRawInputDeviceInfoW(HANDLE hDevice, '
+                + 'UINT uiCommand, LPVOID pData, PUINT pcbSize)',
+            deviceInfo(true)),
 
         /**
-         * LRESULT DefRawInputProc(PRAWINPUT *paRawInput, INT nInput, UINT cbSizeHeader)
-         *
          * Nothing to do with the reports: 0, or -1 for a header size that is
          * not a RAWINPUTHEADER's; the last error is left alone (input.c
          * test_DefRawInputProc).
          */
         DefRawInputProc: {
-            argBytes: 12,
+            sig: 'LRESULT DefRawInputProc(PRAWINPUT *paRawInput, INT nInput, UINT cbSizeHeader)',
             /** @param {number[]} args */
             handler: ([, , headerSize])=>((headerSize >>> 0) === RAWINPUTHEADER_SIZE ? 0 : FAILED),
         },
 
         /**
-         * UINT GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader)
-         *
          * The reports whose WM_INPUT are still queued, taken off the queue
          * in the order they came and laid end to end as many as fit; a null
          * buffer is told the size of the first. One that does not fit even
          * alone is ERROR_INSUFFICIENT_BUFFER, with the size it needs.
          */
         GetRawInputBuffer: {
-            argBytes: 12,
+            sig: 'UINT GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader)',
             /** @param {number[]} args */
             handler: ([data, sizeAt, headerSize])=>{
                 if (wholeAddress(sizeAt) === 0 || (headerSize >>> 0) !== RAWINPUTHEADER_SIZE)
@@ -552,14 +549,12 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         },
 
         /**
-         * UINT GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
-         *   PUINT pcbSize, UINT cbSizeHeader)
-         *
          * The report a WM_INPUT's lParam names, whole or its header alone; a
          * null buffer is told the size the report needs.
          */
         GetRawInputData: {
-            argBytes: 20,
+            sig: 'UINT GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, '
+                + 'PUINT pcbSize, UINT cbSizeHeader)',
             /** @param {number[]} args */
             handler: ([handle, command, data, sizeAt, headerSize])=>{
                 const bytes = reports.get(handle >>> 0);

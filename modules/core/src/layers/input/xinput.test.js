@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createXInput } from './xinput.js';
+import { argBytesOf } from '../../system/signature.js';
 
 const ERROR_BAD_ARGUMENTS = 160;
 const ERROR_DEVICE_NOT_CONNECTED = 1167;
@@ -23,7 +24,7 @@ const OTHER = 0x2000;
 function call(dll, name, args){
     const entry = createXInput().libraries[dll]?.[name];
     assert.ok(entry, `${dll} exports ${name}`);
-    assert.equal(entry.argBytes, args.length * 4, `${name} is stdcall over ${args.length}`);
+    assert.equal(argBytesOf(entry), args.length * 4, `${name} is stdcall over ${args.length}`);
     return entry.handler(args);
 }
 
@@ -133,7 +134,7 @@ test('arguments are checked before the slot is, as Wine\'s xinput.c shows', ()=>
 test('XInputEnable takes one argument and is remembered, for whoever measures', ()=>{
     const xinput = createXInput();
     const enable = xinput.libraries['XINPUT1_4.dll'].XInputEnable;
-    assert.equal(enable.argBytes, 4);
+    assert.equal(argBytesOf(enable), 4);
     enable.handler([0]);
     xinput.libraries['XINPUT1_4.dll'].XInputGetState.handler([0, OUT]);
     assert.deepEqual(xinput.diagnostics(), { asked: 1, enabled: false });

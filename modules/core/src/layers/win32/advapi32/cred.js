@@ -271,13 +271,11 @@ export function createCredFunctions(host){
 
     return {
         /**
-         * BOOL CredWriteA(PCREDENTIALA Credential, DWORD Flags)
-         *
          * Kept under its target and type, over one already there. A domain
          * credential names the account it logs on as.
          */
         CredWriteA: {
-            argBytes: 8,
+            sig: 'BOOL CredWriteA(PCREDENTIALA Credential, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([credential])=>{
                 if (wholeAddress(credential) === 0)
@@ -324,9 +322,9 @@ export function createCredFunctions(host){
             },
         },
 
-        /** BOOL CredReadA(LPCSTR TargetName, DWORD Type, DWORD Flags, PCREDENTIALA *Credential) */
         CredReadA: {
-            argBytes: 16,
+            sig: 'BOOL CredReadA(LPCSTR TargetName, DWORD Type, DWORD Flags, '
+                + 'PCREDENTIALA *Credential)',
             /** @param {number[]} args */
             handler: ([targetName, type, flags, out])=>{
                 if (!validType(type >>> 0) || wholeAddress(targetName) === 0
@@ -348,9 +346,8 @@ export function createCredFunctions(host){
             },
         },
 
-        /** BOOL CredDeleteA(LPCSTR TargetName, DWORD Type, DWORD Flags) */
         CredDeleteA: {
-            argBytes: 12,
+            sig: 'BOOL CredDeleteA(LPCSTR TargetName, DWORD Type, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([targetName, type, flags])=>{
                 if (!validType(type >>> 0) || wholeAddress(targetName) === 0)
@@ -372,14 +369,12 @@ export function createCredFunctions(host){
         },
 
         /**
-         * BOOL CredEnumerateA(LPCSTR Filter, DWORD Flags, DWORD *Count,
-         *   PCREDENTIALA **Credentials)
-         *
          * Every credential, or those whose target the filter names -- a
          * prefix and a star; none is ERROR_NOT_FOUND.
          */
         CredEnumerateA: {
-            argBytes: 16,
+            sig: 'BOOL CredEnumerateA(LPCSTR Filter, DWORD Flags, DWORD *Count, '
+                + 'PCREDENTIALA **Credentials)',
             /** @param {number[]} args */
             handler: ([filterName, flags, count, out])=>{
                 if (wholeAddress(count) === 0 || wholeAddress(out) === 0)
@@ -403,14 +398,12 @@ export function createCredFunctions(host){
         },
 
         /**
-         * BOOL CredReadDomainCredentialsA(PCREDENTIAL_TARGET_INFORMATIONA TargetInfo,
-         *   DWORD Flags, DWORD *Count, PCREDENTIALA **Credentials)
-         *
          * The domain credentials for the target, its NetBIOS or its DNS
          * server name; the count and list are cleared before the search.
          */
         CredReadDomainCredentialsA: {
-            argBytes: 16,
+            sig: 'BOOL CredReadDomainCredentialsA(PCREDENTIAL_TARGET_INFORMATIONA TargetInfo, '
+                + 'DWORD Flags, DWORD *Count, PCREDENTIALA **Credentials)',
             /** @param {number[]} args */
             handler: ([info, flags, count, out])=>{
                 if (wholeAddress(info) === 0 || wholeAddress(count) === 0
@@ -441,9 +434,8 @@ export function createCredFunctions(host){
             },
         },
 
-        /** VOID CredFree(PVOID Buffer) */
         CredFree: {
-            argBytes: 4,
+            sig: 'VOID CredFree(PVOID Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 if (wholeAddress(buffer) !== 0)
@@ -455,13 +447,11 @@ export function createCredFunctions(host){
         },
 
         /**
-         * BOOL CredGetSessionTypes(DWORD MaximumPersistCount, LPDWORD MaximumPersist)
-         *
          * The session, for every type kept: what a program saves lasts as
          * long as the run does. The first entry, which names no type, is none.
          */
         CredGetSessionTypes: {
-            argBytes: 8,
+            sig: 'BOOL CredGetSessionTypes(DWORD MaximumPersistCount, LPDWORD MaximumPersist)',
             /** @param {number[]} args */
             handler: ([count, out])=>{
                 if (wholeAddress(out) === 0)
@@ -478,14 +468,12 @@ export function createCredFunctions(host){
         },
 
         /**
-         * BOOL CredMarshalCredentialA(CRED_MARSHAL_TYPE, PVOID Credential,
-         *   LPSTR *MarshaledCredential)
-         *
          * A certificate is its hash; a user name is its length in bytes and
          * its UTF-16. The text is a block for CredFree.
          */
         CredMarshalCredentialA: {
-            argBytes: 12,
+            sig: 'BOOL CredMarshalCredentialA(CRED_MARSHAL_TYPE, PVOID Credential, '
+                + 'LPSTR *MarshaledCredential)',
             /** @param {number[]} args */
             handler: ([kind, credential, out])=>{
                 if (wholeAddress(credential) === 0 || wholeAddress(out) === 0)
@@ -526,14 +514,12 @@ export function createCredFunctions(host){
         },
 
         /**
-         * BOOL CredUnmarshalCredentialA(LPCSTR MarshaledCredential,
-         *   PCRED_MARSHAL_TYPE CredType, PVOID *Credential)
-         *
          * The kind is answered whenever the text names one, even when the
          * rest is not well formed and the call fails.
          */
         CredUnmarshalCredentialA: {
-            argBytes: 12,
+            sig: 'BOOL CredUnmarshalCredentialA(LPCSTR MarshaledCredential, '
+                + 'PCRED_MARSHAL_TYPE CredType, PVOID *Credential)',
             /** @param {number[]} args */
             handler: ([marshaled, kindOut, out])=>{
                 if (wholeAddress(marshaled) === 0 || wholeAddress(kindOut) === 0
@@ -569,9 +555,8 @@ export function createCredFunctions(host){
             },
         },
 
-        /** BOOL CredIsMarshaledCredentialA(LPCSTR MarshaledCredential) */
         CredIsMarshaledCredentialA: {
-            argBytes: 4,
+            sig: 'BOOL CredIsMarshaledCredentialA(LPCSTR MarshaledCredential)',
             /** @param {number[]} args */
             handler: ([marshaled])=>{
                 const read = unmarshal(guest.optionalText(marshaled, false, 0x8000) ?? '');

@@ -18,6 +18,7 @@ import { createOpengl } from './exports.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const DATA = 0x2000;
 
@@ -69,7 +70,7 @@ function logged(){
             return root;
         },
     });
-    const table = /** @type {Record<string, { argBytes: number, handler: Function }>} */ (
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         opengl.table);
     const hdc = 0x900d;
     assert.equal(table.wglSetPixelFormat.handler([hdc, 1, 0]), 1);
@@ -89,7 +90,7 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
     for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS))
     {
         assert.ok(table[name], `${name} is an export`);
-        assert.equal(table[name].argBytes, entry.args * 4, `${name} pops what its record holds`);
+        assert.equal(argBytesOf(table[name]), entry.args * 4, `${name} pops what its record holds`);
         // A parameter vector is tried with a parameter of each size it takes,
         // and data counted in bytes with a count that is not whole dwords --
         // and, where the pointer may be null, with none.

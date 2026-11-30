@@ -271,7 +271,7 @@ function setup(){
             }
         },
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (fns));
 
     const pump = async()=>{

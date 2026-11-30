@@ -277,11 +277,9 @@ export function createThreadPumps(host, prefix){
 
         const pump = createComObject(IID_ID3DX_THREAD_PUMP, {
             interfaces: [{ id: IID_ID3DX_THREAD_PUMP, methods: [
-                /**
-                 * HRESULT AddWorkItem(ID3DX10DataLoader*, ID3DX10DataProcessor*,
-                 *     HRESULT *pHResult, void **ppDeviceObject)
-                 */
-                { name: 'AddWorkItem', argBytes: 20, invoke: (self, args)=>{
+                { sig: 'HRESULT AddWorkItem(ID3DX10DataLoader*, ID3DX10DataProcessor*, '
+                      + 'HRESULT *pHResult, void **ppDeviceObject)',
+                name: 'AddWorkItem', invoke: (self, args)=>{
                     void self;
                     const [loader, processor, result, object] = args;
                     if (loader === 0 || processor === 0)
@@ -300,37 +298,39 @@ export function createThreadPumps(host, prefix){
                     startLoading();
                     return S_OK;
                 } },
-                /** UINT GetWorkItemCount() */
-                { name: 'GetWorkItemCount', argBytes: 4, invoke: ()=>items.size },
-                /** HRESULT WaitForAllItems(): the device stage done here as work reaches it. */
-                { name: 'WaitForAllItems', argBytes: 4, invoke: async()=>{
-                    const thread = host.currentThread?.();
-                    for (;;)
-                    {
-                        await deviceWork(Infinity, thread);
-                        if (items.size === 0)
+                { sig: 'UINT GetWorkItemCount()', name: 'GetWorkItemCount',
+                    invoke: ()=>items.size },
+                /** The device stage done here as work reaches it. */
+                { sig: 'HRESULT WaitForAllItems()',
+                    name: 'WaitForAllItems', invoke: async()=>{
+                        const thread = host.currentThread?.();
+                        for (;;)
                         {
-                            return S_OK;
+                            await deviceWork(Infinity, thread);
+                            if (items.size === 0)
+                            {
+                                return S_OK;
+                            }
+                            if (device.length === 0)
+                            {
+                                await change();
+                            }
                         }
-                        if (device.length === 0)
-                        {
-                            await change();
-                        }
-                    }
-                } },
-                /** HRESULT ProcessDeviceWorkItems(UINT iWorkItemCount) */
-                { name: 'ProcessDeviceWorkItems', argBytes: 8, invoke: async(self, [count])=>{
-                    void self;
-                    await deviceWork(count >>> 0, host.currentThread?.());
-                    return S_OK;
-                } },
-                /** HRESULT PurgeAllItems() */
-                { name: 'PurgeAllItems', argBytes: 4, invoke: async()=>{
-                    await purge(host.currentThread?.());
-                    return S_OK;
-                } },
-                /** HRESULT GetQueueStatus(UINT *pIoQueue, UINT *pProcessQueue, UINT *pDeviceQueue) */
-                { name: 'GetQueueStatus', argBytes: 16, invoke: (self, [io, process, made])=>{
+                    } },
+                { sig: 'HRESULT ProcessDeviceWorkItems(UINT iWorkItemCount)',
+                    name: 'ProcessDeviceWorkItems', invoke: async(self, [count])=>{
+                        void self;
+                        await deviceWork(count >>> 0, host.currentThread?.());
+                        return S_OK;
+                    } },
+                { sig: 'HRESULT PurgeAllItems()',
+                    name: 'PurgeAllItems', invoke: async()=>{
+                        await purge(host.currentThread?.());
+                        return S_OK;
+                    } },
+                { sig: 'HRESULT GetQueueStatus(UINT *pIoQueue, UINT *pProcessQueue, '
+                      + 'UINT *pDeviceQueue)',
+                name: 'GetQueueStatus', invoke: (self, [io, process, made])=>{
                     void self;
                     for (const [at, count] of [[io, loading.length],
                         [process, processing.length], [made, device.length]])
@@ -354,13 +354,12 @@ export function createThreadPumps(host, prefix){
 
     return {
         /**
-         * HRESULT D3DX10CreateThreadPump(UINT cIoThreads, UINT cProcThreads,
-         *     ID3DX10ThreadPump **ppThreadPump), and D3DX 11's
-         *
-         * A count of 0 is D3DX's choice: one IO thread, two processing threads.
+         * D3DX 10's and D3DX 11's. A count of 0 is D3DX's choice: one IO thread, two
+         * processing threads.
          */
         [`${prefix}CreateThreadPump`]: {
-            argBytes: 12,
+            sig: 'HRESULT D3DX10CreateThreadPump(UINT cIoThreads, UINT cProcThreads, '
+                + 'ID3DX10ThreadPump **ppThreadPump)',
             /** @param {number[]} args */
             handler: ([ioThreads, processThreads, out])=>{
                 if ((ioThreads >>> 0) >= THREADS_REFUSED

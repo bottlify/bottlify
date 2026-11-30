@@ -36,6 +36,7 @@ import {
 import { x65599Step } from '../../../system/hash.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** Codes and statuses these calls answer with. */
 const ERROR_FILE_NOT_FOUND = 2;
@@ -1850,9 +1851,8 @@ export function createActivationContexts(host){
 
     /** The ntdll calls these are the kernel32 ones' bodies of. */
     const natives = {
-        /** NTSTATUS RtlActivateActivationContext(ULONG flags, HANDLE, ULONG_PTR *cookie) */
         RtlActivateActivationContext: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlActivateActivationContext(ULONG flags, HANDLE, ULONG_PTR *cookie)',
             /** @param {number[]} args */
             handler: ([, handle, cookie])=>{
                 const made = activate(handle >>> 0);
@@ -1864,9 +1864,8 @@ export function createActivationContexts(host){
                 return STATUS_SUCCESS;
             },
         },
-        /** NTSTATUS RtlActivateActivationContextEx(ULONG, TEB *, HANDLE, ULONG_PTR *) */
         RtlActivateActivationContextEx: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlActivateActivationContextEx(ULONG, TEB *, HANDLE, ULONG_PTR *)',
             /** @param {number[]} args */
             handler: ([, , handle, cookie])=>{
                 const made = activate(handle >>> 0);
@@ -1878,9 +1877,8 @@ export function createActivationContexts(host){
                 return STATUS_SUCCESS;
             },
         },
-        /** void RtlDeactivateActivationContext(ULONG flags, ULONG_PTR cookie) */
         RtlDeactivateActivationContext: {
-            argBytes: 8,
+            sig: 'void RtlDeactivateActivationContext(ULONG flags, ULONG_PTR cookie)',
             /** @param {number[]} args */
             handler: ([, cookie])=>{
                 deactivate(cookie >>> 0);
@@ -1918,9 +1916,9 @@ export function createActivationContexts(host){
                 deactivate(frame);
                 return frame;
             }),
-        /** void RtlFreeThreadActivationContextStack(void): every frame of the thread's gone. */
+        /** Every frame of the thread's gone. */
         RtlFreeThreadActivationContextStack: {
-            argBytes: 0,
+            sig: 'void RtlFreeThreadActivationContextStack(void)',
             handler: ()=>{
                 const stack = stackOf(false);
                 let frame = stack === 0 ? 0 : guest.u32(stack);
@@ -1938,66 +1936,56 @@ export function createActivationContexts(host){
             },
         },
         /**
-         * NTSTATUS RtlFindActivationContextSectionString(ULONG flags, const GUID *,
-         *     ULONG section, const UNICODE_STRING *, ACTCTX_SECTION_KEYED_DATA *)
-         *
          * Unlike kernel32's, a null data block is allowed: the answer is
          * then only whether the key is there.
          */
         RtlFindActivationContextSectionString: {
-            argBytes: 20,
+            sig: 'NTSTATUS RtlFindActivationContextSectionString(ULONG flags, const GUID *, '
+                + 'ULONG section, const UNICODE_STRING *, ACTCTX_SECTION_KEYED_DATA *)',
             /** @param {number[]} args */
             handler: ([flags, guid, id, key, data])=>findString(flags >>> 0, wholeAddress(guid),
                 id >>> 0,
                 readUnicodeString(wholeAddress(key)), wholeAddress(data)),
         },
-        /**
-         * NTSTATUS RtlFindActivationContextSectionGuid(ULONG flags, const GUID *,
-         *     ULONG section, const GUID *, ACTCTX_SECTION_KEYED_DATA *)
-         */
         RtlFindActivationContextSectionGuid: {
-            argBytes: 20,
+            sig: 'NTSTATUS RtlFindActivationContextSectionGuid(ULONG flags, const GUID *, '
+                + 'ULONG section, const GUID *, ACTCTX_SECTION_KEYED_DATA *)',
             /** @param {number[]} args */
             handler: ([flags, guid, id, key, data])=>findGuid(flags >>> 0, wholeAddress(guid),
                 id >>> 0,
                 wholeAddress(key), wholeAddress(data)),
         },
-        /** NTSTATUS RtlQueryInformationActiveActivationContext(ULONG, PVOID, SIZE_T, SIZE_T *) */
         RtlQueryInformationActiveActivationContext: {
-            argBytes: 16,
-            sizes: [2],
+            sig: 'NTSTATUS RtlQueryInformationActiveActivationContext(ULONG, PVOID, SIZE_T, '
+                + 'SIZE_T *)',
             /** @param {number[]} args */
             handler: ([kind, buffer, size, written])=>query([QUERY_ACTCTX_FLAG_USE_ACTIVE_ACTCTX, 0,
                 0, kind, buffer, size, written]),
         },
-        /** NTSTATUS RtlQueryInformationActivationContext(ULONG, HANDLE, PVOID, ULONG, PVOID, SIZE_T, SIZE_T *) */
         RtlQueryInformationActivationContext: {
-            argBytes: 28,
-            sizes: [5],
+            sig: 'NTSTATUS RtlQueryInformationActivationContext(ULONG, HANDLE, PVOID, ULONG, '
+                + 'PVOID, SIZE_T, SIZE_T *)',
             /** @param {number[]} args */
             handler: args=>query(args),
         },
-        /** void RtlAddRefActivationContext(HANDLE) */
         RtlAddRefActivationContext: {
-            argBytes: 4,
+            sig: 'void RtlAddRefActivationContext(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 addRef(contextOf(handle));
                 return 0;
             },
         },
-        /** void RtlReleaseActivationContext(HANDLE) */
         RtlReleaseActivationContext: {
-            argBytes: 4,
+            sig: 'void RtlReleaseActivationContext(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 release(contextOf(handle));
                 return 0;
             },
         },
-        /** NTSTATUS RtlGetActiveActivationContext(HANDLE *) */
         RtlGetActiveActivationContext: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlGetActiveActivationContext(HANDLE *)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const active = activeContext();
@@ -2006,9 +1994,8 @@ export function createActivationContexts(host){
                 return STATUS_SUCCESS;
             },
         },
-        /** NTSTATUS RtlZombifyActivationContext(HANDLE) */
         RtlZombifyActivationContext: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlZombifyActivationContext(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>(contextOf(handle) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER),
         },
@@ -2019,13 +2006,11 @@ export function createActivationContexts(host){
         CreateActCtxW: createActCtx(true),
 
         /**
-         * BOOL ActivateActCtx(HANDLE hActCtx, ULONG_PTR *lpCookie)
-         *
          * The context goes on top of the thread's stack; null, the process
          * default, goes there as itself.
          */
         ActivateActCtx: {
-            argBytes: 8,
+            sig: 'BOOL ActivateActCtx(HANDLE hActCtx, ULONG_PTR *lpCookie)',
             /** @param {number[]} args */
             handler: ([handle, cookie])=>{
                 if (wholeAddress(cookie) === 0)
@@ -2043,8 +2028,6 @@ export function createActivationContexts(host){
         },
 
         /**
-         * BOOL DeactivateActCtx(DWORD dwFlags, ULONG_PTR ulCookie)
-         *
          * The innermost frame comes off; one under others only with
          * DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION, the others with
          * it. Windows raises STATUS_SXS_EARLY_DEACTIVATION or
@@ -2053,7 +2036,7 @@ export function createActivationContexts(host){
          * ending on an exception it has no handler for.
          */
         DeactivateActCtx: {
-            argBytes: 8,
+            sig: 'BOOL DeactivateActCtx(DWORD dwFlags, ULONG_PTR ulCookie)',
             /** @param {number[]} args */
             handler: ([flags, cookie])=>{
                 const done = deactivate(cookie >>> 0, undefined,
@@ -2063,9 +2046,9 @@ export function createActivationContexts(host){
             },
         },
 
-        /** BOOL GetCurrentActCtx(HANDLE *lphActCtx): the top of the stack, referenced. */
+        /** The top of the stack, referenced. */
         GetCurrentActCtx: {
-            argBytes: 4,
+            sig: 'BOOL GetCurrentActCtx(HANDLE *lphActCtx)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -2079,18 +2062,17 @@ export function createActivationContexts(host){
             },
         },
 
-        /** void AddRefActCtx(HANDLE) */
         AddRefActCtx: {
-            argBytes: 4,
+            sig: 'void AddRefActCtx(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 addRef(contextOf(handle));
                 return 0;
             },
         },
-        /** void ReleaseActCtx(HANDLE): the last reference frees the context. */
+        /** The last reference frees the context. */
         ReleaseActCtx: {
-            argBytes: 4,
+            sig: 'void ReleaseActCtx(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 release(contextOf(handle));
@@ -2099,36 +2081,35 @@ export function createActivationContexts(host){
         },
 
         /**
-         * BOOL ZombifyActCtx(HANDLE hActCtx)
-         *
          * A context of the process keeps answering after it, as Windows'
          * does; null is no context to zombify.
          */
         ZombifyActCtx: {
-            argBytes: 4,
+            sig: 'BOOL ZombifyActCtx(HANDLE hActCtx)',
             /** @param {number[]} args */
             handler: ([handle])=>(contextOf(handle) ? 1 : fail(ERROR_INVALID_PARAMETER)),
         },
 
-        /**
-         * BOOL FindActCtxSectionStringA/W(DWORD dwFlags, const GUID *, ULONG ulSectionId,
-         *     LPCTSTR lpStringToFind, PACTCTX_SECTION_KEYED_DATA ReturnedData)
-         *
-         * The key in the active context, then in the process default.
-         */
-        FindActCtxSectionStringA: findSectionString(address=>host.decodeAnsi(
-            host.encodeAnsi(guest.cstr(address, 0x10000)))),
-        FindActCtxSectionStringW: findSectionString(address=>guest.wstr(address, 0x20000)),
+        /** The key in the active context, then in the process default. */
+        FindActCtxSectionStringA: signed(
+            'BOOL FindActCtxSectionStringA(DWORD dwFlags, '
+                + 'const GUID *, ULONG ulSectionId, LPCTSTR lpStringToFind, '
+                + 'PACTCTX_SECTION_KEYED_DATA ReturnedData)',
+            findSectionString(address=>host.decodeAnsi(
+                host.encodeAnsi(guest.cstr(address, 0x10000))))),
+        FindActCtxSectionStringW: signed(
+            'BOOL FindActCtxSectionStringW(DWORD dwFlags, '
+                + 'const GUID *, ULONG ulSectionId, LPCTSTR lpStringToFind, '
+                + 'PACTCTX_SECTION_KEYED_DATA ReturnedData)',
+            findSectionString(address=>guest.wstr(address, 0x20000))),
 
         /**
-         * BOOL FindActCtxSectionGuid(DWORD dwFlags, const GUID *, ULONG ulSectionId,
-         *     const GUID *lpGuidToFind, PACTCTX_SECTION_KEYED_DATA ReturnedData)
-         *
          * COM classes (by CLSID or the GUID a ProgID points at), interfaces,
          * type libraries and CLR surrogates.
          */
         FindActCtxSectionGuid: {
-            argBytes: 20,
+            sig: 'BOOL FindActCtxSectionGuid(DWORD dwFlags, const GUID *, ULONG ulSectionId, '
+                + 'const GUID *lpGuidToFind, PACTCTX_SECTION_KEYED_DATA ReturnedData)',
             /** @param {number[]} args */
             handler: ([flags, guid, id, key, data])=>{
                 if (wholeAddress(data) === 0 || wholeAddress(key) === 0)
@@ -2146,13 +2127,10 @@ export function createActivationContexts(host){
             },
         },
 
-        /**
-         * BOOL QueryActCtxW(DWORD dwFlags, HANDLE hActCtx, PVOID pvSubInstance,
-         *     ULONG ulInfoClass, PVOID pvBuffer, SIZE_T cbBuffer, SIZE_T *pcbWrittenOrRequired)
-         */
         QueryActCtxW: {
-            argBytes: 28,
-            sizes: [5],
+            sig: 'BOOL QueryActCtxW(DWORD dwFlags, HANDLE hActCtx, PVOID pvSubInstance, '
+                + 'ULONG ulInfoClass, PVOID pvBuffer, SIZE_T cbBuffer, '
+                + 'SIZE_T *pcbWrittenOrRequired)',
             /** @param {number[]} args */
             handler: args=>{
                 const status = query(args);

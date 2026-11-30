@@ -162,30 +162,20 @@ export function createDirectoryNatives(host){
     };
 
     return {
-        /**
-         * NTSTATUS NtCreateDirectoryObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)
-         */
         NtCreateDirectoryObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtCreateDirectoryObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>create(DIRECTORY, out, access, attributes,
                 path=>({ path: path ?? `\\<unnamed directory ${++unnamed}>` })),
         },
 
-        /**
-         * NTSTATUS NtOpenDirectoryObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)
-         */
         NtOpenDirectoryObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenDirectoryObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open(DIRECTORY, out, access, attributes),
         },
 
         /**
-         * NTSTATUS NtQueryDirectoryObject(HANDLE, PVOID Buffer, ULONG Length,
-         *   BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan, PULONG Context,
-         *   PULONG ReturnLength)
-         *
          * The names a directory holds from the context on (from the first
          * where the scan restarts), in the order they were made: an array of
          * DIRECTORY_BASIC_INFORMATION closed by an empty entry, the names and
@@ -196,7 +186,9 @@ export function createDirectoryNatives(host){
          * closing entry's size answered and that entry cleared where it fits.
          */
         NtQueryDirectoryObject: {
-            argBytes: 28,
+            sig: 'NTSTATUS NtQueryDirectoryObject(HANDLE, PVOID Buffer, ULONG Length, '
+                + 'BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan, PULONG Context, '
+                + 'PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, single, restart, context, returned])=>{
                 const kind = kernel.handles.typeOf(handle >>> 0);
@@ -278,14 +270,12 @@ export function createDirectoryNatives(host){
         },
 
         /**
-         * NTSTATUS NtCreateSymbolicLinkObject(PHANDLE, ACCESS_MASK,
-         *   POBJECT_ATTRIBUTES, PUNICODE_STRING LinkTarget)
-         *
          * A link names its target as a path, which is not looked at until a
          * walk goes through it; an empty target is refused.
          */
         NtCreateSymbolicLinkObject: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtCreateSymbolicLinkObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'PUNICODE_STRING LinkTarget)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, target])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(target) === 0)
@@ -302,25 +292,20 @@ export function createDirectoryNatives(host){
             },
         },
 
-        /**
-         * NTSTATUS NtOpenSymbolicLinkObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)
-         */
         NtOpenSymbolicLinkObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenSymbolicLinkObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, access, attributes])=>open(SYMBOLIC_LINK, out, access, attributes),
         },
 
         /**
-         * NTSTATUS NtQuerySymbolicLinkObject(HANDLE, PUNICODE_STRING LinkTarget,
-         *   PULONG ReturnedLength)
-         *
          * The target and its terminator are written where both fit, the
          * string's Length the target's; the length needed is answered either
          * way, and a buffer too small for both leaves the string alone.
          */
         NtQuerySymbolicLinkObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtQuerySymbolicLinkObject(HANDLE, PUNICODE_STRING LinkTarget, '
+                + 'PULONG ReturnedLength)',
             /** @param {number[]} args */
             handler: ([handle, string, returned])=>{
                 const kind = kernel.handles.typeOf(handle >>> 0);

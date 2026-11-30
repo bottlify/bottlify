@@ -14,6 +14,7 @@
 import { Convention } from './conventions.js';
 import { createParking } from './parking.js';
 import { createDispatcher } from './dispatch.js';
+import { shapeOf } from '../../../system/signature.js';
 
 /** Where the stack is: the return address at RSP, the fifth slot at RSP + 0x28. */
 export const LONG_RSP = 0x8000;
@@ -65,7 +66,8 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
  * its spec's argBytes and marshalling, `this` first, the method handed the
  * arguments after it. What the method answers is RAX's low dword.
  *
- * @param {{ argBytes: number, quadwords?: number[], floats?: Record<number, 'f32' | 'f64'>,
+ * @param {{ sig?: string, argBytes?: number, quadwords?: number[], floats?: Record<number, 'f32' |
+ *     'f64'>,
  *     structs?: Record<number, number>, invoke?: (object: any, args: number[]) => any }} method
  * @param {any} object
  * @param {Parameters<typeof longMachine>[0]} machine
@@ -73,11 +75,12 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
  */
 export function callLong(method, object, machine){
     const { dispatcher, r } = longMachine(machine);
+    const declared = shapeOf(method, { method: true });
     dispatcher.register(1, { name: 'X!Method', convention: Convention.STDCALL,
-        argBytes: method.argBytes,
-        ...method.quadwords ? { quadwords: method.quadwords } : {},
-        ...method.floats ? { floats: method.floats } : {},
-        ...method.structs ? { structs: method.structs } : {},
+        argBytes: declared.argBytes,
+        ...declared.quadwords ? { quadwords: declared.quadwords } : {},
+        ...declared.floats ? { floats: declared.floats } : {},
+        ...declared.structs ? { structs: declared.structs } : {},
         /** @param {number[]} args */
         handler: args=>method.invoke?.(object, args.slice(1)) ?? 0 });
     dispatcher.dispatch(1);

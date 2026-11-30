@@ -53,6 +53,7 @@ import { commandObjects as commandObjects9 } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 export const PROGRAM = 0x8000;
 export const STACK = 0x300000;
@@ -565,7 +566,7 @@ export function machine(version, guestCode, options = {}){
                 `${entry.name}: a slot this machine does not read as the bridge does`);
             const rsp = Number(host.readReg64('rsp'));
             assert.equal(rsp % 16, 8, `${entry.name} is reached with RSP as at a call`);
-            const args = Array.from({ length: fn.argBytes >>> 2 }, (unused, i)=>(i < 4
+            const args = Array.from({ length: argBytesOf(fn) >>> 2 }, (unused, i)=>(i < 4
                 ? Number(BigInt.asUintN(32, host.readReg64(LONG_ARGUMENTS[i])))
                 : readU32(rsp + 8 + 32 + 8 * (i - 4))));
             /** @type {any} */
@@ -682,7 +683,7 @@ export function machine(version, guestCode, options = {}){
             const entry = handlers.get(eip - 1);
             assert.ok(entry, `${call.method} stopped at 0x${eip.toString(16)}, no trap`);
             const esp = host.readReg32('esp');
-            const words = entry.fn.argBytes >>> 2;
+            const words = argBytesOf(entry.fn) >>> 2;
             const args = Array.from({ length: words }, (unused, i)=>readU32(esp + 4 + 4 * i));
             /** @type {any} */
             let answer;
@@ -699,7 +700,7 @@ export function machine(version, guestCode, options = {}){
             assert.ok(typeof answer?.then !== 'function', `${entry.name} answers at once`);
             traps.push(entry.name.replace(/^.*::/, ''));
             host.writeReg32('eax', (answer ?? 0) >>> 0);
-            host.writeReg32('esp', esp + 4 + entry.fn.argBytes);
+            host.writeReg32('esp', esp + 4 + argBytesOf(entry.fn));
             host.writeReg32('eip', readU32(esp));
         }
         assert.equal(host.readReg32('esp'), STACK, `${call.method} popped what it was handed`);

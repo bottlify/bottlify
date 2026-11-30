@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSListFunctions } from './slist.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HEADER = 0x100;
 const ITEM1 = 0x200;
@@ -69,7 +70,7 @@ test('a list pushed whole adds its count, and flushing an empty list keeps the d
     assert.equal(depth(), 40);
     assert.equal(fns.InterlockedFlushSList.handler([HEADER]), 0);
     assert.equal(depth(), 40, 'an empty flush changes nothing');
-    assert.deepEqual([fns.InterlockedPushEntrySList.argBytes, pushList.argBytes], [8, 16]);
+    assert.deepEqual([argBytesOf(fns.InterlockedPushEntrySList), argBytesOf(pushList)], [8, 16]);
     assert.equal(bytes[CODE], 0, 'nothing placed for the Ex form');
 });
 
@@ -91,7 +92,7 @@ test('the fastcall push moves ECX and EDX under the return address and jumps to 
     const relative = TRAP - (CODE + 9);
     assert.deepEqual([...bytes.subarray(CODE, CODE + 9)], [0x58, 0x52, 0x51, 0x50, 0xe9,
         relative & 0xff, relative >>> 8 & 0xff, relative >>> 16 & 0xff, relative >>> 24 & 0xff]);
-    assert.equal(trap.argBytes, 16, 'the two registers and the two stack words, all popped');
+    assert.equal(argBytesOf(trap), 16, 'the two registers and the two stack words, all popped');
     fns.InitializeSListHead.handler([HEADER]);
     assert.equal(trap.handler([HEADER, ITEM1, ITEM1, 1]), 0);
     assert.equal(depth(), 1);

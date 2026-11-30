@@ -33,6 +33,7 @@
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { listResources } from '../../loader/internal/resources.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -789,7 +790,10 @@ export function createResourceUpdates(host){
     };
 
     return {
-        GetFileMUIInfo: getFileMuiInfo,
+        GetFileMUIInfo: signed(
+            'BOOL GetFileMUIInfo(DWORD dwFlags, PCWSTR pcwszFilePath, '
+                + 'PFILEMUIINFO pFileMUIInfo, DWORD *pcbFileMUIInfo)',
+            getFileMuiInfo),
 
         /**
          * HANDLE BeginUpdateResourceA/W(LPCSTR pFileName, BOOL bDeleteExistingResources)
@@ -802,10 +806,22 @@ export function createResourceUpdates(host){
          * ERROR_BAD_EXE_FORMAT. An update with no data deletes the resource
          * of that type, name and language.
          */
-        BeginUpdateResourceA: begin(false),
-        BeginUpdateResourceW: begin(true),
-        UpdateResourceA: update(false),
-        UpdateResourceW: update(true),
+        BeginUpdateResourceA: signed(
+            'HANDLE BeginUpdateResourceA(LPCSTR pFileName, '
+                + 'BOOL bDeleteExistingResources)',
+            begin(false)),
+        BeginUpdateResourceW: signed(
+            'HANDLE BeginUpdateResourceW(LPCSTR pFileName, '
+                + 'BOOL bDeleteExistingResources)',
+            begin(true)),
+        UpdateResourceA: signed(
+            'BOOL UpdateResourceA(HANDLE hUpdate, LPCSTR lpType, '
+                + 'LPCSTR lpName, WORD wLanguage, LPVOID lpData, DWORD cb)',
+            update(false)),
+        UpdateResourceW: signed(
+            'BOOL UpdateResourceW(HANDLE hUpdate, LPCSTR lpType, '
+                + 'LPCSTR lpName, WORD wLanguage, LPVOID lpData, DWORD cb)',
+            update(true)),
         EndUpdateResourceA: end,
         EndUpdateResourceW: end,
     };

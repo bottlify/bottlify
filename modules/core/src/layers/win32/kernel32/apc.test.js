@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApcs, WAIT_IO_COMPLETION } from './apc.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const STUB = 0x00100400;
 
@@ -191,7 +192,7 @@ test('QueueUserAPC2 with no flags is QueueUserAPC; a special user APC is a 64-bi
     // Wine's kernel32 sync test_QueueUserAPC, for a 32-bit process.
     const m = machine();
     m.worker.alertable = false;
-    assert.equal(m.apcs.table.QueueUserAPC2.argBytes, 16);
+    assert.equal(argBytesOf(m.apcs.table.QueueUserAPC2), 16);
 
     assert.equal(m.apcs.table.QueueUserAPC2.handler([0x00405000, 0x44, 7, 0]), 1);
     assert.equal(m.apcs.pending(m.worker), 1);
@@ -250,12 +251,12 @@ test('MsgWaitForMultipleObjectsEx reads wait-all, input-available and alertable 
 
 test('every entry pops its own stdcall bytes', ()=>{
     const { apcs } = machine();
-    assert.equal(apcs.table.QueueUserAPC.argBytes, 12);
-    assert.equal(apcs.table.SleepEx.argBytes, 8);
-    assert.equal(apcs.table.WaitForSingleObjectEx.argBytes, 12);
-    assert.equal(apcs.table.WaitForMultipleObjectsEx.argBytes, 20);
-    assert.equal(apcs.table.SignalObjectAndWait.argBytes, 16);
-    assert.equal(apcs.user32.MsgWaitForMultipleObjectsEx.argBytes, 20);
+    assert.equal(argBytesOf(apcs.table.QueueUserAPC), 12);
+    assert.equal(argBytesOf(apcs.table.SleepEx), 8);
+    assert.equal(argBytesOf(apcs.table.WaitForSingleObjectEx), 12);
+    assert.equal(argBytesOf(apcs.table.WaitForMultipleObjectsEx), 20);
+    assert.equal(argBytesOf(apcs.table.SignalObjectAndWait), 16);
+    assert.equal(argBytesOf(apcs.user32.MsgWaitForMultipleObjectsEx), 20);
 });
 
 test('a thread that has ended takes no APC, from either call', ()=>{
@@ -283,7 +284,8 @@ test('NtQueueApcThread hands its routine three arguments, and NtTestAlert runs i
     assert.equal(natives.NtQueueApcThread.handler([0xfffffffe, 0x00406000, 1, 2, 3]), 0);
     assert.equal(await natives.NtTestAlert.handler(), 0);
     assert.deepEqual(m.guest, [{ entry: 0x00406000, args: [1, 2, 3], thread: 'main' }]);
-    assert.deepEqual([natives.NtQueueApcThread.argBytes, natives.NtTestAlert.argBytes], [20, 0]);
+    assert.deepEqual([argBytesOf(natives.NtQueueApcThread), argBytesOf(natives.NtTestAlert)], [20,
+        0]);
 });
 
 test('NtQueueApcThreadEx queues in a user APC reserve object, one APC at a time', async()=>{
@@ -310,6 +312,6 @@ test('NtQueueApcThreadEx queues in a user APC reserve object, one APC at a time'
     assert.equal(ex(m.words.get(0x704) ?? 0), 0xc0000024, 'an I/O completion reserve');
     assert.equal(natives.NtAllocateReserveObject.handler([0x708, 0, 7]), 0xc000000d);
     assert.equal(ex(0), 0, 'none: NtQueueApcThread');
-    assert.deepEqual([natives.NtQueueApcThreadEx.argBytes,
-        natives.NtAllocateReserveObject.argBytes], [24, 12]);
+    assert.deepEqual([argBytesOf(natives.NtQueueApcThreadEx),
+        argBytesOf(natives.NtAllocateReserveObject)], [24, 12]);
 });

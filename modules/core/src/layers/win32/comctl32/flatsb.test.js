@@ -5,13 +5,14 @@
  */
 
 import { test } from 'node:test';
+import { argBytesOf } from '../../../system/signature.js';
 import assert from 'node:assert/strict';
 import { createFlatScrollBarFunctions } from './flatsb.js';
 
 test('flat scroll bars are the standard ones: each call is user32\'s, as it came', ()=>{
     /** @type {[string, number[]][]} */
     const calls = [];
-    const fns = /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */ (
         createFlatScrollBarFunctions({
             user32: name=>({ handler: args=>{
                 calls.push([name, args]);
@@ -30,7 +31,7 @@ test('flat scroll bars are the standard ones: each call is user32\'s, as it came
         ['SetScrollRange', [0x40, 1, 0, 100, 0]],
     ]);
     assert.deepEqual(
-        Object.fromEntries(Object.entries(fns).map(([name, { argBytes }])=>[name, argBytes])),
+        Object.fromEntries(Object.entries(fns).map(([name, spec])=>[name, argBytesOf(spec)])),
         {
             InitializeFlatSB: 4, UninitializeFlatSB: 4, FlatSB_GetScrollProp: 12,
             FlatSB_SetScrollProp: 16, FlatSB_EnableScrollBar: 12, FlatSB_ShowScrollBar: 12,

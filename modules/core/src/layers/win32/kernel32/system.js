@@ -43,6 +43,7 @@ import { HANDLE_STDERR, HANDLE_STDIN } from './console.js';
 import {
     PROCESSOR_CACHES, PROCESSOR_FEATURES, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 /** Error codes this file can produce. */
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
@@ -390,24 +391,24 @@ export function createSystemFunctions(host){
     const lstrCode = (make, makeLong)=>(host.ramTop
         ? {
             /**
-             * @this {{ argBytes: number, handler: Function }}
+             * @this {{ argBytes?: number, sig?: string, handler: Function }}
              * @param {import('../msvcrt/guest-code.js').CodeBuilder} builder
              */
             code(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', argBytes: this.argBytes, handler: this.handler,
+                    convention: 'stdcall', argBytes: argBytesOf(this), handler: this.handler,
                 });
                 const code = make(0, 0, /** @type {number} */ (host.ramTop));
                 builder.jump(code.length - 4, trap);
                 return code;
             },
             /**
-             * @this {{ argBytes: number, handler: Function }}
+             * @this {{ argBytes?: number, sig?: string, handler: Function }}
              * @param {import('../msvcrt/guest-code.js').CodeBuilder} builder
              */
             long(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', argBytes: this.argBytes, handler: this.handler,
+                    convention: 'stdcall', argBytes: argBytesOf(this), handler: this.handler,
                 });
                 const code = makeLong(/** @type {number} */ (host.ramTop));
                 builder.jump(code.length - 4, trap);
@@ -1079,45 +1080,39 @@ export function createSystemFunctions(host){
 
     const table = {
         /**
-         * BOOL IsProcessorFeaturePresent(DWORD ProcessorFeature)
-         *
          * A runtime picks its memcpy and its floating-point paths from these,
          * so a yes for an instruction the emulated processor lacks is a fault
          * later at an address that means nothing.
          */
         IsProcessorFeaturePresent: {
-            argBytes: 4,
+            sig: 'BOOL IsProcessorFeaturePresent(DWORD ProcessorFeature)',
             /** @param {number[]} args */
             handler: ([feature])=>PROCESSOR_FEATURES.get(feature >>> 0) === true ? 1 : 0,
         },
 
-        /** VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo) */
-        GetSystemInfo: systemInfoOf(false),
+        GetSystemInfo: signed(
+            'VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo)',
+            systemInfoOf(false)),
 
         /**
-         * SIZE_T GetLargePageMinimum(void)
-         *
          * Zero: the processor here has no large pages to give, which is how
          * Windows answers where they are not supported, and a program that
          * would use them allocates ordinary pages.
          */
         GetLargePageMinimum: {
-            argBytes: 0,
+            sig: 'SIZE_T GetLargePageMinimum(void)',
             handler: ()=>0,
         },
 
         /**
-         * VOID GetNativeSystemInfo(LPSYSTEM_INFO lpSystemInfo)
-         *
          * What the machine is beneath WOW64; with no WOW64 on a 32-bit
          * system, the same machine GetSystemInfo reports.
          */
-        GetNativeSystemInfo: systemInfoOf(true),
+        GetNativeSystemInfo: signed(
+            'VOID GetNativeSystemInfo(LPSYSTEM_INFO lpSystemInfo)',
+            systemInfoOf(true)),
 
         /**
-         * BOOL QueryIdleProcessorCycleTime(PULONG BufferLength,
-         *                                  PULONG64 ProcessorIdleCycleTime)
-         *
          * A ULONG64 of idle cycles for each processor. Nothing here counts the
          * cycles a processor spends idle -- an executor waiting is not one
          * sleeping -- so each is zero. Without a buffer the call only measures,
@@ -1125,14 +1120,15 @@ export function createSystemFunctions(host){
          * test_processor_idle_cycle_time pins both).
          */
         QueryIdleProcessorCycleTime: {
-            argBytes: 8,
+            sig: 'BOOL QueryIdleProcessorCycleTime(PULONG BufferLength, '
+                + 'PULONG64 ProcessorIdleCycleTime)',
             /** @param {number[]} args */
             handler: ([length, buffer])=>idleCycleTime(wholeAddress(length), wholeAddress(buffer)),
         },
 
-        /** BOOL QueryIdleProcessorCycleTimeEx(USHORT Group, PULONG, PULONG64): group 0 is all. */
+        /** Group 0 is all. */
         QueryIdleProcessorCycleTimeEx: {
-            argBytes: 12,
+            sig: 'BOOL QueryIdleProcessorCycleTimeEx(USHORT Group, PULONG, PULONG64)',
             /** @param {number[]} args */
             handler: ([group, length, buffer])=>((group & 0xffff) !== 0
                 ? (host.setLastError(ERROR_INVALID_PARAMETER), 0)
@@ -1140,9 +1136,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL GetLogicalProcessorInformation(
-         *     PSYSTEM_LOGICAL_PROCESSOR_INFORMATION Buffer, PDWORD ReturnedLength)
-         *
          * The length is the buffer's on the way in and what was written, or
          * what is needed, on the way out: a buffer too small -- none at all is
          * the first of the two calls every caller makes -- fails with
@@ -1151,7 +1144,8 @@ export function createSystemFunctions(host){
          * extended form expect).
          */
         GetLogicalProcessorInformation: {
-            argBytes: 8,
+            sig: 'BOOL GetLogicalProcessorInformation( PSYSTEM_LOGICAL_PROCESSOR_INFORMATION Buffer, '
+                + 'PDWORD ReturnedLength)',
             /** @param {number[]} args */
             handler: ([buffer, returned])=>{
                 if (wholeAddress(returned) === 0)
@@ -1175,14 +1169,12 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP,
-         *     PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Buffer, PDWORD ReturnedLength)
-         *
          * As the plain form, in records of their own sizes, of one relationship
          * or of all (Wine's kernel32 process.c test_GetLogicalProcessorInformationEx).
          */
         GetLogicalProcessorInformationEx: {
-            argBytes: 12,
+            sig: 'BOOL GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP, '
+                + 'PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Buffer, PDWORD ReturnedLength)',
             /** @param {number[]} args */
             handler: ([relation, buffer, returned])=>{
                 const bytes = logicalProcessorsEx(relation >>> 0);
@@ -1206,25 +1198,21 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * DWORD GetCurrentProcessorNumber(void)
-         *
          * The processor the calling thread is running on: the executor that
          * holds it. A program that pins a thread to each processor in turn
          * reads each one's number here, as it reads its APIC id from CPUID.
          */
         GetCurrentProcessorNumber: {
-            argBytes: 0,
+            sig: 'DWORD GetCurrentProcessorNumber(void)',
             handler: ()=>processors.processorOf(host.currentThread()) >>> 0,
         },
 
         /**
-         * VOID GetCurrentProcessorNumberEx(PPROCESSOR_NUMBER ProcNumber)
-         *
          * The same processor as a PROCESSOR_NUMBER: group 0, the only one
          * there is, its number, and the reserved byte zero.
          */
         GetCurrentProcessorNumberEx: {
-            argBytes: 4,
+            sig: 'VOID GetCurrentProcessorNumberEx(PPROCESSOR_NUMBER ProcNumber)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const number = processors.processorOf(host.currentThread()) & 0xff;
@@ -1234,22 +1222,21 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * LONG GetCurrentPackageId(UINT32 *bufferLength, BYTE *buffer)
-         *
          * No process here runs from an app package: APPMODEL_ERROR_NO_PACKAGE,
          * what Windows answers a desktop program, the buffer untouched.
          */
-        GetCurrentPackageId: { argBytes: 8, handler: ()=>APPMODEL_ERROR_NO_PACKAGE },
+        GetCurrentPackageId: {
+            sig: 'LONG GetCurrentPackageId(UINT32 *bufferLength, BYTE *buffer)',
+            handler: ()=>APPMODEL_ERROR_NO_PACKAGE,
+        },
 
         /**
-         * BOOL IsWow64Process(HANDLE hProcess, PBOOL Wow64Process)
-         *
          * Whether the process is a 32-bit one on a 64-bit machine. FALSE for
          * every process of a 32-bit system, and for a 64-bit one; another
          * process is judged by its image's headers.
          */
         IsWow64Process: {
-            argBytes: 8,
+            sig: 'BOOL IsWow64Process(HANDLE hProcess, PBOOL Wow64Process)',
             /** @param {number[]} args */
             handler: ([handle, answer])=>{
                 const current = (handle >>> 0) === CURRENT_PROCESS;
@@ -1275,9 +1262,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL IsWow64Process2(HANDLE hProcess, USHORT *pProcessMachine,
-         *                      USHORT *pNativeMachine)
-         *
          * The process's machine is I386 for a 32-bit process on a 64-bit
          * Windows and IMAGE_FILE_MACHINE_UNKNOWN for one that is not under
          * WOW64; the machine underneath is AMD64 on a 64-bit Windows and the
@@ -1285,7 +1269,8 @@ export function createSystemFunctions(host){
          * judged by its image's headers, as IsWow64Process judges it.
          */
         IsWow64Process2: {
-            argBytes: 12,
+            sig: 'BOOL IsWow64Process2(HANDLE hProcess, USHORT *pProcessMachine, '
+                + 'USHORT *pNativeMachine)',
             /** @param {number[]} args */
             handler: ([handle, machine, native])=>{
                 const current = (handle >>> 0) === CURRENT_PROCESS;
@@ -1319,22 +1304,18 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * UINT GetSystemWow64DirectoryA(LPSTR lpBuffer, UINT uSize)
-         * UINT GetSystemWow64DirectoryW(LPWSTR lpBuffer, UINT uSize)
-         *
          * Exported by a 32-bit Windows, which has no WOW64 directory: always
          * zero, and ERROR_CALL_NOT_IMPLEMENTED -- the documented answer a
          * program takes for "this is not a 64-bit system".
          */
-        /** BOOL Wow64DisableWow64FsRedirection(PVOID *OldValue) */
         Wow64DisableWow64FsRedirection: {
+            sig: 'BOOL Wow64DisableWow64FsRedirection(PVOID *OldValue)',
             ...redirection('disable'),
             // The native forms, over the same answer: on a 32-bit system
             // there is no redirection to turn off (STATUS_NOT_IMPLEMENTED).
             natives: {
-                /** NTSTATUS RtlWow64EnableFsRedirection(BOOLEAN Enable) */
                 RtlWow64EnableFsRedirection: {
-                    argBytes: 4,
+                    sig: 'NTSTATUS RtlWow64EnableFsRedirection(BOOLEAN Enable)',
                     /** @param {number[]} args */
                     handler: ([enable])=>{
                         if (!wow64)
@@ -1345,9 +1326,8 @@ export function createSystemFunctions(host){
                         return STATUS_SUCCESS;
                     },
                 },
-                /** NTSTATUS RtlWow64EnableFsRedirectionEx(ULONG Disable, PULONG OldValue) */
                 RtlWow64EnableFsRedirectionEx: {
-                    argBytes: 8,
+                    sig: 'NTSTATUS RtlWow64EnableFsRedirectionEx(ULONG Disable, PULONG OldValue)',
                     /** @param {number[]} args */
                     handler: ([disable, old])=>{
                         if (!wow64)
@@ -1366,16 +1346,22 @@ export function createSystemFunctions(host){
                 },
             },
         },
-        /** BOOL Wow64RevertWow64FsRedirection(PVOID OldValue) */
-        Wow64RevertWow64FsRedirection: redirection('revert'),
-        /** BOOLEAN Wow64EnableWow64FsRedirection(BOOLEAN Wow64FsEnableRedirection) */
-        Wow64EnableWow64FsRedirection: redirection('enable'),
-        GetSystemWow64DirectoryA: wow64Directory(false),
-        GetSystemWow64DirectoryW: wow64Directory(true),
+        Wow64RevertWow64FsRedirection: signed(
+            'BOOL Wow64RevertWow64FsRedirection(PVOID OldValue)',
+            redirection('revert')),
+        Wow64EnableWow64FsRedirection: signed(
+            'BOOLEAN Wow64EnableWow64FsRedirection(BOOLEAN Wow64FsEnableRedirection)',
+            redirection('enable')),
+        GetSystemWow64DirectoryA: signed(
+            'UINT GetSystemWow64DirectoryA(LPSTR lpBuffer, '
+                + 'UINT uSize)',
+            wow64Directory(false)),
+        GetSystemWow64DirectoryW: signed(
+            'UINT GetSystemWow64DirectoryW(LPWSTR lpBuffer, '
+                + 'UINT uSize)',
+            wow64Directory(true)),
 
         /**
-         * int MulDiv(int nNumber, int nNumerator, int nDenominator)
-         *
          * Rounded rather than truncated, and computed at full width: the whole
          * point of the call is that the product does not fit in 32 bits, so a
          * caller doing it itself would have lost the answer already. The
@@ -1386,17 +1372,14 @@ export function createSystemFunctions(host){
          * `imul`, one `div`.
          */
         MulDiv: {
-            argBytes: 12,
+            sig: 'int MulDiv(int nNumber, int nNumerator, int nDenominator)',
             code: ()=>MULDIV_CODE,
             /** @param {number[]} args */
             handler: ([number, numerator, denominator])=>mulDiv(number, numerator, denominator),
         },
 
-        /**
-         * VOID GetSystemTime(LPSYSTEMTIME lpSystemTime)
-         */
         GetSystemTime: {
-            argBytes: 4,
+            sig: 'VOID GetSystemTime(LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([time])=>{
                 guest.setBytes(wholeAddress(time), nowAsSystemTime());
@@ -1405,15 +1388,13 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * VOID GetLocalTime(LPSYSTEMTIME lpSystemTime)
-         *
          * The same answer as GetSystemTime. There is no time zone here, and
          * inventing an offset would make the two disagree about a clock that has
          * only one source -- a program that computes a duration from one and a
          * timestamp from the other would see time move sideways.
          */
         GetLocalTime: {
-            argBytes: 4,
+            sig: 'VOID GetLocalTime(LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([time])=>{
                 guest.setBytes(wholeAddress(time), nowAsSystemTime());
@@ -1421,9 +1402,8 @@ export function createSystemFunctions(host){
             },
         },
 
-        /** BOOL SystemTimeToFileTime(const SYSTEMTIME *lpSystemTime, LPFILETIME lpFileTime) */
         SystemTimeToFileTime: {
-            argBytes: 8,
+            sig: 'BOOL SystemTimeToFileTime(const SYSTEMTIME *lpSystemTime, LPFILETIME lpFileTime)',
             /** @param {number[]} args */
             handler: ([systemTime, fileTime])=>{
                 const value = filetimeFrom(wholeAddress(systemTime));
@@ -1437,9 +1417,8 @@ export function createSystemFunctions(host){
             },
         },
 
-        /** BOOL FileTimeToSystemTime(const FILETIME *lpFileTime, LPSYSTEMTIME lpSystemTime) */
         FileTimeToSystemTime: {
-            argBytes: 8,
+            sig: 'BOOL FileTimeToSystemTime(const FILETIME *lpFileTime, LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([fileTime, systemTime])=>{
                 // A FILETIME is a signed count: one with the top bit set is
@@ -1455,9 +1434,8 @@ export function createSystemFunctions(host){
             },
         },
 
-        /** LONG CompareFileTime(const FILETIME *lpFileTime1, const FILETIME *lpFileTime2) */
         CompareFileTime: {
-            argBytes: 8,
+            sig: 'LONG CompareFileTime(const FILETIME *lpFileTime1, const FILETIME *lpFileTime2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const left = readFileTime(wholeAddress(first));
@@ -1471,15 +1449,13 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * DWORD GetFileType(HANDLE hFile)
-         *
          * A C runtime asks this of each standard handle before it decides how to
          * buffer it: a console is line buffered, a file is not. Answering DISK
          * for a console makes a program's output appear all at once at exit, or
          * not at all.
          */
         GetFileType: {
-            argBytes: 4,
+            sig: 'DWORD GetFileType(HANDLE hFile)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const target = object(handle);
@@ -1528,36 +1504,30 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * UINT SetHandleCount(UINT uNumber)
-         *
          * A request for a bigger handle table, which stopped meaning anything
          * when Win32 stopped having a fixed one. Windows returns the number it
          * was given, and so does this.
          */
         SetHandleCount: {
-            argBytes: 4,
+            sig: 'UINT SetHandleCount(UINT uNumber)',
             /** @param {number[]} args */
             handler: ([count])=>count >>> 0,
         },
 
         /**
-         * BOOL IsBadReadPtr(const VOID *lp, UINT_PTR ucb)
-         *
          * Bad where a page of the range is, as VirtualQuery answers it, not
          * committed, inaccessible or a guard page (`accessibleSpan`, the rule
          * a copy between processes goes by), or not mapped at all. Nothing
          * to read is never bad, whatever the pointer.
          */
         IsBadReadPtr: {
-            argBytes: 8,
+            sig: 'BOOL IsBadReadPtr(const VOID *lp, UINT_PTR ucb)',
             /** @param {number[]} args */
             handler: ([pointer, length])=>(accessible(wholeAddress(pointer), length >>> 0,
                 false) ? 0 : 1),
         },
 
         /**
-         * BOOL IsBadWritePtr(LPVOID lp, UINT_PTR ucb)
-         *
          * Bad as a read is, and where a page is not writable or a region the
          * memory layer declares without write access covers any of it -- code
          * Windows maps read-only, such as the return address a program's entry
@@ -1566,44 +1536,38 @@ export function createSystemFunctions(host){
          * find out.
          */
         IsBadWritePtr: {
-            argBytes: 8,
+            sig: 'BOOL IsBadWritePtr(LPVOID lp, UINT_PTR ucb)',
             /** @param {number[]} args */
             handler: ([pointer, length])=>(accessible(wholeAddress(pointer), length >>> 0,
                 true) ? 0 : 1),
         },
 
-        /** BOOL IsBadCodePtr(FARPROC lpfn) */
         IsBadCodePtr: {
-            argBytes: 4,
+            sig: 'BOOL IsBadCodePtr(FARPROC lpfn)',
             /** @param {number[]} args */
             handler: ([pointer])=>wholeAddress(pointer) === 0 || !readable(wholeAddress(pointer),
                 1) ? 1 : 0,
         },
 
         /**
-         * BOOL IsBadStringPtrA(LPCSTR lpsz, UINT_PTR ucchMax)
-         *
          * Readable up to its terminator or to the count, whichever comes
          * first; the count is usually -1, meaning the terminator decides.
          */
         IsBadStringPtrA: {
-            argBytes: 8,
+            sig: 'BOOL IsBadStringPtrA(LPCSTR lpsz, UINT_PTR ucchMax)',
             /** @param {number[]} args */
             handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), count >>> 0,
                 1) ? 0 : 1,
         },
 
-        /** BOOL IsBadStringPtrW(LPCWSTR lpsz, UINT_PTR ucchMax) */
         IsBadStringPtrW: {
-            argBytes: 8,
+            sig: 'BOOL IsBadStringPtrW(LPCWSTR lpsz, UINT_PTR ucchMax)',
             /** @param {number[]} args */
             handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), count >>> 0,
                 2) ? 0 : 1,
         },
 
         /**
-         * BOOL GetExitCodeProcess(HANDLE hProcess, LPDWORD lpExitCode)
-         *
          * STILL_ACTIVE for the running process and for a child that takes this
          * process's place, which never reports anything else while its parent
          * can look. A child the engine itself answered for, already run and
@@ -1612,7 +1576,7 @@ export function createSystemFunctions(host){
          * for ever.
          */
         GetExitCodeProcess: {
-            argBytes: 8,
+            sig: 'BOOL GetExitCodeProcess(HANDLE hProcess, LPDWORD lpExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 const child = (handle >>> 0) === CURRENT_PROCESS
@@ -1634,14 +1598,12 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode)
-         *
          * A thread that has not finished is STILL_ACTIVE, and one that has
          * reports the code it left with -- which is why the handle has to stay
          * valid after the thread is gone.
          */
         GetExitCodeThread: {
-            argBytes: 8,
+            sig: 'BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 // A child's thread is asked where the child runs, until its
@@ -1676,8 +1638,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode)
-         *
          * Terminating the running process does not return -- so, like
          * ExitProcess, the stub's own return is redirected into the park loop
          * rather than answered. A child running beside this process is ended
@@ -1689,7 +1649,7 @@ export function createSystemFunctions(host){
          * refuses it.
          */
         TerminateProcess: {
-            argBytes: 8,
+            sig: 'BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 if ((handle >>> 0) !== CURRENT_PROCESS)
@@ -1732,22 +1692,18 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL Beep(DWORD dwFreq, DWORD dwDuration)
-         *
          * Succeeds and makes no sound. The PC speaker it drives is not something
          * this build has, and blocking for the duration -- which is what a real
          * Beep does -- would stall the guest for a tone nobody hears.
          */
         Beep: {
-            argBytes: 8,
+            sig: 'BOOL Beep(DWORD dwFreq, DWORD dwDuration)',
             handler: ()=>1,
         },
 
         // The activation context calls are actctx.js's.
 
         /**
-         * UINT SetErrorMode(UINT uMode)
-         *
          * Remembered and reported back, because the value is the return of the
          * next call: a caller sets a mode, does its work, and puts the previous
          * one back from what this returned. Nothing acts on it -- there are no
@@ -1755,7 +1711,7 @@ export function createSystemFunctions(host){
          * pattern has to work or a caller restores a mode it never had.
          */
         SetErrorMode: {
-            argBytes: 4,
+            sig: 'UINT SetErrorMode(UINT uMode)',
             /** @param {number[]} args */
             handler: ([mode])=>{
                 const previous = errorMode;
@@ -1764,27 +1720,25 @@ export function createSystemFunctions(host){
             },
         },
 
-        /** UINT GetErrorMode(void): what SetErrorMode last set, without setting it. */
+        /** What SetErrorMode last set, without setting it. */
         GetErrorMode: {
-            argBytes: 0,
+            sig: 'UINT GetErrorMode(void)',
             handler: ()=>errorMode,
         },
 
         /**
          * DWORD GetThreadErrorMode(void) and
-         * BOOL SetThreadErrorMode(DWORD dwNewMode, LPDWORD lpOldMode)
-         *
          * The calling thread's own mode, kept where Windows keeps it, in its
          * block, in ntdll's bits (RtlGetThreadErrorMode reads the same word).
          * Only SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX and
          * SEM_NOOPENFILEERRORBOX are a thread's.
          */
         GetThreadErrorMode: {
-            argBytes: 0,
+            sig: 'DWORD GetThreadErrorMode(void)',
             handler: ()=>fromRtlMode(threadErrorMode()),
         },
         SetThreadErrorMode: {
-            argBytes: 8,
+            sig: 'BOOL SetThreadErrorMode(DWORD dwNewMode, LPDWORD lpOldMode)',
             /** @param {number[]} args */
             handler: ([mode, old])=>{
                 if (((mode >>> 0) & ~THREAD_ERROR_MODES) !== 0)
@@ -1805,14 +1759,12 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * int GetThreadPriority(HANDLE hThread)
-         *
          * Read from the kernel's thread record, which is the one place the
          * priority lives: the scheduler composes the absolute priority from
          * this relative one at every turn.
          */
         GetThreadPriority: {
-            argBytes: 4,
+            sig: 'int GetThreadPriority(HANDLE hThread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const target = thread(handle);
@@ -1826,14 +1778,12 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL SetThreadPriority(HANDLE hThread, int nPriority)
-         *
          * The value is one of the seven a normal-class process may set; the
          * argument arrives as an unsigned register and is read back as the
          * signed int it was.
          */
         SetThreadPriority: {
-            argBytes: 8,
+            sig: 'BOOL SetThreadPriority(HANDLE hThread, int nPriority)',
             /** @param {number[]} args */
             handler: ([handle, priority])=>{
                 const target = thread(handle);
@@ -1854,16 +1804,13 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * BOOL SetThreadPriorityBoost(HANDLE hThread, BOOL DisablePriorityBoost)
-         * BOOL GetThreadPriorityBoost(HANDLE hThread, PBOOL pDisablePriorityBoost)
-         *
          * Kept on the thread and read back. The boost is the dynamic one the
          * scheduler gives a thread that has waited, and this scheduler gives
          * none, so the setting changes nothing a thread can measure -- but a
          * caller that sets it and reads it back finds what it set.
          */
         SetThreadPriorityBoost: {
-            argBytes: 8,
+            sig: 'BOOL SetThreadPriorityBoost(HANDLE hThread, BOOL DisablePriorityBoost)',
             /** @param {number[]} args */
             handler: ([handle, disable])=>{
                 const target = thread(handle);
@@ -1877,7 +1824,7 @@ export function createSystemFunctions(host){
             },
         },
         GetThreadPriorityBoost: {
-            argBytes: 8,
+            sig: 'BOOL GetThreadPriorityBoost(HANDLE hThread, PBOOL pDisablePriorityBoost)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const target = thread(handle);
@@ -1897,8 +1844,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * EXECUTION_STATE SetThreadExecutionState(EXECUTION_STATE esFlags)
-         *
          * The thread's lasting request is replaced only by one that says
          * ES_CONTINUOUS; one without it is a single nudge of the idle timer
          * and leaves the lasting request as it was. The answer is the request
@@ -1907,7 +1852,7 @@ export function createSystemFunctions(host){
          * sleeps or blanks a display, so the request is kept, not acted on.
          */
         SetThreadExecutionState: {
-            argBytes: 4,
+            sig: 'EXECUTION_STATE SetThreadExecutionState(EXECUTION_STATE esFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 const asked = flags >>> 0;
@@ -1927,9 +1872,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * DWORD FormatMessageA(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId,
-         *   DWORD dwLanguageId, LPSTR lpBuffer, DWORD nSize, va_list *Arguments)
-         *
          * Both sources a program uses in practice. FROM_SYSTEM turns a code
          * from GetLastError into something to show or log, so the table below
          * covers the codes this build actually produces; anything else gets a
@@ -1948,21 +1890,24 @@ export function createSystemFunctions(host){
          * longer the buffer but a pointer to where the address of one goes, and
          * a caller that passes it will call LocalFree on what it finds there.
          */
-        FormatMessageA: formatMessage(false),
+        FormatMessageA: signed(
+            'DWORD FormatMessageA(DWORD dwFlags, LPCVOID lpSource, '
+                + 'DWORD dwMessageId, DWORD dwLanguageId, LPSTR lpBuffer, DWORD nSize, '
+                + 'va_list *Arguments)',
+            formatMessage(false)),
 
         /**
-         * DWORD FormatMessageW(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId,
-         *   DWORD dwLanguageId, LPWSTR lpBuffer, DWORD nSize, va_list *Arguments)
-         *
          * The A form in UTF-16: the source string and a bare `%n` insert are
          * wide, nSize and the answer count characters, and an allocated
          * buffer is sized for them.
          */
-        FormatMessageW: formatMessage(true),
+        FormatMessageW: signed(
+            'DWORD FormatMessageW(DWORD dwFlags, LPCVOID lpSource, '
+                + 'DWORD dwMessageId, DWORD dwLanguageId, LPWSTR lpBuffer, DWORD nSize, '
+                + 'va_list *Arguments)',
+            formatMessage(true)),
 
         /**
-         * LPSTR lstrcatA(LPSTR lpString1, LPCSTR lpString2)
-         *
          * Appends in place, and cannot check the destination has room -- the
          * signature carries no size, which is why Windows deprecated it. What it
          * does check is that both pointers are readable, because the usual
@@ -1971,8 +1916,7 @@ export function createSystemFunctions(host){
          * handles.
          */
         lstrcatA: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPSTR lstrcatA(LPSTR lpString1, LPCSTR lpString2)',
             /** @param {number[]} args */
             handler: survivesFault(([first, second])=>{
                 if (first === 0 || second === 0)
@@ -1985,10 +1929,9 @@ export function createSystemFunctions(host){
             }),
         },
 
-        /** LPWSTR lstrcatW(LPWSTR lpString1, LPCWSTR lpString2): lstrcatA's, in UTF-16. */
+        /** LstrcatA's, in UTF-16. */
         lstrcatW: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPWSTR lstrcatW(LPWSTR lpString1, LPCWSTR lpString2)',
             /** @param {number[]} args */
             handler: survivesFault(([first, second])=>{
                 if (first === 0 || second === 0)
@@ -2002,16 +1945,13 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * LPSTR lstrcpynA(LPSTR lpString1, LPCSTR lpString2, int iMaxLength)
-         *
          * Copies at most iMaxLength characters *including* the terminator, and
          * always terminates -- which is the difference from strncpy and the
          * whole reason a program reaches for it. Off by one here truncates every
          * copy or overruns every buffer.
          */
         lstrcpynA: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'LPSTR lstrcpynA(LPSTR lpString1, LPCSTR lpString2, int iMaxLength)',
             /** @param {number[]} args */
             handler: survivesFault(([destination, source, max])=>{
                 const room = max | 0;
@@ -2025,14 +1965,11 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * LPWSTR lstrcpynW(LPWSTR lpString1, LPCWSTR lpString2, int iMaxLength)
-         *
          * lstrcpynA's, in UTF-16: iMaxLength counts characters, the
          * terminator among them, and the copy always ends in one.
          */
         lstrcpynW: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'LPWSTR lstrcpynW(LPWSTR lpString1, LPCWSTR lpString2, int iMaxLength)',
             /** @param {number[]} args */
             handler: survivesFault(([destination, source, max])=>{
                 const room = max | 0;
@@ -2046,14 +1983,12 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * int lstrlenA(LPCSTR lpString)
-         *
          * Zero for a null pointer rather than a fault. That is the one thing
          * this adds over strlen and the reason programs use it on a pointer
          * they have not checked.
          */
         lstrlenA: {
-            argBytes: 4,
+            sig: 'int lstrlenA(LPCSTR lpString)',
             /** @param {number[]} args */
             handler: survivesFault(([text])=>((text >>> 0) === 0
                 ? 0
@@ -2062,9 +1997,8 @@ export function createSystemFunctions(host){
                 top=>lstrlenLongCode(1, top)),
         },
 
-        /** int lstrlenW(LPCWSTR lpString) */
         lstrlenW: {
-            argBytes: 4,
+            sig: 'int lstrlenW(LPCWSTR lpString)',
             /** @param {number[]} args */
             handler: survivesFault(([text])=>((text >>> 0) === 0
                 ? 0
@@ -2074,15 +2008,12 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * LPSTR lstrcpyA(LPSTR lpString1, LPCSTR lpString2)
-         *
          * No length anywhere, so nothing here can bound it; what it can do is
          * refuse a null on either side, which is the failure that would
          * otherwise happen inside kernel32 rather than at the caller.
          */
         lstrcpyA: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPSTR lstrcpyA(LPSTR lpString1, LPCSTR lpString2)',
             /** @param {number[]} args */
             handler: survivesFault(([destination, source])=>{
                 if (destination === 0 || source === 0)
@@ -2096,10 +2027,9 @@ export function createSystemFunctions(host){
                 top=>lstrcpyLongCode(1, top)),
         },
 
-        /** LPWSTR lstrcpyW(LPWSTR lpString1, LPCWSTR lpString2): lstrcpyA's, in UTF-16. */
+        /** LstrcpyA's, in UTF-16. */
         lstrcpyW: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'LPWSTR lstrcpyW(LPWSTR lpString1, LPCWSTR lpString2)',
             /** @param {number[]} args */
             handler: survivesFault(([destination, source])=>{
                 if (destination === 0 || source === 0)
@@ -2114,15 +2044,13 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * int lstrcmpA(LPCSTR, LPCSTR) and int lstrcmpiA(LPCSTR, LPCSTR)
-         *
          * CompareString's word sort with its answer less two, the insensitive
          * form under NORM_IGNORECASE; a NULL string is less than any other,
          * the empty one among them.
          */
-        lstrcmpA: lstrcmpOf(false, 0),
+        lstrcmpA: signed('int lstrcmpA(LPCSTR, LPCSTR)', lstrcmpOf(false, 0)),
         lstrcmpiA: lstrcmpOf(false, NORM_IGNORECASE),
-        lstrcmpW: lstrcmpOf(true, 0),
+        lstrcmpW: signed('int lstrcmpW(LPCSTR, LPCSTR)', lstrcmpOf(true, 0)),
         lstrcmpiW: lstrcmpOf(true, NORM_IGNORECASE),
     };
 

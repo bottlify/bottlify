@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../../../cork/src/testing/machine.js';
 import { createWin9xFunctions, MAPPED_ARGUMENTS, THUNK_EXITS } from './win9x.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
@@ -69,7 +70,7 @@ function place(entry){
     const code = entry.code({
         register: (/** @type {any} */ trap)=>{
             registered++;
-            assert.equal(trap.argBytes, 0, 'the trap takes nothing off the stack');
+            assert.equal(argBytesOf(trap), 0, 'the trap takes nothing off the stack');
             return TRAP;
         },
         jump: (/** @type {number} */ at, /** @type {number} */ target)=>jumps.push({ at, target }),
@@ -101,7 +102,7 @@ test('MapLS, MapSL and MapSLFix pass a pointer with no selector and refuse the r
     const { fns, errors, said } = setup();
     for (const name of ['MapLS', 'MapSL', 'MapSLFix'])
     {
-        assert.equal(fns[name].argBytes, 4);
+        assert.equal(argBytesOf(fns[name]), 4);
         assert.equal(fns[name].handler([0]), 0, `${name}: null stays null`);
         assert.equal(fns[name].handler([0x1234]), 0x1234, `${name}: an integer resource name`);
         assert.equal(fns[name].handler([0x00401000]), 0, `${name}: no selector, a null answer`);
@@ -119,7 +120,7 @@ test('the Windows 95 services, VxD and socket calls are refused as not implement
     ];
     for (const [name, argBytes] of cases)
     {
-        assert.equal(fns[name].argBytes, argBytes, `${name} pops its arguments`);
+        assert.equal(argBytesOf(fns[name]), argBytes, `${name} pops its arguments`);
         assert.equal(fns[name].handler([1, 2, 3, 4, 5, 6]), 0, `${name} fails`);
         assert.equal(errors.at(-1), ERROR_CALL_NOT_IMPLEMENTED, `${name}'s error`);
     }
@@ -132,7 +133,7 @@ test('ConvertToGlobalHandle answers the handle itself, and refuses one naming no
         'the process pseudo-handle is one too');
     assert.equal(fns.ConvertToGlobalHandle.handler([0x48]), 0);
     assert.equal(errors.at(-1), ERROR_INVALID_HANDLE);
-    assert.equal(fns.MakeCriticalSectionGlobal.argBytes, 4);
+    assert.equal(argBytesOf(fns.MakeCriticalSectionGlobal), 4);
     assert.equal(fns.MakeCriticalSectionGlobal.handler([0x1000]), 0);
 });
 

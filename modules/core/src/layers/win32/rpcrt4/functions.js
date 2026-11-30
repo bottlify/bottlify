@@ -150,14 +150,12 @@ export function createRpcFunctions(host){
         ...midl,
 
         /**
-         * RPC_STATUS UuidCreate(UUID *Uuid)
-         *
          * A version 4 UUID, the same one CoCreateGuid makes: the two fields a
          * reader inspects say it is random rather than a clock and an
          * address. Data3 is little-endian, so its high byte is the eighth.
          */
         UuidCreate: {
-            argBytes: 4,
+            sig: 'RPC_STATUS UuidCreate(UUID *Uuid)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const bytes = new Uint8Array(GUID_SIZE);
@@ -170,8 +168,6 @@ export function createRpcFunctions(host){
         },
 
         /**
-         * RPC_STATUS UuidCreateSequential(UUID *Uuid)
-         *
          * A version 1 UUID: 100 ns ticks since 1582-10-15 in the time fields,
          * one clock sequence and node for the process -- the node an adapter
          * address the machine reports none of, random, its multicast bit set
@@ -181,7 +177,7 @@ export function createRpcFunctions(host){
          * time fields alone.
          */
         UuidCreateSequential: {
-            argBytes: 4,
+            sig: 'RPC_STATUS UuidCreateSequential(UUID *Uuid)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const now = BigInt(Date.now()) * 10000n + 0x01b21dd213814000n;
@@ -201,55 +197,50 @@ export function createRpcFunctions(host){
         },
 
         /**
-         * RPC_STATUS UuidFromStringA(RPC_CSTR StringUuid, UUID *Uuid)
-         *
          * The string form has no braces, unlike the one COM speaks; a NULL
          * string is the nil UUID. One longer than a UUID's spelling -- COM's,
          * braces and all, which InstallShield hands it -- is not one:
          * RPC_S_INVALID_STRING_UUID, read no further than a UUID reaches.
          */
         UuidFromStringA: {
-            argBytes: 8,
+            sig: 'RPC_STATUS UuidFromStringA(RPC_CSTR StringUuid, UUID *Uuid)',
             /** @param {number[]} args */
             handler: ([text, out])=>uuidFromText(text, out, false),
         },
 
-        /** RPC_STATUS UuidFromStringW(RPC_WSTR StringUuid, UUID *Uuid) -- in UTF-16. */
+        /** In UTF-16. */
         UuidFromStringW: {
-            argBytes: 8,
+            sig: 'RPC_STATUS UuidFromStringW(RPC_WSTR StringUuid, UUID *Uuid)',
             /** @param {number[]} args */
             handler: ([text, out])=>uuidFromText(text, out, true),
         },
 
         /**
-         * RPC_STATUS UuidToStringA(const UUID *Uuid, RPC_CSTR *StringUuid)
-         *
          * The braceless spelling UuidFromStringA reads, in lower case, in a
          * string the library allocates; a NULL UUID is the nil one.
          */
         UuidToStringA: {
-            argBytes: 8,
+            sig: 'RPC_STATUS UuidToStringA(const UUID *Uuid, RPC_CSTR *StringUuid)',
             /** @param {number[]} args */
             handler: ([uuid, out])=>uuidToString(uuid, out, false),
         },
 
-        /** RPC_STATUS UuidToStringW(const UUID *Uuid, RPC_WSTR *StringUuid) -- in UTF-16. */
+        /** In UTF-16. */
         UuidToStringW: {
-            argBytes: 8,
+            sig: 'RPC_STATUS UuidToStringW(const UUID *Uuid, RPC_WSTR *StringUuid)',
             /** @param {number[]} args */
             handler: ([uuid, out])=>uuidToString(uuid, out, true),
         },
 
-        /** RPC_STATUS RpcStringFreeA(RPC_CSTR *String) -- freed, and the pointer cleared. */
+        /** Freed, and the pointer cleared. */
         RpcStringFreeA: {
-            argBytes: 4,
+            sig: 'RPC_STATUS RpcStringFreeA(RPC_CSTR *String)',
             /** @param {number[]} args */
             handler: ([pointer])=>stringFree(pointer),
         },
 
-        /** RPC_STATUS RpcStringFreeW(RPC_WSTR *String) */
         RpcStringFreeW: {
-            argBytes: 4,
+            sig: 'RPC_STATUS RpcStringFreeW(RPC_WSTR *String)',
             /** @param {number[]} args */
             handler: ([pointer])=>stringFree(pointer),
         },

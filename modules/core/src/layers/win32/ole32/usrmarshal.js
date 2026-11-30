@@ -45,6 +45,7 @@ import { WHOLE } from '../common/guest.js';
 import { utf16z } from '../common/utf16.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 const WDT_INPROC_CALL = 0x48746457;
 const WDT_REMOTE_CALL = 0x52746457;
@@ -194,7 +195,7 @@ const after = (value, then)=>(value instanceof Promise ? value.then(then) : then
 
 /**
  * @param {UserMarshalHost} host
- * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any,
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any,
  *     returns?: string }>}
  */
 export function createUserMarshalFunctions(host){
@@ -1181,12 +1182,14 @@ export function createUserMarshalFunctions(host){
         /** ULONG X_UserSize(ULONG *pFlags, ULONG StartingSize, X *pX) */
         [`${type}_UserSize`]: entry(12, ([flags, start, slot])=>wire.size(flags, start, slot),
             [0, 2]),
-        /** unsigned char *X_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, X *pX) */
-        [`${type}_UserMarshal`]: { ...entry(12, ([flags, buffer, slot], thread)=>
-            wire.marshal(flags, buffer, slot, thread), [0, 1, 2]), returns: 'pointer' },
-        /** unsigned char *X_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, X *pX) */
-        [`${type}_UserUnmarshal`]: { ...entry(12, ([flags, buffer, slot], thread)=>
-            wire.unmarshal(flags, buffer, slot, thread), [0, 1, 2]), returns: 'pointer' },
+        [`${type}_UserMarshal`]: { sig: 'unsigned char *X_UserMarshal(ULONG *pFlags, '
+                                       + 'unsigned char *pBuffer, X *pX)',
+        ...entry(12, ([flags, buffer, slot], thread)=>
+            wire.marshal(flags, buffer, slot, thread), [0, 1, 2]) },
+        [`${type}_UserUnmarshal`]: { sig: 'unsigned char *X_UserUnmarshal(ULONG *pFlags, '
+                                         + 'unsigned char *pBuffer, X *pX)',
+        ...entry(12, ([flags, buffer, slot], thread)=>
+            wire.unmarshal(flags, buffer, slot, thread), [0, 1, 2]) },
         /** void X_UserFree(ULONG *pFlags, X *pX) */
         [`${type}_UserFree`]: entry(8, ([flags, slot], thread)=>
             after(wire.free(flags, slot, thread), ()=>0), [0, 1]),
@@ -1210,39 +1213,35 @@ export function createUserMarshalFunctions(host){
         ...exportsOf('STGMEDIUM', stgmediumWire),
 
         /**
-         * ULONG WdtpInterfacePointer_UserSize(ULONG *pFlags, ULONG RealFlags,
-         *     ULONG StartingSize, IUnknown *punk, REFIID riid)
-         *
          * NULL takes nothing, not even alignment: the code around these says
          * whether a pointer follows.
          */
-        WdtpInterfacePointer_UserSize: entry(20, ([, , start, unknown])=>
-            pointerSize(start, unknown)),
+        WdtpInterfacePointer_UserSize: signed(
+            'ULONG WdtpInterfacePointer_UserSize(ULONG *pFlags, '
+                + 'ULONG RealFlags, ULONG StartingSize, IUnknown *punk, REFIID riid)',
+            entry(20, ([, , start, unknown])=>
+                pointerSize(start, unknown))),
 
-        /**
-         * unsigned char *WdtpInterfacePointer_UserMarshal(ULONG *pFlags,
-         *     ULONG RealFlags, unsigned char *pBuffer, IUnknown *punk, REFIID riid)
-         */
         WdtpInterfacePointer_UserMarshal: {
+            sig: 'unsigned char *WdtpInterfacePointer_UserMarshal(ULONG *pFlags, '
+                + 'ULONG RealFlags, unsigned char *pBuffer, IUnknown *punk, REFIID riid)',
             ...entry(20, ([, , buffer, unknown, riid], thread)=>(unknown === 0 ? buffer
                 : pointerMarshal(buffer, unknown, guest.guid(riid), thread))),
-            returns: 'pointer',
         },
 
-        /**
-         * unsigned char *WdtpInterfacePointer_UserUnmarshal(ULONG *pFlags,
-         *     unsigned char *pBuffer, IUnknown **ppunk, REFIID riid)
-         */
-        WdtpInterfacePointer_UserUnmarshal: { ...entry(16, ([, buffer, slot, riid], thread)=>
-            pointerUnmarshal(buffer, slot, riid, thread)), returns: 'pointer' },
+        WdtpInterfacePointer_UserUnmarshal: {
+            sig: 'unsigned char *WdtpInterfacePointer_UserUnmarshal(ULONG *pFlags, '
+            + 'unsigned char *pBuffer, IUnknown **ppunk, REFIID riid)',
+            ...entry(16, ([, buffer, slot, riid], thread)=>
+                pointerUnmarshal(buffer, slot, riid, thread)),
+        },
 
-        /** void WdtpInterfacePointer_UserFree(IUnknown *punk) */
-        WdtpInterfacePointer_UserFree: entry(4, ([unknown], thread)=>
-            (unknown === 0 ? 0 : release(unknown, thread).then(()=>0))),
+        WdtpInterfacePointer_UserFree: signed(
+            'void WdtpInterfacePointer_UserFree(IUnknown *punk)',
+            entry(4, ([unknown], thread)=>
+                (unknown === 0 ? 0 : release(unknown, thread).then(()=>0)))),
 
         /**
-         * void ReleaseStgMedium(STGMEDIUM *pmedium)
-         *
          * The same release STGMEDIUM_UserFree makes, from the one table: an
          * interface is always released; an HGLOBAL, a GDI object, a metafile
          * picture and an enhanced metafile are freed, and a file deleted,
@@ -1251,10 +1250,12 @@ export function createUserMarshalFunctions(host){
          * The medium is TYMED_NULL afterwards, so a second release of it
          * frees nothing twice. NULL is nothing to release.
          */
-        ReleaseStgMedium: entry(4, ([medium], thread)=>(medium === 0 ? 0
-            : after(releaseMedium(medium, thread), ()=>{
-                guest.fill(medium, TYMED_NULL, MEDIUM.SIZE);
-                return 0;
-            }))),
+        ReleaseStgMedium: signed(
+            'void ReleaseStgMedium(STGMEDIUM *pmedium)',
+            entry(4, ([medium], thread)=>(medium === 0 ? 0
+                : after(releaseMedium(medium, thread), ()=>{
+                    guest.fill(medium, TYMED_NULL, MEDIUM.SIZE);
+                    return 0;
+                })))),
     };
 }

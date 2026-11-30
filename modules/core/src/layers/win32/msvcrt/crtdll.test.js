@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCrtdllFunctions } from './crtdll.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('CRTDLL is msvcrt\'s entries under its own older names', ()=>{
     /** @type {number[][]} */
@@ -26,7 +27,7 @@ test('CRTDLL is msvcrt\'s entries under its own older names', ()=>{
     assert.deepEqual([...table._fmode_dll.data()], [0, 0, 0, 0]);
 
     // Four arguments, the caller cleaning up: the fifth msvcrt reads is none.
-    assert.equal(table.__GetMainArgs.argBytes, 16);
+    assert.equal(argBytesOf(table.__GetMainArgs), 16);
     table.__GetMainArgs.handler([0x100, 0x104, 0x108, 1]);
     assert.deepEqual(asked, [[0x100, 0x104, 0x108, 1, 0]]);
 });

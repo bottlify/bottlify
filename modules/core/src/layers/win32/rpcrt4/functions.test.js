@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRpcFunctions } from './functions.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const none = { allocate: ()=>0, free: ()=>{} };
 
@@ -69,7 +70,7 @@ testAtWidths('a UUID is spelled into a string the caller frees with RpcStringFre
     });
     memory.set([0x40, 0xfc, 0x29, 0x6b, 0x47, 0xca, 0x67, 0x10,
         0xb3, 0x1d, 0x00, 0xdd, 0x01, 0x06, 0x62, 0xda], 0x10);
-    assert.equal(fns.UuidToStringA.argBytes, 8);
+    assert.equal(argBytesOf(fns.UuidToStringA), 8);
     assert.equal(fns.UuidToStringA.handler([base + 0x10, base + 0x40]), 0, 'RPC_S_OK');
     assert.equal(guest.ptr(base + 0x40), base + 0x200);
     let text = '';
@@ -82,13 +83,13 @@ testAtWidths('a UUID is spelled into a string the caller frees with RpcStringFre
     assert.deepEqual([...memory.subarray(0x80, 0x90)], [...memory.subarray(0x10, 0x20)]);
 
     assert.equal(fns.UuidToStringA.handler([0, base + 0x40]), 0, 'NULL is the nil UUID');
-    assert.equal(fns.RpcStringFreeA.argBytes, 4);
+    assert.equal(argBytesOf(fns.RpcStringFreeA), 4);
     assert.equal(fns.RpcStringFreeA.handler([base + 0x40]), 0);
     assert.deepEqual(freed, [base + 0x200]);
     assert.equal(guest.ptr(base + 0x40), 0, 'and the pointer is cleared');
 
-    assert.equal(fns.UuidToStringW.argBytes, 8);
-    assert.equal(fns.RpcStringFreeW.argBytes, 4);
+    assert.equal(argBytesOf(fns.UuidToStringW), 8);
+    assert.equal(argBytesOf(fns.RpcStringFreeW), 4);
     assert.equal(fns.UuidToStringW.handler([base + 0x10, base + 0x40]), 0, 'RPC_S_OK');
     const wide = guest.ptr(base + 0x40);
     let spelled = '';
@@ -97,7 +98,7 @@ testAtWidths('a UUID is spelled into a string the caller frees with RpcStringFre
         spelled += String.fromCharCode(view.getUint16(at, true));
     }
     assert.equal(spelled, '6b29fc40-ca47-1067-b31d-00dd010662da', 'the same spelling in UTF-16');
-    assert.equal(fns.UuidFromStringW.argBytes, 8);
+    assert.equal(argBytesOf(fns.UuidFromStringW), 8);
     assert.equal(fns.UuidFromStringW.handler([wide, base + 0xa0]), 0,
         'the UTF-16 string reads back');
     assert.deepEqual([...memory.subarray(0xa0, 0xb0)], [...memory.subarray(0x10, 0x20)]);

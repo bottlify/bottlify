@@ -17,6 +17,7 @@ import {
 import { WINDOWS_VERSIONS } from './versions.js';
 import { shellFolders } from '../advapi32/registry.js';
 import { decodeAnsi } from './locale.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_ENVVAR_NOT_FOUND = 203;
 const STARTUPINFOA_SIZE = 68;
@@ -368,8 +369,8 @@ test('the system Windows directory is the Windows directory: this is no terminal
     assert.equal(host.guest.wstr(0x300, 64), 'C:\\WINDOWS');
     assert.equal(fns.GetSystemWindowsDirectoryW.handler([0x300, 10]), 11,
         'too small: what is needed');
-    assert.deepEqual([fns.GetSystemWindowsDirectoryA.argBytes,
-        fns.GetSystemWindowsDirectoryW.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(fns.GetSystemWindowsDirectoryA),
+        argBytesOf(fns.GetSystemWindowsDirectoryW)], [8, 8]);
 });
 
 /** The processor as one machine of one processor defines it in every Windows. */
@@ -502,14 +503,14 @@ test('the wide forms answer the windows directory and expand as the A forms do',
         });
     };
 
-    assert.equal(fns.GetWindowsDirectoryW.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetWindowsDirectoryW), 8);
     assert.equal(fns.GetWindowsDirectoryW.handler([0x200, 64]), 10);
     assert.equal(host.guest.wstr(0x200, 64), 'C:\\WINDOWS');
     assert.equal(host.bytes[0x200 + 20] | host.bytes[0x200 + 21], 0, 'terminated');
     assert.equal(fns.GetWindowsDirectoryW.handler([0x200, 10]), 11, 'too small: what is needed');
 
     plantWide(0x100, '%TEMP%\\\u3042 %NOSUCH%');
-    assert.equal(fns.ExpandEnvironmentStringsW.argBytes, 12);
+    assert.equal(argBytesOf(fns.ExpandEnvironmentStringsW), 12);
     const expanded = 'C:\\TEMP\\\u3042 %NOSUCH%';
     assert.equal(fns.ExpandEnvironmentStringsW.handler([0x100, 0, 0]), expanded.length + 1);
     assert.equal(fns.ExpandEnvironmentStringsW.handler([0x100, 0x300, 64]), expanded.length + 1);

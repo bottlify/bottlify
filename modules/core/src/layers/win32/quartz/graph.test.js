@@ -18,6 +18,7 @@ import {
     IID_IBASE_FILTER,
 } from './interfaces.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -253,15 +254,15 @@ test('every slot counts the interface pointer, and a REFTIME counts as two words
     {
         for (const method of methodsOf(object, iid))
         {
-            assert.equal(method.argBytes % 4, 0, `${iid}::${method.name}`);
-            assert.ok(method.argBytes >= 4, `${iid}::${method.name}`);
+            assert.equal(argBytesOf(method, { method: true }) % 4, 0, `${iid}::${method.name}`);
+            assert.ok(argBytesOf(method, { method: true }) >= 4, `${iid}::${method.name}`);
         }
     }
     const position = methodsOf(object, IID_IMEDIA_POSITION);
     const setter = position.find(entry=>entry.name === 'put_CurrentPosition');
     const getter = position.find(entry=>entry.name === 'get_CurrentPosition');
-    assert.equal(setter?.argBytes, 12, 'a double by value is two words');
-    assert.equal(getter?.argBytes, 8, 'a pointer to one is a single word');
+    assert.equal(argBytesOf(setter), 12, 'a double by value is two words');
+    assert.equal(argBytesOf(getter), 8, 'a pointer to one is a single word');
 });
 
 test('a slot nothing implements keeps its place and answers E_NOTIMPL', ()=>{
@@ -971,7 +972,7 @@ test('IFilterMapper takes a filter DLL\'s registration, and an instance gets a G
             'RegisterFilterInstance', 'RegisterPin', 'RegisterPinType', 'UnregisterFilter',
             'UnregisterFilterInstance', 'UnregisterPin', 'EnumMatchingFilters']);
         // A CLSID by value is four dwords: the name and the merit come after it.
-        assert.deepEqual(methods.map(entry=>entry.argBytes), [28, 28, 60, 56, 20, 20, 24, 88]);
+        assert.deepEqual(methods.map(entry=>argBytesOf(entry)), [28, 28, 60, 56, 20, 20, 24, 88]);
         assert.equal(call(object, IID_IFILTER_MAPPER, 'RegisterFilter',
             [1, 2, 3, 4, 0x2000, 0x600000]), S_OK);
         assert.equal(call(object, IID_IFILTER_MAPPER, 'RegisterPin',

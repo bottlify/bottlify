@@ -597,9 +597,8 @@ export function createMp3Provider(host){
 
     const libraries = {
         [PROVIDER_LIBRARY]: {
-            /** BOOL DllMain(HINSTANCE, DWORD fdwReason, LPVOID) */
             DllMain: {
-                argBytes: 12,
+                sig: 'BOOL DllMain(HINSTANCE, DWORD fdwReason, LPVOID)',
                 /** @param {number[]} args */
                 handler: ([, reason])=>{
                     const thread = currentThread();
@@ -615,9 +614,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** U32 PROVIDER_query_attribute(HATTRIB) */
             PROVIDER_query_attribute: {
-                argBytes: 4,
+                sig: 'U32 PROVIDER_query_attribute(HATTRIB)',
                 /** @param {number[]} args */
                 handler: ([attrib])=>{
                     const names = ensureGuestData().names;
@@ -634,15 +632,11 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** ASIRESULT ASI_startup(void) */
-            ASI_startup: { argBytes: 0, handler: ()=>ASI_NOERR },
-            /** ASIRESULT ASI_shutdown(void) */
-            ASI_shutdown: { argBytes: 0, handler: ()=>ASI_NOERR },
+            ASI_startup: { sig: 'ASIRESULT ASI_startup(void)', handler: ()=>ASI_NOERR },
+            ASI_shutdown: { sig: 'ASIRESULT ASI_shutdown(void)', handler: ()=>ASI_NOERR },
 
-            /** C8 *ASI_error(void) */
             ASI_error: {
-                returns: 'pointer',
-                argBytes: 0,
+                sig: 'C8 *ASI_error(void)',
                 handler: ()=>{
                     if (lastError === '')
                     {
@@ -658,9 +652,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** HASISTREAM ASI_stream_open(U32 user, AILASIFETCHCB fetch_CB, U32 total_size) */
             ASI_stream_open: {
-                argBytes: 12,
+                sig: 'HASISTREAM ASI_stream_open(U32 user, AILASIFETCHCB fetch_CB, U32 total_size)',
                 /** @param {number[]} args */
                 handler: ([user, fetch, totalSize])=>{
                     const thread = currentThread();
@@ -739,9 +732,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** S32 ASI_stream_process(HASISTREAM, void *buffer, S32 request_size) */
             ASI_stream_process: {
-                argBytes: 12,
+                sig: 'S32 ASI_stream_process(HASISTREAM, void *buffer, S32 request_size)',
                 /** @param {number[]} args */
                 handler: ([handle, buffer, request])=>{
                     const stream = streamOf(handle);
@@ -774,9 +766,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** ASIRESULT ASI_stream_seek(HASISTREAM, S32 stream_offset) */
             ASI_stream_seek: {
-                argBytes: 8,
+                sig: 'ASIRESULT ASI_stream_seek(HASISTREAM, S32 stream_offset)',
                 /** @param {number[]} args */
                 handler: ([handle, offset])=>{
                     const stream = streamOf(handle);
@@ -821,9 +812,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** ASIRESULT ASI_stream_close(HASISTREAM) */
             ASI_stream_close: {
-                argBytes: 4,
+                sig: 'ASIRESULT ASI_stream_close(HASISTREAM)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
                     const stream = streamOf(handle);
@@ -839,9 +829,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** S32 ASI_stream_attribute(HASISTREAM, HATTRIB) */
             ASI_stream_attribute: {
-                argBytes: 8,
+                sig: 'S32 ASI_stream_attribute(HASISTREAM, HATTRIB)',
                 /** @param {number[]} args */
                 handler: ([handle, attrib])=>{
                     const stream = streamOf(handle);
@@ -849,9 +838,8 @@ export function createMp3Provider(host){
                 },
             },
 
-            /** S32 ASI_stream_set_preference(HASISTREAM, HATTRIB, void const *value) */
             ASI_stream_set_preference: {
-                argBytes: 12,
+                sig: 'S32 ASI_stream_set_preference(HASISTREAM, HATTRIB, void const *value)',
                 /** @param {number[]} args */
                 handler: ([handle, which, value])=>{
                     const stream = streamOf(handle);

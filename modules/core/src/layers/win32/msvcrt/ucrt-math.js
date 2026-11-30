@@ -27,6 +27,7 @@ import { COMPILED as FLOAT_CODE } from './inguest-float.x86.js';
 import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
 import { EDOM, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} UcrtMathHost
@@ -232,12 +233,14 @@ export function createUcrtMathFunctions(host){
     }
 
     /** float modff(float x, float *integral): the fraction, the whole part stored. */
-    table.modff = returningSingle(fpu, 8, ([bits, out])=>{
-        const x = readSingle([bits], 0);
-        const whole = Number.isFinite(x) ? Math.trunc(x) : x;
-        host.guest.setF32(wholeAddress(out), whole);
-        return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : copySign(0, x);
-    }, ONE_FLOAT);
+    table.modff = signed(
+        'float modff(float x, float *whole)',
+        returningSingle(fpu, 8, ([bits, out])=>{
+            const x = readSingle([bits], 0);
+            const whole = Number.isFinite(x) ? Math.trunc(x) : x;
+            host.guest.setF32(wholeAddress(out), whole);
+            return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : copySign(0, x);
+        }, ONE_FLOAT));
 
     /**
      * long lround(double x), long lroundf(float x): rounded half away from
@@ -306,8 +309,10 @@ export function createUcrtMathFunctions(host){
      * class and the sign from the bits, in the guest (`inguest-float.js`).
      */
     const memory = { guest: host.guest };
-    table.modff = guestEntry(inGuestMath.modff, MATH_CODE.modff, { fpu, ...memory },
-        table.modff);
+    table.modff = signed(
+        'float modff(float x, float *whole)',
+        guestEntry(inGuestMath.modff, MATH_CODE.modff, { fpu, ...memory },
+            table.modff));
     for (const name of /** @type {const} */ (['_dclass', '_fdclass', '_dtest', '_fdtest',
         '_dsign', '_fdsign']))
     {
@@ -324,30 +329,33 @@ export function createUcrtMathFunctions(host){
      * the caller had restored; one it leaves unmasked is raised. At 64 bits
      * the word is MXCSR's, its masks at bits 7 to 12.
      */
-    table._except1 = returningDouble(fpu, 32, args=>{
-        const fpe = args[0] >>> 0;
-        let result = doubleArg(args, 4);
-        const word = args[6] >>> 0;
-        const masks = host.guest.pointerSize === 8 ? word >>> 7 & 0x3f : word;
-        const first = EXCEPT1.find(({ bit })=>(fpe & bit) !== 0);
-        if (first && (masks & first.mask) === 0)
-        {
-            throw guestException(first.status);
-        }
-        if (first?.errno)
-        {
-            host.errno(first.errno);
-        }
-        if (first?.bit === 0x1)
-        {
-            result = copySign(Infinity, result);
-        }
-        if (host.guest.pointerSize !== 8)
-        {
-            fpu.setControlWord?.(word & 0xffff);
-        }
-        return result;
-    }, { 2: 'f64', 4: 'f64' });
+    table._except1 = signed(
+        'double _except1(DWORD fpe, _FP_OPERATION_CODE op, double arg, '
+            + 'double result, DWORD cw, void *unknown)',
+        returningDouble(fpu, 32, args=>{
+            const fpe = args[0] >>> 0;
+            let result = doubleArg(args, 4);
+            const word = args[6] >>> 0;
+            const masks = host.guest.pointerSize === 8 ? word >>> 7 & 0x3f : word;
+            const first = EXCEPT1.find(({ bit })=>(fpe & bit) !== 0);
+            if (first && (masks & first.mask) === 0)
+            {
+                throw guestException(first.status);
+            }
+            if (first?.errno)
+            {
+                host.errno(first.errno);
+            }
+            if (first?.bit === 0x1)
+            {
+                result = copySign(Infinity, result);
+            }
+            if (host.guest.pointerSize !== 8)
+            {
+                fpu.setControlWord?.(word & 0xffff);
+            }
+            return result;
+        }, { 2: 'f64', 4: 'f64' }));
 
     if (host.guest.pointerSize === 4 && host.readXmm && host.writeXmm)
     {

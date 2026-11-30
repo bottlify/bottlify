@@ -299,8 +299,6 @@ export function createWintrustFunctions(host){
     };
 
     /**
-     * LONG WinVerifyTrust(HWND hwnd, GUID *pgActionID, LPVOID pWVTData)
-     *
      * The last error is the answer on every verification, as Wine's
      * wintrust tests (test_wintrust) see it; WTD_STATEACTION_CLOSE answers
      * zero and leaves it alone.
@@ -426,21 +424,19 @@ export function createWintrustFunctions(host){
                 }
                 return file?.path ? readWhole(file.path) : null;
             } }),
-        WinVerifyTrust: { argBytes: 12, handler: verifyTrust },
+        WinVerifyTrust: {
+            sig: 'LONG WinVerifyTrust(HWND hwnd, GUID *pgActionID, LPVOID pWVTData)',
+            handler: verifyTrust,
+        },
+
+        /** The same verification, the answer read as an HRESULT. */
+        WinVerifyTrustEx: {
+            sig: 'HRESULT WinVerifyTrustEx(HWND hwnd, GUID *pgActionID, '
+                + 'WINTRUST_DATA *pWinTrustData)',
+            handler: verifyTrust,
+        },
 
         /**
-         * HRESULT WinVerifyTrustEx(HWND hwnd, GUID *pgActionID,
-         *                          WINTRUST_DATA *pWinTrustData)
-         *
-         * The same verification, the answer read as an HRESULT.
-         */
-        WinVerifyTrustEx: { argBytes: 12, handler: verifyTrust },
-
-        /**
-         * HANDLE CryptCATOpen(LPCWSTR pwszFileName, DWORD fdwOpenFlags,
-         *                     HCRYPTPROV hProv, DWORD dwPublicVersion,
-         *                     DWORD dwEncodingType)
-         *
          * Opens a catalog file, handing back a handle over it. The catalog is
          * opened as a file: a name that is not there fails with
          * ERROR_FILE_NOT_FOUND, and the handle is what CryptCATClose closes.
@@ -449,7 +445,8 @@ export function createWintrustFunctions(host){
          * members an opened catalog names.
          */
         CryptCATOpen: {
-            argBytes: 20,
+            sig: 'HANDLE CryptCATOpen(LPCWSTR pwszFileName, DWORD fdwOpenFlags, '
+                + 'HCRYPTPROV hProv, DWORD dwPublicVersion, DWORD dwEncodingType)',
             /** @param {number[]} args */
             handler: ([name, flags])=>{
                 const path = host.fullPath(guest.wstr(name, WHOLE_NAME * 2));
@@ -464,16 +461,13 @@ export function createWintrustFunctions(host){
         },
 
         /**
-         * CRYPT_PROVIDER_DATA *WTHelperProvDataFromStateData(HANDLE hStateData)
-         *
          * The provider data the verification laid out: the signer, its
          * certificates and its chain (`layProvider`). Where none could be --
          * no signer's chain, a file that is not signed -- NULL, what a caller
          * is documented to check for, said once.
          */
         WTHelperProvDataFromStateData: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'CRYPT_PROVIDER_DATA *WTHelperProvDataFromStateData(HANDLE hStateData)',
             /** @param {number[]} args */
             handler: ([state])=>{
                 const provider = state !== 0 && isState(state)
@@ -494,18 +488,14 @@ export function createWintrustFunctions(host){
         },
 
         /**
-         * CRYPT_PROVIDER_SGNR *WTHelperGetProvSignerFromChain(
-         *     CRYPT_PROVIDER_DATA *pProvData, DWORD idxSigner, BOOL fCounterSigner,
-         *     DWORD idxCounterSigner)
-         *
          * The signer at idxSigner, or that signer's countersigner, read from
          * the structure the caller passes; NULL past either array's end. A
          * NULL pProvData -- what WTHelperProvDataFromStateData answers here
          * -- is NULL rather than the fault it would be on Windows.
          */
         WTHelperGetProvSignerFromChain: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'CRYPT_PROVIDER_SGNR *WTHelperGetProvSignerFromChain( CRYPT_PROVIDER_DATA *pProvData, '
+                + 'DWORD idxSigner, BOOL fCounterSigner, DWORD idxCounterSigner)',
             /** @param {number[]} args */
             handler: ([data, index, counter, counterIndex])=>{
                 if (!data)
@@ -525,24 +515,20 @@ export function createWintrustFunctions(host){
         },
 
         /**
-         * CRYPT_PROVIDER_CERT *WTHelperGetProvCertFromChain(
-         *     CRYPT_PROVIDER_SGNR *pSgnr, DWORD idxCert)
-         *
          * The certificate at idxCert of the signer's chain, the signer's own
          * first; NULL for no signer or past the chain's end.
          */
         WTHelperGetProvCertFromChain: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'CRYPT_PROVIDER_CERT *WTHelperGetProvCertFromChain( CRYPT_PROVIDER_SGNR *pSgnr, '
+                + 'DWORD idxCert)',
             /** @param {number[]} args */
             handler: ([signer, index])=>(!signer ? 0
                 : element(signer + PROVIDER_SIGNER.CERTS,
                     signer + PROVIDER_SIGNER.CERT_ARRAY, index, PROVIDER_CERT_SIZE)),
         },
 
-        /** BOOL CryptCATClose(HANDLE hCatalog) */
         CryptCATClose: {
-            argBytes: 4,
+            sig: 'BOOL CryptCATClose(HANDLE hCatalog)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 try

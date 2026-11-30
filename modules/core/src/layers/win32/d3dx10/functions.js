@@ -26,6 +26,7 @@ import { createDataLoaders, publishBare } from './loaders.js';
 import { createThreadPumps } from './pump.js';
 import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signedAll } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005;
@@ -151,12 +152,10 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     const blob = {
         id: IID_ID3D10BLOB,
         methods: [
-            /** LPVOID GetBufferPointer() */
-            { name: 'GetBufferPointer', returns: 'pointer', argBytes: 4,
-                invoke: (/** @type {any} */ object)=>object.state.data },
-            /** SIZE_T GetBufferSize() */
-            { name: 'GetBufferSize', argBytes: 4,
-                invoke: (/** @type {any} */ object)=>object.state.size },
+            { sig: 'LPVOID GetBufferPointer()',
+                name: 'GetBufferPointer', invoke: (/** @type {any} */ object)=>object.state.data },
+            { sig: 'SIZE_T GetBufferSize()',
+                name: 'GetBufferSize', invoke: (/** @type {any} */ object)=>object.state.size },
         ],
     };
 
@@ -455,13 +454,13 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      */
     const publishProcessor = (process, makeObject, out)=>{
         const pointer = publishBare(host, PROCESSOR_ID, [
-            /** HRESULT Process(void *pData, SIZE_T cBytes) */
-            { name: 'Process', argBytes: 12, invoke: (_self, [data, size])=>
-                (data === 0 || size === 0 ? E_FAIL
-                    : process(guest.snapshot(wholeAddress(data), size >>> 0))) },
-            /** HRESULT CreateDeviceObject(void **ppDataObject) */
-            { name: 'CreateDeviceObject', argBytes: 8, invoke: (_self, [object])=>
-                makeObject(wholeAddress(object), host.currentThread?.()) },
+            { sig: 'HRESULT Process(void *pData, SIZE_T cBytes)',
+                name: 'Process', invoke: (_self, [data, size])=>
+                    (data === 0 || size === 0 ? E_FAIL
+                        : process(guest.snapshot(wholeAddress(data), size >>> 0))) },
+            { sig: 'HRESULT CreateDeviceObject(void **ppDataObject)',
+                name: 'CreateDeviceObject', invoke: (_self, [object])=>
+                    makeObject(wholeAddress(object), host.currentThread?.()) },
         ], ()=>{});
         if (pointer === 0)
         {
@@ -707,13 +706,12 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         const object = { interfaceFor: (/** @type {string} */ id)=>(id === 'ID3DInclude'
             ? record : null) };
         const record = Object.freeze({ object, id: 'ID3DInclude', methods: [
-            /**
-             * HRESULT Open(D3D_INCLUDE_TYPE, LPCSTR pFileName, LPCVOID pParentData,
-             *     LPCVOID *ppData, UINT *pBytes)
-             */
-            { name: 'Open', argBytes: 24, invoke: open },
-            /** HRESULT Close(LPCVOID pData) */
-            { name: 'Close', argBytes: 8, invoke: close },
+            {
+                sig: 'HRESULT Open(D3D_INCLUDE_TYPE, LPCSTR pFileName, LPCVOID pParentData, '
+                    + 'LPCVOID *ppData, UINT *pBytes)',
+                name: 'Open', invoke: open,
+            },
+            { sig: 'HRESULT Close(LPCVOID pData)', name: 'Close', invoke: close },
         ] });
         const pointer = host.vtables.publish(object, 'ID3DInclude');
         return pointer === 0 ? null : { pointer, end: ()=>{
@@ -739,11 +737,6 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     });
 
     /**
-     * HRESULT D3DX10CompileFromMemory(LPCSTR pSrcData, SIZE_T SrcDataLen, LPCSTR pFileName,
-     *     const D3D10_SHADER_MACRO*, LPD3D10INCLUDE, LPCSTR pFunctionName, LPCSTR pProfile,
-     *     UINT Flags1, UINT Flags2, ID3DX10ThreadPump*, ID3D10Blob **ppShader,
-     *     ID3D10Blob **ppErrorMsgs, HRESULT *pHResult)
-     *
      * D3DCompile's work, as the library hands it to d3dcompiler_43: the source,
      * its name, defines, include handler, entry point, profile and flags, the
      * code and the messages. Asked of the D3DCompile this process finds, so the
@@ -785,25 +778,26 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     return {
         ...loaders,
         ...createThreadPumps(host, prefix),
-        /** BOOL D3DX10CheckVersion(UINT D3DSdkVersion, UINT D3DX10SdkVersion) */
         [`${prefix}CheckVersion`]: {
-            argBytes: 8,
+            sig: 'BOOL D3DX10CheckVersion(UINT D3DSdkVersion, UINT D3DX10SdkVersion)',
             /** @param {number[]} args */
             handler: ([d3d, d3dx])=>((d3d >>> 0) === profile.sdk && (d3dx >>> 0) === version
                 ? 1 : 0),
         },
         /**
-         * HRESULT D3DX10CreateTextureFromMemory(ID3D10Device*, LPCVOID pSrcData,
-         *     SIZE_T SrcDataSize, D3DX10_IMAGE_LOAD_INFO*, ID3DX10ThreadPump*,
-         *     ID3D10Resource **ppTexture, HRESULT *pHResult), and the
+         * The
          * shader-resource view made of one
          */
-        ...Object.fromEntries([false, true].map(view=>{
-            const api = `${prefix}Create${view ? 'ShaderResourceView' : 'Texture'}FromMemory`;
-            return [api, { argBytes: 28, handler: loader(api, view,
-                ([device, data, size, info, pump, out, hr])=>({ device,
-                    source: { kind: 'Memory', args: [data, size] }, info, pump, out, hr })) }];
-        })),
+        ...signedAll(
+            'HRESULT D3DX10CreateTextureFromMemory(ID3D10Device*, '
+                + 'LPCVOID pSrcData, SIZE_T SrcDataSize, D3DX10_IMAGE_LOAD_INFO*, '
+                + 'ID3DX10ThreadPump*, ID3D10Resource **ppTexture, HRESULT *pHResult)',
+            Object.fromEntries([false, true].map(view=>{
+                const api = `${prefix}Create${view ? 'ShaderResourceView' : 'Texture'}FromMemory`;
+                return [api, { argBytes: 28, handler: loader(api, view,
+                    ([device, data, size, info, pump, out, hr])=>({ device,
+                        source: { kind: 'Memory', args: [data, size] }, info, pump, out, hr })) }];
+            }))),
         /** The same, the image from a file: (device, file, info, pump, ppTexture, pHResult) */
         ...Object.fromEntries([false, true].flatMap(wide=>[false, true].map(view=>{
             const api = `${prefix}Create${view ? 'ShaderResourceView' : 'Texture'}FromFile`
@@ -812,132 +806,129 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 ([device, file, info, pump, out, hr])=>({ device,
                     source: { kind: 'File', wide, args: [file] }, info, pump, out, hr })) }];
         }))),
-        /**
-         * HRESULT D3DX10CreateTextureFromResource(device, HMODULE, LPCTSTR,
-         *     D3DX10_IMAGE_LOAD_INFO*, ID3DX10ThreadPump*, ID3D10Resource**, HRESULT*),
-         * and the shader-resource views made of one.
-         */
-        ...Object.fromEntries([false, true].flatMap(wide=>[false, true].map(view=>{
-            const api = `${prefix}Create${view ? 'ShaderResourceView' : 'Texture'}FromResource`
+        /** and the shader-resource views made of one. */
+        ...signedAll(
+            'HRESULT D3DX10CreateTextureFromResource(device, HMODULE, LPCTSTR, '
+                + 'D3DX10_IMAGE_LOAD_INFO*, ID3DX10ThreadPump*, ID3D10Resource**, HRESULT*)',
+            Object.fromEntries([false, true].flatMap(wide=>[false, true].map(view=>{
+                const api = `${prefix}Create${view ? 'ShaderResourceView' : 'Texture'}FromResource`
                 + `${wide ? 'W' : 'A'}`;
-            return [api, { argBytes: 28, handler: loader(api, view,
-                ([device, module, name, info, pump, out, hr])=>({ device,
-                    source: { kind: 'Resource', wide, args: [module, name] }, info, pump, out,
-                    hr })) }];
-        }))),
-        /**
-         * HRESULT D3DX10GetImageInfoFromMemory(LPCVOID pSrcData, SIZE_T SrcDataSize,
-         *     ID3DX10ThreadPump*, D3DX10_IMAGE_INFO*, HRESULT *pHResult)
-         */
+                return [api, { argBytes: 28, handler: loader(api, view,
+                    ([device, module, name, info, pump, out, hr])=>({ device,
+                        source: { kind: 'Resource', wide, args: [module, name] }, info, pump, out,
+                        hr })) }];
+            })))),
         [`${prefix}GetImageInfoFromMemory`]: {
-            argBytes: 20,
+            sig: 'HRESULT D3DX10GetImageInfoFromMemory(LPCVOID pSrcData, SIZE_T SrcDataSize, '
+                + 'ID3DX10ThreadPump*, D3DX10_IMAGE_INFO*, HRESULT *pHResult)',
             /** @param {number[]} args */
             handler: ([data, size, pump, infoAt, hr])=>imageInfo(
                 `${prefix}GetImageInfoFromMemory`,
                 { kind: 'Memory', args: [wholeAddress(data), size >>> 0] }, wholeAddress(pump),
                 wholeAddress(infoAt), wholeAddress(hr)),
         },
-        /**
-         * HRESULT D3DX10GetImageInfoFromFile(LPCTSTR pSrcFile, ID3DX10ThreadPump*,
-         *     D3DX10_IMAGE_INFO *pSrcInfo, HRESULT *pHResult)
-         */
-        ...Object.fromEntries([false, true].map(wide=>{
-            const api = `${prefix}GetImageInfoFromFile${wide ? 'W' : 'A'}`;
-            return [api, { argBytes: 16, handler: (/** @type {number[]} */ [file, pump,
-                infoAt, hr])=>imageInfo(api, { kind: 'File', wide, args: [wholeAddress(file)] },
-                wholeAddress(pump), wholeAddress(infoAt), wholeAddress(hr)) }];
-        })),
-        /**
-         * HRESULT D3DX10GetImageInfoFromResource(HMODULE, LPCTSTR pSrcResource,
-         *     ID3DX10ThreadPump*, D3DX10_IMAGE_INFO*, HRESULT*)
-         */
-        ...Object.fromEntries([false, true].map(wide=>{
-            const api = `${prefix}GetImageInfoFromResource${wide ? 'W' : 'A'}`;
-            return [api, { argBytes: 20, handler: (/** @type {number[]} */ args)=>{
-                const [module, name, pump, infoAt, hr] = args.map(wholeAddress);
-                return imageInfo(api, { kind: 'Resource', wide, args: [module, name] }, pump,
-                    infoAt, hr);
-            } }];
-        })),
-        /**
-         * HRESULT D3DX10CreateAsyncTextureInfoProcessor(D3DX10_IMAGE_INFO*,
-         *     ID3DX10DataProcessor **ppDataProcessor)
-         */
+        ...signedAll(
+            'HRESULT D3DX10GetImageInfoFromFile(LPCTSTR pSrcFile, '
+                + 'ID3DX10ThreadPump*, D3DX10_IMAGE_INFO *pSrcInfo, HRESULT *pHResult)',
+            Object.fromEntries([false, true].map(wide=>{
+                const api = `${prefix}GetImageInfoFromFile${wide ? 'W' : 'A'}`;
+                return [api, { argBytes: 16, handler: (/** @type {number[]} */ [file, pump,
+                    infoAt, hr])=>imageInfo(api, { kind: 'File', wide, args: [wholeAddress(file)] },
+                    wholeAddress(pump), wholeAddress(infoAt), wholeAddress(hr)) }];
+            }))),
+        ...signedAll(
+            'HRESULT D3DX10GetImageInfoFromResource(HMODULE, LPCTSTR pSrcResource, '
+                + 'ID3DX10ThreadPump*, D3DX10_IMAGE_INFO*, HRESULT*)',
+            Object.fromEntries([false, true].map(wide=>{
+                const api = `${prefix}GetImageInfoFromResource${wide ? 'W' : 'A'}`;
+                return [api, { argBytes: 20, handler: (/** @type {number[]} */ args)=>{
+                    const [module, name, pump, infoAt, hr] = args.map(wholeAddress);
+                    return imageInfo(api, { kind: 'Resource', wide, args: [module, name] }, pump,
+                        infoAt, hr);
+                } }];
+            }))),
         [`${prefix}CreateAsyncTextureInfoProcessor`]: {
-            argBytes: 8,
+            sig: 'HRESULT D3DX10CreateAsyncTextureInfoProcessor(D3DX10_IMAGE_INFO*, '
+                + 'ID3DX10DataProcessor **ppDataProcessor)',
             /** @param {number[]} args */
             handler: ([infoAt, out])=>(out === 0 ? E_INVALIDARG
                 : infoProcessor(`${prefix}CreateAsyncTextureInfoProcessor`, wholeAddress(infoAt),
                     wholeAddress(out))),
         },
+        /** The one that makes a shader-resource view */
+        ...signedAll(
+            'HRESULT D3DX10CreateAsyncTextureProcessor(ID3D10Device*, '
+                + 'D3DX10_IMAGE_LOAD_INFO*, ID3DX10DataProcessor**)',
+            Object.fromEntries([false, true].map(view=>{
+                const api = `${prefix}CreateAsync${view ? 'ShaderResourceView' : 'Texture'}Processor`;
+                return [api, { argBytes: 12, handler: (/** @type {number[]} */ [device, info,
+                    out])=>
+                    (device === 0 || out === 0 || !host.heap ? E_INVALIDARG
+                        : textureProcessor(api, wholeAddress(device), view,
+                            loadInfoAt(wholeAddress(info)), wholeAddress(out))) }];
+            }))),
+        [`${prefix}CompileFromMemory`]: {
+            sig: 'HRESULT D3DX10CompileFromMemory(LPCSTR pSrcData, SIZE_T SrcDataLen, '
+                + 'LPCSTR pFileName, const D3D10_SHADER_MACRO*, LPD3D10INCLUDE, '
+                + 'LPCSTR pFunctionName, LPCSTR pProfile, UINT Flags1, UINT Flags2, '
+                + 'ID3DX10ThreadPump*, ID3D10Blob **ppShader, ID3D10Blob **ppErrorMsgs, '
+                + 'HRESULT *pHResult)',
+            handler: compile,
+        },
         /**
-         * HRESULT D3DX10CreateAsyncTextureProcessor(ID3D10Device*, D3DX10_IMAGE_LOAD_INFO*,
-         *     ID3DX10DataProcessor**), and the one that makes a shader-resource view
-         */
-        ...Object.fromEntries([false, true].map(view=>{
-            const api = `${prefix}CreateAsync${view ? 'ShaderResourceView' : 'Texture'}Processor`;
-            return [api, { argBytes: 12, handler: (/** @type {number[]} */ [device, info, out])=>
-                (device === 0 || out === 0 || !host.heap ? E_INVALIDARG
-                    : textureProcessor(api, wholeAddress(device), view,
-                        loadInfoAt(wholeAddress(info)), wholeAddress(out))) }];
-        })),
-        [`${prefix}CompileFromMemory`]: { argBytes: 52, handler: compile },
-        /**
-         * HRESULT D3DX10CompileFromFile(LPCTSTR pSrcFile, const D3D10_SHADER_MACRO*,
-         *     LPD3D10INCLUDE, LPCSTR pFunctionName, LPCSTR pProfile, UINT Flags1, UINT Flags2,
-         *     ID3DX10ThreadPump*, ID3D10Blob **ppShader, ID3D10Blob **ppErrorMsgs,
-         *     HRESULT *pHResult)
-         *
          * The file read and compiled as CompileFromMemory compiles its bytes, the
          * file's own name the source's; a file that is not there is
          * D3D10_ERROR_FILE_NOT_FOUND.
          */
-        ...Object.fromEntries([false, true].map(wide=>{
-            const api = `${prefix}CompileFromFile${wide ? 'W' : 'A'}`;
-            return [api, { argBytes: 44, handler: async(/** @type {number[]} */ args)=>{
-                const [file, defines, include, entry, target, flags1, flags2, pump, shaderOut,
-                    errorsOut, hrAt] = args.map(wholeAddress);
-                if (shaderOut !== 0)
-                {
-                    guest.setPtr(shaderOut, 0);
-                }
-                if (errorsOut !== 0)
-                {
-                    guest.setPtr(errorsOut, 0);
-                }
-                const path = file === 0 ? '' : guest.text(file, wide, wide ? 260 * 2 : 260);
-                const bytes = file === 0 || !host.readFile ? null : await host.readFile(path);
-                if (!bytes)
-                {
-                    return answer(hrAt, profile.fileNotFound);
-                }
-                const heap = host.heap;
-                const source = heap?.allocate(bytes.length + 1) ?? 0;
-                const name = heap?.allocate(path.length * 2 + 1) ?? 0;
-                if (!heap || source === 0 || name === 0)
-                {
-                    return answer(hrAt, E_OUTOFMEMORY);
-                }
-                const files = include === 0 ? fileInclude(path) : null;
-                try
-                {
-                    guest.setBytes(source, bytes);
-                    guest.writeAnsi(name, path, path.length * 2 + 1);
-                    return await compile([source, bytes.length, name, defines,
-                        files ? files.pointer : include, entry, target, flags1, flags2, pump,
-                        shaderOut, errorsOut, hrAt]);
-                }
-                finally
-                {
-                    heap.free(source);
-                    heap.free(name);
-                    files?.end();
-                }
-            } }];
-        })),
+        ...signedAll(
+            'HRESULT D3DX10CompileFromFile(LPCTSTR pSrcFile, const D3D10_SHADER_MACRO*, '
+                + 'LPD3D10INCLUDE, LPCSTR pFunctionName, LPCSTR pProfile, UINT Flags1, '
+                + 'UINT Flags2, ID3DX10ThreadPump*, ID3D10Blob **ppShader, '
+                + 'ID3D10Blob **ppErrorMsgs, HRESULT *pHResult)',
+            Object.fromEntries([false, true].map(wide=>{
+                const api = `${prefix}CompileFromFile${wide ? 'W' : 'A'}`;
+                return [api, { argBytes: 44, handler: async(/** @type {number[]} */ args)=>{
+                    const [file, defines, include, entry, target, flags1, flags2, pump, shaderOut,
+                        errorsOut, hrAt] = args.map(wholeAddress);
+                    if (shaderOut !== 0)
+                    {
+                        guest.setPtr(shaderOut, 0);
+                    }
+                    if (errorsOut !== 0)
+                    {
+                        guest.setPtr(errorsOut, 0);
+                    }
+                    const path = file === 0 ? '' : guest.text(file, wide, wide ? 260 * 2 : 260);
+                    const bytes = file === 0 || !host.readFile ? null : await host.readFile(path);
+                    if (!bytes)
+                    {
+                        return answer(hrAt, profile.fileNotFound);
+                    }
+                    const heap = host.heap;
+                    const source = heap?.allocate(bytes.length + 1) ?? 0;
+                    const name = heap?.allocate(path.length * 2 + 1) ?? 0;
+                    if (!heap || source === 0 || name === 0)
+                    {
+                        return answer(hrAt, E_OUTOFMEMORY);
+                    }
+                    const files = include === 0 ? fileInclude(path) : null;
+                    try
+                    {
+                        guest.setBytes(source, bytes);
+                        guest.writeAnsi(name, path, path.length * 2 + 1);
+                        return await compile([source, bytes.length, name, defines,
+                            files ? files.pointer : include, entry, target, flags1, flags2, pump,
+                            shaderOut, errorsOut, hrAt]);
+                    }
+                    finally
+                    {
+                        heap.free(source);
+                        heap.free(name);
+                        files?.end();
+                    }
+                } }];
+            }))),
         /**
-         * HRESULT D3DX10UnsetAllDeviceObjects(ID3D10Device *pDevice)
-         *
          * Every object bound to the device unbound, through the device's own
          * methods (ID3D10Device's slots): each stage's constant buffers,
          * resources, samplers and shader, the input assembler's buffers and
@@ -947,7 +938,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
          * of 0, stream-output offsets of -1.
          */
         [`${prefix}UnsetAllDeviceObjects`]: {
-            argBytes: 4,
+            sig: 'HRESULT D3DX10UnsetAllDeviceObjects(ID3D10Device *pDevice)',
             /** @param {number[]} args */
             handler: async([device])=>{
                 if (device === 0 || !host.callGuest || !host.heap)
@@ -997,14 +988,13 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             },
         },
         /**
-         * HRESULT D3DX10FilterTexture(ID3D10Resource *pTexture, UINT SrcLevel, UINT MipFilter)
-         *
          * The levels below SrcLevel remade from it. The texture's levels are as
          * the loader made them - a loaded file comes with its chain - so they
          * are left as they are, and said.
          */
         [`${prefix}FilterTexture`]: {
-            argBytes: 12,
+            sig: 'HRESULT D3DX10FilterTexture(ID3D10Resource *pTexture, UINT SrcLevel, '
+                + 'UINT MipFilter)',
             /** @param {number[]} args */
             handler: ([texture])=>{
                 if (texture === 0)
@@ -1017,12 +1007,15 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             },
         },
         /**
-         * HRESULT D3DX10SaveTextureToFileA(ID3D10Resource*, D3DX10_IMAGE_FILE_FORMAT, LPCSTR):
-         * refused; the texture's bytes are the GPU's and no read-back is made for it.
+         * Refused; the texture's bytes are the GPU's and no read-back is made for it.
          */
-        [`${prefix}SaveTextureToFileA`]: refused(`${prefix}SaveTextureToFileA`, 12,
-            'refused: saving a Direct3D 10 texture to a file is not implemented'),
-        [`${prefix}SaveTextureToFileW`]: refused(`${prefix}SaveTextureToFileW`, 12,
-            'refused: saving a Direct3D 10 texture to a file is not implemented'),
+        ...signedAll(
+            'HRESULT D3DX10SaveTextureToFileA(ID3D10Resource*, D3DX10_IMAGE_FILE_FORMAT, LPCSTR)',
+            {
+                [`${prefix}SaveTextureToFileA`]: refused(`${prefix}SaveTextureToFileA`, 12,
+                    'refused: saving a Direct3D 10 texture to a file is not implemented'),
+                [`${prefix}SaveTextureToFileW`]: refused(`${prefix}SaveTextureToFileW`, 12,
+                    'refused: saving a Direct3D 10 texture to a file is not implemented'),
+            }),
     };
 }

@@ -24,6 +24,7 @@ import { createGdiFunctions } from './functions.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { painted, pens } from './fixtures.test.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HWND = 0x2000;
 const STRUCT = 0x30000;
@@ -267,7 +268,7 @@ function setup(graphics, more = {}){
     }).table;
     // Cast once: the table's handlers declare only the arguments they read, and
     // a guest call always arrives with the whole argument array.
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
     return { memory, fns: table, hdc: table.GetDC.handler([HWND]) };
 }
@@ -394,8 +395,8 @@ test('the blits that need no source, and the ones that scale, reach the service'
     assert.equal(fns.StretchDIBits.handler(
         [hdc, 0, 0, 4, 4, 0, 0, 2, 2, BITS, INFO, DIB_PAL_COLORS + 2, SRCCOPY]), 0,
     'and past DIB_PAL_INDICES there is no usage');
-    assert.equal(fns.PatBlt.argBytes, 24);
-    assert.equal(fns.StretchDIBits.argBytes, 52);
+    assert.equal(argBytesOf(fns.PatBlt), 24);
+    assert.equal(argBytesOf(fns.StretchDIBits), 52);
 });
 
 test('StretchDIBits reads a DIB\'s bits and colours only when the drawing asks for them', ()=>{
@@ -619,7 +620,7 @@ test('a band excluded from the clip is taken off; a hole leaves a frame of four 
     const lastClip = ()=>graphics.calls.filter(call=>call[0] === 'setClipRect').at(-1)?.[2];
     const lastRegion = ()=>graphics.calls.filter(call=>call[0] === 'setClipRegion').at(-1)?.[2];
 
-    assert.equal(fns.ExcludeClipRect.argBytes, 20);
+    assert.equal(argBytesOf(fns.ExcludeClipRect), 20);
     assert.equal(fns.ExcludeClipRect.handler([hdc, 0, 0, 640, 100]), SIMPLEREGION,
         'a band across the top');
     assert.deepEqual(lastClip(), { left: 0, top: 100, right: 640, bottom: 480 });
@@ -879,7 +880,7 @@ test('GetObject on a palette is the WORD count of its entries', ()=>{
 
 test('GetObjectW answers what GetObjectA does for everything but a font', ()=>{
     const { memory, fns } = setup();
-    assert.equal(fns.GetObjectW.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetObjectW), 12);
     const pen = fns.CreatePen.handler([0, 3, 0x00ff8040]);
     assert.equal(fns.GetObjectW.handler([pen, 16, OUT]), 16);
     assert.equal(memory.u32(OUT + 12), 0x00ff8040);
@@ -1035,7 +1036,7 @@ test('SwapBuffers is exported and pops its one argument', ()=>{
     // bytes adrift once per frame.
     const { fns, hdc } = setup();
 
-    assert.equal(fns.SwapBuffers.argBytes, 4);
+    assert.equal(argBytesOf(fns.SwapBuffers), 4);
     assert.equal(fns.SwapBuffers.handler([hdc]), 0,
         'a build that cannot draw fails rather than presenting nothing');
 });
@@ -1123,7 +1124,7 @@ test('the stock default palette holds the twenty colours Windows records for it'
     // read twenty back, and find SetPaletteEntries refused on it.
     const { memory, fns, hdc } = setup();
     const stock = fns.GetStockObject.handler([15]);
-    assert.equal(fns.GetPaletteEntries.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetPaletteEntries), 16);
     assert.equal(fns.GetPaletteEntries.handler([stock, 0, 0, 0]), 20,
         'a null buffer asks the size');
     assert.equal(fns.GetPaletteEntries.handler([stock, 0, 20, OUT]), 20);
@@ -1321,7 +1322,7 @@ test('TextOutW reads code units and draws through the same engine as the narrow 
     assert.equal(fns.TextOutW.handler([hdc, 0, 0, STRUCT, 1]), 1);
     assert.equal(drawing.calls.filter(call=>call[0] === 'extTextOutA')[1][6], '\u0414');
 
-    assert.equal(fns.TextOutW.argBytes, 20, 'the same five arguments as TextOutA');
+    assert.equal(argBytesOf(fns.TextOutW), 20, 'the same five arguments as TextOutA');
     const bare = setup();
     assert.equal(bare.fns.TextOutW.handler([bare.hdc, 0, 0, STRUCT, 1]), 0,
         'and it fails the same way without a drawing service');
@@ -1574,7 +1575,7 @@ test('ArcTo draws a line to the arc and the arc, and leaves the position at its 
     const graphics = positionedDrawing();
     const context = setup(graphics.services);
     const { fns, hdc } = context;
-    assert.equal(fns.ArcTo.argBytes, 36);
+    assert.equal(argBytesOf(fns.ArcTo), 36);
     fns.MoveToEx.handler([hdc, 50, 50, 0]);
     const before = graphics.calls.length;
     assert.equal(fns.ArcTo.handler([hdc, 0, 0, 20, 20, 20, 10, 10, 0]), 1);
@@ -1604,7 +1605,7 @@ test('PolyBezierTo draws whole curves from the current position and moves it', (
         0, 20, 20, 20, 20, 0,
         20, -20, 40, -20, 40, 0,
     ]).buffer));
-    assert.equal(fns.PolyBezierTo.argBytes, 12);
+    assert.equal(argBytesOf(fns.PolyBezierTo), 12);
     assert.equal(fns.PolyBezierTo.handler([hdc, at, 4]), 0, 'not a whole number of curves');
     assert.equal(fns.PolyBezierTo.handler([hdc, at, 0]), 0, 'no curve at all');
     assert.equal(linesIn(graphics.calls).length, 0, 'and nothing was drawn for either');
@@ -1636,7 +1637,7 @@ test('PolyDraw moves, lines, curves and closes, and stops where an entry is not 
     ]).buffer));
     memory.writeMemory(types, Uint8Array.of(PT_MOVETO, PT_LINETO, PT_LINETO | PT_CLOSEFIGURE,
         PT_MOVETO, PT_BEZIERTO, PT_BEZIERTO, PT_BEZIERTO | PT_CLOSEFIGURE));
-    assert.equal(fns.PolyDraw.argBytes, 16);
+    assert.equal(argBytesOf(fns.PolyDraw), 16);
     const started = positionOf(context);
     assert.equal(fns.PolyDraw.handler([hdc, points, types, 6]), 0,
         'the curve is cut short by the count');
@@ -1679,7 +1680,7 @@ test('ExtSelectClipRgn combines the region into the clip in each mode, exactly',
     const sorted = area=>[...area].sort((a, b)=>a.top - b.top || a.left - b.left);
     const band = fns.CreateRectRgn.handler([0, 0, 100, 50]);
     const square = fns.CreateRectRgn.handler([50, 25, 150, 75]);
-    assert.equal(fns.ExtSelectClipRgn.argBytes, 12);
+    assert.equal(argBytesOf(fns.ExtSelectClipRgn), 12);
 
     assert.equal(fns.ExtSelectClipRgn.handler([hdc, band, RGN_AND]), SIMPLEREGION,
         'with no clip, AND is the region inside the surface');
@@ -1726,7 +1727,7 @@ test('OffsetRgn moves a region and OffsetClipRgn the clip, answering the kind ea
     const box = ()=>[0, 4, 8, 12].map(at=>
         new DataView(memory.bytes.buffer).getInt32(BOX + at, true));
     const region = fns.CreateRectRgn.handler([10, 20, 30, 40]);
-    assert.equal(fns.OffsetRgn.argBytes, 12);
+    assert.equal(argBytesOf(fns.OffsetRgn), 12);
     assert.equal(fns.OffsetRgn.handler([region, -15, 5]), SIMPLEREGION);
     fns.GetRgnBox.handler([region, BOX]);
     assert.deepEqual(box(), [-5, 25, 15, 45]);
@@ -1734,7 +1735,7 @@ test('OffsetRgn moves a region and OffsetClipRgn the clip, answering the kind ea
         NULLREGION, 'an empty region stays empty');
     assert.equal(fns.OffsetRgn.handler([hdc, 1, 1]), 0, 'not a region');
 
-    assert.equal(fns.OffsetClipRgn.argBytes, 12);
+    assert.equal(argBytesOf(fns.OffsetClipRgn), 12);
     assert.equal(fns.OffsetClipRgn.handler([hdc, 5, 5]), SIMPLEREGION,
         'with no clip selected there is nothing to move');
     assert.equal(fns.GetClipRgn.handler([hdc, region]), 0, 'and none is selected by it');
@@ -1759,10 +1760,10 @@ test('SelectClipPath has no closed path to clip to, and says so', ()=>{
         surfaces: fakeSurfaces(),
         setLastError: code=>errors.push(code),
     });
-    const fns = /** @type {Record<string, { argBytes: number,
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (table));
     const hdc = fns.GetDC.handler([HWND]);
-    assert.equal(fns.SelectClipPath.argBytes, 8);
+    assert.equal(argBytesOf(fns.SelectClipPath), 8);
     assert.equal(fns.SelectClipPath.handler([hdc, RGN_COPY]), 0);
     assert.equal(fns.SelectClipPath.handler([0x7777, RGN_COPY]), 0);
     assert.deepEqual(errors, [1003, 6], 'ERROR_CAN_NOT_COMPLETE, then a handle that is no DC');
@@ -1773,7 +1774,7 @@ test('the brush origin is the DC\'s, answered back, saved, and given to the draw
     const { fns, memory, hdc } = setup(graphics.services);
     const view = new DataView(memory.bytes.buffer);
     const origins = ()=>graphics.calls.filter(call=>call[0] === 'setBrushOrgEx');
-    assert.equal(fns.SetBrushOrgEx.argBytes, 16);
+    assert.equal(argBytesOf(fns.SetBrushOrgEx), 16);
     assert.equal(fns.SetBrushOrgEx.handler([hdc, 3, -4, OUT]), 1);
     assert.deepEqual([view.getInt32(OUT, true), view.getInt32(OUT + 4, true)], [0, 0]);
     assert.equal(origins().length, 0, 'nothing is bound yet, and nothing is bound for it');
@@ -1848,7 +1849,7 @@ test('the new entry points pop the arguments their signatures carry', ()=>{
         ['GetDCOrgEx', 8], ['LineDDA', 24], ['MaskBlt', 48], ['GdiAlphaBlend', 44],
         ['GdiGradientFill', 24]]))
     {
-        assert.equal(fns[name]?.argBytes, bytes, name);
+        assert.equal(argBytesOf(fns[name]), bytes, name);
     }
 });
 

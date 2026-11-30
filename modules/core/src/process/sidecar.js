@@ -65,7 +65,7 @@ export async function bindSidecar(deps){
             const result = loader.bindHooks(
                 spec,
                 target,
-                /** @param {{ name: string, argBytes: number, target: number, handler: Function,
+                /** @param {{ name: string, argBytes?: number, sig?: string, target: number, handler: Function,
                  *   site?: undefined }
                  *   | { name: string, site: true, trampoline: number, resume: number,
                  *   stackAdjust: number, handler: Function }} hookOptions */

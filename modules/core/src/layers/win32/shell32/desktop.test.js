@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createShellFunctions } from './functions.js';
 import { aboutBox } from './desktop.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_FAIL = 0x80004005 | 0;
 
@@ -69,7 +70,7 @@ test('application bars are kept along the edges, a later one clear of the earlie
     assert.deepEqual(rect(), [625, 0, 640, 480], 'and have the room back');
     assert.equal(send(ABM_REMOVE, 0x10), 0);
     assert.equal(send(ABM_GETTASKBARPOS, 0), 0, 'there is no taskbar');
-    assert.equal(shell.SHAppBarMessage.argBytes, 8);
+    assert.equal(argBytesOf(shell.SHAppBarMessage), 8);
 });
 
 test('SHGetSettings sets the bits asked for as a fresh profile has them', ()=>{
@@ -88,7 +89,7 @@ test('SHGetSettings sets the bits asked for as a fresh profile has them', ()=>{
         | SSF_SHOWINFOTIP]);
     assert.equal(m.view.getUint32(0x100, true), 1 << 4 | 1 << 5 | 1 << 11);
     m.shell.SHGetSettings.handler([0, 0xffffffff]);
-    assert.equal(m.shell.SHGetSettings.argBytes, 8);
+    assert.equal(argBytesOf(m.shell.SHGetSettings), 8);
 });
 
 test('the about box is answered as closed where none can be shown; Explorer\'s calls refused',
@@ -96,10 +97,10 @@ test('the about box is answered as closed where none can be shown; Explorer\'s c
         const m = machine();
         assert.equal(m.shell.ShellAboutA.handler([0, 0, 0, 0]), 1);
         assert.equal(m.shell.ShellAboutW.handler([0, 0, 0, 0]), 1);
-        assert.equal(m.shell.ShellAboutW.argBytes, 16);
+        assert.equal(argBytesOf(m.shell.ShellAboutW), 16);
         assert.equal(m.shell.SHLoadInProc.handler([0x100]), E_FAIL);
         assert.equal(m.shell.SHAddToRecentDocs.handler([2, 0x100]), 0);
-        assert.deepEqual([m.shell.SHLoadInProc.argBytes, m.shell.SHAddToRecentDocs.argBytes],
+        assert.deepEqual([argBytesOf(m.shell.SHLoadInProc), argBytesOf(m.shell.SHAddToRecentDocs)],
             [4, 8]);
         assert.deepEqual(m.diverged.map(line=>line.split(':')[0]),
             ['ShellAbout', 'ShellAbout', 'SHLoadInProc', 'SHAddToRecentDocs']);

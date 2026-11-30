@@ -15,6 +15,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** cef_base_ref_counted_t: size_t size and four calls. */
 export const CEF_BASE = struct([['size', 'ptr'], ['add_ref', 'ptr'], ['release', 'ptr'],
@@ -23,7 +24,8 @@ export const CEF_BASE = struct([['size', 'ptr'], ['add_ref', 'ptr'], ['release',
 /**
  * @typedef {Object} CefMethod
  * @property {string} name
- * @property {number} argBytes  Counting the structure itself.
+ * @property {number} [argBytes]  Counting the structure itself.
+ * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
  * @property {(state: any, args: number[], self: number) => any} handler
  * @property {number[]} [quadwords]
  * @property {Record<number, 'f32' | 'f64'>} [floats]
@@ -34,7 +36,8 @@ export const CEF_BASE = struct([['size', 'ptr'], ['add_ref', 'ptr'], ['release',
 
 /**
  * @typedef {Object} CefObjectsHost
- * @property {(name: string, fn: { argBytes: number, handler: (args: number[]) => any })
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: (args: number[]) =>
+ *     any })
  *     => number} register  A stdcall handler placed in guest code; its address.
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} [free]
@@ -94,7 +97,7 @@ export function createCefObjects(host){
         if (!placed.has(type))
         {
             placed.set(type, methods.map(method=>host.register(`${type}.${method.name}`, {
-                argBytes: method.argBytes,
+                argBytes: argBytesOf(method),
                 ...method.floats ? { floats: method.floats } : {},
                 ...method.quadwords ? { quadwords: method.quadwords } : {},
 

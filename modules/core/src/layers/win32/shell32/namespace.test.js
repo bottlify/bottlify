@@ -11,6 +11,7 @@ import { IID_IENUMIDLIST, IID_ISHELLFOLDER, MY_COMPUTER, itemsOf } from './names
 import { decodeAnsi } from '../kernel32/locale.js';
 import { createComRegistry } from '../ole32/objects.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -375,7 +376,7 @@ test('SHBindToParent binds the folder a list ends in, and points at its last ite
         '{00000000-0000-0000-0000-000000000001}'), 0x110, 0]) | 0, 0x80004002 | 0,
     'an interface a folder does not have');
     assert.equal(m.u32(0x110), 0);
-    assert.equal(m.shell.SHBindToParent.argBytes, 16);
+    assert.equal(argBytesOf(m.shell.SHBindToParent), 16);
 });
 
 test('SHGetDataFromIDList fills the find data of what a list names', ()=>{
@@ -402,7 +403,7 @@ test('SHGetDataFromIDList fills the find data of what a list names', ()=>{
     assert.equal(m.shell.SHGetSpecialFolderLocation.handler([0, CSIDL_DRIVES, 0x100]), S_OK);
     assert.equal(m.shell.SHGetDataFromIDListA.handler([0, m.u32(0x100), 1, out, 320]) | 0,
         0x80070057 | 0, 'the computer is no path');
-    assert.equal(m.shell.SHGetDataFromIDListW.argBytes, 20);
+    assert.equal(argBytesOf(m.shell.SHGetDataFromIDListW), 20);
 });
 
 test('SHGetFolderLocation is SHGetSpecialFolderLocation, its reserved word zero', ()=>{
@@ -416,7 +417,7 @@ test('SHGetFolderLocation is SHGetSpecialFolderLocation, its reserved word zero'
     assert.equal(m.u32(0x100), 0);
     assert.equal(m.shell.SHGetFolderLocation.handler([0, 0x10, 0, 1, 0x100]) | 0,
         0x80070057 | 0, 'a reserved word that is not zero');
-    assert.equal(m.shell.SHGetFolderLocation.argBytes, 20);
+    assert.equal(argBytesOf(m.shell.SHGetFolderLocation), 20);
 });
 
 test('the desktop parses its own items by CLSID, in any case: My Documents is its folder', ()=>{

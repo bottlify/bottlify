@@ -154,12 +154,9 @@ export function createSecurityManager(host){
     };
 
     return {
-        /**
-         * HRESULT CoInternetCreateSecurityManager(IServiceProvider *pSP,
-         *     IInternetSecurityManager **ppSM, DWORD dwReserved)
-         */
         CoInternetCreateSecurityManager: {
-            argBytes: 12,
+            sig: 'HRESULT CoInternetCreateSecurityManager(IServiceProvider *pSP, '
+                + 'IInternetSecurityManager **ppSM, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (wholeAddress(out) === 0)
