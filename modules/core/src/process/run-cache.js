@@ -172,9 +172,12 @@ export async function openRunCache(opened = {}){
         }
         return keeper.reserve(name, length, flags, known, place, writer);
     };
-    // Its segments, made and let go inside the keeper, listed as they stand.
-    const unlist = heldBuffers({ layer: 'cellar', purpose: 'cache segment', kind: 'cache' },
-        ()=>keeper.segmentBuffers());
+    // Its segments, made and let go inside the keeper, listed as they stand,
+    // with the caches whose bodies they hold, as named when the list is read.
+    const unlist = heldBuffers({ layer: 'cellar', kind: 'cache',
+        get purpose(){
+            return `run cache segment (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
+        } }, ()=>keeper.segmentBuffers());
     const reader = createReader({
         shared: keeper.shared, segments: keeper.segmentBuffers(),
         keeper: {

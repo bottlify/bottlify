@@ -14,6 +14,7 @@ import { openAccount } from '@bottlify/cellar';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
 import { createRunAccount } from '../layers/cache/account.js';
 import { relayedJoin } from '../layers/cache/module.js';
+import { buffersListed, watchBuffers } from '../system/buffers.js';
 
 /**
  * The remote keeper a process in a worker of its own calls (`across`), both
@@ -459,3 +460,24 @@ test('a process joined to the run\'s cache is handed real scratches: '
         run.close();
     }
 });
+
+test('its segments are listed with the caches whose bodies they hold while buffers are watched',
+    async()=>{
+        const stop = watchBuffers('test');
+        const run = await openRunCache({ budget: 64 << 20 });
+        try
+        {
+            assert.ok(run.reader.put('texels/a', new Uint8Array(4096)));
+            assert.ok(acrossOf(run).keeper.reserve('translations/m', 5000, 0, 1,
+                new Int32Array(PLACE_WORDS)));
+            const segments = buffersListed().filter(one=>one.layer === 'cellar');
+            assert.ok(segments.length > 0, 'listed');
+            assert.deepEqual(new Set(segments.map(one=>one.purpose)),
+                new Set(['run cache segment (texels, translations)']));
+        }
+        finally
+        {
+            run.close();
+            stop();
+        }
+    });
