@@ -234,7 +234,7 @@ const CALLS_OFF = Object.freeze({
  * @param {{ options: import('../app-options.js').AppOptions, events: any, system: any,
  *     translationStore: any, reader: import('@bottlify/cellar').Reader | null,
  *     now: () => number,
- *     across: () => { image: string, id: number,
+ *     across: () => { image: string, id: number, ready?: Promise<void>,
  *         link: ReturnType<typeof import('@bottlify/cellar').openLink> }[],
  *     libraries: () => string[],
  *     roomFrom: (make: (bytes: number) => boolean) => () => void }} deps
