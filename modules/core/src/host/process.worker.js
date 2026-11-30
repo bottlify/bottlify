@@ -36,6 +36,7 @@ import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
 import { ownedSpace, relayedJoin } from '../layers/cache/module.js';
 import { watchBuffers } from '../system/buffers.js';
+import { errorText } from '../system/error-text.js';
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {
@@ -483,7 +484,7 @@ const bind = (listen, send)=>{
             ({ code, diagnostics, systemLibraries, journal })=>
                 send({ type: 'exited', code, diagnostics, systemLibraries, journal,
                     memories: memories.splice(0) }),
-            (/** @type {any} */ e)=>send({ type: 'failed', message: String(e?.stack ?? e),
+            (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e),
                 diagnostics: e?.diagnostics ?? null }));
     });
 };

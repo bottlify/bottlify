@@ -24,6 +24,7 @@ import { storeClient } from './store-relay.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { openLink } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
+import { errorText } from '../../../system/error-text.js';
 
 /**
  * What the process sends once: where the engine is, the host's configuration,
@@ -398,7 +399,7 @@ function bind(listen, send){
         if (data?.type === 'start')
         {
             serve(data, send).catch(e=>send({ type: 'failed',
-                message: String(e?.stack ?? e) }));
+                message: errorText(e) }));
         }
         else if (storeRelay?.take(data))
         {
