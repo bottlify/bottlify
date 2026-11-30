@@ -25,6 +25,9 @@ const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 're
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
     'glGetCompressedTexImageARB']);
 
+/** What the calls read that is lent where it lies, where the memory is shared (`fence.js`). */
+const LENT_READS = new Set(['texels', 'buffers']);
+
 /**
  * What a call reads the program's memory for, as the channel counts it
  * (`readsBy`): texels, buffer data, a mapped buffer's bytes, the client
@@ -97,7 +100,10 @@ export function recordedOpengl(factory, services, transport, lending = null){
         readsAs: glReadsAs,
         locker: lending && createLocker({ fence: lending.fence, pages: lending.pages,
             flush: flushOf(transport), waitUntil: lending.waitUntil }),
-        lends: name=>glReadsAs(name) === 'texels',
+        // Texels and buffer data: what a program hands over once and rarely
+        // writes again before the next frame. Not the client arrays a draw
+        // reaches, which it writes every frame and would wait on each time.
+        lends: name=>LENT_READS.has(glReadsAs(name)),
     });
     return recording.root;
 }

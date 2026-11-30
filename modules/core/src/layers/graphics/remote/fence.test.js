@@ -392,3 +392,58 @@ test('an access to a page whose reader is done opens every page of every hold th
         assert.equal(closed.size, 0);
         assert.equal(holds.faulted(0x21000), false, 'opened by the first');
     });
+
+/** What the device was handed for its buffers, in order. @param {ReturnType<typeof harness>} h */
+const bufferWrites = h=>h.gpu.of('writeBuffer')
+    .map(call=>Buffer.from(call.bytes ?? []).toString('base64'));
+
+test('the data the program writes over right after glBufferData and glBufferSubData reaches'
+    + ' the device as it was handed over, lent as copied', ()=>{
+    /** @type {string[][]} */
+    const runs = [];
+    for (const lend of [false, true])
+    {
+        const h = harness({ lend });
+        try
+        {
+            const staging = 0x100000;
+            h.gl('glGenBuffersARB', 2, 0x3800);
+            const [one, two] = [0, 1].map(at=>h.view.getUint32(0x3800 + at * 4, true));
+            h.write(staging, 1 << 16, 0x31);
+            h.gl('glBindBufferARB', GL.ARRAY_BUFFER, one);
+            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 16, staging, GL.STATIC_DRAW);
+            assert.equal(h.closed.size > 0, lend, 'held only where lent');
+            h.write(staging, 1 << 16, 0x32);
+            h.gl('glBindBufferARB', GL.ARRAY_BUFFER, two);
+            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 17, 0, GL.DYNAMIC_DRAW);
+            h.gl('glBufferSubDataARB', GL.ARRAY_BUFFER, 0x2000, 1 << 16, staging);
+            h.write(staging, 1 << 16, 0x33);
+            for (const name of [one, two])
+            {
+                h.gl('glBindBufferARB', GL.ARRAY_BUFFER, name);
+                h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+                h.gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+                h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+            }
+            h.play();
+            if (lend)
+            {
+                assert.equal(h.readsBy().buffers ?? 0, 0, 'no buffer data in the batches');
+                assert.equal(h.lentBy().buffers, 2 << 16);
+            }
+            runs.push(bufferWrites(h));
+            assert.deepEqual(h.losses, []);
+        }
+        finally
+        {
+            h.close();
+        }
+    }
+    const handed = runs[0].map(bytes=>Buffer.from(bytes, 'base64'));
+    assert.ok(handed.some(bytes=>bytes.length === 1 << 16 && bytes.every(byte=>byte === 0x31)),
+        'the first data as it was');
+    assert.ok(handed.some(bytes=>bytes.length >= 1 << 16 && bytes.includes(0x32)),
+        'the update as it was');
+    assert.ok(!handed.some(bytes=>bytes.includes(0x33)));
+    assert.deepEqual(runs[1], runs[0]);
+});
