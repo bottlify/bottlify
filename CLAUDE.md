@@ -49,6 +49,15 @@ There is no single technical priority; these hold for every change:
 **The task now: less memory, more speed - for every program, none excepted.** No title is
 hacked into running; a program that needs something is a contract we answer for all.
 
+**The guest's memory is the application's only memory.** A bottle is a machine for one program, and
+the shell around it is small. Everything the program needs, and everything the shell keeps for it -
+caches, a graphics driver's texels and buffers, command rings, journals, sound, file data, translation
+records - lies inside the guest's memory (one shared buffer the size of the bottle) as regions of it.
+Outside it only what cannot be there: the translator's wasm modules and cork's own memory, and the
+GPU's objects. No new SharedArrayBuffer, ArrayBuffer holding the program's data, heap of copies, store
+or cache outside the guest's memory: a change that seems to need one puts it in the guest's memory
+instead. A shell grown from parts that each kept their own buffer is why a 512 MB bottle held 2 GB.
+
 A protected title (an anti-tamper or copy protection) may be watched while it runs - a trace, a
 hook, a counter, on only for a run under observation and changing nothing the program observes -
 because what it checks (`CPUID`, timing, code hashes, self-modifying code) is the hardest work
