@@ -1,0 +1,205 @@
+{
+ "about": "Sites that make shared or large memory outside the machine buffer in core and cork today (check-machine-buffer.mjs), by file and kind: a count and why. Only shrinks: move a site into a region of the machine buffer (roadmap/one-machine-buffer.md), then --write.",
+ "files": {
+  "modules/core/src/app.js": {
+   "new SharedArrayBuffer": {
+    "count": 2,
+    "reason": "the page engine's nap word (4 bytes) and the volume's 26 revision words: signals, task 6"
+   }
+  },
+  "modules/core/src/host/frame-clock.js": {
+   "createJournalMemory()": {
+    "count": 1,
+    "reason": "frame-time journal, 1024 slots x 16 bytes: task 6"
+   }
+  },
+  "modules/core/src/host/pool/pool.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "a pool worker's busy cell, 16 bytes: task 6"
+   }
+  },
+  "modules/core/src/host/process.worker.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the process's posted-batch word, 4 bytes: task 6"
+   }
+  },
+  "modules/core/src/host/remote.js": {
+   "createRingMemory()": {
+    "count": 1,
+    "reason": "the inbound input ring over the signal word, INBOUND_BYTES: task 6"
+   },
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the page-side signal word, 8 bytes: task 6"
+   }
+  },
+  "modules/core/src/host/serve.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the serving engine's posted-batch word, 4 bytes: task 6"
+   }
+  },
+  "modules/core/src/layers/cache/account.js": {
+   "createAccountMemory()": {
+    "count": 1,
+    "reason": "the run account's words (limit and kinds); the account is what the arena is charged to: task 4"
+   }
+  },
+  "modules/core/src/layers/cpu/internal/cork-host.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the shared time-stamp counter (createTsc), TSC_WORDS words: task 6"
+   }
+  },
+  "modules/core/src/layers/cpu/internal/executor.js": {
+   "createLinkMemory()": {
+    "count": 1,
+    "reason": "the executor link, LINK_BYTES: task 6"
+   },
+   "new SharedArrayBuffer": {
+    "count": 2,
+    "reason": "the executor's bell and state words: task 6"
+   }
+  },
+  "modules/core/src/layers/cpu/internal/gc-nudge.js": {
+   "new ArrayBuffer(n)": {
+    "count": 2,
+    "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
+   }
+  },
+  "modules/core/src/layers/cpu/internal/unbroken.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the unbroken-ranges table, (1 + 4096 x 2) words, as the default of an argument: task 6"
+   }
+  },
+  "modules/core/src/layers/filesystem/internal/shared-sharing.js": {
+   "ownedBuffer()": {
+    "count": 1,
+    "reason": "the file-sharing table of a run, (header + slots) words: task 6"
+   }
+  },
+  "modules/core/src/layers/graphics/opengl/glsl-link.js": {
+   "new ArrayBuffer(n)": {
+    "count": 1,
+    "reason": "a linked program's uniform defaults, per link, storeWords x 4: driver data, task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/opengl/matrix.js": {
+   "new ArrayBuffer(n)": {
+    "count": 1,
+    "reason": "the matrix pool's blocks, MATRICES_PER_BLOCK x 128 bytes, carved: driver data, task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/remote/connect.js": {
+   "createRingMemory()": {
+    "count": 2,
+    "reason": "the graphics calls ring (2 MiB) and replies ring (256 KiB): tasks 6 and 7"
+   },
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the worker's shown-frame word, 4 bytes: task 6"
+   }
+  },
+  "modules/core/src/layers/graphics/remote/fence.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the fence buffer, 8 bytes: task 6"
+   }
+  },
+  "modules/core/src/layers/graphics/remote/lending.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the lending slots, 4096 x 8 + 4 bytes: task 7"
+   },
+   "ownedBuffer()": {
+    "count": 1,
+    "reason": "the lend stash, 16 MiB: task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/remote/ring.js": {
+   "new ArrayBuffer(n)": {
+    "count": 1,
+    "reason": "the reader's copy of a multi-part record, as long as the record: task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/remote/wire.js": {
+   "new ArrayBuffer(n)": {
+    "count": 1,
+    "reason": "the wire encoder's growing batch buffer, 64 KiB doubled: task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/seam/structs.js": {
+   "new ArrayBuffer(n)": {
+    "count": 2,
+    "reason": "the struct staging buffer and the outgoing dwords, grown to the largest asked: task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/webgpu/internal/buffers.js": {
+   "ownedBuffer()": {
+    "count": 1,
+    "reason": "the dynamic buffer's CPU shadow, as long as the buffer: a graphics driver's data, task 7"
+   }
+  },
+  "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
+   "ownedBuffer()": {
+    "count": 3,
+    "reason": "the fake device's texture and buffer bytes: the test device, not a run's memory; the owner decides (task 8)"
+   }
+  },
+  "modules/core/src/layers/kernel/internal/threads.js": {
+   "createTableMemory()": {
+    "count": 2,
+    "reason": "the scheduler's page table (a gigabyte of pages by default) and counters: task 6"
+   }
+  },
+  "modules/core/src/layers/kernel/module.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the module fence word, 4 bytes: task 6"
+   }
+  },
+  "modules/core/src/layers/log/internal/journal.js": {
+   "createJournalMemory()": {
+    "count": 1,
+    "reason": "a log journal's records and dictionary (through shared-journal): task 6"
+   }
+  },
+  "modules/core/src/layers/log/internal/metrics.js": {
+   "createTableMemory()": {
+    "count": 1,
+    "reason": "a layer's published metrics table: task 6"
+   }
+  },
+  "modules/core/src/layers/log/internal/shared-journal.js": {
+   "createJournalMemory()": {
+    "count": 1,
+    "reason": "journal records, bytes 1 MiB by default: task 6"
+   },
+   "ownedBuffer()": {
+    "count": 1,
+    "reason": "journal dictionary, 512 KiB by default: task 6"
+   }
+  },
+  "modules/core/src/layers/win32/user32/manager.js": {
+   "new SharedArrayBuffer": {
+    "count": 1,
+    "reason": "the window cells, WINDOW_CELLS words: task 6"
+   }
+  },
+  "modules/core/src/process/beside.js": {
+   "createLinkMemory()": {
+    "count": 1,
+    "reason": "the process's link to the run cache (CACHE_CALLS): task 6"
+   }
+  },
+  "modules/core/src/process/run-cache.js": {
+   "openKeeper()": {
+    "count": 1,
+    "reason": "the run cache's keeper: 16 MiB segments, records, names (cache account 224 MiB): task 5"
+   }
+  }
+ }
+}

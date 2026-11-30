@@ -666,6 +666,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-machine-buffer.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a site in core or cork make shared or large memory outside the machine buffer (a SharedArrayBuffer, a WebAssembly.Memory, a Cellar maker, an ArrayBuffer past 1 MiB) beyond the baseline?",
+   "command": "node tools/checks/check-machine-buffer.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-machine-buffer.test.js"
+   ],
+   "parts": [
+    "tools/checks/machine-buffer-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-copies.mjs",
    "category": "checks",
    "kind": "check",
