@@ -508,7 +508,7 @@ export async function mountBundle({ options, events, translationStore, home }){
                 // The origin's caches kept under its budget, the oldest let
                 // go: in the background, as nothing of this run's own is touched.
                 keepOriginStorageWithin({ blocks: [...held], translations: id })
-                    .then(result=>events.emit('storage-budget', result), ()=>{});
+                    .then(result=>events.emit('storage-budget', result));
             }
             allNamed();
         }

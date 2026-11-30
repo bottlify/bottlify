@@ -4047,7 +4047,7 @@ export async function createApp(options){
             if (options.bundle?.evictOthers !== false)
             {
                 keepOriginStorageWithin({ translations: options.bundle?.id ?? options.id })
-                    .then(result=>events.emit('storage-budget', result), ()=>{});
+                    .then(result=>events.emit('storage-budget', result));
             }
         },
         // An owner that went (a graphics root) leaving bodies under its names

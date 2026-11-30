@@ -177,7 +177,7 @@ export async function openRunCache(opened = {}){
     let keeper = null;
     if (store !== null)
     {
-        keeper = await openStore(store, open, onQuota).catch((/** @type {any} */ error)=>{
+        keeper = await openStore(store, open, onQuota, onLoss).catch((/** @type {any} */ error)=>{
             storeLost = String(error?.message ?? error);
             onLoss(`the origin's store did not open (${storeLost}): nothing this run keeps is`
                 + ' there for the next, and it reads nothing an earlier run kept');
@@ -601,8 +601,9 @@ export async function openRunCache(opened = {}){
  * @param {any} root
  * @param {(disk: import('@bottlify/cellar').Disk | null) => Promise<import('@bottlify/cellar').Keeper>} open
  * @param {(reason: string) => void} onQuota  a write the origin refused for room
+ * @param {(detail: string) => void} onLoss  what could not be taken away
  */
-async function openStore(root, open, onQuota){
+async function openStore(root, open, onQuota, onLoss){
     if (typeof root?.getDirectoryHandle !== 'function')
     {
         throw new TypeError('the store is not a directory');
@@ -620,8 +621,11 @@ async function openStore(root, open, onQuota){
         }
         for (const name of others)
         {
-            // Files another run of that version holds open refuse the removal.
-            await root.removeEntry(name, { recursive: true }).catch(()=>{});
+            // Files another run of that version holds open refuse the removal:
+            // the folder stays until a later open, and its bytes are said.
+            await root.removeEntry(name, { recursive: true }).catch((/** @type {any} */ error)=>
+                onLoss(`the store's folder ${name}, of another version, stays on the origin's`
+                    + ` disk: its removal was refused (${error?.message ?? error})`));
         }
     }
     const folder = await root.getDirectoryHandle(STORE_FOLDER, { create: true });

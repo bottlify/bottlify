@@ -361,6 +361,20 @@ export async function keepStorageWithin({ root, estimate, keep = {}, busy = [],
  * @param {{ blocks?: string | string[], translations?: string }} keep
  */
 export async function keepOriginStorageWithin(keep){
+    try
+    {
+        return await keepOriginWithin(keep);
+    }
+    catch (e){
+        // Answered, never thrown: the run goes on, and the event says why.
+        return { measured: /** @type {const} */ (false),
+            reason: `the origin's storage could not be kept within its budget: ${String(
+                /** @type {any} */ (e)?.message ?? e)}` };
+    }
+}
+
+/** @param {{ blocks?: string | string[], translations?: string }} keep */
+async function keepOriginWithin(keep){
     const nav = /** @type {any} */ (globalThis).navigator;
     if (typeof nav?.storage?.estimate !== 'function'
         || typeof nav?.storage?.getDirectory !== 'function')
