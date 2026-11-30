@@ -431,3 +431,31 @@ test('what a process reserved and did not commit is taken back as it ends, not b
         run.close();
     }
 });
+
+test('a process joined to the run\'s cache is handed real scratches: '
+    + 'a presenter and a GL context made over them do not throw', async()=>{
+    const run = await openRunCache({ budget: 16 << 20 });
+    try
+    {
+        const { joinedScratches } = await import('./run-cache.js');
+        const { createPresenter } = await import('../layers/graphics/webgpu/internal/presenter.js');
+        const { createFakeDevice } = await import(
+            '../layers/graphics/webgpu/internal/fake-device.js');
+        const { createGlContext } = await import('../layers/graphics/opengl/context.js');
+        const joined = joinedScratches({ reader: run.reader, own: run.own });
+        const gpu = createFakeDevice();
+        const presenter = createPresenter({ device: gpu.device, queue: gpu.queue,
+            screen: gpu.screen, canvas: gpu.canvas, now: ()=>0, scratches: joined.scratch });
+        assert.equal(typeof presenter.show, 'function');
+        const gl = createGlContext({ holds: (/** @type {string} */ name, /** @type {number} */ length)=>
+            joined.hold(name, length) });
+        assert.equal(typeof gl, 'object');
+        const bytes = joined.scratch('present/converted').bytes(64);
+        assert.equal(bytes.length >= 64, true);
+        joined.close();
+    }
+    finally
+    {
+        run.close();
+    }
+});

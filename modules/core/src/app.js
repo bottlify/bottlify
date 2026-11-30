@@ -72,7 +72,7 @@ import { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls } from './tail
 import { createModuleTable, pathKey } from './process/module-table.js';
 import { createSystemModules, shapeOf } from './process/system-modules.js';
 import { bindSidecar } from './process/sidecar.js';
-import { openRunCache } from './process/run-cache.js';
+import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
@@ -4025,6 +4025,11 @@ export async function createApp(options){
         lendBackend(options.device.worker, runCache);
     }
 
+    // A process joined to the run's cache (a child) holds its scratches in it
+    // under names of its own, as the run's are held.
+    const joinedRooms = !runCache && options.cache?.reader && options.cache.own
+        ? joinedScratches(/** @type {any} */ (options.cache)) : null;
+
     // The presenter is a service of the run too, and for the same reason: a
     // machine is a process, but the canvas it draws into is not. Made once
     // here -- from the GPU the worker opened and the canvas the device carries
@@ -4053,7 +4058,8 @@ export async function createApp(options){
             frameClock: options.device.frameClock,
             // What it keeps between frames (a surface converted on its way
             // up), held in the run's cache under names of the run's own.
-            ...runCache ? { scratches: (/** @type {string} */ name)=>runCache.scratch(name) } : {},
+            ...runCache ? { scratches: (/** @type {string} */ name)=>runCache.scratch(name) }
+                : joinedRooms ? { scratches: joinedRooms.scratch } : {},
             // The run's windows, by which the screen is composed of every
             // process's picture while more than one has a window showing.
             windows: ()=>{
@@ -4889,6 +4895,7 @@ export async function createApp(options){
                 // goes with the last of them; the run is gone once its last
                 // records are written and the file let go of.
                 runCache?.close();
+                joinedRooms?.close();
                 if (runStoreSpec === 'local')
                 {
                     return translationStore?.close?.();

@@ -60,6 +60,32 @@ const IDLE_MS = 30_000;
 const SWEEP_MS = 1000;
 
 /**
+ * The scratches of a process joined to the run's cache (`options.cache`: the
+ * reader it reads through and the `own` that names its owners) rather than
+ * opening one: held under names of its own, as the run's are (`scratch` of
+ * `openRunCache`), so a presenter or a GL context there has real rooms.
+ *
+ * @param {{ reader: any, own: any }} joined
+ */
+export function joinedScratches(joined){
+    if (!joined?.reader || typeof joined.own !== 'function')
+    {
+        throw new TypeError('joinedScratches: a joined cache carries its reader and its own');
+    }
+    const owned = ownedSpace(joined.reader, joined.own('scratch'));
+    const rooms = createScratches(owned.space.hold);
+    return {
+        scratch: (/** @type {string} */ name)=>rooms.scratch(name),
+        hold: (/** @type {string} */ name, /** @type {number} */ length)=>rooms.hold(name, length),
+        /** Lets go of every room still held, then the names. */
+        close(){
+            rooms.releaseAll();
+            return owned.close();
+        },
+    };
+}
+
+/**
  * @param {{ account?: import('@bottlify/cellar').AccountMemory, budget?: number,
  *     runFolder?: import('../layers/filesystem/internal/run-folder.js').RunFolder | null,
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
