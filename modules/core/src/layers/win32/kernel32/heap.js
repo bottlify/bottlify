@@ -1886,13 +1886,13 @@ export function createHeapFunctions(host){
      * A commit refused for want of memory: the code Windows gives at its commit
      * limit, and why.
      *
-     * @param {number} bytes
+     * @param {number} bytes @param {number} at
      * @returns {0}
      */
-    const noRoom = bytes=>{
+    const noRoom = (bytes, at)=>{
         host.setLastError(ERROR_COMMITMENT_LIMIT);
-        host.divergence?.('VirtualAlloc', `a commit of ${bytes} bytes refused: the machine's`
-            + ' memory has no room for it');
+        host.divergence?.('VirtualAlloc', `a commit of ${bytes} bytes at`
+            + ` 0x${(at >>> 0).toString(16)} refused: the machine memory has no room for it`);
         return 0;
     };
 
@@ -2581,7 +2581,7 @@ export function createHeapFunctions(host){
                 && !farSpace.commit(made, start, start + span, protection))
             {
                 farSpace.release(made);
-                return noRoom(span);
+                return noRoom(span, start);
             }
             return start;
         }
@@ -2597,7 +2597,8 @@ export function createHeapFunctions(host){
         {
             return page;
         }
-        return farSpace.commit(reservation, page, end, protection) ? page : noRoom(end - page);
+        return farSpace.commit(reservation, page, end, protection) ? page
+            : noRoom(end - page, page);
     };
 
     /**
@@ -2711,7 +2712,7 @@ export function createHeapFunctions(host){
             const made = reserveAt(start, span, kind, protection);
             if (made === null)
             {
-                return noRoom(span);
+                return noRoom(span, start);
             }
             if (!made)
             {
@@ -2795,7 +2796,7 @@ export function createHeapFunctions(host){
             // does exactly that.
             if (!roomTo(page + needed))
             {
-                return noRoom(needed);
+                return noRoom(needed, page);
             }
             takeBack(existing.address, page, page + needed);
             markCommitted(existing.address, page, page + needed, true);
@@ -2853,7 +2854,7 @@ export function createHeapFunctions(host){
         if (address !== 0 && (kind & MEM_COMMIT) !== 0 && !roomTo(address + rounded))
         {
             allocator.free(address);
-            return noRoom(rounded);
+            return noRoom(rounded, address);
         }
         if (address === 0)
         {
@@ -3084,7 +3085,7 @@ export function createHeapFunctions(host){
         if ((rest & MEM_COMMIT) !== 0 && !roomTo(start + span))
         {
             // The placeholder stays: nothing of the commit was made.
-            return noRoom(span);
+            return noRoom(span, start);
         }
         release(start, start + span);
         reserveAt(start, span, rest, protect >>> 0);

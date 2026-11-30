@@ -1289,15 +1289,38 @@ test('a held page the program closes stays closed when the hold ends, and a hold
     assert.equal(held.fault()?.address, 0x100010);
 });
 
-test('a 32-bit memory\'s maximum is the RAM and the engine\'s area, not the 2 GiB window; a'
-    + ' commit past it is refused', ()=>{
+test('the RAM bounds what the guest is given in bytes, not its addresses: a commit high in the'
+    + ' window is backed, one past the RAM in bytes is refused', ()=>{
     const MIB = 1 << 20;
     const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB };
     const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
     assert.equal(h.growing(), true);
-    const top = h.growTo(2 ** 31);
-    assert.ok(top <= 512 * MIB + 28 * MIB, `the memory grew to ${top}, past the RAM and the area`);
-    assert.equal(top, 512 * MIB, 'a power of two under RAM + area, the wrap mask\'s');
-    assert.ok(h.growTo(512 * MIB + 1) < 512 * MIB + 1, 'a reach past the RAM is refused');
-    assert.ok(h.ramView().buffer.byteLength <= 512 * MIB + 28 * MIB + 0x20000);
+    assert.ok(h.growTo(1536 * MIB) >= 1536 * MIB,
+        'an address past 512 MiB is the program\'s (grew only to 512 MiB before)');
+    assert.equal(h.chargeGuest(500 * MIB), true);
+    assert.equal(h.chargeGuest(13 * MIB), false, 'past the RAM in bytes');
+});
+
+test('a browser that reserves less than the window gives the largest power of two it grants', ()=>{
+    const MIB = 1 << 20;
+    const Real = WebAssembly.Memory;
+    // As an iPhone's Safari answers a shared memory whose maximum it will not reserve.
+    WebAssembly.Memory = /** @type {any} */ (function Memory(/** @type {any} */ d){
+        if (d.maximum * 65536 > 1100 * MIB)
+        {
+            throw new RangeError('Out of memory');
+        }
+        return new Real(d);
+    });
+    try
+    {
+        const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB };
+        const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
+        assert.ok(h.growTo(2 ** 31) >= 1024 * MIB, 'a 1 GiB window, not the RAM');
+        assert.ok(h.wasmMemory().buffer.byteLength <= 1100 * MIB);
+    }
+    finally
+    {
+        WebAssembly.Memory = Real;
+    }
 });

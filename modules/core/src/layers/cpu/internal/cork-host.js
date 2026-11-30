@@ -563,17 +563,33 @@ export function createCorkHost(config){
     // grow to its whole RAM's (wasm's 4 GiB at most).
     const pages = growing ? (ramFloor + engine.WRAP_SLACK) / 65536
         : fixedPages + Math.ceil(farBytes / 65536);
-    // The memory's ceiling is the bottle's RAM, not the window's: the program's RAM
-    // (`ramLimit`) and the engine's own range inside it, in a power of two (the wrap
-    // mask) rounded down so it never passes them, and never under what the memory
-    // always holds. The space above stays the program's to reserve, not backed
-    // (a commit there is refused, `growTo`). A wide window is its own layout.
-    const ramCeiling = !growing || !Number.isFinite(ramLimit) ? memorySize
-        : Math.min(memorySize, Math.max(ramFloor,
-            2 ** Math.floor(Math.log2(ramLimit + (engineArea.to - engineArea.from)
-                + (othersArea.to - othersArea.from)))));
-    const maximumPages = growing
-        ? Math.min(65536, (ramCeiling + engine.WRAP_SLACK) / 65536) : pages;
+    // A growing memory reserves the whole window where the browser grants it: a
+    // page never touched costs no RAM, and the RAM is bounded by what the guest
+    // is given (`chargeGuest`), as Windows bounds commits, not addresses. A
+    // browser that reserves less (an iPhone's Safari refused 2 GiB) gives the
+    // largest power of two it grants, down to what the memory always holds.
+    let ramCeiling = memorySize;
+    const maximumUnder = (/** @type {number} */ top)=>(growing
+        ? Math.min(65536, (top + engine.WRAP_SLACK) / 65536) : pages);
+    const makeMemory = ()=>{
+        for (;;)
+        {
+            try
+            {
+                // Shared, so another worker -- an executor, the graphics worker, the
+                // sound worklet -- reads and writes guest memory in place.
+                return ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
+                    { initial: pages, maximum: maximumUnder(ramCeiling), shared: true });
+            }
+            catch (e){
+                if (!(e instanceof RangeError) || !growing || ramCeiling / 2 < ramFloor)
+                {
+                    throw e;
+                }
+                ramCeiling /= 2;
+            }
+        }
+    };
     if (given !== undefined && given.buffer.byteLength < pages * 65536)
     {
         throw new Error(`cpu: a memory of ${given.buffer.byteLength} bytes has no room for`
@@ -597,11 +613,7 @@ export function createCorkHost(config){
                 + ` ${machineBudget.figures().limit} held)`), { code: 'MACHINE_MEMORY' });
         }
     }
-    const memory = given ?? taken
-        // Shared, so another worker -- an executor, the graphics worker, the
-        // sound worklet -- reads and writes guest memory in place.
-        ?? ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
-            { initial: pages, maximum: maximumPages, shared: true });
+    const memory = given ?? taken ?? makeMemory();
     /**
      * A wide window's RAM, a memory64 memory made whole: as long as the program
      * is given (`wideRam`), not the window, whose rest stays closed. None otherwise.
