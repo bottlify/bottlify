@@ -140,8 +140,9 @@ What the processes of a run share stays on the engine thread: the registry, the 
 sharing of its open files, the window directory, ids, named events, semaphores and mutexes and
 the object directories and links a native call names them through, the bundle, COM's class table and the services it started ([`core/src/com-link.js`](../../modules/core/src/com-link.js)), the run's directory of processes, the translation store ([`core/src/layers/cpu/internal/store-link.js`](../../modules/core/src/layers/cpu/internal/store-link.js)),
 and the batch modules the processes in workers compile: each is posted to the engine thread,
-which keeps it alive for the run (`withHeldModules`, as many wasm bytes as `sharedModuleBytes`),
-so a later process that compiles the same bytes from the store gets the code V8 compiled and
+which keeps it alive (`withHeldModules`, as many wasm bytes as `sharedModuleBytes`) in the one
+holder cork keeps for the store on that thread, where its own runtimes keep and find theirs, paid
+from the run's account (`translation`) as each is kept and given back as it goes, so a later process that compiles the same bytes from the store gets the code V8 compiled and
 tiered up for the first, since V8 keeps one compiled module for the bytes of any module still
 alive in the browser's process. Where JavaScriptCore runs, which is not known to do so, no module
 is posted or kept.

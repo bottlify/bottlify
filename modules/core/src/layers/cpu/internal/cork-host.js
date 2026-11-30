@@ -330,7 +330,7 @@ const sharedCharges = new WeakMap();
  *
  * @param {import('@bottlify/cellar').AccountMemory} budget  the run's (`memoryBudget`)
  */
-function runSharedCharge(budget){
+export function runSharedCharge(budget){
     let charge = sharedCharges.get(budget);
     if (charge === undefined)
     {

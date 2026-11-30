@@ -56,6 +56,7 @@ import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
+import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
 import { openAccount } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
@@ -3885,9 +3886,9 @@ export async function createApp(options){
         if (tabMemory !== undefined && tabMemory > 0)
         {
             // The compiled modules every process shares, sized to the machine and
-            // taken as they are kept, by what they cost (`sharedCharge`).
+            // taken as they are kept, by what they cost (`runSharedCharge`): the
+            // cap is a bound, not a reservation, or each module is paid twice.
             const shared = Math.min(SHARED_MODULE_BYTES, Math.floor(tabMemory / 32));
-            run.take(shared, 'translation');
             const config = options.cork?.config;
             options = { ...options, cork: { ...options.cork, config: { ...config,
                 sharedModuleBytes: config?.sharedModuleBytes ?? shared } } };
@@ -4097,7 +4098,11 @@ export async function createApp(options){
     // across a link: its store is the run's, kept alive where the run is.
     const heldModuleBytes = options.cork?.config?.sharedModuleBytes ?? SHARED_MODULE_BYTES;
     const translationStore = openedStore && !options.system && (options.concurrency ?? 1) > 1
-        && heldModuleBytes > 0 ? withHeldModules(openedStore, heldModuleBytes) : openedStore;
+        && heldModuleBytes > 0 ? withHeldModules(openedStore, heldModuleBytes,
+            // The run's account was made above, whatever the caller handed.
+            { charge: runSharedCharge(/** @type {NonNullable<typeof options.memoryBudget>} */ (
+                options.memoryBudget)) })
+        : openedStore;
 
     const translationPool = await openTranslationPool(options);
     /** What a machine's translator is told where the run lends it its translators. */
