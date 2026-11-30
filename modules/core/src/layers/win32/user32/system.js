@@ -1790,12 +1790,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             {
                 return 0;
             }
-            const units = new Uint16Array(length);
+            // Each unit changed where it lies: no host buffer sized by the
+            // guest's length before its memory said it was there.
             for (let index = 0; index < length; index++)
             {
-                units[index] = caseOfUnit(guest.u16(at + index * 2), upper);
+                guest.set16(at + index * 2, caseOfUnit(guest.u16(at + index * 2), upper));
             }
-            guest.setBytes(at, new Uint8Array(units.buffer));
             return length;
         },
     });
