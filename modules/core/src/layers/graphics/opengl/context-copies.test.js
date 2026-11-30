@@ -210,6 +210,23 @@ test('stipple words read from memory are kept as read, a caller\'s words are cop
         'the pattern as it was given');
 });
 
+test('a display list keeps the stipple words it was compiled with, not the caller\'s array', ()=>{
+    const { gl } = fixture();
+    const words = new Uint32Array(32).fill(0x0f0f0f0f);
+    const list = gl.glGenLists(1);
+    gl.glNewList(list, GL.COMPILE);
+    gl.glPolygonStipple(words);
+    gl.glEndList();
+    // The caller reuses its array for the next pattern before the list is played.
+    words.fill(0);
+    gl.glCallList(list);
+    const pack = storeOf(gl, GL.PIXEL_PACK_BUFFER, 128);
+    gl.glGetPolygonStipple(0, null);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.ok(pack.data.subarray(0, 128).some((/** @type {number} */ byte)=>byte !== 0),
+        'the pattern as it was compiled');
+});
+
 test('a compressed level\'s blocks are answered as they are kept', ()=>{
     const { gl } = fixture();
     const [texture] = gl.glGenTextures(1);

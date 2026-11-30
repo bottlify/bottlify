@@ -481,9 +481,8 @@ export function createGlContext(options = {}){
             compiling.commands.push({
                 call: name,
                 args: args.map(/** @param {any} arg */ arg=>(
-                    arg instanceof Float32Array || arg instanceof Float64Array
-                    || arg instanceof Uint8Array)
-                    ? arg.slice() : arg),
+                    ArrayBuffer.isView(arg) && !(arg instanceof DataView))
+                    ? /** @type {Uint8Array} */ (arg).slice() : arg),
             });
             return compileMode === GL.COMPILE_AND_EXECUTE;
         }
