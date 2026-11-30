@@ -75,7 +75,7 @@ import { testPageFile } from '../../modules/core/src/process/page-file.fixture.j
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 import { standIn } from './check-guest-pointers.mjs';
 import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
-import { partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
+import { argBytesOf, partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
 import {
     longAnswer, wholeAddresses, zeroExtendsOf,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
@@ -722,7 +722,7 @@ export async function compare(low, high, only = null, rebuild = null){
             }
             seen.add(handler);
             handlers++;
-            const count = Math.max(1, (entry.argBytes ?? 16) >>> 2);
+            const count = Math.max(1, (argBytesOf(entry?.[ORIGINAL_EXPORT] ?? entry) ?? 16) >>> 2);
             // One argument a pointer at a time, every other a small count. Where
             // the signature says which are pointers only those are: a count or a
             // flag handed an address differs by the base as its own value, a

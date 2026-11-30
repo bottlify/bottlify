@@ -166,6 +166,7 @@
     "src/system/layout.js",
     "src/system/opfs-file.js",
     "src/system/port.js",
+    "src/system/signature.js",
     "src/system/text.js",
     "src/system/x86.js",
     "src/zstd.js"
