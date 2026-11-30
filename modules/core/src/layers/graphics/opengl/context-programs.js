@@ -37,6 +37,7 @@ import { unpackWord } from './arrays.js';
 import { GL } from './constants.js';
 import { PROGRAM_LIMITS, canonicalAttribName, parseProgram } from './arb-program.js';
 import { createProgramObject } from './objects.js';
+import { utf8, windows1252 } from '../../../system/text.js';
 
 /** How many generic vertex attributes the specification's minimum requires. */
 export const GENERIC_ATTRIBS = 16;
@@ -397,8 +398,7 @@ export function installProgramCalls(context, kernel){
             }
             // Decoded one byte per character so that the error position the
             // parser reports is the byte offset the query promises.
-            const text = new TextDecoder('latin1')
-                .decode(memory.guest.view(address, length));
+            const text = windows1252.decode(memory.guest.view(address, length));
             const parsed = parseProgram(text);
             if (!('error' in parsed) && parsed.kind !== kind)
             {
@@ -650,7 +650,7 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return null;
             }
-            return new TextEncoder().encode(boundProgram(target)?.text ?? '');
+            return utf8.encode(boundProgram(target)?.text ?? '');
         },
 
         // --- the generic vertex attributes ---

@@ -69,6 +69,7 @@ import { COMMAND_RING_BYTES } from '../seam/block.js';
 import { readToTerminator } from '../../win32/common/scan-windows.js';
 import { toBase64 } from '../../../system/base64.js';
 import { wholeAddress } from '../../../system/address.js';
+import { utf8, windows1252 } from '../../../system/text.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
@@ -900,7 +901,7 @@ export function createOpengl(services){
      *
      * @param {number} address @returns {string}
      */
-    const readName = address=>new TextDecoder().decode(
+    const readName = address=>utf8.decode(
         readToTerminator(guest, address, 1, 256).bytes);
 
     /**
@@ -976,7 +977,7 @@ export function createOpengl(services){
         {
             return existing;
         }
-        const encoded = new TextEncoder().encode(`${value}\0`);
+        const encoded = utf8.encode(`${value}\0`);
         const address = services.scratch.allocate(encoded.length);
         if (address === 0)
         {
@@ -2181,7 +2182,7 @@ export function createOpengl(services){
     const debug = debugEntryPoints({
         current, call, answer, readTyped,
         guest,
-        readText: address=>new TextDecoder('latin1').decode(
+        readText: address=>windows1252.decode(
             readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes),
         callGuest: services.callGuest,
         allocate: services.scratch?.allocate,
