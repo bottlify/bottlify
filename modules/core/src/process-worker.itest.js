@@ -723,7 +723,7 @@ test('the buffers of a run whose program stands in a worker of its own list that
         });
         const app = await createApp({
             executable: program,
-            imagePath: 'C:\alone.exe',
+            imagePath: 'C:\\alone.exe',
             concurrency: 2,
             watchBuffers: true,
         });
