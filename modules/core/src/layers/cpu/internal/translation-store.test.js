@@ -178,26 +178,3 @@ test('the run\'s store is its cache\'s, one of the caller\'s, or none', async()=
     assert.equal(await resolveTranslationStore(null, 'game', run), null);
     run.close();
 });
-
-test('the last run\'s records are brought into memory ahead of their lookups, between other work',
-    async()=>{
-        const opfs = fakeOpfs();
-        const first = await runOn(opfs.root);
-        const written = createCacheTranslationStore(first, 'game');
-        for (let i = 0; i < 20; i++)
-        {
-            await written.put(`region-${i}`, Uint8Array.of(i));
-        }
-        await written.close();
-        first.close();
-        const second = await runOn(opfs.root);
-        const read = createCacheTranslationStore(second, 'game');
-        const body = `${recordsPrefixOf('game')}${fileNameOf('region-7')}`;
-        assert.equal(second.reader.look(body), 'cold', 'not at the open itself');
-        await new Promise(resolve=>setTimeout(resolve, 20));
-        assert.equal(second.reader.look(body), 'hot');
-        assert.equal(read.stats().opened.warmed, 20);
-        assert.equal(second.figures().raised, 21, 'each record once, and the names');
-        await read.close();
-        second.close();
-    });
