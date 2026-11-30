@@ -249,6 +249,13 @@ function withOrigin(t, directory, asked = ()=>{}){
         } } } });
     t.after(()=>(was ? Object.defineProperty(globalThis, 'navigator', was)
         : delete (/** @type {any} */ (globalThis)).navigator));
+    // A worker's thread, whose files have synchronous handles: the run's
+    // cache keeps its store there (`originRoot`).
+    const handle = Object.getOwnPropertyDescriptor(globalThis, 'FileSystemFileHandle');
+    Object.defineProperty(globalThis, 'FileSystemFileHandle', { configurable: true,
+        value: class { createSyncAccessHandle(){} } });
+    t.after(()=>(handle ? Object.defineProperty(globalThis, 'FileSystemFileHandle', handle)
+        : delete (/** @type {any} */ (globalThis)).FileSystemFileHandle));
 }
 
 test('a child beside its parent writes to the run\'s one translation store', { timeout: 120000 },
@@ -387,14 +394,14 @@ test('the run\'s translation store keeps its records file open past a child, unt
         });
         /** @type {boolean[]} */
         const heldAfterChild = [];
-        app.on('process-resumed', ()=>heldAfterChild.push(directory.held('records')));
+        app.on('process-resumed', ()=>heldAfterChild.push(directory.held('pack-0')));
 
         await app.run({ timeoutMs: 120_000 });
         assert.ok(heldAfterChild.length > 0, 'a child ran and its parent went on');
         assert.deepEqual(heldAfterChild, heldAfterChild.map(()=>true),
             'still the run\'s once each child\'s machine had gone');
         await app.dispose();
-        assert.equal(directory.held('records'), false, 'let go of with the run');
+        assert.equal(directory.held('pack-0'), false, 'let go of with the run');
     });
 
 /** @param {number} value */

@@ -181,20 +181,6 @@
     "reason": "per translate request and reply through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; per yield where there is no setImmediate (a browser): a message to itself; once each: ready, failed, diagnostics, a lend's end"
    }
   },
-  "core/src/layers/cpu/internal/translation-store.js": {
-   "postMessage": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per batch of store writes to the OPFS writer worker, its bytes transferred, not copied (a ring would copy them; OPFS is a browser's to measure)"
-   }
-  },
-  "core/src/layers/cpu/internal/translation-store.writer.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 2,
-    "reason": "per batch written: its answer, ok or failed (the writer worker's; OPFS is a browser's to measure)"
-   }
-  },
   "core/src/layers/filesystem/internal/bundle/format.js": {
    "JSON.stringify": {
     "count": 1,

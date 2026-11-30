@@ -34,41 +34,33 @@
  * The writers: what each writes; on which thread, through which handles;
  * when it flushes; how it survives a write cut short; what reads it back.
  *
- * - `filesystem/internal/opfs-disk.js`, a Cellar keeper's disk under the
- *   bundle's block cache (`bundle/cache.js`): the keeper's packs of blocks
- *   and its two indexes, in `blocks/<name>`. The engine's worker, an
+ * - `filesystem/internal/opfs-disk.js`, the run cache's keeper's disk
+ *   (`process/run-cache.js`): in the origin's store (`bottlify-cache.v<n>`)
+ *   the packs of every body kept for later runs - a bundle's blocks, the
+ *   translator's records - and of the run's own bodies past its memory, and
+ *   its two indexes (or, where another run holds the store, the same in a
+ *   folder of the run's own, gone with it). The engine's worker, an
  *   exclusive sync handle a file, kept open (a guest read cannot wait for
  *   one). Flushed by the keeper at each sweep and before each index it
  *   writes. Cut short: an index names only bodies its packs were flushed
  *   with, the newer whole of the two is read, an entry past its pack's end
  *   is skipped. Read by the keeper, this run and the next, and by a page
- *   asking what is here (`savedBlocks`).
+ *   asking what is here (`readStore`).
+ * - `cache/store.js` (`forgetLater`): the prefixes a page let go of, for the
+ *   next keeper; a page, through a stream. Read and taken away by the next
+ *   keeper once it saved an index without them.
  * - `filesystem/internal/page-file.js`: what a program wrote past the pieces
  *   held in memory. The engine's worker, one exclusive sync handle on a file
  *   of the run's own. Never flushed: nothing after the run reads it. Cut
  *   short: said once, nothing more written out, the pieces stay in memory.
  *   Read by itself, this run only; a file a killed run left is removed at the
  *   next start.
- * - `cpu/internal/translation-store.js`: the records file, its index (a log),
- *   `current`, `seeded`, a compaction's next generation. The engine's worker:
- *   the records through the writer worker below or its own sync handle, the
- *   index appended and the small files replaced through a sync handle taken
- *   each time; a page: streams. Flushed before each index append (the index
- *   never names bytes not on the disk) and at `flush`. Cut short: an index
- *   line past the records' end is no record, a `current` cut short names no
- *   generation, a write taken in part breaks the store for the run. Read by
- *   the store at its next opening and by an executor reading records by place.
- * - `cpu/internal/translation-store.writer.js`: the records and the index
- *   appends of the store above, in a worker of its own, through a shared
- *   (`readwrite-unsafe`) handle beside the store's; flushed when the store
- *   asks; a write cut short fails its answer and breaks the store.
  * - `storage.js` (`opfsSession`): a session's entries, a file each, from
  *   whichever thread holds the session, through streams (`atomic`), each
  *   flushed at its close; one cut short is aborted and the old entry stays.
  *   Read by `load`, `list` and `read` at the next start.
  *
- * Not writers: `cpu/internal/executor.worker.js` reads records through a
- * shared handle of its own (`openSync`); `storage-budget.js` lists and removes
+ * Not writers: `storage-budget.js` lists and removes
  * whole entries; `bundle-in-place.js` writes a container through a handle its
  * caller opened and hands in (a launcher's download).
  */

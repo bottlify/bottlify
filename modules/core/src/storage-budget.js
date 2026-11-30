@@ -26,6 +26,7 @@
 
 import { BLOCK_DIRECTORY } from './layers/filesystem/internal/bundle/saved.js';
 import { STORE_FOLDER, forgetLater, readStore } from './layers/cache/store.js';
+import { RECORDS } from './layers/cpu/internal/translation-store.js';
 
 /** The quota's share the site keeps itself to: room for what the run writes next. */
 export const STORAGE_SHARE = 0.8;
@@ -211,8 +212,9 @@ async function scanStorage(root){
 }
 
 /**
- * The blocks of each bundle the origin's store holds, as its last saved index
- * names them (`blocks/<name>/`), one record a bundle: `inStore`, as its room is
+ * The blocks and the translations of each bundle the origin's store holds, as
+ * its last saved index names them (`blocks/<name>/`, `records/<name>/`), one
+ * record a bundle and kind: `inStore`, as its room is
  * its keeper's to make. An index a running run holds open answers nothing here
  * (the origin refuses a read of a file a synchronous handle holds), and is said
  * as one record of no bundle's, `unread`, with the refusal.
@@ -237,21 +239,31 @@ async function storedBlocks(root){
     {
         return [];
     }
-    /** @type {Map<string, number>} */
-    const bytes = new Map();
-    const prefix = `${BLOCK_DIRECTORY}/`;
+    // A bundle's blocks, by its cache's name, and its translations, by its own.
+    /** @type {[StoredKind, string, (name: string) => string][]} */
+    const kinds = [['blocks', BLOCK_DIRECTORY, name=>name.replace(FINGERPRINT, '')],
+        ['translations', RECORDS, name=>name]];
+    /** @type {Map<string, { kind: StoredKind, prefix: string, bottle: string, bytes: number }>} */
+    const found = new Map();
     for (const [body, place] of saved.bodies)
     {
-        const end = body.indexOf('/', prefix.length);
-        if (body.startsWith(prefix) && end > prefix.length)
+        for (const [kind, first, bottleOf] of kinds)
         {
-            const name = body.slice(prefix.length, end);
-            bytes.set(name, (bytes.get(name) ?? 0) + place.length);
+            const end = body.indexOf('/', first.length + 1);
+            if (body.startsWith(`${first}/`) && end > first.length + 1)
+            {
+                const prefix = body.slice(0, end + 1);
+                const name = body.slice(first.length + 1, end);
+                const one = found.get(prefix)
+                    ?? { kind, prefix, bottle: bottleOf(name), bytes: 0 };
+                one.bytes += place.length;
+                found.set(prefix, one);
+            }
         }
     }
-    return [...bytes].map(([name, size])=>({ kind: /** @type {StoredKind} */ ('blocks'), name,
-        bottle: name.replace(FINGERPRINT, ''), bytes: size, modified: saved.modified,
-        inStore: true, remove: ()=>forgetLater(root, [`${prefix}${name}/`]) }));
+    return [...found.values()].map(({ kind, prefix, bottle, bytes })=>({ kind,
+        name: prefix.slice(prefix.indexOf('/') + 1, -1), bottle, bytes, modified: saved.modified,
+        inStore: true, remove: ()=>forgetLater(root, [prefix]) }));
 }
 
 /**

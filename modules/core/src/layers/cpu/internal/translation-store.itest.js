@@ -268,3 +268,30 @@ test('a code byte changed since the seed was made is translated from the bytes i
         assert.equal(seeded.eax, expected.eax, 'the changed code ran, not the seed\'s');
         assert.ok(seeded.cork.cacheMisses > 0, 'the changed region missed');
     });
+
+test('a run that translated, saved and ended gives the next run on the same folder its regions, '
+    + 'nothing translated again', { timeout: 120_000 }, async()=>{
+    const image = imageOf('load-x87');
+    const counted = { cork: { sliceMs: Infinity } };
+    const folder = createMemoryDirectory();
+    const first = await createDirectoryTranslationStore(folder, 'bench');
+    const cold = hostFor(image, first, counted);
+    const sum = await iteration(cold);
+    for (let i = 1; i < 3; i++)
+    {
+        await iteration(cold);
+    }
+    await cold.cork().flush();
+    await first.close();
+
+    const second = await createDirectoryTranslationStore(folder, 'bench');
+    const warm = hostFor(image, second, counted);
+    const eax = await iteration(warm);
+    const cork = warm.cork().diagnostics();
+    assert.equal(eax, sum, 'the program\'s own checksum, as its first iteration had it');
+    assert.ok(cork.cacheHits > 1000, `hits: ${cork.cacheHits}`);
+    assert.equal(cork.cacheMisses, 0, 'every region formed was kept');
+    assert.equal(cork.emitMs, 0, 'nothing emitted');
+    assert.equal(second.stats().brokenBy, null);
+    await second.close();
+});

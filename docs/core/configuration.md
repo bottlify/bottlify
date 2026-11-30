@@ -98,8 +98,9 @@ went. While a run plays, a write to the store the browser refuses for lack of ro
 and older caches let go, the oldest first; the store's keeper lets its least recently used packs
 go for what comes next, and a block it could not keep stays in memory while there is room and is
 fetched again after. `bundle.evictOthers: false` keeps other bottles' translations and older
-caches, both then and before the run. Opening a bundle's translations removes every file of an older generation and any file the
-store does not know (`cpu` diagnostics, `store.opened.swept`).
+caches, both then and before the run. A bundle's translations are bodies of the run's cache kept
+in the origin's store (`cpu` diagnostics, `store`: records, bytes, hits, misses, puts, refused,
+unreadable, `brokenBy`).
 
 ## kernel
 

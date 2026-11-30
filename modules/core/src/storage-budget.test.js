@@ -350,12 +350,15 @@ test('a bottle’s blocks in the origin’s store are counted off its index, cle
     run.reader.put('blocks/game-0011aabb/0', new Uint8Array(3000));
     run.reader.put('blocks/game-0011aabb/1', new Uint8Array(1000));
     run.reader.put('blocks/other-22334455/0', new Uint8Array(500));
+    run.reader.put('records/game/00112233aabbccdd.cork', new Uint8Array(200));
     run.close();
 
     const listed = await bottleStorage(browser(opfs.root));
     assert.equal(listed.storeUnread, null);
     const by = Object.fromEntries(listed.bottles.map(one=>[one.bottle, one.blocks]));
     assert.deepEqual(by, { game: 4000, other: 500 });
+    assert.equal(listed.bottles.find(one=>one.bottle === 'game')?.translations, 200,
+        'its translations in the store too');
     const budget = await keepStorageWithin({ root: opfs.root, estimate: { usage: 10, quota: 1 } });
     assert.deepEqual(budget.measured && budget.evicted, [], 'the store’s room is its keeper’s');
 
@@ -366,7 +369,8 @@ test('a bottle’s blocks in the origin’s store are counted off its index, cle
     assert.equal(next.reader.look('blocks/other-22334455/0'), 'cold');
     next.close();
     const after = await bottleStorage(browser(opfs.root));
-    assert.deepEqual(after.bottles.map(one=>one.bottle), ['other']);
+    assert.deepEqual(after.bottles.map(one=>[one.bottle, one.blocks, one.translations]).sort(),
+        [['game', 0, 200], ['other', 500, 0]], 'its translations kept, as not asked for');
 
     // An index the origin refuses to read: said, and nothing said cleared that was not.
     const refused = { ...browser(opfs.root), storage: { ...browser(opfs.root).storage,

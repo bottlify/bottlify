@@ -171,6 +171,9 @@ test('a bundle\'s seed gives the first run on a fresh store the regions a run el
             ([offset, length])=>offset < seedEnd && offset + length > seedStart);
         assert.ok(reaches(carrying.ranges), 'the first run fetched the seed');
         const before = carrying.ranges.length;
+        // One keeper holds a store at a time: the second run's store is closed
+        // before the third opens one on the same machine.
+        await here.close();
         const third = await run(await createDirectoryTranslationStore(machine, BUNDLE_ID),
             carrying);
         assert.equal(third.code, first.code);

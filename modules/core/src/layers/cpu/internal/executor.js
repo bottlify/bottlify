@@ -293,14 +293,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         await worker.terminate().catch(()=>{});
         throw e;
     }
-    // The records file, once the store is open, for the executor to read its records from.
-    Promise.resolve(store?.prepare?.()).then(()=>{
-        const file = store?.recordsFile?.() ?? null;
-        if (file !== null && !closing)
-        {
-            worker.post({ type: 'records', file });
-        }
-    }).catch(()=>{});
     const own = /** @type {Uint8Array} */ (host.block());
     const theirs = new Uint8Array(memory.buffer, host.executorBase(index), own.length);
     const aside = new Uint8Array(own.length);

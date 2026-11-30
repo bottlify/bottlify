@@ -21,7 +21,6 @@
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
-import { openSync } from '../../../system/opfs-file.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { openLink } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -404,17 +403,6 @@ function bind(listen, send){
         else if (storeRelay?.take(data))
         {
             // An answer of the store's, or a message of the run's cache.
-        }
-        else if (data?.type === 'records')
-        {
-            openSync(data.file, { shared: true }).then(handle=>{
-                if (handle !== null)
-                {
-                    storeRelay?.holdRecords(handle);
-                }
-            }, ()=>{
-                // One handle a file in this browser: the process reads for it, as before.
-            });
         }
         else if (data?.type === 'translator')
         {

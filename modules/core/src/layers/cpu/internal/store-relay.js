@@ -19,8 +19,6 @@
  * largest part of what executors were sent.
  */
 
-import { readPieces } from './translation-store.js';
-import { unframe } from './record-frame.js';
 import { joinedSpace, relayedJoin } from '../../cache/module.js';
 
 /**
@@ -52,7 +50,7 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
  * What an executor's translator asks of the store.
  *
  * @typedef {{ id?: number, method: string, key: string, bytes?: Uint8Array,
- *     options?: { needs?: string }, place?: boolean, fixed?: boolean }} StoreAsk
+ *     options?: { needs?: string }, fixed?: boolean }} StoreAsk
  */
 
 /**
@@ -122,15 +120,6 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
                 store.touch?.(ask.key);
                 return;
             }
-            // An executor reading the records file itself is told where the record is: the
-            // read and its copy across were the engine thread's, a twentieth of it at a film's
-            // start, every executor's lookups answered here.
-            const pieces = ask.place === true ? store.placeOf?.(ask.key) : undefined;
-            if (pieces !== undefined)
-            {
-                post({ type: 'store', id: ask.id, pieces });
-                return;
-            }
             const now = store.getNow?.(ask.key);
             // An answer to an executor closed meanwhile goes nowhere.
             // A read that failed is answered as none - the executor translates
@@ -168,21 +157,8 @@ export function storeClient(send){
     let functions = null;
     /** @type {any[]} */
     const early = [];
-    /**
-     * This executor's own handle on the store's records file, beside the store's: a lookup
-     * is then answered with where the record is (`placeOf`) and read here, not on the
-     * process's thread. Null until the process hands the file, or where the browser keeps
-     * it to one handle.
-     * @type {any}
-     */
-    let records = null;
-    /**
-     * How the records asked for came: from the cache unasked, from it once put there, or
-     * copied; and those whose place the store named and that did not read (`unreadable`), with
-     * why the first did not: a corrupt or cut records file, which the translator meets as a miss.
-     */
-    const counts = { cacheHits: 0, cachePut: 0, copied: 0, unreadable: 0,
-        unreadableWhy: /** @type {string | null} */ (null) };
+    /** How the records asked for came: from the cache unasked, from it once put there, or copied. */
+    const counts = { cacheHits: 0, cachePut: 0, copied: 0 };
     /** A record read from the cache, a copy of this thread's own (the translator keeps it).
      * @param {string} key */
     const fromCache = key=>cache?.space.with(key, body=>body.slice()) ?? null;
@@ -219,7 +195,7 @@ export function storeClient(send){
             return new Promise(answer=>{
                 const id = ++asks;
                 answers.set(id, { key, answer });
-                send({ type: 'store', id, method: 'get', key, place: records !== null,
+                send({ type: 'store', id, method: 'get', key,
                     ...fixed ? { fixed: true } : {} });
             });
         },
@@ -278,10 +254,6 @@ export function storeClient(send){
                 join: post=>relay.join(post),
             };
         },
-        /** @param {any} handle  a synchronous handle on the records file */
-        holdRecords(handle){
-            records = handle;
-        },
         /**
          * A message from the process meant for the store: an answer, or one of the
          * cache's. False for any other.
@@ -316,28 +288,11 @@ export function storeClient(send){
                 answer?.(fromCache(asked.key));
                 return true;
             }
-            if (Array.isArray(data.pieces) && records !== null)
-            {
-                let bytes = null;
-                try
-                {
-                    const framed = readPieces(records, data.pieces);
-                    bytes = framed === null ? null : unframe(framed);
-                }
-                catch (e){
-                    // A miss to the translator, which forms the region again; the
-                    // store is not as it says it is, which the figures carry.
-                    counts.unreadable++;
-                    counts.unreadableWhy ??= `${asked?.key}: ${/** @type {any} */ (e)?.message ?? e}`;
-                }
-                answer?.(bytes);
-                return true;
-            }
             if (data.bytes)
             {
                 counts.copied++;
             }
-            answer?.(data.pieces === null ? null : data.bytes ?? null);
+            answer?.(data.bytes ?? null);
             return true;
         },
     };

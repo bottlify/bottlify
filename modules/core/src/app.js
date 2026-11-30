@@ -2152,7 +2152,7 @@ async function buildApp(options){
     const storeSpec = options.cork?.config?.store === undefined ? 'local'
         : options.cork.config.store;
     const translationStore = await resolveTranslationStore(storeSpec,
-        options.bundle?.id ?? options.id ?? 'bundle');
+        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home);
     // Closed with this machine only when opened for it: a store handed in is
     // the run's, shared with the machines of the processes still running.
     const ownsTranslationStore = storeSpec === 'local';
@@ -4130,8 +4130,9 @@ export async function createApp(options){
     // synchronous handle -- the child stopped at its first append.
     const runStoreSpec = options.cork?.config?.store === undefined ? 'local'
         : options.cork.config.store;
+    // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
-        options.bundle?.id ?? options.id ?? 'bundle');
+        options.bundle?.id ?? options.id ?? 'bundle', runCache);
     // Processes in workers of their own: the batch modules they compile are
     // kept alive here, beside the store they are stored in, for the next ones
     // to find compiled (`withHeldModules`), where the engine hands code by
@@ -4965,15 +4966,12 @@ export async function createApp(options){
                     system.volume.pageFile?.close();
                 }
                 // The run's store outlives each machine it was handed to, and
-                // goes with the last of them; the run is gone once its last
-                // records are written and the file let go of.
-                runCache?.close();
+                // goes with the last of them, its records bodies of the run's
+                // cache: closed first, the cache then saving them with the rest.
                 joinedRooms?.close();
-                if (runStoreSpec === 'local')
-                {
-                    return translationStore?.close?.();
-                }
-                return undefined;
+                const storeClosed = runStoreSpec === 'local'
+                    ? Promise.resolve(translationStore?.close?.()) : Promise.resolve();
+                return storeClosed.finally(()=>runCache?.close());
             })
             .finally(()=>{
                 if (!options.spareMemories)
