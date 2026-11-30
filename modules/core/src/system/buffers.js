@@ -154,7 +154,21 @@ export function ownedMemory(owner, descriptor){
     naming++;
     try
     {
-        const made = new WebAssembly.Memory(descriptor);
+        let made;
+        try
+        {
+            made = new WebAssembly.Memory(descriptor);
+        }
+        catch (e){
+            // What was asked is half of why a browser refused it (an iPhone's
+            // Safari: "Out of memory" alone).
+            const mib = (/** @type {number | undefined} */ pages)=>(pages === undefined ? 'none'
+                : `${pages / 16} MiB`);
+            /** @type {any} */ (e).message = `${/** @type {any} */ (e).message} - ${owner.purpose}:`
+                + ` initial ${mib(descriptor.initial)}, maximum ${mib(descriptor.maximum)},`
+                + ` ${descriptor.shared ? 'shared' : 'not shared'}`;
+            throw e;
+        }
         record(made, owner, true);
         return made;
     }
