@@ -542,6 +542,7 @@ test('a record the disk took in part is a failure of the store, and no index nam
         await store.put('after', new Uint8Array([7]));
         await store.flush();
         assert.ok(store.stats().broken, 'the store gave up for the run');
+        assert.match(String(store.stats().brokenBy), /^a put: /, 'and says why');
         await store.close();
         assert.ok(!(await indexOf(root, 'bundle')).includes(fileNameOf('torn')));
         const next = await createDirectoryTranslationStore(root, 'bundle');
@@ -1317,6 +1318,7 @@ test('a worker holds the records file alone where a shared handle is refused, an
     assert.equal(await without.get('cork/41/a/x'), null, 'no cache rather than a copy a put');
     assert.equal(refused.streams.opened, 0);
     assert.equal(without.stats().broken, true);
+    assert.match(String(without.stats().brokenBy), /^the records file: /, 'and says why');
 });
 
 /**

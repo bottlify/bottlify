@@ -666,7 +666,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             if ((points >>> 0) !== 0 && (types >>> 0) !== 0 && (count | 0) > 0)
             {
                 putPoints(dc, EMR.POLYDRAW, EMR.POLYDRAW16, pointsAt(points, count | 0),
-                    undefined, guest.snapshot(wholeAddress(types), count | 0));
+                    undefined, guest.view(wholeAddress(types), count | 0));
             }
         },
         SelectObject: (dc, [, handle])=>{
@@ -787,10 +787,10 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             {
                 return;
             }
-            const sizes = dibSizes(guest.snapshot(wholeAddress(info), 40), usage >>> 0);
-            const record = dibRecord(EMR.STRETCHDIBITS, 80, guest.snapshot(wholeAddress(info),
+            const sizes = dibSizes(guest.view(wholeAddress(info), 40), usage >>> 0);
+            const record = dibRecord(EMR.STRETCHDIBITS, 80, guest.view(wholeAddress(info),
                 sizes.info), (bits >>> 0) === 0 ? new Uint8Array(0)
-                : guest.snapshot(wholeAddress(bits), sizes.bits));
+                : guest.view(wholeAddress(bits), sizes.bits));
             const bounds = include(dc, [{ x: xd | 0, y: yd | 0 },
                 { x: (xd | 0) + (wd | 0) - 1, y: (yd | 0) + (hd | 0) - 1 }]);
             const { view } = record;
@@ -804,11 +804,11 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             {
                 return;
             }
-            const sizes = dibSizes(guest.snapshot(wholeAddress(info), 40), usage >>> 0,
+            const sizes = dibSizes(guest.view(wholeAddress(info), 40), usage >>> 0,
                 lines >>> 0);
-            const record = dibRecord(EMR.SETDIBITSTODEVICE, 76, guest.snapshot(wholeAddress(info),
+            const record = dibRecord(EMR.SETDIBITSTODEVICE, 76, guest.view(wholeAddress(info),
                 sizes.info), (bits >>> 0) === 0 ? new Uint8Array(0)
-                : guest.snapshot(wholeAddress(bits), sizes.bits));
+                : guest.view(wholeAddress(bits), sizes.bits));
             const bounds = include(dc, [{ x: xd | 0, y: yd | 0 },
                 { x: (xd | 0) + (w | 0) - 1, y: (yd | 0) + (h | 0) - 1 }]);
             const { view } = record;
@@ -1992,9 +1992,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                     return objects.create('enhmetafile', { bits: inner });
                 }
                 const pict = wholeAddress(picture) === 0 ? null : (()=>{
-                    const fields = viewOf(guest.snapshot(wholeAddress(picture), 12));
-                    return { mm: fields.getInt32(0, true), xExt: fields.getInt32(4, true),
-                        yExt: fields.getInt32(8, true) };
+                    const at = wholeAddress(picture);
+                    return { mm: guest.i32(at), xExt: guest.i32(at + 4), yExt: guest.i32(at + 8) };
                 })();
                 return recordWmf(wmf, dcOf(referenceDc) ? referenceDc >>> 0 : 0, pict);
             },

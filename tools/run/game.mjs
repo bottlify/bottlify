@@ -58,7 +58,7 @@ import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { describeProfile, profileWorkers, summarise, summariseAllocations } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
-import { describeProcesses, describeRunCache } from '../lib/run-report.mjs';
+import { describeBuffers, describeProcesses, describeRunCache } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -472,6 +472,9 @@ function parse(argv){
         // table says which API a frame's host time went to, not only that it
         // went to the crossing.
         profileCalls: argv.includes('--profile-calls'),
+        // Every buffer of a megabyte or more each thread made, with its owner
+        // (`watchBuffers`): what the tab's ArrayBuffers are, read in one run.
+        watchBuffers: argv.includes('--watch-buffers'),
         // Draws per frame, for bisecting which one painted a region.
         maxDraws: number('--max-draws', -1),
         // A texture id from a draws dump, e.g. "t4". Every draw sampling it is
@@ -1308,6 +1311,10 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    for (const line of describeBuffers(result.buffers))
+    {
+        say(`  ${line}`);
+    }
     for (const layer of result.layers ?? [])
     {
         // A metric that is a structure prints as its own JSON rather than as
@@ -2147,6 +2154,7 @@ export async function game(options){
             live: options.headed,
             dumpEvery: options.dumpEvery || undefined,
             profileCalls: options.profileCalls,
+            watchBuffers: options.watchBuffers,
             maxDraws: options.maxDraws,
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,

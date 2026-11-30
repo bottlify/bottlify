@@ -1218,6 +1218,7 @@ export function createMappingFunctions(host){
                 }
                 if (view.writable && view.mapping.node)
                 {
+                    // A copy: the file system may keep the bytes it is given.
                     host.files.write(view.mapping.node, view.offset,
                         guest.snapshot(wholeAddress(address), view.length));
                 }
@@ -1260,6 +1261,7 @@ export function createMappingFunctions(host){
                         : Math.min(base + view.length, at + (count >>> 0));
                     if (view.writable && view.mapping.node)
                     {
+                        // A copy: the file system may keep the bytes it is given.
                         host.files.write(view.mapping.node, view.offset + (at - base),
                             guest.snapshot(at, end - at));
                     }

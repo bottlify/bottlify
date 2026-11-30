@@ -32,6 +32,7 @@ import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
+import { ownedMemory } from '../../../system/buffers.js';
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
@@ -329,7 +330,7 @@ const sharedCharges = new WeakMap();
  *
  * @param {import('@bottlify/cellar').AccountMemory} budget  the run's (`memoryBudget`)
  */
-function runSharedCharge(budget){
+export function runSharedCharge(budget){
     let charge = sharedCharges.get(budget);
     if (charge === undefined)
     {
@@ -585,7 +586,8 @@ export function createCorkHost(config){
     const memory = given ?? taken
         // Shared, so another worker -- an executor, the graphics worker, the
         // sound worklet -- reads and writes guest memory in place.
-        ?? new WebAssembly.Memory({ initial: pages, maximum: maximumPages, shared: true });
+        ?? ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
+            { initial: pages, maximum: maximumPages, shared: true });
     /**
      * A wide window's RAM, a memory64 memory made whole: as long as the program
      * is given (`wideRam`), not the window, whose rest stays closed. None otherwise.

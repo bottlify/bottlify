@@ -338,8 +338,7 @@ export function createDirect3D11Seam(describe, kit, guests){
      *
      * @param {number} address @param {number} length @returns {Uint8Array}
      */
-    const windowOf = (address, length)=>(k().memory.windowMemory ?? k().memory.readMemory)(
-        address, length);
+    const windowOf = (address, length)=>k().memory.guest.view(address, length);
 
     // --- children ---
 

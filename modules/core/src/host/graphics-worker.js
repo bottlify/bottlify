@@ -12,13 +12,14 @@
 
 /**
  * @param {{ url?: URL | string, timeoutMs?: number, frames?: string, capture?: boolean,
- *     software?: boolean,
+ *     software?: boolean, watchBuffers?: boolean,
  *     gcNudge?: { everyMs: number, bytes: number } | null,
  *     make?: (url: URL | string) => any }} [options]
  *     `frames` is how the worker sends a presented frame back (`worker.js`);
  *     `capture` has it write down everything it is sent (`remote/capture.js`);
  *     `gcNudge` how it brings its collections forward (`gc-nudge.js`), none when null;
- *     `software` the browser's software adapter in place of the GPU (AppOptions.gpuAdapter)
+ *     `software` the browser's software adapter in place of the GPU (AppOptions.gpuAdapter);
+ *     `watchBuffers` has it list its large buffers (AppOptions.watchBuffers)
  * @returns {Promise<{ worker: any, adapter: any } | { worker: null, reason: string }>}
  */
 export async function openGraphicsWorker(options = {}){
@@ -65,6 +66,7 @@ export async function openGraphicsWorker(options = {}){
         worker.postMessage({ type: 'open', frames: options.frames ?? 'bitmap',
             ...options.software === true ? { software: true } : {},
             ...options.capture === true ? { capture: true } : {},
+            ...options.watchBuffers === true ? { watchBuffers: true } : {},
             ...options.gcNudge ? { gcNudge: options.gcNudge } : {} });
     });
     if (!answer.worker)

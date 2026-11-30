@@ -58,12 +58,12 @@ const FORMATS = [
     { bytesPerPixel: 3, channels: { red: 0xff0000, green: 0xff00, blue: 0xff, alpha: 0 } },
 ];
 
-/** @param {Uint8Array} bytes @param {boolean} windowed */
-const memoryOver = (bytes, windowed)=>({
+/** @param {Uint8Array} bytes */
+const memoryOver = bytes=>({
     readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>bytes.slice(at, at + length),
     writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
-    ...(windowed ? { windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-        bytes.subarray(at, at + length) } : {}),
+    windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
+        bytes.subarray(at, at + length),
 });
 
 /**
@@ -153,10 +153,9 @@ test('gate: a blit answers and writes the same in rooms of the run\'s cache, in 
         const fill = random(index + 1);
         const start = new Uint8Array(MEMORY).map(()=>fill(256));
         const call = program(next);
-        const windowed = next(2) === 0;
         const answers = arms.map(arm=>{
             arm.bytes.set(start);
-            return call(memoryOver(arm.bytes, windowed), arm.rooms);
+            return call(memoryOver(arm.bytes), arm.rooms);
         });
         made += answers[2] === 0 ? 1 : 0;
         assert.equal(answers[0], answers[2], `blit ${index}: held rooms answer as fresh ones`);
@@ -180,7 +179,7 @@ test('a full-screen blit reused frame after frame grows its rooms once and makes
     const width = 640;
     const height = 480;
     const bytes = new Uint8Array(2 * width * height * 4 + 0x1000);
-    const memory = memoryOver(bytes, true);
+    const memory = memoryOver(bytes);
     const back = { buffer: 0, pitch: width * 4, width, height, bytesPerPixel: 4 };
     const primary = { ...back, buffer: width * height * 4 + 0x1000 };
     const frame = ()=>blt({ memory, dest: primary, src: back, flags: 0, rooms });

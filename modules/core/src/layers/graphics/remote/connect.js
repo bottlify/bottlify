@@ -21,6 +21,7 @@ import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
 import { recordedDirect3D10 } from './d3d10.js';
+import { noteBuffer } from '../../../system/buffers.js';
 
 /** GPUTextureUsage, here without the browser's global. */
 /**
@@ -99,6 +100,7 @@ function plainOf(services){
  *     phases: import('./channel.js').WorkerPhases | null,
  *     latency: import('./channel.js').FrameLatencyState | null,
  *     mirrored: number | null,
+ *     buffers: import('../../../system/buffers.js').ListedBuffer[] | null,
  *     handoff: { frames: number, waitedMs: number, worstWaitedMs: number, thereMs: number,
  *         worstThereMs: number, showMs: number, worstShowMs: number,
  *         back: { count: number, ms: number, maxMs: number } | null } | null }}
@@ -578,6 +580,8 @@ export function connectGraphicsWorker(options){
             roots++;
             const rings = { calls: createRingMemory(CALLS_BYTES),
                 replies: createRingMemory(REPLIES_BYTES) };
+            noteBuffer({ layer: 'graphics', purpose: 'call ring' }, rings.calls.data);
+            noteBuffer({ layer: 'graphics', purpose: 'reply ring' }, rings.replies.data);
             // Joined to the run's cache: the segments made and let go after
             // reach the worker's side of the root by message, which carries
             // memory as a ring cannot. The root is the owner of its names,
@@ -723,6 +727,8 @@ export function connectGraphicsWorker(options){
                     const held = sender.mirrored();
                     return sum === null || held === null ? null : sum + held;
                 }, 0),
+                // The worker's buffers, one thread's: the first root that listed them.
+                buffers: senders.map(sender=>sender.buffers()).find(listed=>listed) ?? null,
                 answers: senders.map(sender=>sender.answers()).join(' '),
                 occlusion: senders.reduce((sum, sender)=>{
                     const one = sender.occlusion();

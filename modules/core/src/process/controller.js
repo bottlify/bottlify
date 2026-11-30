@@ -13,6 +13,7 @@ import { jumpBytes, relocatablePrefix } from '../layers/loader/internal/hooks.js
 import { portTranslator } from '../host/pool/pool.js';
 import { readProgramImage } from './system-host.js';
 import { withZones } from '../memory-zones.js';
+import { buffersTable } from '../system/buffers.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
     HOST_ANSWER_TICKS, IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait,
@@ -1380,6 +1381,14 @@ export function processController(deps){
                         },
                     },
                 }] : []];
+            // The buffers of a megabyte or more (`system/buffers.js`), this
+            // thread's and the graphics worker's, which its devices' answers carry.
+            if (asked('buffers'))
+            {
+                const graphics = tables.find(table=>table.name === 'graphics');
+                const across = graphics?.metrics?.worker?.buffers;
+                tables.push(buffersTable(Array.isArray(across) ? across : []));
+            }
             return only === null ? withZones(tables) : tables;
         },
 

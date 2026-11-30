@@ -1981,6 +1981,7 @@ export function createFileFunctions(host){
                 + ` ${path} not made one`);
             return { status: STATUS_INVALID_DEVICE_REQUEST, information: 0 };
         }
+        // A copy: the volume keeps the reparse data it is set.
         const given = input === 0 || inLength === 0 ? null
             : guest.snapshot(input, inLength);
         const answer = reparseRequest(/** @type {any} */ (files), path, code, given,
@@ -4044,7 +4045,7 @@ export function createFileFunctions(host){
         if (object(handle, 'device')?.device === 'mountmgr')
         {
             const answer = mountManagerControl(mountPointsOf(host), code,
-                input >>> 0 === 0 ? null : guest.snapshot(wholeAddress(input), inLength >>> 0),
+                input >>> 0 === 0 ? null : guest.view(wholeAddress(input), inLength >>> 0),
                 output >>> 0 === 0 ? 0 : outLength >>> 0);
             if (answer.output)
             {
@@ -5724,7 +5725,7 @@ export function createFileFunctions(host){
                 for (let at = 0; at < bytes.length; at += PAGE_SIZE)
                 {
                     const page = guest.u32(wholeAddress(segments) + at / PAGE_SIZE * 8);
-                    bytes.set(guest.snapshot(page, Math.min(PAGE_SIZE, bytes.length - at)), at);
+                    bytes.set(guest.view(page, Math.min(PAGE_SIZE, bytes.length - at)), at);
                 }
                 const stored = files.write(file.node,
                     host.ports.offsetOf(wholeAddress(overlapped)), bytes);

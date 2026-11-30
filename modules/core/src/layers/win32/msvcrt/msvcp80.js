@@ -152,7 +152,8 @@ export function createMsvcp80Functions(crt, host){
         }
         if (kept > 0)
         {
-            guest.setBytes(block, guest.snapshot(textOf(self), kept));
+            // The old buffer is freed only by tidy below: the view never overlaps.
+            guest.setBytes(block, guest.view(textOf(self), kept));
         }
         tidy(self);
         setField(self + BUFFER, block);

@@ -566,6 +566,7 @@ export function createResourceUpdates(host){
                     && resource.language === wanted.language));
             if ((data >>> 0) !== 0)
             {
+                // A copy: kept until EndUpdateResource, the guest's buffer free to change.
                 kept.push({ ...wanted,
                     data: guest.snapshot(wholeAddress(data), size >>> 0) });
             }

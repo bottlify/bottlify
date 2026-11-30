@@ -735,6 +735,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         mirrored: ()=>(typeof diagnostics?.mirrored?.held === 'number'
             ? diagnostics.mirrored.held : null),
 
+        /**
+         * The graphics worker's buffers of a megabyte or more as its last
+         * diagnostics listed them (`system/buffers.js`), or null where it
+         * lists none.
+         */
+        buffers: ()=>(Array.isArray(diagnostics?.buffers) ? diagnostics.buffers : null),
+
         /** The played side's frame times as of its last present, or null. */
         frameTimes: ()=>frameTimes,
 

@@ -1433,7 +1433,7 @@ export function createDirect3D8Seam(
         // keeps copies of the channels, and the ramp is the caller's to keep.
         const words = new Uint16Array(GAMMA_RAMP_ENTRIES * 3);
         new Uint8Array(words.buffer).set(
-            (memory.windowMemory ?? memory.readMemory)(pointer, D3DGAMMARAMP.SIZE));
+            memory.guest.view(pointer, D3DGAMMARAMP.SIZE));
         return {
             red: words.subarray(0, GAMMA_RAMP_ENTRIES),
             green: words.subarray(GAMMA_RAMP_ENTRIES, GAMMA_RAMP_ENTRIES * 2),
@@ -1476,16 +1476,16 @@ export function createDirect3D8Seam(
     const applyMoves = moves=>{
         for (const move of moves)
         {
+            // Guest to guest in place (memmove), no host copy between.
             if (move.rowBytes === move.fromPitch && move.rowBytes === move.toPitch)
             {
-                memory.writeMemory(move.to,
-                    memory.readMemory(move.from, move.rowBytes * move.rows));
+                memory.guest.copy(move.to, move.from, move.rowBytes * move.rows);
                 continue;
             }
             for (let row = 0; row < move.rows; row++)
             {
-                memory.writeMemory(move.to + row * move.toPitch,
-                    memory.readMemory(move.from + row * move.fromPitch, move.rowBytes));
+                memory.guest.copy(move.to + row * move.toPitch, move.from + row * move.fromPitch,
+                    move.rowBytes);
             }
         }
     };

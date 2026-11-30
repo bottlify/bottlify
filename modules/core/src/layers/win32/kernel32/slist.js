@@ -58,15 +58,15 @@ const FAST_PUSH_LENGTH = 9;
 export function createSListFunctions(host){
     const { guest } = host;
 
+    /** The header's fields, out of its quadword read once. @param {bigint} quad */
+    const fieldsOf = quad=>({
+        next: Number(quad >> BigInt(HEADER.NEXT * 8) & 0xffffffffn),
+        depth: Number(quad >> BigInt(HEADER.DEPTH * 8) & 0xffffn),
+        sequence: Number(quad >> BigInt(HEADER.SEQUENCE * 8) & 0xffffn),
+    });
+
     /** @param {number} header */
-    const readHeader = header=>{
-        const view = new DataView(guest.snapshot(header, HEADER.SIZE).buffer);
-        return {
-            next: view.getUint32(HEADER.NEXT, true),
-            depth: view.getUint16(HEADER.DEPTH, true),
-            sequence: view.getUint16(HEADER.SEQUENCE, true),
-        };
-    };
+    const readHeader = header=>fieldsOf(guest.u64(header));
 
     /**
      * @param {number} header @param {number} next @param {number} depth
@@ -94,13 +94,8 @@ export function createSListFunctions(host){
     const change = (header, step)=>{
         for (;;)
         {
-            const view = new DataView(guest.snapshot(header, HEADER.SIZE).buffer);
-            const was = view.getBigUint64(0, true);
-            const { header: next, answer } = step({
-                next: view.getUint32(HEADER.NEXT, true),
-                depth: view.getUint16(HEADER.DEPTH, true),
-                sequence: view.getUint16(HEADER.SEQUENCE, true),
-            });
+            const was = guest.u64(header);
+            const { header: next, answer } = step(fieldsOf(was));
             if (next === undefined)
             {
                 return answer;

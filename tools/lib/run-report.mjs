@@ -85,3 +85,28 @@ export function describeProcesses(processes){
         + `${one.worker ? ' (worker)' : ''}:`
         + ` ${one.frames === null ? 'frames not measured' : `${one.frames} frames`}`)];
 }
+
+/**
+ * The run's buffers of a megabyte or more by owner (`AppOptions.watchBuffers`):
+ * a line of their sum, then one for each, the largest first. None where the
+ * run did not list them.
+ *
+ * @param {any} buffers  `report().buffers`
+ * @returns {string[]}
+ */
+export function describeBuffers(buffers){
+    if (!buffers)
+    {
+        return [];
+    }
+    if (buffers.status !== 'ready')
+    {
+        return [`buffers: ${buffers.status} (${buffers.metrics?.reason ?? 'no reason given'})`];
+    }
+    const { listed, bytes, unnamedBytes } = buffers.metrics;
+    return [`buffers of 1 MiB or more: ${listed.length}, ${mib(bytes)} MiB,`
+        + ` unnamed ${mib(unnamedBytes)} MiB`,
+    ...listed.map((/** @type {any} */ one)=>`  ${mib(one.bytes).padStart(8)} MiB  ${one.realm}`
+        + `  ${one.layer}: ${one.purpose}${one.kind ? ` [${one.kind}]` : ''}`
+        + `${one.shared ? ' shared' : ''}${one.site ? `  at ${one.site}` : ''}`)];
+}

@@ -1,0 +1,424 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Every ArrayBuffer, SharedArrayBuffer and wasm memory of a megabyte or more
+ * this thread made, with its owner: an instrument for a run under observation
+ * (`AppOptions.watchBuffers`), off otherwise, and then nothing is recorded.
+ *
+ * A creation site names itself through `ownedBuffer` / `ownedMemory`, or
+ * `noteBuffer` for one another library made (Cellar's segments, cork's
+ * memory): its layer, its purpose, and the run account's kind its bytes are
+ * counted under, if any (`cache/account.js`). While watched, the buffer
+ * constructors, wasm memory and the copies `slice` makes are also watched in
+ * this thread, so one made by a site that does not name itself is listed
+ * too, as unnamed, with where it was made: the list is every buffer, the
+ * names say how far the naming got. Each is held weakly - one collected
+ * leaves the list.
+ *
+ * Each thread keeps its own (`realm`): the engine's diagnostics carry its own
+ * and the graphics worker's (`buffers` table), each process worker its own.
+ */
+
+/** The smallest buffer listed: a megabyte. */
+export const LISTED_BYTES = 0x100000;
+
+/**
+ * Who holds a buffer and for what.
+ *
+ * @typedef {Object} BufferOwner
+ * @property {string} layer    the layer or module, `graphics`, `cpu`, `cellar`
+ * @property {string} purpose  what it holds, `guest memory`, `lend stash`
+ * @property {string} [kind]   the run account's kind its bytes are counted under
+ */
+
+/**
+ * One buffer listed.
+ *
+ * @typedef {Object} ListedBuffer
+ * @property {string} realm
+ * @property {string} layer
+ * @property {string} purpose
+ * @property {string | null} kind
+ * @property {number} bytes      its length now (a wasm memory's grows)
+ * @property {boolean} shared
+ * @property {boolean} named     made through the helpers, not caught by the watch
+ * @property {string} [site]     an unnamed one's creation frame
+ */
+
+/**
+ * @typedef {{ ref: WeakRef<object>, owner: BufferOwner, shared: boolean,
+ *     named: boolean, site?: string }} Entry
+ */
+
+/** @type {Set<Entry>} */
+const entries = new Set();
+/**
+ * Buffers another library holds and lists when asked (Cellar's keeper's
+ * segments, made and let go inside it), each with its owner.
+ *
+ * @type {Set<{ owner: BufferOwner, list: () => Iterable<ArrayBufferLike | null> }>}
+ */
+const holders = new Set();
+/**
+ * Where a package core does not import (cork) finds the helpers while a
+ * thread is watched: `globalThis[BUFFERS_KEY]?.note(owner, buffer)`.
+ */
+export const BUFFERS_KEY = Symbol.for('bottlify.buffers');
+/** @type {{ realm: string, restore: (() => void) | null }} */
+const state = { realm: '', restore: null };
+/** How deep a named creation is: the constructors it calls are not listed again. */
+let naming = 0;
+
+/** Whether this thread's buffers are being listed. */
+export const watchingBuffers = ()=>state.restore !== null;
+
+/** @param {object} made @returns {number} */
+const lengthOf = made=>(made instanceof WebAssembly.Memory ? made.buffer.byteLength
+    : /** @type {ArrayBufferLike} */ (made).byteLength);
+
+/** @param {object} made @returns {boolean} */
+const isShared = made=>{
+    const buffer = made instanceof WebAssembly.Memory ? made.buffer : made;
+    return typeof SharedArrayBuffer === 'function' && buffer instanceof SharedArrayBuffer;
+};
+
+/** @param {object} made @param {BufferOwner} owner @param {boolean} named @param {string} [site] */
+const record = (made, owner, named, site)=>{
+    if (!watchingBuffers() || lengthOf(made) < LISTED_BYTES
+        && !(made instanceof WebAssembly.Memory))
+    {
+        return;
+    }
+    entries.add({ ref: new WeakRef(made), owner, shared: isShared(made), named,
+        ...site === undefined ? {} : { site } });
+};
+
+/**
+ * The frame that made a buffer, past this file's own.
+ *
+ * @returns {string}
+ */
+const creationSite = ()=>{
+    const lines = String(new Error().stack ?? '').split('\n').slice(1);
+    const outside = lines.find(line=>!line.includes('buffers.js') && line.trim() !== '');
+    return outside === undefined ? 'unknown' : outside.trim().replace(/^at /, '');
+};
+
+/** @param {string} site @returns {BufferOwner} */
+const unnamedOwner = site=>{
+    // The layer from the path where it says one (a build's chunks do not).
+    const layer = /layers\/([a-z0-9-]+)\//.exec(site)?.[1]
+        ?? /src\/([a-z0-9-]+)[./]/.exec(site)?.[1] ?? 'unnamed';
+    return { layer, purpose: 'unnamed' };
+};
+
+/**
+ * A buffer of `bytes` made for its owner.
+ *
+ * @param {BufferOwner} owner
+ * @param {number} bytes
+ * @param {{ shared?: boolean, maxByteLength?: number }} [shape]
+ * @returns {ArrayBuffer | SharedArrayBuffer}
+ */
+export function ownedBuffer(owner, bytes, { shared = false, maxByteLength } = {}){
+    naming++;
+    try
+    {
+        const growable = maxByteLength === undefined ? undefined : { maxByteLength };
+        // The lib this is checked against predates growable buffers.
+        const Shared = /** @type {any} */ (SharedArrayBuffer);
+        const Plain = /** @type {any} */ (ArrayBuffer);
+        const made = /** @type {ArrayBuffer | SharedArrayBuffer} */ (shared
+            ? new Shared(bytes, growable) : new Plain(bytes, growable));
+        record(made, owner, true);
+        return made;
+    }
+    finally
+    {
+        naming--;
+    }
+}
+
+/**
+ * A wasm memory made for its owner.
+ *
+ * @param {BufferOwner} owner
+ * @param {WebAssembly.MemoryDescriptor} descriptor
+ * @returns {WebAssembly.Memory}
+ */
+export function ownedMemory(owner, descriptor){
+    naming++;
+    try
+    {
+        const made = new WebAssembly.Memory(descriptor);
+        record(made, owner, true);
+        return made;
+    }
+    finally
+    {
+        naming--;
+    }
+}
+
+/**
+ * A buffer or wasm memory another library made, named for the list: listed
+ * once however often it is noted.
+ *
+ * @template {ArrayBufferLike | WebAssembly.Memory} T
+ * @param {BufferOwner} owner
+ * @param {T} made
+ * @returns {T}
+ */
+export function noteBuffer(owner, made){
+    if (!watchingBuffers())
+    {
+        return made;
+    }
+    for (const entry of entries)
+    {
+        if (entry.ref.deref() === made)
+        {
+            // Caught unnamed first (it was made in this thread): named now.
+            entries.delete(entry);
+        }
+    }
+    record(made, owner, true);
+    return made;
+}
+
+/**
+ * Buffers a library makes and lets go of inside itself, listed by `list`
+ * each time the list is read, under `owner`. Returns a stop.
+ *
+ * @param {BufferOwner} owner
+ * @param {() => Iterable<ArrayBufferLike | null>} list
+ * @returns {() => void}
+ */
+export function heldBuffers(owner, list){
+    const holder = { owner, list };
+    holders.add(holder);
+    return ()=>void holders.delete(holder);
+}
+
+/** The typed array constructors whose length argument makes a buffer. */
+const TYPED = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
+    'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array',
+    'BigUint64Array'];
+
+/**
+ * Starts listing this thread's buffers, under `realm`'s name: the named ones
+ * from now on, and every other one made from now on, caught at its
+ * constructor. Returns a stop, which puts the constructors back and forgets
+ * the list.
+ *
+ * @param {string} realm
+ * @returns {() => void}
+ */
+export function watchBuffers(realm){
+    // Watched already: the thread keeps the name it was first given.
+    if (state.restore)
+    {
+        return state.restore;
+    }
+    /** @type {(() => void)[]} */
+    const undo = [];
+    const scope = /** @type {Record<string, any>} */ (globalThis);
+    /**
+     * @param {Record<string, any>} holder @param {string} name
+     * @param {(made: any, args: any[]) => object | null} bufferOf
+     */
+    const watchConstructor = (holder, name, bufferOf)=>{
+        const original = holder[name];
+        if (typeof original !== 'function')
+        {
+            return;
+        }
+        holder[name] = new Proxy(original, {
+            construct(target, args, newTarget){
+                // The class itself when constructed through its watch, so the
+                // instance is the plain class's, its prototype included.
+                const made = Reflect.construct(target, args,
+                    newTarget === holder[name] ? target : newTarget);
+                if (naming === 0)
+                {
+                    const buffer = bufferOf(made, args);
+                    if (buffer !== null && (buffer instanceof WebAssembly.Memory
+                        || lengthOf(buffer) >= LISTED_BYTES))
+                    {
+                        const site = creationSite();
+                        record(buffer, unnamedOwner(site), false, site);
+                    }
+                }
+                return made;
+            },
+        });
+        undo.push(()=>{
+            holder[name] = original;
+        });
+    };
+    /**
+     * @param {any} prototype @param {string} what
+     */
+    const watchSlice = (prototype, what)=>{
+        const original = prototype?.slice;
+        if (typeof original !== 'function')
+        {
+            return;
+        }
+        prototype.slice = function slice(/** @type {any[]} */ ...args){
+            const made = original.apply(this, args);
+            const buffer = made instanceof ArrayBuffer || isShared(made) ? made : made?.buffer;
+            if (naming === 0 && buffer && lengthOf(buffer) >= LISTED_BYTES)
+            {
+                const site = creationSite();
+                record(buffer, { ...unnamedOwner(site), purpose: `unnamed ${what} copy` }, false,
+                    site);
+            }
+            return made;
+        };
+        undo.push(()=>{
+            prototype.slice = original;
+        });
+    };
+    watchConstructor(scope, 'ArrayBuffer', made=>made);
+    watchConstructor(scope, 'SharedArrayBuffer', made=>made);
+    for (const name of TYPED)
+    {
+        // Only a length makes a buffer of its own; a view of one does not.
+        watchConstructor(scope, name, (made, args)=>(typeof args[0] === 'number'
+            || (typeof args[0] === 'object' && args[0] !== null
+                && !(args[0] instanceof ArrayBuffer) && !isShared(args[0])) ? made.buffer : null));
+    }
+    watchConstructor(WebAssembly, 'Memory', made=>made);
+    watchSlice(ArrayBuffer.prototype, 'ArrayBuffer');
+    if (typeof SharedArrayBuffer === 'function')
+    {
+        watchSlice(SharedArrayBuffer.prototype, 'SharedArrayBuffer');
+    }
+    watchSlice(Object.getPrototypeOf(Uint8Array.prototype), 'typed array');
+    const keyed = /** @type {Record<symbol, unknown>} */ (/** @type {unknown} */ (globalThis));
+    keyed[BUFFERS_KEY] = { note: noteBuffer };
+    undo.push(()=>{
+        delete keyed[BUFFERS_KEY];
+    });
+    state.realm = realm;
+    state.restore = ()=>{
+        for (const step of undo.reverse())
+        {
+            step();
+        }
+        entries.clear();
+        state.restore = null;
+        state.realm = '';
+    };
+    return state.restore;
+}
+
+/**
+ * The buffers this thread holds of those listed, the largest first.
+ *
+ * @returns {ListedBuffer[]}
+ */
+export function buffersListed(){
+    if (!watchingBuffers())
+    {
+        return [];
+    }
+    /** What the holders hold now, by buffer. @type {Map<object, BufferOwner>} */
+    const held = new Map();
+    for (const holder of holders)
+    {
+        for (const buffer of holder.list())
+        {
+            if (buffer)
+            {
+                held.set(buffer, holder.owner);
+            }
+        }
+    }
+    /** @type {ListedBuffer[]} */
+    const listed = [];
+    for (const [buffer, owner] of held)
+    {
+        if (lengthOf(buffer) >= LISTED_BYTES)
+        {
+            listed.push({ realm: state.realm, layer: owner.layer, purpose: owner.purpose,
+                kind: owner.kind ?? null, bytes: lengthOf(buffer), shared: isShared(buffer),
+                named: true });
+        }
+    }
+    for (const entry of entries)
+    {
+        const made = entry.ref.deref();
+        // Listed by its holder already.
+        if (made !== undefined && held.has(made))
+        {
+            continue;
+        }
+        // A buffer handed to another thread is detached here: no longer this one's.
+        if (made === undefined || lengthOf(made) === 0)
+        {
+            entries.delete(entry);
+            continue;
+        }
+        // A wasm memory is watched from its start, listed once it is large.
+        if (lengthOf(made) < LISTED_BYTES)
+        {
+            continue;
+        }
+        listed.push({ realm: state.realm, layer: entry.owner.layer, purpose: entry.owner.purpose,
+            kind: entry.owner.kind ?? null, bytes: lengthOf(made), shared: entry.shared,
+            named: entry.named, ...entry.site === undefined ? {} : { site: entry.site } });
+    }
+    return listed.sort((left, right)=>right.bytes - left.bytes);
+}
+
+/**
+ * The `buffers` diagnostics table: this thread's list with the others' it
+ * was handed (the graphics worker's), their sum, and how much of it is named.
+ *
+ * @param {ListedBuffer[]} [others]
+ */
+export function buffersTable(others = []){
+    if (!watchingBuffers() && others.length === 0)
+    {
+        return { name: 'buffers', version: '0.1.0', status: 'off',
+            metrics: { bytesHeld: {}, watching: false, reason: 'off: the watchBuffers option' } };
+    }
+    // A worker played in this thread (in node) lists this thread's own again.
+    const across = others.filter(one=>one.realm !== state.realm);
+    const listed = [...buffersListed(), ...across].sort((left, right)=>right.bytes - left.bytes);
+    const sum = (/** @type {ListedBuffer[]} */ some)=>some.reduce((total, one)=>total + one.bytes, 0);
+    return { name: 'buffers', version: '0.1.0', status: 'ready',
+        // A list, not a holder: what it lists is held, and said, by its owners.
+        metrics: { bytesHeld: {}, watching: true, bytes: sum(listed),
+            unnamedBytes: sum(listed.filter(one=>!one.named)), listed } };
+}
+
+/**
+ * The run's buffers over every process's `buffers` table and this thread's
+ * own: each thread once, though every process on it lists it.
+ *
+ * @param {({ name: string, metrics?: any }[] | null | undefined)[]} processTables
+ * @returns {ReturnType<typeof buffersTable>}
+ */
+export function runBuffers(processTables){
+    /** @type {Set<string>} */
+    const taken = new Set([state.realm]);
+    /** @type {ListedBuffer[]} */
+    const others = [];
+    for (const tables of processTables)
+    {
+        const listed = tables?.find(table=>table.name === 'buffers')?.metrics?.listed;
+        /** @type {ListedBuffer[]} */
+        const fresh = (Array.isArray(listed) ? listed : [])
+            .filter((/** @type {ListedBuffer} */ one)=>!taken.has(one.realm));
+        fresh.forEach(one=>others.push(one));
+        fresh.forEach(one=>taken.add(one.realm));
+    }
+    return buffersTable(others);
+}

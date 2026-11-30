@@ -5,6 +5,12 @@
  */
 
 import { toHalf } from '../../../../system/floats.js';
+import { noteBuffer, ownedBuffer } from '../../../../system/buffers.js';
+
+/** The fake GPU's own memory, named for a run whose buffers are listed (`system/buffers.js`). */
+const FAKE_TEXTURE = { layer: 'graphics', purpose: 'fake GPU texture' };
+const FAKE_BUFFER = { layer: 'graphics', purpose: 'fake GPU buffer' };
+const FAKE_WRITE = { layer: 'graphics', purpose: 'fake GPU texture write' };
 
 /**
  * A recording stand-in for a WebGPU device and queue.
@@ -363,7 +369,7 @@ export function createFakeDevice(options = {}){
         {
             const { width, height } = extentOf(descriptor.size);
             texture.extent = { width, height };
-            texture.bytes = new Uint8Array(width * height * kept);
+            texture.bytes = new Uint8Array(ownedBuffer(FAKE_TEXTURE, width * height * kept));
             texture.bytesPerPixel = kept;
         }
         texture.createView = (/** @type {any} */ viewDescriptor)=>{
@@ -783,7 +789,7 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const buffer = object('createBuffer',
-            { descriptor, bytes: new Uint8Array(descriptor.size) });
+            { descriptor, bytes: new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) });
         buffer.mapAsync = async()=>{
             calls.push({ op: 'mapAsync', buffer });
         };
@@ -948,7 +954,8 @@ export function createFakeDevice(options = {}){
                 destination,
                 layout,
                 size,
-                bytes: Uint8Array.prototype.slice.call(data),
+                bytes: new Uint8Array(noteBuffer(FAKE_WRITE,
+                    Uint8Array.prototype.slice.call(data).buffer)),
             });
         },
         /** @param {any[]} buffers */
@@ -1015,7 +1022,8 @@ export function createFakeDevice(options = {}){
             if (kept && (extent?.width !== canvas.width || extent?.height !== canvas.height))
             {
                 screenTexture.extent = { width: canvas.width, height: canvas.height };
-                screenTexture.bytes = new Uint8Array(canvas.width * canvas.height * kept);
+                screenTexture.bytes = new Uint8Array(ownedBuffer(FAKE_TEXTURE,
+                    canvas.width * canvas.height * kept));
                 screenTexture.bytesPerPixel = kept;
             }
             return screenTexture;

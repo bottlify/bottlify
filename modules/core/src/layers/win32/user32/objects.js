@@ -1164,7 +1164,7 @@ export function createObjectFunctions(options){
             return 0;
         }
         const parsed = parseMenuTemplate(
-            guest.snapshot((base + found.rva) >>> 0, found.size));
+            guest.view((base + found.rva) >>> 0, found.size));
         return parsed === null ? 0 : materializeMenu(parsed.items, false, parsed.help);
     };
 

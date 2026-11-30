@@ -68,9 +68,10 @@ import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3
  * @typedef {Object} BlitMemory
  * @property {(address: number, length: number) => Uint8Array} readMemory
  * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(address: number, length: number) => Uint8Array} [windowMemory]
+ * @property {(address: number, length: number) => Uint8Array} windowMemory
  *     The bytes themselves rather than a copy, valid until the guest runs:
- *     what a blit reads its rectangles through where the memory offers it.
+ *     what a blit reads its rectangles through. Required: a copy in its place
+ *     was a fallback no run took and every blit would pay.
  */
 
 /** @param {BlitSurface} surface */
@@ -128,9 +129,7 @@ const spanOf = (memory, surface, rect)=>{
     const bpp = surface.bytesPerPixel;
     const address = surface.buffer + rect.top * surface.pitch + rect.left * bpp;
     const length = (rect.bottom - rect.top - 1) * surface.pitch + (rect.right - rect.left) * bpp;
-    return memory.windowMemory
-        ? memory.windowMemory(address, length)
-        : memory.readMemory(address, length);
+    return memory.windowMemory(address, length);
 };
 
 /**
@@ -530,8 +529,7 @@ function snapshotCompressed(memory, src, rect, dest, rooms){
     const kind = /** @type {import('../../media/internal/s3tc.js').S3tcKind} */ (src.compressed);
     const blocks = Math.ceil(src.width / 4) * Math.ceil(src.height / 4)
         * (kind === 'dxt1' ? 8 : 16);
-    const bytes = memory.windowMemory
-        ? memory.windowMemory(src.buffer, blocks) : memory.readMemory(src.buffer, blocks);
+    const bytes = memory.windowMemory(src.buffer, blocks);
     const texels = decodeS3tc(bytes, kind, src.width, src.height,
         rooms.decoded.bytes(src.width * src.height * 4));
     if (!texels)
@@ -610,8 +608,8 @@ const DECODED_AT = 2 ** 32;
 function bltIntoBlocks(request){
     const { memory, dest } = request;
     const kind = /** @type {import('../../media/internal/s3tc.js').S3tcKind} */ (dest.compressed);
-    // readMemory answers bytes of their own, and decoding them keeps none.
-    const blocks = memory.readMemory(dest.buffer,
+    // Decoded at once into texels of their own, keeping none of the blocks: in place.
+    const blocks = memory.windowMemory(dest.buffer,
         compressedBytes(kind, dest.width, dest.height));
     const texels = decodeS3tc(blocks, kind, dest.width, dest.height);
     if (!texels)
@@ -623,6 +621,9 @@ function bltIntoBlocks(request){
         readMemory: (at, length)=>(at >= DECODED_AT
             ? texels.slice(at - DECODED_AT, at - DECODED_AT + length)
             : memory.readMemory(at, length)),
+        windowMemory: (at, length)=>(at >= DECODED_AT
+            ? texels.subarray(at - DECODED_AT, at - DECODED_AT + length)
+            : memory.windowMemory(at, length)),
         writeMemory: (at, bytes)=>(at >= DECODED_AT
             ? texels.set(bytes, at - DECODED_AT)
             : memory.writeMemory(at, bytes)),

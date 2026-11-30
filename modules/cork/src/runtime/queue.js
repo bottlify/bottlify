@@ -109,6 +109,10 @@ export function createQueue(state){
      * not watch.
      */
     const watched = new Uint8Array(1 << 20);
+    // Named for a run whose buffers are listed (core's `system/buffers.js`),
+    // which puts its helpers under this key while it watches.
+    /** @type {any} */ (globalThis)[Symbol.for('bottlify.buffers')]?.note(
+        { layer: 'cork', purpose: 'page watch table' }, watched.buffer);
     const WATCH_REGIONS = 1;
     const WATCH_KEYS = 2;
     /** @param {number} key */

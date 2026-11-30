@@ -1063,7 +1063,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return 0;
         }
-        const state = (keyState >>> 0) === 0 ? null : guest.snapshot(wholeAddress(keyState), 256);
+        const state = (keyState >>> 0) === 0 ? null : guest.view(wholeAddress(keyState), 256);
         const character = characterOf(vk & 0xff, modifiersIn(state));
         if (character === null)
         {
@@ -1743,7 +1743,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             {
                 return 0;
             }
-            guest.setBytes(at, mapCaseAnsi(guest.snapshot(at, length), upper));
+            guest.setBytes(at, mapCaseAnsi(guest.view(at, length), upper));
             return length;
         },
     });
@@ -1790,8 +1790,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             {
                 return 0;
             }
-            const units = new Uint16Array(guest.snapshot(at, length * 2).buffer);
-            guest.setBytes(at, new Uint8Array(units.map(unit=>caseOfUnit(unit, upper)).buffer));
+            // Each unit changed where it lies: no host buffer sized by the
+            // guest's length before its memory said it was there.
+            for (let index = 0; index < length; index++)
+            {
+                guest.set16(at + index * 2, caseOfUnit(guest.u16(at + index * 2), upper));
+            }
             return length;
         },
     });
@@ -2566,7 +2570,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const given = ex ? guest.u16(devMode + layout.dmSize) : whole;
         const room = Math.min(given, whole);
         const image = new Uint8Array(whole);
-        image.set(guest.snapshot(devMode, room));
+        image.set(guest.view(devMode, room));
         const fields = new DataView(image.buffer);
         fields.setUint16(layout.dmSize, given >= whole ? whole : given, true);
         fields.setUint16(layout.dmDriverExtra, 0, true);
@@ -3526,7 +3530,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const count = guest.u16(wholeAddress(bits) + 4);
         const cursor = (icon >>> 0) === 0;
         const size = width > 0 ? width : metric(cursor ? SM_CXCURSOR : SM_CXICON);
-        return groupImageId(guest.snapshot(wholeAddress(bits), 6 + count * 14), cursor,
+        return groupImageId(guest.view(wholeAddress(bits), 6 + count * 14), cursor,
             size)
             ?? 0;
     };
@@ -4763,6 +4767,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
+                // A copy: decoded, and the target may be the source (in place).
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
                     guest.snapshot(wholeAddress(source), count >>> 0), OEM_PAGE, ANSI_PAGE));
                 return 1;
@@ -4778,6 +4783,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
+                // A copy: decoded, and the target may be the source (in place).
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
                     guest.snapshot(wholeAddress(source), count >>> 0), ANSI_PAGE, OEM_PAGE));
                 return 1;
@@ -4797,6 +4803,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const length = guest.stringBytes(wholeAddress(source), false, WHOLE).length;
+                // A copy: decoded, and the target may be the source (in place).
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
                     guest.snapshot(wholeAddress(source), length + 1), OEM_PAGE, ANSI_PAGE));
                 return 1;
@@ -4812,6 +4819,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const length = guest.stringBytes(wholeAddress(source), false, 0x10000).length;
+                // A copy: decoded, and the target may be the source (in place).
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
                     guest.snapshot(wholeAddress(source), length + 1), ANSI_PAGE, OEM_PAGE));
                 return 1;
@@ -4830,7 +4838,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const text = decodeOem(guest.snapshot(wholeAddress(source), count >>> 0));
+                const text = decodeOem(guest.view(wholeAddress(source), count >>> 0));
                 guest.setBytes(wholeAddress(target), textBytes(text, true).subarray(0,
                     text.length * 2));
                 return 1;
@@ -4846,7 +4854,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const length = guest.cstr(wholeAddress(source), 0x10000).length;
-                const text = decodeOem(guest.snapshot(wholeAddress(source), length));
+                const text = decodeOem(guest.view(wholeAddress(source), length));
                 guest.setBytes(wholeAddress(target), textBytes(text, true));
                 return 1;
             },
@@ -4990,7 +4998,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const [lead, trail] = guest.snapshot(at, 2);
+                const lead = guest.u8(at);
+                const trail = guest.u8(at + 1);
                 if (lead === 0)
                 {
                     return at;

@@ -2194,7 +2194,8 @@ export function createHeapFunctions(host){
             return 0;
         }
         const kept = Math.min(previous, wanted);
-        guest.setBytes(moved, guest.snapshot(address, kept));
+        // Both blocks are held until the free below: the view never overlaps.
+        guest.setBytes(moved, guest.view(address, kept));
         if (zeroTail && wanted > kept)
         {
             zero(moved + kept, wanted - kept);
@@ -3191,7 +3192,7 @@ export function createHeapFunctions(host){
         for (let index = 0; index < (count >>> 0); index++)
         {
             const at = (list >>> 0) + index * MEM_EXTENDED_PARAMETER.SIZE;
-            const kind = guest.snapshot(at, 1)[0];
+            const kind = guest.u8(at);
             if (kind === MEM_EXTENDED_PARAMETER.NUMA_NODE)
             {
                 continue;
@@ -4487,10 +4488,7 @@ export function createHeapFunctions(host){
             sig: 'BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
-                const header = buffer === 0 ? null : guest.snapshot(wholeAddress(buffer), 4);
-                const length = header === null
-                    ? 0
-                    : new DataView(header.buffer, header.byteOffset, 4).getUint32(0, true);
+                const length = buffer === 0 ? 0 : guest.u32(wholeAddress(buffer));
                 if (length !== MEMORYSTATUSEX.SIZE)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);

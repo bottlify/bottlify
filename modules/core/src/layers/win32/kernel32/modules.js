@@ -492,9 +492,7 @@ export function createModuleFunctions(host){
                 return 0;
             }
             const at = wholeAddress(address);
-            const read = (/** @type {number} */ where)=>new DataView(
-                guest.snapshot(where, 4).buffer ?? new ArrayBuffer(4))
-                .getUint32(0, true);
+            const read = (/** @type {number} */ where)=>guest.u32(where);
             const image = (host.list?.() ?? []).find(module=>at >= module.base
                 && at < module.base + read(module.base + read(module.base + 0x3c) + 24 + 56));
             const path = image ? host.nativePath?.(fileNameOf(image)) ?? null : null;
@@ -911,9 +909,7 @@ export function createModuleFunctions(host){
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                const read = (/** @type {number} */ address)=>new DataView(
-                    guest.snapshot(address, 4).buffer ?? new ArrayBuffer(4))
-                    .getUint32(0, true);
+                const read = (/** @type {number} */ address)=>guest.u32(address);
                 const optional = module.base + read(module.base + 0x3c) + 24;
                 const entry = read(optional + 16);
                 const out = new DataView(new ArrayBuffer(MODULEINFO_SIZE));

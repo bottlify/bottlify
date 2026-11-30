@@ -902,7 +902,7 @@ export function createSpawnFunctions(host){
             // What the child's GetStartupInfo answers: values, since the child
             // may be built on another thread from what crosses to it.
             startup: (startup >>> 0) === 0 ? null : readStartupInfo(
-                guest.snapshot(wholeAddress(startup), STARTUPINFO.SIZE),
+                guest.view(wholeAddress(startup), STARTUPINFO.SIZE),
                 address=>(wide ? guest.wstr(address, WHOLE_NAME * 2)
                     : guest.cstr(address, WHOLE_NAME)),
                 host.startup?.()?.desktop ?? null),

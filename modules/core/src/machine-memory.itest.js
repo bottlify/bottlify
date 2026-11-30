@@ -193,9 +193,11 @@ for (const { guestCharge, cores, concurrency } of CASES)
  * they fitted once a process wrote only the system modules it loads (A280).
  * The run's cache is a kind of the same account, its sound output's table and
  * a segment held from the start: the machine is larger by that than one that
- * counted the guests and the engine alone (320 MiB then).
+ * counted the guests and the engine alone (320 MiB then). The compiled
+ * modules' cap is no longer taken at the start (a 32nd of the machine, 11 MiB
+ * of 352): smaller by that.
  */
-const MACHINE = { length: 640 * MiB, given: 352 * MiB };
+const MACHINE = { length: 640 * MiB, given: 341 * MiB };
 for (const guestCharge of CHARGES)
 {
     test(`a run made with machineMemory reports it, and a block past it is refused, not a fault`
@@ -323,7 +325,8 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
             0x53, 0xff, 0x15, ...u32(iat('ExitProcess')),
         ],
     });
-    const machineMemory = 320 * MiB;
+    // 320 MiB less the 10 the compiled modules' cap took at the start before.
+    const machineMemory = 310 * MiB;
     const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
         memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge: 'given' },
         // The run's folder, where the cache's only copies go for room.
@@ -358,3 +361,24 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
         await app.dispose();
     }
 });
+
+test('the compiled modules a run keeps are paid as they are kept, not their cap at the start',
+    { timeout: 60_000 }, async()=>{
+        // The cap (a 32nd of the machine) was taken from the translation kind
+        // when the run began and every module kept was charged again: 16 MiB of
+        // a 512 MiB machine held for nothing in a run of one process.
+        const executable = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] },
+            codeSize: 0x10, code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))] });
+        const app = await createApp({ executable, machineMemory: 512 * MiB });
+        try
+        {
+            const account = ()=>app.diagnostics().find((/** @type {any} */ table)=>
+                table.name === 'cpu').metrics.machineMemory;
+            assert.equal(account().kinds.translation.bytes, 0, 'nothing compiled, nothing kept');
+            assert.equal(await app.run({ timeoutMs: 30_000 }), 0);
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    });

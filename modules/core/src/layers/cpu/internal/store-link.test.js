@@ -16,6 +16,10 @@ import assert from 'node:assert/strict';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 import { createDirectoryTranslationStore, createMemoryDirectory } from './translation-store.js';
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
+import { openAccount } from '@bottlify/cellar';
+import { sharedModulesOf } from '@bottlify/cork';
+import { createRunAccount } from '../../cache/account.js';
+import { runSharedCharge } from './cork-host.js';
 
 /** @param {any} value */
 const across = value=>decodeValue(encodeValue(value));
@@ -121,7 +125,7 @@ test('a lookup the link cannot answer is no answer, and the translator asks agai
 test('a process across the link sends each module it compiles to the store\'s thread, which '
     + 'keeps the ones used last up to its cap and still answers as the store it wraps', async()=>{
     const store = await opened();
-    const kept = withHeldModules(store, 300);
+    const kept = withHeldModules(store, 300, { holderOf: sharedModulesOf });
     const hold = kept.hold;
     assert.ok(hold, 'held where V8 runs');
     /** @type {any[]} */
@@ -143,7 +147,7 @@ test('a process across the link sends each module it compiles to the store\'s th
     hold('d', module, 100);
     hold('e', module, 400);
     assert.deepEqual(kept.stats().heldModules,
-        { held: 3, bytes: 300, added: 4, again: 1, dropped: 1 });
+        { held: 3, bytes: 300, hits: 1, added: 4, dropped: 1 });
     await kept.put('k', new Uint8Array([1, 2, 3]));
     assert.deepEqual([...await kept.get('k') ?? []], [1, 2, 3], 'the store it wraps answers');
     assert.ok(kept.stats().records >= 1, 'with the store\'s own figures');
@@ -158,9 +162,11 @@ test('a process across the link has a store made for it, and where JavaScriptCor
     const chrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
         + '(KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
     const store = await opened();
-    assert.equal(withHeldModules(store, 300, webKit), store, 'none held on JavaScriptCore');
-    assert.equal(typeof withHeldModules(store, 300, chrome).hold, 'function', 'held on V8');
-    assert.equal(withHeldModules(store, 0, chrome), store, 'none held with a cap of 0');
+    assert.equal(withHeldModules(store, 300, { holderOf: sharedModulesOf, agent: webKit }), store,
+        'none held on JavaScriptCore');
+    const onV8 = { holderOf: sharedModulesOf, agent: chrome };
+    assert.equal(typeof withHeldModules(store, 300, onV8).hold, 'function', 'held on V8');
+    assert.equal(withHeldModules(store, 0, onV8), store, 'none held with a cap of 0');
     /** @type {any[]} */
     const sent = [];
     const link = { ask: ()=>null, call: async()=>null,
@@ -171,4 +177,19 @@ test('a process across the link has a store made for it, and where JavaScriptCor
     remote.hold?.('a', new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])),
         8);
     assert.equal(sent.length, 1, 'sent on V8');
+});
+
+test('the modules kept for processes across the link are the one holder cork keeps for the '
+    + 'store, paid from the run account as the modules of its own runtimes are', async()=>{
+    const store = await opened();
+    const account = createRunAccount({ machineMemory: 1 << 30 });
+    const charge = runSharedCharge(account);
+    const translation = ()=>openAccount(account).figures().kinds.translation.bytes;
+    const before = translation();
+    const kept = withHeldModules(store, 300, { holderOf: sharedModulesOf, charge });
+    const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+    kept.hold?.('a', module, 100);
+    // A runtime of this thread on the same store and charge finds it: one holder, not two.
+    assert.equal(sharedModulesOf(kept, 300, charge)?.get('a')?.module, module);
+    assert.ok(translation() > before, 'paid from the translation kind of the run');
 });

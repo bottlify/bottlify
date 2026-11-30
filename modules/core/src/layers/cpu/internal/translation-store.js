@@ -92,7 +92,7 @@ const TOUCHES_WAIT_MS = 2000;
  * of its own it removed and their bytes.
  *
  * @typedef {{ session: number, generation: number, records: number, bytes: number,
- *     regionsWithModule: number, broken: boolean,
+ *     regionsWithModule: number, broken: boolean, brokenBy: string | null,
  *     opened: { records: number, bytes: number, kept: number, keptBytes: number,
  *         overCap: number, orphans: number, compacted: boolean, ms: number,
  *         swept: number, sweptBytes: number } }} StoreStats
@@ -566,6 +566,13 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
      * records.16").
      */
     let broken = false;
+    /** What broke it first, with the error: said in its figures, not dropped. @type {string | null} */
+    let brokenBy = null;
+    /** @param {string} what @param {unknown} e */
+    const breakOn = (what, e)=>{
+        broken = true;
+        brokenBy ??= `${what}: ${/** @type {any} */ (e)?.message ?? e}`;
+    };
     /** Seeds on their way in, which every lookup waits for. */
     let seedsTaking = 0;
     /** The index file's length: where the next lines go. */
@@ -630,7 +637,7 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
                     writer = null;
                 }
             }
-            catch {
+            catch (e){
                 // Not the stream instead: a stream is a copy of the whole
                 // records file made at every append -- hundreds of megabytes
                 // a batch -- and WebKit leaves each copy behind in its
@@ -638,7 +645,7 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
                 // a Mac's and an iPhone's Safari by tens of gigabytes. A
                 // worker that cannot hold the file runs without the cache.
                 access = null;
-                broken = true;
+                breakOn('the records file', e);
                 return;
             }
         }
@@ -910,10 +917,10 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
                 pendingLines.push(`# ${session}\n`);
                 opened = true;
             }
-            catch {
+            catch (e){
                 // A cache that cannot be read is no cache: the run goes on
                 // without one rather than not at all.
-                broken = true;
+                breakOn('the index', e);
                 places = new Map();
                 opened = true;
             }
@@ -1167,8 +1174,8 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
                 + `${before === undefined ? '' : ' +'}\n`);
             await publish();
         }
-        catch {
-            broken = true;
+        catch (e){
+            breakOn('an append', e);
         }
     };
 
@@ -1226,8 +1233,8 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
             }
             await publish();
         }
-        catch {
-            broken = true;
+        catch (e){
+            breakOn('a put', e);
         }
     };
 
@@ -1243,8 +1250,8 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
             {
                 return place ? await unframeLater(await readPlace(place)) : null;
             }
-            catch {
-                broken = true;
+            catch (e){
+                breakOn('a read', e);
                 return null;
             }
         },
@@ -1274,8 +1281,8 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
                 const bytes = place ? readPieces(access, piecesOf(place)) : null;
                 return bytes === null ? null : unframe(bytes);
             }
-            catch {
-                broken = true;
+            catch (e){
+                breakOn('a read at once', e);
                 return null;
             }
         },
@@ -1376,7 +1383,7 @@ export async function createDirectoryTranslationStore(root, name, limits = LIMIT
         /** What the opening found and kept, and what the store holds now. */
         stats(){
             return { session, generation, records: places?.size ?? 0, bytes: end,
-                regionsWithModule: needsOf.size, broken, opened: { ...found } };
+                regionsWithModule: needsOf.size, broken, brokenBy, opened: { ...found } };
         },
         /**
          * Takes in a seed's records this store does not hold: appended, named

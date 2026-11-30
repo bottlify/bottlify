@@ -806,9 +806,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      *
      * @param {number} address @param {number} length @returns {Uint8Array}
      */
-    const windowOf = (address, length)=>(memory.windowMemory
-        ? memory.windowMemory(address, length)
-        : memory.readMemory(address, length));
+    const windowOf = (address, length)=>memory.guest.view(address, length);
     const long = pointerSize === 8;
     if (memory.guest.pointerSize !== pointerSize)
     {
@@ -3042,12 +3040,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const readBlendDesc = address=>{
         const raw = fields.readStruct(address, D3D10_BLEND_DESC);
         const enables = valuesAt(guest.u32, address + D3D10_BLEND_DESC.BlendEnable, 8);
-        const masks = memory.readMemory(address + D3D10_BLEND_DESC.RenderTargetWriteMask, 8);
+        const masks = Array.from({ length: 8 },
+            (_, index)=>guest.u8(address + D3D10_BLEND_DESC.RenderTargetWriteMask + index));
         return {
             ...raw,
             AlphaToCoverageEnable: raw.AlphaToCoverageEnable !== 0,
             BlendEnable: enables.map(value=>value !== 0),
-            RenderTargetWriteMask: [...masks],
+            RenderTargetWriteMask: masks,
         };
     };
 
@@ -3064,7 +3063,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             return {
                 ...target,
                 BlendEnable: target.BlendEnable !== 0,
-                RenderTargetWriteMask: memory.readMemory(at + RENDER_TARGET_WRITE_MASK1, 1)[0],
+                RenderTargetWriteMask: guest.u8(at + RENDER_TARGET_WRITE_MASK1),
             };
         }),
     });
@@ -3072,7 +3071,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @param {number} address @returns {any} */
     const readDepthStencilDesc = address=>{
         const raw = fields.readStruct(address, D3D10_DEPTH_STENCIL_DESC);
-        const masks = memory.readMemory(address + D3D10_DEPTH_STENCIL_DESC.StencilReadMask, 2);
+        const masks = [guest.u8(address + D3D10_DEPTH_STENCIL_DESC.StencilReadMask),
+            guest.u8(address + D3D10_DEPTH_STENCIL_DESC.StencilReadMask + 1)];
         return {
             DepthEnable: raw.DepthEnable !== 0,
             DepthWriteMask: raw.DepthWriteMask,
@@ -3655,7 +3655,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 // The program's bytes where they lie: the device copies them at
                 // the call, as Direct3D does.
                 device.UpdateSubresource(resource, subresource >>> 0, box,
-                    (memory.windowMemory ?? memory.readMemory)(data >>> 0, bytes), rowPitch >>> 0,
+                    memory.guest.view(data >>> 0, bytes), rowPitch >>> 0,
                     depthPitch >>> 0);
             },
             /** @param {any} device @param {number[]} args */
@@ -4760,7 +4760,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      */
     const readMask = address=>((address >>> 0) === 0
         ? null
-        : Uint8Array.from(memory.readMemory(wholeAddress(address), STATE_BLOCK_MASK_SIZE)));
+        : memory.guest.snapshot(wholeAddress(address), STATE_BLOCK_MASK_SIZE));
 
     /**
      * A mask function that changes one mask in place.

@@ -113,6 +113,10 @@
  *     running and report what it spends its time in, function by function, as the
  *     `js` table (`host/js-samples.js`). Needs `Document-Policy: js-profiling` on
  *     the page and the worker scripts; off by default.
+ * @property {boolean} [watchBuffers]  List every ArrayBuffer, SharedArrayBuffer and
+ *     wasm memory of a megabyte or more each thread of the run makes, with its owner
+ *     and size, as the `buffers` table (`system/buffers.js`): for a run under
+ *     observation; off by default, and then nothing is recorded.
  * @property {() => boolean} [pageHidden]
  *     Whether nobody is looking at this run. A hidden page's timers are clamped
  *     by the browser, which stops the machine rather than slowing it, so the

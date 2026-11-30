@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeProcesses, describeRunCache } from './run-report.mjs';
+import { describeBuffers, describeProcesses, describeRunCache } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -59,4 +59,22 @@ test('the processes line names the process the report is of and every process\'s
     const none = describeProcesses([{ image: 'a.exe', frames: 0, worker: false, chosen: false }]);
     assert.match(none[0], /facade/);
     assert.deepEqual(describeProcesses(undefined), ['processes: not measured']);
+});
+
+test('describeBuffers: the sum, then each buffer by owner, an unnamed one with its site', ()=>{
+    assert.deepEqual(describeBuffers(null), []);
+    assert.deepEqual(describeBuffers({ status: 'off',
+        metrics: { reason: 'off: the watchBuffers option' } }),
+    ['buffers: off (off: the watchBuffers option)']);
+    assert.deepEqual(describeBuffers({ status: 'ready', metrics: { bytes: 3 * 1048576,
+        unnamedBytes: 1048576, listed: [
+            { realm: 'thread of process 1', layer: 'cpu', purpose: 'guest memory', kind: 'guest',
+                bytes: 2 * 1048576, shared: true, named: true },
+            { realm: 'graphics worker', layer: 'graphics', purpose: 'unnamed', kind: null,
+                bytes: 1048576, shared: false, named: false, site: 'make (x.js:1:2)' },
+        ] } }), [
+        'buffers of 1 MiB or more: 2, 3.0 MiB, unnamed 1.0 MiB',
+        '       2.0 MiB  thread of process 1  cpu: guest memory [guest] shared',
+        '       1.0 MiB  graphics worker  graphics: unnamed  at make (x.js:1:2)',
+    ]);
 });

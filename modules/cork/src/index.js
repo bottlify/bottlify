@@ -44,6 +44,7 @@ export {
 } from './interp-wasm.js';
 export { eflagsOf, setEflags } from './emit/flags.js';
 export { SHARED_CODE_BYTES } from './runtime/shared-code.js';
+export { sharedModulesOf } from './runtime/shared-modules.js';
 export { memory64 } from './wasm/features.js';
 export { snapshot, restore, compare } from './testing/snapshot.js';
 export { readUndoLog, resetUndoLog, spansOf, wrappedAddress } from './emit/memory.js';

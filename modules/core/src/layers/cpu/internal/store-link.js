@@ -42,6 +42,17 @@
 import { runsJavaScriptCore } from './gc-nudge.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
+/** @typedef {{ take: (bytes: number) => boolean, give: (bytes: number) => void }} Charge */
+/**
+ * Cork's holder of compiled modules for a store and a charge (`sharedModulesOf`).
+ *
+ * @typedef {(store: object, cap: number, charge: Charge | null) => ({
+ *     get: (key: string, now?: number) => { module: WebAssembly.Module, bytes: number }
+ *         | undefined,
+ *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
+ *     stats: () => { held: number, bytes: number, hits: number, added: number,
+ *         dropped: number } } | null)} HolderOf
+ */
 
 /**
  * The link's handlers that answer for the run's store.
@@ -96,60 +107,54 @@ function keepsCodeByBytes(agent = globalThis.navigator?.userAgent ?? ''){
 
 /**
  * The run's store, its batch modules kept alive for the run by the thread
- * that holds it, up to `cap` bytes of wasm: those used longest ago go first,
- * a module held again counts as used. The store as it is where the engine
- * hands no code by bytes (`keepsCodeByBytes`), or with a cap of 0.
+ * that holds it: in the holder cork keeps for the store on this thread
+ * (`sharedModulesOf`), the one its own runtimes keep theirs in and find them
+ * in, paid from the run's account by `charge` (`runSharedCharge`) - one
+ * holder and one budget, not a second LRU beside cork's that no account saw.
+ * Up to `cap` bytes of wasm: those used longest ago go first, a module held
+ * again counts as used, one no runtime took for cork's `coldMs` goes as its
+ * own do. The store as it is where the engine hands no code by bytes
+ * (`keepsCodeByBytes`), or with a cap of 0.
  *
  * @template {TranslationStore} T
- * @param {T} store @param {number} cap @param {string} [agent]  the thread's agent string
+ * @param {T} store @param {number} cap
+ * @param {{ holderOf: HolderOf, agent?: string, charge?: Charge | null }} options
+ *     `holderOf`, the engine's `sharedModulesOf` (core reaches cork only through the
+ *     engine module it loads); `agent`, the thread's agent string; `charge`, what the
+ *     modules are paid from
  * @returns {T | (T & { hold: NonNullable<TranslationStore['hold']> })}
  */
-export function withHeldModules(store, cap, agent = undefined){
+export function withHeldModules(store, cap, { holderOf, agent = undefined, charge = null }){
     if (!(cap > 0) || !keepsCodeByBytes(agent))
     {
         return store;
     }
-    /** @type {Map<string, { module: WebAssembly.Module, bytes: number }>} */
-    const held = new Map();
-    let bytes = 0;
-    let added = 0;
-    let again = 0;
-    let dropped = 0;
+    if (typeof holderOf !== 'function')
+    {
+        throw new Error('cpu: the engine keeps no holder of compiled modules (sharedModulesOf)');
+    }
     // The store's own methods reached through it, whatever made them.
-    return Object.assign(Object.create(store), {
+    const kept = Object.create(store);
+    const modules = holderOf(kept, cap, charge);
+    if (modules === null)
+    {
+        throw new Error('cpu: the engine made no holder for the modules of the run');
+    }
+    return Object.assign(kept, {
         /** @type {NonNullable<TranslationStore['hold']>} */
         hold(key, module, size){
-            const known = held.get(key);
-            if (known !== undefined)
+            const now = performance.now();
+            // Known: used now, the last to go.
+            if (modules.get(key, now) === undefined)
             {
-                held.delete(key);
-                held.set(key, known);
-                again++;
-                return;
-            }
-            if (!(size <= cap))
-            {
-                return;
-            }
-            held.set(key, { module, bytes: size });
-            bytes += size;
-            added++;
-            for (const [oldest, one] of held)
-            {
-                if (bytes <= cap)
-                {
-                    break;
-                }
-                held.delete(oldest);
-                bytes -= one.bytes;
-                dropped++;
+                modules.set(key, module, size, now);
             }
         },
         stats(){
             const own = store.stats?.();
-            const modules = { held: held.size, bytes, added, again, dropped };
-            return own && typeof own === 'object' ? { ...own, heldModules: modules }
-                : { heldModules: modules };
+            const { held, bytes, hits, added, dropped } = modules.stats();
+            const heldModules = { held, bytes, hits, added, dropped };
+            return own && typeof own === 'object' ? { ...own, heldModules } : { heldModules };
         },
     });
 }

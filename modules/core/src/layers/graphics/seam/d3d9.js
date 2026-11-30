@@ -673,19 +673,19 @@ export function createDirect3D9Seam(
         for (let index = 0; index <= MAX_DECLARATION_LENGTH; index++)
         {
             const at = (pointer >>> 0) + index * D3DVERTEXELEMENT9.SIZE;
-            const bytes = memory.readMemory(at, D3DVERTEXELEMENT9.SIZE);
-            const stream = bytes[0] | (bytes[1] << 8);
+            // Each field read in place: no copy of the element to read it from.
+            const stream = guest.u16(at);
             if (stream === D3DDECL_END_STREAM)
             {
                 return elements;
             }
             elements.push({
                 Stream: stream,
-                Offset: bytes[2] | (bytes[3] << 8),
-                Type: bytes[4],
-                Method: bytes[5],
-                Usage: bytes[6],
-                UsageIndex: bytes[7],
+                Offset: guest.u16(at + 2),
+                Type: guest.u8(at + 4),
+                Method: guest.u8(at + 5),
+                Usage: guest.u8(at + 6),
+                UsageIndex: guest.u8(at + 7),
             });
         }
         return null;

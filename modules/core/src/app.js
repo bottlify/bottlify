@@ -35,6 +35,7 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
+import { runBuffers, watchBuffers, watchingBuffers } from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
@@ -55,6 +56,7 @@ import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
+import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
 import { openAccount } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
@@ -3856,6 +3858,12 @@ export async function createApp(options){
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(withKnownRoutines(options)));
     options = { ...options, processId: options.processId ?? runProcessId() };
+    // Before anything is built, so the run's own buffers are listed too; the
+    // thread is named for the first process made on it.
+    if (options.watchBuffers === true)
+    {
+        watchBuffers(`thread of process ${options.processId}`);
+    }
     // The run's account (`createRunAccount`): the machine's memory, made once
     // by the run and carried to every process it starts, here or in a worker
     // of its own, its cache's segments one kind of it. Bounded where named,
@@ -3878,9 +3886,9 @@ export async function createApp(options){
         if (tabMemory !== undefined && tabMemory > 0)
         {
             // The compiled modules every process shares, sized to the machine and
-            // taken as they are kept, by what they cost (`sharedCharge`).
+            // taken as they are kept, by what they cost (`runSharedCharge`): the
+            // cap is a bound, not a reservation, or each module is paid twice.
             const shared = Math.min(SHARED_MODULE_BYTES, Math.floor(tabMemory / 32));
-            run.take(shared, 'translation');
             const config = options.cork?.config;
             options = { ...options, cork: { ...options.cork, config: { ...config,
                 sharedModuleBytes: config?.sharedModuleBytes ?? shared } } };
@@ -4089,8 +4097,15 @@ export async function createApp(options){
     // bytes (V8, not JavaScriptCore). Not in a process joined to a run
     // across a link: its store is the run's, kept alive where the run is.
     const heldModuleBytes = options.cork?.config?.sharedModuleBytes ?? SHARED_MODULE_BYTES;
-    const translationStore = openedStore && !options.system && (options.concurrency ?? 1) > 1
-        && heldModuleBytes > 0 ? withHeldModules(openedStore, heldModuleBytes) : openedStore;
+    const holdsModules = openedStore && !options.system && (options.concurrency ?? 1) > 1
+        && heldModuleBytes > 0;
+    const translationStore = holdsModules ? withHeldModules(openedStore, heldModuleBytes, {
+        // Cork's own holder, reached through the engine module as core reaches cork.
+        holderOf: (await import(corkArtifacts(options.cork).moduleUrl)).sharedModulesOf,
+        // The run's account was made above, whatever the caller handed.
+        charge: runSharedCharge(/** @type {NonNullable<typeof options.memoryBudget>} */ (
+            options.memoryBudget)) })
+        : openedStore;
 
     const translationPool = await openTranslationPool(options);
     /** What a machine's translator is told where the run lends it its translators. */
@@ -4755,6 +4770,20 @@ export async function createApp(options){
     };
 
     const own = {
+        /**
+         * The process's report (`controller.report`), and where the run's
+         * buffers are listed (`AppOptions.watchBuffers`) every thread's of
+         * them: this one's, the graphics worker's, each process worker's.
+         */
+        async report(){
+            const made = await current.report();
+            if (!watchingBuffers())
+            {
+                return made;
+            }
+            const found = await own.standing();
+            return { ...made, buffers: runBuffers(found.map(each=>each.diagnostics)) };
+        },
         /**
          * The run's translation pool as it stands: its workers, the idle ones,
          * how many work for each process, and its journal of joins and leaves;

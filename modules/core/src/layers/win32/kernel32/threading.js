@@ -1710,8 +1710,8 @@ export function createThreadingFunctions(host){
                         {
                             return STATUS.INFO_LENGTH_MISMATCH;
                         }
-                        const [inheritable, protect] =
-                            guest.snapshot(wholeAddress(information), 2);
+                        const inheritable = guest.u8(wholeAddress(information));
+                        const protect = guest.u8(wholeAddress(information) + 1);
                         return setFlags(handle, (inheritable ? HANDLE_FLAG_INHERIT : 0)
                             | (protect ? HANDLE_FLAG_PROTECT_FROM_CLOSE : 0));
                     },
