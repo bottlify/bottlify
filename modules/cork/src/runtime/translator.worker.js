@@ -42,6 +42,24 @@ const sinceEpoch = (/** @type {number} */ epoch)=>
     Math.max(1, Math.round(performance.timeOrigin + performance.now() - epoch));
 
 /**
+ * A batch's module compiled on this worker, or the engine's reason it was not:
+ * the engine thread then compiles it itself and counts this refusal, which a
+ * worker short of memory may meet where that thread does not.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{ compiled: WebAssembly.Module | null, compileError?: string }}
+ */
+export function compileHere(bytes){
+    try
+    {
+        return { compiled: new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)) };
+    }
+    catch (e){
+        return { compiled: null, compileError: String(e).slice(0, 160) };
+    }
+}
+
+/**
  * One runtime this worker serves: the worker's own scope, when a runtime
  * opened it, or a port a pool handed it, when the pool lends it to a process.
  * Each keeps what its runtime gave: the functions emitted before (the run's
@@ -146,16 +164,8 @@ function connection(send){
             // (structured clone shares the compiled code), so the engine thread
             // only instantiates -- the compile was most of its cost on a loading
             // phase.
-            let compiled = null;
             const compileAt = performance.now();
-            try
-            {
-                compiled = new WebAssembly.Module(
-                    /** @type {Uint8Array<ArrayBuffer>} */ (batch.module));
-            }
-            catch {
-                compiled = null;
-            }
+            const { compiled, compileError } = compileHere(batch.module);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // copying its megabytes there held the thread a few milliseconds
@@ -179,7 +189,8 @@ function connection(send){
             }
             // The functions this batch emitted, for the runtime's thread to keep.
             const handed = kept?.space.taken() ?? [];
-            send({ id, batch, compiled, busyMs, compileMs, packMs,
+            send({ id, batch, compiled, ...compileError === undefined ? {} : { compileError },
+                busyMs, compileMs, packMs,
                 keptHits: (cache?.hits ?? 0) - hitsBefore,
                 ...handed.length > 0 ? { kept: handed } : {} }, [batch.module.buffer,
                 ...batch.packed === undefined ? [] : [batch.packed.buffer],

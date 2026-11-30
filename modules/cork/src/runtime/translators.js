@@ -181,7 +181,8 @@ export function createTranslators(state){
      *
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
-     *     compiled?: WebAssembly.Module | null, message?: string, busyMs?: number,
+     *     compiled?: WebAssembly.Module | null, compileError?: string, message?: string,
+     *     busyMs?: number,
      *     compileMs?: number, packMs?: number }} data
      */
     const onWorkerResults = (translator, data)=>{
@@ -205,6 +206,12 @@ export function createTranslators(state){
             return;
         }
         counts.workerMs += data.batch.emitMs + data.batch.encodeMs;
+        // Compiled again on this thread at publish, which counts its own refusal.
+        if (data.compileError !== undefined)
+        {
+            refused.workerCompile = (refused.workerCompile ?? 0) + 1;
+            refused[`worker compile: ${data.compileError}`] = 1;
+        }
         if (settings.timings === true)
         {
             for (const one of pending.metas ?? [])
