@@ -27,6 +27,9 @@ import { createBell, createRemoteExecutor } from './executor.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls } from '../testing.fixture.js';
 
+/** A record of the store an executor asked for not written or read: no test expects one. */
+const failOnStore = (/** @type {string} */ detail)=>assert.fail(detail);
+
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
 const MEMORY = 4 << 20;
 const FUNCTIONS = 0x50000;
@@ -134,7 +137,8 @@ async function together(code, drivers, ceilings, between){
         faults.push(fault);
         return false;
     });
-    const remote = await createRemoteExecutor({ account: testAccountCalls,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, cork: { ...CORK, cacheBytes: ceilings[1] } }, store,
         bell: createBell() });

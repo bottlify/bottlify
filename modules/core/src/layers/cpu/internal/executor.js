@@ -161,7 +161,8 @@ export function createBell(){
  *     cache?: { join: import('../../cache/module.js').Join,
  *         space: import('../../cache/module.js').CacheSpace } | null,
  *     account: { room: ((bytes: number) => boolean) | null,
- *         refused: (refusal: any) => void } }} options
+ *         refused: (refusal: any) => void },
+ *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; config: the configuration
  *     it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
@@ -170,11 +171,12 @@ export function createBell(){
  *     space), where a record of the store the executor asks for is put once and read in place;
  *     account: what the executor's takes of the run's account ask across its link, as the
  *     process's own host does here (`memoryRoom`, `onMemoryRefused`): functions cross no
- *     worker, the link's calls do
+ *     worker, the link's calls do; storeFailed: a record of the store it asked for that was
+ *     not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config,
     workerUrl = new URL('./executor.worker.js', import.meta.url), bell = createBell(),
-    unbroken = undefined, store = null, cache = null, account })
+    unbroken = undefined, store = null, cache = null, account, storeFailed })
 {
     // Its pages zeroed first where a gone process left its engine's state there.
     if (host.makeRoomFor?.(index) === false)
@@ -204,7 +206,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     /** What the executor's translator asks of the run's store (`store-relay.js`). */
     const storeAsks = answerStoreAsks({ store,
         cache: cache ? { space: cache.space, joined: joined !== null } : null,
-        post: message=>worker.post(message) });
+        post: message=>worker.post(message), failed: storeFailed });
     /** Whether it said it is ready. */
     let ready = false;
     /** Whether the process ended it (`close`): its worker's exit is then no loss. */

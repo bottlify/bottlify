@@ -919,6 +919,7 @@ export function createCpuModule(){
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused },
+                            storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)
                             {

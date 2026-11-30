@@ -10,7 +10,7 @@
    "postMessage": {
     "count": 1,
     "repeating": 1,
-    "reason": "per yield: MessageChannel wake-up in park"
+    "reason": "per park where there is no setImmediate (a browser): a message to this thread itself, to take a turn of its event loop - no other thread"
    }
   },
   "core/src/bundle-in-place.js": {
@@ -64,7 +64,7 @@
    "postMessage": {
     "count": 5,
     "repeating": 4,
-    "reason": "per log batch, poll reply, keeper request answer; the 'lost' notice once"
+    "reason": "per log poll (200 ms) a batch to each subscriber, per page read an answer: structured records and answers (a binary log protocol over a Cellar channel would replace them); the 'lost' notice once"
    }
   },
   "core/src/host/opfs-trace.js": {
@@ -78,14 +78,14 @@
    "postMessage": {
     "count": 2,
     "repeating": 1,
-    "reason": "per translator message through the port; terminate once"
+    "reason": "per translate request through a lent port (its answer a WebAssembly.Module, which only a message carries); terminate once"
    }
   },
   "core/src/host/process-worker.js": {
    "postMessage": {
     "count": 2,
     "repeating": 2,
-    "reason": "per message posted to the process worker (post wrapper)"
+    "reason": "the worker's post (a browser's or node's, one per run): per WebAssembly.Module stored, which only a message carries, and a translator lent; once each: start, cache segments"
    }
   },
   "core/src/host/process.worker.js": {
@@ -126,14 +126,14 @@
    "postMessage": {
     "count": 3,
     "repeating": 2,
-    "reason": "per event/answer post, per engine message; the JSON fallback rare"
+    "reason": "per answer to a page request and per event the page subscribed to (structured values, one each); the JSON fallback where a clone refuses a value"
    }
   },
   "core/src/host/speaker.js": {
    "postMessage": {
     "count": 3,
-    "repeating": 2,
-    "reason": "per sound-table event and closed notice; stop at teardown"
+    "repeating": 0,
+    "reason": "once each: a sound table of a process started beside another, given to the worklet and taken back; stop at teardown"
    }
   },
   "core/src/layers/audio/dsound/effects.js": {
@@ -154,28 +154,28 @@
    "postMessage": {
     "count": 2,
     "repeating": 2,
-    "reason": "per message to the executor worker (post wrapper)"
+    "reason": "the worker's post (a browser's or node's, one per run): per region an executor asks of the store, its bytes (a Cellar channel would carry them); once each: start, cache segments, a translator lent, diagnostics"
    }
   },
   "core/src/layers/cpu/internal/executor.worker.js": {
    "postMessage": {
     "count": 5,
-    "repeating": 4,
-    "reason": "per translator message, yield ping, bind senders; terminate once"
+    "repeating": 2,
+    "reason": "per translate request and reply through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; per yield where there is no setImmediate (a browser): a message to itself; once each: ready, failed, diagnostics, a lend's end"
    }
   },
   "core/src/layers/cpu/internal/translation-store.js": {
    "postMessage": {
     "count": 1,
     "repeating": 1,
-    "reason": "per store request to the writer worker"
+    "reason": "per batch of store writes to the OPFS writer worker, its bytes transferred, not copied (a ring would copy them; OPFS is a browser's to measure)"
    }
   },
   "core/src/layers/cpu/internal/translation-store.writer.js": {
    "postMessage": {
     "count": 2,
     "repeating": 2,
-    "reason": "per write reply (ok or failure)"
+    "reason": "per batch written: its answer, ok or failed (the writer worker's; OPFS is a browser's to measure)"
    }
   },
   "core/src/layers/filesystem/internal/bundle/format.js": {
@@ -814,14 +814,14 @@
    "postMessage": {
     "count": 2,
     "repeating": 2,
-    "reason": "per translate request: post wrapper to the translator worker"
+    "reason": "the worker's post (a browser's or node's, one per run): per translate request; its answer is a compiled WebAssembly.Module, which only a message carries"
    }
   },
   "cork/src/runtime/translator.worker.js": {
    "postMessage": {
     "count": 3,
     "repeating": 3,
-    "reason": "per translate reply: the worker's post wrapper"
+    "reason": "per translate answer: a compiled WebAssembly.Module, which only a message carries (three posts: a port's, a browser's, node's)"
    }
   },
   "cork/src/testing/long-machine.js": {

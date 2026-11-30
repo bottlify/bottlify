@@ -50,7 +50,8 @@ function wired(store, count, made){
             post: message=>{
                 crossed.push(message);
                 tell(message);
-            } });
+            },
+            failed: detail=>assert.fail(detail) });
         client = storeClient(message=>answerer.answer(message));
         tell = message=>client.take(message);
         client.join(joined);
@@ -169,4 +170,30 @@ test('a record whose place the store named and that does not read is a miss, cou
         assert.equal(await asked, null);
         assert.equal(first.client.counts.unreadable, 1);
         assert.match(String(first.client.counts.unreadableWhy), /r\/1: the file is gone/);
+    });
+
+test('a record the store did not write or read is said, and a read that failed is answered as none',
+    async()=>{
+        /** @type {string[]} */
+        const said = [];
+        /** @type {any[]} */
+        const crossed = [];
+        const answerer = answerStoreAsks({
+            store: {
+                get: async()=>{
+                    throw new Error('the file is gone');
+                },
+                put: async()=>{
+                    throw new Error('no room');
+                },
+            },
+            post: message=>crossed.push(message),
+            failed: detail=>said.push(detail),
+        });
+        answerer.answer({ method: 'put', key: 'k1', bytes: Uint8Array.of(1) });
+        answerer.answer({ id: 7, method: 'get', key: 'k2' });
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        assert.deepEqual(said, ['the translation store did not write k1: no room',
+            'the translation store could not read k2: the file is gone']);
+        assert.deepEqual(crossed, [{ type: 'store', id: 7, bytes: null }]);
     });

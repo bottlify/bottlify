@@ -64,9 +64,16 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
  *     cache?: { space: import('../../cache/module.js').CacheSpace, joined: boolean } | null,
- *     post: (message: any) => void }} options
+ *     post: (message: any) => void, failed: (detail: string) => void }} options
+ *     `failed`: a record the store did not write, or could not read - the
+ *     executor translates the region again, and the run is told (a loss)
  */
-export function answerStoreAsks({ store, cache = null, post }){
+export function answerStoreAsks({ store, cache = null, post, failed }){
+    /** @param {string} what @returns {(e: unknown) => null} */
+    const said = what=>e=>{
+        failed(`the translation store ${what}: ${/** @type {any} */ (e)?.message ?? e}`);
+        return null;
+    };
     /** How the records asked for crossed, by way. */
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
     /** @param {StoreAsk} ask @param {Uint8Array | null} bytes */
@@ -100,12 +107,14 @@ export function answerStoreAsks({ store, cache = null, post }){
             }
             if (ask.method === 'put' && ask.bytes instanceof Uint8Array)
             {
-                Promise.resolve(store.put(ask.key, ask.bytes, ask.options)).catch(()=>{});
+                Promise.resolve(store.put(ask.key, ask.bytes, ask.options))
+                    .catch(said(`did not write ${ask.key}`));
                 return;
             }
             if (ask.method === 'append' && ask.bytes instanceof Uint8Array)
             {
-                Promise.resolve(store.append?.(ask.key, ask.bytes)).catch(()=>{});
+                Promise.resolve(store.append?.(ask.key, ask.bytes))
+                    .catch(said(`did not append to ${ask.key}`));
                 return;
             }
             if (ask.method === 'touch')
@@ -124,8 +133,12 @@ export function answerStoreAsks({ store, cache = null, post }){
             }
             const now = store.getNow?.(ask.key);
             // An answer to an executor closed meanwhile goes nowhere.
-            Promise.resolve(now !== undefined ? now : store.get(ask.key)).catch(()=>null)
-                .then(bytes=>send(ask, bytes ?? null)).catch(()=>{});
+            // A read that failed is answered as none - the executor translates
+            // the region itself - and said; one the answer failed to cross, said.
+            Promise.resolve(now !== undefined ? now : store.get(ask.key))
+                .catch(said(`could not read ${ask.key}`))
+                .then(bytes=>send(ask, bytes ?? null))
+                .catch(said(`read ${ask.key}, and its answer did not cross`));
         },
     };
 }

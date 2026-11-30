@@ -27,6 +27,9 @@ import { createWriteClock } from './write-clock.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls } from '../testing.fixture.js';
 
+/** A record of the store an executor asked for not written or read: no test expects one. */
+const failOnStore = (/** @type {string} */ detail)=>assert.fail(detail);
+
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
 const CONFIG = {
     memoryBudget: testAccount(),
@@ -249,7 +252,8 @@ test('every store to a watched page marks it, on every path and on another execu
 
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
     process.onTrap(()=>{});
-    const remote = await createRemoteExecutor({ account: testAccountCalls,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 } });
     try
@@ -313,7 +317,8 @@ test('a copy kept by what the watch takes while another executor stores is the m
     const next = random(0x51ce);
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
     process.onTrap(()=>{});
-    const remote = await createRemoteExecutor({ account: testAccountCalls,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 } });
     const clock = clockOf(process, remote);

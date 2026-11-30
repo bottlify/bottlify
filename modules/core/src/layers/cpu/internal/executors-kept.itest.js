@@ -22,6 +22,9 @@ import { testCache } from '../../cache/testing.fixture.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls } from '../testing.fixture.js';
 
+/** A record of the store an executor asked for not written or read: no test expects one. */
+const failOnStore = (/** @type {string} */ detail)=>assert.fail(detail);
+
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
 const MEMORY = 4 << 20;
 const FUNCTIONS = 0x50000;
@@ -97,7 +100,8 @@ test('two executors keep their functions in the run\'s cache, the worker\'s sent
     const process = createCorkHost({ ...CONFIG, engine, cork: { ...CORK, kept } });
     process.onTrap(()=>{});
     // The worker's configuration is data: the store stays here, as the cpu layer leaves it.
-    const remote = await createRemoteExecutor({ account: testAccountCalls,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, cork: CORK }, bell: createBell(),
         cache: { join: cache.join, space: cache.space(STORE_SPACE) } });
