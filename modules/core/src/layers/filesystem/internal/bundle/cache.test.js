@@ -11,6 +11,7 @@ import { createBlockCache, resolveBlockStore } from './cache.js';
 import { BLOCK_DIRECTORY, blockCacheName, bundleResidency, savedBlocks } from './saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
 import { testBlocks } from '../../../cpu/testing.fixture.js';
+import { buffersListed, watchBuffers } from '../../../../system/buffers.js';
 
 const BLOCK = 4096;
 const NAME = blockCacheName('game', '0011aabb');
@@ -309,3 +310,29 @@ test('a store is the origin\'s file system, one of your own, or none', async()=>
     assert.equal(flat.backed, false, 'a store with no directories keeps nothing on a disk');
     flat.close();
 });
+
+test('the keeper\'s segments are listed as the bundle\'s block cache while buffers are watched',
+    async()=>{
+        const stop = watchBuffers('test');
+        try
+        {
+            const cache = await open(null, { budget: 4 << 20 });
+            for (let index = 0; index < 4; index++)
+            {
+                cache.put(index, blockOf(index));
+            }
+            const listed = buffersListed();
+            assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
+                'none unnamed');
+            const segments = listed.filter(one=>one.purpose === 'bundle block cache segment');
+            assert.ok(segments.length > 0 && segments.every(one=>one.layer === 'filesystem'
+                && one.kind !== null), JSON.stringify(listed));
+            cache.close();
+            assert.equal(buffersListed().filter(one=>one.purpose === 'bundle block cache segment')
+                .length, 0, 'none listed by a closed cache');
+        }
+        finally
+        {
+            stop();
+        }
+    });

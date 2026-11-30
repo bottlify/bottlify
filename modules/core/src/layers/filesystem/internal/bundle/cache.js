@@ -38,6 +38,7 @@
  */
 
 import { createReader, openAccount, openKeeper } from '@bottlify/cellar';
+import { heldBuffers } from '../../../../system/buffers.js';
 import { opfsDisk } from '../opfs-disk.js';
 import { BLOCK_DIRECTORY, fileNameOf } from './saved.js';
 
@@ -217,6 +218,10 @@ export async function createBlockCache(options){
     };
     await diskReady();
     const opened = keeper;
+    // Its segments, made and let go inside its keeper, listed as they stand:
+    // a keeper of its own beside the run's cache's.
+    const unlist = heldBuffers({ layer: 'filesystem', purpose: 'bundle block cache segment', kind },
+        ()=>opened.segmentBuffers());
     reader = createReader({ shared: opened.shared, segments: opened.segmentBuffers(), keeper: {
         reserve: opened.reserve,
         raise: (body, given)=>opened.raise(body, given),
@@ -374,6 +379,7 @@ export async function createBlockCache(options){
                 save();
             }
             opened.close();
+            unlist();
         },
     };
 }
