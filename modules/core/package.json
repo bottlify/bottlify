@@ -60,6 +60,8 @@
     "src/bundle-in-place.js",
     "src/bundle-node.js",
     "src/bundle.js",
+    "src/bundle-saved.js",
+    "src/layers/cache/store.js",
     "src/gog/content.js",
     "src/gog/install.js",
     "src/host/frame-clock.js",

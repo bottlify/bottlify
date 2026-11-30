@@ -11,6 +11,7 @@
  * bytes as they are, and an origin of a given room, past which a write is
  * refused with the browser's `QuotaExceededError`.
  */
+import { utf8 } from '../../../system/text.js';
 
 /**
  * @typedef {{ kind: 'file', data: Uint8Array, locked: boolean, modified: number }} FileNode
@@ -121,7 +122,7 @@ export function fakeOpfs({ quota = Infinity } = {}){
             const chunks = [];
             return {
                 write: async(/** @type {string | Uint8Array} */ data)=>{
-                    chunks.push(typeof data === 'string' ? new TextEncoder().encode(data) : data);
+                    chunks.push(typeof data === 'string' ? utf8.encode(data) : data);
                 },
                 close: async()=>{
                     const whole = new Uint8Array(chunks.reduce((sum, chunk)=>sum
