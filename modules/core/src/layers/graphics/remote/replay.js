@@ -382,6 +382,9 @@ function visit(value, bind){
  * @property {(kind: ShippedKind, bytes: number, of?: string) => void} [shipped]
  *     bytes of guest memory just copied into the record, by what copied them;
  *     for `reads`, what the call read them for (`options.readsAs`)
+ * @property {() => void} [flush]  what is recorded handed to the played side now
+ * @property {(of: string, bytes: number) => void} [lent]  bytes of guest memory a call
+ *     reads lent where they lie rather than copied (`fence.js`), by what it read them for
  * @property {(ms: number, polls: number, asks: number, beside: boolean, sentAfter: number,
  *     trip: number, events: OcclusionEvent[]) => void} [counted]
  * @property {(ms: number, polls: number, asks: number, events: OcclusionEvent[]) => void}
@@ -460,6 +463,10 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  * @param {(target: any, name: string, args: any[]) => void} [options.observe]
  *     told every call the recorded device has made, with its own objects, before
  *     `answered` is asked: what the call changed, for a question asked later
+ * @param {import('./fence.js').Locker | null} [options.locker]  where the program's
+ *     memory is shared with the played side: what a call reads is lent where it lies,
+ *     its pages held from the program's writes until the played side has read it
+ * @param {(name: string) => boolean} [options.lends]  the calls whose reads are lent
  * @returns {{ root: any, allocated: (address: number, bytes: number) => void,
  *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
@@ -491,7 +498,8 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  */
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
-        observe = null, applyMoves = null, watchWrites = null, readsAs = null } = options;
+        observe = null, applyMoves = null, watchWrites = null, readsAs = null, locker = null,
+        lends = ()=>false } = options;
     // On from the start, or switched on and off as the program runs: the
     // switch says how many times it was turned on (0 while off), and a check
     // turned on again starts afresh, since it saw nothing sent while off.
@@ -1726,16 +1734,48 @@ export function createRecording(options){
                 writes = null;
                 reads = null;
                 drawn = null;
+                /** @type {{ address: number, length: number, number: number }[] | null} */
+                let lent = null;
                 if (readRanges)
                 {
                     /** @type {{ address: number, bytes: Uint8Array }[]} */
                     const read = [];
+                    const lending = locker !== null && !failed && lends(name);
                     for (let at = 0; at < readRanges.length; at += 2)
                     {
-                        read.push({ address: readRanges[at],
-                            bytes: guest.view(readRanges[at], readRanges[at + 1]) });
+                        const address = readRanges[at];
+                        const length = readRanges[at + 1];
+                        const held = lending ? /** @type {import('./fence.js').Locker} */ (locker)
+                            .lend(address, length) : null;
+                        if (held === null)
+                        {
+                            read.push({ address, bytes: guest.view(address, length) });
+                            continue;
+                        }
+                        // The whole pages lent, what lies before and after them sent.
+                        let from = address;
+                        for (const one of held)
+                        {
+                            if (one.address > from)
+                            {
+                                read.push({ address: from,
+                                    bytes: guest.view(from, one.address - from) });
+                            }
+                            from = one.address + one.length;
+                        }
+                        if (address + length > from)
+                        {
+                            read.push({ address: from,
+                                bytes: guest.view(from, address + length - from) });
+                        }
+                        (lent ??= []).push(...held);
                     }
                     shippedAs('reads', read, readsAs?.(name));
+                    if (lent)
+                    {
+                        transport.lent?.(readsAs?.(name) ?? 'other',
+                            lent.reduce((sum, one)=>sum + one.length, 0));
+                    }
                     shipped = shipped ? [...shipped, ...read] : read;
                 }
                 if (drew)
@@ -1747,7 +1787,8 @@ export function createRecording(options){
                 // one starts where it should.
                 const shipping = shipped !== null && shipped.length > 0;
                 writer.u8((made ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
-                    | (shipping ? SECTION.SHIP : 0) | (wrote ? SECTION.WROTE : 0));
+                    | (shipping ? SECTION.SHIP : 0) | (wrote ? SECTION.WROTE : 0)
+                    | (lent ? SECTION.LENT : 0));
                 if (made)
                 {
                     writer.u32(made.length);
@@ -1772,6 +1813,16 @@ export function createRecording(options){
                 {
                     writeMemory(wrote);
                     shippedAs('writes', wrote);
+                }
+                if (lent)
+                {
+                    writer.u32(lent.length);
+                    for (const one of lent)
+                    {
+                        writer.address(one.address);
+                        writer.u32(one.length);
+                        writer.u32(one.number);
+                    }
                 }
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
@@ -2327,6 +2378,12 @@ const viewsInto = (value, buffer)=>{
 };
 
 /**
+ * @typedef {Object} PlayedLend
+ * @property {(address: number, length: number) => void} take  read through for the call
+ * @property {(number: number) => void} done  the call played: given back, the fence at `number`
+ */
+
+/**
  * The playing side: the calls a recording wrote, made in their order on a
  * root of the same build, with the same objects by the same numbers.
  *
@@ -2339,6 +2396,8 @@ const viewsInto = (value, buffer)=>{
  *     that memory read, for the copies a call describes and its caller makes
  * @param {ReturnType<typeof import('./lending.js').createBorrower>} [options.borrow]
  *     the guest memory a recording lent, read in place
+ * @param {PlayedLend} [options.lend]  the guest memory a call reads where it lies
+ *     (`fence.js`): taken for the call, and its fence published once it is played
  * @returns {{ play: (call: import('./wire.js').ReadCall) => any, allocate: () => number,
  *     object: (number: number) => any, counts: () => OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -2354,7 +2413,7 @@ const viewsInto = (value, buffer)=>{
  *     at the objects at a count of zero took when the batch made one;
  *     `spent` gives a read batch's buffer back once nothing played from it needs it
  */
-export function createPlayer({ root, ship, read, borrow }){
+export function createPlayer({ root, ship, read, borrow, lend }){
     /**
      * The played objects by the number the recording gave each. One is held
      * here until it says it is destroyed, and weakly after: an object at a
@@ -2630,8 +2689,34 @@ export function createPlayer({ root, ship, read, borrow }){
             }
             // A Reset the recording answered is played as answered: what the
             // program holds is the recording's count, not this side's.
-            const answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
-                : target[playing](...args);
+            // What the call was lent it reads where it lies, and the fence
+            // goes past it once the call is played: the program may write there.
+            let fenced = -1;
+            for (let at = 0; at < call.lentCount * 3; at += 3)
+            {
+                if (!lend)
+                {
+                    throw new Error(`remote: ${playing} was lent guest memory on a side that`
+                        + ' cannot read it');
+                }
+                const lent = /** @type {Float64Array} */ (call.lent);
+                lend.take(lent[at], lent[at + 1]);
+                fenced = Math.max(fenced, lent[at + 2]);
+            }
+            /** @type {any} */
+            let answer;
+            try
+            {
+                answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
+                    : target[playing](...args);
+            }
+            finally
+            {
+                if (fenced >= 0)
+                {
+                    /** @type {NonNullable<typeof lend>} */ (lend).done(fenced);
+                }
+            }
             holdAsCounted(call.t, target);
             bindAll(answer, handsOut(playing) ? args : NOTHING, bind);
             const occlusion = target?.type === D3DQUERYTYPE_OCCLUSION;
@@ -2665,7 +2750,7 @@ export function createPlayer({ root, ship, read, borrow }){
             }
             if (later)
             {
-                const settled = answer.then(value=>{
+                const settled = answer.then((/** @type {any} */ value)=>{
                     move(args);
                     return beside ? { answer: value, outs: args, counts: heldCounts(asked) }
                         : { answer: value, outs: args };
@@ -2816,10 +2901,12 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  * @param {(memory: PlayedMemory) => R} make
  * @param {{ write: (address: number, bytes: Uint8Array) => void,
  *     borrow?: ReturnType<typeof import('./lending.js').createBorrower>,
+ *     fenced?: ReturnType<typeof import('./fence.js').createFenceReader>,
  *     pointerSize?: 4 | 8 }} options
  *     `write`, where what the device writes outside a call goes (pixels read back,
  *     which the program waits for): required, so none is dropped; `borrow`, where
- *     guest memory is shared, reads what the recording lent; `pointerSize`, the
+ *     guest memory is shared, reads what the recording lent; `fenced`, the same for
+ *     what a call reads in place, until the fence passes it; `pointerSize`, the
  *     program's process's
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -2827,7 +2914,7 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
  *     counts: () => OcclusionCount[] }}
  */
-export function playedOverMirror(make, { write, borrow, pointerSize = 4 }){
+export function playedOverMirror(make, { write, borrow, fenced, pointerSize = 4 }){
     if (typeof write !== 'function')
     {
         throw new Error('remote: a played root needs where what it writes outside a call goes');
@@ -2872,7 +2959,14 @@ export function playedOverMirror(make, { write, borrow, pointerSize = 4 }){
         hold: mirror.hold,
         release: mirror.release,
     });
-    const live = createPlayer({ root, ship: mirror.receive, read: mirror.readBytes, borrow });
+    const live = createPlayer({ root, ship: mirror.receive, read: mirror.readBytes, borrow,
+        lend: fenced && {
+            take: (address, length)=>mirror.lend(address, fenced.view(address, length)),
+            done: number=>{
+                mirror.unlend();
+                fenced.played(number);
+            },
+        } });
     player = live;
     return {
         root,
@@ -3001,9 +3095,27 @@ export function createMirror({ forward } = {}){
      */
     const byteAt = address=>{
         const at = wholeAddress(address);
+        if (lent.length > 0)
+        {
+            const one = lentOver(at, 1);
+            if (one)
+            {
+                return one.bytes[at - one.address];
+            }
+        }
         const offset = at % SIZE;
         return pages.get((at - offset) / SIZE)?.[offset] ?? 0;
     };
+    /**
+     * The program's memory the call being played reads where it lies (`lend`):
+     * read through, never copied into a page, for the call alone.
+     *
+     * @type {{ address: number, bytes: Uint8Array }[]}
+     */
+    let lent = [];
+    /** The lend that holds the whole range, if one does. @param {number} address @param {number} length */
+    const lentOver = (address, length)=>lent.find(one=>address >= one.address
+        && address + length <= one.address + one.bytes.length);
     /**
      * The bytes copied out, zeros where no page holds them.
      *
@@ -3024,6 +3136,16 @@ export function createMirror({ forward } = {}){
                 out.set(page.subarray(offset, offset + take), done);
             }
             done += take;
+        }
+        // A lend over any part of it: its bytes where they lie.
+        for (const one of lent)
+        {
+            const from = Math.max(address, one.address);
+            const to = Math.min(address + length, one.address + one.bytes.length);
+            if (from < to)
+            {
+                out.set(one.bytes.subarray(from - one.address, to - one.address), from - address);
+            }
         }
         return out;
     };
@@ -3091,11 +3213,24 @@ export function createMirror({ forward } = {}){
     return {
         receive,
         readU8: byteAt,
+        /**
+         * The program's memory, where it lies, read through for the call about
+         * to be played: given back (`unlend`) once it is played.
+         *
+         * @param {number} address @param {Uint8Array} bytes
+         */
+        lend(address, bytes){
+            lent.push({ address: wholeAddress(address), bytes });
+        },
+        unlend(){
+            lent = [];
+        },
         /** @param {number} signed */
         readU16: signed=>{
             const address = wholeAddress(signed);
             const offset = address % SIZE;
-            const page = offset < SIZE - 1 ? pages.get((address - offset) / SIZE) : undefined;
+            const page = offset < SIZE - 1 && lent.length === 0
+                ? pages.get((address - offset) / SIZE) : undefined;
             return page ? page[offset] | page[offset + 1] << 8
                 : byteAt(address) | byteAt(address + 1) << 8;
         },
@@ -3103,7 +3238,8 @@ export function createMirror({ forward } = {}){
         readU32: signed=>{
             const address = wholeAddress(signed);
             const offset = address % SIZE;
-            const page = offset < SIZE - 3 ? pages.get((address - offset) / SIZE) : undefined;
+            const page = offset < SIZE - 3 && lent.length === 0
+                ? pages.get((address - offset) / SIZE) : undefined;
             return (page ? page[offset] | page[offset + 1] << 8 | page[offset + 2] << 16
                 | page[offset + 3] << 24 : byteAt(address) | byteAt(address + 1) << 8
                 | byteAt(address + 2) << 16 | byteAt(address + 3) << 24) >>> 0;
@@ -3248,6 +3384,20 @@ export function createMirror({ forward } = {}){
         window: (signed, length)=>{
             const address = wholeAddress(signed);
             const offset = address % SIZE;
+            if (lent.length > 0)
+            {
+                const one = lentOver(address, length);
+                if (one)
+                {
+                    return one.bytes.subarray(address - one.address,
+                        address - one.address + length);
+                }
+                if (lent.some(other=>address < other.address + other.bytes.length
+                    && address + length > other.address))
+                {
+                    return copyOf(address, length);
+                }
+            }
             const page = offset + length <= SIZE ? pages.get((address - offset) / SIZE) : undefined;
             return page ? page.subarray(offset, offset + length) : copyOf(address, length);
         },

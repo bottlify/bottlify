@@ -244,6 +244,13 @@ async function serve(
             host.stop();
         }
     });
+    // A held page is held by the process (`holdPages`): its wait is the process's.
+    host.onHeldPage((/** @type {number} */ address)=>{
+        const asked = performance.now();
+        const flags = link.ask('executor', 'held', [address]);
+        noteWaited(performance.now() - asked);
+        return (flags & Said.CLAIMED) !== 0;
+    });
     host.onFault((/** @type {any} */ fault)=>{
         const asked = performance.now();
         const flags = link.ask('executor', 'fault', [fault]);

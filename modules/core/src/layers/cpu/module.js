@@ -383,6 +383,7 @@ export function createCpuModule(){
              *          corkFrame: { instructions: number, retired: number, translateMs: number,
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
+             *          heldPageHandler: ((address: number) => boolean) | null,
              *          guestClock: (() => number) | null,
              *          stacks: [number, number][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
@@ -439,6 +440,7 @@ export function createCpuModule(){
                 // The write watch over the host's page marks, made at the first watch.
                 writes: null,
                 faultHandler: null,
+                heldPageHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
                 // The translator's figures at the last frame, for the frame's own columns.
@@ -1021,6 +1023,8 @@ export function createCpuModule(){
                     // Cork's tiers build a processor exception's record themselves
                     // and offer it here.
                     state.host.onFault?.((/** @type {any} */ fault)=>state.faultHandler?.(fault) === true);
+                    state.host.onHeldPage?.((/** @type {number} */ address)=>
+                        state.heldPageHandler?.(address) === true);
                 },
 
                 booted: ()=>state.host !== null,
@@ -1859,6 +1863,26 @@ export function createCpuModule(){
                  */
                 pageAccess: (address, length, open)=>
                     state.host?.pageAccess?.(address, length, open) ?? false,
+                /**
+                 * Holds whole pages from the program's accesses while another
+                 * thread reads them where they lie, or lets them go (the host's
+                 * `holdPages`): false where they cannot be held, and none is.
+                 *
+                 * @param {number} address @param {number} length @param {boolean} hold
+                 * @returns {boolean}
+                 */
+                holdPages: (address, length, hold)=>
+                    state.host?.holdPages?.(address, length, hold) ?? false,
+                /**
+                 * Who waits out the hold an access of the program found, on any
+                 * executor: answers whether the page is open again, the access
+                 * then made once more.
+                 *
+                 * @param {((address: number) => boolean) | null} handler
+                 */
+                onHeldPage(handler){
+                    state.heldPageHandler = handler;
+                },
                 /**
                  * Where a read the engine does not test finds `address` in RAM (the
                  * host's `wrappedAddress`); null before the engine is up or from one

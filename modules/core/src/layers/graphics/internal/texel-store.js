@@ -256,7 +256,7 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
          * @returns {boolean}
          */
         offer(key, bytes, restore){
-            if (cache === null || counts.inFlightBytes + bytes.byteLength > inFlightLimit)
+            if (counts.inFlightBytes + bytes.byteLength > inFlightLimit)
             {
                 counts.deferred++;
                 return false;

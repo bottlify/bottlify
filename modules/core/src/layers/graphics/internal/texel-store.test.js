@@ -217,6 +217,12 @@ test('an offer over the in-flight limit is not taken, and one the cache refuses 
         declined: store.figures().declined, deferred: store.figures().deferred },
     { plain: 0, lost: 0, declined: 2, deferred: 1 });
     assert.deepEqual(said, []);
-    // No cache at all: nothing is taken either.
-    assert.equal(createTexelStore().offer('a', kept[0], ()=>{}), false);
+    // No cache at all: refused as no room is - the bytes go back to their owner, none kept here.
+    /** @type {Uint8Array[]} */
+    const given = [];
+    const bare = createTexelStore();
+    bare.offer('a', kept[0], bytes=>given.push(bytes));
+    await until(()=>given.length === 1);
+    assert.equal(given[0], kept[0]);
+    assert.equal(bare.figures().plainBytes, 0);
 });

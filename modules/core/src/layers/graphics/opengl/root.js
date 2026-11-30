@@ -162,6 +162,8 @@ export function createOpenglRoot(services){
          *     null when the context has no drawable on a device
          */
         Swap(context){
+            // The texture given levels last goes to the device with the frame.
+            gpu?.uploadGiven?.();
             const shown = renderer()?.present(context) ?? null;
             // Now and then, what the contexts' textures hold that no draw has
             // needed goes to the run's cache (`spill`).

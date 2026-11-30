@@ -41,7 +41,18 @@ flowchart TB
   surface's unlock let the program write is lent rather than copied: the batch says where the
   bytes lie, and the graphics thread copies them out of guest memory when it plays the record
   (`remote/lending.js`). A buffer's bytes are copied. OpenGL reads the program's memory at the call
-  itself, so whatever a call read goes ahead of it. The DirectDraw surfaces Direct3D 7 draws into
+  itself, so whatever a call read goes ahead of it - but where the memory is shared, the texels and
+  buffer data a call reads (`glTexImage*`, `glTexSubImage*`, `glCompressedTex*`, `glBufferData`,
+  `glBufferSubData`, ...; not the client arrays a draw reaches) are lent where they lie, as a
+  driver fences a source (`remote/fence.js`): the call's record carries the whole pages' address,
+  length and a fence number (the wire's `LENT` section), the memory layer holds those pages from the
+  program's writes (`holdPages`, `memory/internal/page-holds.js`), and the worker reads them in place
+  for the call - through the mirror, copying nothing into it - then publishes the number in a shared
+  word. A store of the program's into a held page, on any executor, or a host write over one, waits
+  for that number first, the page is opened, and the write goes on; a wait of more than 10 s lets it
+  through and is a loss. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
+  the bytes before the first and after the last whole page go as before, so a heap block's header or
+  the stack beside a source is never held. The diagnostics count them as `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads
   the bytes at those same moments, so the picture comes out the same wherever Direct3D draws.
 - **What the graphics thread keeps of the program's memory.** Each twin reads the bytes it was

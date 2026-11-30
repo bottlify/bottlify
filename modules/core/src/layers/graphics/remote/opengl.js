@@ -16,6 +16,7 @@
  */
 
 import { createRecording, playedOverMirror } from './replay.js';
+import { createLocker } from './fence.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -23,6 +24,9 @@ const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 're
     // A level's image: this side keeps no texels, the side that draws reads the device.
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
     'glGetCompressedTexImageARB']);
+
+/** What the calls read that is lent where it lies, where the memory is shared (`fence.js`). */
+const LENT_READS = new Set(['texels', 'buffers']);
 
 /**
  * What a call reads the program's memory for, as the channel counts it
@@ -49,9 +53,14 @@ export const glReadsAs = name=>(
  *     `createOpenglRoot`
  * @param {import('../opengl/root.js').OpenglRootServices} services
  * @param {import('./replay.js').Transport} transport
+ * @param {{ fence: SharedArrayBuffer, pages: import('./fence.js').PageHold,
+ *     waitUntil?: (fence: Int32Array, number: number, deadline: number) => boolean } | null}
+ *     [lending]  where the played side reads the program's memory in place: the fence it
+ *     publishes, and the memory layer's hold of pages from the program's writes. The
+ *     texels a call reads are then lent rather than copied into the batch
  * @returns {any}
  */
-export function recordedOpengl(factory, services, transport){
+export function recordedOpengl(factory, services, transport, lending = null){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const { guest, allocate } = services;
@@ -89,19 +98,42 @@ export function recordedOpengl(factory, services, transport){
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
         readsAs: glReadsAs,
+        locker: lending && createLocker({ fence: lending.fence, pages: lending.pages,
+            flush: flushOf(transport), waitUntil: lending.waitUntil }),
+        // Texels and buffer data: what a program hands over once and rarely
+        // writes again before the next frame. Not the client arrays a draw
+        // reaches, which it writes every frame and would wait on each time.
+        lends: name=>LENT_READS.has(glReadsAs(name)),
     });
     return recording.root;
 }
+
+/**
+ * How a lender hands what is recorded over now, before it waits on the fence:
+ * a transport that cannot is no transport to lend over.
+ *
+ * @param {import('./replay.js').Transport} transport @returns {() => void}
+ */
+const flushOf = transport=>{
+    const { flush } = transport;
+    if (typeof flush !== 'function')
+    {
+        throw new Error('remote: an OpenGL root lends over a transport it cannot flush');
+    }
+    return ()=>flush.call(transport);
+};
 
 /**
  * The root that draws, over a guest memory of only the bytes it was sent.
  *
  * @param {(services: import('../opengl/root.js').OpenglRootServices) => any} factory
  * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8,
- *     writeBack: (address: number, bytes: Uint8Array) => void }} services
+ *     writeBack: (address: number, bytes: Uint8Array) => void,
+ *     fenced?: ReturnType<typeof import('./fence.js').createFenceReader> }} services
  *     what the factory is given but for memory, which is the mirror's: `writeBack` is where
  *     what the played contexts write outside a call goes, and nothing does today;
- *     `pointerSize`, the process's (`connect.js`)
+ *     `pointerSize`, the process's (`connect.js`); `fenced`, the program's memory where
+ *     the recorded side lends what a call reads (`fence.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number)
@@ -115,5 +147,5 @@ export function playedOpengl(factory, services){
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
-    }), { write: services.writeBack, pointerSize: services.pointerSize });
+    }), { write: services.writeBack, pointerSize: services.pointerSize, fenced: services.fenced });
 }

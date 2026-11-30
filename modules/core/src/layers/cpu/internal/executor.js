@@ -412,6 +412,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     };
     const link = openLink(linked.a, { executor: {
         fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record) ? Said.CLAIMED : 0)),
+        // A held page this executor's thread found: waited out where the hold was made.
+        held: (/** @type {number} */ address)=>(host.offerHeldPage?.(address) ? Said.CLAIMED : 0),
         room: (/** @type {number} */ bytes)=>account.room?.(bytes) ?? false,
         refused: (/** @type {any} */ refusal)=>{
             account.refused(refusal);

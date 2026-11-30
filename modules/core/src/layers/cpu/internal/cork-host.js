@@ -75,6 +75,11 @@ const TSC_LOOK_EVERY = 8;
 const PAGE_INACCESSIBLE = 1;
 /** cork's NO_EXECUTE: a page that reads and runs nothing. */
 const PAGE_NO_EXECUTE = 16;
+/**
+ * A page closed only while another thread reads it where it lies
+ * (`holdPages`): the translator has no use for the bit, past its own flags'.
+ */
+const PAGE_HELD = 128;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
 const DEFAULT_CONTROL_WORD = 0x037f;
@@ -1070,6 +1075,14 @@ export function createCorkHost(config){
      * @type {((fault: import('./faults.js').GuestFault) => boolean) | null}
      */
     let faultHandler = null;
+    /**
+     * Who waits out the hold on a page the program found closed by one
+     * (`holdPages`): whether the page is open again and the access is to be
+     * made once more.
+     *
+     * @type {((address: number) => boolean) | null}
+     */
+    let heldPageHandler = null;
     let hostWrites = 0;
     let hostWrittenBytes = 0;
     // The counter word folded the way the layer folds it: exact as long as reads
@@ -1983,6 +1996,26 @@ export function createCorkHost(config){
     };
 
     /**
+     * Whether an access that found its page closed found it held
+     * (`holdPages`), and the hold was waited out: the page open again.
+     *
+     * @param {number} address
+     */
+    const heldPageWaited = address=>{
+        const flags = runtime.pages;
+        if (!flags || address >= 2 ** 32 || (flags.get(address >>> 12) & PAGE_HELD) === 0)
+        {
+            return false;
+        }
+        if (heldPageHandler?.(address) !== true)
+        {
+            return false;
+        }
+        // Open, or the access faults as any other: no hold is retried for good.
+        return (flags.get(address >>> 12) & PAGE_INACCESSIBLE) === 0;
+    };
+
+    /**
      * What either JavaScript interpreter's range leaves: the state written
      * back, its count in the block's word, a fault or a no-tier instruction
      * taken, the traps it recorded raised.
@@ -2010,6 +2043,12 @@ export function createCorkHost(config){
                 // Windows raises, with the address its handler commits.
                 if (typeof fault.address === 'number')
                 {
+                    // A page held for another thread's read is the program's
+                    // still: once the hold is waited out the access is made again.
+                    if (heldPageWaited(fault.address >>> 0))
+                    {
+                        return retired;
+                    }
                     takeFault(PAGE_FAULT, { address: fault.address, write: fault.write === true });
                 }
                 else
@@ -2947,11 +2986,88 @@ export function createCorkHost(config){
                     {
                         runtime.pages.markRange(from, to - from, PAGE_INACCESSIBLE);
                     }
+                    // A held page the program closes stays closed when the hold
+                    // ends; one it opens stays held until then.
+                    for (let page = from >>> 12; page < Math.ceil(to / 4096); page++)
+                    {
+                        if ((runtime.pages.get(page) & PAGE_HELD) !== 0)
+                        {
+                            if (open)
+                            {
+                                runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                            }
+                            else
+                            {
+                                runtime.pages.clearRange(page * 4096, 4096, PAGE_HELD);
+                            }
+                        }
+                    }
                 }
                 from = Math.max(from, range.to);
             }
             return true;
         },
+        /**
+         * Holds whole pages from the program's accesses while another thread
+         * reads them where they lie, or lets them go: a held page is closed as
+         * one the program closed, but an access there goes to the held page's
+         * handler (`onHeldPage`), which waits the hold out, and is made again.
+         * Translated reads, which do not test their page, read it as before.
+         * Answers whether it held them: not where any page is closed already,
+         * the engine's, past the RAM held or below `closedBelow`.
+         *
+         * @param {number} address @param {number} length  page-aligned
+         * @param {boolean} hold
+         */
+        holdPages: (address, length, hold)=>{
+            const flags = runtime.pages;
+            const start = address >>> 0;
+            const end = start + (length >>> 0);
+            if (!flags || end > 2 ** 32 || start % 4096 !== 0 || end % 4096 !== 0)
+            {
+                return false;
+            }
+            if (!hold)
+            {
+                for (let page = start >>> 12; page < end / 4096; page++)
+                {
+                    if ((flags.get(page) & PAGE_HELD) !== 0)
+                    {
+                        flags.clearRange(page * 4096, 4096, PAGE_HELD | PAGE_INACCESSIBLE);
+                    }
+                }
+                return true;
+            }
+            if (start < closedBelow || end > held)
+            {
+                return false;
+            }
+            for (let page = start >>> 12; page < end / 4096; page++)
+            {
+                if ((flags.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD)) !== 0
+                    || engineHolds(page * 4096))
+                {
+                    return false;
+                }
+            }
+            flags.markRange(start, end - start, PAGE_INACCESSIBLE | PAGE_HELD);
+            return true;
+        },
+        /**
+         * Who waits out a hold an access found (`holdPages`): answers whether
+         * the page is open again.
+         *
+         * @param {((address: number) => boolean) | null} handler
+         */
+        onHeldPage(handler){
+            heldPageHandler = handler;
+        },
+        /**
+         * An access another executor of the process found held, waited out here.
+         *
+         * @param {number} address
+         */
+        offerHeldPage: address=>heldPageHandler?.(address >>> 0) === true,
         /** The guest's RAM in place, byte 0 at address 0, as much of it as the memory holds. */
         ramView: ()=>{
             fitRam();

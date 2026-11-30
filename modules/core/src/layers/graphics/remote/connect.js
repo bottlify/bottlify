@@ -17,6 +17,7 @@ import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
 import { createLendingBuffers } from './lending.js';
+import { createFenceBuffer } from './fence.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
@@ -415,6 +416,10 @@ function join(worker, connection){
  *     sent the longer view, ahead of any batch that may lend from what it gained
  * @param {(address: number, length: number) => void} [options.adoptMemory]
  *     told where the worker wrote the shared RAM, which this thread takes as its own write
+ * @param {(address: number, length: number,
+ *     until: import('../../memory/internal/page-holds.js').HoldUntil) => boolean}
+ *     [options.holdPages]  the memory layer's hold of whole pages from the program's
+ *     writes: an OpenGL root lends what its calls read where it lies, fenced, through it
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the
  *     worker's GPU drawing (`graphics.maxFrameLatency`); absent, Direct3D's three, 0 no bound
  * @param {(api: string, detail: string, severity?: 'loss') => void} [options.divergence]
@@ -424,7 +429,7 @@ function join(worker, connection){
  */
 export function connectGraphicsWorker(options){
     const { worker, device, presentTo, framePlayed, guest, sharedMemory, memoryGrown,
-        adoptMemory, divergence, lost,
+        adoptMemory, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
     let mayBlock = /** @type {boolean | null} */ (null);
@@ -601,6 +606,10 @@ export function connectGraphicsWorker(options){
             const memory = sharedMemory?.() ?? null;
             const lending = memory && (api === 'd3d8' || api === 'd3d9')
                 && (mayBlock ??= mayWait()) ? createLendingBuffers() : null;
+            // An OpenGL call's texels lent where they lie, behind a fence the
+            // worker publishes: the program's writes there wait on it.
+            const fence = memory && api === 'opengl' && holdPages
+                && (mayBlock ??= mayWait()) ? createFenceBuffer() : null;
             // The RAM goes only to a root that lends from it. JavaScriptCore counts
             // every buffer a thread holds as part of that thread's heap and lets
             // garbage grow in proportion before it collects it whole: the
@@ -609,7 +618,8 @@ export function connectGraphicsWorker(options){
             // that does not lend has its read-backs written here, as bytes.
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
-                memory: lending ? memory : null, lending, source, frameLatency: maxFrameLatency,
+                memory: lending || fence ? memory : null, lending: lending ?? (fence && { fence }),
+                source, frameLatency: maxFrameLatency,
                 cache: joined && served
                     ? { shared: joined.shared, segments: joined.segments, ...served } : null });
             const sender = createSender({
@@ -636,7 +646,7 @@ export function connectGraphicsWorker(options){
                 gapMs: BATCH_GAP_MS,
                 lending: lending && memory && { ...lending, memory },
             });
-            if (lending)
+            if (lending || fence)
             {
                 let grown = 0;
                 memoryGrown?.(()=>{
@@ -654,7 +664,8 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                    return recordedOpengl(factory, services, sender);
+                    return recordedOpengl(factory, services, sender, fence && holdPages
+                        ? { fence, pages: { hold: holdPages } } : null);
                 case 'd3d7':
                     return recordedDirect3D7(services.ddraw, services, sender);
                 case 'd3d10':
@@ -786,6 +797,15 @@ export function connectGraphicsWorker(options){
                     : {}),
                 shipped: senders.reduce((sum, sender)=>{
                     for (const [kind, bytes] of Object.entries(sender.shippedBytes()))
+                    {
+                        sum[kind] = (sum[kind] ?? 0) + bytes;
+                    }
+                    return sum;
+                }, /** @type {Record<string, number>} */ ({})),
+                // What the calls read that was lent where it lies, not copied,
+                // by what they read it for (`fence.js`).
+                lentReads: senders.reduce((sum, sender)=>{
+                    for (const [kind, bytes] of Object.entries(sender.lentBy()))
                     {
                         sum[kind] = (sum[kind] ?? 0) + bytes;
                     }

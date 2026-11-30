@@ -21,6 +21,8 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
+import { createFenceBuffer, createFenceReader } from './fence.js';
+import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -41,6 +43,7 @@ const floatBits = value=>{
  * @property {Record<string, number>} shipped  the sender's `shippedBytes` at the end
  * @property {Record<string, number>} readsBy  its `readsBy`: what the calls read for
  * @property {{ name: string, count: number, bytes: number }[]} methods  its `methodBytes`
+ * @property {Record<string, number>} lentBy  its `lentBy`: what was lent where it lies
  */
 
 /**
@@ -50,18 +53,22 @@ const floatBits = value=>{
  * @param {boolean} [options.shared]  whether the guest's memory is a SharedArrayBuffer
  * @param {number} [options.stillBytes]  the static buffer's bytes
  * @param {boolean} [options.remote]  false: the contexts draw themselves, no worker
- * @param {() => void | Promise<void>} [options.loaded]  told when the load is published
+ * @param {(diagnostics: () => any) => void | Promise<void>} [options.loaded]  told when the
+ *     load is published, with what reads the played device's diagnostics then
  * @param {import('../internal/texel-store.js').TexelCache | null} [options.texelCache]  where the
  *     played device's levels no draw needs yet wait: the run's cache, whatever its ceiling
  * @param {number} [options.idleSwaps]  frames swapped between the load and the first draw, so
  *     the device's periodic spill (`SPILL_SWAPS`) finds the whole load undrawn
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
+ * @param {boolean} [options.lend]  texels and buffer data lent where they lie (`fence.js`),
+ *     the program's writes waiting on the fence: a shared memory's
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, shared = true, stillBytes = 1 << 20, remote = true,
-        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0 } = options;
+        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
+        lend = false } = options;
     const size = 64 << 20;
     const bytes = new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
     const view = new DataView(bytes.buffer);
@@ -78,6 +85,17 @@ export async function glTraffic(options = {}){
     const queued = [];
     /** @type {any} */
     let playedSide = null;
+    /** @type {ReturnType<typeof createReceiver> | null} */
+    let receiving = null;
+    const fence = lend ? createFenceBuffer() : null;
+    // The memory layer's holds, over no processor: the program's writes below wait on them.
+    const holds = createPageHolds({ close: ()=>true, open: ()=>{},
+        lost: detail=>assert.fail(detail) });
+    /** The program writes its memory, after the holds over it. @param {number} at @param {number} end @param {number} value */
+    const fill = (value, at, end)=>{
+        holds.writing(at, end - at);
+        bytes.fill(value, at, end);
+    };
     const opengl = createOpengl({
         guest: portOver(bytes),
         scratch: { allocate: (/** @type {number} */ length)=>{
@@ -104,15 +122,22 @@ export async function glTraffic(options = {}){
                 playedSide = factory(made);
                 return playedSide;
             }, { ...services, texelCache,
-                writeBack: services.guest.setBytes });
+                writeBack: services.guest.setBytes,
+                fenced: fence ? createFenceReader({ fence, memory: bytes }) : undefined });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
+            receiving = receiver;
             const made = createSender({ rings });
             sender = made;
             ends.push(()=>{
                 made.close();
                 receiver.close();
             });
-            return recordedOpengl(factory, services, made);
+            return recordedOpengl(factory, services, made, fence ? { fence, pages: holds,
+                // The played side is this thread: a wait plays what is sent.
+                waitUntil: (words, number)=>{
+                    /** @type {any} */ (receiving).take();
+                    return Atomics.load(words, 0) - number >= 0;
+                } } : null);
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -143,7 +168,7 @@ export async function glTraffic(options = {}){
             // One level only: a mipmapped filter would leave the texture incomplete, and a
             // draw samples nothing of an incomplete texture, so no level would reach the device.
             gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
-            bytes.fill(index + 1, staging, staging + 256 * 256 * 4);
+            fill(index + 1, staging, staging + 256 * 256 * 4);
             if (index % 2 === 0)
             {
                 gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA,
@@ -159,6 +184,7 @@ export async function glTraffic(options = {}){
         }
         gl('glGenBuffersARB', 3, 0x3800);
         const [still, dynamic, mapped] = [0, 1, 2].map(at=>view.getUint32(0x3800 + at * 4, true));
+        holds.writing(staging, stillBytes);
         for (let at = 0; at < stillBytes; at += 4)
         {
             view.setFloat32(staging + at, (at >> 2) % 64, true);
@@ -173,7 +199,7 @@ export async function glTraffic(options = {}){
         gl('glBufferDataARB', GL.ARRAY_BUFFER, dynamicBytes, 0, GL.STREAM_DRAW);
         gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
         const loadBytes = published();
-        await loaded?.();
+        await loaded?.(()=>playedSide?.diagnostics());
 
         for (let swap = 0; swap < idleSwaps; swap++)
         {
@@ -196,7 +222,7 @@ export async function glTraffic(options = {}){
             gl('glClear', GL.COLOR_BUFFER_BIT);
             gl('glEnableClientState', GL.VERTEX_ARRAY);
             // A dynamic buffer the program rewrites whole every frame.
-            bytes.fill(frame + 1, staging, staging + dynamicBytes);
+            fill(frame + 1, staging, staging + dynamicBytes);
             gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic);
             gl('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, dynamicBytes, staging);
             gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
@@ -245,7 +271,7 @@ export async function glTraffic(options = {}){
         return { diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
             shipped: channel?.shippedBytes() ?? {}, readsBy: channel?.readsBy() ?? {},
-            methods: channel?.methodBytes() ?? [] };
+            methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {} };
     }
     finally
     {
