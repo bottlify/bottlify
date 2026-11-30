@@ -365,6 +365,24 @@ test('the table drain captures each block as mixed, not added onto the one befor
         `every sample at the level written: ${Math.min(...samples)}..${Math.max(...samples)}`);
 });
 
+test('a report is of the process that drew when nobody presented and the facade has drawn nothing',
+    ()=>{
+        /** @param {string} image @param {string[]} created */
+        const one = (image, created)=>({ image,
+            diagnostics: [{ name: 'graphics', metrics: { created } },
+                { name: 'log', metrics: { frames: 0 } }] });
+        // The system scanner first, the benchmark that drew after it, the scanner's helper last.
+        const found = [one('fmsiscan.exe', []), one('Vantage.exe', ['Direct3D 10']),
+            one('FMSISvc.exe', [])];
+        const chosen = presentingProcess(found, 0, []);
+        assert.equal(chosen.diagnostics, found[1].diagnostics, 'the one that drew');
+        assert.deepEqual(chosen.processes.map(each=>[each.image, each.chosen, each.created]),
+            [['fmsiscan.exe', false, []], ['Vantage.exe', true, ['Direct3D 10']],
+                ['FMSISvc.exe', false, []]]);
+        // The facade's own process drew: its report stands.
+        assert.equal(presentingProcess(found, 0, ['Direct3D 9']).diagnostics, null);
+    });
+
 test('a report is of the process that presented the most frames, not of the one started last',
     ()=>{
         /** @param {string} image @param {number | undefined} frames @param {boolean} [worker] */

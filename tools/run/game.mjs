@@ -1306,7 +1306,7 @@ function describe(result, context, calls, symbols){
             say(`    ${entry}`);
         }
     }
-    for (const line of describeProcesses(result.processes))
+    for (const line of describeProcesses(result.processes, result.processesFailed))
     {
         say(`  ${line}`);
     }

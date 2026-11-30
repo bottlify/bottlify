@@ -61,6 +61,17 @@ test('the processes line names the process the report is of and every process\'s
     assert.deepEqual(describeProcesses(undefined), ['processes: not measured']);
 });
 
+test('the processes line says which graphics each process opened, and a failed look', ()=>{
+    const lines = describeProcesses([
+        { image: 'fmsiscan.exe', frames: 0, worker: true, chosen: false, created: [] },
+        { image: 'Vantage.exe', frames: 0, worker: true, chosen: true,
+            created: ['Direct3D 10'] }]);
+    assert.match(lines[2], /Vantage\.exe \(worker\): 0 frames, graphics Direct3D 10/);
+    assert.doesNotMatch(lines[1], /graphics/);
+    assert.match(describeProcesses(undefined, 'the link is closed')[0],
+        /failed: the link is closed/);
+});
+
 test('describeBuffers: the sum, then each buffer by owner, an unnamed one with its site', ()=>{
     assert.deepEqual(describeBuffers(null), []);
     assert.deepEqual(describeBuffers({ status: 'off',

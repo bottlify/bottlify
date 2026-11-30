@@ -1317,15 +1317,23 @@ function scalars(layers){
  * @param {{ image: string, diagnostics: any[] | null, worker?: boolean }[]} found
  *     every process standing (`app.standing()`)
  * @param {number} facadeFrames  the frames the facade's process presented
+ * @param {string[]} [facadeCreated]  the graphics APIs the facade's process opened
  * @returns {{ diagnostics: any[] | null,
- *     processes: { image: string, frames: number | null, worker: boolean, chosen: boolean }[] }}
+ *     processes: { image: string, frames: number | null, worker: boolean, chosen: boolean,
+ *         created: string[] }[] }}
  *     `diagnostics`: the chosen process's tables, null for the facade's own
  */
-export function presentingProcess(found, facadeFrames){
+export function presentingProcess(found, facadeFrames, facadeCreated = []){
+    /** @param {any[] | null} diagnostics */
+    const createdOf = diagnostics=>{
+        const created = (diagnostics ?? []).find(table=>table.name === 'graphics')
+            ?.metrics?.created;
+        return Array.isArray(created) ? created.map(String) : [];
+    };
     const processes = found.map(({ image, diagnostics, worker })=>{
         const frames = (diagnostics ?? []).find(table=>table.name === 'log')?.metrics?.frames;
         return { image, frames: typeof frames === 'number' ? frames : null,
-            worker: worker === true, chosen: false };
+            worker: worker === true, chosen: false, created: createdOf(diagnostics) };
     });
     let best = -1;
     for (const [index, one] of processes.entries())
@@ -1334,6 +1342,13 @@ export function presentingProcess(found, facadeFrames){
         {
             best = index;
         }
+    }
+    // Nobody presented, but a process other than the facade's opened a graphics
+    // API (a title that draws before its first present, or into a surface only):
+    // its account is the run's graphics, which the facade's empty one is not.
+    if (best < 0 && facadeCreated.length === 0)
+    {
+        best = processes.findIndex(one=>one.created.length > 0);
     }
     if (best >= 0)
     {
@@ -2147,9 +2162,23 @@ export function createHarness(canvas, how = {}){
         const facadeLayers = app.diagnostics();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
-        const presenting = presentingProcess(await app.standing().catch(()=>[]), facadeFrames);
+        // A failed look at the processes is said in the report, not turned into
+        // a run with none.
+        let found = [];
+        let standingFailed = null;
+        try
+        {
+            found = await app.standing();
+        }
+        catch (e){
+            standingFailed = String(/** @type {any} */ (e)?.message ?? e);
+        }
+        const facadeCreated = facadeLayers.find((/** @type {any} */ entry)=>
+            entry.name === 'graphics')?.metrics?.created ?? [];
+        const presenting = presentingProcess(found, facadeFrames, facadeCreated);
         const layers = presenting.diagnostics ?? facadeLayers;
         result.processes = presenting.processes;
+        result.processesFailed = standingFailed;
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';

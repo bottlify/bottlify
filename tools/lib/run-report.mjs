@@ -69,11 +69,16 @@ const describeSpaces = spaces=>{
  * the facade speaks for the process started last, the report for the one that
  * presented the most.
  *
- * @param {{ image: string, frames: number | null, worker: boolean, chosen: boolean }[]
- *     | undefined} processes
+ * @param {{ image: string, frames: number | null, worker: boolean, chosen: boolean,
+ *     created?: string[] }[] | undefined} processes
+ * @param {string | null} [failed]  why the processes could not be looked at, when they could not
  * @returns {string[]}
  */
-export function describeProcesses(processes){
+export function describeProcesses(processes, failed = null){
+    if (failed)
+    {
+        return [`processes: not measured, looking at them failed: ${failed}`];
+    }
     if (!processes || processes.length === 0)
     {
         return ['processes: not measured'];
@@ -83,7 +88,8 @@ export function describeProcesses(processes){
         : 'report of the process the facade speaks for (the newest); no other presented more',
     ...processes.map(one=>`  ${one.chosen ? '*' : ' '} ${one.image}`
         + `${one.worker ? ' (worker)' : ''}:`
-        + ` ${one.frames === null ? 'frames not measured' : `${one.frames} frames`}`)];
+        + ` ${one.frames === null ? 'frames not measured' : `${one.frames} frames`}`
+        + `${one.created?.length ? `, graphics ${one.created.join(' ')}` : ''}`)];
 }
 
 /**
