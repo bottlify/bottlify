@@ -313,35 +313,11 @@
     "reason": "per glPushAttrib: lighting, materials, clip planes saved"
    }
   },
-  "core/src/layers/graphics/opengl/context-programs.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per program string query: encoder made in the call"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per program string load: decoder made in the call"
-   }
-  },
   "core/src/layers/graphics/opengl/context-textures.js": {
    "structuredClone": {
     "count": 1,
     "repeating": 1,
     "reason": "per glPushAttrib/glPushClientAttrib: texture units' env saved"
-   }
-  },
-  "core/src/layers/graphics/opengl/exports.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "glGetString's answer encoded once then reused"
-   },
-   "new TextDecoder": {
-    "count": 2,
-    "repeating": 2,
-    "reason": "per GL call reading a guest name; per debug entry-point call"
    }
   },
   "core/src/layers/graphics/opengl/glsl-preprocess.js": {
