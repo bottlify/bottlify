@@ -15,7 +15,6 @@
 import { mangledCall } from '../layers/loader/internal/mangling.js';
 import { parsePe, rvaToFileOffset } from '../layers/loader/internal/pe.js';
 import { findResource, listResources } from '../layers/loader/internal/resources.js';
-import { BLOCK_CACHE_BYTES } from '../layers/cache/account.js';
 
 /**
  * One event's payload as a line.
@@ -551,10 +550,11 @@ export function resourceOfImage(file, type, id){
 
 /**
  * The most a host-side whole-file read asks of the volume at once: a quarter of
- * what a bundle's fetched blocks are held hot in, so one piece's blocks and the read-ahead
- * beside them are all still held when the read looks again.
+ * the blocks a start reads before its first frame (64 MiB of the run's cache),
+ * so one piece's blocks and the read-ahead beside them are all still held when
+ * the read looks again.
  */
-export const WHOLE_READ_BYTES = BLOCK_CACHE_BYTES / 4;
+export const WHOLE_READ_BYTES = 16 * 1024 * 1024;
 
 /**
  * Reads a whole file off the volume, waiting for whatever is not here yet.

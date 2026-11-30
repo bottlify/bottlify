@@ -50,6 +50,7 @@ import {
 } from './layers/filesystem/internal/shared-sharing.js';
 import { createPageFile } from './layers/filesystem/internal/page-file.js';
 import { openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
+import { keepOriginStorageWithin } from './storage-budget.js';
 import { resolveTranslationStore } from './layers/cpu/internal/translation-store.js';
 import { createClassTable } from './layers/win32/ole32/remote.js';
 import { remoteClassTable } from './com-link.js';
@@ -2337,7 +2338,7 @@ async function buildApp(options){
     mountedBlocks = !options.system?.bundle;
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
-            roomFrom: /** @type {any} */ (options.cache).roomFrom });
+            home: /** @type {any} */ (options.cache).home });
     if (options.system && blocks)
     {
         options.system.bundle = blocks;
@@ -4037,6 +4038,18 @@ export async function createApp(options){
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
+        // The person is told there is no room, once; the store lets its least
+        // recently used packs go for what comes next (Cellar), and what is
+        // kept of the layouts before it and of other bundles' translations
+        // goes, the oldest first.
+        onFull: reason=>{
+            events.emit('storage-full', { reason });
+            if (options.bundle?.evictOthers !== false)
+            {
+                keepOriginStorageWithin({ translations: options.bundle?.id ?? options.id })
+                    .then(result=>events.emit('storage-budget', result), ()=>{});
+            }
+        },
         // An owner that went (a graphics root) leaving bodies under its names
         // past what it held: let go of now, said as what it is.
         onTail: tail=>events.emit('loss', { api: 'cache', detail: `${tail.prefix}: ${tail.bodies} `
@@ -4196,7 +4209,7 @@ export async function createApp(options){
         ...runCache === null ? {}
             : { cache: { reader: runCache.reader, figures: runCache.figures,
                 join: runCache.join, serve: runCache.serve, own: runCache.own,
-                room: runCache.room, roomFrom: runCache.roomFrom } },
+                room: runCache.room, home: runCache } },
         cork: { ...options.cork, config: { ...options.cork?.config, store: translationStore,
             ...lentConfig } },
         events,
@@ -4418,7 +4431,7 @@ export async function createApp(options){
     let current = rootAcross
         ? await buildSystemHost({ options, events, system, translationStore, now: journalClock,
             reader: runCache?.reader ?? null,
-            roomFrom: /** @type {NonNullable<typeof runCache>} */ (runCache).roomFrom,
+            home: /** @type {NonNullable<typeof runCache>} */ (runCache),
             across: ()=>[...standingAcross], libraries: ()=>rootLibraries.value })
         : await build();
     // A machine built here lies in memory, its image read from there from now

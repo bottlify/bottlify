@@ -63,8 +63,7 @@ kind:
 | guest | What the program took of its RAM: its images, its threads' stacks and its heap up to the highest address the heap ever handed out (a page touched once is the tab's for good: a browser cannot give it back, and zeroing it frees nothing), counted by what it was given (V8) or by its memory's length (JavaScriptCore, `cpu.guestCharge`). The RAM (`memorySize`) is a limit on that, not memory made: a page the program never touched costs the tab nothing. |
 | engine | The engine's own parts, measured costs (`roadmap/decisions.md` A245): the tab before any program, in a browser; each process; each executor's worker; a process's tables. |
 | translation | The translator's modules, by their wasm bytes weighed for what holding them costs (an estimate: a factor, not the engine's measured code). Past the account a runtime lets the modules gone longest without running go, and brings one back from the translation store when it is reached again; where none is left to let go, the module it runs is taken past the limit, said as a loss (`the translator holds ... past the machine's memory`). |
-| blocks | The bundles' blocks decoded, in shared memory read in place, every bundle of the run together at most 64 MiB: idle 30 s or pushed out for room, a block goes to OPFS and is read back from there, or, with no storage, is let go. |
-| cache | The run's cache's shared segments (`cache` in [api.md](api.md)): the ranges of files a process read twice, one range up to 128 MiB in parts of 8 MiB, the shaders D3DX compiled, the images D3DX's texture loaders decoded, the glyphs GDI draws, the pieces of what the program wrote (8 MiB of them being written; see `pageFile` in [api.md](api.md)), the host's copy of each Direct3D 10 and 11 resource's bytes, each Direct3D 8 and 9 frame's uniform arena, the RGBA an OpenGL context drawn on the processor samples, the scratches graphics keep between calls (held for as long as they live, never let go for room), and the sound output's table (20 MiB: its rings, 4 MiB, and the copy arena, 16 MiB); at most `cache.budget`, 160 MiB unless said. |
+| cache | The run's cache's shared segments (`cache` in [api.md](api.md)), one keeper and one budget for all of them: the bundles' blocks decoded, read in place (idle 30 s or pushed out for room, a block goes cold into the origin's store and is read back from there, or, with `bundle.store: null`, is let go of for room alone), the ranges of files a process read twice, one range up to 128 MiB in parts of 8 MiB, the shaders D3DX compiled, the images D3DX's texture loaders decoded, the glyphs GDI draws, the pieces of what the program wrote (8 MiB of them being written; see `pageFile` in [api.md](api.md)), the host's copy of each Direct3D 10 and 11 resource's bytes, each Direct3D 8 and 9 frame's uniform arena, the RGBA an OpenGL context drawn on the processor samples, the scratches graphics keep between calls (held for as long as they live, never let go for room), and the sound output's table (20 MiB: its rings, 4 MiB, and the copy arena, 16 MiB); at most `cache.budget`, 224 MiB unless said (the 64 MiB of blocks a start reads before its first frame among them). |
 
 Its limit is the machine's memory, `machineMemory`; unset, it has none. A take that does not fit
 asks the run's cache for room: empty segments go, then the bodies no one reads, the least
@@ -88,15 +87,18 @@ when the total is past the limit.
 
 Storage has a budget too. When a run mounts a bundle on the origin's file system, the origin is
 kept to 80% of the quota the browser gives it (`navigator.storage.estimate()`, which each browser
-sets by its system and disk): past that, other bundles' block caches and translations go, the
-least recently written first. A session (the files a program wrote) is never touched, nor the
+sets by its system and disk): past that, other bundles' translations and the block caches of the
+layouts before the origin's store go, the least recently written first. The blocks in the
+origin's store (`bottlify-cache.v1`, the run cache's disk) are its keeper's to make room among:
+the least recently used of its packs go when the origin refuses a write (Cellar). A session (the files a program wrote) is never touched, nor the
 caches of the run asking (its bottle's and those of the layers under it, `bundle.layers`) or of
 a bundle another tab runs. The `storage-budget` event says what
-went. While a run plays, a block write the browser refuses for lack of room says `storage-full`
-once and keeps the origin under the same budget again, other bottles' caches let go, the oldest
-first, never one of a cache the run reads; the block stays in memory while there is room and is
-fetched again after. `bundle.evictOthers: false` keeps other bottles' blocks, both then and before
-the run. Opening a bundle's translations removes every file of an older generation and any file the
+went. While a run plays, a write to the store the browser refuses for lack of room says
+`storage-full` once and keeps the origin under the same budget again, other bottles' translations
+and older caches let go, the oldest first; the store's keeper lets its least recently used packs
+go for what comes next, and a block it could not keep stays in memory while there is room and is
+fetched again after. `bundle.evictOthers: false` keeps other bottles' translations and older
+caches, both then and before the run. Opening a bundle's translations removes every file of an older generation and any file the
 store does not know (`cpu` diagnostics, `store.opened.swept`).
 
 ## kernel

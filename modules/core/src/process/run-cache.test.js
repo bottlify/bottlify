@@ -384,27 +384,17 @@ test('the run\'s own scratches (its presenter\'s) are held under names of its ow
     assert.deepEqual(tails, [], 'no tail: the run took it with it');
 });
 
-test('a take of the run\'s account that does not fit lets this keeper\'s cold bodies go, then '
-    + 'those of a keeper given to it (`roomFrom`), and not once it is taken out', async()=>{
+test('a take of the run\'s account that does not fit lets the cache\'s bodies go, a bundle\'s '
+    + 'blocks among them: one keeper, one budget', async()=>{
     const account = createRunAccount({ machineMemory: 64 << 20 });
     const run = await openRunCache({ account });
     try
     {
-        /** @type {number[]} */
-        const asked = [];
-        const leave = run.roomFrom(bytes=>{
-            asked.push(bytes);
-            return false;
-        });
+        assert.ok(run.reader.put('blocks/game/1', new Uint8Array(8 << 20)));
         const guest = openAccount(account, { room: run.room });
-        assert.equal(guest.take(56 << 20, 'guest'), true, 'its spare segment holds nothing');
-        assert.equal(run.figures().roomMade, 0);
-        assert.deepEqual(asked, [], 'this keeper made the room: the other not asked');
-        assert.equal(guest.take(32 << 20, 'guest'), false);
-        assert.deepEqual(asked, [32 << 20], 'then the other');
-        leave();
-        assert.equal(guest.take(32 << 20, 'guest'), false);
-        assert.equal(asked.length, 1, 'taken out, not asked again');
+        assert.equal(guest.take(56 << 20, 'guest'), true, 'room made of the block');
+        assert.equal(run.reader.look('blocks/game/1'), null, 'the block let go for it');
+        assert.equal(run.figures().roomMade, 1);
     }
     finally
     {
@@ -485,7 +475,7 @@ test('its segments are listed with the caches whose bodies they hold while buffe
 test('a body kept in the origin\'s store is the next run\'s; one the only copy for this run is not',
     async()=>{
         const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
-        const { STORE_FOLDER } = await import('./run-cache.js');
+        const { STORE_FOLDER } = await import('../layers/cache/store.js');
         const opfs = fakeOpfs();
         const first = await openRunCache({ budget: 16 << 20, store: opfs.root,
             onLoss: detail=>assert.fail(detail) });
@@ -547,7 +537,7 @@ test('a store another run holds: the cache\'s disk is the run\'s own folder, and
 
 test('the store\'s other versions go as it opens', async()=>{
     const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
-    const { STORE_FOLDER } = await import('./run-cache.js');
+    const { STORE_FOLDER } = await import('../layers/cache/store.js');
     const opfs = fakeOpfs();
     await opfs.root.getDirectoryHandle('bottlify-cache.v0', { create: true });
     await opfs.root.getDirectoryHandle('bottlify-runs', { create: true });

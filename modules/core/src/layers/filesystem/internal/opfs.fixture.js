@@ -110,6 +110,33 @@ export function fakeOpfs({ quota = Infinity } = {}){
             node.locked = true;
             return access(node, name);
         },
+        // A page's way of writing a file: refused while a synchronous handle
+        // holds it, the whole written as the stream closes.
+        async createWritable(){
+            if (node.locked)
+            {
+                throw new DOMException(`"${name}" is in use`, 'NoModificationAllowedError');
+            }
+            /** @type {Uint8Array[]} */
+            const chunks = [];
+            return {
+                write: async(/** @type {string | Uint8Array} */ data)=>{
+                    chunks.push(typeof data === 'string' ? new TextEncoder().encode(data) : data);
+                },
+                close: async()=>{
+                    const whole = new Uint8Array(chunks.reduce((sum, chunk)=>sum
+                        + chunk.length, 0));
+                    let at = 0;
+                    for (const chunk of chunks)
+                    {
+                        whole.set(chunk, at);
+                        at += chunk.length;
+                    }
+                    node.data = whole;
+                    node.modified = ++clock;
+                },
+            };
+        },
     });
 
     /** @param {DirectoryNode} node @returns {any} */

@@ -40,7 +40,7 @@ test('the account is the sum, each accounted zone\'s pools beside it; what no ac
     assert.equal(table.status, 'ready');
     const { account, zones, total, outside, notAccounted, limit } = table.metrics;
     assert.equal(limit, 1024 * MIB);
-    assert.deepEqual(account.kinds, { cache: 16 * MIB, blocks: 0, guest: 512 * MIB,
+    assert.deepEqual(account.kinds, { cache: 16 * MIB, guest: 512 * MIB,
         engine: 32 * MIB, translation: 16 * MIB });
     assert.equal(Object.values(account.kinds).reduce((/** @type {number} */ sum, bytes)=>sum
         + /** @type {number} */ (bytes), 0), account.used, 'the report sums to the account');

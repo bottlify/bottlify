@@ -9,16 +9,23 @@
  * (`navigator.storage.estimate()`, its quota, which each browser sets by the
  * system it runs on and the disk it has), less a share left for the run that
  * starts to write into. Past it, the caches go, the least recently written
- * first: a bundle's fetched blocks (the directory `blocks/<name>`, `cache.js`;
- * the files of its layouts before at the root, `<name>.index`, `.pack.<n>`,
- * `.order` and those before them) and a bundle's
+ * first: a bundle's fetched blocks as the layouts before the origin's store
+ * kept them (the directory `blocks/<name>`; the files at the root,
+ * `<name>.index`, `.pack.<n>`, `.order` and those before them) and a bundle's
  * translations (`cork/<name>.v<n>`). Both are made again by the next run
  * that needs them; a session -- the files a program wrote, its saved games --
  * is never touched. Neither are the caches of the
  * run asking, nor those of a bundle a run in another tab holds the lock of.
+ *
+ * The blocks kept now are bodies of the origin's store (`layers/cache/store.js`),
+ * whose room its keeper makes itself, its least recently used packs let go when
+ * the origin refuses a write: they are counted by bottle off its saved index,
+ * never evicted here, and cleared by naming them for the next keeper to let go
+ * of as it opens (`forgetLater`).
  */
 
 import { BLOCK_DIRECTORY } from './layers/filesystem/internal/bundle/saved.js';
+import { STORE_FOLDER, forgetLater, readStore } from './layers/cache/store.js';
 
 /** The quota's share the site keeps itself to: room for what the run writes next. */
 export const STORAGE_SHARE = 0.8;
@@ -100,9 +107,11 @@ async function entryFacts(handle){
 /**
  * @typedef {'blocks' | 'translations' | 'saves'} StoredKind
  * @typedef {{ kind: StoredKind, name: string, bottle: string, bytes: number,
- *     modified: number, remove: () => Promise<void> }} Stored
+ *     modified: number, remove: () => Promise<void>, inStore?: boolean,
+ *     unread?: string }} Stored
  *     One thing the origin holds of a bottle: `name` the cache's or session's
- *     own, `bottle` the bottle's (`storageName`).
+ *     own, `bottle` the bottle's (`storageName`); `inStore`, bodies of the
+ *     origin's store (`storedBlocks`), `unread` where its index could not be read.
  */
 
 /**
@@ -183,6 +192,7 @@ async function scanStorage(root){
                 remove: ()=>blocks.removeEntry(name, { recursive: true }) });
         }
     }
+    out.push(...await storedBlocks(root));
     if (cork !== null)
     {
         for await (const [name, handle] of cork.entries())
@@ -201,6 +211,50 @@ async function scanStorage(root){
 }
 
 /**
+ * The blocks of each bundle the origin's store holds, as its last saved index
+ * names them (`blocks/<name>/`), one record a bundle: `inStore`, as its room is
+ * its keeper's to make. An index a running run holds open answers nothing here
+ * (the origin refuses a read of a file a synchronous handle holds), and is said
+ * as one record of no bundle's, `unread`, with the refusal.
+ *
+ * @param {any} root
+ * @returns {Promise<Stored[]>}
+ */
+async function storedBlocks(root){
+    let saved;
+    try
+    {
+        saved = await readStore(root);
+    }
+    catch (e){
+        return [{ kind: 'blocks', name: STORE_FOLDER, bottle: '', bytes: 0, modified: 0,
+            inStore: true, unread: String(/** @type {any} */ (e)?.message ?? e),
+            remove: async()=>{
+                throw new Error(`the origin's store could not be read: ${String(e)}`);
+            } }];
+    }
+    if (saved === null)
+    {
+        return [];
+    }
+    /** @type {Map<string, number>} */
+    const bytes = new Map();
+    const prefix = `${BLOCK_DIRECTORY}/`;
+    for (const [body, place] of saved.bodies)
+    {
+        const end = body.indexOf('/', prefix.length);
+        if (body.startsWith(prefix) && end > prefix.length)
+        {
+            const name = body.slice(prefix.length, end);
+            bytes.set(name, (bytes.get(name) ?? 0) + place.length);
+        }
+    }
+    return [...bytes].map(([name, size])=>({ kind: /** @type {StoredKind} */ ('blocks'), name,
+        bottle: name.replace(FINGERPRINT, ''), bytes: size, modified: saved.modified,
+        inStore: true, remove: ()=>forgetLater(root, [`${prefix}${name}/`]) }));
+}
+
+/**
  * The caches on the origin's storage another run could let go: every bundle's
  * block cache and translations but the ones named in `keep` or in `busy`.
  *
@@ -213,7 +267,8 @@ async function evictables(root, keep, busy){
     /** @param {string} name  a cache's, whose bundle a run may hold */
     const held = name=>busy.some(bundle=>name === bundle || name.startsWith(`${bundle}-`)
         || name.startsWith(`${bundle}.v`));
-    return (await scanStorage(root)).filter(one=>!held(one.name)
+    // The store's room is its keeper's to make: nothing of it is evicted here.
+    return (await scanStorage(root)).filter(one=>!one.inStore && !held(one.name)
         && (one.kind === 'blocks' ? !keep.blocks.includes(one.name)
             : one.kind === 'translations' && !(keep.translations !== undefined
                 && one.name.startsWith(`${keep.translations}.v`))));
@@ -329,7 +384,9 @@ const browserOf = options=>{
  *
  * @param {{ storage?: any, locks?: any }} [options]  the browser's by default
  * @returns {Promise<{ usage: number | null, quota: number | null, persisted: boolean | null,
- *     bottles: BottleStorage[] }>}  null: the browser did not say
+ *     bottles: BottleStorage[], storeUnread: string | null }>}  null: the browser did not
+ *     say; `storeUnread`: why the blocks in the origin's store are not counted (a
+ *     run holds its index open), null where they are
  */
 export async function bottleStorage(options = {}){
     const { storage, locks } = browserOf(options);
@@ -347,8 +404,15 @@ export async function bottleStorage(options = {}){
         .map(name=>storageName(name.slice(STORE_LOCK.length))));
     /** @type {Map<string, BottleStorage>} */
     const bottles = new Map();
+    /** Why the store's blocks are not counted, where they could not be read. */
+    let storeUnread = /** @type {string | null} */ (null);
     for (const one of await scanStorage(await storage.getDirectory()))
     {
+        if (one.unread !== undefined)
+        {
+            storeUnread = one.unread;
+            continue;
+        }
         const entry = bottles.get(one.bottle) ?? { bottle: one.bottle, busy: busy.has(one.bottle),
             blocks: 0, translations: 0, saves: 0 };
         entry[one.kind] += one.bytes;
@@ -359,6 +423,7 @@ export async function bottleStorage(options = {}){
         quota: typeof estimate?.quota === 'number' ? estimate.quota : null,
         persisted: typeof persisted === 'boolean' ? persisted : null,
         bottles: [...bottles.values()],
+        storeUnread,
     };
 }
 
@@ -382,8 +447,14 @@ export async function clearBottleStorage(id, kinds, options = {}){
     }
     const sweep = async()=>{
         const bottle = storageName(id);
-        const mine = (await scanStorage(await storage.getDirectory()))
-            .filter(one=>one.bottle === bottle && kinds.includes(one.kind));
+        const stored = await scanStorage(await storage.getDirectory());
+        const unread = stored.find(one=>one.unread !== undefined);
+        if (unread && kinds.includes('blocks'))
+        {
+            // Its blocks there are not known: none said cleared that were not.
+            await unread.remove();
+        }
+        const mine = stored.filter(one=>one.bottle === bottle && kinds.includes(one.kind));
         for (const one of mine)
         {
             await one.remove();

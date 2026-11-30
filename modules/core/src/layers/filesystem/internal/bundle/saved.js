@@ -5,17 +5,21 @@
  */
 
 /**
- * What a bundle's block cache (`cache.js`) left on the origin's file system, read
+ * What a bundle's block cache (`cache.js`) left in the origin's store, read
  * without the engine and without opening anything for writing: what a page asks
  * before a start (how much of a bundle is here), and a bundle put together from
  * the cache alone. Kept apart from the cache, whose keeper a page reading this
  * has no use for.
  */
 
-import { INDEX_FILES, packFile, readSaved } from '@bottlify/cellar/advanced';
+import { readStore } from '../../../cache/store.js';
 import { Codec, HEADER_SIZE, openBundle, withManifest } from './format.js';
 
-/** The directory of the origin's file system every bundle's blocks are kept under. */
+/**
+ * What every bundle's blocks are kept under: the first part of their names in
+ * the run's cache, and the directory of the origin's file system the layout
+ * before it kept them in, one keeper a bundle (`storage-budget.js`).
+ */
 export const BLOCK_DIRECTORY = 'blocks';
 
 /**
@@ -35,28 +39,21 @@ export const blockCacheName = (id, fingerprint)=>`${id}-${fingerprint}`;
 export const fileNameOf = name=>name.replace(/[^A-Za-z0-9._-]/g, '_');
 
 /**
- * A file or folder the origin does not have is a miss; any other refusal (a
- * security error, a lock, a broken file system) is not, and goes to the caller.
+ * The names a bundle's blocks are kept under in the run's cache
+ * (`cache.js`): `blocks/<name>/`, the name made a bare one, as a bundle's id
+ * is not ours to vet.
  *
- * @param {any} error @returns {null}
+ * @param {string} name  the cache's (`blockCacheName`)
  */
-const notFound = error=>{
-    if (error?.name === 'NotFoundError')
-    {
-        return null;
-    }
-    throw error;
-};
+export const blockPrefixOf = name=>`${BLOCK_DIRECTORY}/${fileNameOf(name)}/`;
 
 /**
- * The bodies a keeper's disk holds as its last saved index names them, read
- * without opening anything for writing (a page asking, the engine elsewhere):
- * each body's pack and place, by name, those past their pack's end left out.
- * Null where the bundle has no directory or no index; an error of the origin's
- * other than a file not found rejects.
- *
- * Cellar reads its index (`readSaved`); `cache.test.js` saves one with
- * Cellar's own keeper and reads it back here.
+ * The blocks of a bundle the origin's store holds as its last saved index
+ * names them, read without opening anything for writing (a page asking, the
+ * engine elsewhere): each block's pack and place, by the block's own name
+ * (its index, `order`), those past their pack's end left out. Null where
+ * there is no store or no index; an error of the origin's other than a file
+ * not found rejects.
  *
  * @param {any} root  the origin's file system
  * @param {string} name  the cache's (`blockCacheName`)
@@ -64,48 +61,22 @@ const notFound = error=>{
  *     slice: (body: { pack: number, offset: number, length: number }) => Blob } | null>}
  */
 export async function savedBlocks(root, name){
-    /** @param {any} directory @param {string} file @returns {Promise<Blob | null>} */
-    const fileOf = (directory, file)=>directory.getFileHandle(file)
-        .then((/** @type {any} */ handle)=>handle.getFile()).catch(notFound);
-    const directory = await root.getDirectoryHandle(BLOCK_DIRECTORY)
-        .then((/** @type {any} */ blocks)=>blocks.getDirectoryHandle(fileNameOf(name)))
-        .catch(notFound);
-    if (directory === null)
-    {
-        return null;
-    }
-    /** @type {(Uint8Array | null)[]} */
-    const files = [];
-    for (const file of INDEX_FILES)
-    {
-        const blob = await fileOf(directory, file);
-        files.push(blob === null ? null : new Uint8Array(await blob.arrayBuffer()));
-    }
-    const saved = readSaved(files);
+    const saved = await readStore(root);
     if (saved === null)
     {
         return null;
     }
-    /** @type {Map<number, Blob | null>} */
-    const packs = new Map();
-    for (const number of saved.packs)
-    {
-        packs.set(number, await fileOf(directory, packFile(number)));
-    }
+    const prefix = blockPrefixOf(name);
     /** @type {Map<string, { pack: number, offset: number, length: number }>} */
     const bodies = new Map();
     for (const [body, place] of saved.bodies)
     {
-        // The index is true of the disk as of its save: a pack cut since is
-        // no body.
-        const blob = packs.get(place.pack);
-        if (blob && place.length > 0 && place.offset + place.length <= blob.size)
+        if (body.startsWith(prefix))
         {
-            bodies.set(body, place);
+            bodies.set(body.slice(prefix.length), place);
         }
     }
-    return { bodies, slice: ({ pack, offset, length })=>/** @type {Blob} */ (packs.get(pack))
-        .slice(offset, offset + length) };
+    return { bodies, slice: saved.slice };
 }
 
 /** Whether block `index` is a block of the translation seed, the translator's store's. */

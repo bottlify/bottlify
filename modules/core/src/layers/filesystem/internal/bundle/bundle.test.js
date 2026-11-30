@@ -20,11 +20,12 @@ import { packBlock, writeBundle } from '../../../../bundle-node.js';
 import { openBundle, withManifest, Codec, HEADER_SIZE, MAGIC } from './format.js';
 import { createBundleSource, BLOCK_MISS } from './source.js';
 import { createBlockCache } from './cache.js';
-import { cachedBundle } from './saved.js';
+import { blockPrefixOf, cachedBundle } from './saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
 import { grainsOf } from '@bottlify/cellar';
 import { INDEX_FILES, readSaved } from '@bottlify/cellar/advanced';
-import { testBlocks } from '../../../cpu/testing.fixture.js';
+import { openRunCache } from '../../../../process/run-cache.js';
+import { STORE_FOLDER } from '../../../cache/store.js';
 
 const BLOCK_SIZE = 1024;
 
@@ -132,9 +133,14 @@ const decodedBlock = (bundle, bytes, index)=>{
 async function cacheOf(bundle, { resident = null, budget, store = null,
     bytes = bundleBytes } = {})
 {
-    const cache = await createBlockCache({ store, name: `game-${bundle.fingerprint}`,
-        blockSize: bundle.blockSize, blockCount: bundle.blockCount,
-        ...testBlocks(budget) });
+    // The run's cache the blocks are bodies of, on the origin's store `store`.
+    const run = await openRunCache({ budget: budget ?? 64 << 20, store });
+    const blocks = createBlockCache({ cache: run, kept: true, name: `game-${bundle.fingerprint}`,
+        blockCount: bundle.blockCount });
+    const cache = { ...blocks, close(){
+        blocks.close();
+        run.close();
+    } };
     for (let index = 0; index < bundle.blockCount; index++)
     {
         if (resident === null || resident.includes(index))
@@ -294,7 +300,7 @@ test('a block is read where the cache holds it by every mount of it', async()=>{
     same(first.read('Game\\Ramp.dat', 0, 3000), ramp);
     same(first.read('Game\\Ramp.dat', 100, 2000), ramp.subarray(100, 2100));
     same(second.read('Game\\Ramp.dat', 0, 3000), ramp, 'the other mount, the same bytes');
-    assert.equal(cache.diagnostics().cellar.hot, bundle.blockCount, 'each block kept once');
+    assert.equal(cache.diagnostics().resident, bundle.blockCount, 'each block kept once');
 
     const read = second.read('Game\\Ramp.dat', 0, 16);
     read[0] ^= 0xff;
@@ -353,7 +359,7 @@ test('a block the cache let go of is a miss, fetched again, every read whole', a
                 }
             }
         }
-        assert.ok(cache.diagnostics().cellar.segmentBytes <= budget, 'under the cache\'s budget');
+        assert.ok(cache.diagnostics().placedBytes <= budget, 'under the cache\'s budget');
     }
     assert.ok(fetched > bundle.blockCount, `${fetched} fetches for ${bundle.blockCount} blocks`);
 });
@@ -535,7 +541,8 @@ test('a bundle held whole in the block cache is written out from it alone', asyn
         resident: Array.from({ length: bundle.blockCount - 1 }, (_, at)=>at + 1) })).close();
     assert.equal(await written(short.root), null, 'a block missing from the cache: nothing');
 
-    const home = `blocks/game-${bundle.fingerprint}`;
+    const home = STORE_FOLDER;
+    const prefix = blockPrefixOf(`game-${bundle.fingerprint}`);
     const cut = fakeOpfs();
     (await cacheOf(bundle, { store: cut.root })).close();
     const pack = /** @type {any} */ (cut.node(`${home}/pack-0`));
@@ -550,9 +557,9 @@ test('a bundle held whole in the block cache is written out from it alone', asyn
     // Written as an index of Cellar 0.9.0 (JSON), which Cellar still reads.
     const files = INDEX_FILES.map(file=>swapped.node(`${home}/${file}`)?.data ?? null);
     const saved = /** @type {NonNullable<ReturnType<typeof readSaved>>} */ (readSaved(files));
-    const rename = (/** @type {string} */ name)=>(name === String(ramp.firstBlock)
-        ? String(ramp.firstBlock + 2) : name === String(ramp.firstBlock + 2)
-            ? String(ramp.firstBlock) : name);
+    const rename = (/** @type {string} */ name)=>(name === `${prefix}${ramp.firstBlock}`
+        ? `${prefix}${ramp.firstBlock + 2}` : name === `${prefix}${ramp.firstBlock + 2}`
+            ? `${prefix}${ramp.firstBlock}` : name);
     const records = [...saved.bodies].map(([name, body])=>[rename(name), body.pack, body.offset,
         body.length, 0]);
     /** @type {any} */ (swapped.node(`${home}/index-a`)).data = new TextEncoder().encode(

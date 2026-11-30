@@ -45,6 +45,7 @@ import { answerKeeper, createChannel, createReader, keeperWords, linkCarrier,
 import { createRunAccount } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
+import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers } from '../system/buffers.js';
 
@@ -62,15 +63,6 @@ const SEGMENT_BYTES = 16 * MIB;
  * words, and as many out at once as a process nests or sends unwaited.
  */
 export const CACHE_CALLS = Object.freeze({ words: 256, slots: 8 });
-
-/**
- * The origin's store's folder: its name, and the version of the names and
- * bodies it holds - a run of another version opens a store of its own, and
- * the one it does not read goes (`openRunCache`).
- */
-const STORE_NAME = 'bottlify-cache';
-export const STORE_VERSION = 1;
-export const STORE_FOLDER = `${STORE_NAME}.v${STORE_VERSION}`;
 
 /**
  * How often, at most, what the run kept is written out with an index naming
@@ -117,7 +109,8 @@ export function joinedScratches(joined){
  *     runFolder?: import('../layers/filesystem/internal/run-folder.js').RunFolder | null
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
- *     onLoss?: (detail: string) => void, sweepMs?: number }} [opened]
+ *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
+ *     sweepMs?: number, now?: () => number }} [opened]
  *     `account`: the run's (`createRunAccount`), by default one with no limit
  *     and the cache's segments at most `budget`;
  *     `store`: the directory the origin's store is made in (`originRoot`, a
@@ -125,16 +118,28 @@ export function joinedScratches(joined){
  *     `runFolder`: where the cache's disk is made where the store is none or
  *     does not open, or what opens it then; neither, a cache in memory alone;
  *     `onTail`: an owner that went left bodies under its names past what it held;
+ *     `onFull`: the store refused a body for room, said once: Cellar lets its
+ *     least recently used packs go for what comes next;
  *     `onLoss`: the store did not open, or the disk in the run's folder did
  *     not, each said once;
  *     `sweepMs`: how often the keeper sweeps, `SWEEP_MS` by default; Infinity,
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
- *     body leaves for room next, both answers a cache may give
+ *     body leaves for room next, both answers a cache may give;
+ *     `now`: the keeper's clock, for a test
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        sweepMs = SWEEP_MS } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, now } = opened;
+    /** Why the store last refused a body for room, once it has. @type {string | null} */
+    let full = null;
+    const onQuota = (/** @type {string} */ reason)=>{
+        if (full === null)
+        {
+            full = reason;
+            onFull(reason);
+        }
+    };
     const account = opened.account ?? createRunAccount({ cacheBytes: budget });
     /** What each thread reading is told of a segment made or let go. @type {Set<(message: any) => void>} */
     const told = new Set();
@@ -155,6 +160,7 @@ export async function openRunCache(opened = {}){
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
         account, controlKind: 'engine', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        ...now ? { now } : {},
         announce: message=>{
             for (const tell of told)
             {
@@ -171,7 +177,7 @@ export async function openRunCache(opened = {}){
     let keeper = null;
     if (store !== null)
     {
-        keeper = await openStore(store, open).catch((/** @type {any} */ error)=>{
+        keeper = await openStore(store, open, onQuota).catch((/** @type {any} */ error)=>{
             storeLost = String(error?.message ?? error);
             onLoss(`the origin's store did not open (${storeLost}): nothing this run keeps is`
                 + ' there for the next, and it reads nothing an earlier run kept');
@@ -262,17 +268,8 @@ export async function openRunCache(opened = {}){
     const numbered = name=>`${name}/${++owners}/`;
     /** What owners that went left behind them, summed. */
     const tails = { owners: 0, bodies: 0, bytes: 0 };
-    /**
-     * The keepers whose cold bodies go for a take of the account's that does
-     * not fit: this one first, then those of the bundles' blocks (`roomFrom`).
-     *
-     * @type {((bytes: number) => boolean)[]}
-     */
-    const roomMakers = [keeper.makeRoom];
-    /** @param {number} bytes */
-    const makeRoom = bytes=>roomMakers.some(make=>make(bytes));
     /** The keeper as a remote keeper's readers call it: each reserve weighed by space. */
-    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom };
+    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom: keeper.makeRoom };
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
         tails.owners++;
@@ -492,21 +489,10 @@ export async function openRunCache(opened = {}){
          *
          * @param {number} bytes
          */
-        room: makeRoom,
+        room: keeper.makeRoom,
 
-        /**
-         * Another keeper of the run's account on this thread (a bundle's
-         * blocks), its cold bodies let go for room after this one's: what
-         * takes it back out, as that keeper closes.
-         *
-         * @param {(bytes: number) => boolean} make  its `makeRoom`
-         */
-        roomFrom(make){
-            roomMakers.push(make);
-            return ()=>{
-                roomMakers.splice(roomMakers.indexOf(make) >>> 0, 1);
-            };
-        },
+        /** Why the store refused a body for room, once it has: the store is full. */
+        full: ()=>full,
 
         /**
          * A scratch of the run's own (its presenter's), held under names of
@@ -614,8 +600,9 @@ export async function openRunCache(opened = {}){
  *
  * @param {any} root
  * @param {(disk: import('@bottlify/cellar').Disk | null) => Promise<import('@bottlify/cellar').Keeper>} open
+ * @param {(reason: string) => void} onQuota  a write the origin refused for room
  */
-async function openStore(root, open){
+async function openStore(root, open, onQuota){
     if (typeof root?.getDirectoryHandle !== 'function')
     {
         throw new TypeError('the store is not a directory');
@@ -626,7 +613,7 @@ async function openStore(root, open){
         const others = [];
         for await (const [name] of root.entries())
         {
-            if (name !== STORE_FOLDER && name.startsWith(`${STORE_NAME}.v`))
+            if (isOtherStore(name))
             {
                 others.push(name);
             }
@@ -638,7 +625,25 @@ async function openStore(root, open){
         }
     }
     const folder = await root.getDirectoryHandle(STORE_FOLDER, { create: true });
-    return open(opfsDisk(folder));
+    const keeper = await open(opfsDisk(folder, { onQuota }));
+    // What a page cleared while no run held the store (`forgetLater`) goes
+    // now, and the file naming it once an index without it is saved.
+    const forget = await forgotten(folder);
+    if (forget.prefixes.length > 0)
+    {
+        for (const prefix of forget.prefixes)
+        {
+            keeper.release(prefix);
+        }
+        await keeper.ready();
+        if (!keeper.save())
+        {
+            throw new Error(`the store's index did not save once ${forget.prefixes.join(', ')}`
+                + ' were let go of');
+        }
+        await forget.taken();
+    }
+    return keeper;
 }
 
 /**

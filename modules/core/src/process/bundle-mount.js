@@ -15,7 +15,6 @@ import { openBundle } from '../layers/filesystem/internal/bundle/format.js';
 import { createBlockCache, resolveBlockStore } from '../layers/filesystem/internal/bundle/cache.js';
 import { blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
-import { BLOCKS } from '../layers/cache/account.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
@@ -461,7 +460,7 @@ function expectIndex(expected){
  * @param {any} deps
  * @returns {Promise<MountedBundle | null>}
  */
-export async function mountBundle({ options, events, translationStore, roomFrom }){
+export async function mountBundle({ options, events, translationStore, home }){
     // A run with no bundle of its own - an installer writing its whole
     // volume - may still stand on layers (`layers`): a setup whose wizard is
     // a managed program needs the Framework while it installs.
@@ -517,8 +516,8 @@ export async function mountBundle({ options, events, translationStore, roomFrom 
     };
     // One bundle that fails fails the run: the others stop waiting for its
     // cache's name, and those already mounted stop fetching and close theirs.
-    const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one, held,
-        opened, account: options.memoryBudget, roomFrom,
+    const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one,
+        opened, home,
         // A layer's events say whose they are.
         events: one.layer ? { emit: (/** @type {string} */ name, /** @type {any} */ payload)=>
             events.emit(name, { ...payload, layer: one.id }) } : events,
@@ -662,18 +661,15 @@ function missesNamed(source, layer){
  * are: `prefix` is null for it, and nothing seeds the translator from it.
  *
  * @param {{ spec: any, id: string, layer: boolean, events: any, translationStore?: any,
- *     held: string[], opened: (name: string) => Promise<void>,
- *     account: import('@bottlify/cellar').AccountMemory,
- *     roomFrom: (make: (bytes: number) => boolean) => () => void }} deps
- *     `spec`: the bundle's options. `held`: the names of every block cache the
- *     run reads, this one's among them. `opened`: told this bundle's cache's
+ *     opened: (name: string) => Promise<void>,
+ *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome }} deps
+ *     `spec`: the bundle's options. `opened`: told this bundle's cache's
  *     name once its index is read, and waited on before the cache is opened.
- *     `account`: the run's, its blocks a kind of it; `roomFrom`: the run's
- *     cache's (`RunCache.roomFrom`), its cold blocks let go for room there.
+ *     `home`: the run's cache, which its blocks are bodies of.
  * @returns {Promise<MountedBundle>}
  */
 async function mountOneBundle(deps){
-    const { spec, id, layer, events, translationStore, held, opened, account, roomFrom } = deps;
+    const { spec, id, layer, events, translationStore, opened, home } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
     const retrying = retryingFetch({
@@ -740,35 +736,18 @@ async function mountOneBundle(deps){
         (codec, bytes)=>decode(codec, bytes, null),
         { verifyIndex: expectIndex(spec.indexSha256) });
 
-    const blockStore = spec.store === undefined ? 'local' : spec.store;
+    // Checked before anything is fetched past the index: a bundle naming a
+    // directory of its own is refused, not quietly kept in the run's cache.
+    const kept = resolveBlockStore(spec.store);
     await opened(blockCacheName(id, bundle.fingerprint));
-    const cache = await createBlockCache({
-        // Absent means local, and only an explicit falsy value turns it off --
-        // so `??` will not do here: `store: null` has to mean no cache.
-        store: await resolveBlockStore(blockStore),
-        // A cache of this bundle as it was packed before stays on the store
-        // until the origin's budget lets it go (`storage-budget.js`).
+    // Its blocks are bodies of the run's cache, within its one budget, kept for
+    // later runs in its store; a full store lets its least recently used
+    // packs go (Cellar), said by the run's cache (`storage-full`).
+    const cache = createBlockCache({ cache: home, kept,
+        // A cache of this bundle as it was packed before stays in the store
+        // until its packs go for room.
         name: blockCacheName(id, bundle.fingerprint),
-        blockSize: bundle.blockSize,
-        blockCount: bundle.blockCount,
-        // The run's account, its kind `blocks`: what is hot past its ceiling
-        // goes to the disk, or, with none, away.
-        account, kind: BLOCKS,
-        // The person is told there is no room, once, and the other bottles'
-        // caches go, the oldest first, for the blocks that come next; the
-        // run's own are named in `held` and stay.
-        onFull: reason=>{
-            events.emit('storage-full', { bundle: id, reason });
-            if (spec.evictOthers !== false)
-            {
-                keepOriginStorageWithin({ blocks: [...held] })
-                    .then(result=>events.emit('storage-budget', result), ()=>{});
-            }
-        },
-    });
-    // Its cold blocks let go for another kind's take that does not fit, as the
-    // run's cache's are (`RunCache.roomFrom`).
-    const leaveRoom = roomFrom(cache.makeRoom);
+        blockCount: bundle.blockCount });
 
     const source = createBundleSource({
         bundle,
@@ -1250,7 +1229,6 @@ async function mountOneBundle(deps){
         ranges: ()=>({ ...ranges }),
         stop(){
             stopped = true;
-            leaveRoom();
             cache.close();
         },
     };

@@ -10,9 +10,9 @@
  * test builds takes and gives back as every host of a run does.
  */
 
-import { BLOCKS, createRunAccount } from '../cache/account.js';
+import { createRunAccount } from '../cache/account.js';
 
-/** @param {{ machineMemory?: number, cacheBytes?: number, blocksBytes?: number }} [sizes] */
+/** @param {{ machineMemory?: number, cacheBytes?: number }} [sizes] */
 export const testAccount = (sizes = {})=>createRunAccount(sizes);
 
 /**
@@ -27,10 +27,3 @@ export const testAccountCalls = Object.freeze({
     },
 });
 
-/**
- * A bundle's block cache's place in a test's account (`createBlockCache`'s
- * `account` and `kind`): its blocks at most `bytes`.
- *
- * @param {number} [bytes]
- */
-export const testBlocks = bytes=>({ account: testAccount({ blocksBytes: bytes }), kind: BLOCKS });

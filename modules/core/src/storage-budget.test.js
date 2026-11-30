@@ -36,6 +36,15 @@ function fakeDirectory(refused = new Set()){
             yield* [...children];
         },
         /** @param {string} name */
+        async getDirectoryHandle(name){
+            const child = children.get(name);
+            if (child?.entries === undefined)
+            {
+                throw new DOMException(`no ${name}`, 'NotFoundError');
+            }
+            return child;
+        },
+        /** @param {string} name */
         async removeEntry(name){
             if (refused.has(name))
             {
@@ -331,3 +340,40 @@ test('a bundle\'s blocks kept by its keeper are a directory of their own, counte
             { kind: 'blocks', name: 'old-aaaaaaaa', bytes: 920 }]);
         assert.deepEqual([...blocks.children.keys()], ['game-cccccccc'], 'the run\'s own stays');
     });
+
+test('a bottle’s blocks in the origin’s store are counted off its index, cleared by the next '
+    + 'run’s open, and never evicted here', async()=>{
+    const { fakeOpfs } = await import('./layers/filesystem/internal/opfs.fixture.js');
+    const { openRunCache } = await import('./process/run-cache.js');
+    const opfs = fakeOpfs();
+    const run = await openRunCache({ budget: 16 << 20, store: opfs.root });
+    run.reader.put('blocks/game-0011aabb/0', new Uint8Array(3000));
+    run.reader.put('blocks/game-0011aabb/1', new Uint8Array(1000));
+    run.reader.put('blocks/other-22334455/0', new Uint8Array(500));
+    run.close();
+
+    const listed = await bottleStorage(browser(opfs.root));
+    assert.equal(listed.storeUnread, null);
+    const by = Object.fromEntries(listed.bottles.map(one=>[one.bottle, one.blocks]));
+    assert.deepEqual(by, { game: 4000, other: 500 });
+    const budget = await keepStorageWithin({ root: opfs.root, estimate: { usage: 10, quota: 1 } });
+    assert.deepEqual(budget.measured && budget.evicted, [], 'the store’s room is its keeper’s');
+
+    const removed = await clearBottleStorage('game', ['blocks'], browser(opfs.root));
+    assert.deepEqual(removed, [{ kind: 'blocks', name: 'game-0011aabb', bytes: 4000 }]);
+    const next = await openRunCache({ budget: 16 << 20, store: opfs.root });
+    assert.equal(next.reader.look('blocks/game-0011aabb/0'), null, 'let go of as it opened');
+    assert.equal(next.reader.look('blocks/other-22334455/0'), 'cold');
+    next.close();
+    const after = await bottleStorage(browser(opfs.root));
+    assert.deepEqual(after.bottles.map(one=>one.bottle), ['other']);
+
+    // An index the origin refuses to read: said, and nothing said cleared that was not.
+    const refused = { ...browser(opfs.root), storage: { ...browser(opfs.root).storage,
+        getDirectory: async()=>({ entries: opfs.root.entries.bind(opfs.root),
+            getDirectoryHandle: async()=>{
+                throw new DOMException('held by a run', 'NoModificationAllowedError');
+            } }) } };
+    assert.match(String((await bottleStorage(refused)).storeUnread), /held by a run/);
+    await assert.rejects(clearBottleStorage('other', ['blocks'], refused), /could not be read/);
+});

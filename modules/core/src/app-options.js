@@ -301,7 +301,8 @@
  *           serve?: import('./layers/cache/module.js').Serve | null,
  *           own?: import('./layers/cache/module.js').Own | null,
  *           room?: ((bytes: number) => boolean) | null,
- *           roomFrom?: (make: (bytes: number) => boolean) => () => void }} [cache]  The run's
+ *           home?: import('./layers/filesystem/internal/bundle/cache.js').BlocksHome
+ *           }} [cache]  The run's
  *           cache (Cellar): `budget`, the bytes of shared memory it holds bodies in at most,
  *           its kind's ceiling in the run's account (`RUN_CACHE_BYTES` by default);
  *           `reader`, the reader a process reads it through,
@@ -309,8 +310,9 @@
  *           how the process's other threads (its executors) are given readers of their own,
  *           `serve`, a channel a worker that writes the cache (the graphics worker) calls
  *           the keeper through, `own`, names an owner on the process's thread holds
- *           alone, numbered by the keeper, and `room`, room made in the run's account,
- *           cold bodies let go for it -- all set by the run, not by its caller.
+ *           alone, numbered by the keeper, `room`, room made in the run's account,
+ *           cold bodies let go for it, and `home`, the cache as the bundles' blocks are
+ *           kept in it -- all set by the run, not by its caller.
  * @property {(name: string, payload: any) => void} [relay]
  *           Told every event this process emits, for a process in a worker of its own
  *           to tell the bus of the run that started it.
