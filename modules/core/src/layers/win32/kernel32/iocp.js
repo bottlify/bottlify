@@ -174,7 +174,11 @@ export function createIoCompletionPorts(host){
             const at = port.takers.findIndex((/** @type {any} */ waiter)=>waiter.thread === thread);
             if (at >= 0)
             {
-                port.takers.splice(at, 1);
+                // What the call owes a wait that ran out is written here, as the
+                // wait ends: a packet that came meanwhile wrote its own, and
+                // never reaches this.
+                const [waiter] = port.takers.splice(at, 1);
+                waiter.timedOut?.(thread);
             }
         }
     });
@@ -494,19 +498,25 @@ export function createIoCompletionPorts(host){
                     return queued.error ? 0 : 1;
                 }
 
-                // A caller reads lpOverlapped to tell a timeout from a failed
-                // operation, so a stale pointer there is one it dereferences.
-                answer(out, null);
                 const wait = wholeAddress(timeout);
                 if (wait === 0)
                 {
                     // Zero is a poll, and the one case where not blocking is the
-                    // documented behaviour rather than a shortcut.
+                    // documented behaviour rather than a shortcut. A caller reads
+                    // lpOverlapped to tell a timeout from a failed operation.
+                    answer(out, null);
                     return fail(WAIT_TIMEOUT);
                 }
 
-                host.setLastError(WAIT_TIMEOUT);
-                return parkOn(port, out, false, wait, 0);
+                // A caller reads lpOverlapped to tell a timeout from a failed
+                // operation, so a stale pointer there is one it dereferences:
+                // the outs and the error are written as the wait ends in a
+                // timeout, not before it - a packet that arrives meanwhile
+                // writes its own.
+                return parkOn(port, out, false, wait, 0, thread=>{
+                    answer(out, null);
+                    host.setLastErrorFor(thread, WAIT_TIMEOUT);
+                });
             },
         },
 
@@ -590,9 +600,9 @@ export function createIoCompletionPorts(host){
         {
             return fail(WAIT_TIMEOUT);
         }
-        host.setLastError(WAIT_TIMEOUT);
         return parkOn(port, { form: 'entries', bytes: 0, key: 0,
-            overlapped: entries >>> 0, removed: removed >>> 0 }, false, timeout >>> 0, 0);
+            overlapped: entries >>> 0, removed: removed >>> 0 }, false, timeout >>> 0, 0,
+        thread=>host.setLastErrorFor(thread, WAIT_TIMEOUT));
     };
 
     /**
@@ -619,10 +629,11 @@ export function createIoCompletionPorts(host){
      * @param {any} port @param {CompletionOut} out @param {boolean} native
      * @param {number} wait  milliseconds, INFINITE for none
      * @param {number} expired
+     * @param {(thread: any) => void} [timedOut]  what a wait that ran out writes, as it ends
      */
-    const parkOn = (port, out, native, wait, expired)=>{
+    const parkOn = (port, out, native, wait, expired, timedOut)=>{
         const thread = host.currentThread();
-        port.takers.push({ thread, out, native, since: hostTime(), warned: false });
+        port.takers.push({ thread, out, native, since: hostTime(), warned: false, timedOut });
         kernel.block(thread, `completion port 0x${port.handle.toString(16)}`,
             wait === INFINITE
                 ? undefined

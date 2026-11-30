@@ -283,9 +283,9 @@ test('a zero timeout is a poll rather than a wait', ()=>{
     assert.equal(memory.dword(OUT_OVERLAPPED), 0);
 });
 
-test('a wait with a timeout really expires, and finds its answer already written', ()=>{
-    // Nothing runs on the thread's behalf when a deadline passes: what it reads
-    // has to have been true since before it parked.
+test('a wait with a timeout really expires, and its outs are written as it ends', ()=>{
+    // What the call owes a wait that ran out is done as the thread resumes, not
+    // before it parks: a packet that came meanwhile would be written over.
     const { fns, memory, kernel, main } = setup();
     const port = makePort(fns);
     memory.putDword(OUT_BYTES, 0xdeadbeef);
@@ -296,6 +296,8 @@ test('a wait with a timeout really expires, and finds its answer already written
 
     kernel.advance(499);
     assert.equal(main.blocked, true, 'and not a moment before its time');
+    assert.equal(memory.dword(OUT_BYTES), 0xdeadbeef, 'nothing written while it waits');
+    assert.notEqual(main.error, WAIT_TIMEOUT, 'nor the error');
 
     kernel.advance(1);
     assert.equal(main.blocked, false);

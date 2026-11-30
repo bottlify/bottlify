@@ -723,6 +723,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-out-before-park.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "A handler writes guest memory or its last error only as its wait ends, never before it parks",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-out-before-park.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-is-main.mjs",
    "category": "checks",
    "kind": "check",

@@ -2689,9 +2689,18 @@ export function createNamedPipes(host){
             return fail(ERROR_SEM_TIMEOUT);
         }
         const thread = host.currentThread();
-        host.setLastError(ERROR_SEM_TIMEOUT);
         if (!tell)
         {
+            // The error is the time-out's, set as the wait ends with it: a wait
+            // that ends with an instance listening is a success, which leaves
+            // the thread's last error as it was.
+            kernel.whenResumed(thread, (/** @type {number | bigint} */ answer)=>{
+                if (answer === 0)
+                {
+                    host.setLastErrorFor(thread, ERROR_SEM_TIMEOUT);
+                }
+                return answer;
+            });
             pipe.waiters.push({ ctx, thread });
             waitedOn.add(pipe);
             kernel.block(thread, `pipe ${pipe.name}`, wait === NMPWAIT_WAIT_FOREVER
@@ -2716,6 +2725,7 @@ export function createNamedPipes(host){
                 if (at !== -1)
                 {
                     pipe.waiters.splice(at, 1);
+                    host.setLastErrorFor(thread, ERROR_SEM_TIMEOUT);
                     tell(0);
                 }
             });

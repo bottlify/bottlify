@@ -71,6 +71,8 @@ function processOn(table, id = 1, extra = {}){
     let now = 0;
     /** @type {Map<any, number>} */
     const lastError = new Map();
+    /** What a parked thread owes once its wait ends, by thread. @type {Map<any, (answer: any) => any>} */
+    const owed = new Map();
     /** @type {any[]} */
     const blocked = [];
     /** @type {{ thread: any, result: number }[]} */
@@ -94,6 +96,9 @@ function processOn(table, id = 1, extra = {}){
         kernel: {
             block: (/** @type {any} */ thread, /** @type {string} */ reason,
                 /** @type {any} */ timed)=>blocked.push({ thread, reason, timed }),
+            whenResumed: (/** @type {any} */ thread, /** @type {(answer: any) => any} */ work)=>{
+                owed.set(thread, work);
+            },
             wake: (/** @type {any} */ thread, /** @type {number} */ result)=>{
                 woken.push({ thread, result });
                 return true;
@@ -207,6 +212,8 @@ function processOn(table, id = 1, extra = {}){
             [...handles.keys()].forEach(handle=>this.close(handle));
         },
         error: ()=>lastError.get(current),
+        /** The wait of `thread` ends with `answer`: what the call owes is done. */
+        resume: (/** @type {any} */ thread, /** @type {any} */ answer)=>owed.get(thread)?.(answer),
         errorOf: (/** @type {any} */ thread)=>lastError.get(thread),
         /** @param {string} thread */
         as: thread=>{
@@ -522,7 +529,13 @@ test('WaitNamedPipe finds a listening instance, waits for one, and times out', (
     p.client();
     assert.equal(p.fns.WaitNamedPipeA.handler([0x200, 10]), 'parked');
     assert.equal(p.blocked.at(-1).timed.result, 0);
-    assert.equal(p.error(), ERROR_SEM_TIMEOUT, 'what a wait that runs out answers');
+    const waiter = p.blocked.at(-1).thread;
+    assert.notEqual(p.error(), ERROR_SEM_TIMEOUT, 'not set before the wait has ended');
+    assert.equal(p.errorOf(waiter) === ERROR_SEM_TIMEOUT, false);
+    assert.equal(p.resume(waiter, 1), 1, 'an instance came: TRUE');
+    assert.notEqual(p.errorOf(waiter), ERROR_SEM_TIMEOUT, 'and the last error is left alone');
+    assert.equal(p.resume(waiter, 0), 0, 'the wait ran out: FALSE');
+    assert.equal(p.errorOf(waiter), ERROR_SEM_TIMEOUT, 'with what a wait that runs out answers');
 });
 
 test('two processes talk through one namespace, each answered in its own memory', ()=>{
