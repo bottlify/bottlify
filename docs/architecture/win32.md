@@ -145,14 +145,23 @@ faults where it ends, as Windows' loop does, rather than allocating gigabytes fi
 (`tools/checks/check-guest-pointers.mjs` fails a call that grows the host's memory by more than
 64 MiB). A layer makes no accessor of
 its own and copies no read again: `tools/checks/check-guest-access.mjs` (`npm run
-check:boundaries`) fails a new one in any layer but memory, and lists in its baseline the ones
-the layers still have, which only shrinks. A routine that runs in the guest answers through the same view when it is asked as
+check:boundaries`) fails a new one in any layer but memory; its baseline is empty, so
+every definition is a failure. A routine that runs in the guest answers through the same view when it is asked as
 a handler ([`msvcrt/guest-code.js`](../../modules/core/src/layers/win32/msvcrt/guest-code.js)
 `guestEntry`), so the C runtime's libraries are handed the view and nothing else; a structure
 they lay out in guest memory, `__pioinfo`'s entries among them, is declared once with
 [`system/layout.js`](../../modules/core/src/system/layout.js)'s `struct` and laid out at the
 process's width, its fields read and written through the port (or `bufferPort`'s, the same calls
 over a host buffer, for a structure put together before it is written whole).
+
+The port is the border of what is called memory access, and no more: how a value is read or
+written where a pointer says, at what width and sign, with what check and fault, and what a write
+tells the observer. What argument is at which slot, how a call's arguments are decoded (a 64-bit
+value split in two stack slots, a pointer whose high half is dropped, an output pointer that may
+be NULL) and what a function's signature says belongs to the signature work (the W cards), which
+decodes the arguments and then reads memory through this port. A handler never reads a stack
+slot or builds a reader of its own to do the port's work, and the port never knows what a
+function's arguments mean.
 
 ## One call, from the program to JS and back
 
