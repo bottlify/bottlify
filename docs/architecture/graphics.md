@@ -74,9 +74,13 @@ flowchart TB
   grains (512 bytes), a body under a grain one grain. A body the cache refused room for (none left), one with no
   names under its store, or one the cache cannot give back is a `loss` and reads as zeros: no
   copy is kept outside the cache. An OpenGL level's texels are the
-  device's once a draw uploads them. Until then the graphics thread hands them, and the blocks of
-  a level kept as S3TC, about once a second to the store (`opengl/gpu.js` `spill`); nothing on
-  the graphics thread holds them once they moved. A draw's upload of a level reads them where
+  device's once a draw uploads them. Until then the graphics thread offers them, and the blocks of
+  a level kept as S3TC, about once a second to the store (`opengl/gpu.js` `spill`, `store.offer`);
+  nothing on the graphics thread holds them once they moved. An offer is taken only while the
+  bodies waiting for their room stay under the store's in-flight limit (32 MB, the cache link's
+  `inFlightLimit`): a level load cannot stage more than that outside the cache's budget, the rest
+  stay the levels' own and are offered at the next pass; an offer the cache refuses room for goes
+  back to its level, not lost (the level has another use for it, unlike a `put`'s body). A draw's upload of a level reads them where
   they wait (an S3TC level's blocks too, uploaded as blocks or decoded on their way up), and they
   wait on until the level is let go of; any other reader of the level (a write in place, a
   read-back) takes them back as they were, copied once out of the cache. An upload or a depth

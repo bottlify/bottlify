@@ -40,19 +40,27 @@
  * @typedef {{ space: import('../../cache/module.js').CacheSpace,
  *     ask: (key: string, length: number) => Promise<boolean>,
  *     put: (key: string, bytes: Uint8Array) => boolean,
- *     forgo: (key: string, length: number) => void }} TexelCache
+ *     forgo: (key: string, length: number) => void,
+ *     inFlightLimit?: number }} TexelCache  `inFlightLimit`: the bytes waiting for room the
+ *     store stages at once (`IN_FLIGHT_LIMIT` where not said)
  */
 
 /**
  * One body: its bytes while they are in plain memory, null once they are in
  * the cache under `name`; `name` null while none was asked for.
  *
- * @typedef {{ bytes: Uint8Array | null, length: number, name: string | null }} Body
+ * `restore`: where an offered body goes back if the cache gives it no room (`offer`).
+ *
+ * @typedef {{ bytes: Uint8Array | null, length: number, name: string | null,
+ *     restore: ((bytes: Uint8Array) => void) | null }} Body
  */
 
 /**
  * @typedef {ReturnType<typeof createTexelStore>} TexelStore
  */
+
+/** The bytes of bodies handed over and not yet in the cache, at most, for the offers. */
+export const IN_FLIGHT_LIMIT = 32 << 20;
 
 /**
  * @param {{ cache?: TexelCache | null,
@@ -61,6 +69,7 @@
  *     loss is said
  */
 export function createTexelStore({ cache = null, divergence = null } = {}){
+    const inFlightLimit = cache?.inFlightLimit ?? IN_FLIGHT_LIMIT;
     /** @type {Map<string, Body>} */
     const bodies = new Map();
     /** The cache's names, one a body put: a key put again while its room is asked is another. */
@@ -69,6 +78,8 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         put: 0, putBytes: 0,
         moved: 0, movedBytes: 0,
         asking: 0, refused: 0, forgone: 0,
+        offered: 0, deferred: 0, declined: 0, inFlightBytes: 0, peakInFlightBytes: 0,
+        peakPlainBytes: 0,
         taken: 0, takenBytes: 0,
         lost: 0,
         plainBytes: 0, cachedBytes: 0,
@@ -98,8 +109,11 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         const name = String(++names);
         body.name = name;
         counts.asking++;
+        counts.inFlightBytes += body.length;
+        counts.peakInFlightBytes = Math.max(counts.peakInFlightBytes, counts.inFlightBytes);
         into.ask(name, body.length).finally(()=>{
             counts.asking--;
+            counts.inFlightBytes -= body.length;
         }).then(granted=>{
             if (bodies.get(key) !== body)
             {
@@ -118,11 +132,11 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
                 counts.movedBytes += body.length;
                 return;
             }
-            refuse(body);
+            refuse(key, body);
         }, ()=>{
             if (bodies.get(key) === body)
             {
-                refuse(body);
+                refuse(key, body);
                 return;
             }
             counts.refused++;
@@ -132,17 +146,31 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
     /** A body's bytes gone from this heap: in the cache, or lost. @param {Body} body */
     const gone = body=>{
         body.bytes = null;
+        // Its closure may hold the very bytes that went.
+        body.restore = null;
         counts.plainBytes -= body.length;
         counts.cachedBytes += body.length;
     };
 
     /**
      * A body the cache refused room for, or that has no cache under it: its
-     * bytes go all the same, and it is lost at its read.
+     * bytes go all the same, and it is lost at its read; an offered body goes
+     * back to the one who offered it instead.
      *
-     * @param {Body} body
+     * @param {string} key @param {Body} body
      */
-    const refuse = body=>{
+    const refuse = (key, body)=>{
+        const { bytes, restore } = body;
+        if (restore !== null && bytes !== null)
+        {
+            // An offer: the caller still has a use for what it handed over, so
+            // it gets it back and nothing is lost.
+            bodies.delete(key);
+            counts.plainBytes -= body.length;
+            counts.declined++;
+            restore(bytes);
+            return;
+        }
         gone(body);
         counts.refused++;
     };
@@ -178,6 +206,29 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         return read(new Uint8Array(body.length));
     };
 
+    /** @param {string} key @param {Uint8Array} bytes @param {Body['restore']} restore */
+    const enter = (key, bytes, restore)=>{
+        const held = bodies.get(key);
+        if (held)
+        {
+            letGo(held);
+        }
+        /** @type {Body} */
+        const body = { bytes, length: bytes.byteLength, name: null, restore };
+        bodies.set(key, body);
+        counts.put++;
+        counts.putBytes += body.length;
+        counts.plainBytes += body.length;
+        counts.peakPlainBytes = Math.max(counts.peakPlainBytes, counts.plainBytes);
+        // No names in the cache under the store: refused, as no room is.
+        if (cache)
+        {
+            move(key, body, cache);
+            return;
+        }
+        refuse(key, body);
+    };
+
     return {
         /** Whether bodies go into the run's cache: without one, every body kept is lost. */
         cached: cache !== null,
@@ -189,24 +240,30 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
          * @param {string} key @param {Uint8Array} bytes
          */
         put(key, bytes){
-            const held = bodies.get(key);
-            if (held)
+            enter(key, bytes, null);
+        },
+
+        /**
+         * `put` for bytes the caller keeps a use for (a level no draw needs
+         * yet): taken only while the bodies waiting for their room stay under
+         * the in-flight limit, and handed back to `restore` where the cache
+         * gives them none, never lost. False, nothing taken, where there is no
+         * cache or the limit is reached: the bytes stay the caller's own, and
+         * it offers them again later.
+         *
+         * @param {string} key @param {Uint8Array} bytes
+         * @param {(bytes: Uint8Array) => void} restore
+         * @returns {boolean}
+         */
+        offer(key, bytes, restore){
+            if (cache === null || counts.inFlightBytes + bytes.byteLength > inFlightLimit)
             {
-                letGo(held);
+                counts.deferred++;
+                return false;
             }
-            /** @type {Body} */
-            const body = { bytes, length: bytes.byteLength, name: null };
-            bodies.set(key, body);
-            counts.put++;
-            counts.putBytes += body.length;
-            counts.plainBytes += body.length;
-            // No names in the cache under the store: refused, as no room is.
-            if (cache)
-            {
-                move(key, body, cache);
-                return;
-            }
-            refuse(body);
+            counts.offered++;
+            enter(key, bytes, restore);
+            return true;
         },
 
         /**
