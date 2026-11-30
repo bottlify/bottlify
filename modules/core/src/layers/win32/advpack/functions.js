@@ -60,7 +60,7 @@ export function createAdvpackFunctions(host){
      *
      * @param {number} pointer @param {boolean} wide
      */
-    const stringAt = (pointer, wide)=>(pointer === 0 ? ''
+    const callerText = (pointer, wide)=>(pointer === 0 ? ''
         : guest.text(pointer, wide, wide ? MAX_ENTRY * 2 : MAX_ENTRY));
     /**
      * The strings RegInstall defines before the library's own: the module's
@@ -105,8 +105,8 @@ export function createAdvpackFunctions(host){
         for (let index = 0; index < Math.min(count, 0x10000); index++)
         {
             const entry = entries + index * E.SIZE;
-            found.push([stringAt(guest.ptr(entry + E.pszName), wide),
-                stringAt(guest.ptr(entry + E.pszValue), wide)]);
+            found.push([callerText(guest.ptr(entry + E.pszName), wide),
+                callerText(guest.ptr(entry + E.pszValue), wide)]);
         }
         return found;
     };
@@ -164,7 +164,7 @@ export function createAdvpackFunctions(host){
     const regInstallA = {
         argBytes: 12,
         handler: ([module, section, table])=>
-            regInstall(module, stringAt(section, false), tableEntries(table, false)),
+            regInstall(module, callerText(section, false), tableEntries(table, false)),
     };
 
     return {
@@ -190,7 +190,7 @@ export function createAdvpackFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([module, section, table])=>
-                regInstall(module, stringAt(section, true), tableEntries(table, true)),
+                regInstall(module, callerText(section, true), tableEntries(table, true)),
         },
     };
 }

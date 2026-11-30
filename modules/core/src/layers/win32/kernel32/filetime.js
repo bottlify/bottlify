@@ -144,9 +144,9 @@ function msToSystemTime(ms){
  * @param {DataView} rule @param {number} year
  */
 function transitionIn(rule, year){
-    const word = (/** @type {number} */ index)=>rule.getUint16(index * 2, true);
+    const ruleWord = (/** @type {number} */ index)=>rule.getUint16(index * 2, true);
     const [ruleYear, month, weekday, week, hour, minute, second, millisecond] =
-        Array.from({ length: 8 }, (_, at)=>word(at));
+        Array.from({ length: 8 }, (_, at)=>ruleWord(at));
     if (ruleYear !== 0)
     {
         return Date.UTC(year, month - 1, week, hour, minute, second, millisecond);
@@ -685,10 +685,8 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const word = (/** @type {number} */ value)=>
-                    new Uint8Array([value & 0xff, value >>> 8]);
-                guest.setBytes(wholeAddress(outDate), word(packed.date));
-                guest.setBytes(wholeAddress(outTime), word(packed.time));
+                guest.set16(wholeAddress(outDate), packed.date);
+                guest.set16(wholeAddress(outTime), packed.time);
                 return 1;
             },
         },

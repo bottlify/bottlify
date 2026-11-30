@@ -252,7 +252,7 @@ export function readTime(node){
  * @param {DerNode} node
  * @returns {string}
  */
-export function readString(node){
+export function derString(node){
     const body = contents(node);
     if (node.tag === TAG.BMP_STRING)
     {

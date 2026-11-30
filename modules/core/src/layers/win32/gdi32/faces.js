@@ -463,8 +463,8 @@ export function fontFamilies(bytes){
  */
 export function fontFaces(bytes){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const u16 = (/** @type {number} */ at)=>view.getUint16(at);
-    const u32 = (/** @type {number} */ at)=>view.getUint32(at);
+    const be16 = (/** @type {number} */ at)=>view.getUint16(at);
+    const be32 = (/** @type {number} */ at)=>view.getUint32(at);
     const tag = (/** @type {number} */ at)=>String.fromCharCode(...bytes.subarray(at, at + 4));
     /**
      * Where a face's table starts, null where it has none.
@@ -473,13 +473,13 @@ export function fontFaces(bytes){
      * @param {string} name
      */
     const tableAt = (at, name)=>{
-        const tables = u16(at + 4);
+        const tables = be16(at + 4);
         for (let index = 0; index < tables; index++)
         {
             const record = at + 12 + index * 16;
             if (tag(record) === name)
             {
-                return u32(record + 8);
+                return be32(record + 8);
             }
         }
         return null;
@@ -500,7 +500,7 @@ export function fontFaces(bytes){
         {
             return undefined;
         }
-        const ratios = u16(table + 4);
+        const ratios = be16(table + 4);
         for (let index = 0; index < ratios; index++)
         {
             const ratio = table + 6 + index * 4;
@@ -510,10 +510,10 @@ export function fontFaces(bytes){
             {
                 continue;
             }
-            const group = table + u16(table + 6 + ratios * 4 + index * 2);
-            return Array.from({ length: u16(group) }, (_, entry)=>{
+            const group = table + be16(table + 6 + ratios * 4 + index * 2);
+            return Array.from({ length: be16(group) }, (_, entry)=>{
                 const record = group + 4 + entry * 6;
-                return { ppem: u16(record), ascent: s16(record + 2), descent: -s16(record + 4) };
+                return { ppem: be16(record), ascent: s16(record + 2), descent: -s16(record + 4) };
             });
         }
         return undefined;
@@ -528,7 +528,7 @@ export function fontFaces(bytes){
         }
         const pixels = pixelsAt(at);
         // head.unitsPerEm at 18; OS/2 usWinAscent and usWinDescent at 74, 76.
-        return { unitsPerEm: u16(head + 18), ascent: u16(os2 + 74), descent: u16(os2 + 76),
+        return { unitsPerEm: be16(head + 18), ascent: be16(os2 + 74), descent: be16(os2 + 76),
             ...(pixels?.length ? { pixels } : {}) };
     };
     /** @param {number} at  where a face's table directory starts */
@@ -536,15 +536,15 @@ export function fontFaces(bytes){
         const table = tableAt(at, 'name');
         if (table !== null)
         {
-            const count = u16(table + 2);
-            const strings = table + u16(table + 4);
+            const count = be16(table + 2);
+            const strings = table + be16(table + 4);
             let best = null;
             let rank = 0;
             for (let entry = 0; entry < count; entry++)
             {
                 const name = table + 6 + entry * 12;
                 const [platform, , language, id, length, offset] =
-                    [0, 2, 4, 6, 8, 10].map(field=>u16(name + field));
+                    [0, 2, 4, 6, 8, 10].map(field=>be16(name + field));
                 const here = id !== 1 ? 0 : platform === 3 ? (language === 0x409 ? 3 : 2)
                     : platform === 1 ? 1 : 0;
                 if (here > rank)
@@ -570,8 +570,8 @@ export function fontFaces(bytes){
     {
         const kind = tag(0);
         const starts = kind === 'ttcf'
-            ? Array.from({ length: u32(8) }, (_, index)=>u32(12 + index * 4))
-            : kind === 'OTTO' || kind === 'true' || u32(0) === 0x00010000 ? [0] : [];
+            ? Array.from({ length: be32(8) }, (_, index)=>be32(12 + index * 4))
+            : kind === 'OTTO' || kind === 'true' || be32(0) === 0x00010000 ? [0] : [];
         return starts.map(faceAt).filter(held=>held !== null);
     }
     catch {

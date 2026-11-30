@@ -3480,7 +3480,7 @@ export function createFileFunctions(host){
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const qword = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
+    const pack64 = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one
@@ -4263,8 +4263,8 @@ export function createFileFunctions(host){
                     return STATUS_ACCESS_VIOLATION;
                 }
                 const answer = lockRange(handle >>> 0,
-                    qword(guest.u32(wholeAddress(offset)), guest.u32(wholeAddress(offset) + 4)),
-                    qword(guest.u32(wholeAddress(length)), guest.u32(wholeAddress(length) + 4)),
+                    pack64(guest.u32(wholeAddress(offset)), guest.u32(wholeAddress(offset) + 4)),
+                    pack64(guest.u32(wholeAddress(length)), guest.u32(wholeAddress(length) + 4)),
                     (exclusive & 0xff) !== 0);
                 return report(wholeAddress(block), answer === ERROR_SUCCESS ? STATUS_SUCCESS
                     : answer === ERROR_LOCK_VIOLATION ? STATUS_LOCK_NOT_GRANTED
@@ -4290,8 +4290,8 @@ export function createFileFunctions(host){
                     return STATUS_ACCESS_VIOLATION;
                 }
                 const answer = unlockRange(handle >>> 0,
-                    qword(guest.u32(wholeAddress(offset)), guest.u32(wholeAddress(offset) + 4)),
-                    qword(guest.u32(wholeAddress(length)), guest.u32(wholeAddress(length) + 4)));
+                    pack64(guest.u32(wholeAddress(offset)), guest.u32(wholeAddress(offset) + 4)),
+                    pack64(guest.u32(wholeAddress(length)), guest.u32(wholeAddress(length) + 4)));
                 return report(wholeAddress(block), answer === ERROR_SUCCESS ? STATUS_SUCCESS
                     : answer === ERROR_INVALID_HANDLE ? STATUS_INVALID_HANDLE
                         : STATUS_RANGE_NOT_LOCKED, 0);
@@ -6593,8 +6593,8 @@ export function createFileFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([handle, offsetLow, offsetHigh, lengthLow, lengthHigh])=>{
-                const answer = lockRange(handle >>> 0, qword(offsetLow, offsetHigh),
-                    qword(lengthLow, lengthHigh), true);
+                const answer = lockRange(handle >>> 0, pack64(offsetLow, offsetHigh),
+                    pack64(lengthLow, lengthHigh), true);
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
         },
@@ -6604,8 +6604,8 @@ export function createFileFunctions(host){
             argBytes: 20,
             /** @param {number[]} args */
             handler: ([handle, offsetLow, offsetHigh, lengthLow, lengthHigh])=>{
-                const answer = unlockRange(handle >>> 0, qword(offsetLow, offsetHigh),
-                    qword(lengthLow, lengthHigh));
+                const answer = unlockRange(handle >>> 0, pack64(offsetLow, offsetHigh),
+                    pack64(lengthLow, lengthHigh));
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
         },
@@ -6635,8 +6635,8 @@ export function createFileFunctions(host){
                 }
                 const at = wholeAddress(overlapped);
                 const answer = lockRange(handle >>> 0,
-                    qword(guest.u32(at + layout.offset), guest.u32(at + layout.offsetHigh)),
-                    qword(lengthLow, lengthHigh), ((flags >>> 0) & LOCKFILE_EXCLUSIVE_LOCK) !== 0);
+                    pack64(guest.u32(at + layout.offset), guest.u32(at + layout.offsetHigh)),
+                    pack64(lengthLow, lengthHigh), ((flags >>> 0) & LOCKFILE_EXCLUSIVE_LOCK) !== 0);
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
         },
@@ -6659,8 +6659,8 @@ export function createFileFunctions(host){
                 }
                 const at = wholeAddress(overlapped);
                 const answer = unlockRange(handle >>> 0,
-                    qword(guest.u32(at + layout.offset), guest.u32(at + layout.offsetHigh)),
-                    qword(lengthLow, lengthHigh));
+                    pack64(guest.u32(at + layout.offset), guest.u32(at + layout.offsetHigh)),
+                    pack64(lengthLow, lengthHigh));
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
         },

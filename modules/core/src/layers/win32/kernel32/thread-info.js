@@ -167,7 +167,7 @@ export function createThreadInfoFunctions(host){
     };
 
     /** @param {number} value */
-    const dword = value=>{
+    const dwordBytes = value=>{
         const bytes = new Uint8Array(4);
         new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
         return bytes;
@@ -213,10 +213,10 @@ export function createThreadInfoFunctions(host){
             case THREAD_INFO.AM_I_LAST_THREAD: {
                 const others = kernel.threads()
                     .filter((/** @type {any} */ each)=>each !== thread && !ended(each));
-                return dword(others.length === 0 ? 1 : 0);
+                return dwordBytes(others.length === 0 ? 1 : 0);
             }
             case THREAD_INFO.PRIORITY_BOOST:
-                return dword(thread.priorityBoostDisabled ? 1 : 0);
+                return dwordBytes(thread.priorityBoostDisabled ? 1 : 0);
             case THREAD_INFO.HIDE_FROM_DEBUGGER:
                 // A BOOLEAN: whether the thread was hidden, by this class set
                 // or by THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER.
@@ -240,7 +240,7 @@ export function createThreadInfoFunctions(host){
     const queryName = (thread, at, length, returned)=>{
         const name = String(thread.description ?? '');
         const needed = NAME_SIZE + name.length * 2;
-        write(returned, dword(needed));
+        write(returned, dwordBytes(needed));
         if (length < needed)
         {
             return STATUS_BUFFER_TOO_SMALL;
@@ -314,7 +314,7 @@ export function createThreadInfoFunctions(host){
         {
             return STATUS_ACCESS_VIOLATION;
         }
-        write(returned, dword(size));
+        write(returned, dwordBytes(size));
         return STATUS_SUCCESS;
     };
 
@@ -473,7 +473,7 @@ export function createThreadInfoFunctions(host){
                 const bytes = guest.snapshot(wholeAddress(pointer), 4);
                 const asked = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
                 const had = teb === 0 ? 0 : tebDword(thread, fields.GUARANTEED_STACK_BYTES);
-                guest.setBytes(wholeAddress(pointer), dword(had));
+                guest.setBytes(wholeAddress(pointer), dwordBytes(had));
                 const pointerBytes = host.pointerSize === 8 ? 8 : 4;
                 const reserved = teb === 0 ? 0 : tebDword(thread, fields.STACK_BASE)
                     - tebDword(thread, fields.DEALLOCATION_STACK);
@@ -485,7 +485,7 @@ export function createThreadInfoFunctions(host){
                 const pages = Math.max(Math.ceil(asked / PAGE) * PAGE, PAGE * pointerBytes / 4);
                 if (asked !== 0 && pages > had)
                 {
-                    guest.setBytes(teb + fields.GUARANTEED_STACK_BYTES, dword(pages));
+                    guest.setBytes(teb + fields.GUARANTEED_STACK_BYTES, dwordBytes(pages));
                 }
                 return 1;
             },
@@ -538,13 +538,13 @@ export function createThreadInfoFunctions(host){
                 const thread = threadOf(handle);
                 if (!thread)
                 {
-                    write(out, dword(0));
+                    write(out, dwordBytes(0));
                     return hresultFromNt(STATUS_INVALID_HANDLE);
                 }
                 const name = String(thread.description ?? '');
                 const block = host.allocate((name.length + 1) * 2);
                 const bytes = utf16z(name);
-                if (block === 0 || !write(block, bytes) || !write(out, dword(block)))
+                if (block === 0 || !write(block, bytes) || !write(out, dwordBytes(block)))
                 {
                     return hresultFromNt(STATUS_ACCESS_VIOLATION);
                 }

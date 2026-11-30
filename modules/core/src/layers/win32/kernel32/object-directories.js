@@ -253,7 +253,7 @@ export function createDirectoryNatives(host){
                 const view = new DataView(bytes.buffer);
                 let text = (taken + 1) * ENTRY_BYTES;
                 /** @param {number} at @param {string} value */
-                const string = (at, value)=>{
+                const putUnicodeString = (at, value)=>{
                     view.setUint16(at, value.length * 2, true);
                     view.setUint16(at + 2, value.length * 2 + 2, true);
                     view.setUint32(at + 4, wholeAddress(buffer) + text, true);
@@ -264,8 +264,8 @@ export function createDirectoryNatives(host){
                     text += (value.length + 1) * 2;
                 };
                 left.slice(0, taken).forEach((entry, at)=>{
-                    string(at * ENTRY_BYTES, entry.name);
-                    string(at * ENTRY_BYTES + 8, /** @type {string} */ (TYPE_NAMES.get(entry.kind)));
+                    putUnicodeString(at * ENTRY_BYTES, entry.name);
+                    putUnicodeString(at * ENTRY_BYTES + 8, /** @type {string} */ (TYPE_NAMES.get(entry.kind)));
                 });
                 if (room >= ENTRY_BYTES)
                 {

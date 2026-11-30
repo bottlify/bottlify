@@ -1138,9 +1138,9 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         const at = record.offset;
         const address = base + at;
         /** @param {number} delta */
-        const u32 = delta=>view.getUint32(at + delta, true);
+        const d32 = delta=>view.getUint32(at + delta, true);
         /** @param {number} delta */
-        const i32 = delta=>view.getInt32(at + delta, true);
+        const s32 = delta=>view.getInt32(at + delta, true);
         /** @param {number} index */
         const objectAt = index=>((index & STOCK) !== 0
             ? call('GetStockObject', [index & 0x7fffffff]) : made[index] ?? 0);
@@ -1172,42 +1172,42 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             guest.setBytes(points, bytes);
             use(points);
         });
-        const [x, y] = [i32(8), i32(12)];
+        const [x, y] = [s32(8), s32(12)];
         switch (record.type){
-            case EMR.SETTEXTCOLOR: call('SetTextColor', [handle, u32(8)]); break;
-            case EMR.SETBKCOLOR: call('SetBkColor', [handle, u32(8)]); break;
-            case EMR.SETBKMODE: call('SetBkMode', [handle, u32(8)]); break;
-            case EMR.SETPOLYFILLMODE: call('SetPolyFillMode', [handle, u32(8)]); break;
-            case EMR.SETROP2: call('SetROP2', [handle, u32(8)]); break;
-            case EMR.SETSTRETCHBLTMODE: call('SetStretchBltMode', [handle, u32(8)]); break;
-            case EMR.SETTEXTALIGN: call('SetTextAlign', [handle, u32(8)]); break;
-            case EMR.SETMAPPERFLAGS: call('SetMapperFlags', [handle, u32(8)]); break;
-            case EMR.SETARCDIRECTION: call('SetArcDirection', [handle, u32(8)]); break;
-            case EMR.SETLAYOUT: call('SetLayout', [handle, u32(8)]); break;
-            case EMR.SETMITERLIMIT: call('SetMiterLimit', [handle, u32(8), 0]); break;
+            case EMR.SETTEXTCOLOR: call('SetTextColor', [handle, d32(8)]); break;
+            case EMR.SETBKCOLOR: call('SetBkColor', [handle, d32(8)]); break;
+            case EMR.SETBKMODE: call('SetBkMode', [handle, d32(8)]); break;
+            case EMR.SETPOLYFILLMODE: call('SetPolyFillMode', [handle, d32(8)]); break;
+            case EMR.SETROP2: call('SetROP2', [handle, d32(8)]); break;
+            case EMR.SETSTRETCHBLTMODE: call('SetStretchBltMode', [handle, d32(8)]); break;
+            case EMR.SETTEXTALIGN: call('SetTextAlign', [handle, d32(8)]); break;
+            case EMR.SETMAPPERFLAGS: call('SetMapperFlags', [handle, d32(8)]); break;
+            case EMR.SETARCDIRECTION: call('SetArcDirection', [handle, d32(8)]); break;
+            case EMR.SETLAYOUT: call('SetLayout', [handle, d32(8)]); break;
+            case EMR.SETMITERLIMIT: call('SetMiterLimit', [handle, d32(8), 0]); break;
             case EMR.SETBRUSHORGEX: call('SetBrushOrgEx', [handle, x, y, 0]); break;
             case EMR.MOVETOEX: call('MoveToEx', [handle, x, y, 0]); break;
             case EMR.LINETO: call('LineTo', [handle, x, y]); break;
-            case EMR.SETPIXELV: call('SetPixelV', [handle, x, y, u32(16)]); break;
-            case EMR.EXTFLOODFILL: call('ExtFloodFill', [handle, x, y, u32(16), u32(20)]); break;
-            case EMR.RECTANGLE: call('Rectangle', [handle, x, y, i32(16), i32(20)]); break;
-            case EMR.ELLIPSE: call('Ellipse', [handle, x, y, i32(16), i32(20)]); break;
+            case EMR.SETPIXELV: call('SetPixelV', [handle, x, y, d32(16)]); break;
+            case EMR.EXTFLOODFILL: call('ExtFloodFill', [handle, x, y, d32(16), d32(20)]); break;
+            case EMR.RECTANGLE: call('Rectangle', [handle, x, y, s32(16), s32(20)]); break;
+            case EMR.ELLIPSE: call('Ellipse', [handle, x, y, s32(16), s32(20)]); break;
             case EMR.ROUNDRECT:
-                call('RoundRect', [handle, x, y, i32(16), i32(20), i32(24), i32(28)]);
+                call('RoundRect', [handle, x, y, s32(16), s32(20), s32(24), s32(28)]);
                 break;
             case EMR.ARC: case EMR.ARCTO: case EMR.CHORD: case EMR.PIE:
                 call(({ [EMR.ARC]: 'Arc', [EMR.ARCTO]: 'ArcTo', [EMR.CHORD]: 'Chord',
-                    [EMR.PIE]: 'Pie' })[record.type], [handle, x, y, i32(16), i32(20), i32(24),
-                    i32(28), i32(32), i32(36)]);
+                    [EMR.PIE]: 'Pie' })[record.type], [handle, x, y, s32(16), s32(20), s32(24),
+                    s32(28), s32(32), s32(36)]);
                 break;
             case EMR.ANGLEARC:
-                call('AngleArc', [handle, x, y, u32(16), u32(20), u32(24)]);
+                call('AngleArc', [handle, x, y, d32(16), d32(20), d32(24)]);
                 break;
             case EMR.INTERSECTCLIPRECT:
-                call('IntersectClipRect', [handle, x, y, i32(16), i32(20)]);
+                call('IntersectClipRect', [handle, x, y, s32(16), s32(20)]);
                 break;
             case EMR.EXCLUDECLIPRECT:
-                call('ExcludeClipRect', [handle, x, y, i32(16), i32(20)]);
+                call('ExcludeClipRect', [handle, x, y, s32(16), s32(20)]);
                 break;
             case EMR.OFFSETCLIPRGN:
             {
@@ -1219,28 +1219,28 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             }
             case EMR.POLYGON: case EMR.POLYLINE: case EMR.POLYBEZIER: case EMR.POLYBEZIERTO:
             case EMR.POLYLINETO:
-                call(polyName(record.type), [handle, address + 28, u32(24)]);
+                call(polyName(record.type), [handle, address + 28, d32(24)]);
                 break;
             case EMR.POLYGON16: case EMR.POLYLINE16: case EMR.POLYBEZIER16:
             case EMR.POLYBEZIERTO16: case EMR.POLYLINETO16:
-                widened(28, u32(24), points=>call(polyName(record.type), [handle, points,
-                    u32(24)]));
+                widened(28, d32(24), points=>call(polyName(record.type), [handle, points,
+                    d32(24)]));
                 break;
             case EMR.POLYPOLYGON: case EMR.POLYPOLYLINE:
                 call(record.type === EMR.POLYPOLYGON ? 'PolyPolygon' : 'PolyPolyline',
-                    [handle, address + 32 + u32(24) * 4, address + 32, u32(24)]);
+                    [handle, address + 32 + d32(24) * 4, address + 32, d32(24)]);
                 break;
             case EMR.POLYPOLYGON16: case EMR.POLYPOLYLINE16:
-                widened(32 + u32(24) * 4, u32(28), points=>call(record.type
+                widened(32 + d32(24) * 4, d32(28), points=>call(record.type
                     === EMR.POLYPOLYGON16 ? 'PolyPolygon' : 'PolyPolyline',
-                [handle, points, address + 32, u32(24)]));
+                [handle, points, address + 32, d32(24)]));
                 break;
             case EMR.POLYDRAW:
-                call('PolyDraw', [handle, address + 28, address + 28 + u32(24) * 8, u32(24)]);
+                call('PolyDraw', [handle, address + 28, address + 28 + d32(24) * 8, d32(24)]);
                 break;
             case EMR.POLYDRAW16:
-                widened(28, u32(24), points=>call('PolyDraw', [handle, points,
-                    address + 28 + u32(24) * 4, u32(24)]));
+                widened(28, d32(24), points=>call('PolyDraw', [handle, points,
+                    address + 28 + d32(24) * 4, d32(24)]));
                 break;
             case EMR.BEGINPATH: call('BeginPath', [handle]); break;
             case EMR.ENDPATH: call('EndPath', [handle]); break;
@@ -1251,31 +1251,31 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             case EMR.FLATTENPATH: call('FlattenPath', [handle]); break;
             case EMR.WIDENPATH: call('WidenPath', [handle]); break;
             case EMR.ABORTPATH: call('AbortPath', [handle]); break;
-            case EMR.SELECTCLIPPATH: call('SelectClipPath', [handle, u32(8)]); break;
+            case EMR.SELECTCLIPPATH: call('SelectClipPath', [handle, d32(8)]); break;
             case EMR.REALIZEPALETTE: call('RealizePalette', [handle]); break;
-            case EMR.CREATEPEN: keep(u32(8), call('CreatePenIndirect', [address + 12])); break;
+            case EMR.CREATEPEN: keep(d32(8), call('CreatePenIndirect', [address + 12])); break;
             case EMR.EXTCREATEPEN:
             {
-                const count = u32(48);
-                keep(u32(8), call('ExtCreatePen', [u32(28), u32(32), address + 36, count,
-                    count ? address + 52 : 0]) || call('CreatePen', [u32(28) & PS_STYLE_MASK,
-                    u32(32), u32(40)]));
+                const count = d32(48);
+                keep(d32(8), call('ExtCreatePen', [d32(28), d32(32), address + 36, count,
+                    count ? address + 52 : 0]) || call('CreatePen', [d32(28) & PS_STYLE_MASK,
+                    d32(32), d32(40)]));
                 break;
             }
             case EMR.CREATEBRUSHINDIRECT:
-                keep(u32(8), call('CreateBrushIndirect', [address + 12])
-                    || call('CreateSolidBrush', [u32(16)]));
+                keep(d32(8), call('CreateBrushIndirect', [address + 12])
+                    || call('CreateSolidBrush', [d32(16)]));
                 break;
             case EMR.CREATEDIBPATTERNBRUSHPT: case EMR.CREATEMONOBRUSH:
-                keep(u32(8), call('CreateDIBPatternBrushPt', [address + u32(16), u32(12)]));
+                keep(d32(8), call('CreateDIBPatternBrushPt', [address + d32(16), d32(12)]));
                 break;
             case EMR.EXTCREATEFONTINDIRECTW:
-                keep(u32(8), call('CreateFontIndirectW', [address + 12]));
+                keep(d32(8), call('CreateFontIndirectW', [address + 12]));
                 break;
-            case EMR.CREATEPALETTE: keep(u32(8), call('CreatePalette', [address + 12])); break;
+            case EMR.CREATEPALETTE: keep(d32(8), call('CreatePalette', [address + 12])); break;
             case EMR.SELECTOBJECT:
             {
-                const object = objectAt(u32(8));
+                const object = objectAt(d32(8));
                 if (object && objects.get(object)?.type === 'palette')
                 {
                     call('SelectPalette', [handle, object, 0]);
@@ -1288,8 +1288,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             }
             case EMR.SELECTPALETTE:
             {
-                const object = (u32(8) & STOCK) !== 0
-                    ? call('GetStockObject', [DEFAULT_PALETTE]) : made[u32(8)];
+                const object = (d32(8) & STOCK) !== 0
+                    ? call('GetStockObject', [DEFAULT_PALETTE]) : made[d32(8)];
                 if (object)
                 {
                     call('SelectPalette', [handle, object, 0]);
@@ -1297,28 +1297,28 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 break;
             }
             case EMR.DELETEOBJECT:
-                if (made[u32(8)])
+                if (made[d32(8)])
                 {
-                    call('DeleteObject', [made[u32(8)]]);
-                    made[u32(8)] = 0;
+                    call('DeleteObject', [made[d32(8)]]);
+                    made[d32(8)] = 0;
                 }
                 break;
             case EMR.EXTTEXTOUTW: case EMR.EXTTEXTOUTA:
             {
-                const options = u32(52);
+                const options = d32(52);
                 call(record.type === EMR.EXTTEXTOUTW ? 'ExtTextOutW' : 'ExtTextOutA', [handle,
-                    i32(36), i32(40), options,
+                    s32(36), s32(40), options,
                     (options & (ETO_OPAQUE | ETO_CLIPPED)) !== 0 ? address + 56 : 0,
-                    address + u32(48), u32(44), u32(72) ? address + u32(72) : 0]);
+                    address + d32(48), d32(44), d32(72) ? address + d32(72) : 0]);
                 break;
             }
             case EMR.STRETCHDIBITS:
-                call('StretchDIBits', [handle, i32(24), i32(28), i32(72), i32(76), i32(32), i32(36),
-                    i32(40), i32(44), address + u32(56), address + u32(48), u32(64), u32(68)]);
+                call('StretchDIBits', [handle, s32(24), s32(28), s32(72), s32(76), s32(32), s32(36),
+                    s32(40), s32(44), address + d32(56), address + d32(48), d32(64), d32(68)]);
                 break;
             case EMR.SETDIBITSTODEVICE:
-                call('SetDIBitsToDevice', [handle, i32(24), i32(28), i32(40), i32(44), i32(32),
-                    i32(36), u32(68), u32(72), address + u32(56), address + u32(48), u32(64)]);
+                call('SetDIBitsToDevice', [handle, s32(24), s32(28), s32(40), s32(44), s32(32),
+                    s32(36), d32(68), d32(72), address + d32(56), address + d32(48), d32(64)]);
                 break;
             case EMR.BITBLT: case EMR.STRETCHBLT:
                 playBlit(playing);
@@ -1327,18 +1327,18 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             {
                 const dataAt = record.type === EMR.FILLRGN ? 32 : record.type === EMR.FRAMERGN
                     ? 40 : 28;
-                const region = call('ExtCreateRegion', [0, u32(24), address + dataAt]);
+                const region = call('ExtCreateRegion', [0, d32(24), address + dataAt]);
                 if (!region)
                 {
                     break;
                 }
                 if (record.type === EMR.FILLRGN)
                 {
-                    call('FillRgn', [handle, region, objectAt(u32(28))]);
+                    call('FillRgn', [handle, region, objectAt(d32(28))]);
                 }
                 else if (record.type === EMR.FRAMERGN)
                 {
-                    call('FrameRgn', [handle, region, objectAt(u32(28)), i32(32), i32(36)]);
+                    call('FrameRgn', [handle, region, objectAt(d32(28)), s32(32), s32(36)]);
                 }
                 else
                 {
@@ -1378,30 +1378,30 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         const { handle, view, base, record } = playing;
         const at = record.offset;
         /** @param {number} delta */
-        const i32 = delta=>view.getInt32(at + delta, true);
+        const s32 = delta=>view.getInt32(at + delta, true);
         /** @param {number} delta */
-        const u32 = delta=>view.getUint32(at + delta, true);
-        const [x, y, width, height, rop] = [i32(24), i32(28), i32(32), i32(36), u32(40)];
-        if (u32(88) === 0)
+        const d32 = delta=>view.getUint32(at + delta, true);
+        const [x, y, width, height, rop] = [s32(24), s32(28), s32(32), s32(36), d32(40)];
+        if (d32(88) === 0)
         {
             call('PatBlt', [handle, x, y, width, height, rop]);
             return;
         }
         const stretch = record.type === EMR.STRETCHBLT;
-        const srcWidth = stretch ? i32(100) : width;
-        const srcHeight = stretch ? i32(104) : height;
-        const info = at + u32(84);
+        const srcWidth = stretch ? s32(100) : width;
+        const srcHeight = stretch ? s32(104) : height;
+        const info = at + d32(84);
         const dibWidth = view.getInt32(info + 4, true);
         const dibHeight = view.getInt32(info + 8, true);
         const rows = Math.abs(dibHeight);
-        const fits = i32(44) + Math.abs(srcWidth) <= dibWidth
-            && i32(48) + Math.abs(srcHeight) <= rows;
-        const xSrc = fits ? i32(44) : 0;
-        const top = fits ? i32(48) : 0;
+        const fits = s32(44) + Math.abs(srcWidth) <= dibWidth
+            && s32(48) + Math.abs(srcHeight) <= rows;
+        const xSrc = fits ? s32(44) : 0;
+        const top = fits ? s32(48) : 0;
         // StretchDIBits counts a bottom-up bitmap's rows from the bottom.
         const ySrc = dibHeight > 0 ? rows - top - Math.abs(srcHeight) : top;
         call('StretchDIBits', [handle, x, y, width, height, xSrc, ySrc, srcWidth, srcHeight,
-            base + at + u32(92), base + info, u32(80), rop]);
+            base + at + d32(92), base + info, d32(80), rop]);
     };
 
     /**
@@ -1518,7 +1518,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         /** @param {number} index */
         const u = index=>(index < words ? view.getUint16(at + index * 2, true) : 0);
         /** @param {number} index */
-        const dword = index=>(u(index) | u(index + 1) << 16) >>> 0;
+        const joined = index=>(u(index) | u(index + 1) << 16) >>> 0;
         /** @param {number} object */
         const claim = object=>{
             const free = slots.indexOf(0);
@@ -1564,8 +1564,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 srcHeight, base + dib + sizes.info, base + dib, 0, rop]);
         };
         switch (record.func){
-            case META.SETBKCOLOR: call('SetBkColor', [handle, dword(0)]); break;
-            case META.SETTEXTCOLOR: call('SetTextColor', [handle, dword(0)]); break;
+            case META.SETBKCOLOR: call('SetBkColor', [handle, joined(0)]); break;
+            case META.SETTEXTCOLOR: call('SetTextColor', [handle, joined(0)]); break;
             case META.SETBKMODE: call('SetBkMode', [handle, u(0)]); break;
             case META.SETMAPMODE: call('SetMapMode', [handle, u(0)]); break;
             case META.SETROP2: call('SetROP2', [handle, u(0)]); break;
@@ -1597,8 +1597,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 call(record.func === META.ARC ? 'Arc' : record.func === META.PIE ? 'Pie' : 'Chord',
                     [handle, p(7), p(6), p(5), p(4), p(3), p(2), p(1), p(0)]);
                 break;
-            case META.SETPIXEL: call('SetPixelV', [handle, p(3), p(2), dword(0)]); break;
-            case META.PATBLT: call('PatBlt', [handle, p(5), p(4), p(3), p(2), dword(0)]); break;
+            case META.SETPIXEL: call('SetPixelV', [handle, p(3), p(2), joined(0)]); break;
+            case META.PATBLT: call('PatBlt', [handle, p(5), p(4), p(3), p(2), joined(0)]); break;
             case META.POLYGON: case META.POLYLINE:
                 asDwords(pointWords(1, u(0)), points=>call(record.func === META.POLYGON
                     ? 'Polygon' : 'Polyline', [handle, points, u(0)]));
@@ -1634,11 +1634,11 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 break;
             }
             case META.CREATEPENINDIRECT:
-                claim(call('CreatePen', [u(0), p(1), dword(3)]));
+                claim(call('CreatePen', [u(0), p(1), joined(3)]));
                 break;
             case META.CREATEBRUSHINDIRECT:
-                claim(asDwords([u(0), dword(1), u(3)], brush=>call('CreateBrushIndirect', [brush]))
-                    || call('CreateSolidBrush', [dword(1)]));
+                claim(asDwords([u(0), joined(1), u(3)], brush=>call('CreateBrushIndirect', [brush]))
+                    || call('CreateSolidBrush', [joined(1)]));
                 break;
             case META.CREATEFONTINDIRECT:
             {
@@ -1687,7 +1687,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 const sizes = dibSizes(new Uint8Array(view.buffer, view.byteOffset + dib, 40),
                     u(2));
                 call('StretchDIBits', [handle, p(10), p(9), p(8), p(7), p(6), p(5), p(4), p(3),
-                    base + dib + sizes.info, base + dib, u(2), dword(0)]);
+                    base + dib + sizes.info, base + dib, u(2), joined(0)]);
                 break;
             }
             case META.DIBBITBLT:
@@ -1696,20 +1696,20 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 // fields one word further on for the reserved one.
                 if (words === (record.func >> 8))
                 {
-                    call('PatBlt', [handle, p(8), p(7), p(6), p(5), dword(0)]);
+                    call('PatBlt', [handle, p(8), p(7), p(6), p(5), joined(0)]);
                     break;
                 }
-                playDib(at + 16, [p(7), p(6), p(5), p(4), p(3), p(2), p(5), p(4)], dword(0));
+                playDib(at + 16, [p(7), p(6), p(5), p(4), p(3), p(2), p(5), p(4)], joined(0));
                 break;
             }
             case META.DIBSTRETCHBLT:
             {
                 if (words === (record.func >> 8))
                 {
-                    call('PatBlt', [handle, p(10), p(9), p(8), p(7), dword(0)]);
+                    call('PatBlt', [handle, p(10), p(9), p(8), p(7), joined(0)]);
                     break;
                 }
-                playDib(at + 20, [p(9), p(8), p(7), p(6), p(5), p(4), p(3), p(2)], dword(0));
+                playDib(at + 20, [p(9), p(8), p(7), p(6), p(5), p(4), p(3), p(2)], joined(0));
                 break;
             }
             default:

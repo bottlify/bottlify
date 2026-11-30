@@ -92,7 +92,7 @@ export function createTextFunctions(kit, deps){
      *
      * @param {number} at @param {number} length
      */
-    const stringAt = (at, length)=>((length | 0) < 0 ? guest.wstr(at, STRING_BYTES)
+    const stringArg = (at, length)=>((length | 0) < 0 ? guest.wstr(at, STRING_BYTES)
         : guest.text(at, true, (length | 0) * 2, true));
 
     /**
@@ -384,7 +384,7 @@ export function createTextFunctions(kit, deps){
         }
         const { em, scale, m } = emOf(g, font);
         const box = deviceBox(m, kit.f32s(rect, 4));
-        return { font, format, em, scale, m, box, text: stringAt(string, length) };
+        return { font, format, em, scale, m, box, text: stringArg(string, length) };
     };
 
     const functions = {
@@ -510,7 +510,7 @@ export function createTextFunctions(kit, deps){
                 diverge('GdipDrawDriverString', 'glyph indices are not drawn', 'loss');
                 return Ok;
             }
-            const string = stringAt(text, length);
+            const string = stringArg(text, length);
             const { em, m } = emOf(g, font);
             const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
                 designCell(font.face) ?? designCell('Arial'));
@@ -540,7 +540,7 @@ export function createTextFunctions(kit, deps){
             {
                 return InvalidParameter;
             }
-            const string = stringAt(text, length);
+            const string = stringArg(text, length);
             const { em, m } = emOf(g, font);
             const cell = /** @type {NonNullable<ReturnType<typeof designCell>>} */ (
                 designCell(font.face) ?? designCell('Arial'));

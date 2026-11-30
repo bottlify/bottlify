@@ -311,17 +311,17 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
     const template = (text, caption, type, buttons)=>{
         /** @type {number[]} */
         const bytes = [];
-        const u16 = (/** @type {number} */ value)=>bytes.push(value & 0xff, value >>> 8 & 0xff);
-        const u32 = (/** @type {number} */ value)=>{
-            u16(value & 0xffff);
-            u16(value >>> 16);
+        const emit16 = (/** @type {number} */ value)=>bytes.push(value & 0xff, value >>> 8 & 0xff);
+        const emit32 = (/** @type {number} */ value)=>{
+            emit16(value & 0xffff);
+            emit16(value >>> 16);
         };
-        const wide = (/** @type {string} */ value)=>{
+        const emitWide = (/** @type {string} */ value)=>{
             for (let index = 0; index < value.length; index++)
             {
-                u16(value.charCodeAt(index));
+                emit16(value.charCodeAt(index));
             }
-            u16(0);
+            emit16(0);
         };
         const align = ()=>{
             while (bytes.length % 4 !== 0)
@@ -334,33 +334,33 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
         // modal frame's WS_EX_DLGMODALFRAME every other box has.
         const systemModal = (type & (MB_SYSTEMMODAL | MB_TASKMODAL)) === MB_SYSTEMMODAL;
         const topmost = systemModal || (type & MB_TOPMOST) !== 0;
-        u32(WS_POPUP | WS_CAPTION | WS_SYSMENU | (systemModal ? DS_SYSMODAL : DS_MODALFRAME)
+        emit32(WS_POPUP | WS_CAPTION | WS_SYSMENU | (systemModal ? DS_SYSMODAL : DS_MODALFRAME)
             | DS_SETFONT | DS_NOIDLEMSG);
-        u32(topmost ? WS_EX_TOPMOST : 0);
-        u16(1 + buttons.length);
+        emit32(topmost ? WS_EX_TOPMOST : 0);
+        emit16(1 + buttons.length);
         for (let index = 0; index < 4; index++)
         {
-            u16(0);
+            emit16(0);
         }
-        u16(0);
-        u16(0);
-        wide(caption);
-        u16(8);
-        wide('MS Shell Dlg');
+        emit16(0);
+        emit16(0);
+        emitWide(caption);
+        emit16(8);
+        emitWide('MS Shell Dlg');
         /** @param {number} style @param {number} id @param {number} atom @param {string} title */
         const item = (style, id, atom, title)=>{
             align();
-            u32((WS_CHILD | WS_VISIBLE | style) >>> 0);
-            u32(0);
+            emit32((WS_CHILD | WS_VISIBLE | style) >>> 0);
+            emit32(0);
             for (let index = 0; index < 4; index++)
             {
-                u16(0);
+                emit16(0);
             }
-            u16(id);
-            u16(0xffff);
-            u16(atom);
-            wide(title);
-            u16(0);
+            emit16(id);
+            emit16(0xffff);
+            emit16(atom);
+            emitWide(title);
+            emit16(0);
         };
         item(WS_GROUP | SS_NOPREFIX | ((type & MB_RIGHT) !== 0 ? SS_RIGHT : SS_LEFT), TEXT_ID,
             STATIC_ATOM, text);

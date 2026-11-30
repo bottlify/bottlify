@@ -296,12 +296,12 @@ export function sectionImageInformation(laid){
     const header = new DataView(file.buffer, file.byteOffset, file.byteLength);
     const coff = header.getUint32(0x3c, true) + 4;
     const optional = coff + 20;
-    const u16 = (/** @type {number} */ at)=>(at + 2 <= file.length ? header.getUint16(at, true) : 0);
-    const u32 = (/** @type {number} */ at)=>(at + 4 <= file.length ? header.getUint32(at, true) : 0);
+    const fileU16 = (/** @type {number} */ at)=>(at + 2 <= file.length ? header.getUint16(at, true) : 0);
+    const fileU32 = (/** @type {number} */ at)=>(at + 4 <= file.length ? header.getUint32(at, true) : 0);
     const wide = image.bits === 64;
-    const sizeOfCode = u32(optional + 4);
+    const sizeOfCode = fileU32(optional + 4);
     const flat = image.sectionAlignment % PAGE_SIZE !== 0;
-    const dllCharacteristics = u16(optional + 70);
+    const dllCharacteristics = fileU16(optional + 70);
     // Truncated short of its directories, an optional header has no .NET one.
     const com = image.directories[COM_DESCRIPTOR];
     const cor = com && com.address !== 0 && com.size !== 0 ? com : null;
@@ -327,18 +327,18 @@ export function sectionImageInformation(laid){
     out.setUint32(8, image.stackReserve >>> 0, true);
     out.setUint32(12, image.stackCommit >>> 0, true);
     out.setUint32(16, image.subsystem, true);
-    out.setUint16(20, u16(optional + 50), true); // MinorSubsystemVersion
-    out.setUint16(22, u16(optional + 48), true); // MajorSubsystemVersion
-    out.setUint16(24, u16(optional + 40), true); // MajorOperatingSystemVersion
-    out.setUint16(26, u16(optional + 42), true); // MinorOperatingSystemVersion
-    out.setUint16(28, u16(coff + 18), true); // ImageCharacteristics
+    out.setUint16(20, fileU16(optional + 50), true); // MinorSubsystemVersion
+    out.setUint16(22, fileU16(optional + 48), true); // MajorSubsystemVersion
+    out.setUint16(24, fileU16(optional + 40), true); // MajorOperatingSystemVersion
+    out.setUint16(26, fileU16(optional + 42), true); // MinorOperatingSystemVersion
+    out.setUint16(28, fileU16(coff + 18), true); // ImageCharacteristics
     out.setUint16(30, dllCharacteristics, true);
-    out.setUint16(32, u16(coff), true); // Machine
+    out.setUint16(32, fileU16(coff), true); // Machine
     out.setUint8(34, code ? 1 : 0);
     out.setUint8(35, flags);
     out.setUint32(36, cor ? 1 : 0, true); // LoaderFlags
     out.setUint32(40, file.length, true);
-    out.setUint32(44, u32(optional + 64), true); // CheckSum
+    out.setUint32(44, fileU32(optional + 64), true); // CheckSum
     return info;
 }
 

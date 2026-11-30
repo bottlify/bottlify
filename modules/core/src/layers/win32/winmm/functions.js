@@ -466,26 +466,26 @@ const SUBTYPE_TAIL = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38
  */
 export function judgeWaveFormat(header, direct){
     const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-    const word = (/** @type {number} */ at)=>(at + 2 <= header.length ? view.getUint16(at, true) : 0);
-    const dword = (/** @type {number} */ at)=>(at + 4 <= header.length ? view.getUint32(at, true) : 0);
-    const plain = word(0);
-    const channels = word(2);
-    const rate = dword(4);
-    const average = dword(8);
-    const block = word(12);
-    const bits = word(14);
+    const fieldWord = (/** @type {number} */ at)=>(at + 2 <= header.length ? view.getUint16(at, true) : 0);
+    const fieldDword = (/** @type {number} */ at)=>(at + 4 <= header.length ? view.getUint32(at, true) : 0);
+    const plain = fieldWord(0);
+    const channels = fieldWord(2);
+    const rate = fieldDword(4);
+    const average = fieldDword(8);
+    const block = fieldWord(12);
+    const bits = fieldWord(14);
     const extensible = plain === WAVE_FORMAT_EXTENSIBLE;
     const bad = (/** @type {number} */ result)=>({ result, tag: plain, bits, valid: bits });
     let tag = plain;
     let valid = bits;
     if (extensible)
     {
-        if (word(16) < 22)
+        if (fieldWord(16) < 22)
         {
             return bad(WAVERR_BADFORMAT);
         }
-        valid = word(18);
-        const sub = dword(24);
+        valid = fieldWord(18);
+        const sub = fieldDword(24);
         tag = SUBTYPE_TAIL.every((byte, index)=>header[28 + index] === byte) && sub <= 0xffff
             ? sub : -1;
     }

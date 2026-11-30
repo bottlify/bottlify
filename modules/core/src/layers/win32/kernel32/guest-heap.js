@@ -125,7 +125,7 @@ const OWN = Symbol('guest heap');
  * @property {(address: number) => number} readU32
  * @property {(address: number, value: number) => void} writeU16
  * @property {(address: number, value: number) => void} writeU32
- * @property {(address: number, length: number) => Uint8Array} readBytes
+ * @property {(address: number, length: number) => Uint8Array} readBytes  a copy
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
@@ -448,8 +448,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 touched.add(cell.slab);
             }
         }
-        const rest = memory.readBytes(area + CONTROL.ENTRIES + taken * 8, (count - taken) * 8)
-            .slice();
+        const rest = memory.readBytes(area + CONTROL.ENTRIES + taken * 8, (count - taken) * 8);
         memory.writeBytes(area + CONTROL.ENTRIES, rest);
         memory.writeU32(area + CONTROL.COUNT, count - taken);
         counts.drains++;

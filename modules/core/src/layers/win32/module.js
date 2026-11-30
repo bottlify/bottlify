@@ -3674,13 +3674,13 @@ export function createWin32Module(){
                 /** @param {string} name @param {number[]} args */
                 const call = (name, args)=>callAs(thread, name, args);
                 /** @param {string} text */
-                const wide = text=>{
+                const wideCopy = text=>{
                     const at = heap.allocate((text.length + 1) * 2);
                     guest.writeWide(at, text);
                     return at;
                 };
-                const line = wide(commandLine);
-                const folder = directory ? wide(directory) : 0;
+                const line = wideCopy(commandLine);
+                const folder = directory ? wideCopy(directory) : 0;
                 const S = STARTUPINFOW.at(pointerSize);
                 const P = PROCESS_INFORMATION.at(pointerSize);
                 const startup = heap.allocate(S.SIZE + P.SIZE);

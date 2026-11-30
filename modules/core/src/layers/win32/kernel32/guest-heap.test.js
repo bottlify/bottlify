@@ -81,7 +81,7 @@ function heapMemory(ram, view){
             view().setUint32(at, value >>> 0, true);
         },
         readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
-            ram().subarray(at, at + length),
+            ram().slice(at, at + length),
         writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
             ram().set(bytes, at);
         },

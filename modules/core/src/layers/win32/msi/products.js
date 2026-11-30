@@ -163,7 +163,7 @@ export function decomposeDescriptor(descriptor){
  * @property {(path: string) => Promise<Uint8Array | null>} readPath
  *     The bytes of the file a program's path names, or null.
  * @property {(wide: boolean) => (address: number) => string | null} reader
- * @property {(wide: boolean, text: string, buffer: number, size: number) => number} putString
+ * @property {(wide: boolean, text: string, buffer: number, size: number) => number} answerString
  * @property {(wide: boolean, text: string, buffer: number) => void} putFixed
  *     A string into a buffer of fixed size the caller provides.
  * @property {(address: number) => number} readU32
@@ -191,7 +191,7 @@ export function decomposeDescriptor(descriptor){
  * @param {ProductContext} context
  */
 export function createProductFunctions(context){
-    const { registration, hive, reader, putString, putFixed, writeU32, get } = context;
+    const { registration, hive, reader, answerString, putFixed, writeU32, get } = context;
     /** @type {Set<string>} */
     const said = new Set();
     /** @param {string} api @param {string} why */
@@ -475,8 +475,8 @@ export function createProductFunctions(context){
             }
             const text = windows1252.decode(value.data).split('\0')[0];
             const parts = decomposeDescriptor(text);
-            const written = putString(wide, value.name, qualifier, qualifierSize);
-            const extra = putString(wide, parts ? text.slice(parts.used) : '', data, dataSize);
+            const written = answerString(wide, value.name, qualifier, qualifierSize);
+            const extra = answerString(wide, parts ? text.slice(parts.used) : '', data, dataSize);
             return written !== ERROR_SUCCESS ? written : extra;
         }),
         ...both('MsiEnumPatches', 20, wide=>([product, index, patch, transforms, size])=>{
@@ -495,7 +495,7 @@ export function createProductFunctions(context){
                 return ERROR_NO_MORE_ITEMS;
             }
             putFixed(wide, entry.code, patch);
-            return putString(wide, entry.transforms, transforms, size);
+            return answerString(wide, entry.transforms, transforms, size);
         }),
         ...both('MsiEnumPatchesEx', 40, ()=>()=>ERROR_NO_MORE_ITEMS),
         ...both('MsiEnumProductsEx', 32, wide=>([product, sid, contextMask, index, installed,
@@ -522,7 +522,7 @@ export function createProductFunctions(context){
                 writeU32(installedContext, MSIINSTALLCONTEXT_MACHINE);
             }
             // A per-machine product has no user's SID.
-            return putString(wide, '', sidBuffer, sidSize);
+            return answerString(wide, '', sidBuffer, sidSize);
         }),
         ...both('MsiGetFeatureInfo', 28, wide=>([handle, name, attributes, title, titleSize,
             help, helpSize])=>{
@@ -546,8 +546,8 @@ export function createProductFunctions(context){
             {
                 writeU32(attributes, Number(row[7] ?? 0));
             }
-            const first = putString(wide, String(row[2] ?? ''), title, titleSize);
-            const second = putString(wide, String(row[3] ?? ''), help, helpSize);
+            const first = answerString(wide, String(row[2] ?? ''), title, titleSize);
+            const second = answerString(wide, String(row[3] ?? ''), help, helpSize);
             return first !== ERROR_SUCCESS ? first : second;
         }),
         ...both('MsiGetFeatureUsage', 16, wide=>([product, feature, count, date])=>{
@@ -627,9 +627,9 @@ export function createProductFunctions(context){
                 return USERINFOSTATE.UNKNOWN;
             }
             const owner = info(code, 'RegOwner');
-            const answers = [putString(wide, owner, user, userSize),
-                putString(wide, info(code, 'RegCompany'), company, companySize),
-                putString(wide, info(code, 'ProductID'), serial, serialSize)];
+            const answers = [answerString(wide, owner, user, userSize),
+                answerString(wide, info(code, 'RegCompany'), company, companySize),
+                answerString(wide, info(code, 'ProductID'), serial, serialSize)];
             if (answers.includes(ERROR_MORE_DATA))
             {
                 return USERINFOSTATE.MOREDATA;
@@ -660,7 +660,7 @@ export function createProductFunctions(context){
             // The package's Property table, not the session's properties.
             const row = owner.session.db.table('Property')?.rows
                 .find((/** @type {any[]} */ entry)=>entry[0] === property);
-            return putString(wide, row?.[1] === null || row?.[1] === undefined ? ''
+            return answerString(wide, row?.[1] === null || row?.[1] === undefined ? ''
                 : String(row[1]), buffer, size);
         }),
         ...both('MsiGetProductCode', 8, wide=>([component, buffer])=>{
@@ -733,10 +733,11 @@ export function createProductFunctions(context){
             }
             if (name === 'State')
             {
-                return putString(wide, String(registration.productState(code)), buffer, size);
+                return answerString(wide, String(registration.productState(code)), buffer, size);
             }
             const answer = registration.productInfo(code, name);
-            return 'error' in answer ? answer.error : putString(wide, answer.value, buffer, size);
+            return 'error' in answer ? answer.error
+                : answerString(wide, answer.value, buffer, size);
         }),
         ...both('MsiIsProductElevated', 8, wide=>([product, elevated])=>{
             const code = reader(wide)(product);
@@ -878,7 +879,7 @@ export function createProductFunctions(context){
             {
                 writeU32(argsOffset, 0);
             }
-            return putString(wide, path, buffer, size);
+            return answerString(wide, path, buffer, size);
         }),
         ...both('MsiConfigureFeatureFromDescriptor', 8, wide=>async([descriptor, state])=>{
             const text = reader(wide)(descriptor);
@@ -912,7 +913,7 @@ export function createProductFunctions(context){
             }
             const provided = await provide(code, name, id, mode | 0);
             return provided.code !== ERROR_SUCCESS ? provided.code
-                : putString(wide, provided.path, buffer, size);
+                : answerString(wide, provided.path, buffer, size);
         }),
         ...both('MsiProvideQualifiedComponent', 20, wide=>async([category, qualifier, mode,
             buffer, size])=>providedQualified(wide, category, qualifier, mode, buffer, size)),
@@ -1125,7 +1126,7 @@ export function createProductFunctions(context){
             }
             const entry = listed(list, kindOf(options))[index >>> 0];
             return entry === undefined ? ERROR_NO_MORE_ITEMS
-                : putString(wide, entry, source, size);
+                : answerString(wide, entry, source, size);
         }),
         ...both('MsiSourceListGetInfo', 28, wide=>([product, sid, contextMask, options,
             property, value, size])=>{
@@ -1157,7 +1158,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PROPERTY_SOURCE;
             }
-            return putString(wide, answers[name], value, size);
+            return answerString(wide, answers[name], value, size);
         }),
         ...both('MsiSourceListSetInfo', 24, wide=>([product, sid, contextMask, options,
             property, value])=>{
@@ -1223,8 +1224,8 @@ export function createProductFunctions(context){
             {
                 writeU32(disk, Number(entry.name));
             }
-            const first = putString(wide, volume, label, labelSize);
-            const second = putString(wide, text, prompt, promptSize);
+            const first = answerString(wide, volume, label, labelSize);
+            const second = answerString(wide, text, prompt, promptSize);
             return first !== ERROR_SUCCESS ? first : second;
         }),
         ...both('MsiSourceListAddMediaDisk', 28, wide=>([product, sid, contextMask, options,
@@ -1387,7 +1388,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PROPERTY_SOURCE;
             }
-            return putString(wide, found.localPackage, buffer, size);
+            return answerString(wide, found.localPackage, buffer, size);
         }),
         ...both('MsiGetPatchInfoEx', 28, wide=>([patch, product, sid, contextMask, property,
             buffer, size])=>{
@@ -1413,7 +1414,7 @@ export function createProductFunctions(context){
             /** @type {Record<string, string>} */
             const answers = { LocalPackage: found.localPackage, Transforms: found.transforms,
                 State: '1', Uninstallable: '1', InstallDate: '', DisplayName: '', MoreInfoURL: '' };
-            return name in answers ? putString(wide, answers[name], buffer, size)
+            return name in answers ? answerString(wide, answers[name], buffer, size)
                 : ERROR_UNKNOWN_PROPERTY_SOURCE;
         }),
         ...both('MsiDeterminePatchSequence', 20, wide=>async([product, sid, contextMask, count,
@@ -1535,7 +1536,7 @@ export function createProductFunctions(context){
             {
                 writeU32(installedContext, MSIINSTALLCONTEXT_MACHINE);
             }
-            return putString(wide, '', sidBuffer, sidSize);
+            return answerString(wide, '', sidBuffer, sidSize);
         }),
         ...both('MsiEnumClientsEx', 32, wide=>([component, sid, contextMask, index, product,
             installedContext, sidBuffer, sidSize])=>{
@@ -1560,7 +1561,7 @@ export function createProductFunctions(context){
             {
                 writeU32(installedContext, MSIINSTALLCONTEXT_MACHINE);
             }
-            return putString(wide, '', sidBuffer, sidSize);
+            return answerString(wide, '', sidBuffer, sidSize);
         }),
         ...both('MsiGetComponentPathEx', 24, wide=>([product, component, sid, contextMask,
             buffer, size])=>{
@@ -1576,7 +1577,7 @@ export function createProductFunctions(context){
             {
                 return INSTALLSTATE.UNKNOWN;
             }
-            putString(wide, answer.path, buffer, size);
+            answerString(wide, answer.path, buffer, size);
             return answer.state;
         }),
         ...both('MsiGetPatchFileList', 16, ()=>noPatches('MsiGetPatchFileList',
@@ -1704,7 +1705,7 @@ export function createProductFunctions(context){
         const provided = await provide(chosen.product, chosen.feature, chosen.component,
             mode | 0);
         return provided.code !== ERROR_SUCCESS ? provided.code
-            : putString(wide, provided.path, buffer, size);
+            : answerString(wide, provided.path, buffer, size);
     }
 }
 

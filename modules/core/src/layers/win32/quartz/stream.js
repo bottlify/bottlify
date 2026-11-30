@@ -123,14 +123,6 @@ const FRAMES_PER_TICK = 4;
  * @property {number | null} startedAt
  */
 
-/** @param {string} text @param {number} units */
-const wide = (text, units)=>{
-    const bytes = new Uint8Array(units * 2);
-    const view = new DataView(bytes.buffer);
-    [...text.slice(0, units - 1)].forEach((ch, at)=>view.setUint16(at * 2, ch.charCodeAt(0), true));
-    return bytes;
-};
-
 /**
  * Converts a BGRA frame into the bottom-up rows of a 24-bit DIB.
  *
@@ -505,7 +497,8 @@ export function createStreaming(host){
                 s.filter.addRef();
                 // PIN_INFO as a 32-bit process lays it out.
                 guest.set32s(out, [host.publish(s.filter, IID_IBASE_FILTER), PINDIR_OUTPUT]);
-                guest.setBytes(out + 8, wide(PIN_NAME, MAX_NAME));
+                guest.fill(out + 8, 0, MAX_NAME * 2);
+                guest.writeWide(out + 8, PIN_NAME, MAX_NAME);
                 return S_OK;
             },
             QueryDirection: (s, [out])=>answerOut(out, PINDIR_OUTPUT),
@@ -562,7 +555,8 @@ export function createStreaming(host){
                 {
                     return E_POINTER;
                 }
-                guest.setBytes(out, wide(name, MAX_NAME));
+                guest.fill(out, 0, MAX_NAME * 2);
+                guest.writeWide(out, name, MAX_NAME);
                 return answerPointer(out + MAX_NAME * 2, graph());
             },
             JoinFilterGraph: ()=>S_OK,

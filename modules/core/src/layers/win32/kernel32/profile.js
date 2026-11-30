@@ -548,7 +548,7 @@ export function createProfileFunctions(host){
      * @param {string | null} fallback @param {number} buffer @param {number} size
      * @param {boolean} [wide]
      */
-    const getString = (path, section, key, fallback, buffer, size, wide = false)=>{
+    const profileString = (path, section, key, fallback, buffer, size, wide = false)=>{
         const wanted = { section, key, fallback: (fallback ?? '').replace(/\s+$/, '') };
         /** @param {ProfileLine[]} lines */
         const answer = lines=>deliver(buffer, size,
@@ -560,7 +560,7 @@ export function createProfileFunctions(host){
      * @param {string | null} path @param {string | null} section @param {string | null} key
      * @param {number} fallback
      */
-    const getInt = (path, section, key, fallback)=>{
+    const profileInt = (path, section, key, fallback)=>{
         const wanted = { section, key };
         /** @param {ProfileLine[]} lines */
         const answer = lines=>{
@@ -800,7 +800,7 @@ export function createProfileFunctions(host){
             argBytes: 24,
             /** @param {number[]} args */
             handler: ([section, key, fallback, buffer, size, file])=>
-                getString(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME),
+                profileString(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME),
                     text(fallback, MAX_VALUE), buffer, size),
         },
 
@@ -814,8 +814,8 @@ export function createProfileFunctions(host){
             argBytes: 24,
             /** @param {number[]} args */
             handler: ([section, key, fallback, buffer, size, file])=>
-                getString(widePathOf(file), wideText(section, MAX_NAME), wideText(key, MAX_NAME),
-                    wideText(fallback, MAX_VALUE), buffer, size, true),
+                profileString(widePathOf(file), wideText(section, MAX_NAME),
+                    wideText(key, MAX_NAME), wideText(fallback, MAX_VALUE), buffer, size, true),
         },
 
         /**
@@ -826,7 +826,7 @@ export function createProfileFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([section, key, fallback, file])=>
-                getInt(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME), fallback),
+                profileInt(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME), fallback),
         },
 
         /**
@@ -836,7 +836,7 @@ export function createProfileFunctions(host){
         GetPrivateProfileIntW: {
             argBytes: 16,
             /** @param {number[]} args */
-            handler: ([section, key, fallback, file])=>getInt(widePathOf(file),
+            handler: ([section, key, fallback, file])=>profileInt(widePathOf(file),
                 wideText(section, MAX_NAME), wideText(key, MAX_NAME), fallback),
         },
 
@@ -1002,7 +1002,7 @@ export function createProfileFunctions(host){
         GetProfileStringA: {
             argBytes: 20,
             /** @param {number[]} args */
-            handler: ([section, key, fallback, buffer, size])=>getString(WIN_INI,
+            handler: ([section, key, fallback, buffer, size])=>profileString(WIN_INI,
                 text(section, MAX_NAME), text(key, MAX_NAME), text(fallback, MAX_VALUE),
                 buffer, size),
         },
@@ -1015,7 +1015,7 @@ export function createProfileFunctions(host){
         GetProfileStringW: {
             argBytes: 20,
             /** @param {number[]} args */
-            handler: ([section, key, fallback, buffer, size])=>getString(WIN_INI,
+            handler: ([section, key, fallback, buffer, size])=>profileString(WIN_INI,
                 wideText(section, MAX_NAME), wideText(key, MAX_NAME),
                 wideText(fallback, MAX_VALUE), buffer, size, true),
         },
@@ -1023,14 +1023,14 @@ export function createProfileFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([section, key, fallback])=>
-                getInt(WIN_INI, text(section, MAX_NAME), text(key, MAX_NAME), fallback),
+                profileInt(WIN_INI, text(section, MAX_NAME), text(key, MAX_NAME), fallback),
         },
         /** UINT GetProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault) */
         GetProfileIntW: {
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([section, key, fallback])=>
-                getInt(WIN_INI, wideText(section, MAX_NAME), wideText(key, MAX_NAME), fallback),
+                profileInt(WIN_INI, wideText(section, MAX_NAME), wideText(key, MAX_NAME), fallback),
         },
         WriteProfileStringA: {
             argBytes: 12,

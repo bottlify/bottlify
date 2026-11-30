@@ -85,7 +85,7 @@ export function createSpoolerFunctions(host){
      *
      * @param {number} pointer @param {boolean} wide
      */
-    const readString = (pointer, wide)=>(pointer === 0 ? ''
+    const nameAt = (pointer, wide)=>(pointer === 0 ? ''
         : guest.text(pointer, wide, wide ? 2048 : 1024));
 
     /**
@@ -95,7 +95,7 @@ export function createSpoolerFunctions(host){
      * @param {number} pointer @param {boolean} wide
      */
     const environmentOf = (pointer, wide)=>{
-        const name = readString(pointer, wide);
+        const name = nameAt(pointer, wide);
         if (name === '')
         {
             return OWN_ENVIRONMENT;
@@ -231,7 +231,7 @@ export function createSpoolerFunctions(host){
         argBytes: 24,
         /** @param {number[]} args */
         handler: ([server, environment, level, buffer, size, needed])=>{
-            const name = readString(server, wide);
+            const name = nameAt(server, wide);
             if (name !== '')
             {
                 // Another machine's spooler is behind a network this one has not.
@@ -273,7 +273,7 @@ export function createSpoolerFunctions(host){
     const deleteMonitor = {
         argBytes: 12,
         /** @param {number[]} args */
-        handler: ([, , name])=>fail(readString(name, true) === ''
+        handler: ([, , name])=>fail(nameAt(name, true) === ''
             ? ERROR_INVALID_PARAMETER : ERROR_UNKNOWN_PRINT_MONITOR),
     };
 

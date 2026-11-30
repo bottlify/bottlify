@@ -262,20 +262,20 @@ export const SYSTEM_COLUMNS = Object.freeze({
  * @returns {{ strings: (string | null)[], codepage: number, longRefs: boolean }}
  */
 export function readStringPool(pool, data){
-    const word = (/** @type {number} */ index)=>pool[index * 2] | pool[index * 2 + 1] << 8;
+    const poolWord = (/** @type {number} */ index)=>pool[index * 2] | pool[index * 2 + 1] << 8;
     const entries = Math.floor(pool.length / 4);
     // The first entry is no string: the code page, and in the top bit of its
     // high word whether a reference takes three bytes rather than two.
-    const longRefs = entries > 0 && (word(1) & 0x8000) !== 0;
-    const codepage = entries > 0 ? (word(0) | (word(1) & 0x7fff) << 16) >>> 0 : 0;
+    const longRefs = entries > 0 && (poolWord(1) & 0x8000) !== 0;
+    const codepage = entries > 0 ? (poolWord(0) | (poolWord(1) & 0x7fff) << 16) >>> 0 : 0;
     const decode = decoderFor(codepage);
     /** @type {(string | null)[]} */
     const strings = [null];
     let offset = 0;
     for (let index = 1; index < entries;)
     {
-        const length = word(index * 2);
-        const references = word(index * 2 + 1);
+        const length = poolWord(index * 2);
+        const references = poolWord(index * 2 + 1);
         if (length === 0 && references === 0)
         {
             // An unused number: it still counts.
@@ -288,7 +288,7 @@ export function readStringPool(pool, data){
         {
             // Longer than a word can say: the next entry holds the length,
             // low word then high, and the pair is one string.
-            size = (word((index + 1) * 2) | word((index + 1) * 2 + 1) << 16) >>> 0;
+            size = (poolWord((index + 1) * 2) | poolWord((index + 1) * 2 + 1) << 16) >>> 0;
             index += 2;
         }
         else

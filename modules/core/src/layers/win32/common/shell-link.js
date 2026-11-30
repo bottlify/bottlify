@@ -208,9 +208,9 @@ function concat(parts){
 }
 
 /** @param {number} value */
-const u16 = value=>new Uint8Array([value & 0xff, (value >>> 8) & 0xff]);
+const word16Bytes = value=>new Uint8Array([value & 0xff, (value >>> 8) & 0xff]);
 /** @param {number} value */
-const u32 = value=>new Uint8Array([
+const word32Bytes = value=>new Uint8Array([
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ]);
 
@@ -297,7 +297,7 @@ export function idListForPath(path, stat = ()=>null){
         const directory = index < names.length - 1 || Boolean(entry?.isDirectory);
         items.push(fileEntryItem(name, directory, entry));
     });
-    items.push(u16(0));
+    items.push(word16Bytes(0));
     return concat(items);
 }
 
@@ -306,7 +306,7 @@ export function idListForPath(path, stat = ()=>null){
  *
  * @param {Uint8Array} bytes @param {number} at @param {number} [end]
  */
-function readAnsiZ(bytes, at, end = bytes.length){
+function decodeAnsiZ(bytes, at, end = bytes.length){
     for (let n = at; n < end; n++)
     {
         if (bytes[n] === 0)
@@ -406,7 +406,7 @@ export function pathOfIdList(list){
         }
         else if ((type & 0x70) === 0x20)
         {
-            const name = readAnsiZ(item, 3) ?? '';
+            const name = decodeAnsiZ(item, 3) ?? '';
             if (path !== null || !/^[A-Za-z]:\\?$/.test(name))
             {
                 return null;
@@ -420,7 +420,7 @@ export function pathOfIdList(list){
                 return null;
             }
             const primary = (type & FILE_ENTRY_UNICODE) !== 0
-                ? readUtf16Z(item, 14) : readAnsiZ(item, 14);
+                ? readUtf16Z(item, 14) : decodeAnsiZ(item, 14);
             const name = longNameOf(item) ?? primary;
             if (!name)
             {
@@ -459,13 +459,13 @@ function volumeId(volume){
     const head = wide ? 0x14 : 0x10;
     const text = wide ? utf16z(label) : ansiZ(label);
     return concat([
-        u32(head + text.length),
-        u32(volume.driveType ?? DRIVE_FIXED),
-        u32(volume.serialNumber ?? 0),
+        word32Bytes(head + text.length),
+        word32Bytes(volume.driveType ?? DRIVE_FIXED),
+        word32Bytes(volume.serialNumber ?? 0),
         // An offset of 0x14 says the label is the Unicode one, at the offset
         // the next field gives.
-        u32(wide ? 0x14 : 0x10),
-        ...wide ? [u32(0x14)] : [],
+        word32Bytes(wide ? 0x14 : 0x10),
+        ...wide ? [word32Bytes(0x14)] : [],
         text,
     ]);
 }
@@ -612,7 +612,7 @@ export const darwinBlock = descriptor=>({ signature: BLOCK_SIGNATURES.DARWIN,
  */
 function stringData(text, unicode){
     const kept = text.slice(0, 0xffff);
-    return concat([u16(kept.length), unicode ? utf16(kept) : encodeAnsi(kept)]);
+    return concat([word16Bytes(kept.length), unicode ? utf16(kept) : encodeAnsi(kept)]);
 }
 
 /**
@@ -715,11 +715,11 @@ export function encodeShellLink(fields, stat = ()=>null){
 
     return concat([
         header,
-        ...idList ? [u16(idList.length), idList] : [],
+        ...idList ? [word16Bytes(idList.length), idList] : [],
         ...linkInfo ? [linkInfo] : [],
         ...texts,
         ...extra,
-        u32(0),
+        word32Bytes(0),
     ]);
 }
 
@@ -763,12 +763,12 @@ const joinSuffix = (base, suffix)=>(suffix === '' ? base
  *
  * @param {Uint8Array} bytes @param {number} at @param {boolean} wide
  */
-function stringAt(bytes, at, wide){
+function stringIn(bytes, at, wide){
     if (at <= 0 || at >= bytes.length)
     {
         throw new Truncated();
     }
-    const text = wide ? readUtf16Z(bytes, at) : readAnsiZ(bytes, at);
+    const text = wide ? readUtf16Z(bytes, at) : decodeAnsiZ(bytes, at);
     if (text === null)
     {
         throw new Truncated();
@@ -787,8 +787,8 @@ function decodeLinkInfo(info){
     const unicodeOffsets = head >= LINK_INFO_HEADER_UNICODE;
     const baseUnicodeAt = unicodeOffsets ? read.u32(0x1c) : 0;
     const suffixUnicodeAt = unicodeOffsets ? read.u32(0x20) : 0;
-    const suffix = suffixUnicodeAt !== 0 ? stringAt(info, suffixUnicodeAt, true)
-        : read.u32(24) !== 0 ? stringAt(info, read.u32(24), false) : '';
+    const suffix = suffixUnicodeAt !== 0 ? stringIn(info, suffixUnicodeAt, true)
+        : read.u32(24) !== 0 ? stringIn(info, read.u32(24), false) : '';
 
     /** @type {LinkInfo['volume']} */
     let volume = null;
@@ -803,11 +803,11 @@ function decodeLinkInfo(info){
         volume = {
             driveType: idRead.u32(4),
             serialNumber: idRead.u32(8),
-            label: labelAt === 0x14 ? stringAt(id, idRead.u32(0x10), true)
-                : stringAt(id, labelAt, false),
+            label: labelAt === 0x14 ? stringIn(id, idRead.u32(0x10), true)
+                : stringIn(id, labelAt, false),
         };
-        localBasePath = baseUnicodeAt !== 0 ? stringAt(info, baseUnicodeAt, true)
-            : stringAt(info, read.u32(16), false);
+        localBasePath = baseUnicodeAt !== 0 ? stringIn(info, baseUnicodeAt, true)
+            : stringIn(info, read.u32(16), false);
     }
 
     /** @type {LinkInfo['network']} */
@@ -824,11 +824,11 @@ function decodeLinkInfo(info){
         const nameUnicodeAt = wide ? linkRead.u32(0x14) : 0;
         const deviceUnicodeAt = wide ? linkRead.u32(0x18) : 0;
         network = {
-            netName: nameUnicodeAt !== 0 ? stringAt(link, nameUnicodeAt, true)
-                : stringAt(link, nameAt, false),
+            netName: nameUnicodeAt !== 0 ? stringIn(link, nameUnicodeAt, true)
+                : stringIn(link, nameAt, false),
             // ValidDevice and ValidNetType say whether the other two mean anything.
             deviceName: (linkFlags & 1) === 0 ? null : deviceUnicodeAt !== 0
-                ? stringAt(link, deviceUnicodeAt, true) : stringAt(link, deviceAt, false),
+                ? stringIn(link, deviceUnicodeAt, true) : stringIn(link, deviceAt, false),
             providerType: (linkFlags & 2) === 0 ? null : linkRead.u32(16),
         };
     }
@@ -856,7 +856,7 @@ function environmentText(block){
     }
     const wide = readUtf16Z(block, ENVIRONMENT_UNICODE) ?? '';
     return wide !== '' ? wide
-        : readAnsiZ(block, ENVIRONMENT_ANSI, ENVIRONMENT_UNICODE) ?? '';
+        : decodeAnsiZ(block, ENVIRONMENT_ANSI, ENVIRONMENT_UNICODE) ?? '';
 }
 
 /**

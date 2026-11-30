@@ -53,6 +53,7 @@ export function fakeContext(commandLine, answer = ()=>0){
             bytes.set((memory.get(at) ?? new Uint8Array(0)).subarray(0, length));
             return bytes;
         },
+        u32: at=>new DataView(context.read(at, 4).buffer).getUint32(0, true),
         write: (at, data)=>{
             memory.set(at, data.slice());
         },

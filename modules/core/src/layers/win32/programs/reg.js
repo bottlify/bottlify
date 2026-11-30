@@ -308,7 +308,6 @@ export async function runReg(context){
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>context.call('KERNEL32.dll', name, args);
     /** @param {number} at */
-    const dword = at=>new DataView(context.read(at, 4).buffer).getUint32(0, true);
     /** @param {string} text */
     const say = async text=>{
         const bytes = utf8.encode(text);
@@ -326,7 +325,7 @@ export async function runReg(context){
         {
             return false;
         }
-        return /^\s*y/i.test(utf8.decode(context.read(buffer, dword(read))));
+        return /^\s*y/i.test(utf8.decode(context.read(buffer, context.u32(read))));
     };
     /** @param {number} code */
     const failure = async code=>{
@@ -366,7 +365,7 @@ export async function runReg(context){
         const out = context.block(4);
         const code = await advapi('RegOpenKeyExW', [plan.root, context.wide(plan.path), 0,
             access | plan.view, out]);
-        return [code, code === ERROR_SUCCESS ? dword(out) : 0];
+        return [code, code === ERROR_SUCCESS ? context.u32(out) : 0];
     };
     /**
      * A value's type and bytes, by its name.
@@ -384,11 +383,11 @@ export async function runReg(context){
         {
             return { code, type: 0, bytes: new Uint8Array(0) };
         }
-        const size = dword(length);
+        const size = context.u32(length);
         const data = context.block(Math.max(size, 1));
         code = await advapi('RegQueryValueExW', [key, context.wide(name), 0, type, data,
             length]);
-        return { code, type: dword(type), bytes: context.read(data, dword(length)) };
+        return { code, type: context.u32(type), bytes: context.read(data, context.u32(length)) };
     };
     /**
      * Every value's name under a key, in the registry's order.
@@ -412,7 +411,7 @@ export async function runReg(context){
                 return names;
             }
             names.push(String.fromCharCode(...new Uint16Array(context.read(name,
-                dword(length) * 2).slice().buffer)));
+                context.u32(length) * 2).slice().buffer)));
         }
     };
     /**
@@ -433,7 +432,7 @@ export async function runReg(context){
                 return names;
             }
             names.push(String.fromCharCode(...new Uint16Array(context.read(name,
-                dword(length) * 2).slice().buffer)));
+                context.u32(length) * 2).slice().buffer)));
         }
     };
     /** @param {string} name @param {number} type @param {Uint8Array} bytes */
@@ -449,7 +448,7 @@ export async function runReg(context){
         {
             return failure(code);
         }
-        const key = dword(out);
+        const key = context.u32(out);
         try
         {
             const name = plan.value ?? (plan.data !== null ? '' : null);
@@ -582,8 +581,8 @@ export async function runReg(context){
                 if (await advapi('RegOpenKeyExW', [at, context.wide(sub), 0, KEY_READ | plan.view,
                     out]) === ERROR_SUCCESS)
                 {
-                    text += await listing(dword(out), `${name}\\${sub}`);
-                    await advapi('RegCloseKey', [dword(out)]);
+                    text += await listing(context.u32(out), `${name}\\${sub}`);
+                    await advapi('RegCloseKey', [context.u32(out)]);
                 }
             }
             return text;

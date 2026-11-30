@@ -334,7 +334,7 @@ const regionData = node=>{
     /** @type {number[]} */
     const body = [];
     /** @param {number} value */
-    const dword = value=>body.push(...new Uint8Array(Uint32Array.of(value >>> 0).buffer));
+    const pushDword = value=>body.push(...new Uint8Array(Uint32Array.of(value >>> 0).buffer));
     /** @param {number} value */
     const real = value=>body.push(...new Uint8Array(Float32Array.of(value).buffer));
     /** @param {Node} n */
@@ -342,20 +342,20 @@ const regionData = node=>{
         switch (n.type)
         {
             case 'rect':
-                dword(NODE_RECT);
+                pushDword(NODE_RECT);
                 n.rect.forEach(real);
                 break;
             case 'path': {
                 const bytes = pathBytes(n.path);
-                dword(NODE_PATH);
-                dword(bytes.length);
+                pushDword(NODE_PATH);
+                pushDword(bytes.length);
                 body.push(...bytes);
                 break;
             }
-            case 'empty': dword(NODE_EMPTY); break;
-            case 'infinite': dword(NODE_INFINITE); break;
+            case 'empty': pushDword(NODE_EMPTY); break;
+            case 'infinite': pushDword(NODE_INFINITE); break;
             default:
-                dword(n.mode);
+                pushDword(n.mode);
                 walk(n.left);
                 walk(n.right);
         }

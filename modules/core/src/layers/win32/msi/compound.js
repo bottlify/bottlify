@@ -100,10 +100,10 @@ const runsOf = chain=>{
 };
 
 /** @param {Uint8Array} bytes @param {number} at */
-const u32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16
+const field32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16
     | bytes[at + 3] << 24) >>> 0;
 /** @param {Uint8Array} bytes @param {number} at */
-const u16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
+const field16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
 
 /**
  * Opens a compound file over a byte source.
@@ -122,8 +122,9 @@ export async function openCompound(source){
     {
         throw new CompoundError('not a compound file');
     }
-    const sectorShift = u16(header, CFB_HEADER.sectorShift);
-    if ((sectorShift !== 9 && sectorShift !== 12) || u16(header, CFB_HEADER.miniSectorShift) !== 6)
+    const sectorShift = field16(header, CFB_HEADER.sectorShift);
+    if ((sectorShift !== 9 && sectorShift !== 12)
+        || field16(header, CFB_HEADER.miniSectorShift) !== 6)
     {
         throw new CompoundError('unknown sector sizes');
     }
@@ -164,7 +165,7 @@ export async function openCompound(source){
         const words = new Uint32Array(sectors.length * wordsPerSector);
         for (let index = 0; index < words.length; index++)
         {
-            words[index] = u32(bytes, index * 4);
+            words[index] = field32(bytes, index * 4);
         }
         return words;
     };
@@ -174,16 +175,16 @@ export async function openCompound(source){
 
     // The DIFAT: the header's 109 FAT sector numbers, then a chain of
     // sectors whose last word names the next.
-    const fatSectorCount = u32(header, CFB_HEADER.fatSectors);
+    const fatSectorCount = field32(header, CFB_HEADER.fatSectors);
     /** @type {number[]} */
     const fatSectors = [];
     for (let index = 0; index < HEADER_DIFAT_ENTRIES && fatSectors.length < fatSectorCount;
         index++)
     {
-        fatSectors.push(u32(header, CFB_HEADER.difat + index * 4));
+        fatSectors.push(field32(header, CFB_HEADER.difat + index * 4));
     }
-    let difat = u32(header, CFB_HEADER.difatStart);
-    const difatCount = u32(header, CFB_HEADER.difatSectors);
+    let difat = field32(header, CFB_HEADER.difatStart);
+    const difatCount = field32(header, CFB_HEADER.difatSectors);
     for (let seen = 0; seen < difatCount && fatSectors.length < fatSectorCount; seen++)
     {
         if (!valid(difat))
@@ -227,35 +228,35 @@ export async function openCompound(source){
         return chain;
     };
 
-    const directoryChain = chainOf(fat, u32(header, CFB_HEADER.directoryStart), sectorCount);
+    const directoryChain = chainOf(fat, field32(header, CFB_HEADER.directoryStart), sectorCount);
     const directory = await readRuns(runsOf(directoryChain), directoryChain.length * sectorSize);
     const entryCount = directory.length / DIRECTORY_ENTRY_SIZE;
 
     /** @param {number} index */
     const entryAt = index=>{
         const at = index * DIRECTORY_ENTRY_SIZE;
-        const nameBytes = u16(directory, at + CFB_ENTRY.nameLength);
+        const nameBytes = field16(directory, at + CFB_ENTRY.nameLength);
         const units = nameBytes >= 2 && nameBytes <= 64 && nameBytes % 2 === 0
             ? nameBytes / 2 - 1 : 0;
         let name = '';
         for (let unit = 0; unit < units; unit++)
         {
-            const code = u16(directory, at + CFB_ENTRY.name + unit * 2);
+            const code = field16(directory, at + CFB_ENTRY.name + unit * 2);
             if (code === 0)
             {
                 break;
             }
             name += String.fromCharCode(code);
         }
-        const high = sectorShift === 9 ? 0 : u32(directory, at + CFB_ENTRY.sizeHigh);
+        const high = sectorShift === 9 ? 0 : field32(directory, at + CFB_ENTRY.sizeHigh);
         return {
             name,
             type: directory[at + CFB_ENTRY.type],
-            left: u32(directory, at + CFB_ENTRY.left),
-            right: u32(directory, at + CFB_ENTRY.right),
-            child: u32(directory, at + CFB_ENTRY.child),
-            start: u32(directory, at + CFB_ENTRY.start),
-            size: u32(directory, at + CFB_ENTRY.size) + high * 0x1_0000_0000,
+            left: field32(directory, at + CFB_ENTRY.left),
+            right: field32(directory, at + CFB_ENTRY.right),
+            child: field32(directory, at + CFB_ENTRY.child),
+            start: field32(directory, at + CFB_ENTRY.start),
+            size: field32(directory, at + CFB_ENTRY.size) + high * 0x1_0000_0000,
             clsid: formatGuid(directory.subarray(at + CFB_ENTRY.clsid,
                 at + CFB_ENTRY.clsid + GUID_SIZE)),
             entry: directory.slice(at, at + DIRECTORY_ENTRY_SIZE),
@@ -323,9 +324,9 @@ export async function openCompound(source){
 
     // The mini stream: the root's own chain, cut into 64-byte sectors that a
     // mini FAT chains. Small, so read once, and only if anything lives there.
-    const cutoff = u32(header, CFB_HEADER.miniStreamCutoff);
-    const miniFatChain = u32(header, CFB_HEADER.miniFatStart) <= MAXREGSECT
-        ? chainOf(fat, u32(header, CFB_HEADER.miniFatStart), sectorCount) : [];
+    const cutoff = field32(header, CFB_HEADER.miniStreamCutoff);
+    const miniFatChain = field32(header, CFB_HEADER.miniFatStart) <= MAXREGSECT
+        ? chainOf(fat, field32(header, CFB_HEADER.miniFatStart), sectorCount) : [];
     const miniFat = miniFatChain.length > 0 ? await wordsOf(miniFatChain) : new Uint32Array(0);
     /** @type {Promise<Uint8Array> | null} */
     let miniStream = null;

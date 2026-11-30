@@ -66,7 +66,7 @@ async function installed(){
             fullPath: path=>path,
             reader: ()=>address=>((address >>> 0) === 0 ? null
                 : decodeAnsi(memory.subarray(address, memory.indexOf(0, address)))),
-            putString: (wide, text, buffer, size)=>{
+            answerString: (wide, text, buffer, size)=>{
                 const room = view.getUint32(size, true);
                 view.setUint32(size, text.length, true);
                 if (room <= text.length)

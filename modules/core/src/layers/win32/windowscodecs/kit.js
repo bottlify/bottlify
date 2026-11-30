@@ -155,7 +155,7 @@ export function createKit(host){
 
     const { guest } = host;
     /** A double passed by value: its two halves among the arguments. @param {number} lo @param {number} hi */
-    const f64 = (lo, hi)=>{
+    const doubleOf = (lo, hi)=>{
         const view = new DataView(new ArrayBuffer(8));
         view.setUint32(0, lo >>> 0, true);
         view.setUint32(4, hi >>> 0, true);
@@ -237,7 +237,7 @@ export function createKit(host){
     const definitionOf = object=>/** @type {import('../ole32/objects.js').ComClassDefinition} */ (
         definitions.get(object));
 
-    return { diverge, descriptors, make, definitionOf, hand, method, f64, rect, giveString };
+    return { diverge, descriptors, make, definitionOf, hand, method, doubleOf, rect, giveString };
 }
 
 /** @typedef {ReturnType<typeof createKit>} Kit */

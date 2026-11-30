@@ -10,7 +10,7 @@ import { createEmptyDatabase } from './database.js';
 import {
     ERROR_BAD_QUERY_SYNTAX, ERROR_FUNCTION_FAILED, ERROR_SUCCESS, MSIMODIFY, columnInfo, openView,
 } from './query.js';
-import { createRecord, getString } from './record.js';
+import { createRecord, fieldText } from './record.js';
 
 /** @param {import('./database.js').Database} db @param {string} text @param {any[]} [params] */
 const run = (db, text, params)=>{
@@ -128,7 +128,7 @@ test('a view\'s rows are changed through the view, by the modes MsiViewModify ta
     const fresh = createRecord(2);
     fresh.fields[1] = 2;
     assert.equal(view.modify(MSIMODIFY.SEEK, fresh), ERROR_SUCCESS);
-    assert.equal(getString(fresh, 2), 'Cindy');
+    assert.equal(fieldText(fresh, 2), 'Cindy');
     assert.equal(view.modify(MSIMODIFY.UPDATE, createRecord(2)), ERROR_FUNCTION_FAILED,
         'only a record the view fetched');
 

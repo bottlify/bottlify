@@ -22,7 +22,7 @@ import { NOTHING } from '../script/values.js';
 import { MSICONDITION } from './condition.js';
 import { INSTALLSTATE } from './session.js';
 import {
-    createRecord, fieldCount, getInteger, getString, isNull, setInteger, setString, dataSize,
+    createRecord, fieldCount, getInteger, fieldText, isNull, setInteger, setString, dataSize,
     clearRecord,
 } from './record.js';
 import { columnInfo, openView, ERROR_SUCCESS } from './query.js';
@@ -74,7 +74,7 @@ function recordObject(record, format){
         typeName: 'Record',
         members: {
             StringData: {
-                get: ([field])=>getString(record, integer(field)) ?? '',
+                get: ([field])=>fieldText(record, integer(field)) ?? '',
                 put: (value, [field])=>{
                     setString(record, integer(field), text(value));
                 },

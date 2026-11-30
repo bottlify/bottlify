@@ -64,7 +64,7 @@ export function createCodecs(host){
     const { guest } = host;
     const STATSTG = statstgLayout(guest.pointerSize);
     const kit = createKit(host);
-    const { make, hand, f64, rect, method, diverge } = kit;
+    const { make, hand, doubleOf, rect, method, diverge } = kit;
     const access = { guest, heap: host.heap, method };
     const thread = ()=>host.currentThread();
 
@@ -495,7 +495,7 @@ export function createCodecs(host){
                 return S_OK;
             },
             SetResolution: (object, [xl, xh, yl, yh])=>{
-                state.dpi = [f64(xl, xh), f64(yl, yh)];
+                state.dpi = [doubleOf(xl, xh), doubleOf(yl, yh)];
                 return S_OK;
             },
         }, state, { destroy: ()=>{

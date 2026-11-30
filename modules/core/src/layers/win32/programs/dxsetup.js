@@ -70,8 +70,6 @@ const wideText = bytes=>{
 export async function runDxsetup(context){
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>context.call('KERNEL32.dll', name, args);
-    const u32 = (/** @type {number} */ at)=>new DataView(context.read(at, 4).buffer)
-        .getUint32(0, true);
 
     const modulePath = context.block(MAX_PATH * 2);
     const length = await kernel32('GetModuleFileNameW', [0, modulePath, MAX_PATH]);
@@ -121,7 +119,7 @@ export async function runDxsetup(context){
             PAGE_READWRITE]);
         if (await kernel32('ReadFile', [file, buffer, size, done, 0]))
         {
-            cabinets.push(context.read(buffer, u32(done)));
+            cabinets.push(context.read(buffer, context.u32(done)));
         }
         else
         {
@@ -150,7 +148,7 @@ export async function runDxsetup(context){
             PAGE_READWRITE]);
         context.write(buffer, bytes);
         if (!await kernel32('WriteFile', [file, buffer, bytes.length, done, 0])
-            || u32(done) !== bytes.length)
+            || context.u32(done) !== bytes.length)
         {
             answer = DSETUPERR_NOCOPY;
         }

@@ -17,6 +17,7 @@
  * that asks for one has that said once and the rest of it installed.
  */
 
+import { dwordBytes } from '../shlwapi/text.js';
 import { INSTALLSTATE, normalize } from './session.js';
 import {
     HKEY_LOCAL_MACHINE, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
@@ -36,9 +37,6 @@ const COMPONENTS_KEY = 'Software\\Classes\\Installer\\Components';
 
 /** @param {string} text */
 const sz = text=>encodeAnsi(`${text}\0`);
-/** @param {number} value */
-const dword = value=>new Uint8Array(Uint32Array.of(value >>> 0).buffer);
-
 /** @param {Engine} engine */
 const machineRoot = engine=>engine.host.hive.root(HKEY_LOCAL_MACHINE);
 
@@ -321,9 +319,9 @@ async function installServices(engine){
         const argumentsText = text(10);
         await schedule(engine, 'InstallServices', async()=>{
             const key = host.hive.create(machineRoot(engine), `${SERVICES_KEY}\\${name}`).key;
-            host.hive.setValue(key, 'Type', REG_DWORD, dword(Number(row[3] ?? 0x10)));
-            host.hive.setValue(key, 'Start', REG_DWORD, dword(Number(row[4] ?? 3)));
-            host.hive.setValue(key, 'ErrorControl', REG_DWORD, dword(Number(row[5] ?? 1)));
+            host.hive.setValue(key, 'Type', REG_DWORD, dwordBytes(Number(row[3] ?? 0x10)));
+            host.hive.setValue(key, 'Start', REG_DWORD, dwordBytes(Number(row[4] ?? 3)));
+            host.hive.setValue(key, 'ErrorControl', REG_DWORD, dwordBytes(Number(row[5] ?? 1)));
             if (keyFile)
             {
                 host.hive.setValue(key, 'ImagePath', REG_EXPAND_SZ, sz(argumentsText === ''

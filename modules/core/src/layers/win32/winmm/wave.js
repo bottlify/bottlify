@@ -47,14 +47,14 @@ const ADAPTATION = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 
 const MIN_DELTA = 16;
 
 /** @param {Uint8Array} bytes @param {number} at */
-const u32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8
+const field32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8
     | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
 
 /** @param {Uint8Array} bytes @param {number} at */
-const u16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
+const field16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
 
 /** @param {Uint8Array} bytes @param {number} at */
-const i16 = (bytes, at)=>(u16(bytes, at) << 16) >> 16;
+const fieldS16 = (bytes, at)=>(field16(bytes, at) << 16) >> 16;
 
 /**
  * @typedef {Object} WaveFormat
@@ -74,9 +74,9 @@ const i16 = (bytes, at)=>(u16(bytes, at) << 16) >> 16;
  * @returns {number}
  */
 function formatTag(fmt){
-    const tag = u16(fmt, FORMAT.wFormatTag);
+    const tag = field16(fmt, FORMAT.wFormatTag);
     const pcm = tag === WAVE_FORMAT_EXTENSIBLE && fmt.length >= FORMAT.extensibleSize
-        && u32(fmt, FORMAT.SubFormat) === WAVE_FORMAT_PCM
+        && field32(fmt, FORMAT.SubFormat) === WAVE_FORMAT_PCM
         && SUBTYPE_TAIL.every((byte, at)=>fmt[FORMAT.SubFormat + 4 + at] === byte);
     return pcm ? WAVE_FORMAT_PCM : tag;
 }
@@ -97,7 +97,7 @@ export function parseWave(bytes){
     let data = null;
     for (let at = 12; at + 8 <= bytes.length;)
     {
-        const size = u32(bytes, at + 4);
+        const size = field32(bytes, at + 4);
         const body = bytes.subarray(at + 8, Math.min(bytes.length, at + 8 + size));
         if (tag(at) === 'fmt ' && body.length >= FORMAT.size)
         {
@@ -115,9 +115,9 @@ export function parseWave(bytes){
         return null;
     }
     const format = {
-        sampleRate: u32(fmt, FORMAT.nSamplesPerSec),
-        channels: u16(fmt, FORMAT.nChannels),
-        bitsPerSample: u16(fmt, FORMAT.wBitsPerSample),
+        sampleRate: field32(fmt, FORMAT.nSamplesPerSec),
+        channels: field16(fmt, FORMAT.nChannels),
+        bitsPerSample: field16(fmt, FORMAT.wBitsPerSample),
     };
     if (!(format.sampleRate > 0) || !(format.channels > 0))
     {
@@ -150,14 +150,15 @@ export function parseWave(bytes){
  * @returns {Uint8Array}
  */
 export function decodeAdpcm(fmt, data){
-    const channels = u16(fmt, FORMAT.nChannels);
-    const blockAlign = u16(fmt, FORMAT.nBlockAlign);
-    const samplesPerBlock = u16(fmt, FORMAT.wSamplesPerBlock);
-    const coefficientCount = u16(fmt, FORMAT.wNumCoef);
+    const channels = field16(fmt, FORMAT.nChannels);
+    const blockAlign = field16(fmt, FORMAT.nBlockAlign);
+    const samplesPerBlock = field16(fmt, FORMAT.wSamplesPerBlock);
+    const coefficientCount = field16(fmt, FORMAT.wNumCoef);
     const coefficients = [];
     for (let i = 0; i < coefficientCount && FORMAT.aCoef + i * 4 + 4 <= fmt.length; i++)
     {
-        coefficients.push([i16(fmt, FORMAT.aCoef + i * 4), i16(fmt, FORMAT.aCoef + i * 4 + 2)]);
+        const at = FORMAT.aCoef + i * 4;
+        coefficients.push([fieldS16(fmt, at), fieldS16(fmt, at + 2)]);
     }
     const headerSize = 7 * channels;
     if (channels < 1 || channels > 2 || blockAlign <= headerSize || samplesPerBlock < 2
@@ -179,9 +180,9 @@ export function decodeAdpcm(fmt, data){
             state.push({
                 coef1: chosen[0],
                 coef2: chosen[1],
-                delta: i16(data, base + channels + channel * 2),
-                sample1: i16(data, base + channels * 3 + channel * 2),
-                sample2: i16(data, base + channels * 5 + channel * 2),
+                delta: fieldS16(data, base + channels + channel * 2),
+                sample1: fieldS16(data, base + channels * 3 + channel * 2),
+                sample2: fieldS16(data, base + channels * 5 + channel * 2),
             });
         }
         for (const one of state)

@@ -297,10 +297,6 @@ export function listProcesses(kernel, self){
     ];
 }
 
-/** @param {Uint8Array} bytes @param {number} at */
-const readU32 = (bytes, at)=>
-    (bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
-
 /**
  * Builds the function table: name -> { argBytes, handler }.
  *
@@ -355,7 +351,7 @@ export function createThreadingFunctions(host){
             host.setLastError(ERROR_NO_MORE_FILES);
             return 0;
         }
-        if (readU32(guest.snapshot(wholeAddress(entry), 4), 0) < size)
+        if (guest.u32(wholeAddress(entry)) < size)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
@@ -422,7 +418,7 @@ export function createThreadingFunctions(host){
         }
         const unit = wide ? 2 : 1;
         const size = MODULEENTRY32.szModule + (MODULEENTRY32.NAME + MAX_PATH) * unit;
-        if (readU32(guest.snapshot(wholeAddress(entry), 4), 0) < size)
+        if (guest.u32(wholeAddress(entry)) < size)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;

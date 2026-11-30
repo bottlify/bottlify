@@ -789,7 +789,7 @@ const sz = text=>{
 };
 
 /** @param {number} value @returns {Uint8Array} a little-endian DWORD */
-const dword = value=>{
+const dwordBytes = value=>{
     const bytes = new Uint8Array(4);
     new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
     return bytes;
@@ -1010,7 +1010,7 @@ export function createHive(
                 {
                     node.values.set(foldName(name), { furnished: true,
                         ...typeof value === 'number'
-                            ? { name, type: REG_DWORD, data: dword(value) }
+                            ? { name, type: REG_DWORD, data: dwordBytes(value) }
                             : value instanceof Uint8Array
                                 ? { name, type: REG_BINARY, data: value }
                                 : { name, type: REG_SZ, data: sz(value) } });

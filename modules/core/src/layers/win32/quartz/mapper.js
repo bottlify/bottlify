@@ -444,9 +444,9 @@ export function createFilterMapper(host, store, devices){
             {
                 return E_POINTER;
             }
-            const word = (/** @type {number} */ offset)=>(offset + 4 <= (bytes >>> 0)
+            const dataDword = (/** @type {number} */ offset)=>(offset + 4 <= (bytes >>> 0)
                 ? guest.u32(data + offset) : 0);
-            if (word(0) !== 2 || (bytes >>> 0) < 16)
+            if (dataDword(0) !== 2 || (bytes >>> 0) < 16)
             {
                 return E_INVALIDARG;
             }
@@ -455,16 +455,16 @@ export function createFilterMapper(host, store, devices){
             /** @type {{ flags: number, instances: number, types: [string, string][] }[]} */
             const pins = [];
             let at = 16;
-            for (let pin = 0; pin < word(8); pin++)
+            for (let pin = 0; pin < dataDword(8); pin++)
             {
-                const typeCount = word(at + 12);
-                const mediums = word(at + 16);
-                const entry = { flags: word(at + 4), instances: word(at + 8),
+                const typeCount = dataDword(at + 12);
+                const mediums = dataDword(at + 16);
+                const entry = { flags: dataDword(at + 4), instances: dataDword(at + 8),
                     /** @type {[string, string][]} */ types: [] };
                 at += 24;
                 for (let type = 0; type < typeCount; type++)
                 {
-                    entry.types.push([guid(word(at + 8)), guid(word(at + 12))]);
+                    entry.types.push([guid(dataDword(at + 8)), guid(dataDword(at + 12))]);
                     at += 16;
                 }
                 // A medium is a GUID and two words, by offset.
@@ -482,7 +482,7 @@ export function createFilterMapper(host, store, devices){
             const view = new DataView(block.buffer);
             const base = host.allocate(size);
             view.setUint32(REGFILTER2.VERSION, 2, true);
-            view.setUint32(REGFILTER2.MERIT, word(4), true);
+            view.setUint32(REGFILTER2.MERIT, dataDword(4), true);
             view.setUint32(REGFILTER2.PINS, pins.length, true);
             view.setUint32(REGFILTER2.PIN_ARRAY, base + pinsAt, true);
             let type = 0;

@@ -23,6 +23,7 @@
  * thiscall (MSVC), laid out in the Steamworks SDK headers' order (objects.js).
  */
 
+import { dwordBytes } from '../shlwapi/text.js';
 import { createSteamObjects } from './objects.js';
 import { struct } from '../../../system/layout.js';
 import { utf8 } from '../../../system/text.js';
@@ -127,7 +128,7 @@ export function createSteamclientFunctions(host){
     const { account, guest } = host;
     const writeDword = guest.set32;
     /** @param {number} address @param {string} text @param {number} room  Bytes, the NUL among them. */
-    const writeString = (address, text, room)=>{
+    const giveUtf8 = (address, text, room)=>{
         if (!address || room <= 0)
         {
             return;
@@ -352,7 +353,7 @@ export function createSteamclientFunctions(host){
         BIsBehindNAT: ()=>0,
         UserHasLicenseForApp: ([, , app])=>(owns(app) ? HAS_LICENSE : DOES_NOT_HAVE_LICENSE),
         GetUserDataFolder: ([buffer, size])=>{
-            writeString(buffer, `C:\\Program Files (x86)\\Steam\\userdata\\${
+            giveUtf8(buffer, `C:\\Program Files (x86)\\Steam\\userdata\\${
                 Number(steamId & 0xffffffffn)}\\${appId()}\\local`, size | 0);
             return 1;
         },
@@ -760,8 +761,6 @@ export function announceSteamClient(hive, { pid, account }){
     // The hive keeps a string narrow, as RegSetValueExA hands it over.
     /** @param {string} text */
     const sz = text=>Uint8Array.from([...text, '\0'], character=>character.charCodeAt(0) & 0xff);
-    /** @param {number} value */
-    const dword = value=>new Uint8Array(Uint32Array.of(value >>> 0).buffer);
     const user = hive.root(HKEY_CURRENT_USER);
     const { key: steam } = hive.create(user, 'Software\\Valve\\Steam');
     // Written as Steam writes them: forward slashes, lower case.
@@ -770,9 +769,9 @@ export function announceSteamClient(hive, { pid, account }){
     hive.setValue(steam, 'SteamExe', REG_SZ, sz(slashed(`${STEAM_PATH}\\steam.exe`)));
     hive.setValue(steam, 'Language', REG_SZ, sz(account.language ?? 'english'));
     const { key: active } = hive.create(user, 'Software\\Valve\\Steam\\ActiveProcess');
-    hive.setValue(active, 'pid', REG_DWORD, dword(pid));
+    hive.setValue(active, 'pid', REG_DWORD, dwordBytes(pid));
     hive.setValue(active, 'SteamClientDll', REG_SZ, sz(`${STEAM_PATH}\\${steamClientDll(4)}`));
     hive.setValue(active, 'SteamClientDll64', REG_SZ, sz(`${STEAM_PATH}\\${steamClientDll(8)}`));
     hive.setValue(active, 'ActiveUser', REG_DWORD,
-        dword(Number(BigInt(account.steamId) & 0xffffffffn)));
+        dwordBytes(Number(BigInt(account.steamId) & 0xffffffffn)));
 }

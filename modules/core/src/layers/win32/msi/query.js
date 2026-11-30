@@ -21,7 +21,7 @@
 import { MSITYPE, isBinaryType, isKey, isStringType } from './database.js';
 import { SqlError, parseStatement } from './sql.js';
 import {
-    MSI_NULL_INTEGER, createRecord, getInteger, getString, isNull,
+    MSI_NULL_INTEGER, createRecord, getInteger, fieldText, isNull,
 } from './record.js';
 
 export const ERROR_SUCCESS = 0;
@@ -142,7 +142,7 @@ function storedValue(column, record, index){
     }
     if (isStringType(column.type))
     {
-        return getString(record, index);
+        return fieldText(record, index);
     }
     const value = getInteger(record, index);
     return value === MSI_NULL_INTEGER ? undefined : value;
@@ -422,7 +422,7 @@ function compileWhere(expression, resolve){
                     }
                     if (stringy)
                     {
-                        return getString(params, slot) || null;
+                        return fieldText(params, slot) || null;
                     }
                     const value = getInteger(params, slot);
                     return value === MSI_NULL_INTEGER ? null : value;
@@ -842,7 +842,7 @@ function constantValue(column, constant, params, cursor){
         }
         if (isStringType(column.type))
         {
-            return getString(params, slot) || null;
+            return fieldText(params, slot) || null;
         }
         if (isBinaryType(column.type))
         {

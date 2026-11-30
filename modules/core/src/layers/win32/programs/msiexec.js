@@ -431,6 +431,8 @@ export function parseMsiexec(line){
  * @property {(text: string) => number} ansi  The same, in the ANSI code page.
  * @property {(address: number, length: number) => Uint8Array} read
  *     A copy of guest memory: what a call the program made wrote there.
+ * @property {(address: number) => number} u32  A DWORD of guest memory: what a call
+ *     the program made wrote there.
  * @property {(address: number, data: Uint8Array) => void} write
  *     Bytes into guest memory the program holds - a buffer it allocated.
  * @property {(size: number) => number} block

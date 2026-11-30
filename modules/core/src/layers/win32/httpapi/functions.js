@@ -77,8 +77,6 @@ export function createHttpapiFunctions(host){
     const { guest } = host;
     const SET = URLACL_SET.at(guest.pointerSize);
     const QUERY = URLACL_QUERY.at(guest.pointerSize);
-    /** @param {number} pointer */
-    const wide = pointer=>guest.optionalText(pointer, true, MAX_TEXT_BYTES);
 
     /** The stores this machine takes and keeps nowhere, each said once. */
     const said = new Set();
@@ -111,9 +109,10 @@ export function createHttpapiFunctions(host){
         {
             return null;
         }
-        const url = wide(guest.ptr(record + SET.pUrlPrefix));
+        const url = guest.optionalText(guest.ptr(record + SET.pUrlPrefix), true, MAX_TEXT_BYTES);
         return url === null || url === '' ? null
-            : { url, sddl: wide(guest.ptr(record + SET.pStringSecurityDescriptor)) };
+            : { url, sddl: guest.optionalText(
+                guest.ptr(record + SET.pStringSecurityDescriptor), true, MAX_TEXT_BYTES) };
     };
 
     return {
@@ -248,7 +247,8 @@ export function createHttpapiFunctions(host){
                 let found;
                 if (type === QUERY_EXACT)
                 {
-                    const url = wide(guest.ptr(input + QUERY.pUrlPrefix));
+                    const url = guest.optionalText(
+                        guest.ptr(input + QUERY.pUrlPrefix), true, MAX_TEXT_BYTES);
                     if (!url)
                     {
                         return ERROR_INVALID_PARAMETER;

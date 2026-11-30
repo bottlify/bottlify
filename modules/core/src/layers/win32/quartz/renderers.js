@@ -218,14 +218,12 @@ export function createRenderers(base, host, passThru){
     };
 
     /** @param {number} out @param {number} value */
-    const writeLong = (out, value)=>{
+    const answerLong = (out, value)=>{
         if ((out >>> 0) === 0)
         {
             return E_POINTER;
         }
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setInt32(0, value | 0, true);
-        guest.setBytes(out, bytes);
+        guest.set32(out, value >>> 0);
         return S_OK;
     };
 
@@ -244,12 +242,12 @@ export function createRenderers(base, host, passThru){
         ...spec.video ? [describe(IID_IQUAL_PROP, IQUAL_PROP_SLOTS, {
             // Every sample is drawn as it comes, so none is dropped and none
             // is late: the counts are the frames drawn and zeros.
-            get_FramesDroppedInRenderer: (_f, [out])=>writeLong(out, 0),
-            get_FramesDrawn: (_f, [out])=>writeLong(out, stateOf(filter).drawn),
-            get_AvgFrameRate: (_f, [out])=>writeLong(out, 0),
-            get_Jitter: (_f, [out])=>writeLong(out, 0),
-            get_AvgSyncOffset: (_f, [out])=>writeLong(out, 0),
-            get_DevSyncOffset: (_f, [out])=>writeLong(out, 0),
+            get_FramesDroppedInRenderer: (_f, [out])=>answerLong(out, 0),
+            get_FramesDrawn: (_f, [out])=>answerLong(out, stateOf(filter).drawn),
+            get_AvgFrameRate: (_f, [out])=>answerLong(out, 0),
+            get_Jitter: (_f, [out])=>answerLong(out, 0),
+            get_AvgSyncOffset: (_f, [out])=>answerLong(out, 0),
+            get_DevSyncOffset: (_f, [out])=>answerLong(out, 0),
         })] : [],
         ...spec.clock ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
             Object.fromEntries(IREFERENCE_CLOCK_SLOTS.map(([name], index)=>[name,

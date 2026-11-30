@@ -216,11 +216,11 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         }
         const L = IMAGE_LOAD_INFO.at(guest.pointerSize);
         /** @param {number} field */
-        const u32 = field=>guest.u32(at + field);
-        return { info: { width: u32(L.Width), height: u32(L.Height), depth: u32(L.Depth),
-            firstMip: u32(L.FirstMipLevel), mips: u32(L.MipLevels), usage: u32(L.Usage),
-            bind: u32(L.BindFlags), cpu: u32(L.CpuAccessFlags), misc: u32(L.MiscFlags),
-            format: u32(L.Format), filter: u32(L.Filter), mipFilter: u32(L.MipFilter) },
+        const at32 = field=>guest.u32(at + field);
+        return { info: { width: at32(L.Width), height: at32(L.Height), depth: at32(L.Depth),
+            firstMip: at32(L.FirstMipLevel), mips: at32(L.MipLevels), usage: at32(L.Usage),
+            bind: at32(L.BindFlags), cpu: at32(L.CpuAccessFlags), misc: at32(L.MiscFlags),
+            format: at32(L.Format), filter: at32(L.Filter), mipFilter: at32(L.MipFilter) },
         srcInfo: guest.ptr(at + L.pSrcInfo) };
     };
 

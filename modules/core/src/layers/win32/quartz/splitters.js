@@ -864,12 +864,6 @@ export function createParsers(base, host){
         view.setUint32(4, high >>> 0, true);
         return view.getFloat64(0, true);
     };
-    /** @param {number} address @param {number} value */
-    const writeDouble = (address, value)=>{
-        const view = new DataView(new ArrayBuffer(8));
-        view.setFloat64(0, value, true);
-        guest.setBytes(address, new Uint8Array(view.buffer));
-    };
 
     /**
      * IMediaPosition on a parser's output pins: the same position as its
@@ -885,7 +879,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            writeDouble(out >>> 0, value);
+            guest.setF64(out >>> 0, value);
             return S_OK;
         };
         /** @param {number} out @param {number} value */

@@ -13,7 +13,7 @@
 
 import {
     childrenOf, context, contents, DerError, encoding, expect, readBitString, readBoolean,
-    readInteger, readNode, readOid, readString, readTime, readUnsigned, TAG,
+    readInteger, readNode, readOid, derString, readTime, readUnsigned, TAG,
 } from './der.js';
 import { beToBigInt } from './rsa.js';
 import { OID, verifySigned } from './signature.js';
@@ -94,7 +94,7 @@ function describeName(name){
         for (const pair of childrenOf(set))
         {
             const [type, value] = childrenOf(pair);
-            const text = readString(value);
+            const text = derString(value);
             values.push(text);
             if (readOid(type) === COMMON_NAME)
             {
@@ -119,7 +119,7 @@ function commonNameOf(name){
             const [type, value] = childrenOf(pair);
             if (readOid(type) === '2.5.4.3')
             {
-                common = readString(value);
+                common = derString(value);
             }
         }
     }
@@ -187,7 +187,7 @@ export function readName(encoded){
     return childrenOf(expect(readNode(encoded), TAG.SEQUENCE, 'a Name')).map(set=>
         childrenOf(expect(set, TAG.SET, 'an RDN')).map(pair=>{
             const [type, value] = childrenOf(expect(pair, TAG.SEQUENCE, 'an attribute'));
-            return { oid: readOid(type), tag: value.tag, value: readString(value),
+            return { oid: readOid(type), tag: value.tag, value: derString(value),
                 raw: contents(value) };
         }));
 }

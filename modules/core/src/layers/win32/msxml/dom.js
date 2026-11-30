@@ -251,14 +251,14 @@ export function registerMsxmlClasses(host){
     const V = VARIANT.at(guest.pointerSize);
     const SA = safeArrayLayout(guest.pointerSize);
     /** A LONG, UINT or VARIANT_BOOL's out, nothing for NULL. @param {number} out @param {number} value */
-    const writeU32 = (out, value)=>{
+    const answerLong = (out, value)=>{
         if (out)
         {
             guest.set32(out, value);
         }
     };
     /** An interface's or a BSTR's out, at the pointer's width. @param {number} out @param {number} pointer */
-    const writePtr = (out, pointer)=>{
+    const answerPtr = (out, pointer)=>{
         if (out)
         {
             guest.setPtr(out, pointer);
@@ -291,7 +291,7 @@ export function registerMsxmlClasses(host){
             return E_INVALIDARG;
         }
         const bstr = allocateBstr(text);
-        writePtr(out, bstr);
+        answerPtr(out, bstr);
         return bstr === 0 ? E_OUTOFMEMORY : S_OK;
     };
     /**
@@ -443,11 +443,11 @@ export function registerMsxmlClasses(host){
         }
         if (!node)
         {
-            writePtr(out, 0);
+            answerPtr(out, 0);
             return S_FALSE;
         }
         const pointer = pointerOf(node, iid);
-        writePtr(out, pointer);
+        answerPtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
     /**
@@ -562,7 +562,7 @@ export function registerMsxmlClasses(host){
         const handlers = {
             get_item: (/** @type {number[]} */ [index, out])=>answerNode(out, nodes()[index | 0]),
             get_length: (/** @type {number[]} */ [out])=>{
-                writeU32(out, nodes().length);
+                answerLong(out, nodes().length);
                 return S_OK;
             },
             nextNode: (/** @type {number[]} */ [out])=>answerNode(out, nodes()[cursor++]),
@@ -586,7 +586,7 @@ export function registerMsxmlClasses(host){
             return E_INVALIDARG;
         }
         const pointer = host.vtables.publish(makeList(nodes), IID.NODE_LIST);
-        writePtr(out, pointer);
+        answerPtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -624,7 +624,7 @@ export function registerMsxmlClasses(host){
             get_item: (/** @type {number[]} */ [index, out])=>
                 answerNode(out, element.attributes[index | 0]),
             get_length: (/** @type {number[]} */ [out])=>{
-                writeU32(out, element.attributes.length);
+                answerLong(out, element.attributes.length);
                 return S_OK;
             },
             getQualifiedItem: (/** @type {number[]} */ [name, uri, out])=>{
@@ -651,7 +651,7 @@ export function registerMsxmlClasses(host){
 
     const dispatchHandlers = {
         GetTypeInfoCount: (/** @type {number[]} */ [out])=>{
-            writeU32(out, 0);
+            answerLong(out, 0);
             return S_OK;
         },
     };
@@ -675,7 +675,7 @@ export function registerMsxmlClasses(host){
                 return S_OK;
             },
             get_nodeType: ([out])=>{
-                writeU32(out, node.type);
+                answerLong(out, node.type);
                 return S_OK;
             },
             get_parentNode: ([out])=>answerNode(out, node.type === NODE.ATTRIBUTE ? null
@@ -697,11 +697,11 @@ export function registerMsxmlClasses(host){
             get_attributes: ([out])=>{
                 if (node.type !== NODE.ELEMENT)
                 {
-                    writePtr(out, 0);
+                    answerPtr(out, 0);
                     return S_FALSE;
                 }
                 const pointer = host.vtables.publish(makeMap(node), IID.NAMED_NODE_MAP);
-                writePtr(out, pointer);
+                answerPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },
             insertBefore: ([child, ...rest])=>{
@@ -754,7 +754,7 @@ export function registerMsxmlClasses(host){
             get_ownerDocument: ([out])=>{
                 if (node.type === NODE.DOCUMENT)
                 {
-                    writePtr(out, 0);
+                    answerPtr(out, 0);
                     return S_FALSE;
                 }
                 const owner = ownerOf(node);
@@ -815,7 +815,7 @@ export function registerMsxmlClasses(host){
                         throw e;
                     }
                     diverge('IXMLDOMNode::selectNodes', e.message);
-                    writePtr(out, 0);
+                    answerPtr(out, 0);
                     return E_FAIL;
                 }
             },
@@ -830,7 +830,7 @@ export function registerMsxmlClasses(host){
                         throw e;
                     }
                     diverge('IXMLDOMNode::selectSingleNode', e.message);
-                    writePtr(out, 0);
+                    answerPtr(out, 0);
                     return E_FAIL;
                 }
             },
@@ -849,7 +849,7 @@ export function registerMsxmlClasses(host){
 
     /** @param {number} out @param {number} pointer */
     const answerPointer = (out, pointer)=>{
-        writePtr(out, pointer);
+        answerPtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -983,7 +983,7 @@ export function registerMsxmlClasses(host){
             return S_OK;
         },
         get_length: (/** @type {number[]} */ [out])=>{
-            writeU32(out, node.value.length);
+            answerLong(out, node.value.length);
             return S_OK;
         },
         substringData: (/** @type {number[]} */ [offset, count, out])=>(offset >>> 0) > node.value.length
@@ -1073,22 +1073,22 @@ export function registerMsxmlClasses(host){
         const error = { ...state.error };
         const handlers = {
             get_errorCode: (/** @type {number[]} */ [out])=>{
-                writeU32(out, error.code);
+                answerLong(out, error.code);
                 return error.code === 0 ? S_FALSE : S_OK;
             },
             get_url: (/** @type {number[]} */ [out])=>answerString(out, error.url),
             get_reason: (/** @type {number[]} */ [out])=>answerString(out, error.reason),
             get_srcText: (/** @type {number[]} */ [out])=>answerString(out, error.source),
             get_line: (/** @type {number[]} */ [out])=>{
-                writeU32(out, error.line);
+                answerLong(out, error.line);
                 return S_OK;
             },
             get_linepos: (/** @type {number[]} */ [out])=>{
-                writeU32(out, error.column);
+                answerLong(out, error.column);
                 return S_OK;
             },
             get_filepos: (/** @type {number[]} */ [out])=>{
-                writeU32(out, error.at);
+                answerLong(out, error.at);
                 return S_OK;
             },
         };
@@ -1211,7 +1211,7 @@ export function registerMsxmlClasses(host){
                 return loaded(out, parseInto(state, decodeDocument(bytes), path));
             },
             get_readyState: (/** @type {number[]} */ [out])=>{
-                writeU32(out, 4);
+                answerLong(out, 4);
                 return S_OK;
             },
             get_parseError: (/** @type {number[]} */ [out])=>{
@@ -1221,7 +1221,7 @@ export function registerMsxmlClasses(host){
             get_url: (/** @type {number[]} */ [out])=>{
                 if (!state.url)
                 {
-                    writePtr(out, 0);
+                    answerPtr(out, 0);
                     return S_FALSE;
                 }
                 return answerString(out, state.url);

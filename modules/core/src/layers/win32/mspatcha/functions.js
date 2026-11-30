@@ -364,9 +364,9 @@ export function createMspatchaFunctions(host){
     };
 
     /** @param {number} address */
-    const ansi = address=>guest.cstr(address, MAX_NAME);
+    const nameA = address=>guest.cstr(address, MAX_NAME);
     /** @param {number} address */
-    const wide = address=>guest.wstr(address, MAX_NAME * 2);
+    const nameW = address=>guest.wstr(address, MAX_NAME * 2);
 
     /**
      * ApplyPatchToFileByBuffers and its test: the patch and the old file in
@@ -440,13 +440,13 @@ export function createMspatchaFunctions(host){
         ApplyPatchToFileA: {
             argBytes: 16,
             /** @param {number[]} args */
-            handler: args=>byName('ApplyPatchToFileA', ansi, [...args, 0, 0], false),
+            handler: args=>byName('ApplyPatchToFileA', nameA, [...args, 0, 0], false),
         },
         /** BOOL ApplyPatchToFileW(LPCWSTR, LPCWSTR, LPCWSTR, ULONG) */
         ApplyPatchToFileW: {
             argBytes: 16,
             /** @param {number[]} args */
-            handler: args=>byName('ApplyPatchToFileW', wide, [...args, 0, 0], false),
+            handler: args=>byName('ApplyPatchToFileW', nameW, [...args, 0, 0], false),
         },
         /**
          * BOOL ApplyPatchToFileExA(LPCSTR, LPCSTR, LPCSTR, ULONG,
@@ -455,13 +455,13 @@ export function createMspatchaFunctions(host){
         ApplyPatchToFileExA: {
             argBytes: 24,
             /** @param {number[]} args */
-            handler: args=>byName('ApplyPatchToFileExA', ansi, args, false),
+            handler: args=>byName('ApplyPatchToFileExA', nameA, args, false),
         },
         /** BOOL ApplyPatchToFileExW(...) */
         ApplyPatchToFileExW: {
             argBytes: 24,
             /** @param {number[]} args */
-            handler: args=>byName('ApplyPatchToFileExW', wide, args, false),
+            handler: args=>byName('ApplyPatchToFileExW', nameW, args, false),
         },
         /** BOOL ApplyPatchToFileByHandles(HANDLE, HANDLE, HANDLE, ULONG) */
         ApplyPatchToFileByHandles: {
@@ -492,14 +492,14 @@ export function createMspatchaFunctions(host){
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([patch, old, flags])=>
-                byName('TestApplyPatchToFileA', ansi, [patch, old, 0, flags, 0, 0], true),
+                byName('TestApplyPatchToFileA', nameA, [patch, old, 0, flags, 0, 0], true),
         },
         /** BOOL TestApplyPatchToFileW(LPCWSTR, LPCWSTR, ULONG) */
         TestApplyPatchToFileW: {
             argBytes: 12,
             /** @param {number[]} args */
             handler: ([patch, old, flags])=>
-                byName('TestApplyPatchToFileW', wide, [patch, old, 0, flags, 0, 0], true),
+                byName('TestApplyPatchToFileW', nameW, [patch, old, 0, flags, 0, 0], true),
         },
         /** BOOL TestApplyPatchToFileByHandles(HANDLE, HANDLE, ULONG) */
         TestApplyPatchToFileByHandles: {
@@ -523,13 +523,13 @@ export function createMspatchaFunctions(host){
         GetFilePatchSignatureA: {
             argBytes: 36,
             /** @param {number[]} args */
-            handler: args=>signByName('GetFilePatchSignatureA', ansi, args, false),
+            handler: args=>signByName('GetFilePatchSignatureA', nameA, args, false),
         },
         /** BOOL GetFilePatchSignatureW(LPCWSTR, ..., LPWSTR) */
         GetFilePatchSignatureW: {
             argBytes: 36,
             /** @param {number[]} args */
-            handler: args=>signByName('GetFilePatchSignatureW', wide, args, true),
+            handler: args=>signByName('GetFilePatchSignatureW', nameW, args, true),
         },
         /** BOOL GetFilePatchSignatureByHandle(HANDLE, ULONG, PVOID, ..., LPSTR) */
         GetFilePatchSignatureByHandle: {

@@ -16,6 +16,7 @@
  * per-machine installation, as an administrator's is.
  */
 
+import { dwordBytes } from '../shlwapi/text.js';
 import {
     HKEY_LOCAL_MACHINE, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
 } from '../advapi32/registry.js';
@@ -81,9 +82,6 @@ function unsquashGuid(squashed){
 
 /** A string as the hive keeps one: in the ANSI page, with its terminator. @param {string} text */
 const sz = text=>encodeAnsi(`${text}\0`);
-/** @param {number} value */
-const dword = value=>new Uint8Array(Uint32Array.of(value >>> 0).buffer);
-
 /**
  * Text of a registry value: a string as the hive keeps it, a number as its
  * digits.
@@ -214,9 +212,9 @@ export function createRegistration(hive){
         hive.setValue(advertised, 'ProductName', REG_SZ, sz(product.name));
         hive.setValue(advertised, 'PackageCode', REG_SZ,
             sz(squashGuid(product.packageCode) ?? ''));
-        hive.setValue(advertised, 'Language', REG_DWORD, dword(product.language));
-        hive.setValue(advertised, 'Version', REG_DWORD, dword(version));
-        hive.setValue(advertised, 'Assignment', REG_DWORD, dword(1));
+        hive.setValue(advertised, 'Language', REG_DWORD, dwordBytes(product.language));
+        hive.setValue(advertised, 'Version', REG_DWORD, dwordBytes(version));
+        hive.setValue(advertised, 'Assignment', REG_DWORD, dwordBytes(1));
         if (product.upgradeCode)
         {
             const upgrade = squashGuid(product.upgradeCode);
@@ -314,11 +312,11 @@ export function createRegistration(hive){
                 ['InstallSource', REG_SZ, sz(product.installSource)],
                 ['InstallDate', REG_SZ, sz(product.date)],
                 ['LocalPackage', REG_SZ, sz(product.localPackage)],
-                ['Language', REG_DWORD, dword(product.language)],
-                ['Version', REG_DWORD, dword(version)],
-                ['VersionMajor', REG_DWORD, dword(major)],
-                ['VersionMinor', REG_DWORD, dword(minor)],
-                ['WindowsInstaller', REG_DWORD, dword(1)],
+                ['Language', REG_DWORD, dwordBytes(product.language)],
+                ['Version', REG_DWORD, dwordBytes(version)],
+                ['VersionMajor', REG_DWORD, dwordBytes(major)],
+                ['VersionMinor', REG_DWORD, dwordBytes(minor)],
+                ['WindowsInstaller', REG_DWORD, dwordBytes(1)],
                 ['UninstallString', REG_EXPAND_SZ,
                     sz(`MsiExec.exe /I${product.productCode}`)],
                 ['ModifyPath', REG_EXPAND_SZ, sz(`MsiExec.exe /I${product.productCode}`)],
@@ -564,7 +562,7 @@ export function createRegistration(hive){
                 sz(localPackage));
             const state = create(
                 `${USER_DATA}\\Products\\${keys.squashed}\\Patches\\${patch}`);
-            hive.setValue(state, 'State', REG_DWORD, dword(1));
+            hive.setValue(state, 'State', REG_DWORD, dwordBytes(1));
         },
 
         /** @param {string} productCode @param {string} patchCode */

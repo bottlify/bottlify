@@ -510,11 +510,11 @@ export function createWininetFunctions(host){
     const readText = (pointer, limit = MAX_TEXT)=>(pointer === 0 ? '' : guest.cstr(pointer, limit));
 
     /** readText for the wide entry points. @param {number} pointer @param {number} [limit] */
-    const readWide = (pointer, limit = MAX_TEXT)=>(pointer === 0 ? ''
+    const textW = (pointer, limit = MAX_TEXT)=>(pointer === 0 ? ''
         : guest.wstr(pointer, limit * 2));
 
     /** @param {boolean} wide */
-    const reader = wide=>(wide ? readWide : readText);
+    const reader = wide=>(wide ? textW : readText);
 
     /**
      * A string a caller passed with a count: all of it, the count being
@@ -539,7 +539,7 @@ export function createWininetFunctions(host){
         {
             return null;
         }
-        return wide ? readWide(pointer, length) : guest.text(pointer, false, length, true);
+        return wide ? textW(pointer, length) : guest.text(pointer, false, length, true);
     };
 
     /**
@@ -839,7 +839,7 @@ export function createWininetFunctions(host){
         const count = headersLength >>> 0;
         const headerText = !headers ? ''
             : count === 0xffffffff ? read(headers)
-                : wide ? readWide(headers, count)
+                : wide ? textW(headers, count)
                     : guest.text(headers, false, count, true);
         const connection = allocate('connect', session >>> 0, {
             host: cracked.host.text,
@@ -1865,7 +1865,7 @@ export function createWininetFunctions(host){
         /** HINTERNET InternetOpenW(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD): InternetOpenA in UTF-16 */
         InternetOpenW: {
             argBytes: 20,
-            handler: openSession(readWide),
+            handler: openSession(textW),
         },
 
         /**
@@ -2233,7 +2233,7 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const name = readWide(site).toLowerCase();
+                const name = textW(site).toLowerCase();
                 if ((decision >>> 0) === COOKIE_STATE_UNKNOWN)
                 {
                     cookieDecisions.delete(name);
@@ -2260,7 +2260,7 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const decision = cookieDecisions.get(readWide(site).toLowerCase());
+                const decision = cookieDecisions.get(textW(site).toLowerCase());
                 if (decision === undefined)
                 {
                     return FALSE;

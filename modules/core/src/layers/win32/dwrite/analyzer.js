@@ -61,10 +61,10 @@ const isZeroWidth = code=>code === 0x200b || code === 0x200c || code === 0x200d
  * @typedef {Object} AnalysisHost
  * @property {import('./host.js').DwriteHost} host
  * @property {(thread: any, object: number, slot: number, rest: number[]) => Promise<number>} method
- * @property {(at: number, count: number) => number[]} readU16s
+ * @property {(at: number, count: number) => number[]} u16sAt
  * @property {(bytes: number) => number} scratch
  * @property {(api: string, detail: string, kind?: 'loss') => void} say
- * @property {(bits: number) => number} f32
+ * @property {(bits: number) => number} floatOf
  * @property {(value: number) => number} bitsOf
  * @property {(pointer: number) => import('./fonts.js').Face | null} faceAt
  * @property {(face: import('./fonts.js').Face, glyph: number) => { advanceWidth: number,
@@ -114,12 +114,12 @@ const coverGlyph = (image, run)=>{
  * @param {AnalysisHost} a
  */
 export function createAnalysis(a){
-    const { host, method, readU16s, scratch, say, f32, bitsOf, faceAt } = a;
+    const { host, method, u16sAt, scratch, say, floatOf, bitsOf, faceAt } = a;
     const { guest } = host;
     const pointer = guest.pointerSize;
 
     /** UTF-16 text in guest memory. @param {number} at @param {number} length */
-    const textAt = (at, length)=>String.fromCharCode(...readU16s(at, length));
+    const textAt = (at, length)=>String.fromCharCode(...u16sAt(at, length));
 
     /**
      * The source's text from `position` for `length` units, as far as the
@@ -302,7 +302,7 @@ export function createAnalysis(a){
              *     DWRITE_GLYPH_OFFSET *offsets)
              */
             { name: 'GetGlyphPlacements', argBytes: 76, invoke: (_o, args)=>placements(
-                args[6], args[4], args[5], args[7], f32(args[8]), args[15], args[16],
+                args[6], args[4], args[5], args[7], floatOf(args[8]), args[15], args[16],
                 args[17], null) },
             /**
              * HRESULT GetGdiCompatibleGlyphPlacements(text, clusterMap, textProperties,
@@ -312,8 +312,8 @@ export function createAnalysis(a){
              *     FLOAT *advances, DWRITE_GLYPH_OFFSET *offsets)
              */
             { name: 'GetGdiCompatibleGlyphPlacements', argBytes: 88, invoke: (_o, args)=>
-                placements(args[6], args[4], args[5], args[7], f32(args[8]), args[18],
-                    args[19], args[20], pixelsPerEm(f32(args[8]), f32(args[9]),
+                placements(args[6], args[4], args[5], args[7], floatOf(args[8]), args[18],
+                    args[19], args[20], pixelsPerEm(floatOf(args[8]), floatOf(args[9]),
                         args[10])) },
         ] }] });
 
@@ -408,8 +408,8 @@ export function createAnalysis(a){
             return E_INVALIDARG;
         }
         noFeatures(featureRanges);
-        const glyphs = readU16s(glyphsAt, n);
-        const properties = readU16s(propertiesAt, n);
+        const glyphs = u16sAt(glyphsAt, n);
+        const properties = u16sAt(propertiesAt, n);
         const units = face.metrics.designUnitsPerEm;
         const advances = new Uint8Array(n * 4);
         const view = new DataView(advances.buffer);
@@ -437,7 +437,7 @@ export function createAnalysis(a){
      */
     const glyphRun = args=>{
         const [runAt, ppdBits, transformAt, mode, measuring, xBits, yBits] = args;
-        const ppd = f32(ppdBits);
+        const ppd = floatOf(ppdBits);
         if ((runAt >>> 0) === 0 || !(ppd > 0) || (mode >>> 0) === RENDERING.DEFAULT
             || (mode >>> 0) >= RENDERING.OUTLINE || (measuring >>> 0) > 2)
         {
@@ -453,7 +453,7 @@ export function createAnalysis(a){
         }
         const emSize = guest.f32(runAt + R.fontEmSize);
         const count = guest.u32(runAt + R.glyphCount);
-        const glyphs = readU16s(guest.ptr(runAt + R.glyphIndices), count);
+        const glyphs = u16sAt(guest.ptr(runAt + R.glyphIndices), count);
         const advancesAt = guest.ptr(runAt + R.glyphAdvances);
         const offsetsAt = guest.ptr(runAt + R.glyphOffsets);
         const rtl = (guest.u32(runAt + R.bidiLevel) & 1) === 1;
@@ -480,7 +480,7 @@ export function createAnalysis(a){
                 pen += advance;
             }
         });
-        const origin = { x: f32(xBits), y: f32(yBits) };
+        const origin = { x: floatOf(xBits), y: floatOf(yBits) };
         /** A point of the run in the texture's pixels. @param {number} x @param {number} y */
         const toTexture = (x, y)=>({
             x: x * matrix[0] + y * matrix[2] + matrix[4] * ppd + origin.x,

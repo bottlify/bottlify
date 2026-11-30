@@ -767,26 +767,26 @@ export function emfToWmf(emf, mapMode, encode, reference){
         {
             continue;
         }
-        const word = (/** @type {number} */ delta)=>view.getUint32(at + delta, true);
+        const d32 = (/** @type {number} */ delta)=>view.getUint32(at + delta, true);
         switch (type){
-            case EMR.SETBKMODE: records.push(wmfRecord(META.SETBKMODE, [word(8)])); break;
-            case EMR.SETROP2: records.push(wmfRecord(META.SETROP2, [word(8)])); break;
+            case EMR.SETBKMODE: records.push(wmfRecord(META.SETBKMODE, [d32(8)])); break;
+            case EMR.SETROP2: records.push(wmfRecord(META.SETROP2, [d32(8)])); break;
             case EMR.SETPOLYFILLMODE:
-                records.push(wmfRecord(META.SETPOLYFILLMODE, [word(8)]));
+                records.push(wmfRecord(META.SETPOLYFILLMODE, [d32(8)]));
                 break;
             case EMR.SETSTRETCHBLTMODE:
-                records.push(wmfRecord(META.SETSTRETCHBLTMODE, [word(8)]));
+                records.push(wmfRecord(META.SETSTRETCHBLTMODE, [d32(8)]));
                 break;
             case EMR.SETTEXTALIGN:
-                records.push(wmfRecord(META.SETTEXTALIGN, [word(8), word(8) >>> 16]));
+                records.push(wmfRecord(META.SETTEXTALIGN, [d32(8), d32(8) >>> 16]));
                 break;
             case EMR.SETTEXTCOLOR:
             case EMR.SETBKCOLOR:
                 records.push(wmfRecord(type === EMR.SETTEXTCOLOR ? META.SETTEXTCOLOR
-                    : META.SETBKCOLOR, [word(8), word(8) >>> 16]));
+                    : META.SETBKCOLOR, [d32(8), d32(8) >>> 16]));
                 break;
             case EMR.SAVEDC: records.push(wmfRecord(META.SAVEDC, [])); break;
-            case EMR.RESTOREDC: records.push(wmfRecord(META.RESTOREDC, [word(8)])); break;
+            case EMR.RESTOREDC: records.push(wmfRecord(META.RESTOREDC, [d32(8)])); break;
             case EMR.MOVETOEX:
             case EMR.LINETO:
             {
@@ -824,14 +824,14 @@ export function emfToWmf(emf, mapMode, encode, reference){
             case EMR.SETPIXELV:
             {
                 const point = pointAt(at + 8);
-                records.push(wmfRecord(META.SETPIXEL, [word(16), word(16) >>> 16, point.y,
+                records.push(wmfRecord(META.SETPIXEL, [d32(16), d32(16) >>> 16, point.y,
                     point.x]));
                 break;
             }
             case EMR.POLYGON: case EMR.POLYLINE: case EMR.POLYGON16: case EMR.POLYLINE16:
             {
                 const short = type === EMR.POLYGON16 || type === EMR.POLYLINE16;
-                const points = pointsIn(view, at + 28, word(24), short).map(to);
+                const points = pointsIn(view, at + 28, d32(24), short).map(to);
                 records.push(wmfRecord(type === EMR.POLYGON || type === EMR.POLYGON16
                     ? META.POLYGON : META.POLYLINE,
                 [points.length, ...points.flatMap(point=>[point.x, point.y])]));
@@ -839,8 +839,8 @@ export function emfToWmf(emf, mapMode, encode, reference){
             }
             case EMR.POLYPOLYGON: case EMR.POLYPOLYGON16:
             {
-                const count = word(24);
-                const counts = Array.from({ length: count }, (_, index)=>word(32 + index * 4));
+                const count = d32(24);
+                const counts = Array.from({ length: count }, (_, index)=>d32(32 + index * 4));
                 const points = pointsIn(view, at + 32 + count * 4,
                     counts.reduce((sum, value)=>sum + value, 0), type === EMR.POLYPOLYGON16)
                     .map(to);
@@ -849,18 +849,18 @@ export function emfToWmf(emf, mapMode, encode, reference){
                 break;
             }
             case EMR.CREATEPEN:
-                claim(word(8));
-                records.push(wmfRecord(META.CREATEPENINDIRECT, [word(12), across(word(16)), 0,
-                    word(24), word(24) >>> 16]));
+                claim(d32(8));
+                records.push(wmfRecord(META.CREATEPENINDIRECT, [d32(12), across(d32(16)), 0,
+                    d32(24), d32(24) >>> 16]));
                 break;
             case EMR.CREATEBRUSHINDIRECT:
-                claim(word(8));
-                records.push(wmfRecord(META.CREATEBRUSHINDIRECT, [word(12), word(16),
-                    word(16) >>> 16, word(20)]));
+                claim(d32(8));
+                records.push(wmfRecord(META.CREATEBRUSHINDIRECT, [d32(12), d32(16),
+                    d32(16) >>> 16, d32(20)]));
                 break;
             case EMR.EXTCREATEFONTINDIRECTW:
             {
-                claim(word(8));
+                claim(d32(8));
                 const font = new Uint8Array(50);
                 const fontView = viewOf(font);
                 const height = view.getInt32(at + 12, true);
@@ -889,7 +889,7 @@ export function emfToWmf(emf, mapMode, encode, reference){
             }
             case EMR.SELECTOBJECT:
             {
-                const slot = slots.get(word(8));
+                const slot = slots.get(d32(8));
                 if (slot !== undefined)
                 {
                     records.push(wmfRecord(META.SELECTOBJECT, [slot]));
@@ -898,27 +898,27 @@ export function emfToWmf(emf, mapMode, encode, reference){
             }
             case EMR.DELETEOBJECT:
             {
-                const slot = slots.get(word(8));
+                const slot = slots.get(d32(8));
                 if (slot !== undefined)
                 {
                     records.push(wmfRecord(META.DELETEOBJECT, [slot]));
                     used.delete(slot);
-                    slots.delete(word(8));
+                    slots.delete(d32(8));
                 }
                 break;
             }
             case EMR.EXTTEXTOUTW:
             case EMR.EXTTEXTOUTA:
             {
-                const count = word(44);
-                const stringAt = at + word(48);
+                const count = d32(44);
+                const stringAt = at + d32(48);
                 let text = '';
                 for (let index = 0; index < count; index++)
                 {
                     text += String.fromCharCode(type === EMR.EXTTEXTOUTW
                         ? view.getUint16(stringAt + index * 2, true) : emf[stringAt + index]);
                 }
-                const options = word(52) & (ETO_OPAQUE | ETO_CLIPPED);
+                const options = d32(52) & (ETO_OPAQUE | ETO_CLIPPED);
                 const point = pointAt(at + 36);
                 const bytes = encode(text);
                 const rect = options ? (()=>{
@@ -931,13 +931,13 @@ export function emfToWmf(emf, mapMode, encode, reference){
             }
             case EMR.STRETCHDIBITS:
             {
-                const dib = concat(emf.subarray(at + word(48), at + word(48) + word(52)),
-                    emf.subarray(at + word(56), at + word(56) + word(60)));
+                const dib = concat(emf.subarray(at + d32(48), at + d32(48) + d32(52)),
+                    emf.subarray(at + d32(56), at + d32(56) + d32(60)));
                 const corner = pointAt(at + 24);
                 const far = to({ x: view.getInt32(at + 24, true) + view.getInt32(at + 72, true),
                     y: view.getInt32(at + 28, true) + view.getInt32(at + 76, true) });
-                records.push(wmfRecord(META.STRETCHDIB, [word(68), word(68) >>> 16, word(64),
-                    word(44), word(40), word(36), word(32), far.y - corner.y, far.x - corner.x,
+                records.push(wmfRecord(META.STRETCHDIB, [d32(68), d32(68) >>> 16, d32(64),
+                    d32(44), d32(40), d32(36), d32(32), far.y - corner.y, far.x - corner.x,
                     corner.y, corner.x], dib));
                 break;
             }

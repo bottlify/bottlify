@@ -34,6 +34,8 @@ import { DISPPARAMS, VARIANT } from '../common/variant.js';
 import { OLEVERB } from '../ole32/oleutil.js';
 import { GUID, RECT, struct } from '../../../system/layout.js';
 
+/** The most of a guest wide string read (bytes). */
+const WIDE_TEXT_BYTES = 0x20000;
 const S_OK = 0;
 const S_FALSE = 1;
 const E_NOTIMPL = 0x80004001;
@@ -163,8 +165,6 @@ export function createBrowsers(host){
         }
         return at;
     };
-    /** A wide string up to its terminator, or ''. @param {number} at */
-    const wideAt = at=>(at ? guest.wstr(at, 0x20000) : '');
     /** A string written as a guest wide string, kept for good. @param {string} text */
     const keptWide = text=>{
         const at = allocate((text.length + 1) * 2);
@@ -556,9 +556,9 @@ export function createBrowsers(host){
         }
         if (vt === (VT_BYREF | VT_BSTR))
         {
-            return wideAt(guest.ptr(value));
+            return guest.optionalText(guest.ptr(value), true, WIDE_TEXT_BYTES) ?? '';
         }
-        return vt === VT_BSTR ? wideAt(value) : null;
+        return vt === VT_BSTR ? guest.optionalText(value, true, WIDE_TEXT_BYTES) ?? '' : null;
     };
 
     /**
@@ -1018,7 +1018,8 @@ export function createBrowsers(host){
             GoHome: object=>navigate(object, 'about:blank', host.callerThread()),
             GoSearch: object=>navigate(object, 'about:blank', host.callerThread()),
             Navigate: (object, [url])=>(!url ? S_FALSE
-                : navigate(object, wideAt(url), host.callerThread())),
+                : navigate(object, guest.optionalText(url, true, WIDE_TEXT_BYTES) ?? '',
+                    host.callerThread())),
             Navigate2: (object, [url])=>{
                 const text = urlOfVariant(url);
                 return text === null ? E_INVALIDARG : navigate(object, text, host.callerThread());
@@ -1094,7 +1095,10 @@ export function createBrowsers(host){
             ...flagProperty('AddressBar', 261),
             ...flagProperty('Resizable', 262),
             get_StatusText: (object, [out])=>answerText(out, object.state.statusText),
-            put_StatusText: (object, [text])=>((object.state.statusText = wideAt(text)), S_OK),
+            put_StatusText: (object, [text])=>{
+                object.state.statusText = guest.optionalText(text, true, WIDE_TEXT_BYTES) ?? '';
+                return S_OK;
+            },
             get_ReadyState: (object, [out])=>answer(out, object.state.readyState),
             // A command goes to the page's document, and there is none: IE answers
             // E_UNEXPECTED while it has no document, and leaves the status as it was.

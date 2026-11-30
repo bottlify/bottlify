@@ -27,7 +27,7 @@ import {
 } from './query.js';
 import {
     MAX_FIELDS, MSI_NULL_INTEGER, bytesStream, clearRecord, createRecord, dataSize, getInteger,
-    getString, isNull, setInteger, setStream, setString,
+    fieldText, isNull, setInteger, setStream, setString,
 } from './record.js';
 import { MSICONDITION } from './condition.js';
 import { formatRecord } from './format.js';
@@ -254,7 +254,7 @@ export function createMsiFunctions(host){
     // A DWORD's, an MSIHANDLE's (unsigned long at either width) or a size's.
     const { u32: readU32, set32: writeU32 } = guest;
     /** @param {number} address @param {number} value */
-    const writeI32 = (address, value)=>writeU32(address, value | 0);
+    const writeSigned = (address, value)=>writeU32(address, value | 0);
 
     /** @param {boolean} wide @returns {(address: number) => string | null} */
     const reader = wide=>address=>(!address ? null : wide
@@ -265,7 +265,7 @@ export function createMsiFunctions(host){
      *
      * @param {boolean} wide @param {string} text @param {number} buffer @param {number} size
      */
-    const putString = (wide, text, buffer, size)=>{
+    const answerString = (wide, text, buffer, size)=>{
         if (buffer && !size)
         {
             return ERROR_INVALID_PARAMETER;
@@ -422,9 +422,9 @@ export function createMsiFunctions(host){
         {
             const now = new Date();
             const two = (/** @type {number} */ value)=>String(value).padStart(2, '0');
-            const description = getString(record, 2);
+            const description = fieldText(record, 2);
             return `Action ${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}`
-                + `: ${getString(record, 1)}. ${description}`;
+                + `: ${fieldText(record, 1)}. ${description}`;
         }
         if (kind === INSTALLMESSAGE.INITIALIZE || kind === INSTALLMESSAGE.TERMINATE)
         {
@@ -1744,7 +1744,7 @@ export function createMsiFunctions(host){
     const exports = {
         ...createProductFunctions({
             registration, hive: host.hive, files: host.files, fullPath: host.fullPath, reader,
-            statPath, readPath, putString, putFixed, readU32, writeU32, get,
+            statPath, readPath, answerString, putFixed, readU32, writeU32, get,
             guest,
             readFile: path=>readFile(host.files, path),
             openPackage: async path=>{
@@ -1857,7 +1857,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_DATATYPE;
             }
-            return putString(wide, getString(record, field >>> 0), buffer, size);
+            return answerString(wide, fieldText(record, field >>> 0), buffer, size);
         }),
         ...both('MsiRecordSetString', 12, wide=>([handle, field, text])=>{
             const record = recordOf(handle);
@@ -1952,7 +1952,7 @@ export function createMsiFunctions(host){
             if (remote)
             {
                 return fieldsOf(record).then(fields=>remote.client.ask('format', fields))
-                    .then(text=>putString(wide, text ?? '', buffer, size));
+                    .then(text=>answerString(wide, text ?? '', buffer, size));
             }
             const owner = sessionOf(install);
             const text = owner ? owner.session.format(record, owner.deferred !== null)
@@ -1960,7 +1960,7 @@ export function createMsiFunctions(host){
                     const value = record.fields[index] ?? null;
                     return value !== null && typeof value === 'object' ? null : value;
                 } }, null);
-            return putString(wide, text, buffer, size);
+            return answerString(wide, text, buffer, size);
         }),
 
         // ----- databases and views -----
@@ -2141,7 +2141,7 @@ export function createMsiFunctions(host){
             {
                 return -3;
             }
-            putString(wide, '', buffer, size);
+            answerString(wide, '', buffer, size);
             return 0;
         }),
         MsiDatabaseCommit: {
@@ -2291,7 +2291,7 @@ export function createMsiFunctions(host){
                 }
                 if (entry.type === VT.LPSTR)
                 {
-                    return putString(wide, String(entry.value), buffer, size);
+                    return answerString(wide, String(entry.value), buffer, size);
                 }
                 if (entry.type === VT.FILETIME)
                 {
@@ -2304,7 +2304,7 @@ export function createMsiFunctions(host){
                 }
                 if ((integer >>> 0) !== 0)
                 {
-                    writeI32(integer, Number(entry.value));
+                    writeSigned(integer, Number(entry.value));
                 }
                 return ERROR_SUCCESS;
             }),
@@ -2411,8 +2411,8 @@ export function createMsiFunctions(host){
                 return ERROR_INVALID_PARAMETER;
             }
             return remote ? remote.client.ask('getProperty', key)
-                .then(value=>putString(wide, value ?? '', buffer, size))
-                : putString(wide, propertyOf(/** @type {any} */ (owner), key), buffer, size);
+                .then(value=>answerString(wide, value ?? '', buffer, size))
+                : answerString(wide, propertyOf(/** @type {any} */ (owner), key), buffer, size);
         }),
         ...both('MsiSetProperty', 12, wide=>([install, name, value])=>{
             const remote = remoteOf(install, 'remote-session');
@@ -2544,7 +2544,7 @@ export function createMsiFunctions(host){
             if (remote)
             {
                 return remote.client.ask('targetPath', key).then(target=>(target === null
-                    ? ERROR_DIRECTORY : putString(wide, target, buffer, size)));
+                    ? ERROR_DIRECTORY : answerString(wide, target, buffer, size)));
             }
             if (!owner)
             {
@@ -2555,7 +2555,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_DIRECTORY;
             }
-            return putString(wide, target, buffer, size);
+            return answerString(wide, target, buffer, size);
         }),
         ...both('MsiSetTargetPath', 12, wide=>([install, folder, path])=>{
             const owner = sessionOf(install);
@@ -2585,7 +2585,7 @@ export function createMsiFunctions(host){
             }
             const source = owner.session.folders.has(key) ? owner.session.sourcePath(key)
                 : owner.session.sourceDir;
-            return putString(wide, source, buffer, size);
+            return answerString(wide, source, buffer, size);
         }),
         ...both('MsiGetComponentState', 16, wide=>([install, name, installed, action])=>{
             const remote = remoteOf(install, 'remote-session');
@@ -2602,11 +2602,11 @@ export function createMsiFunctions(host){
                 }
                 if ((installed >>> 0) !== 0)
                 {
-                    writeI32(installed, states[0]);
+                    writeSigned(installed, states[0]);
                 }
                 if ((action >>> 0) !== 0)
                 {
-                    writeI32(action, states[1]);
+                    writeSigned(action, states[1]);
                 }
                 return ERROR_SUCCESS;
             };
@@ -2645,11 +2645,11 @@ export function createMsiFunctions(host){
             }
             if ((installed >>> 0) !== 0)
             {
-                writeI32(installed, feature.installed);
+                writeSigned(installed, feature.installed);
             }
             if ((action >>> 0) !== 0)
             {
-                writeI32(action, feature.action);
+                writeSigned(action, feature.action);
             }
             return ERROR_SUCCESS;
         }),
@@ -2987,7 +2987,8 @@ export function createMsiFunctions(host){
                 return ERROR_INVALID_PARAMETER;
             }
             const answer = registration.productInfo(code, name);
-            return 'error' in answer ? answer.error : putString(wide, answer.value, buffer, size);
+            return 'error' in answer ? answer.error
+                : answerString(wide, answer.value, buffer, size);
         }),
         ...both('MsiEnumProducts', 8, wide=>([index, buffer])=>{
             const products = registration.products();
@@ -3006,7 +3007,7 @@ export function createMsiFunctions(host){
             {
                 return INSTALLSTATE.UNKNOWN;
             }
-            putString(wide, path, buffer, size);
+            answerString(wide, path, buffer, size);
             return host.files.stat(path)?.exists || path === '' ? INSTALLSTATE.LOCAL
                 : INSTALLSTATE.ABSENT;
         }),
@@ -3017,7 +3018,7 @@ export function createMsiFunctions(host){
                 const path = registration.componentPath(product, id);
                 if (path !== null)
                 {
-                    putString(wide, path, buffer, size);
+                    answerString(wide, path, buffer, size);
                     return host.files.stat(path)?.exists ? INSTALLSTATE.LOCAL : INSTALLSTATE.ABSENT;
                 }
             }
@@ -3052,8 +3053,8 @@ export function createMsiFunctions(host){
             }
             const text = `${fixed.ms >>> 16}.${fixed.ms & 0xffff}.${fixed.ls >>> 16}.`
                 + `${fixed.ls & 0xffff}`;
-            const first = putString(wide, text, version, versionSize);
-            const second = putString(wide, String(fixed.language), language, languageSize);
+            const first = answerString(wide, text, version, versionSize);
+            const second = answerString(wide, String(fixed.language), language, languageSize);
             return first !== ERROR_SUCCESS ? first : second;
         }),
         DllGetVersion: {

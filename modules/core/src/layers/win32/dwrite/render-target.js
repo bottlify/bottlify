@@ -32,7 +32,7 @@ const GDI_CLASSIC = 2;
  * @property {import('./host.js').DwriteHost} host
  * @property {(name: string, args: number[]) => number} gdi  a gdi32 export, called
  * @property {(bytes: number) => number} scratch
- * @property {(bits: number) => number} f32
+ * @property {(bits: number) => number} floatOf
  * @property {(value: number) => number} bitsOf
  * @property {(api: string, value: number) => number} floatAnswer
  * @property {(args: number[]) => import('../ole32/objects.js').ComObject | number} glyphRun
@@ -45,7 +45,7 @@ const GDI_CLASSIC = 2;
  * @param {TargetHost} t
  */
 export function createRenderTargets(t){
-    const { host, gdi, scratch, f32, bitsOf } = t;
+    const { host, gdi, scratch, floatOf, bitsOf } = t;
     const { guest } = host;
 
     /**
@@ -109,7 +109,7 @@ export function createRenderTargets(t){
             {
                 guest.set32s(transform, state.transform.map(bitsOf));
                 const analysis = t.glyphRun([run, bitsOf(state.ppd), transform, GDI_CLASSIC,
-                    measuring, bitsOf(f32(x) * state.ppd), bitsOf(f32(y) * state.ppd)]);
+                    measuring, bitsOf(floatOf(x) * state.ppd), bitsOf(floatOf(y) * state.ppd)]);
                 if (typeof analysis === 'number')
                 {
                     return analysis;
@@ -142,7 +142,7 @@ export function createRenderTargets(t){
             'IDWriteBitmapRenderTarget::GetPixelsPerDip', o.state.ppd) },
         /** HRESULT SetPixelsPerDip(FLOAT) */
         { name: 'SetPixelsPerDip', argBytes: 8, floats: { 1: 'f32' }, invoke: (o, [value])=>{
-            const ppd = f32(value);
+            const ppd = floatOf(value);
             if (!(ppd > 0))
             {
                 return E_INVALIDARG;

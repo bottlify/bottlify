@@ -419,7 +419,7 @@ export function planCompound(root){
     const fillHead = (out, miniBytes)=>{
         const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
         /** @param {number} at @param {Uint32Array} words */
-        const putWords = (at, words)=>{
+        const setWordRun = (at, words)=>{
             for (let index = 0; index < words.length; index++)
             {
                 view.setUint32(at + index * 4, words[index], true);
@@ -447,7 +447,7 @@ export function planCompound(root){
                 index < fatSectors ? fatFirst + index : FREESECT, true);
         }
 
-        putWords(offsetOf(fatFirst), fat);
+        setWordRun(offsetOf(fatFirst), fat);
         // The FAT sector numbers past the header's 109, chained through DIFAT
         // sectors whose last word names the next.
         const perDifatSector = WORDS_PER_SECTOR - 1;
@@ -498,7 +498,7 @@ export function planCompound(root){
             write(fields, at, CFB_ENTRY, 'modified', node.modified ?? 0n);
         }
 
-        putWords(offsetOf(miniFatFirst), miniFat);
+        setWordRun(offsetOf(miniFatFirst), miniFat);
         mini.forEach((index, position)=>{
             out.set(miniBytes[position],
                 offsetOf(miniStreamFirst) + slots[index].start * MINI_SECTOR_SIZE);

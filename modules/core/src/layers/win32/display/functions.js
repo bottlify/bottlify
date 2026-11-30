@@ -74,7 +74,7 @@ const ERROR_INVALID_PARAMETER = 87;
  */
 
 /** @param {number} value */
-const dword = value=>{
+const dwordBytes = value=>{
     const bytes = new Uint8Array(4);
     new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
     return bytes;
@@ -198,7 +198,7 @@ export function createDwmapiFunctions(host){
                     return host.windowRect(hwnd >>> 0, out) ? S_OK : E_INVALIDARG;
                 }
                 const kept = set.get(`${hwnd >>> 0}:${which}`)
-                    ?? (which === DWMWA_CLOAKED ? dword(0) : null);
+                    ?? (which === DWMWA_CLOAKED ? dwordBytes(0) : null);
                 if (!kept || (size >>> 0) < kept.length)
                 {
                     return E_INVALIDARG;
@@ -347,8 +347,8 @@ export function createSessionInformationFunctions(host){
             let bytes;
             switch (kind >>> 0)
             {
-                case WTS_SESSION_ID: bytes = dword(1); break;
-                case WTS_CONNECT_STATE: bytes = dword(WTS_ACTIVE); break;
+                case WTS_SESSION_ID: bytes = dwordBytes(1); break;
+                case WTS_CONNECT_STATE: bytes = dwordBytes(WTS_ACTIVE); break;
                 case WTS_CLIENT_PROTOCOL_TYPE: bytes = Uint8Array.of(0, 0); break;
                 case WTS_USER_NAME: bytes = textBytes(host.userName, wide); break;
                 case WTS_WINSTATION_NAME: bytes = textBytes('Console', wide); break;

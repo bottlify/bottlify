@@ -126,7 +126,7 @@ export function sessionDefinition(host, revisions){
     const u32 = guest.u32;
     const put32 = guest.set32;
     /** @param {number} at @param {boolean} wide */
-    const readString = (at, wide)=>guest.optionalText(at, wide, 512 * (wide ? 2 : 1));
+    const nameText = (at, wide)=>guest.optionalText(at, wide, 512 * (wide ? 2 : 1));
     /**
      * A DPNAME the caller is given for the length of a callback; 0 when there
      * is no memory.
@@ -213,13 +213,13 @@ export function sessionDefinition(host, revisions){
     };
     /** @param {number} name a DPNAME, or 0 @param {boolean} wide */
     const readName = (name, wide)=>({
-        short: name ? readString(guest.ptr(name + NAME.lpszShortName), wide) : null,
-        long: name ? readString(guest.ptr(name + NAME.lpszLongName), wide) : null,
+        short: name ? nameText(guest.ptr(name + NAME.lpszShortName), wide) : null,
+        long: name ? nameText(guest.ptr(name + NAME.lpszLongName), wide) : null,
     });
     /** A session description as kept: its strings dropped, its name aside. */
     const keepSession = (/** @type {number} */ desc, /** @type {boolean} */ wide)=>{
         const kept = guest.snapshot(desc, DESC.SIZE);
-        sessionName = readString(guest.ptr(desc + DESC.lpszSessionName), wide);
+        sessionName = nameText(guest.ptr(desc + DESC.lpszSessionName), wide);
         kept.fill(0, DESC.lpszSessionName, DESC.lpszPassword + pointerSize);
         return kept;
     };

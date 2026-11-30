@@ -26,6 +26,7 @@
  * there from the start, present, as the system enumerates it at boot.
  */
 
+import { dwordBytes } from '../shlwapi/text.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { msToFileTime } from '../kernel32/filetime.js';
 import { VIDEO_DEVICE_ID } from '../devices.js';
@@ -120,13 +121,6 @@ const sz = text=>encodeAnsi(`${text}\0`);
 
 /** @param {Uint8Array | undefined} data */
 const textOf = data=>(data ? decodeAnsi(data).replace(/\0[\s\S]*$/, '') : '');
-
-/** @param {number} value */
-const dword = value=>{
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-    return bytes;
-};
 
 /**
  * An instance id's case as Windows keeps it: the enumerator and the
@@ -354,7 +348,7 @@ export function createDeviceStore(hive){
         createPhantom(id, classGuid, description = null){
             const { key } = hive.create(machine(), `${ENUM_KEY}\\${id}`);
             hive.setValue(key, 'ClassGUID', REG_SZ, sz(classGuid));
-            hive.setValue(key, 'Phantom', REG_DWORD, dword(1));
+            hive.setValue(key, 'Phantom', REG_DWORD, dwordBytes(1));
             const installed = open(`${CLASS_KEY}\\${classGuid}`);
             const name = installed ? hive.getValue(installed, 'Class') : null;
             if (name)

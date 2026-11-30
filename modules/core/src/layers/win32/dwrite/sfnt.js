@@ -142,14 +142,14 @@ export function characterMapOf(cmap){
     const at = best.at;
     const format = view.getUint16(at);
     /** @param {number} offset */
-    const u16 = offset=>(offset + 2 <= view.byteLength ? view.getUint16(offset) : 0);
+    const be16 = offset=>(offset + 2 <= view.byteLength ? view.getUint16(offset) : 0);
     /** @param {number} offset */
-    const u32 = offset=>(offset + 4 <= view.byteLength ? view.getUint32(offset) : 0);
+    const be32 = offset=>(offset + 4 <= view.byteLength ? view.getUint32(offset) : 0);
     /** @type {(code: number) => number} */
     let lookup = ()=>0;
     if (format === 4)
     {
-        const segments = u16(at + 6) >> 1;
+        const segments = be16(at + 6) >> 1;
         const ends = at + 14;
         const starts = ends + segments * 2 + 2;
         const deltas = starts + segments * 2;
@@ -161,22 +161,22 @@ export function characterMapOf(cmap){
             }
             for (let s = 0; s < segments; s++)
             {
-                if (code > u16(ends + s * 2))
+                if (code > be16(ends + s * 2))
                 {
                     continue;
                 }
-                const start = u16(starts + s * 2);
+                const start = be16(starts + s * 2);
                 if (code < start)
                 {
                     return 0;
                 }
-                const delta = u16(deltas + s * 2);
-                const range = u16(ranges + s * 2);
+                const delta = be16(deltas + s * 2);
+                const range = be16(ranges + s * 2);
                 if (range === 0)
                 {
                     return (code + delta) & 0xffff;
                 }
-                const glyph = u16(ranges + s * 2 + range + (code - start) * 2);
+                const glyph = be16(ranges + s * 2 + range + (code - start) * 2);
                 return glyph === 0 ? 0 : (glyph + delta) & 0xffff;
             }
             return 0;
@@ -184,16 +184,16 @@ export function characterMapOf(cmap){
     }
     else if (format === 12)
     {
-        const groups = u32(at + 12);
+        const groups = be32(at + 12);
         lookup = code=>{
             for (let g = 0; g < groups; g++)
             {
                 const group = at + 16 + g * 12;
-                const first = u32(group);
-                const last = u32(group + 4);
+                const first = be32(group);
+                const last = be32(group + 4);
                 if (code >= first && code <= last)
                 {
-                    return u32(group + 8) + code - first;
+                    return be32(group + 8) + code - first;
                 }
             }
             return 0;
@@ -201,10 +201,10 @@ export function characterMapOf(cmap){
     }
     else if (format === 6)
     {
-        const first = u16(at + 6);
-        const entries = u16(at + 8);
+        const first = be16(at + 6);
+        const entries = be16(at + 8);
         lookup = code=>(code >= first && code < first + entries
-            ? u16(at + 10 + (code - first) * 2) : 0);
+            ? be16(at + 10 + (code - first) * 2) : 0);
     }
     else if (format === 0)
     {

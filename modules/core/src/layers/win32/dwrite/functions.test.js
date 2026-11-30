@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IID, bitsOf, createDwriteFunctions, f32 } from './functions.js';
+import { IID, bitsOf, createDwriteFunctions, floatOf } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 const S_OK = 0;
@@ -248,7 +248,7 @@ test('rendering parameters are checked and kept', async()=>{
     assert.equal(await make([0.9, 0.3, 2, 2, 4]), S_OK, 'a ClearType level past 1');
     const params = h.u32(out);
     await h.call(params, 'GetGamma');
-    assert.equal(h.result(), f32(bitsOf(0.9)));
+    assert.equal(h.result(), floatOf(bitsOf(0.9)));
     assert.equal(await h.call(params, 'GetRenderingMode'), 4);
 });
 
@@ -441,7 +441,7 @@ test('glyphs and placements: a glyph a character, advances at the size', async()
     for (let i = 0; i < 4; i++)
     {
         const design = h.u32(designs + i * 28 + 4);
-        assert.ok(Math.abs(f32(h.u32(advances + i * 4)) - design / 100) < 1e-3);
+        assert.ok(Math.abs(floatOf(h.u32(advances + i * 4)) - design / 100) < 1e-3);
     }
 });
 
@@ -502,7 +502,7 @@ test('a glyph run analysis: bounds from the boxes, a texture of the asked type',
     const blend = h.alloc(12);
     assert.equal(await h.call(analysis, 'GetAlphaBlendParams', params, blend, blend + 4, blend + 8),
         S_OK);
-    assert.equal(f32(h.u32(blend)), f32(bitsOf(1.8)));
+    assert.equal(floatOf(h.u32(blend)), floatOf(bitsOf(1.8)));
 });
 
 test('text formats and layouts are refused, and said', async()=>{

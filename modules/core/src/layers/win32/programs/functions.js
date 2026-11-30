@@ -97,6 +97,7 @@ export function createProgramFunctions(host){
             callGuest: (entry, args)=>host.callGuest(entry, args, thread),
             wide,
             read: (at, length)=>guest.snapshot(at, length),
+            u32: at=>guest.u32(at),
             write: (at, data)=>guest.setBytes(at, data),
             block: size=>place(new Uint8Array(size)),
             bytes: data=>place(data.slice()),

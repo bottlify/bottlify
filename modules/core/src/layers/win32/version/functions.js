@@ -223,7 +223,7 @@ const ERROR_RESOURCE_DATA_NOT_FOUND = 1812;
 const ERROR_RESOURCE_TYPE_NOT_FOUND = 1813;
 
 /** @param {Uint8Array} block @param {number} at */
-const u16 = (block, at)=>block[at] | block[at + 1] << 8;
+const field16 = (block, at)=>block[at] | block[at + 1] << 8;
 
 /** Rounds up to the next dword, which every part of this structure sits on. */
 const aligned = (/** @type {number} */ at)=>at + 3 & ~3;
@@ -241,9 +241,9 @@ function readNode(block, at){
     {
         return null;
     }
-    const length = u16(block, at);
-    const valueLength = u16(block, at + 2);
-    const type = u16(block, at + 4);
+    const length = field16(block, at);
+    const valueLength = field16(block, at + 2);
+    const type = field16(block, at + 4);
     if (length < 6 || at + length > block.length)
     {
         return null;
@@ -253,7 +253,7 @@ function readNode(block, at){
     let key = '';
     while (cursor + 1 < at + length)
     {
-        const unit = u16(block, cursor);
+        const unit = field16(block, cursor);
         cursor += 2;
         if (unit === 0)
         {
@@ -359,7 +359,7 @@ export function versionStringOf(block, key){
     let text = '';
     for (let at = entry.value; at + 1 < entry.end; at += 2)
     {
-        const unit = u16(block, at);
+        const unit = field16(block, at);
         if (unit === 0)
         {
             break;
@@ -497,7 +497,7 @@ export function createVersionFunctions(host){
     /** @param {number} address */
     const narrow = address=>(address === 0 ? '' : guest.cstr(address, WHOLE_NAME));
     /** @param {number} address */
-    const wide = address=>(address === 0 ? '' : guest.wstr(address, WHOLE_NAME * 2));
+    const pathW = address=>(address === 0 ? '' : guest.wstr(address, WHOLE_NAME * 2));
 
     /**
      * GetFileVersionInfoSize, for either spelling: the block and the room its
@@ -597,7 +597,7 @@ export function createVersionFunctions(host){
             let units = '';
             for (let index = 0; index < node.valueLength; index++)
             {
-                const unit = u16(block, node.value + index * 2);
+                const unit = field16(block, node.value + index * 2);
                 if (unit === 0)
                 {
                     break;
@@ -720,7 +720,7 @@ export function createVersionFunctions(host){
         GetFileVersionInfoSizeW: {
             argBytes: 8,
             /** @param {number[]} args */
-            handler: ([filename, handle])=>sizeOf(wide(filename), handle),
+            handler: ([filename, handle])=>sizeOf(pathW(filename), handle),
         },
 
         /**
@@ -740,7 +740,7 @@ export function createVersionFunctions(host){
         GetFileVersionInfoW: {
             argBytes: 16,
             /** @param {number[]} args */
-            handler: ([filename, , length, data])=>copyInto(wide(filename), length, data, false),
+            handler: ([filename, , length, data])=>copyInto(pathW(filename), length, data, false),
         },
 
         /**
@@ -770,7 +770,7 @@ export function createVersionFunctions(host){
             argBytes: 16,
             /** @param {number[]} args */
             handler: ([block, subBlock, buffer, length])=>
-                query(block, wide(subBlock), buffer, length, false),
+                query(block, pathW(subBlock), buffer, length, false),
         },
 
         /**

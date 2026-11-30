@@ -514,7 +514,7 @@ export function createSeh(host){
         // Every read on its own: a page the memory calls mapped may still
         // refuse a read - a stack's guard page, a range reserved and never
         // committed - and one word refused is one word left out.
-        const word = (/** @type {number} */ at)=>{
+        const probe = (/** @type {number} */ at)=>{
             try
             {
                 return host.isMapped(at >>> 0) ? guest.u32(wholeAddress(at)) : null;
@@ -524,24 +524,24 @@ export function createSeh(host){
             }
         };
         const shown = (/** @type {number | null} */ value)=>(value === null ? '-' : hex(value));
-        const record = word(pointers);
-        const context = word(pointers + 4);
-        const lines = [`last chance: code ${record === null ? '?' : shown(word(record))}`
-            + ` at ${record === null ? '?' : shown(word(record + RECORD.ADDRESS))}`];
+        const record = probe(pointers);
+        const context = probe(pointers + 4);
+        const lines = [`last chance: code ${record === null ? '?' : shown(probe(record))}`
+            + ` at ${record === null ? '?' : shown(probe(record + RECORD.ADDRESS))}`];
         if (context !== null)
         {
             const names = /** @type {const} */ (['EAX', 'EBX', 'ECX', 'EDX', 'ESI', 'EDI',
                 'EBP', 'ESP', 'EIP']);
-            const values = names.map(name=>word(context + CONTEXT[name]));
+            const values = names.map(name=>probe(context + CONTEXT[name]));
             lines.push(names.map((name, at)=>`${name.toLowerCase()}=${shown(values[at])}`)
                 .join(' '));
             for (const [at, value] of values.entries())
             {
                 if (value !== null && value >= 64 && value <= 0xffffffbf
-                    && word(value) !== null)
+                    && probe(value) !== null)
                 {
                     lines.push(`  [${names[at].toLowerCase()}-64] ${Array.from({ length: 32 },
-                        (_, index)=>shown(word(value - 64 + index * 4))).join(' ')}`);
+                        (_, index)=>shown(probe(value - 64 + index * 4))).join(' ')}`);
                 }
             }
             // The stack above esp whole: a fail-fast's reason - a stack walker's state, the
@@ -553,7 +553,7 @@ export function createSeh(host){
                 {
                     const at = (esp + row * 64) >>> 0;
                     lines.push(`  ${hex(at)}: ${Array.from({ length: 16 },
-                        (_, index)=>shown(word(at + index * 4))).join(' ')}`);
+                        (_, index)=>shown(probe(at + index * 4))).join(' ')}`);
                 }
             }
         }

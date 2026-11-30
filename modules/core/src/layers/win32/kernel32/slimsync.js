@@ -899,7 +899,7 @@ export function createSlimSync(host, enterCritical, enterSection){
      *
      * @param {number} address @param {number} value
      */
-    const writeWord = (address, value)=>{
+    const publishOnce = (address, value)=>{
         if (address !== 0)
         {
             // Below 4 GiB, as every address is.
@@ -944,11 +944,11 @@ export function createSlimSync(host, enterCritical, enterSection){
         const waiters = onceWaiters.get(once) ?? [];
         if (succeeded)
         {
-            writeWord(once, (context & ~3) | ONCE_DONE);
+            publishOnce(once, (context & ~3) | ONCE_DONE);
             onceWaiters.delete(once);
             for (const waiter of waiters)
             {
-                writeWord(waiter.context, context & ~3);
+                publishOnce(waiter.context, context & ~3);
                 if (!waiter.execute)
                 {
                     writeBool(waiter.pending, 0);
@@ -958,7 +958,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             return;
         }
         const next = waiters.shift();
-        writeWord(once, next ? ONCE_RUNNING : ONCE_FRESH);
+        publishOnce(once, next ? ONCE_RUNNING : ONCE_FRESH);
         if (next)
         {
             if (!next.execute)
@@ -994,10 +994,10 @@ export function createSlimSync(host, enterCritical, enterSection){
                 switch (word & 3)
                 {
                     case ONCE_DONE:
-                        writeWord(wholeAddress(context), word & ~3);
+                        publishOnce(wholeAddress(context), word & ~3);
                         return 0;
                     case ONCE_FRESH:
-                        writeWord(once, ONCE_RUNNING);
+                        publishOnce(once, ONCE_RUNNING);
                         return 1;
                     case ONCE_RUNNING:
                         return awaitOnce(once,
@@ -1192,7 +1192,7 @@ export function createSlimSync(host, enterCritical, enterSection){
                 if (state === ONCE_DONE)
                 {
                     writeBool(wholeAddress(pending), 0);
-                    writeWord(wholeAddress(context), word & ~3);
+                    publishOnce(wholeAddress(context), word & ~3);
                     return 1;
                 }
                 if ((asked & INIT_ONCE_CHECK_ONLY) !== 0)
@@ -1201,7 +1201,7 @@ export function createSlimSync(host, enterCritical, enterSection){
                 }
                 if (state === ONCE_FRESH)
                 {
-                    writeWord(once, async ? ONCE_RUNNING_ASYNC : ONCE_RUNNING);
+                    publishOnce(once, async ? ONCE_RUNNING_ASYNC : ONCE_RUNNING);
                     writeBool(wholeAddress(pending), 1);
                     return 1;
                 }

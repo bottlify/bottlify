@@ -28,7 +28,6 @@ import { FONT_STYLE, SIMULATION, familiesOf, localized, matching, readFace } fro
 import { FontFormatError, analyzeFile, tagText } from './sfnt.js';
 import { GLYPH_COUNT, SYSTEM_FAMILIES, UNITS_PER_EM, createSystemFace } from './system.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -81,7 +80,7 @@ const ISOLATED = 1;
 const F32 = new Float32Array(1);
 const U32 = new Uint32Array(F32.buffer);
 /** A float argument's bits as the number. @param {number} bits */
-export const f32 = bits=>{
+export const floatOf = bits=>{
     U32[0] = bits >>> 0;
     return F32[0];
 };
@@ -107,12 +106,8 @@ export function createDwriteFunctions(host){
             host.divergence?.(api, detail, kind);
         }
     };
-    /** @param {number} at @param {string} text */
-    const putWide = (at, text)=>{
-        guest.setBytes(at, utf16z(text));
-    };
     /** @param {number} at @param {number} count */
-    const readU16s = (at, count)=>Array.from({ length: count }, (_, i)=>guest.u16(at + i * 2));
+    const u16sAt = (at, count)=>Array.from({ length: count }, (_, i)=>guest.u16(at + i * 2));
 
     /**
      * An object of these interfaces, its first the class's name.
@@ -389,7 +384,7 @@ export function createDwriteFunctions(host){
                         const entry = o.state.entries[index >>> 0];
                         if ((buffer >>> 0) !== 0 && (size >>> 0) > 0)
                         {
-                            putWide(buffer, '');
+                            guest.writeWide(buffer, '');
                         }
                         if (!entry)
                         {
@@ -399,7 +394,7 @@ export function createDwriteFunctions(host){
                         {
                             return E_NOT_SUFFICIENT_BUFFER;
                         }
-                        putWide(buffer, entry[pick]);
+                        guest.writeWide(buffer, entry[pick]);
                         return S_OK;
                     } },
             ];
@@ -485,7 +480,7 @@ export function createDwriteFunctions(host){
             {
                 return E_NOT_SUFFICIENT_BUFFER;
             }
-            putWide(buffer, path);
+            guest.writeWide(buffer, path);
             return S_OK;
         } },
         /** HRESULT GetLastWriteTimeFromKey(void const *key, UINT32 size, FILETIME*) */
@@ -681,7 +676,7 @@ export function createDwriteFunctions(host){
         {
             return E_INVALIDARG;
         }
-        const glyphs = readU16s(indicesAt, count >>> 0);
+        const glyphs = u16sAt(indicesAt, count >>> 0);
         if (glyphs.some(glyph=>glyph >= face.glyphs.count))
         {
             return E_INVALIDARG;
@@ -841,7 +836,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const pixels = f32(em) * f32(ppd);
+                const pixels = floatOf(em) * floatOf(ppd);
                 // Outlines past a size (larger for GDI's measuring); then GDI's
                 // measuring draws as GDI does, and natural text smooths
                 // symmetrically past 20 pixels (no face here has a 'gasp' saying
@@ -864,8 +859,8 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const ppem = pixelsPerEm(f32(em), f32(ppd), transform);
-                if (!(f32(em) > 0) || !(f32(ppd) > 0) || !(ppem > 0))
+                const ppem = pixelsPerEm(floatOf(em), floatOf(ppd), transform);
+                if (!(floatOf(em) > 0) || !(floatOf(ppd) > 0) || !(ppem > 0))
                 {
                     guest.fill(out, 0, 20);
                     return E_INVALIDARG;
@@ -893,7 +888,7 @@ export function createDwriteFunctions(host){
         { name: 'GetGdiCompatibleGlyphMetrics', argBytes: bytes(8), floats: { 1: 'f32', 2: 'f32' },
             invoke: (o, args)=>{
                 const [em, ppd, transform, , indices, count, out] = args;
-                const ppem = pixelsPerEm(f32(em), f32(ppd), transform);
+                const ppem = pixelsPerEm(floatOf(em), floatOf(ppd), transform);
                 if (!(ppem > 0))
                 {
                     return E_INVALIDARG;
@@ -1387,10 +1382,10 @@ export function createDwriteFunctions(host){
 
     // ----- The factory -----
 
-    const analysis = createAnalysis({ host, method, readU16s, scratch, say, f32, bitsOf, faceAt,
+    const analysis = createAnalysis({ host, method, u16sAt, scratch, say, floatOf, bitsOf, faceAt,
         designMetrics });
     const gdi = host.gdi;
-    const renderTargets = gdi ? createRenderTargets({ host, gdi, scratch, f32, bitsOf,
+    const renderTargets = gdi ? createRenderTargets({ host, gdi, scratch, floatOf, bitsOf,
         floatAnswer, glyphRun: analysis.glyphRun, coverageOf: analysis.coverageOf })
         : null;
 
@@ -1657,7 +1652,8 @@ export function createDwriteFunctions(host){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                const values = [f32(gamma), f32(contrast), f32(level), geometry >>> 0, mode >>> 0];
+                const values = [floatOf(gamma), floatOf(contrast), floatOf(level),
+                    geometry >>> 0, mode >>> 0];
                 if (!(values[0] > 0) || !(values[1] >= 0) || !(values[2] >= 0) || values[3] > 2
                 || values[4] > 6)
                 {

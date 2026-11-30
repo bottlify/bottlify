@@ -81,20 +81,20 @@ export function createSteamStart({ kernel, owns, say = ()=>{} }){
     const requests = [];
 
     /** @param {Uint8Array} bytes @param {number} at */
-    const u32 = (bytes, at)=>new DataView(bytes.buffer, bytes.byteOffset).getUint32(at, true);
+    const field32 = (bytes, at)=>new DataView(bytes.buffer, bytes.byteOffset).getUint32(at, true);
 
     /** @param {ServedView} view */
     const answer = view=>{
         const posted = view.read(0, 0xb8);
-        if (u32(posted, STEAM_START.REQUEST) !== STEAM_START_POSTED)
+        if (field32(posted, STEAM_START.REQUEST) !== STEAM_START_POSTED)
         {
             return;
         }
         const fields = view.pointerSize === 4 ? STEAM_START_32 : STEAM_START;
-        const app = u32(posted, fields.APP);
-        const requester = view.event(u32(posted, fields.EVENT));
+        const app = field32(posted, fields.APP);
+        const requester = view.event(field32(posted, fields.EVENT));
         const answered = owns(app) && requester !== null;
-        requests.push({ app, process: u32(posted, fields.PROCESS),
+        requests.push({ app, process: field32(posted, fields.PROCESS),
             code: posted[fields.CODE], answered });
         say(`SteamStart request: app ${app}, ${answered ? 'answered'
             : owns(app) ? 'not answered (no event)' : 'not answered (app not owned)'}, words `

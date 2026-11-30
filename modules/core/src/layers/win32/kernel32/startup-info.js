@@ -65,25 +65,25 @@ const DWORDS = /** @type {const} */ ([
 export function readStartupInfo(bytes, readText, parentDesktop){
     const view = new DataView(bytes.buffer, bytes.byteOffset, STARTUPINFO.SIZE);
     /** @param {number} at */
-    const u32 = at=>view.getUint32(at, true);
+    const fieldU32 = at=>view.getUint32(at, true);
     /** @param {number} at */
-    const text = at=>(u32(at) === 0 ? null : readText(u32(at)));
-    const handles = (u32(STARTUPINFO.FLAGS) & STARTF_USESTDHANDLES) !== 0;
+    const text = at=>(fieldU32(at) === 0 ? null : readText(fieldU32(at)));
+    const handles = (fieldU32(STARTUPINFO.FLAGS) & STARTF_USESTDHANDLES) !== 0;
     return {
-        flags: u32(STARTUPINFO.FLAGS),
-        x: u32(STARTUPINFO.X),
-        y: u32(STARTUPINFO.Y),
-        xSize: u32(STARTUPINFO.X_SIZE),
-        ySize: u32(STARTUPINFO.Y_SIZE),
-        xCountChars: u32(STARTUPINFO.X_COUNT_CHARS),
-        yCountChars: u32(STARTUPINFO.Y_COUNT_CHARS),
-        fillAttribute: u32(STARTUPINFO.FILL_ATTRIBUTE),
+        flags: fieldU32(STARTUPINFO.FLAGS),
+        x: fieldU32(STARTUPINFO.X),
+        y: fieldU32(STARTUPINFO.Y),
+        xSize: fieldU32(STARTUPINFO.X_SIZE),
+        ySize: fieldU32(STARTUPINFO.Y_SIZE),
+        xCountChars: fieldU32(STARTUPINFO.X_COUNT_CHARS),
+        yCountChars: fieldU32(STARTUPINFO.Y_COUNT_CHARS),
+        fillAttribute: fieldU32(STARTUPINFO.FILL_ATTRIBUTE),
         showWindow: view.getUint16(STARTUPINFO.SHOW_WINDOW, true),
         desktop: text(STARTUPINFO.DESKTOP) ?? parentDesktop,
         title: text(STARTUPINFO.TITLE),
-        stdInput: handles ? u32(STARTUPINFO.STD_INPUT) : 0,
-        stdOutput: handles ? u32(STARTUPINFO.STD_OUTPUT) : 0,
-        stdError: handles ? u32(STARTUPINFO.STD_ERROR) : 0,
+        stdInput: handles ? fieldU32(STARTUPINFO.STD_INPUT) : 0,
+        stdOutput: handles ? fieldU32(STARTUPINFO.STD_OUTPUT) : 0,
+        stdError: handles ? fieldU32(STARTUPINFO.STD_ERROR) : 0,
     };
 }
 

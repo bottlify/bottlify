@@ -23,6 +23,7 @@
  * is not run, said (decisions.md, the RunOnce pass).
  */
 
+import { dwordBytes } from '../shlwapi/text.js';
 import { SYSTEM_PROGRAMS } from './table.js';
 import { argumentsOf, splitArguments } from './command-line.js';
 import { parseRegsvr32 } from './regsvr32.js';
@@ -40,9 +41,6 @@ const ERROR_SUCCESS = 0;
 /** Longest value name RegEnumValue hands, in characters, and the data read of one. */
 const NAME_CHARS = 16384;
 const DATA_BYTES = 0x10000;
-
-/** @param {number} value */
-const dword = value=>new Uint8Array(new Uint32Array([value]).buffer);
 
 /** @param {Uint8Array} bytes  UTF-16, up to its terminator. */
 const wideText = bytes=>{
@@ -70,8 +68,6 @@ const wideText = bytes=>{
 export async function runOnceAtLogon(context, contextFor, divergence){
     /** @param {string} name @param {number[]} args */
     const advapi32 = (name, args)=>context.call('ADVAPI32.dll', name, args);
-    const u32 = (/** @type {number} */ at)=>new DataView(context.read(at, 4).buffer)
-        .getUint32(0, true);
     let ran = 0;
     for (const root of [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER])
     {
@@ -81,7 +77,7 @@ export async function runOnceAtLogon(context, contextFor, divergence){
         {
             continue;
         }
-        const key = u32(opened);
+        const key = context.u32(opened);
         /** @type {{ name: string, command: string }[]} */
         const values = [];
         const name = context.block(NAME_CHARS * 2);
@@ -91,17 +87,17 @@ export async function runOnceAtLogon(context, contextFor, divergence){
         const dataLength = context.block(4);
         for (let index = 0; ; index++)
         {
-            context.write(nameLength, dword(NAME_CHARS));
-            context.write(dataLength, dword(DATA_BYTES));
+            context.write(nameLength, dwordBytes(NAME_CHARS));
+            context.write(dataLength, dwordBytes(DATA_BYTES));
             if (await advapi32('RegEnumValueW', [key, index, name, nameLength, 0, type, data,
                 dataLength]) !== ERROR_SUCCESS)
             {
                 break;
             }
-            if (u32(type) === REG_SZ || u32(type) === REG_EXPAND_SZ)
+            if (context.u32(type) === REG_SZ || context.u32(type) === REG_EXPAND_SZ)
             {
-                values.push({ name: wideText(context.read(name, u32(nameLength) * 2 + 2)),
-                    command: wideText(context.read(data, u32(dataLength))) });
+                values.push({ name: wideText(context.read(name, context.u32(nameLength) * 2 + 2)),
+                    command: wideText(context.read(data, context.u32(dataLength))) });
             }
         }
         values.sort((a, b)=>a.name.toLowerCase().localeCompare(b.name.toLowerCase()));

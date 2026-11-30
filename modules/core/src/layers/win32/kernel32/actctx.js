@@ -1668,12 +1668,12 @@ export function createActivationContexts(host){
             return { error: ERROR_INVALID_PARAMETER };
         }
         /** A pointer-sized field of the caller's. @param {number} field */
-        const pointer = field=>guest.ptr(wholeAddress(actctx + field));
+        const fieldPtr = field=>guest.ptr(wholeAddress(actctx + field));
         /** @param {number} address */
         const readText = address=>guest.text(address, wide, wide ? 0x20000 : 0x10000);
-        const source = pointer(ACTCTX.lpSource);
+        const source = fieldPtr(ACTCTX.lpSource);
         const named = (flags & ACTCTX_FLAG_RESOURCE_NAME_VALID) !== 0;
-        const resource = named ? pointer(ACTCTX.lpResourceName) : 0;
+        const resource = named ? fieldPtr(ACTCTX.lpResourceName) : 0;
         if (named && resource === 0)
         {
             return { error: ERROR_INVALID_PARAMETER };
@@ -1682,15 +1682,15 @@ export function createActivationContexts(host){
             flags,
             source: source === 0 ? null : readText(source),
             directory: (flags & ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID) !== 0
-                && pointer(ACTCTX.lpAssemblyDirectory) !== 0
-                ? readText(pointer(ACTCTX.lpAssemblyDirectory)) : null,
+                && fieldPtr(ACTCTX.lpAssemblyDirectory) !== 0
+                ? readText(fieldPtr(ACTCTX.lpAssemblyDirectory)) : null,
             // A resource is named by a number here: a manifest's always is.
             resource: resource === 0 ? null : resource >>> 16 === 0 ? resource
                 : Number(readText(resource).replace(/^#/, '')) || null,
-            module: (flags & ACTCTX_FLAG_HMODULE_VALID) !== 0 ? pointer(ACTCTX.hModule) : 0,
+            module: (flags & ACTCTX_FLAG_HMODULE_VALID) !== 0 ? fieldPtr(ACTCTX.hModule) : 0,
             application: (flags & ACTCTX_FLAG_APPLICATION_NAME_VALID) !== 0
-                && pointer(ACTCTX.lpApplicationName) !== 0
-                ? readText(pointer(ACTCTX.lpApplicationName)) : null,
+                && fieldPtr(ACTCTX.lpApplicationName) !== 0
+                ? readText(fieldPtr(ACTCTX.lpApplicationName)) : null,
         };
     };
 

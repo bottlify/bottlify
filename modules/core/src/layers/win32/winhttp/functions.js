@@ -306,11 +306,13 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const word = (/** @type {number} */ at)=>guest.u16(time + at * 2);
+                const timeField = (/** @type {number} */ at)=>guest.u16(time + at * 2);
                 const two = (/** @type {number} */ value)=>String(value).padStart(2, '0');
-                const date = `${HTTP_DAYS[word(2) % 7]}, ${two(word(3))}`
-                    + ` ${HTTP_MONTHS[(word(1) + 11) % 12]} ${String(word(0)).padStart(4, '0')}`;
-                const text = `${date} ${two(word(4))}:${two(word(5))}:${two(word(6))} GMT`;
+                const date = `${HTTP_DAYS[timeField(2) % 7]}, ${two(timeField(3))}`
+                    + ` ${HTTP_MONTHS[(timeField(1) + 11) % 12]}`
+                    + ` ${String(timeField(0)).padStart(4, '0')}`;
+                const clock = [4, 5, 6].map(at=>two(timeField(at))).join(':');
+                const text = `${date} ${clock} GMT`;
                 guest.setText(out, text, true);
                 return 1;
             },

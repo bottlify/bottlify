@@ -86,7 +86,7 @@ export function getInteger(record, index){
  *
  * @param {Record} record @param {number} index @returns {string}
  */
-export function getString(record, index){
+export function fieldText(record, index){
     const field = record.fields[index] ?? null;
     if (typeof field === 'number')
     {

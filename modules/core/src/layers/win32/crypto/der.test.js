@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     childrenOf, contents, DerError, encoding, readBitString, readInteger, readNode, readOid,
-    readString, readTime, readUnsigned, TAG,
+    derString, readTime, readUnsigned, TAG,
 } from './der.js';
 import { der } from './pki.test.js';
 
@@ -68,6 +68,6 @@ test('bit strings keep their unused-bit count, strings their text', ()=>{
     const { unused, bits } = readBitString(readNode(Uint8Array.of(0x03, 2, 7, 0x80)));
     assert.equal(unused, 7);
     assert.deepEqual([...bits], [0x80]);
-    assert.equal(readString(readNode(der.printable('Root'))), 'Root');
-    assert.equal(readString(readNode(Uint8Array.of(0x1e, 4, 0, 0x41, 0x04, 0x10))), 'AА');
+    assert.equal(derString(readNode(der.printable('Root'))), 'Root');
+    assert.equal(derString(readNode(Uint8Array.of(0x1e, 4, 0, 0x41, 0x04, 0x10))), 'AА');
 });
