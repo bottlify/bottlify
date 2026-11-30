@@ -11,6 +11,7 @@ The pages, in the order they build on each other:
 - [Startup: from createApp to the first instruction](startup.md)
 - [cork, the execution core](cork.md)
 - [Win32 in JavaScript: how a DLL comes about](win32.md)
+- [Arguments and answers: how a call crosses into a handler](arguments.md)
 - [Graphics](graphics.md)
 - [Sound](sound.md)
 - [Networking](networking.md)

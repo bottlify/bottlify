@@ -18,7 +18,7 @@ import { createAutomationFunctions } from './functions.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
 import { declareAddresses } from '../common/pointers.js';
 import { POINTER_ARGUMENTS } from '../common/pointer-arguments.js';
-import { wholeAddresses } from '../../bridge/internal/dispatch.js';
+import { wholeAddresses } from '../../bridge/internal/arguments.js';
 
 const BASE = 0x140000000;
 const S_OK = 0;

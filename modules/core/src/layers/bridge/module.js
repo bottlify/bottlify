@@ -6,7 +6,8 @@
 
 import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
-import { createDispatcher, unsignedAddress } from './internal/dispatch.js';
+import { createDispatcher } from './internal/dispatch.js';
+import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';

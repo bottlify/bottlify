@@ -13,8 +13,7 @@
  * bridge would give the program: a cut.
  */
 
-import { longAnswer, zeroExtendsOf } from '../../bridge/internal/dispatch.js';
-import { wholeAddresses } from '../../bridge/internal/arguments.js';
+import { longAnswer, wholeAddresses, zeroExtendsOf } from '../../bridge/internal/arguments.js';
 import { declareAddresses } from './pointers.js';
 import { POINTER_ARGUMENTS } from './pointer-arguments.js';
 

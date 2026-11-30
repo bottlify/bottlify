@@ -202,3 +202,71 @@ export const wholeAddresses = (addresses, args, high)=>{
         }
     }
 };
+
+/** Result kinds whose dword answer RAX takes zero-extended: an address, an unsigned integer. */
+const ZERO_EXTENDED = new Set(['pointer', 'ptr', 'u8', 'u16', 'u32']);
+/**
+ * Result kinds whose dword answer RAX takes by its sign: a signed integer, a
+ * handle the host makes up (INVALID_HANDLE_VALUE is -1 whole), a signed
+ * pointer-sized integer (LRESULT), and a size - its errors are `(size_t)-1`
+ * and `(size_t)-2`, which only a sign-extension makes the quadword a 64-bit
+ * caller compares against. `void` answers nothing a caller reads.
+ */
+const SIGN_EXTENDED = new Set(['i8', 'i16', 'i32', 'handle', 'iptr', 'size', 'void']);
+
+/**
+ * Whether RAX takes a function's dword answer zero-extended in a 64-bit
+ * process, by the kind of its result (`returns`, a kind of
+ * system/signature.js; `'pointer'` the address kind as the specs write it,
+ * none a signed dword). A function with guest code declares the type its
+ * source does, so that a caller cannot tell which of the two answered. A kind
+ * no dword answer places - a float, a quadword, a structure, a misspelling -
+ * throws: its answer would be widened by a sign it does not have.
+ *
+ * @param {{ name?: string, returns?: string }} fn
+ */
+export function zeroExtendsOf(fn){
+    const kind = fn.returns;
+    if (kind === undefined || SIGN_EXTENDED.has(kind))
+    {
+        return false;
+    }
+    if (ZERO_EXTENDED.has(kind))
+    {
+        return true;
+    }
+    throw new Error(`bridge: ${fn.name} returns '${kind}', a kind RAX does not take from a`
+        + ' dword answer');
+}
+
+/**
+ * RAX as a 64-bit call's answer leaves it, as the function's result kind has
+ * it (`zeroExtendsOf`): a bigint whole; a quadword answered the 32-bit way,
+ * its high half for EDX (`high`), the two halves whole; a zero-extended kind
+ * by its low dword, or whole where the handler answered an address past
+ * 4 GiB; any other dword sign-extended.
+ *
+ * @param {number | bigint} result @param {number | null} high @param {boolean} zeroExtends
+ * @returns {bigint}
+ */
+export function longAnswer(result, high, zeroExtends){
+    if (typeof result === 'bigint')
+    {
+        return BigInt.asUintN(64, result);
+    }
+    if (high !== null)
+    {
+        return BigInt(high) << 32n | BigInt(result >>> 0);
+    }
+    return zeroExtends ? BigInt(unsignedAddress(result)) : BigInt.asUintN(64, BigInt(result | 0));
+}
+
+/**
+ * An answer of a zero-extended kind as a number RAX takes: a dword by its low
+ * 32 bits, whatever sign it was computed with, and an address past 4 GiB a
+ * handler answered whole as it is.
+ *
+ * @param {number} result
+ */
+export const unsignedAddress = result=>(result >= 2 ** 32 && result < 2 ** 53 ? result
+    : result >>> 0);

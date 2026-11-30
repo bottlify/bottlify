@@ -1,0 +1,87 @@
+# Arguments and answers: how a call crosses into a handler
+
+A Win32 handler is written once, in the 32-bit stdcall layout: `args` is the dwords of the 32-bit
+stack, `this` counted as 0 for a COM method. A 64-bit program calls the same handler, and the
+bridge reads its call back into those dwords. This page is how each side knows what an argument
+or an answer is, and where that is decided.
+
+## One type parse
+
+Every function's signature is written as a comment over its spec, `RET Name(params)`.
+[`system/signature.js`](../../modules/core/src/system/signature.js) reads it, once for every tool
+and layer:
+
+- `KINDS` maps a typedef to its kind: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32`,
+  `f64`, `ptr` (an address), `size` (an unsigned pointer-sized integer: `size_t`, `WPARAM`,
+  `ULONG_PTR`), `iptr` (a signed one: `LPARAM`, `LRESULT`, `LONG_PTR`), `handle` (a value the host
+  makes up) and `struct` (a structure by value). `kindOf` adds what no table lists: a `*`, an
+  array, an `LP`/`P`/`REF` typedef or a `...PROC` is a `ptr`, an `H...` a `handle` unless it is an
+  address (`HMODULE`, `HGLOBAL`), `unsigned` a C integer's sign, an enum an `i32`. A type it does
+  not know has no kind (null): nothing guesses a dword's sign.
+- `parametersOf` gives each parameter its kind and the dwords it fills in the 32-bit layout;
+  `layoutOf`, `pointersOf` and `outsOf` count from the same parse.
+- `resultKindOf` gives a result's kind, `void` among them.
+
+The checks read signatures through it (`tools/checks/check-wide-arguments.mjs`,
+`check-wide-addresses.mjs`, `check-pointer-outs.mjs`), and `check-pointer-arguments.mjs` writes
+[`common/pointer-arguments.js`](../../modules/core/src/layers/win32/common/pointer-arguments.js)
+from it: the dwords of each function that hold an address, declared on every function as its
+library is made (`declareAddresses`).
+
+## The decode
+
+A function's spec declares what its arguments are beyond a dword - `quadwords`, `floats`,
+`structs`, `addresses` (from the table above when the spec does not say), `sizes` - and
+`argumentPlan` ([`bridge/internal/arguments.js`](../../modules/core/src/layers/bridge/internal/arguments.js))
+turns that into one kind per x64 slot when the function is registered. At a 64-bit call,
+`readLongArguments` reads each slot by its kind: the first four in RCX, RDX (kept in R11 by the
+stub), R8 and R9, a float or a double among them in its XMM register, the rest on the stack past
+the return address and the 32 bytes of home space. What the handler gets:
+
+| Kind | `args` | `args.high` |
+| --- | --- | --- |
+| a dword | the slot's low dword, signed | the slot's high dword |
+| an address | whole where the high dword names one past 4 GiB, else the low dword | the high dword |
+| a size | the largest dword (-1) where the slot is past one, else the low dword | the high dword |
+| a quadword (an integer or a structure of eight bytes) | its two dwords | the high dword, at its first |
+| a float, a double | its bits: one dword, two | unchanged |
+| a structure past eight bytes | the dwords of the caller's copy, read where its address is | unchanged |
+
+At 32 bits the stack is the layout: the arguments are read in one span (`readCall`).
+
+One decode serves every caller: the dispatcher, and every test that calls a handler as a 64-bit
+caller (`wholeAddresses`, `long-call.fixture.js`). Its gate,
+[`arguments.test.js`](../../modules/core/src/layers/bridge/internal/arguments.test.js), holds it
+to the decode it replaced (`readLongCall`'s slot list, kept there as it was) on 20000 seeded
+declarations, registers, XMM lanes and stacks, every dword and high half equal; a mutant that
+reads a high dword as signed, or cuts an address to its low dword, fails it.
+
+A handler still takes dwords. Handing it one value per parameter (a quadword as one number, an
+address and its kind) is the next step, and it changes every handler that reads a wide argument.
+
+## The answer
+
+A handler answers a dword, a bigint (RAX whole), or a quadword the 32-bit way (`answerHigh` for
+EDX). How a 64-bit caller's RAX takes a dword answer is decided by the function's result kind,
+`returns` in its spec (`zeroExtendsOf`, decision A293):
+
+- zero-extended: `ptr` (written `'pointer'` in the specs), `u8`, `u16`, `u32` - an address the
+  handler answers past 4 GiB goes in whole;
+- by its sign: no `returns` (an int's answer), `i8`, `i16`, `i32`, `handle` (INVALID_HANDLE_VALUE
+  is -1 whole), `iptr` (LRESULT), `size` (its errors are `(size_t)-1` and `(size_t)-2`), `void`.
+
+Any other kind - a float, a quadword, a misspelling - is refused when the function is registered:
+its handler writes that answer itself (a float into XMM0), and a dword answer would be widened by
+a sign it does not have. An answer that comes after a wait is placed the same way (`lateAnswer`
+in `bridge/module.js`). `check-wide-arguments.mjs` holds each spec's `returns` to its signature's
+result.
+
+## Trap cost
+
+`dispatcher.dispatch` on the bridge's test machines (`long-machine.fixture.js` and a 32-bit one),
+each kind of call in a process of its own, best of 7 rounds of a million calls, three runs, node
+26, before and after the decode by kind: a 64-bit call of five dwords, one an address, 212-216 ns
+before and 212-222 after; a 64-bit call of a quadword, a double, a size, a dword and a structure
+of four dwords, 257-261 before and 249-251 after; a 32-bit call of five dwords, whose read did not
+change, 51.4-52.0 before and 51.5-51.6 after. No bench under `tools/bench` crosses into a handler:
+its micro workloads are the translator's alone.

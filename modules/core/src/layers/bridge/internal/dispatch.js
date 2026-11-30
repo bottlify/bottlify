@@ -5,7 +5,9 @@
  */
 
 import { calleeCleanup, registerArgumentCount } from './conventions.js';
-import { ADDRESS_HIGH, ArgumentKind, argumentPlan, readLongArguments } from './arguments.js';
+import {
+    ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
+} from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 
@@ -418,49 +420,6 @@ function makeRecord(){
 
 /** The last error of a dispatcher that was handed no reader. */
 const NO_ERROR = ()=>0;
-
-/**
- * Whether RAX takes a function's answer zero-extended in a 64-bit process
- * (`longAnswer`): an address (`returns: 'pointer'`), or the unsigned dword
- * of a function whose guest code leaves RAX so (`returns: 'u32'`) - the
- * handler and the code are one function, and a caller that reads RAX whole
- * must not be able to tell which answered.
- *
- * @param {{ returns?: string }} fn
- */
-export const zeroExtendsOf = fn=>fn.returns === 'pointer' || fn.returns === 'u32';
-
-/**
- * RAX as a 64-bit call's answer leaves it, as the function's type has it: a
- * bigint whole; a quadword answered the 32-bit way, its high half for EDX
- * (`high`), the two halves whole; an address zero-extended, or whole where
- * the handler answered one past 4 GiB; any other dword sign-extended - a
- * handle of -1 is INVALID_HANDLE_VALUE whole.
- *
- * @param {number | bigint} result @param {number | null} high @param {boolean} zeroExtends
- * @returns {bigint}
- */
-export function longAnswer(result, high, zeroExtends){
-    if (typeof result === 'bigint')
-    {
-        return BigInt.asUintN(64, result);
-    }
-    if (high !== null)
-    {
-        return BigInt(high) << 32n | BigInt(result >>> 0);
-    }
-    return zeroExtends ? BigInt(unsignedAddress(result)) : BigInt.asUintN(64, BigInt(result | 0));
-}
-
-/**
- * An answer typed an address or an unsigned dword, as a number RAX takes
- * zero-extended: a dword by its low 32 bits, whatever sign it was computed
- * with, and an address past 4 GiB a handler answered whole as it is.
- *
- * @param {number} result
- */
-export const unsignedAddress = result=>(result >= 2 ** 32 && result < 2 ** 53 ? result
-    : result >>> 0);
 
 /**
  * @param {Object} deps
@@ -1900,6 +1859,8 @@ class Dispatcher {
         // rather than by declaration" -- so it is a `hook` for every
         // purpose downstream except how its registers are marshalled.
         const hook = fn.hook === true || site;
+        // An answer kind RAX does not take from a dword throws here, at registration.
+        zeroExtendsOf(fn);
         const quadwords = fn.quadwords !== undefined && fn.quadwords.length > 0
             ? [...fn.quadwords] : null;
         const words = stackWords + registerArgs;

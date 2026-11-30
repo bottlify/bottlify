@@ -32,6 +32,7 @@ listed here. -->
 - [Startup](architecture/startup.md)
 - [cork in the engine](architecture/cork.md)
 - [Win32 in JavaScript](architecture/win32.md)
+- [Arguments and answers](architecture/arguments.md)
 - [Graphics](architecture/graphics.md)
 - [Sound](architecture/sound.md)
 - [Networking](architecture/networking.md)

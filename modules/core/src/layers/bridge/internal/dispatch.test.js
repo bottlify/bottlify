@@ -2008,6 +2008,25 @@ test('an address cut after a float is a loss: the float\'s own dword alone is sk
             + ' 4 GiB taken as its low dword', 'loss']]);
     });
 
+test('an answer is placed by its result kind, and a kind no dword answer places is refused', ()=>{
+    // A spec once written `returns: 'ptr'` was sign-extended as an int's
+    // answer: an address past 2 GiB came back as 0xFFFFFFFF_8xxxxxxx.
+    const { dispatcher, r } = longMachine({ rcx: 0n });
+    dispatcher.register(1, { name: 'X!Ptr', ...STDCALL, argBytes: 0, returns: 'ptr',
+        handler: ()=>0x9000_0000 });
+    dispatcher.dispatch(1);
+    assert.equal(r.get('rax'), 0x9000_0000n, 'an address by zeros');
+    dispatcher.register(2, { name: 'X!Size', ...STDCALL, argBytes: 0, returns: 'size',
+        handler: ()=>-1 });
+    dispatcher.dispatch(2);
+    assert.equal(r.get('rax'), 0xffff_ffff_ffff_ffffn, 'a size by its sign: (size_t)-1 whole');
+    for (const returns of ['f64', 'i64', 'pointr'])
+    {
+        assert.throws(()=>dispatcher.register(3, { name: 'X!Odd', ...STDCALL, argBytes: 0,
+            returns, handler: ()=>0 }), new RegExp(`returns '${returns}'`));
+    }
+});
+
 test('a call that waits says whether its answer is an address, for the resume to widen it', ()=>{
     // An allocation that waits (a file mapped once its blocks are fetched):
     // the answer comes after the dispatcher has gone on, and RAX must take it

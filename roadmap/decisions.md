@@ -2819,3 +2819,19 @@ charged to the machine's memory as the engine's, are bodies of the run's cache (
 under its budget beside the rest of it, and shared by every process of the run rather than one
 process's executors. The run cache's budget is not yet inside the machine's (board U6); until it is,
 the machine's memory no longer counts those functions. *2026-11-26.*
+
+**A293. A 64-bit call's arguments are decoded, and its answer placed, by their kind (A278, and
+A63's answer into RAX, revisited).** One parse of the signature comments
+(`system/signature.js`) gives every type a kind - `u8`..`i64`, `f32`, `f64`, `ptr`, `size`,
+`iptr`, `handle`, `struct` - and the bridge reads each x64 slot as its declared kind
+(`bridge/internal/arguments.js`), where three helpers each patched the dwords a slot list had
+read. The answer follows the same table: RAX takes a dword answer zero-extended for `ptr`
+(`'pointer'` in the specs), `u8`, `u16` and `u32`, and by its sign for no `returns`, `i8`..`i32`,
+`handle`, `iptr` (LRESULT, A63's case), `size` (A278's: `(size_t)-1` must be -1 whole) and `void`;
+a kind no dword answer places (a float, a quadword, a misspelling) is refused when the function is
+registered, where a misspelt `'ptr'` used to be sign-extended. What did not change: every value
+is the one it was (the gate, `arguments.test.js`, holds the new decode to the old on seeded
+registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
+parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
+next step of the same card, and changes every handler that reads a wide argument.
+*2026-11-30.*
