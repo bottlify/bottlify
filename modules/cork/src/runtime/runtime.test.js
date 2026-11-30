@@ -11,6 +11,7 @@ import { PageFlag } from './pages.js';
 import { createCorkRuntime } from './runtime.js';
 import { eflagsOf } from '../emit/flags.js';
 import { CallStack } from '../emit/region.js';
+import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
@@ -4523,7 +4524,7 @@ test('with callReturn no more calls wait as wasm calls than the module\'s depth,
             'the same instructions retired, registers and stack as with no call waiting');
     }
     assert.equal(plain.depth, 0);
-    assert.equal(deep.depth, CallStack.LIMIT, 'the stack of waiting calls filled');
+    assert.equal(deep.depth, measuredCallDepth(), 'the stack of waiting calls filled');
     assert.equal(eight.depth, 8, 'eight calls at most wait');
     assert.equal(one.depth, 1);
     assert.ok(eight.frames < deep.frames / 8,

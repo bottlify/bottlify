@@ -1576,22 +1576,41 @@ export function createCpuModule(){
                             throw e;
                         }
                         const eip = machine.eip();
-                        state.lastFault ??= hostFault({
-                            vector: 8,
-                            name: 'double fault',
-                            errorCode: 0,
-                            eip,
-                            detail: `double fault at 0x${eip.toString(16).padStart(8, '0')}`
-                                // Where it was thrown tells the stack spent on the
-                                // guest's calls from one spent on something else.
-                                // JavaScriptCore's stack carries no message, so
-                                // the error's own name and message go first:
-                                // a spent stack and memory refused read apart.
-                                + `: the host said: ${e.name}: ${e.message} at `
-                                + String(/** @type {any} */ (e).stack ?? '')
-                                    .split('\n').filter(line=>!line.startsWith(e.name))
-                                    .slice(0, 8).join(' '),
-                        });
+                        // The engine's own limit, not the program's: the wasm frames
+                        // that held the registers are gone, so it cannot go on, but
+                        // it is reported as the loss it is, naming the setting.
+                        if (/call stack|too much recursion/i.test(e.message))
+                        {
+                            state.lastFault ??= hostFault({
+                                vector: 8,
+                                name: 'host stack exhausted',
+                                errorCode: 0,
+                                eip,
+                                detail: 'host stack exhausted at '
+                                    + `0x${eip.toString(16).padStart(8, '0')}`
+                                    + `: translated code's nested calls (callDepth) overran this`
+                                    + ` thread's native stack (${e.name}: ${e.message}); the`
+                                    + ` engine measures callDepth at start, a run may name`
+                                    + ` a lower one`,
+                            });
+                        }
+                        else
+                        {
+                            state.lastFault ??= hostFault({
+                                vector: 8,
+                                name: 'double fault',
+                                errorCode: 0,
+                                eip,
+                                detail: `double fault at 0x${eip.toString(16).padStart(8, '0')}`
+                                    // Memory refused, say: the error's own name and
+                                    // message go first (JavaScriptCore's stack carries
+                                    // no message).
+                                    + `: the host said: ${e.name}: ${e.message} at `
+                                    + String(/** @type {any} */ (e).stack ?? '')
+                                        .split('\n').filter(line=>!line.startsWith(e.name))
+                                        .slice(0, 8).join(' '),
+                            });
+                        }
                         // Nothing more may run: the next slice would only walk
                         // into the same error.
                         machine.halt();

@@ -266,8 +266,9 @@ export function engineContractProblem(engineModule, url){
  *     instance (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
  * @property {number} [callDepth]  With `callReturn`, how many calls made as wasm calls may wait
  *     at once, each a region's frames on the worker's stack; a deeper call leaves for the
- *     runtime's loop and its callers return through the entry hash. Default 256;
- *     `withoutFaultingTailCalls` gives fewer where asked (HACK until iOS ships
+ *     runtime's loop and its callers return through the entry hash. Unset, measured from the
+ *     thread's own native stack (a probe recursion, once per thread), 256 at most;
+ *     `withoutFaultingTailCalls` names fewer where asked (HACK until iOS ships
  *     https://github.com/WebKit/WebKit/pull/76671).
  * @property {boolean} [wasmInterpreter]  Under cork alone, the interpreter tier's integer, x87
  *     and SSE instructions run in wasm (`interp-wasm.js`), the JavaScript interpreter taking

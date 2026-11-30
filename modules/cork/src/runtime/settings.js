@@ -19,6 +19,7 @@
  */
 
 import { CallStack } from '../emit/region.js';
+import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
 /**
@@ -167,9 +168,11 @@ export const SETTINGS = {
     // ships https://github.com/WebKit/WebKit/pull/76671, with
     // `crossTailCalls`: `withoutFaultingTailCalls` in core's tail-calls.js).
     callDepth: { kind: 'host', value: CallStack.LIMIT,
-        doc: 'With `callReturn`, the calls made as wasm calls that may wait at once (HACK until'
-            + ' iOS ships the same PR): iOS overflows a 512 KB worker stack, so'
-            + ' `withoutFaultingTailCalls` gives 64 where it is asked for.' },
+        doc: 'With `callReturn`, the calls made as wasm calls that may wait at once. Unset, the'
+            + ' engine measures its own thread\'s native stack at start (a probe recursion shaped'
+            + ' like a region\'s call, once per thread) and takes what it holds with a margin,'
+            + ' 256 at most; a depth named here is used as given. A call past it goes through'
+            + ' the dispatcher. (`withoutFaultingTailCalls` names 64 where it is asked for.)' },
 
     // --- Debugging ---
     // Test-only: a run with the translator off, so the whole program is
@@ -415,5 +418,7 @@ const DEFAULTS = valuesOf(SETTINGS);
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
-    return { ...DEFAULTS, ...config };
+    // The native stack this thread has, measured when the run names no depth: a
+    // nested call past it is a RangeError, not the guest's fault.
+    return { ...DEFAULTS, ...config, callDepth: config.callDepth ?? measuredCallDepth() };
 }
