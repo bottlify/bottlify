@@ -40,9 +40,19 @@
  */
 
 import { runsJavaScriptCore } from './gc-nudge.js';
-import { sharedModulesOf } from '@bottlify/cork';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
+/** @typedef {{ take: (bytes: number) => boolean, give: (bytes: number) => void }} Charge */
+/**
+ * Cork's holder of compiled modules for a store and a charge (`sharedModulesOf`).
+ *
+ * @typedef {(store: object, cap: number, charge: Charge | null) => ({
+ *     get: (key: string, now?: number) => { module: WebAssembly.Module, bytes: number }
+ *         | undefined,
+ *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
+ *     stats: () => { held: number, bytes: number, hits: number, added: number,
+ *         dropped: number } } | null)} HolderOf
+ */
 
 /**
  * The link's handlers that answer for the run's store.
@@ -108,20 +118,28 @@ function keepsCodeByBytes(agent = globalThis.navigator?.userAgent ?? ''){
  *
  * @template {TranslationStore} T
  * @param {T} store @param {number} cap
- * @param {{ agent?: string, charge?: { take: (bytes: number) => boolean,
- *     give: (bytes: number) => void } | null }} [options]
- *     `agent`, the thread's agent string; `charge`, what the modules are paid from
+ * @param {{ holderOf: HolderOf, agent?: string, charge?: Charge | null }} options
+ *     `holderOf`, the engine's `sharedModulesOf` (core reaches cork only through the
+ *     engine module it loads); `agent`, the thread's agent string; `charge`, what the
+ *     modules are paid from
  * @returns {T | (T & { hold: NonNullable<TranslationStore['hold']> })}
  */
-export function withHeldModules(store, cap, { agent = undefined, charge = null } = {}){
+export function withHeldModules(store, cap, { holderOf, agent = undefined, charge = null }){
     if (!(cap > 0) || !keepsCodeByBytes(agent))
     {
         return store;
     }
+    if (typeof holderOf !== 'function')
+    {
+        throw new Error('cpu: the engine keeps no holder of compiled modules (sharedModulesOf)');
+    }
     // The store's own methods reached through it, whatever made them.
     const kept = Object.create(store);
-    const modules = /** @type {NonNullable<ReturnType<typeof sharedModulesOf>>} */ (
-        sharedModulesOf(kept, cap, charge));
+    const modules = holderOf(kept, cap, charge);
+    if (modules === null)
+    {
+        throw new Error('cpu: the engine made no holder for the modules of the run');
+    }
     return Object.assign(kept, {
         /** @type {NonNullable<TranslationStore['hold']>} */
         hold(key, module, size){

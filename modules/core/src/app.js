@@ -4097,11 +4097,14 @@ export async function createApp(options){
     // bytes (V8, not JavaScriptCore). Not in a process joined to a run
     // across a link: its store is the run's, kept alive where the run is.
     const heldModuleBytes = options.cork?.config?.sharedModuleBytes ?? SHARED_MODULE_BYTES;
-    const translationStore = openedStore && !options.system && (options.concurrency ?? 1) > 1
-        && heldModuleBytes > 0 ? withHeldModules(openedStore, heldModuleBytes,
-            // The run's account was made above, whatever the caller handed.
-            { charge: runSharedCharge(/** @type {NonNullable<typeof options.memoryBudget>} */ (
-                options.memoryBudget)) })
+    const holdsModules = openedStore && !options.system && (options.concurrency ?? 1) > 1
+        && heldModuleBytes > 0;
+    const translationStore = holdsModules ? withHeldModules(openedStore, heldModuleBytes, {
+        // Cork's own holder, reached through the engine module as core reaches cork.
+        holderOf: (await import(corkArtifacts(options.cork).moduleUrl)).sharedModulesOf,
+        // The run's account was made above, whatever the caller handed.
+        charge: runSharedCharge(/** @type {NonNullable<typeof options.memoryBudget>} */ (
+            options.memoryBudget)) })
         : openedStore;
 
     const translationPool = await openTranslationPool(options);

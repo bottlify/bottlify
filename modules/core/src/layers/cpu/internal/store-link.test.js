@@ -125,7 +125,7 @@ test('a lookup the link cannot answer is no answer, and the translator asks agai
 test('a process across the link sends each module it compiles to the store\'s thread, which '
     + 'keeps the ones used last up to its cap and still answers as the store it wraps', async()=>{
     const store = await opened();
-    const kept = withHeldModules(store, 300);
+    const kept = withHeldModules(store, 300, { holderOf: sharedModulesOf });
     const hold = kept.hold;
     assert.ok(hold, 'held where V8 runs');
     /** @type {any[]} */
@@ -162,11 +162,11 @@ test('a process across the link has a store made for it, and where JavaScriptCor
     const chrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
         + '(KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
     const store = await opened();
-    assert.equal(withHeldModules(store, 300, { agent: webKit }), store,
+    assert.equal(withHeldModules(store, 300, { holderOf: sharedModulesOf, agent: webKit }), store,
         'none held on JavaScriptCore');
-    assert.equal(typeof withHeldModules(store, 300, { agent: chrome }).hold, 'function',
-        'held on V8');
-    assert.equal(withHeldModules(store, 0, { agent: chrome }), store, 'none held with a cap of 0');
+    const onV8 = { holderOf: sharedModulesOf, agent: chrome };
+    assert.equal(typeof withHeldModules(store, 300, onV8).hold, 'function', 'held on V8');
+    assert.equal(withHeldModules(store, 0, onV8), store, 'none held with a cap of 0');
     /** @type {any[]} */
     const sent = [];
     const link = { ask: ()=>null, call: async()=>null,
@@ -186,7 +186,7 @@ test('the modules kept for processes across the link are the one holder cork kee
     const charge = runSharedCharge(account);
     const translation = ()=>openAccount(account).figures().kinds.translation.bytes;
     const before = translation();
-    const kept = withHeldModules(store, 300, { charge });
+    const kept = withHeldModules(store, 300, { holderOf: sharedModulesOf, charge });
     const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
     kept.hold?.('a', module, 100);
     // A runtime of this thread on the same store and charge finds it: one holder, not two.
