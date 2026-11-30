@@ -22,6 +22,7 @@ export {
 }
     from './layers/filesystem/internal/bundle/format.js';
 export { crc32 } from './system/hash.js';
-export { blockCacheName, bundleResidency, cachedBundle } from './layers/filesystem/internal/bundle/saved.js';
+export { blockCacheName } from './layers/filesystem/internal/bundle/saved.js';
+export { bundleResidency, cachedBundle } from './bundle-saved.js';
 export { decompressZstd } from './zstd.js';
 export { finishBundle, placeFiles } from './bundle-in-place.js';

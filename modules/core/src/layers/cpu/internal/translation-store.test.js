@@ -7,10 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    clearTranslations, createCacheTranslationStore, createDirectoryTranslationStore,
+    clearTranslations, createCacheTranslationStore,
     createMemoryDirectory, fileNameOf, packSeed, recordsPrefixOf, resolveTranslationStore,
     unpackSeed,
 } from './translation-store.js';
+import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { STORE_FOLDER } from '../../cache/store.js';

@@ -19,8 +19,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createCorkHost } from './cork-host.js';
 import {
-    createDirectoryTranslationStore, createMemoryDirectory, fileNameOf,
+    createMemoryDirectory, fileNameOf,
 } from './translation-store.js';
+import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { seedRecords } from '../../../../../cork/src/runtime/cache.js';
 import { features } from '../../../../../cork/src/wasm/features.js';

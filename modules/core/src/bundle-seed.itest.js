@@ -20,8 +20,9 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { openBundle, writeBundle } from './bundle-node.js';
 import {
-    createDirectoryTranslationStore, createMemoryDirectory, unpackSeed,
+    createMemoryDirectory, unpackSeed,
 } from './layers/cpu/internal/translation-store.js';
+import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /**

@@ -14,7 +14,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
-import { createDirectoryTranslationStore, createMemoryDirectory } from './translation-store.js';
+import { createMemoryDirectory } from './translation-store.js';
+import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
 import { openAccount } from '@bottlify/cellar';
 import { sharedModulesOf } from '@bottlify/cork';

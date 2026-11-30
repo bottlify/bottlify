@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diskDirectory } from './disk-directory.mjs';
 import { createDirectoryTranslationStore }
-    from '../../modules/core/src/layers/cpu/internal/translation-store.js';
+    from '../../modules/core/src/process/directory-translation-store.js';
 
 test('a translation store over a folder finds, in the next run, what the last one put', async()=>{
     const folder = mkdtempSync(join(tmpdir(), 'store-'));

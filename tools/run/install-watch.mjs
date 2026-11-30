@@ -123,8 +123,10 @@ import { cpuProfiler } from '../lib/thread-profile.mjs';
 import { isButtonClass, label } from './wizard-buttons.mjs';
 import { createApp } from '../../modules/core/src/app.js';
 import { crc32 } from '../../modules/core/src/system/hash.js';
-import { createDirectoryTranslationStore, createMemoryDirectory }
+import { createMemoryDirectory }
     from '../../modules/core/src/layers/cpu/internal/translation-store.js';
+import { createDirectoryTranslationStore }
+    from '../../modules/core/src/process/directory-translation-store.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
 import { archiveDisc, collectFrom, collectLayer, discOptions, placementOf, prefixOptions,
     readZip } from '../../modules/installer/src/index.js';

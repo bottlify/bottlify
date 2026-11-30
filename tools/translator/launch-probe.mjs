@@ -37,7 +37,7 @@ import { diskDirectory } from '../lib/disk-directory.mjs';
 import { createApp } from '../../modules/core/src/app.js';
 import { describeRunCache } from '../lib/run-report.mjs';
 import { createDirectoryTranslationStore }
-    from '../../modules/core/src/layers/cpu/internal/translation-store.js';
+    from '../../modules/core/src/process/directory-translation-store.js';
 import { peekBytes } from '../../modules/core/src/trace.js';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { modeOf } from '../run/play/modes.js';

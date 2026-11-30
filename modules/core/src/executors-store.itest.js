@@ -15,9 +15,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import {
-    createDirectoryTranslationStore, createMemoryDirectory,
-} from './layers/cpu/internal/translation-store.js';
+import { createMemoryDirectory } from './layers/cpu/internal/translation-store.js';
+import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 
 /** @param {number} value */
 const u32 = value=>[

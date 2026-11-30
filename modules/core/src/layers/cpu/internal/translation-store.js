@@ -698,38 +698,6 @@ export function createMemoryDirectory(){
 }
 
 /**
- * A store of its own over a directory shaped as the origin's file system (a
- * tool's folder on its disk, a test's in memory): a keeper of the run's cache
- * opened on the origin's store there (`openRunCache`), its records bodies of
- * it as an app's are of its run's. Its close saves and closes that keeper. A
- * directory another keeper holds is refused: nothing kept would be the next
- * run's.
- *
- * @param {any} root @param {string} name  the bundle's
- * @param {{ budget?: number }} [options]  the keeper's, 64 MiB by default
- * @returns {Promise<SeedableStore>}
- */
-export async function createDirectoryTranslationStore(root, name, { budget = 64 << 20 } = {}){
-    const { openRunCache } = await import('../../../process/run-cache.js');
-    /** @type {string | null} */
-    let lost = null;
-    const run = await openRunCache({ budget, store: root, onLoss: detail=>{
-        lost ??= detail;
-    } });
-    if (lost !== null || !run.persistent)
-    {
-        run.close();
-        throw new Error(`translation store: ${lost ?? 'no store opened'}`);
-    }
-    const store = createCacheTranslationStore(run, name);
-    return { ...store,
-        async close(){
-            await store.close();
-            run.close();
-        } };
-}
-
-/**
  * The run's translation store as asked for: `'local'`, the run's cache's
  * (`home`, none without one), holding the bundle's lock while it is open so a
  * page asking says the bundle is busy and does not clear it from under the run
