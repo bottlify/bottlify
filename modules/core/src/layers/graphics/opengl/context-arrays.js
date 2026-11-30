@@ -718,7 +718,15 @@ export function installArrayCalls(context, kernel){
     /** @param {number} at @param {number} n @returns {Uint8Array} */
     const readGuest = (at, n)=>{
         const view = kernel.memory()?.guest.view;
-        return view ? view(at, n) : new Uint8Array(0);
+        if (!view)
+        {
+            // A draw from client arrays is refused before it is handed over
+            // when there is no guest memory (`readerFor`): nothing to read here
+            // is an engine fault, not an empty array.
+            throw new Error(`a draw read ${n} bytes of client arrays at 0x${(at >>> 0)
+                .toString(16)} with no guest memory`);
+        }
+        return view(at, n);
     };
     /** @param {number} name */
     const bufferObject = name=>kernel.shareGroup().buffers.objects.get(name);
