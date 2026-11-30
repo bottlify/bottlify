@@ -34,8 +34,6 @@ export const SLOTS = 64;
  */
 export const DEVICE_LEAD_MS = 80;
 
-/* WORKLET-SHARED:BEGIN */
-
 /**
  * PCM ring per slot, in bytes. A power of two, so a byte offset wraps with a
  * mask rather than a modulo. 1.5 s of 22 kHz mono, 0.37 s of 44.1 kHz stereo --
@@ -657,8 +655,6 @@ export function tableViews(table){
             ? new Uint8Array(buffer, byteOffset + ARENA_OFFSET, ARENA_BYTES) : null,
     };
 }
-
-/* WORKLET-SHARED:END */
 
 /**
  * The table's bytes: the header, the slots and the arena. One body of the

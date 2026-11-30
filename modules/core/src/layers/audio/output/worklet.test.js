@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { soundMemory } from './sound.fixture.js';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
 import { createMixer } from './mixer.js';
@@ -29,25 +30,22 @@ import { readSoundTable } from '../../../host/sound-meter.js';
 const tableView = (Kind, table, offset, length)=>/** @type {InstanceType<K>} */ (
     new Kind(/** @type {ArrayBuffer} */ (table.buffer), table.byteOffset + offset, length));
 
-const MIX_PATH = fileURLToPath(new URL('./mix.js', import.meta.url));
 const WORKLET_PATH = fileURLToPath(new URL('./worklet.js', import.meta.url));
+/** worklet.js with what it imports, as the build bundles it. */
+const bundleWorklet = ()=>buildSync({
+    entryPoints: [WORKLET_PATH], bundle: true, write: false, format: 'iife', target: 'es2022',
+}).outputFiles[0].text;
 
-/** @param {string} text @returns {string} the text between the markers, trimmed of the marker lines */
-function sharedRegion(text){
-    const begin = text.indexOf('WORKLET-SHARED:BEGIN');
-    const end = text.indexOf('WORKLET-SHARED:END');
-    assert.ok(begin >= 0 && end > begin,
-        `markers present in the text (begin=${begin}, end=${end})`);
-    return text.slice(text.indexOf('\n', begin) + 1, text.lastIndexOf('\n', end));
-}
+test('worklet.js reads the table through mix.js, with no copy of it', ()=>{
+    const text = readFileSync(WORKLET_PATH, 'utf8');
+    assert.match(text, /from '\.\/mix\.js'/);
+    assert.doesNotMatch(text, /function (mixBlock|tableViews|createSeam)b|WORKLET-SHARED/);
+});
 
-test('worklet.js duplicates mix.js\'s arithmetic verbatim, not by hand', ()=>{
-    const mixText = readFileSync(MIX_PATH, 'utf8');
-    const workletText = readFileSync(WORKLET_PATH, 'utf8');
-    const fromMix = sharedRegion(mixText).replace(/^export /gm, '');
-    const fromWorklet = sharedRegion(workletText);
-    assert.equal(fromWorklet, fromMix,
-        'worklet.js\'s WORKLET-SHARED region must read exactly like mix.js\'s, export stripped');
+test('the bundle the build ships is one script that registers the output', ()=>{
+    assert.doesNotMatch(bundleWorklet(), /^\s*(import|export)\s/m,
+        'nothing left to resolve on the audio thread');
+    assert.equal(typeof loadWorkletClass(), 'function');
 });
 
 /**
@@ -56,7 +54,7 @@ test('worklet.js duplicates mix.js\'s arithmetic verbatim, not by hand', ()=>{
  * audio worklet global scope offers them, and returns the class it registers.
  */
 function loadWorkletClass(){
-    const source = readFileSync(WORKLET_PATH, 'utf8');
+    const source = bundleWorklet();
     /** @type {{ name: string, cls: any } | null} */
     let registered = null;
     class FakeAudioWorkletProcessor {
