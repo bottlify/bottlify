@@ -17,12 +17,12 @@
  * the cursor stay where they are.
  *
  * Messages to the worker:
- *   { type: 'showing', line }        the frame line (`frame-line.js`) to the thread that
- *                                    shows the frames, once: they go on its ring, and
- *                                    that thread publishes the `serial` of each one it
- *                                    showed in its word, read at each present and
- *                                    waited on; the next goes when the one sent last
- *                                    was shown
+ *   { type: 'shown', at, serial }    the program's thread has shown the frame `serial`;
+ *                                    the next goes when the one sent last has. `at`
+ *                                    when it said so, on the clock both read (`sharedNow`)
+ *   { type: 'showing', word }        an Int32Array over shared memory where the program's
+ *                                    thread writes the `serial` of each frame it shows,
+ *                                    before it answers `shown`: read at each present
  *   { type: 'open', frames, capture } `frames` 'bitmap' sends each presented
  *                                    frame back as a picture, 'pixels' as its
  *                                    bytes read back, 'count' says only that
@@ -67,27 +67,26 @@
  * Messages from it -- what a root's played side says goes back on its ring:
  *   { type: 'opened', adapter } | { type: 'failed', message }
  *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial, sentAt, waitedMs,
- *     back }                         a picture, which only a message carries
- *   { type: 'frameMemory', number, memory }  a memory of the run's cache frames read
- *                                    back lie in, once, by the number the line's
- *                                    records name it with
+ *     back }
+ *   { type: 'frame', pixels, bytesPerRow, width, height, frameIndex, format, dropped, source,
+ *     serial, sentAt, waitedMs, back }  `pixels` a view of memory held in the run's cache,
+ *                                    read in place there and let go of at its `shown`
  *   { type: 'unshown', message }     a frame read back found no room in the run's cache
- * On the frame line, not as messages: a frame read back (`FRAME.PIXELS`: its bytes
- * read in place there and let go of once shown) and, under 'count', every frame
- * presented (`FRAME.COUNT`). Frames are sent
+ *   { type: 'frame', frameIndex, source }  under 'count', every frame presented
  *                                    one at a time, the newest presented of a process,
  *                                    the processes in turn; `serial` counts the frames
  *                                    sent, `dropped` those a newer one replaced unsent,
  *                                    `sentAt` when it went, `waitedMs` how long since it
- *                                    was presented, and `back` the answers so far, the
- *                                    milliseconds they took to come and the frames a
- *                                    present let go before them (`early`)
+ *                                    was presented, and `back` the `shown` answers so
+ *                                    far, the milliseconds they took to come and the
+ *                                    frames the shared word let go before them (`early`)
  *   { type: 'lost', reason }
  *   { type: 'captured', bytes, counts }  the capture, ended, as `{ type: 'debug',
  *                                    captured: true }` asked; `bytes` null without one
  *
- * A picture stays a message: an ImageBitmap only a message can carry. One
- * frame is in flight at a time.
+ * Frames stay messages: a picture is an ImageBitmap, which only a message can
+ * carry, and its bytes, where it goes as bytes, are moved with it; one is in
+ * flight at a time.
  */
 
 import { createDirect3D8 } from '../d3d8/device.js';
@@ -100,7 +99,6 @@ import { trackDevice } from '../webgpu/ledger.js';
 import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut } from './ring.js';
-import { FRAME, openFrameLineOut } from './frame-line.js';
 import { createBorrower } from './lending.js';
 import { playedDirect3D } from './direct3d.js';
 import { storeCount as storeCountIn } from '../seam/block.js';
@@ -320,27 +318,16 @@ export function serveGraphics(scope, deps){
     /** The frames sent so far: each goes with its number, which its showing answers with. */
     let sent = 0;
     /**
-     * The line to the thread that shows the frames (`frame-line.js`), which
-     * it gives once (`showing`): the frames go on its ring, a picture's
-     * apart, and that thread publishes the number of each one it showed in
-     * its word. The answer was a message, which waited behind every batch
-     * that came before it: a worker playing a heavy scene read it 5.5 ms late
-     * on average and replaced a third of its frames meanwhile. A present
-     * reads the word and sends at once when the frame before was shown; one
-     * sent waits on the word for its answer.
+     * Where the thread that shows the frames writes the number of the last
+     * one it showed, when it shares memory with this worker (`showing`).
+     * Its answer is a message, which waits behind every batch that came
+     * before it: a worker playing a heavy scene read it 5.5 ms late on
+     * average and replaced a third of its frames meanwhile. A present reads
+     * the word instead and sends at once when the frame before was shown.
      *
-     * @type {ReturnType<typeof openFrameLineOut> | null}
+     * @type {Int32Array | null}
      */
-    let line = null;
-    /** The line, which every way frames go back needs. */
-    const lineFor = ()=>{
-        if (!line)
-        {
-            throw new Error(`frames sent back (${frames}) with no frame line to send them on:`
-                + ' the showing thread gives one (showing) before a root presents');
-        }
-        return line;
-    };
+    let shownWord = null;
     /** Frames presented that a newer one replaced before they were sent. */
     let dropped = 0;
     /**
@@ -358,27 +345,7 @@ export function serveGraphics(scope, deps){
                 maxMs: Math.round(back.maxMs * 100) / 100, early: back.early } };
     };
     /** Whether the frame sent last has been shown, as the shared word says. */
-    const shownAlready = ()=>line !== null && ((line.shownSerial() - sent) | 0) >= 0;
-
-    /**
-     * The showing thread showed every frame up to `serial`, at `at`: the way
-     * back timed, and, where that was the one sent last, the next goes.
-     *
-     * @param {number} serial @param {number} at
-     */
-    const shownUpTo = (serial, at)=>{
-        const took = Math.max(0, sharedNow() - at);
-        back.count++;
-        back.ms += took;
-        back.maxMs = Math.max(back.maxMs, took);
-        if (!sending || ((serial - sent) | 0) < 0)
-        {
-            return;
-        }
-        letGoHeld();
-        sending = false;
-        opened?.then(({ device })=>send(device), ()=>{});
-    };
+    const shownAlready = ()=>shownWord !== null && ((Atomics.load(shownWord, 0) - sent) | 0) >= 0;
 
     /**
      * A presented frame, kept to be sent back: at once when the frame before
@@ -398,10 +365,7 @@ export function serveGraphics(scope, deps){
         // counts the program's frames: every one, without its picture.
         if (frames === 'count')
         {
-            const { record } = lineFor();
-            record.frameIndex = frame.frameIndex;
-            record.source = playing ?? -1;
-            lineFor().write(FRAME.COUNT);
+            scope.postMessage({ type: 'frame', frameIndex: frame.frameIndex, source: playing });
             return;
         }
         if (frames !== 'pixels' && frames !== 'bitmap')
@@ -491,12 +455,9 @@ export function serveGraphics(scope, deps){
             { texture: screen.getCurrentTexture() }, [surface.width, surface.height]);
         device.queue.submit([encoder.finish()]);
         const bitmap = screen.canvas.transferToImageBitmap();
-        // A picture is not bytes in shared memory: only a message carries it.
-        // Its answer comes back on the line.
         scope.postMessage({ type: 'frame', bitmap, frameIndex: surface.frameIndex,
             format: surface.format, dropped, source: surface.source, ...sentWith(surface, serial) },
         [bitmap]);
-        lineFor().watch(serial);
     };
 
     /**
@@ -538,26 +499,9 @@ export function serveGraphics(scope, deps){
             held.bytes.set(new Uint8Array(buffer.getMappedRange()));
             buffer.unmap();
             heldFrame = held.release;
-            const out = lineFor();
-            const { record } = out;
-            const sentAt = sharedNow();
-            record.serial = serial;
-            record.frameIndex = frameIndex;
-            record.source = surface.source ?? -1;
-            record.dropped = dropped;
-            record.width = width;
-            record.height = height;
-            record.bytesPerRow = bytesPerRow;
-            record.format = format;
-            record.bytes = held.bytes;
-            record.sentAt = sentAt;
-            record.waitedMs = Math.max(0, sentAt - surface.presentedAt);
-            record.back.count = back.count;
-            record.back.ms = Math.round(back.ms * 100) / 100;
-            record.back.maxMs = Math.round(back.maxMs * 100) / 100;
-            record.back.early = back.early;
-            out.write(FRAME.PIXELS);
-            out.watch(serial);
+            scope.postMessage({ type: 'frame', pixels: held.bytes, bytesPerRow, width, height,
+                frameIndex, format, dropped, source: surface.source,
+                ...sentWith(surface, serial) });
         }, ()=>{
             readBack?.buffer.destroy();
             readBack = null;
@@ -1018,12 +962,26 @@ export function serveGraphics(scope, deps){
                 frames = data.frames;
                 break;
             case 'showing':
-                line = openFrameLineOut(data.line, {
-                    shown: shownUpTo,
-                    // Once a memory: its frames name it by number on the line.
-                    announce: (number, memory)=>scope.postMessage({ type: 'frameMemory', number,
-                        memory }),
-                });
+                shownWord = data.word instanceof Int32Array ? data.word : null;
+                break;
+            case 'shown':
+                if (typeof data.at === 'number')
+                {
+                    const took = Math.max(0, sharedNow() - data.at);
+                    back.count++;
+                    back.ms += took;
+                    back.maxMs = Math.max(back.maxMs, took);
+                }
+                // The answer for a frame before the one sent last: the shared
+                // word let that one go already, and the one in flight is not
+                // shown yet.
+                if (typeof data.serial === 'number' && data.serial !== sent)
+                {
+                    break;
+                }
+                letGoHeld();
+                sending = false;
+                opened?.then(({ device })=>send(device), ()=>{});
                 break;
             case 'root':
                 takeRoot(data, ownEnds, ownRoots);

@@ -281,16 +281,7 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         assert.equal(after.spaces.texels?.bodies ?? 0, 0, 'no texels left');
         assert.equal(after.ownerTails.owners, 0, 'and no tail');
         assert.deepEqual(losses, []);
-        // The frames come back on the frame line, read in place: each the copy onto
-        // this thread's frame texture, and the one memory they lie in a message, once.
-        const frameTextures = new Set(gpu.of('createTexture').filter((/** @type {any} */ call)=>
-            call.descriptor.label === 'graphics-worker-frame').map((/** @type {any} */ call)=>
-            call.texture));
-        const frames = gpu.of('writeTexture').filter((/** @type {any} */ call)=>
-            frameTextures.has(call.destination.texture)).map((/** @type {any} */ call)=>
-            ({ width: call.size[0], height: call.size[1] }));
-        assert.deepEqual(fromWorker.filter(message=>message.type === 'frameMemory').length, 1);
-        assert.ok(!fromWorker.some(message=>message.type === 'frame'), 'no frame a message');
+        const frames = fromWorker.filter(message=>message.type === 'frame');
         assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker');
         assert.deepEqual([frames[0].width, frames[0].height], [64, 32],
             'at the size of the child\'s back buffer');

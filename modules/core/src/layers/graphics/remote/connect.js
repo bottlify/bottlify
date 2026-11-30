@@ -16,7 +16,6 @@
 import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
-import { createFrameLine, openFrameLineIn } from './frame-line.js';
 import { createLendingBuffers } from './lending.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
@@ -80,9 +79,6 @@ function plainOf(services){
  *     serve: import('../../cache/module.js').Serve } | null) => any} root
  *     a root the program is given, whose twin the worker plays; `cache`, the run's,
  *     which the worker side keeps what no draw needs in
- * @property {() => import('./frame-line.js').FrameLine} frameLine  the frame line this
- *     thread reads the worker's frames from: what a producer that is not the worker
- *     itself (a process's own surfaces, `sendFrames`) is handed to write on
  * @property {() => import('./channel.js').WorkerFrameTimes | null} frameTimes
  *     the worker's frames over every root, summed, as of each one's last present
  * @property {() => import('../figures.js').FrameFigures | null} figures
@@ -274,9 +270,7 @@ export function lendBackend(worker, cache){
  * worker told once that it was, or the next would be sent twice over and a
  * transferred picture copied after it was given back.
  *
- * @type {WeakMap<object, { connections: Connection[], listener: (event: { data: any }) => void,
- *     line: import('./frame-line.js').FrameLine,
- *     lineIn: ReturnType<typeof openFrameLineIn> }>}
+ * @type {WeakMap<object, { connections: Connection[], listener: (event: { data: any }) => void }>}
  */
 const onWorker = new WeakMap();
 
@@ -301,16 +295,23 @@ const showing = connections=>{
 };
 
 /**
- * The frame line (`frame-line.js`) a producer of frames -- a graphics worker,
- * a process's own surfaces -- hands them to this thread on and reads its
- * answers from, given to it once.
+ * The word a graphics worker reads to know that a frame it sent was shown,
+ * given to it over memory this thread shares with it; none where the worker
+ * cannot be told (it then waits for each answer).
  *
  * @param {{ postMessage: (message: any) => void }} worker
+ * @returns {Int32Array | null}
  */
-const lineTo = worker=>{
-    const line = createFrameLine();
-    worker.postMessage({ type: 'showing', line });
-    return line;
+const shownWordFor = worker=>{
+    const word = new Int32Array(new SharedArrayBuffer(4));
+    try
+    {
+        worker.postMessage({ type: 'showing', word });
+    }
+    catch {
+        return null;
+    }
+    return word;
 };
 
 /**
@@ -327,34 +328,22 @@ function join(worker, connection){
     {
         /** @type {Connection[]} */
         const connections = [];
-        const line = lineTo(worker);
-        /**
-         * A frame taken: shown by one connection, and the answer published,
-         * which the worker reads at its next present or wakes to; it lets go
-         * of the memory a frame sent as bytes was held in.
-         *
-         * @param {any} frame
-         */
-        const taken = frame=>{
-            showing(connections)?.frame(frame);
-            if (frame.serial > 0)
-            {
-                lineIn.shown(frame.serial);
-            }
-        };
-        const lineIn = openFrameLineIn(line, taken);
-        // A failure reading the line is thrown, not kept: an unhandled rejection.
-        void lineIn.serve();
+        const word = shownWordFor(worker);
         /** @param {{ data: any }} event */
         const listener = ({ data })=>{
             switch (data?.type)
             {
                 case 'frame':
-                    // A picture, which only a message carries.
-                    taken(data);
-                    break;
-                case 'frameMemory':
-                    lineIn.adopt(data.number, data.memory);
+                    showing(connections)?.frame(data);
+                    // Read at the worker's next present: the answer may wait
+                    // there behind every batch it has yet to play.
+                    if (word && typeof data.serial === 'number')
+                    {
+                        Atomics.store(word, 0, data.serial);
+                    }
+                    // The worker sends the next once this one is on this thread's queue,
+                    // and lets go of the memory a frame sent as bytes was held in.
+                    worker.postMessage({ type: 'shown', at: sharedNow(), serial: data.serial });
                     break;
                 case 'lost':
                     for (const each of [...connections])
@@ -374,7 +363,7 @@ function join(worker, connection){
                     break;
             }
         };
-        shared = { connections, listener, line, lineIn };
+        shared = { connections, listener };
         onWorker.set(worker, shared);
         worker.addEventListener('message', listener);
     }
@@ -391,7 +380,6 @@ function join(worker, connection){
         {
             worker.removeEventListener('message', listener);
             onWorker.delete(worker);
-            shared.lineIn.close();
         }
     };
 }
@@ -449,13 +437,11 @@ export function connectGraphicsWorker(options){
     const readBack = { sent: 0, shared: 0 };
 
     /**
-     * @param {{ bitmap?: any, pixels?: Uint8Array, pixelsOffset?: number, bytesPerRow?: number,
-     *     width?: number, height?: number, frameIndex: number, format: string,
-     *     source?: number }} frame  `pixels` the memory a frame's bytes lie in, from
-     *     `pixelsOffset` on
+     * @param {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
+     *     height?: number, frameIndex: number, format: string, source?: number }} frame
      */
-    const present = ({ bitmap, pixels, pixelsOffset = 0, bytesPerRow, frameIndex, format,
-        source: drewFor, width: givenWidth, height: givenHeight })=>{
+    const present = ({ bitmap, pixels, bytesPerRow, frameIndex, format, source: drewFor,
+        ...size })=>{
         if (!device || !presentTo)
         {
             bitmap?.close?.();
@@ -469,8 +455,8 @@ export function connectGraphicsWorker(options){
                 : { surface: null, frameIndex, source: drewFor });
             return;
         }
-        const width = bitmap ? bitmap.width : /** @type {number} */ (givenWidth);
-        const height = bitmap ? bitmap.height : /** @type {number} */ (givenHeight);
+        const width = bitmap ? bitmap.width : /** @type {number} */ (size.width);
+        const height = bitmap ? bitmap.height : /** @type {number} */ (size.height);
         if (!surface || surface.width !== width || surface.height !== height
             || surface.format !== format)
         {
@@ -510,8 +496,8 @@ export function connectGraphicsWorker(options){
         }
         else
         {
-            device.queue.writeTexture({ texture: surface.texture }, pixels,
-                { offset: pixelsOffset, bytesPerRow }, [width, height]);
+            device.queue.writeTexture({ texture: surface.texture }, pixels, { bytesPerRow },
+                [width, height]);
         }
         frames++;
         presentTo(drewFor === undefined ? { surface, frameIndex }
@@ -819,9 +805,6 @@ export function connectGraphicsWorker(options){
                 // that process's memory through its frames' handlers.
                 joined: onWorker.get(worker)?.connections.length ?? 0 };
         },
-        /** The frame line this thread reads the worker's frames from, as `showing` gave it. */
-        frameLine: ()=>/** @type {NonNullable<ReturnType<typeof onWorker.get>>} */ (
-            onWorker.get(worker)).line,
         dispose(){
             leave();
             for (const leaveCache of leaves.splice(0))

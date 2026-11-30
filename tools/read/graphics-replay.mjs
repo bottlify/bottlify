@@ -242,8 +242,7 @@ const play = async profiled=>{
             Object.assign(gpu.canvas, { width, height,
                 transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
-    // Its frames go nowhere: no thread shows them.
-    scope.onmessage({ data: { type: 'open', frames: 'none' } });
+    scope.onmessage({ data: { type: 'open', frames: 'count' } });
     await settle();
     /**
      * Each root's rings: its calls, which the capture's batches are put in, and
