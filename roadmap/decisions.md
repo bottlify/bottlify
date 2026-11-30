@@ -86,12 +86,14 @@ convention is not verified by a test written against the same assumption. `Conve
 is kept, unused, only because a `msvcp` C++ runtime on the porting list genuinely needs it one day.
 *2026-09-07, `ea288f16`.*
 
-**A13. A loaded image's whole file stays in host memory, for its resources.** Without it a
-library's strings, icons, dialogs, menus and version info answer nothing, since a resource is read
-from the file rather than the mapping. Known cost: a large title's twenty libraries hold tens of
-megabytes host-side for the process's life. The alternative (re-reading from the volume per
-resource call) costs a guest-thread wait, which this project ranks above memory. Revisit only
-with a measurement that says memory matters more. *2026-09-07, `ea288f16`.*
+**A13. Withdrawn for libraries; the program's own file stays in host memory.** A library's
+resources are read where it lies in guest memory, as Windows reads them (`image-resources.js`),
+and a library drops its file and mapped copy once bound (`app.js`, `library.mapped = null`): no
+library keeps its file host-side. The program's file is still held for the run's life, once on
+each thread that starts or runs it: its process is started from it (`runRoot`'s `readImage`), and
+its headers (`sectionImageInformation`) and unbound import table (the PEB restore) are read from
+it again. `watchBuffers` lists it as `loader`, `program file` where it is a megabyte or more.
+*2026-09-07, `ea288f16`; withdrawn for libraries 2026-11-30.*
 
 **A15. `DllMain`'s third argument is 1 (only its non-nullness is contractual) for a program-import
 load, and would be NULL for `LoadLibrary`.** A real library's archive code built its hash table

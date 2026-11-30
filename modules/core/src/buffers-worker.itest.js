@@ -1,0 +1,67 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The buffers of a run whose program stands in a worker of its own
+ * (`AppOptions.watchBuffers`): that worker's listed under a realm of its own,
+ * every one named. One run in this file's process, so the list is that run's
+ * alone.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { createApp } from './app.js';
+import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+
+/** @param {number} value */
+const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
+test('the buffers of a run whose program stands in a worker of its own list that worker\'s',
+    { timeout: 120000 }, async t=>{
+        // Sleep(4000); ExitProcess(9)
+        const built = buildExe({
+            imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+            code: ({ iat })=>[0x68, ...u32(4000), 0xff, 0x15, ...u32(iat('Sleep')),
+                0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        // An overlay past its sections makes its file one the list takes.
+        const program = new Uint8Array(2 << 20);
+        program.set(built);
+        const app = await createApp({
+            executable: program,
+            imagePath: 'C:\\alone.exe',
+            concurrency: 2,
+            watchBuffers: true,
+        });
+        t.after(()=>app.dispose());
+        const running = app.run({ timeoutMs: 90_000 });
+        // The worker builds its machine before it answers with its tables.
+        await new Promise(resolve=>setTimeout(resolve, 2000));
+        // The runs of the tests before this one on the thread are gone, and
+        // the buffers of their caches with them.
+        setFlagsFromString('--expose-gc');
+        const gc = runInNewContext('gc');
+        gc();
+        await new Promise(resolve=>setTimeout(resolve, 50));
+        gc();
+        const report = await app.report();
+        /** @type {any[]} */
+        const listed = report.buffers?.metrics?.listed ?? [];
+        const guest = listed.filter(one=>one.purpose === 'guest memory');
+        assert.equal(guest.length, 1, `the program's memory is listed: ${JSON.stringify(
+            listed.map(one=>[one.realm, one.purpose]))}`);
+        assert.equal(new Set(listed.map(one=>one.realm)).size >= 2, true,
+            'the engine\'s thread and the program\'s worker each under a name of its own');
+        assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
+            'every one named by its creation site');
+        assert.deepEqual(listed.filter(one=>one.purpose === 'program file').map(one=>
+            [one.realm.replace(/\d+$/, ''), one.layer, one.bytes]).sort(), [
+            ['process worker of process ', 'loader', 2 << 20],
+            ['thread of process ', 'loader', 2 << 20],
+        ], 'the program\'s file, where its process runs and where the run started it');
+        assert.equal(await running, 9);
+    });

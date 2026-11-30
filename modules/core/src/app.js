@@ -35,7 +35,7 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
-import { runBuffers, watchBuffers, watchingBuffers } from './system/buffers.js';
+import { noteBuffer, runBuffers, watchBuffers, watchingBuffers } from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
@@ -3863,6 +3863,12 @@ export async function createApp(options){
     if (options.watchBuffers === true)
     {
         watchBuffers(`thread of process ${options.processId}`);
+        // Held for the run's life (decision A13): its process is started from
+        // it, and its import table and headers are read from it again.
+        if (options.executable instanceof Uint8Array)
+        {
+            noteBuffer({ layer: 'loader', purpose: 'program file' }, options.executable.buffer);
+        }
     }
     // The run's account (`createRunAccount`): the machine's memory, made once
     // by the run and carried to every process it starts, here or in a worker
