@@ -2321,6 +2321,46 @@ export function createGpuRenderer(services){
      * @param {{ width: number, height: number, flipped?: boolean }} target
      */
     const rectangles = (scene, target)=>{
+        // The last answer while nothing it is made from moved: the draws of a
+        // frame keep their rectangles and never change them, so they share it.
+        const v = scene.viewport;
+        const box = scene.scissor;
+        const range = scene.depthRange;
+        const was = rectanglesFrom;
+        if (lastRectangles !== null && was[0] === v[0] && was[1] === v[1] && was[2] === v[2]
+            && was[3] === v[3] && was[4] === box.x0 && was[5] === box.y0 && was[6] === box.x1
+            && was[7] === box.y1 && was[8] === range[0] && was[9] === range[1]
+            && was[10] === target.width && was[11] === target.height
+            && was[12] === (target.flipped ? 1 : 0))
+        {
+            return lastRectangles;
+        }
+        was[0] = v[0];
+        was[1] = v[1];
+        was[2] = v[2];
+        was[3] = v[3];
+        was[4] = box.x0;
+        was[5] = box.y0;
+        was[6] = box.x1;
+        was[7] = box.y1;
+        was[8] = range[0];
+        was[9] = range[1];
+        was[10] = target.width;
+        was[11] = target.height;
+        was[12] = target.flipped ? 1 : 0;
+        lastRectangles = rectanglesOf(scene, target);
+        return lastRectangles;
+    };
+    /** What `rectangles` last answered, and the numbers it answered from. */
+    const rectanglesFrom = new Float64Array(13);
+    /** @type {ReturnType<typeof rectanglesOf> | null} */
+    let lastRectangles = null;
+
+    /**
+     * @param {import('./pipeline.js').Scene} scene
+     * @param {{ width: number, height: number, flipped?: boolean }} target
+     */
+    const rectanglesOf = (scene, target)=>{
         const [x, y, width, height] = scene.viewport;
         const viewport = clampRect({
             x, y: target.flipped ? y : target.height - y - height, width, height,

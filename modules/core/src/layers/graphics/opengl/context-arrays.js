@@ -696,8 +696,6 @@ export function installArrayCalls(context, kernel){
             indices = { bytes: read(base, length), type: indexed.type,
                 buffer: bufferObject, offset: base };
         }
-        const memory = kernel.memory();
-        const view = memory?.guest.view;
         return kernel.drawArrays({
             mode,
             first,
@@ -710,10 +708,20 @@ export function installArrayCalls(context, kernel){
             drawID,
             captured,
             lock: locked,
-            read: view ? (at, n)=>view(at, n) : ()=>new Uint8Array(0),
-            bufferObject: name=>kernel.shareGroup().buffers.objects.get(name),
+            read: readGuest,
+            bufferObject,
         });
     }
+
+    // A draw's readers, made once rather than a draw: the guest's memory and
+    // the share group's buffers as they are when the draw reads them.
+    /** @param {number} at @param {number} n @returns {Uint8Array} */
+    const readGuest = (at, n)=>{
+        const view = kernel.memory()?.guest.view;
+        return view ? view(at, n) : new Uint8Array(0);
+    };
+    /** @param {number} name */
+    const bufferObject = name=>kernel.shareGroup().buffers.objects.get(name);
 
     /**
      * Why the last draw by arrays was not handed over as arrays: the device's

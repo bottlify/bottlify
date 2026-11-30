@@ -13,10 +13,12 @@
  * frame's cost alone -- the start, the translation of the program's code and
  * the device's creation cancel out -- and over the difference in the bridge's
  * host calls, a call's. The sites are the same difference per function, the
- * largest first: the allocations to remove.
+ * largest first: the allocations to remove. Two runs of one engine differ by
+ * a tenth: `--runs N` measures N pairs and reports the median, each pair's
+ * figure beside it, and the median pair's sites.
  *
  *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl] [--frames 20,80]
- *       [--draws 50] [--interval 512] [--top 15] [--root DIR] [--json]
+ *       [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]
  *
  * The sampler counts a typed array's header, not its backing store, which
  * lives outside the JS heap (`tools/fixtures/allocation.mjs` reads those for
@@ -42,7 +44,12 @@ const [fewFrames, manyFrames] = flag('--frames', '20,80').split(',').map(Number)
 const draws = Number(flag('--draws', '50'));
 const interval = Number(flag('--interval', '512'));
 const top = Number(flag('--top', '15'));
+const runs = Number(flag('--runs', '1'));
 const json = args.includes('--json');
+if (!(runs >= 1))
+{
+    throw new Error(`--runs ${runs}: one or more`);
+}
 if (!(manyFrames > fewFrames))
 {
     throw new Error(`--frames ${fewFrames},${manyFrames}: the second must be more than the first`);
@@ -160,21 +167,30 @@ for (const kind of programs)
     // A first run warms node's own caches (module loading, the compiler's
     // code): the two measured runs then differ only in frames.
     await measure(session, kind, 2);
-    const few = await measure(session, kind, fewFrames);
-    const many = await measure(session, kind, manyFrames);
     const frames = manyFrames - fewFrames;
-    const calls = many.calls - few.calls;
-    const bytes = many.bytes - few.bytes;
-    const sites = [...many.sites].map(([site, value])=>[site, value - (few.sites.get(site) ?? 0)])
-        .filter(([, value])=>/** @type {number} */ (value) > 0)
-        .sort((a, b)=>/** @type {number} */ (b[1]) - /** @type {number} */ (a[1]))
+    /** @type {{ bytes: number, calls: number, divergences: number, sites: Map<string, number> }[]} */
+    const pairs = [];
+    for (let run = 0; run < runs; run++)
+    {
+        const few = await measure(session, kind, fewFrames);
+        const many = await measure(session, kind, manyFrames);
+        const sites = new Map([...many.sites].map(([site, value])=>
+            [site, value - (few.sites.get(site) ?? 0)]));
+        pairs.push({ bytes: many.bytes - few.bytes, calls: many.calls - few.calls,
+            divergences: many.divergences, sites });
+    }
+    // The pair of the median figure, its sites with it.
+    const median = pairs.slice().sort((a, b)=>a.bytes - b.bytes)[(runs - 1) >> 1];
+    const sites = [...median.sites].filter(([, value])=>value > 0)
+        .sort((a, b)=>b[1] - a[1])
         .slice(0, top)
-        .map(([site, value])=>({ site, perFrame: Math.round(/** @type {number} */ (value) / frames) }));
+        .map(([site, value])=>({ site, perFrame: Math.round(value / frames) }));
     results.push({ program: kind, frames: [fewFrames, manyFrames], draws, interval,
-        callsPerFrame: BUILD[kind].calls, hostCallsPerFrame: Math.round(calls / frames),
-        bytesPerFrame: Math.round(bytes / frames),
-        bytesPerCall: Math.round(bytes / frames / BUILD[kind].calls),
-        divergences: many.divergences, sites });
+        callsPerFrame: BUILD[kind].calls, hostCallsPerFrame: Math.round(median.calls / frames),
+        bytesPerFrame: Math.round(median.bytes / frames),
+        bytesPerCall: Math.round(median.bytes / frames / BUILD[kind].calls),
+        runs: pairs.map(pair=>Math.round(pair.bytes / frames)),
+        divergences: median.divergences, sites });
 }
 session.disconnect();
 
@@ -188,7 +204,8 @@ else
         + ` frame, sampled every ${interval} bytes; the difference of the two runs`);
     for (const r of results)
     {
-        console.log(`\n${r.program}: ${r.bytesPerFrame} bytes a frame, ${r.bytesPerCall} a call`
+        console.log(`\n${r.program}: ${r.bytesPerFrame} bytes a frame${r.runs.length > 1
+            ? ` (median of ${r.runs.join(', ')})` : ''}, ${r.bytesPerCall} a call`
             + ` (${r.callsPerFrame} calls, ${r.hostCallsPerFrame} host calls a frame)`
             + `${r.divergences ? `, ${r.divergences} divergences` : ''}`);
         for (const { site, perFrame } of r.sites)

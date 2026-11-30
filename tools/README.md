@@ -100,7 +100,7 @@ From `node tools/run/graphics-worker.mjs --frames 600 --draws 300 --queries 1 on
 
 ### How many bytes does the engine allocate a call and a frame of a Direct3D 8, Direct3D 9 or OpenGL program, and where?
 
-[`run/allocations.mjs`](run/allocations.mjs): `node tools/run/allocations.mjs [--program d3d8,d3d9,gl] [--frames 20,80] [--draws 50] [--interval 512] [--top 15] [--root DIR] [--json]`
+[`run/allocations.mjs`](run/allocations.mjs): `node tools/run/allocations.mjs [--program d3d8,d3d9,gl] [--frames 20,80] [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]`
 
 ```
 node v26.13.1; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs

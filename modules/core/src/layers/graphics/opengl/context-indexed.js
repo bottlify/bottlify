@@ -99,7 +99,12 @@ export function installIndexedCalls(context, kernel){
      */
     const settle = ()=>{
         blend[0] = record(GL.BLEND).values[0] !== 0;
-        masks[0].splice(0, 4, ...record(GL.COLOR_WRITEMASK).values);
+        // Element by element: this runs on every draw.
+        const mask = record(GL.COLOR_WRITEMASK).values;
+        for (let i = 0; i < 4; i++)
+        {
+            masks[0][i] = mask[i];
+        }
     };
 
     /** @param {number[]} mask */
@@ -141,10 +146,24 @@ export function installIndexedCalls(context, kernel){
         /** @returns {PerBuffer} */
         perBuffer(){
             settle();
+            // Loops, not closures: this runs on every draw, and most draw
+            // with every buffer alike.
             const first = bits(masks[0]);
-            const functions = apart.some(one=>one.factors || one.equations);
-            if (blend.every(on=>on === blend[0]) && masks.every(mask=>bits(mask) === first)
-                && !functions)
+            let functions = false;
+            let alike = true;
+            for (let i = 0; i < apart.length; i++)
+            {
+                functions ||= !!(apart[i].factors || apart[i].equations);
+            }
+            for (let i = 0; i < blend.length; i++)
+            {
+                alike &&= blend[i] === blend[0];
+            }
+            for (let i = 0; i < masks.length; i++)
+            {
+                alike &&= bits(masks[i]) === first;
+            }
+            if (alike && !functions)
             {
                 return null;
             }
