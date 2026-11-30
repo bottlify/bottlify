@@ -17,7 +17,7 @@
  * a tenth: `--runs N` measures N pairs and reports the median, each pair's
  * figure beside it, and the median pair's sites.
  *
- *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl,threads] [--frames 20,80]
+ *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl,gl-vsync,threads] [--frames 20,80]
  *       [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]
  *
  * The sampler counts a typed array's header, not its backing store, which
@@ -75,6 +75,9 @@ const BUILD = {
         calls: 4 + 3 * draws },
     // glClear, SwapBuffers; twelve a draw.
     gl: { build: frames=>glFramesProgram({ frames, draws }), calls: 2 + 12 * draws },
+    // The same frames held to the vertical blank: the run loop's waits for it.
+    'gl-vsync': { build: frames=>glFramesProgram({ frames, draws, vsync: true }),
+        calls: 2 + 12 * draws },
     // A round: each of two workers' call into the host, on three executors.
     threads: { build: rounds=>threadsProgram({ rounds, threads: 2 }), calls: 2, cores: 3 },
 };
