@@ -61,7 +61,7 @@ This is also why "RAM = the keeper's own segments" is worse: each segment is a s
 2. **Kernel allocations from the RAM**: a pool (like Windows' paged/non-paged pool) the layers take
    their structures from - rings, journals, tables, the window cells, a driver's data - in pages the
    program's address space does not map (its kernel half, above the program's addresses).
-3. **The page file**: the keeper's cold disk on OPFS, sized by the launcher (e.g. 2 GB), holding
+3. **The page file**: the keeper's cold disk on OPFS, sized `min(2 x RAM, 8 GB)`, holding
    evicted pages by page number. Clean pages of a file (an image, a bundle's data) are not written to
    it - they are read again from their file, as Windows drops clean image pages.
 4. The launcher passing the bottle as the RAM (`memorySize` and `machineMemory`) and the page file's
@@ -87,7 +87,8 @@ hold (the GPU's own textures).
 
 ## Open for the owner
 
-- The page file's size per bottle and where it is shown in the launcher.
+- Decided (owner, 2026-11-30): the page file is twice the RAM, at most 8 GB (512 MB -> 1 GB,
+  1 GB -> 2 GB, 4 GB -> 8 GB). Where the launcher shows it is still open.
 - Whether `gc-nudge.js` (a throwaway allocation that makes the collector run) stays.
 ## Sites
 
