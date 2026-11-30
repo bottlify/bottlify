@@ -74,7 +74,8 @@ import { testCache } from '../../modules/core/src/layers/cache/testing.fixture.j
 import { testPageFile } from '../../modules/core/src/process/page-file.fixture.js';
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 import { standIn } from './check-guest-pointers.mjs';
-import { checkReturns, cutsIn, pointersOf } from './check-wide-arguments.mjs';
+import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
+import { pointersOf } from '../../modules/core/src/system/signature.js';
 import { longAnswer, wholeAddresses, zeroExtendsOf } from '../../modules/core/src/layers/bridge/internal/dispatch.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';

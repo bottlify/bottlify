@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    checkAddresses, checkReturns, checkText, layoutOf, namesOf, outsOf, pointersOf, resultOf,
-    returnsPointer, cutAddresses, cutsIn, checkTableCuts,
+    checkAddresses, checkReturns, checkText, cutAddresses, cutsIn, checkTableCuts,
 } from './check-wide-arguments.mjs';
+import {
+    layoutOf, namesOf, outsOf, pointersOf, resultOf, returnsPointer,
+} from '../../modules/core/src/system/signature.js';
 
 test('a signature is laid out as the 32-bit stack has it', ()=>{
     const layout = layoutOf('AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME duration,'

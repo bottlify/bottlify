@@ -48,23 +48,12 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMain } from '../lib/common.mjs';
+import {
+    ADDRESS_HANDLES, layoutOf, namesOf, pointersOf, resultOf,
+} from '../../modules/core/src/system/signature.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-/** Integer types of eight bytes, and the eight-byte structures passed whole in one slot. */
-const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
-    'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
-    '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'CY', 'CURRENCY', 'POINT', 'POINTL', 'SIZE',
-    'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN']);
-/** Floating types of eight bytes. */
-const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REFTIME']);
-/** Floating types of four bytes. */
-const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclampf']);
-/** Structures wider than eight bytes, by their size in dwords: a pointer to a copy on x86-64. */
-const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
-    ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
-    ['D3DXVECTOR4', 4], ['D3DXCOLOR', 4], ['D3DCOLORVALUE', 4], ['D2D1_COLOR_F', 4],
-    ['PROPVARIANT', 4], ['MSG', 7]]);
 
 /**
  * Signatures left as they are, by `file :: name`, with why: the list only
@@ -88,147 +77,6 @@ export const KNOWN = new Map([
  */
 export const KNOWN_CUTS = new Map([]);
 
-/**
- * @typedef {Object} Layout
- * @property {number[]} quad  Each eight-byte integer's first dword.
- * @property {Record<number, 'f32' | 'f64'>} floats  Each float's first dword.
- * @property {Record<number, number>} slots  Each float's x64 slot, by its first dword.
- * @property {Record<number, number>} structs  Each wide structure's first dword and size.
- */
-
-/**
- * A parameter list's parameters, each type written for both forms of a
- * function (`LPCSTR/LPCWSTR`, `LOCALE_ENUMPROCA/W`) taken as its first: the
- * two spellings are the same size and kind. A pointer named bare after a
- * typed one (`GLdouble *objX, *objY`), and a bare name after a float
- * (`GLdouble winX, winY`, `REAL dstx, dsty`), are of that type, as C declares
- * them. Any other bare word is a parameter left unnamed or untyped (`HANDLE`,
- * `int`, `dwFlags` after `LPCWSTR szDescription` in a comment that types only
- * some): what it was is not guessed.
- *
- * @param {string} list
- */
-const paramsOf = list=>{
-    /** @type {string[]} */
-    const params = [];
-    let base = '';
-    for (const each of list.split(','))
-    {
-        let param = each.trim().replace(/(\w)(?:\/\w+)+/g, '$1');
-        if (!param)
-        {
-            continue;
-        }
-        const bare = /^(\**)\s*([a-z_]\w*)$/.exec(param);
-        const float = DOUBLE.has(base.split(/\s+/).pop() ?? '')
-            || SINGLE.has(base.split(/\s+/).pop() ?? '');
-        if (bare && base && (bare[1] || (float && !C_TYPES.test(bare[2]))))
-        {
-            param = `${base} ${bare[1]}${bare[2]}`;
-        }
-        else
-        {
-            const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
-            base = typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
-        }
-        params.push(param);
-    }
-    return params;
-};
-
-/** The lowercase words of C that are a type, not a parameter's name. */
-const C_TYPES = /^(?:void|int|char|short|long|float|double|unsigned|signed|bool|va_list|\w+_t)$/;
-
-/**
- * The functions a signature names, where one comment is written for several
- * (`EnumSystemLocalesA/W`, `GetTextExtentExPointA/W/I`, `Get/SetConsoleCursorInfo`,
- * `Read/WriteConsoleOutputA/W`, `Module32First/Module32FirstW`): each by its
- * own name, the one comment theirs alike. A trailing single letter is another
- * form's last letter; a leading single word another verb of the name after it.
- *
- * @param {string} written
- * @returns {string[]}
- */
-export function namesOf(written){
-    const pieces = written.split('/');
-    let last = pieces.length;
-    while (last > 1 && /^[A-Z]$/.test(pieces[last - 1]))
-    {
-        last--;
-    }
-    const letters = pieces.slice(last);
-    /** @type {string[]} */
-    const names = [];
-    /** @type {string[]} */
-    let verbs = [];
-    pieces.slice(0, last).forEach((piece, index)=>{
-        const lead = /^[A-Z][a-z]+/.exec(piece)?.[0] ?? '';
-        if (lead === piece && index < last - 1)
-        {
-            verbs.push(piece);
-            return;
-        }
-        names.push(...verbs.map(verb=>`${verb}${piece.slice(lead.length)}`), piece);
-        verbs = [];
-    });
-    return names.flatMap(name=>[name, ...letters.map(letter=>`${name.slice(0, -1)}${letter}`)]);
-}
-
-/**
- * A signature's parameters as the 32-bit layout has them.
- *
- * @param {string} list  The text between the parentheses.
- * @returns {Layout}
- */
-export function layoutOf(list){
-    /** @type {Layout} */
-    const layout = { quad: [], floats: {}, slots: {}, structs: {} };
-    const params = paramsOf(list);
-    if (params.length === 1 && /^void$/i.test(params[0]))
-    {
-        return layout;
-    }
-    let word = 0;
-    let slot = 0;
-    for (const param of params)
-    {
-        if (param === '...')
-        {
-            break;
-        }
-        const at = slot++;
-        if (/[*&[]/.test(param))
-        {
-            word++;
-            continue;
-        }
-        const type = param
-            .replace(/\b(const|CONST|struct|enum|unsigned|signed|IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ')
-            .trim().split(/\s+/)[0];
-        const size = STRUCT.get(type);
-        if (QUAD.has(type))
-        {
-            layout.quad.push(word);
-            word += 2;
-        }
-        else if (DOUBLE.has(type) || SINGLE.has(type))
-        {
-            layout.floats[word] = DOUBLE.has(type) ? 'f64' : 'f32';
-            layout.slots[word] = at;
-            word += DOUBLE.has(type) ? 2 : 1;
-        }
-        else if (size)
-        {
-            layout.structs[word] = size;
-            word += size;
-        }
-        else
-        {
-            word++;
-        }
-    }
-    return layout;
-}
 
 /**
  * A declaration's literal: itself when it is one, the file's constant of that
@@ -470,61 +318,6 @@ export function checkText(text){
     return found;
 }
 
-/**
- * Pointer-sized types whose value is an address or an unsigned size: a 64-bit
- * process's RAX holds it zero-extended. Any type written with a `*` is one too,
- * and so is every `LP...` typedef. A pointer-sized type left out -- HANDLE,
- * LRESULT, LONG_PTR, INT_PTR, LPARAM, a handle the host makes up -- is
- * sign-extended, as INVALID_HANDLE_VALUE is -1 whole; a dword type's high half
- * the caller never reads.
- */
-export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWSTR', 'PTSTR',
-    'size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t', 'WPARAM',
-    'HGLOBAL', 'HLOCAL', 'HMODULE', 'HINSTANCE', 'FARPROC', 'HRSRC', 'BSTR', 'PSLIST_ENTRY',
-    'PCCERT_CONTEXT', 'PCCRL_CONTEXT', 'PCCTL_CONTEXT', 'PIDLIST_ABSOLUTE', 'PIDLIST_RELATIVE',
-    'PITEMID_CHILD', '_invalid_parameter_handler', '_purecall_handler', '_PNH',
-    'PTOP_LEVEL_EXCEPTION_FILTER',
-    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list']);
-
-/** Words a signature's return type may carry that are not its type. */
-const NOT_TYPE = new RegExp(String.raw`\b(WINAPI|CALLBACK|APIENTRY|__stdcall|__cdecl|CDECL|`
-    + String.raw`STDMETHODCALLTYPE|const|CONST|struct|unsigned|signed|static|inline|extern|NTAPI|`
-    + String.raw`NTSYSAPI|WINBASEAPI|WINUSERAPI)\b`, 'g');
-
-/**
- * A size result is sign-extended (decision A278): handlers answer
- * `(size_t)-1`, `(size_t)-2` (mbrtowc's INCOMPLETE) as dwords, which only a
- * sign-extension makes the quadword a 64-bit caller compares against.
- */
-const SIZE_RESULTS = new Set(['size_t', 'SIZE_T']);
-
-/**
- * Pointer-sized integers whose meaning decides: GetClassLongPtr's value may
- * be an address, SetTimer's id may be either. A spec may declare
- * `returns: 'pointer'` or not.
- */
-const EITHER_RESULTS = new Set(['ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t', 'WPARAM']);
-
-/**
- * What a signature's return type, as its comment writes it before the name,
- * is to the bridge: an address it widens with zeros, a value it sign-extends,
- * or a pointer-sized integer the spec decides by meaning.
- *
- * @param {string} written  e.g. `LPVOID`, `void *`, `size_t`, `HANDLE`
- * @returns {'address' | 'value' | 'either'}
- */
-export function resultOf(written){
-    const type = written.replace(NOT_TYPE, ' ').trim().split(/\s+/).pop() ?? '';
-    if (!written.includes('*') && SIZE_RESULTS.has(type))
-    {
-        return 'value';
-    }
-    if (!written.includes('*') && EITHER_RESULTS.has(type))
-    {
-        return 'either';
-    }
-    return returnsPointer(written) ? 'address' : 'value';
-}
 
 /**
  * What is wrong with a spec's `returns` for its result: an address must be
@@ -544,99 +337,6 @@ function resultProblem(written, name, declared){
     return { pointer, problem };
 }
 
-/**
- * Whether a type, as a comment writes it, is an address-sized word the
- * bridge widens with zeros (a parameter's pointer places count these too).
- *
- * @param {string} written
- */
-export function returnsPointer(written){
-    if (written.includes('*'))
-    {
-        return true;
-    }
-    const type = written.replace(NOT_TYPE, ' ').trim().split(/\s+/).pop() ?? '';
-    return POINTER_RESULTS.has(type) || (/^LP[A-Z]/.test(type) && !NOT_POINTERS.has(type))
-        || (/^P[A-Z]/.test(type) && !NOT_POINTERS.has(type))
-        // REFIID, REFCLSID, REFGUID, REFPROPVARIANT: `const X *` in the SDK's C
-        // headers (a C++ reference is an address too); REFERENCE_TIME and REFTIME
-        // are a count and a double by value.
-        || (/^REF[A-Z]/.test(type) && !QUAD.has(type) && !DOUBLE.has(type));
-}
-
-/**
- * The `P...` typedefs that are no pointer: a `P` names a pointer type in the
- * Windows headers (PDWORD, PSID_IDENTIFIER_AUTHORITY, PTP_POOL) but for these.
- */
-const NOT_POINTERS = new Set(['POINT', 'POINTL', 'POINTS', 'PROPVARIANT', 'PROPID', 'PROPERTYKEY',
-    'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'POWER_INFORMATION_LEVEL', 'POWER_DATA_ACCESSOR',
-    'PROCESS_DPI_AWARENESS', 'PDH_STATUS', 'LPARAM']);
-
-/**
- * Results typed as a handle that are, in Windows as here, the address of what
- * they name in the process's memory, by function name: a heap's handle is its
- * base, a DPA's or DSA's its structure (a `struct _DPA *`), a timer queue's its
- * block. Zero-extended like any address (`returns: 'pointer'`); every other
- * handle the host makes up is sign-extended, INVALID_HANDLE_VALUE -1 whole.
- */
-export const ADDRESS_HANDLES = new Map([
-    ['GetProcessHeap', 'a heap\'s handle is its base'],
-    ['HeapCreate', 'a heap\'s handle is its base'],
-    ['_get_heap_handle', 'the CRT heap\'s handle, its base'],
-    ['DPA_Create', 'an HDPA is a struct _DPA *'],
-    ['DPA_CreateEx', 'an HDPA is a struct _DPA *'],
-    ['DPA_Clone', 'an HDPA is a struct _DPA *'],
-    ['DSA_Create', 'an HDSA is a struct _DSA *'],
-    ['CreateTimerQueue', 'a timer queue is a block in the process\'s memory'],
-]);
-
-/**
- * The dwords of a signature's parameters, in the 32-bit layout, that hold an
- * address: what a 64-bit handler reads whole (`pointerArg`, the bridge's
- * `args.high`) once addresses pass 4 GiB. A wide argument before one moves it
- * as `layoutOf` counts; a by-value structure is no address.
- *
- * @param {string} list  The text between the parentheses.
- * @returns {number[]}
- */
-/** Pointer-sized types that are a size or a number, not an address: wide, but no pointer. */
-const SIZES = new Set(['size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t',
-    'WPARAM']);
-
-export function pointersOf(list, { addresses = false, sizes = false } = {}){
-    const params = paramsOf(list);
-    if (params.length === 1 && /^void$/i.test(params[0]))
-    {
-        return [];
-    }
-    /** @type {number[]} */
-    const found = [];
-    let word = 0;
-    for (const param of params)
-    {
-        if (param === '...')
-        {
-            break;
-        }
-        const type = param.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
-        const named = type.replace(NOT_TYPE, ' ').trim().split(/\s+/)[0] ?? '';
-        if (sizes ? (named === 'size_t' || named === 'SIZE_T') && !type.includes('*')
-            : type.includes('*') || type.includes('[')
-            || (returnsPointer(named) && !(addresses && SIZES.has(named)))
-            // A routine of the program's (WNDPROC, TIMERPROC, an ...ENUMPROCA) is an
-            // address to call, whole or not at all.
-            || (addresses && /PROC[AW]?$/.test(named)))
-        {
-            found.push(word);
-        }
-        const layout = layoutOf(param);
-        word += layout.quad.length * 2 + Object.values(layout.structs).reduce((a, b)=>a + b, 0)
-            + Object.values(layout.floats).filter(kind=>kind === 'f64').length * 2
-            + Object.values(layout.floats).filter(kind=>kind === 'f32').length
-            || 1;
-    }
-    return found;
-}
 
 /**
  * Each signature of `text` over a spec, with whether its result is an address
@@ -956,46 +656,6 @@ export function checkTableCuts(text, table){
     return found;
 }
 
-/**
- * The dwords of a signature's parameters, in the 32-bit layout, that are a
- * pointer out: where the callee writes a pointer (`void **`, `IUnknown **`,
- * `LPOLESTR *`, `LPSTREAM *`), eight bytes in a 64-bit process. A pointer
- * typedef with one star more is one, as is any type with two.
- *
- * @param {string} list  The text between the parentheses.
- * @returns {number[]}
- */
-export function outsOf(list){
-    const params = paramsOf(list);
-    if (params.length === 1 && /^void$/i.test(params[0]))
-    {
-        return [];
-    }
-    /** @type {number[]} */
-    const found = [];
-    let word = 0;
-    for (const param of params)
-    {
-        if (param === '...')
-        {
-            break;
-        }
-        const type = param.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
-        // The type's name without its stars: `RECT*` unnamed is a RECT's address.
-        const named = type.replace(NOT_TYPE, ' ').trim().split(/[\s*]+/)[0] ?? '';
-        const stars = (type.match(/\*/g) ?? []).length;
-        if (stars >= 2 || (stars === 1 && !SIZES.has(named) && returnsPointer(named)))
-        {
-            found.push(word);
-        }
-        const layout = layoutOf(param);
-        word += layout.quad.length * 2 + Object.values(layout.structs).reduce((a, b)=>a + b, 0)
-            + Object.values(layout.floats).filter(kind=>kind === 'f64').length * 2
-            + Object.values(layout.floats).filter(kind=>kind === 'f32').length
-            || 1;
-    }
-    return found;
-}
 
 /**
  * Where a spec's own handler cuts an argument it declared whole back to a

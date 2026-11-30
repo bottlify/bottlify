@@ -30,7 +30,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/common.mjs';
-import { outsOf } from './check-wide-arguments.mjs';
+import { outsOf } from '../../modules/core/src/system/signature.js';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const LAYERS = join(ROOT, 'modules/core/src/layers');
