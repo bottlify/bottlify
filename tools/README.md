@@ -528,6 +528,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI) (`npm run cdp:pull`)
+- [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
 
@@ -614,6 +615,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
+- [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)

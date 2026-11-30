@@ -571,6 +571,19 @@
    "tests": []
   },
   {
+   "path": "tools/gates/arb-frames-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI)",
+   "command": "npm run cdp:arb",
+   "tests": [],
+   "parts": [
+    "tools/gates/arb-frames.html",
+    "tools/gates/arb-frames-page.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-lighting-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1299,6 +1312,15 @@
    "browser": false,
    "question": "An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers",
    "command": "node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/gl-arb-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end",
+   "command": "node tools/fixtures/gl-arb-program.mjs OUT.exe",
    "tests": []
   },
   {

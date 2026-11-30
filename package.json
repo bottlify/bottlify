@@ -30,6 +30,7 @@
     "cdp:tess": "node tools/gates/tess-gate.mjs",
     "cdp:gs": "node tools/gates/gs-gate.mjs",
     "cdp:pull": "node tools/gates/vertex-pull-gate.mjs",
+    "cdp:arb": "node tools/gates/arb-frames-gate.mjs",
     "cdp:lighting": "node tools/gates/gl-lighting-gate.mjs",
     "cdp:spirv": "node tools/gates/spirv-gate.mjs",
     "cdp:bench": "node tools/bench/serve.mjs --check",
