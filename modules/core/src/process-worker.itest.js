@@ -712,3 +712,32 @@ test('a program in a worker of its own that is stopped leaves the run its tables
         const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         assert.ok(cpu?.metrics.instructions > 0, 'what it ran is still read');
     });
+
+test('the buffers of a run whose program stands in a worker of its own list that worker\'s',
+    { timeout: 120000 }, async t=>{
+        // Sleep(4000); ExitProcess(9)
+        const program = buildExe({
+            imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+            code: ({ iat })=>[0x68, ...u32(4000), 0xff, 0x15, ...u32(iat('Sleep')),
+                0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        const app = await createApp({
+            executable: program,
+            imagePath: 'C:\alone.exe',
+            concurrency: 2,
+            watchBuffers: true,
+        });
+        t.after(()=>app.dispose());
+        const running = app.run({ timeoutMs: 90_000 });
+        // The worker builds its machine before it answers with its tables.
+        await new Promise(resolve=>setTimeout(resolve, 2000));
+        const report = await app.report();
+        /** @type {any[]} */
+        const listed = report.buffers?.metrics?.listed ?? [];
+        const guest = listed.filter(one=>one.purpose === 'guest memory');
+        assert.equal(guest.length, 1, `the program's memory is listed: ${JSON.stringify(
+            listed.map(one=>[one.realm, one.purpose]))}`);
+        assert.equal(new Set(listed.map(one=>one.realm)).size >= 2, true,
+            'the engine\'s thread and the program\'s worker each under a name of its own');
+        assert.equal(await running, 9);
+    });

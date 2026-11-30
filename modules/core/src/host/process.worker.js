@@ -35,6 +35,7 @@ import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
 import { ownedSpace, relayedJoin } from '../layers/cache/module.js';
+import { watchBuffers } from '../system/buffers.js';
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {
@@ -296,6 +297,13 @@ export async function serveProcess(start){
     // what it waits on as it ends -- a class it served taken out of the run's
     // table, a release sent to another process's object -- is answered there.
     const serving = link.serve();
+    // Named as a worker before the app is: its first process may carry the
+    // engine thread's id (the run's root), and the run's list takes each
+    // realm's name once, so a shared name lost this thread's whole list.
+    if (options.watchBuffers === true)
+    {
+        watchBuffers(`process worker of process ${options.processId}`);
+    }
     try
     {
         app = await createApp({
