@@ -641,6 +641,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-crossings.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does the modules' code cross the JS runtime where the baseline has no one-off reason for it: a JSON.stringify or JSON.parse, a postMessage, a structuredClone, a new TextEncoder or TextDecoder?",
+   "command": "node tools/checks/check-crossings.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-crossings.test.js"
+   ],
+   "parts": [
+    "tools/checks/crossings-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-pointer-outs.mjs",
    "category": "checks",
    "kind": "check",

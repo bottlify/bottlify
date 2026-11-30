@@ -1,0 +1,999 @@
+{
+ "about": "JSON, postMessage, structuredClone and new TextEncoder/TextDecoder sites in the modules today (check-crossings.mjs), by file and kind: how many, how many repeat (per call, frame or message: to move to shared memory, @bottlify/cellar, or a numeric key), and why the rest run once. Only shrinks: move a site, then --write.",
+ "files": {
+  "core/src/app.js": {
+   "JSON.stringify": {
+    "count": 5,
+    "repeating": 0,
+    "reason": "error message, startup fingerprint, call-trace argument text, startup options"
+   },
+   "postMessage": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per yield: MessageChannel wake-up in park"
+   }
+  },
+  "core/src/bundle-in-place.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "bundle index written once at build"
+   }
+  },
+  "core/src/bundle-node.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "bundle index written once at build"
+   },
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "bundle index read once on open or update"
+   }
+  },
+  "core/src/concurrency.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "option validation error messages at startup"
+   }
+  },
+  "core/src/gog/content.js": {
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "manifest and metadata parsed once per install"
+   }
+  },
+  "core/src/gog/install.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "install resume stamp computed once"
+   }
+  },
+  "core/src/host/graphics-worker.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the one 'open' message to the graphics worker"
+   }
+  },
+  "core/src/host/inbound.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per input or visibility message: ring record encoded as JSON"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per inbound ring record on drain"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   }
+  },
+  "core/src/host/keeper.js": {
+   "postMessage": {
+    "count": 5,
+    "repeating": 4,
+    "reason": "per log batch, poll reply, keeper request answer; the 'lost' notice once"
+   }
+  },
+  "core/src/host/opfs-trace.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per traced OPFS call (tracing on): error-site label"
+   }
+  },
+  "core/src/host/pool/pool.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 1,
+    "reason": "per translator message through the port; terminate once"
+   }
+  },
+  "core/src/host/process-worker.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "per message posted to the process worker (post wrapper)"
+   }
+  },
+  "core/src/host/process.worker.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "plainOf: diagnostics/tables snapshot on request"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "plainOf: diagnostics/tables snapshot on request"
+   },
+   "postMessage": {
+    "count": 4,
+    "repeating": 3,
+    "reason": "per frame sent, per message through bind senders; close at teardown"
+   }
+  },
+  "core/src/host/remote.js": {
+   "postMessage": {
+    "count": 4,
+    "repeating": 2,
+    "reason": "per message sent to the worker, per keeper request; attach once"
+   }
+  },
+  "core/src/host/serve.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "fallback only when structured clone refuses a message"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "fallback only when structured clone refuses a message"
+   },
+   "postMessage": {
+    "count": 3,
+    "repeating": 2,
+    "reason": "per event/answer post, per engine message; the JSON fallback rare"
+   }
+  },
+  "core/src/host/speaker.js": {
+   "postMessage": {
+    "count": 3,
+    "repeating": 2,
+    "reason": "per sound-table event and closed notice; stop at teardown"
+   }
+  },
+  "core/src/layers/audio/dsound/effects.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "format comparison at an effect's setup"
+   }
+  },
+  "core/src/layers/bridge/internal/vtable.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "vtable shape key once per table registration"
+   }
+  },
+  "core/src/layers/cpu/internal/executor.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "per message to the executor worker (post wrapper)"
+   }
+  },
+  "core/src/layers/cpu/internal/executor.worker.js": {
+   "postMessage": {
+    "count": 5,
+    "repeating": 4,
+    "reason": "per translator message, yield ping, bind senders; terminate once"
+   }
+  },
+  "core/src/layers/cpu/internal/translation-store.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per store request to the writer worker"
+   }
+  },
+  "core/src/layers/cpu/internal/translation-store.writer.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "per write reply (ok or failure)"
+   }
+  },
+  "core/src/layers/filesystem/internal/bundle/format.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "bundle index written once at build"
+   },
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "bundle index parsed once on open"
+   }
+  },
+  "core/src/layers/filesystem/internal/volume-link.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per volume request: answer cache key"
+   }
+  },
+  "core/src/layers/graphics/choice.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "error message for an invalid option"
+   }
+  },
+  "core/src/layers/graphics/d3d10/effect-object.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per effect state refresh/get: description key compared"
+   },
+   "structuredClone": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per GetDesc call: description copied"
+   }
+  },
+  "core/src/layers/graphics/d3d10/render.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per bind group layout request: cache key"
+   }
+  },
+  "core/src/layers/graphics/d3d10/states.js": {
+   "JSON.stringify": {
+    "count": 5,
+    "repeating": 4,
+    "reason": "per Create*State: target comparison and state cache key (K15b)"
+   }
+  },
+  "core/src/layers/graphics/d3d8/render.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per draw (replay trace on): state string"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per draw (replay trace on): encoder made in the trace string"
+   }
+  },
+  "core/src/layers/graphics/d3d8/verify-dynamic.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "figures report snapshot, once per diagnostics dump"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "figures report snapshot, once per diagnostics dump"
+   }
+  },
+  "core/src/layers/graphics/d3dcompiler/compile.js": {
+   "structuredClone": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per shader compile: inlined bound parameters"
+   }
+  },
+  "core/src/layers/graphics/d3dcompiler/dxbc-write.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per shader compile: type dedupe key"
+   }
+  },
+  "core/src/layers/graphics/d3dcompiler/fx-compile.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per effect compile: type dedupe key"
+   }
+  },
+  "core/src/layers/graphics/d3dcompiler/sm4-build.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per shader compile: instruction dedupe key"
+   }
+  },
+  "core/src/layers/graphics/glu/exports.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "behind the strings cache: once per string asked"
+   }
+  },
+  "core/src/layers/graphics/opengl/arb-wgsl.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per program compile: binding slot key"
+   }
+  },
+  "core/src/layers/graphics/opengl/context-lighting.js": {
+   "structuredClone": {
+    "count": 3,
+    "repeating": 3,
+    "reason": "per glPushAttrib: lighting, materials, clip planes saved"
+   }
+  },
+  "core/src/layers/graphics/opengl/context-programs.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per program string query: encoder made in the call"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per program string load: decoder made in the call"
+   }
+  },
+  "core/src/layers/graphics/opengl/context-textures.js": {
+   "structuredClone": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per glPushAttrib/glPushClientAttrib: texture units' env saved"
+   }
+  },
+  "core/src/layers/graphics/opengl/exports.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "glGetString's answer encoded once then reused"
+   },
+   "new TextDecoder": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "per GL call reading a guest name; per debug entry-point call"
+   }
+  },
+  "core/src/layers/graphics/opengl/glsl-preprocess.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "shader preprocessing at compile: a macro redefined"
+   }
+  },
+  "core/src/layers/graphics/opengl/gpu.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per sampler lookup after glTexParameter: descriptor key (K15b)"
+   }
+  },
+  "core/src/layers/graphics/opengl/spirv-module.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per SPIR-V module parse"
+   }
+  },
+  "core/src/layers/graphics/remote/capture.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "capture records OPEN, ROOT, MARK: a debug capture"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per JSON record replayed from a capture stream"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per capture record written: encoder made each time"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "one decoder per captureRecords call, outside the record loop"
+   }
+  },
+  "core/src/layers/graphics/remote/connect.js": {
+   "postMessage": {
+    "count": 9,
+    "repeating": 4,
+    "reason": "generic port wrapper, cache-join messages, per-frame 'shown' ack (K15c); the rest setup, start, memory growth"
+   }
+  },
+  "core/src/layers/graphics/remote/ring.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "MessageChannel yield per scheduler turn"
+   }
+  },
+  "core/src/layers/graphics/remote/wire.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   }
+  },
+  "core/src/layers/graphics/remote/worker.js": {
+   "postMessage": {
+    "count": 20,
+    "repeating": 3,
+    "reason": "per-frame 'frame' messages (K15c); the rest open, lost, refused, snap, dump, pick, captured"
+   }
+  },
+  "core/src/layers/graphics/vulkan/fixture.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "test fixture helper, not a production path"
+   }
+  },
+  "core/src/layers/graphics/vulkan/spirv.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per SPIR-V module parse"
+   }
+  },
+  "core/src/layers/graphics/vulkan/structs.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per writeFixedString: Vulkan enumerate and query calls"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per readString: Vulkan calls that take names"
+   }
+  },
+  "core/src/layers/graphics/webgpu/internal/profiler.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "deep copy in a diagnostics snapshot, a report"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "deep copy in a diagnostics snapshot, a report"
+   }
+  },
+  "core/src/layers/kernel/internal/sync.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "diagnostics summary, a report"
+   }
+  },
+  "core/src/layers/kernel/internal/threads.js": {
+   "JSON.stringify": {
+    "count": 4,
+    "repeating": 0,
+    "reason": "scheduler diagnostics report fields, built when a report or a deadlock asks"
+   }
+  },
+  "core/src/layers/kernel/module.js": {
+   "JSON.stringify": {
+    "count": 3,
+    "repeating": 0,
+    "reason": "a warning when the stack pool is full; two diagnostics report fields"
+   }
+  },
+  "core/src/layers/win32/advapi32/functions.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry hive exported to a file"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry hive loaded from a file"
+   }
+  },
+  "core/src/layers/win32/d3dx9/compile-cache.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "cache entry header once per shader compile"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "cache header once per compile lookup"
+   }
+  },
+  "core/src/layers/win32/d3dx9/effect-model.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "shader key once per compile expression while building an effect"
+   }
+  },
+  "core/src/layers/win32/d3dx9/effect.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "effect container written; build cache key once per effect compile"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "effect container loaded once per effect creation"
+   }
+  },
+  "core/src/layers/win32/d3dx9/functions.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "compile cache key once per D3DXCompileShader"
+   }
+  },
+  "core/src/layers/win32/d3dx9/hlsl-check.js": {
+   "structuredClone": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "HLSL compile: default parameters copied, once per shader compile"
+   }
+  },
+  "core/src/layers/win32/d3dx9/hlsl-compile.js": {
+   "structuredClone": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "HLSL compile: constant binding, once per shader compile"
+   }
+  },
+  "core/src/layers/win32/d3dx9/image-cache.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per D3DX image load: cache entry header encoded"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per D3DX image load: cache header decoded"
+   }
+  },
+  "core/src/layers/win32/d3dx9/preprocess.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "HLSL preprocessor stringize operator, compile time"
+   }
+  },
+  "core/src/layers/win32/gdiplus/brush.js": {
+   "structuredClone": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "per GdipCloneBrush and brush copy: a guest call"
+   }
+  },
+  "core/src/layers/win32/gdiplus/pen.js": {
+   "structuredClone": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per GdipGetPenBrushFill: a guest call"
+   }
+  },
+  "core/src/layers/win32/kernel32/versions.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "error message for an unknown Windows version at startup"
+   }
+  },
+  "core/src/layers/win32/libcef/command-line.js": {
+   "structuredClone": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per CEF command-line copy from the guest"
+   }
+  },
+  "core/src/layers/win32/module.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "error message for an unknown DirectX choice at startup"
+   }
+  },
+  "core/src/layers/win32/msi/archive.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per MSI row: key text compared or indexed"
+   }
+  },
+  "core/src/layers/win32/msi/query.js": {
+   "JSON.stringify": {
+    "count": 4,
+    "repeating": 4,
+    "reason": "per MSI row: row key, DISTINCT key, MERGE comparison"
+   }
+  },
+  "core/src/layers/win32/msi/remote.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per message sent on the MSI remote channel"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per message received on the MSI remote channel"
+   }
+  },
+  "core/src/layers/win32/msi/sql.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "SQL syntax error message"
+   }
+  },
+  "core/src/layers/win32/msi/transform.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "row key text while applying an MSI transform at install"
+   }
+  },
+  "core/src/layers/win32/msvcrt/mbcs.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per code page, then cached"
+   }
+  },
+  "core/src/layers/win32/msvcrt/msvcp60-streams.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per locale::name call: encoder made each call"
+   }
+  },
+  "core/src/layers/win32/msvcrt/msvcp60.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "raising a C++ std exception (an error path)"
+   }
+  },
+  "core/src/layers/win32/ole32/functions.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "divergence message on a failed CoGetObject"
+   }
+  },
+  "core/src/layers/win32/user32/objects.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per menu layout lookup: menu bar layout key"
+   }
+  },
+  "core/src/layers/win32/user32/windows.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per window state sync: a window's state snapshot"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per window state change: the state published before"
+   }
+  },
+  "core/src/process/beside.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "a client's graphics worker connected, forgotten at teardown"
+   }
+  },
+  "core/src/process/bundle-mount.js": {
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry parsed once when the bundle mounts"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry file decoded once at the bundle's mount"
+   }
+  },
+  "core/src/process/image-resources.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "manifest resource decoded once per image load"
+   }
+  },
+  "core/src/process/libraries.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "journal line for an unimplemented-import event"
+   }
+  },
+  "core/src/process/live-dump.js": {
+   "postMessage": {
+    "count": 16,
+    "repeating": 0,
+    "reason": "debug commands to the graphics worker, each on explicit request"
+   }
+  },
+  "core/src/settings.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "config validation error message"
+   }
+  },
+  "core/src/steam/install.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "resume stamp once per Steam install"
+   }
+  },
+  "core/src/steam/redist.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry written once at a redistributable's install"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "kept registry read once at a redistributable's install"
+   }
+  },
+  "core/src/storage.js": {
+   "JSON.stringify": {
+    "count": 3,
+    "repeating": 0,
+    "reason": "links and registry serialised when a session or bottle is saved"
+   },
+   "JSON.parse": {
+    "count": 3,
+    "repeating": 0,
+    "reason": "registry and links parsed when a saved session or bottle loads"
+   }
+  },
+  "core/src/system/text.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   },
+   "new TextDecoder": {
+    "count": 5,
+    "repeating": 0,
+    "reason": "module top level, and decoderFor's one per label, cached"
+   }
+  },
+  "cork/src/cpuid.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "brand string leaves built for the CPUID table"
+   }
+  },
+  "cork/src/runtime/cache.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "region header once per compile stored to the cache"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "region header once per cache load"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per region packed for the cache"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per region unpacked from the cache"
+   }
+  },
+  "cork/src/runtime/emit-built.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "cache key once per compile job"
+   }
+  },
+  "cork/src/runtime/kept.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "kept function entry once when written to the keeper"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "kept entry once on load"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   }
+  },
+  "cork/src/runtime/publish.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "region labels once per compile published, compared on relink"
+   }
+  },
+  "cork/src/runtime/translator.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 2,
+    "reason": "per translate request: post wrapper to the translator worker"
+   }
+  },
+  "cork/src/runtime/translator.worker.js": {
+   "postMessage": {
+    "count": 3,
+    "repeating": 3,
+    "reason": "per translate reply: the worker's post wrapper"
+   }
+  },
+  "cork/src/testing/long-machine.js": {
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "test corpus parsed at module load"
+   }
+  },
+  "cork/src/testing/x86-corpus.js": {
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "test corpus loaded once"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "test corpus decoded once"
+   }
+  },
+  "cork/src/wasm/encoder.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "module top level, made once"
+   }
+  },
+  "installer/src/archive.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "zip entry names decoded during an install"
+   }
+  },
+  "installer/src/disc.js": {
+   "new TextDecoder": {
+    "count": 3,
+    "repeating": 0,
+    "reason": "autorun.inf decoded once per disc"
+   }
+  },
+  "installer/src/index.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "manifest.json written once per save"
+   },
+   "new TextEncoder": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "manifest.json bytes, once per save"
+   }
+  },
+  "installer/src/layer.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry file written once at a layer's build"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry file bytes, once at a layer's build"
+   }
+  },
+  "installer/src/pack.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "pack index written once per pack"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "pack index bytes, once per pack"
+   }
+  },
+  "installer/src/prefix.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry file written once at a prefix's build"
+   },
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "registry file bytes, once at a prefix's build"
+   }
+  },
+  "installer/src/server/index.js": {
+   "JSON.stringify": {
+    "count": 5,
+    "repeating": 1,
+    "reason": "per HTTP request: answer body (an installer server, not a guest path); the rest refusals and manifest writes"
+   },
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "request body or manifest, per edit and finish request"
+   }
+  },
+  "installer/src/upload.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "finish request body once per upload"
+   }
+  },
+  "installer/src/windows.js": {
+   "JSON.stringify": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "invalid-choice error messages"
+   }
+  },
+  "networking/src/client/index.js": {
+   "new TextEncoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "once per transport (connection)"
+   }
+  },
+  "networking/src/protocol.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per control message sent on the relay link, acks included"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per control message received on the relay link, acks included"
+   }
+  },
+  "networking/src/server/relay.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "per guest name resolve request: decoder made each call"
+   }
+  }
+ }
+}
