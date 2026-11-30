@@ -44,6 +44,7 @@
  */
 
 import { GL, VIEWPORT_COUNT } from './constants.js';
+import { ValueMap } from '../../../system/value-key.js';
 import { createBufferReads } from './buffer-reads.js';
 import { identity, invert, multiply, transpose } from './matrix.js';
 import { normalMatrix } from './lighting.js';
@@ -737,8 +738,8 @@ export function createGpuRenderer(services){
      * @type {Map<string, BindPlan>}
      */
     const plans = new Map();
-    /** @type {Map<string, any>} */
-    const samplers = new Map();
+    /** By descriptor's content, as its JSON string was before. @type {ValueMap<any>} */
+    const samplers = new ValueMap();
     const stats = {
         frames: 0, pipelines: 0, draws: 0, clears: 0, fallbacks: 0, uploads: 0, renames: 0,
         refused: 0, skipped: 0, cut: 0,
@@ -1215,8 +1216,8 @@ export function createGpuRenderer(services){
     /**
      * The sampler a texture's filter and wrap parameters describe, read off
      * the texture itself while its parameters version has not moved since
-     * the last draw that asked -- a descriptor object and its `JSON.stringify`
-     * key are only built again when `glTexParameter*` actually changed
+     * the last draw that asked -- a descriptor object, the samplers' key by
+     * content (`ValueMap`), is only built again when `glTexParameter*` actually changed
      * something, not once per unit per draw.
      *
      * @type {WeakMap<object,
@@ -1275,12 +1276,13 @@ export function createGpuRenderer(services){
             ...compared ? { compare: COMPARE_FUNCTIONS[parameters.get(TEX.TEXTURE_COMPARE_FUNC)
                 ?? GL.LEQUAL] ?? 'less-equal' } : {},
         };
-        const key = JSON.stringify(descriptor);
-        let sampler = samplers.get(key);
+        let sampler = samplers.get(descriptor);
         if (!sampler)
         {
-            sampler = createSampler({ label: `gl-sampler:${key}`, ...descriptor });
-            samplers.set(key, sampler);
+            sampler = createSampler({ label: `gl-sampler:${samplers.size} ${descriptor.minFilter}/${
+                descriptor.magFilter}/${descriptor.mipmapFilter} ${descriptor.addressModeU}/${
+                descriptor.addressModeV}/${descriptor.addressModeW}`, ...descriptor });
+            samplers.set(descriptor, sampler);
         }
         samplerByTexture.set(texture, { version: texture.parametersVersion, sampler, filtered,
             compared });

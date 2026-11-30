@@ -52,7 +52,8 @@ const SLOT_NAME = Object.fromEntries(Object.entries(SLOT).map(([name, slot])=>[s
  * into the guest made before the handler has returned fails the test, as the bridge
  * cannot take it.
  *
- * @param {{ files?: Record<string, string>, version?: number }} [options]
+ * @param {{ files?: Record<string, string>, version?: number,
+ *     shaderCompiled?: (record: any) => void }} [options]
  */
 function guest(options = {}){
     const memory = new Uint8Array(1 << 22);
@@ -248,6 +249,7 @@ function guest(options = {}){
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             diverged.push(`${api}: ${detail}`),
         currentThread: ()=>undefined,
+        shaderCompiled: options.shaderCompiled,
     };
     const fns = /** @type {any} */ (createD3dxFunctions(host, { version: options.version }));
 
@@ -653,6 +655,30 @@ test('parameters are described and hold their defaults as D3DX lays them out', a
     await g.call(fx, 'GetString', s, sOut);
     assert.equal(g.text(g.u32(sOut)), 'other');
 });
+
+test('an effect is built once per source, macros and flags; any of them apart builds it again',
+    async()=>{
+        /** @type {string[]} */
+        const shaders = [];
+        const g = guest({ shaderCompiled: record=>{
+            if (record.profile !== 'fx')
+            {
+                shaders.push(record.profile);
+            }
+        } });
+        const source = 'float4 ps() : COLOR { return 1; }\n'
+            + 'technique t { pass p { PixelShader = compile ps_2_0 ps(); } }\n';
+        await g.effect(source);
+        assert.deepEqual(shaders, ['ps_2_0']);
+        await g.effect(source);
+        assert.deepEqual(shaders, ['ps_2_0'], 'the same source is the effect built before');
+        await g.effect(source, { flags: 0x1 });
+        assert.equal(shaders.length, 2, 'other flags build it again');
+        await g.effect(`${source} `);
+        assert.equal(shaders.length, 3, 'another source builds it again');
+        await g.effect(source);
+        assert.equal(shaders.length, 3, 'the first is still kept');
+    });
 
 test('a string array sized by its list has that many elements, each its string', async()=>{
     // Battlefield 2's renderer walks `string reqVertexElement[] = {...}` by

@@ -54,6 +54,7 @@ import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.x86.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
 import { fnv1aLowBytes } from '../../../system/hash.js';
+import { sameValue } from '../../../system/value-key.js';
 
 /** @typedef {import('./effect-model.js').EffectModel} EffectModel */
 /** @typedef {import('./effect-model.js').ParamModel} ParamModel */
@@ -4127,8 +4128,13 @@ export function createEffects(host, helpers, options = {}){
         return publishEffect(copy, out);
     };
 
-    /** Built effects, by everything that went into them. @type {Map<string, any>} */
-    const built = new Map();
+    /**
+     * Built effects, the last BUILT_KEPT, oldest first, each by everything that
+     * went into it, compared by content (`sameValue`) as its JSON string was.
+     *
+     * @type {{ key: unknown[], result: any }[]}
+     */
+    const built = [];
     const BUILT_KEPT = 64;
 
     /**
@@ -4145,8 +4151,8 @@ export function createEffects(host, helpers, options = {}){
         // The include is a call into the guest, which the bridge takes only once the
         // handler has returned.
         await null;
-        const key = JSON.stringify([source, defines, flags, compile, !!include]);
-        const known = built.get(key);
+        const key = [source, defines, flags, compile, !!include];
+        const known = built.find(entry=>sameValue(entry.key, key))?.result;
         if (known)
         {
             let same = true;
@@ -4167,11 +4173,15 @@ export function createEffects(host, helpers, options = {}){
             compiled: record=>host.shaderCompiled?.({ api: 'ID3DXEffect', profile: record.profile,
                 entry: record.entry, defines, flags, source, included: {},
                 messages: record.messages, tokens: record.tokens }) });
-        built.delete(key);
-        built.set(key, result);
-        if (built.size > BUILT_KEPT)
+        const stale = built.findIndex(entry=>sameValue(entry.key, key));
+        if (stale >= 0)
         {
-            built.delete(/** @type {string} */ (built.keys().next().value));
+            built.splice(stale, 1);
+        }
+        built.push({ key, result });
+        if (built.length > BUILT_KEPT)
+        {
+            built.shift();
         }
         return result;
     };

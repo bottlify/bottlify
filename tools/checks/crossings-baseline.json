@@ -240,13 +240,6 @@
     "reason": "per bind group layout request: cache key"
    }
   },
-  "core/src/layers/graphics/d3d10/states.js": {
-   "JSON.stringify": {
-    "count": 5,
-    "repeating": 4,
-    "reason": "per Create*State: target comparison and state cache key (K15b)"
-   }
-  },
   "core/src/layers/graphics/d3d8/render.js": {
    "JSON.stringify": {
     "count": 1,
@@ -356,13 +349,6 @@
     "count": 2,
     "repeating": 0,
     "reason": "shader preprocessing at compile: a macro redefined"
-   }
-  },
-  "core/src/layers/graphics/opengl/gpu.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per sampler lookup after glTexParameter: descriptor key (K15b)"
    }
   },
   "core/src/layers/graphics/opengl/spirv-module.js": {
@@ -514,9 +500,9 @@
   },
   "core/src/layers/win32/d3dx9/effect.js": {
    "JSON.stringify": {
-    "count": 2,
+    "count": 1,
     "repeating": 0,
-    "reason": "effect container written; build cache key once per effect compile"
+    "reason": "the effect container written, once per compile"
    },
    "JSON.parse": {
     "count": 1,

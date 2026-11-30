@@ -33,6 +33,7 @@
  *   because it is the whole pipeline's, not just these objects'.
  */
 
+import { ValueMap, sameValue } from '../../../system/value-key.js';
 import { createPrivateData } from './com.js';
 import {
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_COLOR_WRITE_ENABLE, D3D10_COMPARISON, D3D10_CULL_MODE,
@@ -221,7 +222,7 @@ function blendDesc1Of(desc){
     return Object.freeze({
         AlphaToCoverageEnable: desc.AlphaToCoverageEnable,
         IndependentBlendEnable: targets.some((/** @type {any} */ target)=>
-            JSON.stringify(target) !== JSON.stringify(targets[0])),
+            !sameValue(target, targets[0])),
         RenderTarget: Object.freeze(targets),
     });
 }
@@ -396,9 +397,12 @@ const NORMALISERS = Object.freeze({
 });
 
 /**
+ * What a state is found by in the device's store: its kind and normalised
+ * description, compared by content (`ValueMap`).
+ *
  * @param {string} kind
  * @param {any} normalised
- * @returns {string}
+ * @returns {any}
  */
 function cacheKey(kind, normalised){
     if (kind === STATE_KIND.BLEND || kind === STATE_KIND.BLEND1)
@@ -408,13 +412,11 @@ function cacheKey(kind, normalised){
         // the same device, are one object (test_create_blend_state), and
         // independent blending is whether the targets differ.
         const desc1 = kind === STATE_KIND.BLEND ? blendDesc1Of(normalised) : normalised;
-        const targets = desc1.RenderTarget.map((/** @type {any} */ target)=>
-            JSON.stringify(target));
-        return `blend:${JSON.stringify({ ...desc1,
-            IndependentBlendEnable: targets.some((/** @type {string} */ target)=>
-                target !== targets[0]) })}`;
+        return Object.freeze({ kind: 'blend', desc: Object.freeze({ ...desc1,
+            IndependentBlendEnable: desc1.RenderTarget.some((/** @type {any} */ target)=>
+                !sameValue(target, desc1.RenderTarget[0])) }) });
     }
-    return `${kind}:${JSON.stringify(normalised)}`;
+    return Object.freeze({ kind, desc: normalised });
 }
 
 /**
@@ -431,8 +433,8 @@ function cacheKey(kind, normalised){
  * @param {StateStoreOptions} options
  */
 export function createStateStore(options){
-    /** @type {Map<string, any>} */
-    const live = new Map();
+    /** By kind and description, as the string of both was before (`ValueMap`). @type {ValueMap<any>} */
+    const live = new ValueMap();
 
     /**
      * @param {string} kind

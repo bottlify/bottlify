@@ -211,3 +211,35 @@ test('3.8.10: a texture loaded from GL_TEXTURE_BASE_LEVEL down only is drawn, an
     assert.equal(r.samplers.filter(s=>/gl-sampler/.test(s.label)).at(-1).lodMaxClamp, 1,
         'MAX_LEVEL counted from the base level');
 });
+
+test('two textures with the same filter and wrap share a sampler; a wrap apart makes another',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        const names = context.glGenTextures(2);
+        /** @param {number} name */
+        const drawWith = async name=>{
+            context.glBindTexture(GL.TEXTURE_2D, name);
+            texturedTriangle(context);
+            await r.swap();
+        };
+        for (const name of names)
+        {
+            context.glBindTexture(GL.TEXTURE_2D, name);
+            context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                new Uint8Array(64));
+            context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        }
+        context.glEnable(GL.TEXTURE_2D);
+        const made = ()=>r.samplers.filter(s=>/gl-sampler/.test(s.label)).length;
+        await drawWith(names[0]);
+        await drawWith(names[1]);
+        assert.equal(made(), 1, 'the same descriptor is one sampler');
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE);
+        await drawWith(names[1]);
+        assert.equal(made(), 2, 'a wrap apart is another sampler');
+        // Set back, it is the first again, not a third.
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.REPEAT);
+        await drawWith(names[1]);
+        assert.equal(made(), 2);
+    });
