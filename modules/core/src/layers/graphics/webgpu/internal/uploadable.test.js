@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { uploadable } from './uploadable.js';
 
 test('a resizable or shared buffer\'s view goes as a plain copy, as a browser queue wants', ()=>{
-    const resizable = new ArrayBuffer(16, { maxByteLength: 64 });
+    const resizable = new /** @type {any} */ (ArrayBuffer)(16, { maxByteLength: 64 });
     new Uint8Array(resizable).set([1, 2, 3, 4, 5, 6, 7, 8], 4);
     const fromResizable = uploadable(new Uint16Array(resizable, 4, 4));
     assert.equal(/** @type {any} */ (fromResizable.buffer).resizable, false);

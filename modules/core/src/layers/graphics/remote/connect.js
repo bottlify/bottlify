@@ -499,7 +499,9 @@ export function connectGraphicsWorker(options){
         }
         else
         {
-            device.queue.writeTexture({ texture: surface.texture }, uploadable(pixels),
+            // Held where there is no bitmap: a frame of neither is not presented.
+            device.queue.writeTexture({ texture: surface.texture },
+                uploadable(/** @type {Uint8Array} */ (pixels)),
                 { bytesPerRow },
                 [width, height]);
         }
