@@ -1,82 +1,94 @@
-# One machine buffer
+# One machine: RAM and a page file, as Windows has
 
-Status: plan, no code. 2026-11-30. Owner's rule P0 (CLAUDE.md "The guest's memory is the
-application's only memory"). Numbers marked *measured* come from Doom 3 in Chrome on 2026-11-30;
-the rest are not measured.
+Status: plan, no code. 2026-11-30, rewritten after the owner's review the same day (the first
+version carved a separate "shell region" out of the buffer - wrong: Windows has no such region).
+Numbers marked *measured* are Doom 3 in Chrome, bottle 512 MB, hot = private working set; the rest
+are not measured.
 
-## The model
+## The model (agreed with the owner)
 
-A bottle is a machine for one program. Its memory is **one shared buffer** the size of the bottle -
-the machine's RAM - and Cellar is that machine's memory system:
+- A `.btl` is a Windows program; Bottlify is the Windows it runs in: core emulates Windows, cork
+  translates its x86 to wasm while it runs.
+- The bottle's size (512 MB, 1024 MB) is the machine's **RAM**. Everything the program creates and
+  touches, and everything our Windows does for it - kernel objects, a driver's data, the file cache,
+  command rings to the GPU, journals - lies in that RAM, as on Windows, where the kernel and drivers
+  take pages from the same physical pool as the program.
+- One memory manager owns the RAM: it gives pages to the program (`VirtualAlloc`, heaps, mapped
+  files) and to our Windows alike, from one pool, under one limit. When RAM is full a cold page goes
+  to the **page file** and its place is reused. No cache, copy or buffer beyond the RAM exists - a
+  Windows cannot allocate memory its machine does not have.
+- Outside the RAM only the machine's external devices: the processor (cork's translation, its wasm
+  modules and its own memory), the GPU (WebGPU) and the sound card (Web Audio). The translator's own
+  weight is a separate matter.
+- Cellar is the memory system: its keeper's hot/cold machinery is the page file (cold bodies on OPFS),
+  its account the memory manager's ledger, its rings, links, bells the way threads hand each other a
+  place in RAM instead of bytes.
 
-| Windows | Here |
-| --- | --- |
-| physical RAM | the machine buffer: one shared `WebAssembly.Memory` (its `SharedArrayBuffer`) |
-| the memory manager | Cellar's account: every byte of the buffer is given by it, under one limit (the bottle) |
-| the page file | Cellar's cold disk on OPFS |
-| a driver's, the kernel's memory | regions of the same buffer the program does not see |
+## The browser's one hard rule
 
-Everything the program needs and everything the shell keeps for it lies inside the buffer as a
-region: the program's RAM, the run cache's bodies (bundle blocks, translation records, texels,
-sound, glyphs, scratch), command rings, links, journals, tables, a graphics driver's data. Threads
-(engine, process, executors, graphics worker, sound worklet) read and write it in place and pass
-positions and signals, never bytes. Outside the buffer only what cannot be in it: the translator's
-wasm modules and cork's own memory, and the GPU's objects.
+A wasm memory never gives a touched page back to the OS (no decommit, no `memory.discard` shipped).
+So the RAM is one shared `WebAssembly.Memory` whose `maximum` is the bottle and which never grows past
+it; the manager **reuses** pages rather than freeing them. Hot memory then peaks at the bottle, never
+above it - the page file is what absorbs a program that wants more (slower, but it does not crash).
+This is also why "RAM = the keeper's own segments" is worse: each segment is a separate reservation
+(the iPhone fails on them) and program data would be copied between its memory and the segments.
 
-## Why
+## What is broken (measured and read)
 
-*Measured*: Doom 3 with a 512 MB bottle held 1.7-2.0 GB hot (private working set) in its menu;
-the translator off, 979 MB. An iPhone's Safari refused the machine's memory at start
-(`RangeError: Out of memory - guest memory: initial 256 MiB, maximum 2048 MiB, shared`): the shell
-makes its own shared buffers - Cellar's keeper segments (16 MiB each), every ring, link, journal and
-table, the account's words, the keeper's records - 15 sites in core and cork and the primitives
-inside Cellar, each a separate reservation.
+1. **No limit.** The launcher passes no `machineMemory`: the run account's limit is `Infinity`; only
+   the cache kind has a ceiling (224 MiB). The guest memory's `maximum` is the guest's ceiling
+   (2048 MiB for a 32-bit process), not the bottle.
+2. **The cache is a second memory, not a page file.** The run cache's keeper (`process/run-cache.js`)
+   makes its own 16 MiB segments under its own 224 MiB limit, beside the RAM; what it holds are copies
+   (texels, bundle blocks, translation records, sound), not the machine's pages.
+3. **~40 separate shared buffers** (inventory below): every ring, link, journal, table, bell, the
+   graphics lending stash (16 MiB), the scheduler's page table, the window cells - each its own
+   reservation. *Measured*: the iPhone's Safari refused the machine's memory at start
+   (`RangeError: Out of memory - guest memory: initial 256.125 MiB, maximum 2048.125 MiB, shared`).
+4. **Our Windows keeps its state in JS heaps**: window, handle and COM objects, the registry, the
+   graphics models (GL/D3D state, uniform defaults, matrix pools, CPU shadows of dynamic buffers),
+   file reads. *Measured*: translator off, the tab held 979 MB hot for a 512 MB bottle whose program
+   was given 101-290 MB.
+5. **Instruments that lie or are missing**: the translation weight (x14) reports 1.6-2.0 GB for 36 MB
+   of modules; nothing reports the RAM's pages by owner.
 
-## The layout
+## What is missing
 
-```
-0 ............................ ramTop ......................... machineTop
-| the program's RAM (grows as  |  shell region: the program never |
-| it is given, VirtualAlloc's  |  gets an address here (as the     |
-| arena)                       |  engine area today, `engineArea`) |
-```
+1. A **page manager** over the RAM: a page table in shared memory (owner, state hot/cold/locked,
+   last use), one free/clock list, eviction of cold pages to the page file and page-in on access.
+   For the program's pages the access trap exists already: cork's page flags (`INACCESSIBLE` + a
+   fault the interpreter turns into a page fault - GLDRIVER's held pages use it).
+2. **Kernel allocations from the RAM**: a pool (like Windows' paged/non-paged pool) the layers take
+   their structures from - rings, journals, tables, the window cells, a driver's data - in pages the
+   program's address space does not map (its kernel half, above the program's addresses).
+3. **The page file**: the keeper's cold disk on OPFS, sized by the launcher (e.g. 2 GB), holding
+   evicted pages by page number. Clean pages of a file (an image, a bundle's data) are not written to
+   it - they are read again from their file, as Windows drops clean image pages.
+4. The launcher passing the bottle as the RAM (`memorySize` and `machineMemory`) and the page file's
+   size.
 
-- The buffer's maximum is the bottle's size plus the shell region - not a 2 GiB guest ceiling. The
-  program's address space above `ramTop` stays closed, as a machine with less RAM.
-- The shell region is one Cellar **arena**: an allocator of regions `{ offset, length }` over the
-  machine buffer, charged to the account by kind (cache, ring, journal, table, driver, engine).
-- A growing shared memory keeps every view valid when it grows; a region is named by its offset,
-  and a thread maps `new Uint8Array(machine.buffer, offset, length)` itself.
-
-## Cellar API (the only change in Cellar)
-
-1. `createArena({ buffer, from, to, account })` - regions of a given shared buffer; `arena.take(kind,
-   bytes, align)` answers `{ buffer, offset, length }` or null (refused like an account take), and
-   `arena.give(region)` returns it. Lives in shared memory itself (its free list in the arena's
-   first words), so every thread allocates without a call.
-2. Every primitive that makes memory takes a region instead: `openKeeper({ arena })` places its
-   segments, records, names and letGo there; `createRingMemory`, `createLinkMemory`,
-   `createJournalMemory`, `createTableMemory`, the account's words and a doorbell take
-   `{ region }`. Without an arena they make their own buffer as today (Cellar stays a library others
-   use); with one they make none.
-3. A test per primitive that with an arena no `SharedArrayBuffer` is made (count them), and the
-   existing suites over an arena.
-
-## Tasks
+## What to do, in order
 
 | # | Where | Task |
 | --- | --- | --- |
-| 1 | core | Inventory and validator: every site that makes a SharedArrayBuffer, a WebAssembly.Memory or an ArrayBuffer over 1 MiB holding program data, with its owner; `tools/checks/check-machine-buffer.mjs` fails on a new one outside the allowed list (machine memory, cork's memory, test files); baseline only shrinks |
-| 2 | Cellar | `createArena` over a given buffer, in shared memory, charged to the account; tests |
-| 3 | Cellar | keeper, ring, link, journal, table, doorbell, account words take a region from an arena; tests count buffers made |
-| 4 | core | the machine buffer: maximum = bottle + shell region; the shell region an arena handed to the run's account; the launcher passes the bottle as `memorySize` and `machineMemory` |
-| 5 | core | the run cache's keeper on the arena (texels, records, blocks, sound, scratch) |
-| 6 | core | rings and links (graphics, process, input, sound), journals, tables on the arena |
-| 7 | core | GLDRIVER's held pages and GLTRANSPORT's command ring in the shell region |
-| 8 | check | the validator's baseline at zero outside the machine and cork; Doom 3 hot memory in menu and play; an iPhone starts it |
+| 1 | core | Done 2026-11-30 (0346423): inventory of every buffer site and `check-machine-buffer` (baseline only shrinks). |
+| 2 | core + launcher | The RAM is the bottle: guest memory `maximum` = bottle (round to 64 KiB), never the guest ceiling; the run account's limit = bottle; the launcher passes both. The program's address space above the RAM stays reserved-not-backed (`VirtualAlloc` refuses commit past RAM + page file as Windows does). |
+| 3 | Cellar | The pager: a page table in a region of the given memory, page states and a clock, `evict(page)` writing to the keeper's cold disk, `pageIn(page)` reading back, both keyed by page number; no memory of its own. Tests in Cellar with a plain shared memory. |
+| 4 | core (cpu, memory) | Program pages under the pager: a cold page closed with cork's page flags, a fault on it pages it in (synchronous, on the faulting thread, as GLDRIVER's held pages wait); VirtualAlloc/commit take pages from the pager; free returns them. |
+| 5 | core (kernel) | The kernel pool: one allocator over pages of the RAM in the kernel half; move every baselined site of plan inventory task 6 (rings, links, journals, tables, bells, window cells, the scheduler's table, file-sharing table) onto it. The validator's baseline shrinks with each. |
+| 6 | core (filesystem, cpu) | The file cache in RAM pages: bundle blocks and file reads as pages of the RAM (clean, dropped not paged out); the translation store's records as file data read on demand, not held. The run cache's own segments and its 224 MiB limit go. |
+| 7 | core (graphics, audio) | Driver data in RAM: GLDRIVER's held pages are already the program's own; the graphics models' state (uniform defaults, matrix pools, CPU shadows, the 16 MiB lending stash), D3D's resources and the sound arena move to kernel-pool pages; the worker reads them in place; the GPU and the audio worklet are devices that read RAM. |
+| 8 | core (win32) | Long-lived state of our Windows (window, handle and COM objects, the registry) in kernel-pool pages, read through the guest port; JS objects keep only references. Largest by measurement first. |
+| 9 | check | Validator baseline at zero outside the RAM and cork; Doom 3 hot memory <= bottle + translator + devices, in menu and play; an iPhone starts it; a program asking more than the RAM keeps running on the page file. |
 
-Order: 1, then 2-3 (Cellar), then 4-7 (core), 8 at each step.
+Calls between the guest and our Windows stay as they are: a guest-to-host call reads the program's
+bytes in place through the guest port (K4); no copy is needed for that, only for what a device must
+hold (the GPU's own textures).
 
+## Open for the owner
+
+- The page file's size per bottle and where it is shown in the launcher.
+- Whether `gc-nudge.js` (a throwaway allocation that makes the collector run) stays.
 ## Sites
 
 Task 1, 2026-11-30. Every site in `modules/core/src` and `modules/cork/src` (tests, fixtures, tools
