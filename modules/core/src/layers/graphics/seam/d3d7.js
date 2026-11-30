@@ -22,6 +22,7 @@
  * promises the bridge suspends on.
  */
 
+import { createTrapFilter } from './d3d-common.js';
 import { describe, IDIRECT3D7_SLOTS, IDIRECT3DDEVICE7_SLOTS, IDIRECT3DVERTEXBUFFER7_SLOTS }
     from './vtables.js';
 import {
@@ -202,6 +203,7 @@ export function createDirect3D7Seam(
     { publisher, memory, render, callGuest, currentThread, scratch, allocate, allocateCode,
         traps = new Set(), divergence, ringBytes })
 {
+    const kept = createTrapFilter(traps);
     const fields = createFields(memory);
 
     /**
@@ -371,8 +373,7 @@ export function createDirect3D7Seam(
                 name, (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(at,
                     trap, { ...shape, slot: D3D7_COMMANDS.commandSlot(name),
                         mirror: /** @type {Record<string, any>} */ (COMMAND_MIRRORS)[name] }))])),
-        }).filter(([name])=>!traps.has(name)
-            && !traps.has(name.startsWith('Get') ? 'getters' : 'ring')))
+        }).filter(([name])=>kept(name, name.startsWith('Get') ? 'getters' : 'ring')))
         : {};
     /**
      * Direct3D 3's setters as guest routines (`LEGACY_DEVICE_COMMANDS`), less
@@ -382,7 +383,7 @@ export function createDirect3D7Seam(
      */
     const legacyDeviceGuests = allocate
         ? Object.fromEntries(Object.entries(LEGACY_DEVICE_COMMANDS)
-            .filter(([name])=>!traps.has(name) && !traps.has('ring'))
+            .filter(([name])=>kept(name, 'ring'))
             .map(([name, shape])=>[name, (/** @type {{ trap: number }} */ { trap })=>
                 placeCode(at=>commandCode(at, trap, shape))]))
         : {};
@@ -1048,7 +1049,7 @@ export function createDirect3D7Seam(
             Lock: (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>lock7Code(at, trap)),
             Unlock: (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>
                 unlockCode(at, trap)),
-        }).filter(([name])=>!traps.has(name) && !traps.has('locks')))
+        }).filter(([name])=>kept(name, 'locks')))
         : {};
     // IUnknown is the buffer's own interface (Wine's ddraw7 test_vb_refcount).
     const bufferInterfaces = [

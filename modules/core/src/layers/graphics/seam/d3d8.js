@@ -47,7 +47,8 @@ import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, putLight,
     putMaterial } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
-import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf, registryMode }
+import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
+import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
     D3DCLIPSTATUS8, D3DDEVICE_CREATION_PARAMETERS, D3DGAMMARAMP, D3DRASTER_STATUS,
@@ -290,13 +291,6 @@ const S_FALSE = 1;
 /** The program keeps its windows itself: a full-screen device changes neither (`focus.js`). */
 const D3DCREATE_NOWINDOWCHANGES = 0x00000800;
 
-/**
- * `then` of an answer that may be a promise, at once when it is not.
- *
- * @param {unknown} value @param {(answer: any) => any} then
- */
-const andThen = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
-    ? /** @type {Promise<unknown>} */ (value).then(then) : then(value));
 /** GetInfo's answer for an id below D3DDEVINFOID_RESOURCEMANAGER. */
 const E_FAIL = 0x80004005 | 0;
 
@@ -402,20 +396,7 @@ export function createDirect3D8Seam(
     const GUEST_GETTERS = new Set(['GetRenderState', 'GetTransform', 'GetTextureStageState',
         'GetViewport', 'GetSamplerState', 'GetVertexShader', 'GetPixelShader', 'GetRenderTarget',
         'GetDepthStencilSurface']);
-    /**
-     * The guest routines a table offers, less those `traps` keeps as traps: by
-     * method name, or by the group a routine belongs to -- `getters`, `ring`,
-     * `locks`, `levels`.
-     *
-     * @param {string | ((name: string) => string)} group
-     * @param {Record<string, (builder: { trap: number }) => number>} guests
-     * @returns {Record<string, (builder: { trap: number }) => number>}
-     */
-    const guestsBut = (group, guests)=>(traps.size === 0 ? guests
-        : Object.fromEntries(Object.entries(guests).filter(([name])=>!traps.has(name)
-            && !traps.has(typeof group === 'string' ? group : group(name)))));
-    /** @param {string} name */
-    const deviceGroup = name=>(GUEST_GETTERS.has(name) ? 'getters' : 'ring');
+    const { guestsBut, deviceGroup } = createGuestSelection(traps, GUEST_GETTERS);
     const fields = createFields(memory);
     /**
      * The rate of the mode the device runs in: the one a full-screen device
@@ -3215,128 +3196,8 @@ export function createDirect3D8Seam(
     // clips its cursor to.
     let deviceWindow = 0;
 
-    /**
-     * The screen a windowed device takes, kept until it shows its first frame
-     * (`showScreen`). A windowed device sets no display mode: it shows its
-     * frames in its window, and here its window is the screen -- once it has
-     * a frame to show. One made to convert textures or to read what the card
-     * can do, on a window nobody sees, shows none and leaves the screen as it
-     * was; taken at its creation, an 8 by 8 back buffer was the screen every
-     * window after it was centred on.
-     *
-     * @type {WeakMap<any, { width: number, height: number, window: number }>}
-     */
-    const unshown = new WeakMap();
-
-    /** The devices that set a display mode and have not left it. @type {WeakSet<any>} */
-    const fullScreen = new WeakSet();
-    /** The devices whose last Release is watched for that. @type {WeakSet<any>} */
-    const releaseWatched = new WeakSet();
-
-    /**
-     * A full-screen device leaving its mode, reset to a window or released:
-     * the display goes back to the registry's mode, whatever was set since
-     * (Wine's test_reset and test_mode_change).
-     *
-     * @param {any} device
-     */
-    const leaveFullScreen = device=>{
-        if (fullScreen.delete(device))
-        {
-            const mode = registryMode(screen());
-            resolution?.(mode.width, mode.height);
-        }
-    };
-
-    /**
-     * What a created or reset device does to the screen: a fullscreen one
-     * takes it now, at its mode, with its window, and gives it back when it
-     * goes (`leaveFullScreen`); a windowed one takes it at its first frame.
-     *
-     * @param {any} device @param {any} parameters @param {number} window
-     * @returns {unknown} a promise while the windows hear of it
-     */
-    const takeScreen = (device, parameters, window)=>{
-        const width = parameters.backBufferWidth >>> 0;
-        const height = parameters.backBufferHeight >>> 0;
-        const how = windowsOf.get(device);
-        const found = screen();
-        const mode = !parameters.windowed && (found.width !== width || found.height !== height)
-            ? { bitsPerPixel: found.bitsPerPixel ?? 32 } : null;
-        if (!parameters.windowed)
-        {
-            // The mode first, which the windows placed in it then hear.
-            resolution?.(width, height);
-        }
-        const taken = focusWindows && how ? focusWindows.take(device, { ...how, window,
-            fullscreen: !parameters.windowed, width, height, created: !how.taken, mode,
-            reapply: ()=>{
-                const shown = screen();
-                if (shown.width === width && shown.height === height)
-                {
-                    return null;
-                }
-                resolution?.(width, height);
-                return { bitsPerPixel: shown.bitsPerPixel ?? 32 };
-            } }) : 0;
-        if (how)
-        {
-            how.taken = true;
-        }
-        if (parameters.windowed)
-        {
-            leaveFullScreen(device);
-            unshown.set(device, { width, height, window });
-            return taken;
-        }
-        fullScreen.add(device);
-        if (!releaseWatched.has(device))
-        {
-            releaseWatched.add(device);
-            const release = device.release;
-            device.release = ()=>{
-                const left = release();
-                if (left === 0)
-                {
-                    leaveFullScreen(device);
-                    focusWindows?.release(device);
-                }
-                return left;
-            };
-        }
-        unshown.delete(device);
-        // D3DCREATE_NOWINDOWCHANGES leaves the window's size to the program.
-        return andThen(taken, ()=>{
-            resolution?.(width, height, { window: how?.noWindowChanges ? 0 : window,
-                fullscreen: true });
-            return 0;
-        });
-    };
-
-    /**
-     * The windows a device was created with, for its focus window's hook
-     * (`focus.js`): the focus window, whether the program keeps its windows
-     * itself, and whether the device is never lost.
-     *
-     * @type {WeakMap<any, { focus: number, noWindowChanges: boolean, extended: boolean,
-     *     taken?: boolean }>}
-     */
-    const windowsOf = new WeakMap();
-
-    /**
-     * A windowed device's first frame: its window is the screen from now on.
-     *
-     * @param {any} device
-     */
-    const showScreen = device=>{
-        const pending = device ? unshown.get(device) : undefined;
-        if (pending)
-        {
-            unshown.delete(device);
-            resolution?.(pending.width, pending.height,
-                { window: pending.window, fullscreen: false });
-        }
-    };
+    const { fullScreen, windowsOf, takeScreen, showScreen } = createScreenState(
+        { screen, resolution, focusWindows });
 
     return {
         /**
