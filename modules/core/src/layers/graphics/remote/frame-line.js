@@ -94,7 +94,6 @@ export function createFrameLine(){
  * @returns {value is FrameLine}
  */
 const isLine = value=>value?.words instanceof Int32Array
-    && typeof SharedArrayBuffer === 'function'
     && value.words.buffer instanceof SharedArrayBuffer && value.words.byteLength === WORDS_BYTES
     && typeof value.ring === 'object' && value.ring !== null;
 
@@ -228,7 +227,7 @@ export function openFrameLineIn(line, take){
          * @param {number} number @param {SharedArrayBuffer} memory
          */
         adopt(number, memory){
-            if (typeof SharedArrayBuffer !== 'function' || !(memory instanceof SharedArrayBuffer))
+            if (!(memory instanceof SharedArrayBuffer))
             {
                 throw new TypeError(`frame memory ${number} is not shared memory`);
             }
@@ -368,7 +367,7 @@ export function openFrameLineOut(line, { shown, announce }){
         let number = numbers.get(memory);
         if (number === undefined)
         {
-            if (typeof SharedArrayBuffer !== 'function' || !(memory instanceof SharedArrayBuffer))
+            if (!(memory instanceof SharedArrayBuffer))
             {
                 throw new TypeError('a frame\'s bytes must lie in shared memory to cross a frame'
                     + ' line');
