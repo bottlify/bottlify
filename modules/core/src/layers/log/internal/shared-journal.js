@@ -30,6 +30,7 @@
  */
 
 import { createJournalMemory as createRecords, openJournal } from '@bottlify/cellar';
+import { noteBuffer, ownedBuffer } from '../../../system/buffers.js';
 
 /** Dictionary control words, at the start of its buffer. */
 const DICT_COUNT = 0;
@@ -115,7 +116,9 @@ export function createJournalMemory(options = {}){
         first: (options.sequenceBase ?? 0) >>> 0,
     });
     const dictBytes = align(Math.max(256, options.dictionary ?? 512 * 1024), 8);
-    const dictionary = new SharedArrayBuffer(DICT_CONTROL_BYTES + dictBytes);
+    noteBuffer({ layer: 'log', purpose: 'journal records' }, records.buffer);
+    const dictionary = /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'log',
+        purpose: 'journal dictionary' }, DICT_CONTROL_BYTES + dictBytes, { shared: true }));
     return openJournalMemory({ records, dictionary });
 }
 

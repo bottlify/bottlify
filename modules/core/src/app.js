@@ -35,6 +35,7 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
+import { runBuffers, watchBuffers, watchingBuffers } from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
@@ -3856,6 +3857,12 @@ export async function createApp(options){
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(withKnownRoutines(options)));
     options = { ...options, processId: options.processId ?? runProcessId() };
+    // Before anything is built, so the run's own buffers are listed too; the
+    // thread is named for the first process made on it.
+    if (options.watchBuffers === true)
+    {
+        watchBuffers(`thread of process ${options.processId}`);
+    }
     // The run's account (`createRunAccount`): the machine's memory, made once
     // by the run and carried to every process it starts, here or in a worker
     // of its own, its cache's segments one kind of it. Bounded where named,
@@ -4755,6 +4762,20 @@ export async function createApp(options){
     };
 
     const own = {
+        /**
+         * The process's report (`controller.report`), and where the run's
+         * buffers are listed (`AppOptions.watchBuffers`) every thread's of
+         * them: this one's, the graphics worker's, each process worker's.
+         */
+        async report(){
+            const made = await current.report();
+            if (!watchingBuffers())
+            {
+                return made;
+            }
+            const found = await own.standing();
+            return { ...made, buffers: runBuffers(found.map(each=>each.diagnostics)) };
+        },
         /**
          * The run's translation pool as it stands: its workers, the idle ones,
          * how many work for each process, and its journal of joins and leaves;

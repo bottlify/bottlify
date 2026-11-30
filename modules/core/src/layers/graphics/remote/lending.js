@@ -30,6 +30,7 @@
  */
 
 import { deadlineOf, wake, waitFor } from '@bottlify/cellar';
+import { ownedBuffer } from '../../../system/buffers.js';
 
 export const LEND = Object.freeze({ FREE: 0, LENT: 1, READING: 2, DONE: 3, STASHED: 4 });
 
@@ -63,7 +64,8 @@ const WAIT_LIMIT_MS = 10000;
  */
 export function createLendingBuffers(){
     return { slots: new SharedArrayBuffer(LEND_SLOTS * 8 + 4),
-        stash: new SharedArrayBuffer(STASH_BYTES) };
+        stash: /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'graphics',
+            purpose: 'lend stash' }, STASH_BYTES, { shared: true })) };
 }
 
 /**

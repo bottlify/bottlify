@@ -37,6 +37,7 @@ import { createRunAccount } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
+import { heldBuffers } from '../system/buffers.js';
 
 const MIB = 1024 * 1024;
 
@@ -171,6 +172,9 @@ export async function openRunCache(opened = {}){
         }
         return keeper.reserve(name, length, flags, known, place, writer);
     };
+    // Its segments, made and let go inside the keeper, listed as they stand.
+    const unlist = heldBuffers({ layer: 'cellar', purpose: 'cache segment', kind: 'cache' },
+        ()=>keeper.segmentBuffers());
     const reader = createReader({
         shared: keeper.shared, segments: keeper.segmentBuffers(),
         keeper: {
@@ -478,6 +482,7 @@ export async function openRunCache(opened = {}){
             served.clear();
             clearInterval(sweeping);
             told.clear();
+            unlist();
             keeper.close();
             letGo();
         },

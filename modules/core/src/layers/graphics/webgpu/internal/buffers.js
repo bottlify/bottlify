@@ -39,6 +39,8 @@
  * loses written bytes; and it is uploaded from its own offset, not from zero.
  */
 
+import { ownedBuffer } from '../../../../system/buffers.js';
+
 /** What the guest promised when it took the lock. */
 export const LockFlags = {
     NONE: 0,
@@ -162,7 +164,8 @@ export function createDynamicBuffer(options){
     // run past the allocation.
     const capacity = Math.ceil(options.size / alignment) * alignment;
     const source = options.source;
-    const shadow = new Uint8Array(options.gpuOnly || source ? 0 : capacity);
+    const shadow = new Uint8Array(ownedBuffer({ layer: 'graphics',
+        purpose: 'dynamic buffer shadow' }, options.gpuOnly || source ? 0 : capacity));
     const content = source ?? (()=>shadow);
     // A source's last partial word, padded: `writeBuffer` takes whole words.
     const tail = new Uint8Array(source ? alignment : 0);

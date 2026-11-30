@@ -25,6 +25,7 @@
 import { ErrorCode, fsError } from './errors.js';
 import { wake, waitFor } from '@bottlify/cellar';
 import { FNV_OFFSET, fnv1aString } from '../../../system/hash.js';
+import { ownedBuffer } from '../../../system/buffers.js';
 
 /** How many files the run may hold open at once, across every process. */
 export const SLOTS = 2048;
@@ -61,7 +62,8 @@ const ACCESS = READ | WRITE | DELETE | IMAGE;
 
 /** The memory of a run's sharing, handed to every thread that opens files. */
 export function createSharingMemory(){
-    return new SharedArrayBuffer((HEADER + SLOTS * SLOT_WORDS) * 4);
+    return /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'filesystem',
+        purpose: 'file sharing table' }, (HEADER + SLOTS * SLOT_WORDS) * 4, { shared: true }));
 }
 
 /** Signed, as the slot's Int32Array reads it back. @param {string} key @param {number} seed */

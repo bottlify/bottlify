@@ -29,6 +29,7 @@ import { changedSpans, createCompared, pageMarksOf, writtenSpans }
 import { createDrawCheck } from './draw-check.js';
 import { createPort, writeMade } from '../../../system/port.js';
 import { wholeAddress } from '../../../system/address.js';
+import { buffersListed, watchingBuffers } from '../../../system/buffers.js';
 
 /**
  * The calls whose answer the played device holds back while it has too many
@@ -2753,7 +2754,9 @@ export function createPlayer({ root, ship, read, borrow }){
  * @param {{ figures: () => object }} mirror
  */
 export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' && answer
-    ? { ...answer, mirrored: mirror.figures() } : answer);
+    ? { ...answer, mirrored: mirror.figures(),
+        // This thread's buffers, where they are listed (`system/buffers.js`).
+        ...watchingBuffers() ? { buffers: buffersListed() } : {} } : answer);
 
 /**
  * The guest memory a played device is given: the mirror's, through which it
