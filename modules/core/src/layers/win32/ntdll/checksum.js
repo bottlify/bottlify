@@ -21,9 +21,8 @@ import { crc32 } from '../../../system/hash.js';
  */
 export function createChecksumFunctions(host){
     return {
-        /** DWORD RtlComputeCrc32(DWORD dwInitial, const BYTE *pData, INT iLen) */
         RtlComputeCrc32: {
-            argBytes: 12,
+            sig: 'DWORD RtlComputeCrc32(DWORD dwInitial, const BYTE *pData, INT iLen)',
             /** @param {number[]} args */
             handler: ([initial, data, length])=>crc32((length | 0) <= 0 ? new Uint8Array(0)
                 : host.guest.view(wholeAddress(data), length | 0), initial >>> 0),

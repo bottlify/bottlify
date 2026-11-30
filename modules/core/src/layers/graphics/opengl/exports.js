@@ -2506,7 +2506,7 @@ export function createOpengl(services){
     }
 
     /**
-     * @type {Record<string, { argBytes: number,
+     * @type {Record<string, { argBytes?: number, sig?: string,
      *     handler: (args: number[]) => number | Promise<number> }>}
      */
     const table = {};

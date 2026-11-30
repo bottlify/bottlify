@@ -52,12 +52,9 @@ export function createSyssetupFunctions(host){
     };
 
     return {
-        /**
-         * BOOL SetupRegisterOsComponent(PSETUP_OS_COMPONENT_DATA ComponentData,
-         *                               PSETUP_OS_EXCEPTION_DATA ExceptionData)
-         */
         SetupRegisterOsComponent: {
-            argBytes: 8,
+            sig: 'BOOL SetupRegisterOsComponent(PSETUP_OS_COMPONENT_DATA ComponentData, '
+                + 'PSETUP_OS_EXCEPTION_DATA ExceptionData)',
             /** @param {number[]} args */
             handler: ([data, exception])=>{
                 const component = data === 0 ? null : structure(data, COMPONENT_HEAD);
@@ -72,9 +69,8 @@ export function createSyssetupFunctions(host){
             },
         },
 
-        /** BOOL SetupUnRegisterOsComponent(const LPGUID ComponentGuid) */
         SetupUnRegisterOsComponent: {
-            argBytes: 4,
+            sig: 'BOOL SetupUnRegisterOsComponent(const LPGUID ComponentGuid)',
             /** @param {number[]} args */
             handler: ([guid])=>{
                 if (!guid)
@@ -87,16 +83,14 @@ export function createSyssetupFunctions(host){
         },
 
         /**
-         * BOOL SetupQueryRegisteredOsComponent(const LPGUID ComponentGuid,
-         *     PSETUP_OS_COMPONENT_DATA SetupOsComponentData,
-         *     PSETUP_OS_EXCEPTION_DATA SetupOsExceptionData)
-         *
          * A component nobody registered is ERROR_FILE_NOT_FOUND, which DirectX's
          * setup takes for "not yet". One registered is written back into the
          * caller's structures, as far as each says it reaches.
          */
         SetupQueryRegisteredOsComponent: {
-            argBytes: 12,
+            sig: 'BOOL SetupQueryRegisteredOsComponent(const LPGUID ComponentGuid, '
+                + 'PSETUP_OS_COMPONENT_DATA SetupOsComponentData, '
+                + 'PSETUP_OS_EXCEPTION_DATA SetupOsExceptionData)',
             /** @param {number[]} args */
             handler: ([guid, data, exception])=>{
                 if (!guid || !data

@@ -35,7 +35,8 @@ const BLOCK_LIMIT = 0x100000;
 
 /**
  * @param {EnvironmentHost} host
- * @returns {Record<string, { argBytes: number, sizes?: number[], handler: Function }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, sizes?: number[], handler: Function
+ *     }>}
  */
 export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
     /** @param {number} address @param {number} units */
@@ -206,14 +207,12 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
 
     return {
         /**
-         * NTSTATUS RtlQueryEnvironmentVariable_U(PWSTR Environment,
-         *     PUNICODE_STRING Name, PUNICODE_STRING Value)
-         *
          * Value.Length is the value's length in bytes whether or not it fitted
          * in Value.MaximumLength.
          */
         RtlQueryEnvironmentVariable_U: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlQueryEnvironmentVariable_U(PWSTR Environment, '
+                + 'PUNICODE_STRING Name, PUNICODE_STRING Value)',
             /** @param {number[]} args */
             handler: ([block, name, value])=>{
                 const found = lookup(wholeAddress(block), counted(wholeAddress(name)));
@@ -227,15 +226,10 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             },
         },
 
-        /**
-         * NTSTATUS RtlQueryEnvironmentVariable(PWSTR Environment, PCWSTR Name,
-         *     SIZE_T NameLength, PWSTR Value, SIZE_T ValueLength, PSIZE_T ReturnLength)
-         *
-         * Lengths in characters.
-         */
+        /** Lengths in characters. */
         RtlQueryEnvironmentVariable: {
-            argBytes: 24,
-            sizes: [2, 4],
+            sig: 'NTSTATUS RtlQueryEnvironmentVariable(PWSTR Environment, PCWSTR Name, '
+                + 'SIZE_T NameLength, PWSTR Value, SIZE_T ValueLength, PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([block, name, nameLength, value, valueLength, returned])=>{
                 const found = lookup(wholeAddress(block), readUnits(wholeAddress(name),
@@ -258,14 +252,12 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS RtlExpandEnvironmentStrings_U(PWSTR Environment,
-         *     PUNICODE_STRING Source, PUNICODE_STRING Destination, PULONG ReturnLength)
-         *
          * ReturnLength is the expansion's size in bytes with its terminator;
          * what does not fit is written as RtlExpandEnvironmentStrings writes it.
          */
         RtlExpandEnvironmentStrings_U: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlExpandEnvironmentStrings_U(PWSTR Environment, '
+                + 'PUNICODE_STRING Source, PUNICODE_STRING Destination, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([block, source, destination, returned])=>{
                 const pieces = expand(wholeAddress(block), counted(wholeAddress(source)));
@@ -286,16 +278,13 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS RtlExpandEnvironmentStrings(PWSTR Environment, PWSTR Source,
-         *     SIZE_T SourceLength, PWSTR Destination, SIZE_T DestinationLength,
-         *     PSIZE_T ReturnLength)
-         *
          * In characters, the count including the terminator; what does not
          * fit is written as far as it goes (`writeExpanded`).
          */
         RtlExpandEnvironmentStrings: {
-            argBytes: 24,
-            sizes: [2, 4],
+            sig: 'NTSTATUS RtlExpandEnvironmentStrings(PWSTR Environment, PWSTR Source, '
+                + 'SIZE_T SourceLength, PWSTR Destination, SIZE_T DestinationLength, '
+                + 'PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([block, source, sourceLength, destination, destinationLength, returned])=>{
                 const pieces = expand(wholeAddress(block), readUnits(wholeAddress(source),
@@ -312,16 +301,14 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS RtlSetEnvironmentVariable(PWSTR *Environment,
-         *     PUNICODE_STRING Name, PUNICODE_STRING Value)
-         *
          * Into the block *Environment names, which is replaced by a new one and
          * the old freed; into the process's where Environment is NULL. A NULL
          * value removes the variable; a name with '=' past its first character
          * is no name.
          */
         RtlSetEnvironmentVariable: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlSetEnvironmentVariable(PWSTR *Environment, PUNICODE_STRING Name, '
+                + 'PUNICODE_STRING Value)',
             /** @param {number[]} args */
             handler: ([where, name, value])=>{
                 const key = counted(wholeAddress(name));
@@ -356,13 +343,9 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             },
         },
 
-        /**
-         * NTSTATUS RtlCreateEnvironment(BOOLEAN CloneCurrent, PWSTR *Environment)
-         *
-         * A copy of the process's block, or an empty one.
-         */
+        /** A copy of the process's block, or an empty one. */
         RtlCreateEnvironment: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlCreateEnvironment(BOOLEAN CloneCurrent, PWSTR *Environment)',
             /** @param {number[]} args */
             handler: ([clone, out])=>{
                 const fresh = blockOf((clone & 0xff) !== 0 ? processEntries() : []);
@@ -375,9 +358,8 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             },
         },
 
-        /** NTSTATUS RtlDestroyEnvironment(PWSTR Environment) */
         RtlDestroyEnvironment: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlDestroyEnvironment(PWSTR Environment)',
             /** @param {number[]} args */
             handler: ([block])=>{
                 free(wholeAddress(block));
@@ -386,14 +368,12 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         },
 
         /**
-         * NTSTATUS RtlSetCurrentEnvironment(PWSTR NewEnvironment, PWSTR *OldEnvironment)
-         *
          * The block's variables become the process's, all others gone; the
          * process's as they were are handed back as a block of their own. The
          * block stays the caller's: the store copies what it holds.
          */
         RtlSetCurrentEnvironment: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlSetCurrentEnvironment(PWSTR NewEnvironment, PWSTR *OldEnvironment)',
             /** @param {number[]} args */
             handler: ([block, old])=>{
                 const before = processEntries();

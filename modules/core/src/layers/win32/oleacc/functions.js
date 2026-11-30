@@ -30,12 +30,9 @@ export function createOleaccFunctions(host){
     const said = (/** @type {string} */ name)=>host.divergence?.(name,
         'no accessible object is made: the call fails with E_NOTIMPL');
     return {
-        /**
-         * HRESULT CreateStdAccessibleObject(HWND hwnd, LONG idObject, REFIID riid,
-         *                                   void **ppvObject)
-         */
         CreateStdAccessibleObject: {
-            argBytes: 16,
+            sig: 'HRESULT CreateStdAccessibleObject(HWND hwnd, LONG idObject, REFIID riid, '
+                + 'void **ppvObject)',
             /** @param {number[]} args */
             handler: ([, , , out])=>{
                 if (!out)
@@ -47,12 +44,9 @@ export function createOleaccFunctions(host){
                 return E_NOTIMPL;
             },
         },
-        /**
-         * HRESULT AccessibleObjectFromWindow(HWND hwnd, DWORD dwId, REFIID riid,
-         *                                    void **ppvObject)
-         */
         AccessibleObjectFromWindow: {
-            argBytes: 16,
+            sig: 'HRESULT AccessibleObjectFromWindow(HWND hwnd, DWORD dwId, REFIID riid, '
+                + 'void **ppvObject)',
             /** @param {number[]} args */
             handler: ([, , , out])=>{
                 if (!out)
@@ -64,9 +58,8 @@ export function createOleaccFunctions(host){
                 return E_NOTIMPL;
             },
         },
-        /** LRESULT LresultFromObject(REFIID riid, WPARAM wParam, LPUNKNOWN punk) */
         LresultFromObject: {
-            argBytes: 12,
+            sig: 'LRESULT LresultFromObject(REFIID riid, WPARAM wParam, LPUNKNOWN punk)',
             /** @param {number[]} args */
             handler: ([riid])=>{
                 if (!riid)

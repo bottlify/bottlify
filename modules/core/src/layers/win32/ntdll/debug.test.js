@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createDebugFunctions } from './debug.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const STATUS_SUCCESS = 0;
 const STATUS_NOT_IMPLEMENTED = 0xc0000002;
@@ -71,7 +72,7 @@ function setup({ teb = TEB } = {}){
 test('DbgBreakPoint is the processor\'s int3, then a ret', ()=>{
     const { fns, raised } = setup();
     assert.deepEqual([...fns.DbgBreakPoint.code()], [0xcc, 0xc3]);
-    assert.equal(fns.DbgBreakPoint.argBytes, 0);
+    assert.equal(argBytesOf(fns.DbgBreakPoint), 0);
     fns.DbgBreakPoint.handler([]);
     assert.deepEqual(raised, [[0x80000003, 0, 0, 0]],
         'called from the host, the same exception through RaiseException');
@@ -99,8 +100,8 @@ test('vDbgPrintEx reads its arguments where the va_list points; WithPrefix leads
     assert.equal(fns.vDbgPrintExWithPrefix.handler([0x200, 0, 0, 0x100, 0x180]),
         STATUS_SUCCESS);
     assert.deepEqual(said, ['frame 7\n', 'ntdll: frame 7\n']);
-    assert.equal(fns.vDbgPrintEx.argBytes, 16);
-    assert.equal(fns.vDbgPrintExWithPrefix.argBytes, 20);
+    assert.equal(argBytesOf(fns.vDbgPrintEx), 16);
+    assert.equal(argBytesOf(fns.vDbgPrintExWithPrefix), 20);
 });
 
 test('the thread\'s debug object is kept in its thread block, NULL until set', ()=>{
@@ -133,7 +134,7 @@ test('the native debug calls not made answer their status, each said once', ()=>
     ];
     for (const [name, argBytes, status] of expected)
     {
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
         assert.equal(fns[name].handler([0, 0, 0, 0, 0, 0]), status, name);
         fns[name].handler([0, 0, 0, 0, 0, 0]);
     }

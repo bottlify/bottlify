@@ -27,6 +27,7 @@ import { applyScheme, escapeUrl, hashData, parseUrl, urlPart, URL_ESCAPE_AS_UTF8
     from './url-parts.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signedAll } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -909,196 +910,198 @@ export function createUrlFunctions(host, { A, W }){
 
     return {
         /**
-         * HRESULT UrlUnescapeA(LPSTR pszUrl, LPSTR pszUnescaped,
-         *                      LPDWORD pcchUnescaped, DWORD dwFlags)
-         *
          * In place with URL_UNESCAPE_INPLACE, the count neither needed nor
          * touched. Otherwise into the buffer while it has room: the count is
          * then the characters written, or with E_POINTER the room the whole
          * answer and its terminator need; no buffer or no count is
          * E_INVALIDARG (Wine's test_UrlUnescape).
          */
-        ...both('UrlUnescape', 16, (width, [pointer, output, count, flags])=>{
-            const url = width.read(pointer);
-            if (url === null)
-            {
-                return E_INVALIDARG;
-            }
-            const result = unescapeUrl(url, ((flags >>> 0) & URL_DONT_ESCAPE_EXTRA_INFO) === 0,
-                width.char);
-            if (((flags >>> 0) & URL_UNESCAPE_INPLACE) !== 0)
-            {
-                guest.setBytes(pointer, width.sz(result));
-                return S_OK;
-            }
-            const room = countAt(count);
-            if ((output >>> 0) === 0 || room === null)
-            {
-                return E_INVALIDARG;
-            }
-            return answer(width, result, output, count, room);
-        }),
+        ...signedAll(
+            'HRESULT UrlUnescapeA(LPSTR pszUrl, LPSTR pszUnescaped, '
+                + 'LPDWORD pcchUnescaped, DWORD dwFlags)',
+            both('UrlUnescape', 16, (width, [pointer, output, count, flags])=>{
+                const url = width.read(pointer);
+                if (url === null)
+                {
+                    return E_INVALIDARG;
+                }
+                const result = unescapeUrl(url, ((flags >>> 0) & URL_DONT_ESCAPE_EXTRA_INFO) === 0,
+                    width.char);
+                if (((flags >>> 0) & URL_UNESCAPE_INPLACE) !== 0)
+                {
+                    guest.setBytes(pointer, width.sz(result));
+                    return S_OK;
+                }
+                const room = countAt(count);
+                if ((output >>> 0) === 0 || room === null)
+                {
+                    return E_INVALIDARG;
+                }
+                return answer(width, result, output, count, room);
+            })),
 
         /**
-         * HRESULT UrlCanonicalizeA(PCSTR pszUrl, PSTR pszCanonicalized,
-         *                          DWORD *pcchCanonicalized, DWORD dwFlags)
-         *
          * `canonicalizeUrl`. No URL, no buffer, no count or a count of zero
          * is E_INVALIDARG with the count untouched (Wine's
          * test_UrlCanonicalizeA).
          */
-        ...both('UrlCanonicalize', 16, (width, [pointer, output, count, flags])=>{
-            const url = width.read(pointer);
-            const room = countAt(count);
-            if (url === null || (output >>> 0) === 0 || room === null || room === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return answer(width, canonicalizeUrl(url, flags >>> 0, width.char), output, count,
-                room);
-        }),
+        ...signedAll(
+            'HRESULT UrlCanonicalizeA(PCSTR pszUrl, PSTR pszCanonicalized, '
+                + 'DWORD *pcchCanonicalized, DWORD dwFlags)',
+            both('UrlCanonicalize', 16, (width, [pointer, output, count, flags])=>{
+                const url = width.read(pointer);
+                const room = countAt(count);
+                if (url === null || (output >>> 0) === 0 || room === null || room === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return answer(width, canonicalizeUrl(url, flags >>> 0, width.char), output, count,
+                    room);
+            })),
 
         /**
-         * HRESULT UrlCombineA(PCSTR pszBase, PCSTR pszRelative, PSTR pszCombined,
-         *                     DWORD *pcchCombined, DWORD dwFlags)
-         *
          * `combineUrl`. No count is E_INVALIDARG; no buffer, or one too small,
          * E_POINTER and the room needed (Wine's test_UrlCombine).
          */
-        ...both('UrlCombine', 20, (width, [base, relative, output, count, flags])=>{
-            const from = width.read(base);
-            const to = width.read(relative);
-            const room = countAt(count);
-            if (from === null || to === null || room === null)
-            {
-                return E_INVALIDARG;
-            }
-            return answer(width, combineUrl(from, to, flags >>> 0, width.char), output, count,
-                (output >>> 0) === 0 ? 0 : room);
-        }),
+        ...signedAll(
+            'HRESULT UrlCombineA(PCSTR pszBase, PCSTR pszRelative, '
+                + 'PSTR pszCombined, DWORD *pcchCombined, DWORD dwFlags)',
+            both('UrlCombine', 20, (width, [base, relative, output, count, flags])=>{
+                const from = width.read(base);
+                const to = width.read(relative);
+                const room = countAt(count);
+                if (from === null || to === null || room === null)
+                {
+                    return E_INVALIDARG;
+                }
+                return answer(width, combineUrl(from, to, flags >>> 0, width.char), output, count,
+                    (output >>> 0) === 0 ? 0 : room);
+            })),
 
         /**
-         * HRESULT UrlCreateFromPathA(PCSTR pszPath, PSTR pszUrl, DWORD *pcchUrl,
-         *                            DWORD dwFlags)
-         *
          * A path made a `file:` URL (`fileUrlOf`); one that is already a URL
          * is copied as it is and answered S_FALSE (Wine's
          * test_UrlCreateFromPath).
          */
-        ...both('UrlCreateFromPath', 16, (width, [pointer, output, count])=>{
-            const path = width.read(pointer);
-            const room = countAt(count);
-            if (path === null || (output >>> 0) === 0 || room === null)
-            {
-                return E_INVALIDARG;
-            }
-            return hasScheme(path)
-                ? answer(width, path, output, count, room, S_FALSE)
-                : answer(width, fileUrlOf(path, true), output, count, room);
-        }),
+        ...signedAll(
+            'HRESULT UrlCreateFromPathA(PCSTR pszPath, PSTR pszUrl, '
+                + 'DWORD *pcchUrl, DWORD dwFlags)',
+            both('UrlCreateFromPath', 16, (width, [pointer, output, count])=>{
+                const path = width.read(pointer);
+                const room = countAt(count);
+                if (path === null || (output >>> 0) === 0 || room === null)
+                {
+                    return E_INVALIDARG;
+                }
+                return hasScheme(path)
+                    ? answer(width, path, output, count, room, S_FALSE)
+                    : answer(width, fileUrlOf(path, true), output, count, room);
+            })),
 
-        /** LPCSTR UrlGetLocationA(PCSTR pszURL): its `#` or `?` part, or NULL. */
-        ...both('UrlGetLocation', 4, (width, [pointer])=>{
-            const url = width.read(pointer);
-            const at = url === null ? null : locationIndex(url);
-            return at === null ? 0 : (pointer >>> 0) + at * width.unit;
-        }, { returns: 'pointer' }),
+        /** Its `#` or `?` part, or NULL. */
+        ...signedAll(
+            'LPCSTR UrlGetLocationA(PCSTR pszURL)',
+            both('UrlGetLocation', 4, (width, [pointer])=>{
+                const url = width.read(pointer);
+                const at = url === null ? null : locationIndex(url);
+                return at === null ? 0 : (pointer >>> 0) + at * width.unit;
+            }, { returns: 'pointer' })),
 
         /**
-         * HRESULT UrlApplySchemeA(LPCSTR pszIn, LPSTR pszOut, LPDWORD pcchOut, DWORD dwFlags)
-         *
          * `applyScheme`'s URL; S_FALSE, all left as it was, when no scheme
          * applies (Wine's test_UrlApplyScheme).
          */
-        ...both('UrlApplyScheme', 16, (width, [input, buffer, count, flags])=>{
-            const url = width.read(input);
-            if (url === null || (buffer >>> 0) === 0 || countAt(count) === null)
-            {
-                return E_INVALIDARG;
-            }
-            const applied = applyScheme(url, flags >>> 0);
-            return applied === null ? S_FALSE : counted(width, applied, buffer, count, S_OK);
-        }),
+        ...signedAll(
+            'HRESULT UrlApplySchemeA(LPCSTR pszIn, LPSTR pszOut, LPDWORD pcchOut, '
+                + 'DWORD dwFlags)',
+            both('UrlApplyScheme', 16, (width, [input, buffer, count, flags])=>{
+                const url = width.read(input);
+                if (url === null || (buffer >>> 0) === 0 || countAt(count) === null)
+                {
+                    return E_INVALIDARG;
+                }
+                const applied = applyScheme(url, flags >>> 0);
+                return applied === null ? S_FALSE : counted(width, applied, buffer, count, S_OK);
+            })),
 
         /**
-         * HRESULT UrlEscapeA(LPCSTR pszUrl, LPSTR pszEscaped, LPDWORD pcchEscaped, DWORD dwFlags)
-         *
          * `escapeUrl`'s text, the source read before the answer is written so
          * the two may be one buffer. URL_ESCAPE_AS_UTF8 is the wide
          * spelling's alone: E_NOTIMPL in the ANSI one (Wine's test_UrlEscapeA).
          */
-        ...both('UrlEscape', 16, (width, [input, buffer, count, flags])=>{
-            const url = width.read(input);
-            const room = countAt(count);
-            if (url === null || (buffer >>> 0) === 0 || room === null || room === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if (!width.wide && ((flags >>> 0) & URL_ESCAPE_AS_UTF8) !== 0)
-            {
-                return E_NOTIMPL;
-            }
-            return answer(width, escapeUrl(url, flags >>> 0), buffer, count, room);
-        }),
+        ...signedAll(
+            'HRESULT UrlEscapeA(LPCSTR pszUrl, LPSTR pszEscaped, '
+                + 'LPDWORD pcchEscaped, DWORD dwFlags)',
+            both('UrlEscape', 16, (width, [input, buffer, count, flags])=>{
+                const url = width.read(input);
+                const room = countAt(count);
+                if (url === null || (buffer >>> 0) === 0 || room === null || room === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (!width.wide && ((flags >>> 0) & URL_ESCAPE_AS_UTF8) !== 0)
+                {
+                    return E_NOTIMPL;
+                }
+                return answer(width, escapeUrl(url, flags >>> 0), buffer, count, room);
+            })),
 
         /**
-         * HRESULT UrlGetPartA(LPCSTR pszIn, LPSTR pszOut, LPDWORD pcchOut, DWORD dwPart,
-         *                     DWORD dwFlags)
-         *
          * `urlPart`'s part. A part that is empty or absent where it could be
          * is S_FALSE and an empty string in the ANSI spelling, S_OK in the
          * wide one; a part the URL cannot have leaves all as it was (Wine's
          * test_UrlGetPart).
          */
-        ...both('UrlGetPart', 20, (width, [input, buffer, count, part, flags])=>{
-            const url = width.read(input);
-            const room = countAt(count);
-            if (url === null || (buffer >>> 0) === 0 || room === null || room === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const { kind, text } = urlPart(url, part >>> 0, flags >>> 0);
-            if (kind === 'none')
-            {
-                return E_FAIL;
-            }
-            if (kind === 'invalid')
-            {
-                return E_INVALIDARG;
-            }
-            if (kind === 'empty')
-            {
-                guest.setBytes(buffer, width.sz(''));
-                guest.set32(count, 0);
-                return width.wide ? S_OK : S_FALSE;
-            }
-            return counted(width, text, buffer, count, S_OK);
-        }),
+        ...signedAll(
+            'HRESULT UrlGetPartA(LPCSTR pszIn, LPSTR pszOut, LPDWORD pcchOut, '
+                + 'DWORD dwPart, DWORD dwFlags)',
+            both('UrlGetPart', 20, (width, [input, buffer, count, part, flags])=>{
+                const url = width.read(input);
+                const room = countAt(count);
+                if (url === null || (buffer >>> 0) === 0 || room === null || room === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const { kind, text } = urlPart(url, part >>> 0, flags >>> 0);
+                if (kind === 'none')
+                {
+                    return E_FAIL;
+                }
+                if (kind === 'invalid')
+                {
+                    return E_INVALIDARG;
+                }
+                if (kind === 'empty')
+                {
+                    guest.setBytes(buffer, width.sz(''));
+                    guest.set32(count, 0);
+                    return width.wide ? S_OK : S_FALSE;
+                }
+                return counted(width, text, buffer, count, S_OK);
+            })),
 
         /**
-         * HRESULT UrlHashA(LPCSTR pszUrl, LPBYTE pbHash, DWORD cbHash)
-         *
          * HashData over the URL's ANSI bytes, the wide spelling's narrowed
          * first, so both hash a URL alike (Wine's test_UrlHash).
          */
-        ...both('UrlHash', 12, (width, [input, out, size])=>{
-            const url = width.read(input);
-            if (url === null || (out >>> 0) === 0 || (size >>> 0) === 0 || (size >>> 0) > 256)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setBytes(out, hash(encodeAnsi(url), size >>> 0));
-            return S_OK;
-        }),
+        ...signedAll(
+            'HRESULT UrlHashA(LPCSTR pszUrl, LPBYTE pbHash, DWORD cbHash)',
+            both('UrlHash', 12, (width, [input, out, size])=>{
+                const url = width.read(input);
+                if (url === null || (out >>> 0) === 0 || (size >>> 0) === 0 || (size >>> 0) > 256)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setBytes(out, hash(encodeAnsi(url), size >>> 0));
+                return S_OK;
+            })),
 
         /**
-         * HRESULT HashData(const BYTE *pbData, DWORD cbData, LPBYTE pbHash, DWORD cbHash)
-         *
          * Neither pointer is looked at for nothing to hash, but either
          * missing is E_INVALIDARG (Wine's test_HashData).
          */
         HashData: {
-            argBytes: 16,
+            sig: 'HRESULT HashData(const BYTE *pbData, DWORD cbData, LPBYTE pbHash, DWORD cbHash)',
             /** @param {number[]} args */
             handler: ([input, length, out, size])=>{
                 if (wholeAddress(input) === 0 || wholeAddress(out) === 0)
@@ -1117,99 +1120,101 @@ export function createUrlFunctions(host, { A, W }){
         },
 
         /**
-         * HRESULT ParseURLA(LPCSTR pcszURL, PARSEDURLA *ppu)
-         *
          * The protocol and what follows its colon, as places in the caller's
          * string, and the scheme's number; a string with no scheme is
          * URL_E_INVALID_SYNTAX with the protocol cleared and the number left
          * (Wine's test_ParseURL).
          */
-        ...both('ParseURL', 8, (width, [input, parsed])=>{
-            const url = width.read(input);
-            if (url === null || (parsed >>> 0) === 0 || countAt(parsed) !== PARSEDURL_SIZE)
-            {
-                return E_INVALIDARG;
-            }
-            const result = parseUrl(url);
-            if (result === null)
-            {
-                guest.set32(parsed + 4, 0);
-                return URL_E_INVALID_SYNTAX;
-            }
-            const suffix = result.protocolLength + 1;
-            const fields = new Uint8Array(20);
-            fields.set(dwordBytes(input), 0);
-            fields.set(dwordBytes(result.protocolLength), 4);
-            fields.set(dwordBytes((input >>> 0) + suffix * width.unit), 8);
-            fields.set(dwordBytes(url.length - suffix), 12);
-            fields.set(dwordBytes(result.number), 16);
-            guest.setBytes(parsed + 4, fields);
-            return S_OK;
-        }),
+        ...signedAll(
+            'HRESULT ParseURLA(LPCSTR pcszURL, PARSEDURLA *ppu)',
+            both('ParseURL', 8, (width, [input, parsed])=>{
+                const url = width.read(input);
+                if (url === null || (parsed >>> 0) === 0 || countAt(parsed) !== PARSEDURL_SIZE)
+                {
+                    return E_INVALIDARG;
+                }
+                const result = parseUrl(url);
+                if (result === null)
+                {
+                    guest.set32(parsed + 4, 0);
+                    return URL_E_INVALID_SYNTAX;
+                }
+                const suffix = result.protocolLength + 1;
+                const fields = new Uint8Array(20);
+                fields.set(dwordBytes(input), 0);
+                fields.set(dwordBytes(result.protocolLength), 4);
+                fields.set(dwordBytes((input >>> 0) + suffix * width.unit), 8);
+                fields.set(dwordBytes(url.length - suffix), 12);
+                fields.set(dwordBytes(result.number), 16);
+                guest.setBytes(parsed + 4, fields);
+                return S_OK;
+            })),
 
         /**
-         * BOOL UrlIsA(PCSTR pszUrl, URLIS UrlIs)
-         *
          * Whether it is a URL, an opaque one, a file URL, one that ends in a
          * directory or carries a query; never for no URL (Wine's test_UrlIs).
          * URLIS_NOHISTORY is answered for the opaque schemes, which name no
          * page to go back to. URLIS_APPLIABLE asks whether a scheme could be
          * guessed for the text, which this does not guess: FALSE.
          */
-        ...both('UrlIs', 8, (width, [pointer, question])=>{
-            const url = width.read(pointer);
-            if (url === null)
-            {
-                return 0;
-            }
-            const result = urlIs(url, question >>> 0);
-            if (result === null && (question >>> 0) === URLIS_APPLIABLE && !unanswered)
-            {
-                unanswered = true;
-                host.divergence?.('UrlIs', 'URLIS_APPLIABLE guesses no scheme: FALSE');
-            }
-            return result ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL UrlIsA(PCSTR pszUrl, URLIS UrlIs)',
+            both('UrlIs', 8, (width, [pointer, question])=>{
+                const url = width.read(pointer);
+                if (url === null)
+                {
+                    return 0;
+                }
+                const result = urlIs(url, question >>> 0);
+                if (result === null && (question >>> 0) === URLIS_APPLIABLE && !unanswered)
+                {
+                    unanswered = true;
+                    host.divergence?.('UrlIs', 'URLIS_APPLIABLE guesses no scheme: FALSE');
+                }
+                return result ? 1 : 0;
+            })),
 
-        /** BOOL UrlIsOpaqueA(LPCSTR pszUrl): UrlIs's URLIS_OPAQUE. */
-        ...both('UrlIsOpaque', 4, (width, [pointer])=>{
-            const url = width.read(pointer);
-            return url !== null && urlIs(url, URLIS_OPAQUE) ? 1 : 0;
-        }),
+        /** UrlIs's URLIS_OPAQUE. */
+        ...signedAll(
+            'BOOL UrlIsOpaqueA(LPCSTR pszUrl)',
+            both('UrlIsOpaque', 4, (width, [pointer])=>{
+                const url = width.read(pointer);
+                return url !== null && urlIs(url, URLIS_OPAQUE) ? 1 : 0;
+            })),
 
-        /** BOOL UrlIsNoHistoryA(LPCSTR pszUrl): UrlIs's URLIS_NOHISTORY. */
-        ...both('UrlIsNoHistory', 4, (width, [pointer])=>{
-            const url = width.read(pointer);
-            return url !== null && urlIs(url, URLIS_NOHISTORY) ? 1 : 0;
-        }),
+        /** UrlIs's URLIS_NOHISTORY. */
+        ...signedAll(
+            'BOOL UrlIsNoHistoryA(LPCSTR pszUrl)',
+            both('UrlIsNoHistory', 4, (width, [pointer])=>{
+                const url = width.read(pointer);
+                return url !== null && urlIs(url, URLIS_NOHISTORY) ? 1 : 0;
+            })),
 
         /**
-         * int UrlCompareA(LPCSTR psz1, LPCSTR psz2, BOOL fIgnoreSlash)
-         *
          * The two compared character by character, case kept; with
          * fIgnoreSlash a single trailing slash on either does not count.
          */
-        ...both('UrlCompare', 12, (width, [first, second, ignoreSlash])=>{
-            const trim = (/** @type {string | null} */ url)=>(url !== null && (ignoreSlash | 0) !== 0
+        ...signedAll(
+            'int UrlCompareA(LPCSTR psz1, LPCSTR psz2, BOOL fIgnoreSlash)',
+            both('UrlCompare', 12, (width, [first, second, ignoreSlash])=>{
+                const trim = (/** @type {string | null} */ url)=>(url !== null && (ignoreSlash | 0) !== 0
                 && url.endsWith('/') ? url.slice(0, -1) : url);
-            const a = trim(width.read(first));
-            const b = trim(width.read(second));
-            if (a === null || b === null)
-            {
-                return a === b ? 0 : a === null ? -1 : 1;
-            }
-            return a < b ? -1 : a > b ? 1 : 0;
-        }),
+                const a = trim(width.read(first));
+                const b = trim(width.read(second));
+                if (a === null || b === null)
+                {
+                    return a === b ? 0 : a === null ? -1 : 1;
+                }
+                return a < b ? -1 : a > b ? 1 : 0;
+            })),
 
         /**
-         * HRESULT UrlFixupW(LPCWSTR url, LPWSTR translatedUrl, DWORD maxChars)
-         *
          * Windows mends a mistyped scheme here ("htp:" for "http:"); no
          * scheme is mended, the URL is copied as it is and S_FALSE answered,
          * which says nothing was changed, and that is said once.
          */
         UrlFixupW: {
-            argBytes: 12,
+            sig: 'HRESULT UrlFixupW(LPCWSTR url, LPWSTR translatedUrl, DWORD maxChars)',
             /** @param {number[]} args */
             handler: ([pointer, out, room])=>{
                 const url = W.read(pointer);

@@ -269,18 +269,15 @@ export function createShellItems(host, namespace){
         return folder === undefined ? null : folder === null ? DESKTOP : listBytes(folder);
     };
 
-    /** @type {any[]} */
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const itemMethods = [
         ...IUNKNOWN_METHODS,
         /**
-         * HRESULT BindToHandler(IBindCtx *pbc, REFGUID bhid, REFIID riid, void **ppv)
-         *
          * BHID_SFObject binds a folder as its IShellFolder; no other handler
          * is had here: MK_E_NOOBJECT.
          */
-        { name: 'BindToHandler', argBytes: 20,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [, bhid, riid, out])=>{
+        { sig: 'HRESULT BindToHandler(IBindCtx *pbc, REFGUID bhid, REFIID riid, void **ppv)',
+            name: 'BindToHandler', invoke: (object, [, bhid, riid, out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -293,18 +290,16 @@ export function createShellItems(host, namespace){
                 return withList(object.state.list, at=>namespace.bind(at, riid, out),
                     E_OUTOFMEMORY);
             } },
-        /** HRESULT GetParent(IShellItem **ppsi): the desktop has none. */
-        { name: 'GetParent', argBytes: 8,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [out])=>{
+        /** The desktop has none. */
+        { sig: 'HRESULT GetParent(IShellItem **ppsi)',
+            name: 'GetParent', invoke: (object, [out])=>{
                 answerOut(out, 0);
                 const parent = parentList(object.state.list);
                 return parent === null ? E_FAIL : handOut(parent, IID_ISHELLITEM, out);
             } },
-        /** HRESULT GetDisplayName(SIGDN sigdnName, LPWSTR *ppszName): in task memory. */
-        { name: 'GetDisplayName', argBytes: 12,
-            /** @param {any} object @param {number[]} args */
-            invoke: async(object, [sigdn, out])=>{
+        /** In task memory. */
+        { sig: 'HRESULT GetDisplayName(SIGDN sigdnName, LPWSTR *ppszName)',
+            name: 'GetDisplayName', invoke: async(object, [sigdn, out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -320,14 +315,11 @@ export function createShellItems(host, namespace){
                 return at ? S_OK : E_OUTOFMEMORY;
             } },
         /**
-         * HRESULT GetAttributes(SFGAOF sfgaoMask, SFGAOF *psfgaoAttribs)
-         *
          * The item's attributes within the mask; S_FALSE when not every one
          * asked for is set.
          */
-        { name: 'GetAttributes', argBytes: 12,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [mask, out])=>{
+        { sig: 'HRESULT GetAttributes(SFGAOF sfgaoMask, SFGAOF *psfgaoAttribs)',
+            name: 'GetAttributes', invoke: (object, [mask, out])=>{
                 const text = textOf(object.state.list);
                 const item = text === undefined ? null : namespace.describe(text);
                 if (text !== undefined && !item)
@@ -340,14 +332,11 @@ export function createShellItems(host, namespace){
                 return attributes === (mask >>> 0) ? S_OK : S_FALSE;
             } },
         /**
-         * HRESULT Compare(IShellItem *psi, SICHINTF hint, int *piOrder)
-         *
          * By what the two name, without regard to case: S_OK and 0 for the
          * same item, S_FALSE and the order otherwise.
          */
-        { name: 'Compare', argBytes: 16,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [other, , out])=>{
+        { sig: 'HRESULT Compare(IShellItem *psi, SICHINTF hint, int *piOrder)',
+            name: 'Compare', invoke: (object, [other, , out])=>{
                 const theirs = itemAt(other);
                 if (!theirs || (out >>> 0) === 0)
                 {
@@ -361,13 +350,11 @@ export function createShellItems(host, namespace){
             } },
     ];
 
-    /** @type {any[]} */
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const persistMethods = [
         ...IUNKNOWN_METHODS,
-        /** HRESULT GetClassID(CLSID *pClassID) */
-        { name: 'GetClassID', argBytes: 8,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [out])=>{
+        { sig: 'HRESULT GetClassID(CLSID *pClassID)',
+            name: 'GetClassID', invoke: (object, [out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -375,10 +362,9 @@ export function createShellItems(host, namespace){
                 guest.setGuid(out, CLSID_SHELLITEM);
                 return S_OK;
             } },
-        /** HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl): the item becomes the list's. */
-        { name: 'SetIDList', argBytes: 8,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [pidl])=>{
+        /** The item becomes the list's. */
+        { sig: 'HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl)',
+            name: 'SetIDList', invoke: (object, [pidl])=>{
                 const list = (pidl >>> 0) === 0 ? null : listAt(pidl);
                 if (list === null)
                 {
@@ -387,10 +373,9 @@ export function createShellItems(host, namespace){
                 object.state.list = list;
                 return S_OK;
             } },
-        /** HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl): a copy, the caller's to ILFree. */
-        { name: 'GetIDList', argBytes: 8,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [out])=>{
+        /** A copy, the caller's to ILFree. */
+        { sig: 'HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl)',
+            name: 'GetIDList', invoke: (object, [out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -401,18 +386,15 @@ export function createShellItems(host, namespace){
             } },
     ];
 
-    /** @type {any[]} */
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const imageMethods = [
         ...IUNKNOWN_METHODS,
         /**
-         * HRESULT GetImage(SIZE size, SIIGBF flags, HBITMAP *phbm)
-         *
          * The size travels by value, two words. There is no picture of any
          * item to scale: E_NOTIMPL and no bitmap.
          */
-        { name: 'GetImage', argBytes: 20, quadwords: [1],
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [, , , out])=>{
+        { sig: 'HRESULT GetImage(SIZE size, SIIGBF flags, HBITMAP *phbm)',
+            name: 'GetImage', invoke: (object, [, , , out])=>{
                 answerOut(out, 0);
                 return E_NOTIMPL;
             } },
@@ -445,14 +427,12 @@ export function createShellItems(host, namespace){
 
     return {
         /**
-         * HRESULT SHCreateShellItem(PCIDLIST_ABSOLUTE pidlParent, IShellFolder *psfParent,
-         *                           PCUITEMID_CHILD pidl, IShellItem **ppsi)
-         *
          * The child's list under its parent: the parent's list when one is
          * given, else the folder's own, else the child's list is absolute.
          */
         SHCreateShellItem: {
-            argBytes: 16,
+            sig: 'HRESULT SHCreateShellItem(PCIDLIST_ABSOLUTE pidlParent, '
+                + 'IShellFolder *psfParent, PCUITEMID_CHILD pidl, IShellItem **ppsi)',
             /** @param {number[]} args */
             handler: ([parent, folder, child, out])=>{
                 if (wholeAddress(out) === 0)
@@ -485,9 +465,8 @@ export function createShellItems(host, namespace){
             },
         },
 
-        /** HRESULT SHCreateItemFromIDList(PCIDLIST_ABSOLUTE pidl, REFIID riid, void **ppv) */
         SHCreateItemFromIDList: {
-            argBytes: 12,
+            sig: 'HRESULT SHCreateItemFromIDList(PCIDLIST_ABSOLUTE pidl, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([pidl, riid, out])=>{
                 answerOut(out, 0);
@@ -498,14 +477,12 @@ export function createShellItems(host, namespace){
         },
 
         /**
-         * HRESULT SHCreateItemFromParsingName(PCWSTR pszPath, IBindCtx *pbc, REFIID riid,
-         *                                     void **ppv)
-         *
          * A full path the volume has, or a `::` name; anything else is not
          * found (Wine's test_SHCreateShellItem).
          */
         SHCreateItemFromParsingName: {
-            argBytes: 16,
+            sig: 'HRESULT SHCreateItemFromParsingName(PCWSTR pszPath, IBindCtx *pbc, '
+                + 'REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([name, , riid, out])=>{
                 answerOut(out, 0);
@@ -521,14 +498,12 @@ export function createShellItems(host, namespace){
         },
 
         /**
-         * HRESULT SHCreateItemFromRelativeName(IShellItem *psiParent, PCWSTR pszName,
-         *                                      IBindCtx *pbc, REFIID riid, void **ppv)
-         *
          * The item a name is in the parent's folder: the parent must be a
          * folder on the volume, and the name there.
          */
         SHCreateItemFromRelativeName: {
-            argBytes: 20,
+            sig: 'HRESULT SHCreateItemFromRelativeName(IShellItem *psiParent, PCWSTR pszName, '
+                + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([parent, name, , riid, out])=>{
                 answerOut(out, 0);
@@ -547,13 +522,11 @@ export function createShellItems(host, namespace){
         },
 
         /**
-         * HRESULT SHGetIDListFromObject(IUnknown *punk, PIDLIST_ABSOLUTE *ppidl)
-         *
          * The list of an item or a folder this shell handed out; another
          * object's is not known here: E_NOINTERFACE.
          */
         SHGetIDListFromObject: {
-            argBytes: 8,
+            sig: 'HRESULT SHGetIDListFromObject(IUnknown *punk, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([object, out])=>{
                 if (wholeAddress(out) === 0)
@@ -579,9 +552,8 @@ export function createShellItems(host, namespace){
             },
         },
 
-        /** HRESULT SHGetItemFromObject(IUnknown *punk, REFIID riid, void **ppv) */
         SHGetItemFromObject: {
-            argBytes: 12,
+            sig: 'HRESULT SHGetItemFromObject(IUnknown *punk, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([object, riid, out])=>{
                 if (wholeAddress(out) === 0)

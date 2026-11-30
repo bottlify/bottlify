@@ -14,6 +14,7 @@ import { CLOSE_HANDLE, createFileFunctions } from './files.js';
 import { createHandleTable, FIRST_HANDLE } from '../../kernel/internal/handles.js';
 import { kernelLayerAnswers } from '../kernel.fixture.js';
 import { guestOver, recordingGuest } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -437,7 +438,7 @@ test('CreateRemoteThread into this process is CreateThread, and into no process 
 
     assert.equal(fns.CreateRemoteThread.handler([0x1234, 0, 0, 0x401000, 0, 0, 0]), 0);
     assert.deepEqual(errors, [6], 'ERROR_INVALID_HANDLE for what is no process');
-    assert.deepEqual([fns.CreateRemoteThread.argBytes, fns.CreateRemoteThreadEx.argBytes],
+    assert.deepEqual([argBytesOf(fns.CreateRemoteThread), argBytesOf(fns.CreateRemoteThreadEx)],
         [28, 32]);
 });
 
@@ -655,7 +656,7 @@ test('CreateMutexW reads the wide name and finds what CreateMutexA made', ()=>{
     const wide = fns.CreateMutexW.handler([0, 0, NAME]);
     assert.equal(errors.at(-1), ERROR_ALREADY_EXISTS);
     assert.equal(kernel.handles.resolve(wide, 'mutex'), kernel.handles.resolve(ansi, 'mutex'));
-    assert.equal(fns.CreateMutexW.argBytes, 12);
+    assert.equal(argBytesOf(fns.CreateMutexW), 12);
 });
 
 test('a named semaphore is found by a second create, and by OpenSemaphore', ()=>{
@@ -675,7 +676,7 @@ test('a named semaphore is found by a second create, and by OpenSemaphore', ()=>
     const opened = fns.OpenSemaphoreA.handler([0x1f0003, 0, NAME]);
     assert.equal(kernel.handles.resolve(opened, 'semaphore'),
         kernel.handles.resolve(first, 'semaphore'));
-    assert.equal(fns.OpenSemaphoreW.argBytes, 12);
+    assert.equal(argBytesOf(fns.OpenSemaphoreW), 12);
 });
 
 test('an unnamed CreateSemaphore still validates its counts', ()=>{
@@ -722,7 +723,7 @@ test('the Ex creators take their options as flags, and make the same objects', (
 
     assert.deepEqual([fns.CreateEventExA, fns.CreateEventExW, fns.CreateMutexExA,
         fns.CreateMutexExW, fns.CreateSemaphoreExA, fns.CreateSemaphoreExW]
-        .map(fn=>fn.argBytes), [16, 16, 16, 16, 24, 24]);
+        .map(fn=>argBytesOf(fn)), [16, 16, 16, 16, 24, 24]);
 });
 
 test('ReleaseSemaphore says why it refuses, and writes the previous count only on success', ()=>{
@@ -764,7 +765,7 @@ test('a named waitable timer is found by a second create, and by OpenWaitableTim
 
     const opened = fns.OpenWaitableTimerW.handler([0x1f0003, 0, NAME]);
     assert.equal(kernel.handles.resolve(opened, 'timer'), kernel.handles.resolve(first, 'timer'));
-    assert.equal(fns.OpenWaitableTimerA.argBytes, 12);
+    assert.equal(argBytesOf(fns.OpenWaitableTimerA), 12);
 });
 
 test('OpenMutexW and OpenEventW read the wide name too', ()=>{
@@ -884,15 +885,15 @@ test('every function declares the stack it pops', ()=>{
     const { fns } = setup();
     // stdcall: the callee cleans up, so a wrong count corrupts the guest stack
     // silently. These are the documented signatures, in bytes.
-    assert.equal(fns.CreateThread.argBytes, 24);
-    assert.equal(fns.WaitForSingleObject.argBytes, 8);
-    assert.equal(fns.CreateMutexA.argBytes, 12);
-    assert.equal(fns.CreateEventA.argBytes, 16);
-    assert.equal(fns.ReleaseMutex.argBytes, 4);
-    assert.equal(fns.ExitThread.argBytes, 4);
-    assert.equal(fns.CloseHandle.argBytes, 4);
-    assert.equal(fns.OpenEventA.argBytes, 12);
-    assert.equal(fns.OpenMutexA.argBytes, 12);
+    assert.equal(argBytesOf(fns.CreateThread), 24);
+    assert.equal(argBytesOf(fns.WaitForSingleObject), 8);
+    assert.equal(argBytesOf(fns.CreateMutexA), 12);
+    assert.equal(argBytesOf(fns.CreateEventA), 16);
+    assert.equal(argBytesOf(fns.ReleaseMutex), 4);
+    assert.equal(argBytesOf(fns.ExitThread), 4);
+    assert.equal(argBytesOf(fns.CloseHandle), 4);
+    assert.equal(argBytesOf(fns.OpenEventA), 12);
+    assert.equal(argBytesOf(fns.OpenMutexA), 12);
 });
 
 test('a Toolhelp snapshot holds this process and nothing after it', ()=>{
@@ -920,9 +921,9 @@ test('a Toolhelp snapshot holds this process and nothing after it', ()=>{
     assert.equal(errors.at(-1), 122, 'ERROR_INSUFFICIENT_BUFFER');
     assert.equal(fns.CloseHandle.handler([snapshot]), 1);
     assert.equal(fns.Process32First.handler([snapshot, 0x100]), 0, 'closed');
-    assert.equal(fns.CreateToolhelp32Snapshot.argBytes, 8);
-    assert.equal(fns.Process32First.argBytes, 8);
-    assert.equal(fns.Process32Next.argBytes, 8);
+    assert.equal(argBytesOf(fns.CreateToolhelp32Snapshot), 8);
+    assert.equal(argBytesOf(fns.Process32First), 8);
+    assert.equal(argBytesOf(fns.Process32Next), 8);
 });
 
 test('a child\'s snapshot names the process that started it as its parent', ()=>{
@@ -939,7 +940,7 @@ test('a child\'s snapshot names the process that started it as its parent', ()=>
 test('K32EnumProcesses lists this process, as many ids as fit, and the bytes written', ()=>{
     const { fns, host, written, errors } = setup();
     host.processId = 0x2a4;
-    assert.equal(fns.K32EnumProcesses.argBytes, 12);
+    assert.equal(argBytesOf(fns.K32EnumProcesses), 12);
     assert.equal(fns.K32EnumProcesses.handler([0x100, 16, 0x200]), 1);
     assert.deepEqual([...written.get(0x100) ?? []], [0xa4, 0x02, 0, 0]);
     assert.deepEqual([...written.get(0x200) ?? []], [4, 0, 0, 0], 'lpcbNeeded');
@@ -1019,7 +1020,7 @@ test('a snapshot taken with its modules lists them in either width, the image fi
     assert.equal(fns.Module32First.handler([processes, 0x100]), 0, 'taken without modules');
     assert.equal(errors.at(-1), 18);
     assert.deepEqual([fns.Module32First, fns.Module32Next, fns.Module32FirstW,
-        fns.Module32NextW].map(fn=>fn.argBytes), [8, 8, 8, 8]);
+        fns.Module32NextW].map(fn=>argBytesOf(fn)), [8, 8, 8, 8]);
 });
 
 test('no heap is listed in a snapshot, and one that asked for heaps says so', ()=>{
@@ -1038,7 +1039,7 @@ test('no heap is listed in a snapshot, and one that asked for heaps says so', ()
     assert.equal(fns.Heap32ListFirst.handler([0x9999, 0x100]), 0, 'not a snapshot');
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
     assert.deepEqual([fns.Heap32ListFirst, fns.Heap32ListNext, fns.Heap32First,
-        fns.Heap32Next].map(fn=>fn.argBytes), [8, 8, 12, 4]);
+        fns.Heap32Next].map(fn=>argBytesOf(fn)), [8, 8, 12, 4]);
 });
 
 test('PulseEvent releases whom it can and leaves the event unsignalled', ()=>{
@@ -1048,7 +1049,7 @@ test('PulseEvent releases whom it can and leaves the event unsignalled', ()=>{
     const state = kernel.state;
     const manual = fns.CreateEventA.handler([0, 1, 0, 0]);
     const automatic = fns.CreateEventA.handler([0, 0, 0, 0]);
-    assert.equal(fns.PulseEvent.argBytes, 4);
+    assert.equal(argBytesOf(fns.PulseEvent), 4);
 
     assert.equal(fns.PulseEvent.handler([manual]), 1);
     assert.equal(fns.WaitForSingleObject.handler([manual, 0]), 0x102, 'WAIT_TIMEOUT: still unset');
@@ -1118,9 +1119,9 @@ test('a wait on an armed timer parks until it is due, then consumes it', ()=>{
         'a synchronisation timer is reset by the wait that takes it');
     assert.equal(kernel.state.timers.length, 0, 'a one-shot timer is disarmed once it has fired');
 
-    assert.equal(fns.CreateWaitableTimerA.argBytes, 12);
-    assert.equal(fns.SetWaitableTimer.argBytes, 24, 'six stdcall arguments, or the stack leaks');
-    assert.equal(fns.CancelWaitableTimer.argBytes, 4);
+    assert.equal(argBytesOf(fns.CreateWaitableTimerA), 12);
+    assert.equal(argBytesOf(fns.SetWaitableTimer), 24, 'six stdcall arguments, or the stack leaks');
+    assert.equal(argBytesOf(fns.CancelWaitableTimer), 4);
 });
 
 test('a periodic timer signals again a period on, with no thread present between', ()=>{
@@ -1333,7 +1334,7 @@ test('SwitchToThread answers zero at once when no other thread is ready', ()=>{
     assert.equal(fns.SwitchToThread.handler(), 0);
     assert.deepEqual(parked, []);
     assert.deepEqual(kernel.state.blocked, []);
-    assert.equal(fns.SwitchToThread.argBytes, 0);
+    assert.equal(argBytesOf(fns.SwitchToThread), 0);
 });
 
 test('SwitchToThread stands aside for a ready thread and answers nonzero when it runs again',
@@ -1379,7 +1380,7 @@ test('GetOverlappedResult reads the count and the status the I/O left in the OVE
     const done = overlapped(parts, 0, 0xabcd);
     assert.equal(parts.fns.GetOverlappedResult.handler([0, 0x20, 0x40, 0]), 1);
     assert.equal(done.count(), 0xabcd);
-    assert.equal(parts.fns.GetOverlappedResult.argBytes, 16);
+    assert.equal(argBytesOf(parts.fns.GetOverlappedResult), 16);
 
     const failed = overlapped(parts, STATUS_INVALID_HANDLE, 0xabcd);
     assert.equal(parts.fns.GetOverlappedResult.handler([0, 0x20, 0x40, 0]), 0);
@@ -1555,8 +1556,8 @@ test('a snapshot lists the children still running and every thread, each walk to
         [[0x2a4, 0], [0x300, 0x2a4]], 'this process, then the child still running');
     assert.deepEqual(walk('Thread32First', 'Thread32Next', 28),
         [[0x10, 0x2a4], [0x18, 0x2a4], [0x304, 0x300]], 'the live threads and the child\'s');
-    assert.equal(fns.Thread32First.argBytes, 8);
-    assert.equal(fns.Thread32Next.argBytes, 8);
+    assert.equal(argBytesOf(fns.Thread32First), 8);
+    assert.equal(argBytesOf(fns.Thread32Next), 8);
 
     const processesOnly = fns.CreateToolhelp32Snapshot.handler([0x2, 0]);
     bytes.set([28, 0, 0, 0], 0x100);
@@ -1639,7 +1640,7 @@ test("OpenThread opens a live thread or a child's first, and refuses any other",
     assert.equal(fns.OpenThread.handler([0x1f03ff, 0, 0x14]), 0, 'an ended thread');
     assert.equal(fns.OpenThread.handler([0x1f03ff, 0, 0x999]), 0, 'nobody');
     assert.deepEqual(errors.slice(-2), [87, 87]);
-    assert.equal(fns.OpenThread.argBytes, 12);
+    assert.equal(argBytesOf(fns.OpenThread), 12);
 });
 
 test('GetProcessId, GetThreadId and GetProcessIdOfThread read the ids behind handles', ()=>{
@@ -1665,7 +1666,7 @@ test('GetProcessId, GetThreadId and GetProcessIdOfThread read the ids behind han
     assert.equal(fns.GetThreadId.handler([0x7777]), 0);
     assert.deepEqual(errors.slice(-2), [6, 6]);
     assert.deepEqual([fns.GetProcessId, fns.GetThreadId, fns.GetProcessIdOfThread]
-        .map(one=>one.argBytes), [4, 4, 4]);
+        .map(one=>argBytesOf(one)), [4, 4, 4]);
 });
 
 test('a handle reads back the flags a duplicate or SetHandleInformation gave it', ()=>{
@@ -1689,7 +1690,7 @@ test('a handle reads back the flags a duplicate or SetHandleInformation gave it'
     assert.equal(fns.GetHandleInformation.handler([0x7777, 0x200]), 0);
     assert.equal(fns.GetHandleInformation.handler([0xffffffff, 0x200]), 0, 'a pseudo-handle');
     assert.deepEqual(errors.slice(-2), [6, 6]);
-    assert.deepEqual([fns.GetHandleInformation.argBytes, fns.SetHandleInformation.argBytes],
+    assert.deepEqual([argBytesOf(fns.GetHandleInformation), argBytesOf(fns.SetHandleInformation)],
         [8, 12]);
 });
 
@@ -1781,8 +1782,8 @@ test('Process32FirstW and Process32NextW walk the same processes into a PROCESSE
     memory.setUint32(0x100, 556, true);
 
     const snapshot = fns.CreateToolhelp32Snapshot.handler([0x2, 0]);
-    assert.equal(fns.Process32FirstW.argBytes, 8);
-    assert.equal(fns.Process32NextW.argBytes, 8);
+    assert.equal(argBytesOf(fns.Process32FirstW), 8);
+    assert.equal(argBytesOf(fns.Process32NextW), 8);
     assert.equal(fns.Process32FirstW.handler([snapshot, 0x100]), 1);
     const entry = /** @type {Uint8Array} */ (written.get(0x100));
     assert.equal(entry.length, 556);
@@ -1827,7 +1828,7 @@ test('CreateWaitableTimerEx takes the manual reset as a flag and refuses others'
     assert.equal(kernel.handles.resolve(named, 'timer').manualReset, false);
     assert.equal(fns.CreateWaitableTimerExW.handler([0, 0, 0x4, 0x1f0003]), 0);
     assert.equal(errors.at(-1), ERROR_INVALID_PARAMETER);
-    assert.equal(fns.CreateWaitableTimerExW.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreateWaitableTimerExW), 16);
 });
 
 test('CompareObjectHandles says whether two handles name one object', ()=>{

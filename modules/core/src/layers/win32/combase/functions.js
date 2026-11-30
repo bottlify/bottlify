@@ -67,9 +67,8 @@ export function createCombaseFunctions(host){
     const headerOf = string=>(string === 0 ? null : string);
 
     return {
-        /** HRESULT RoInitialize(RO_INIT_TYPE initType) */
         RoInitialize: {
-            argBytes: 4,
+            sig: 'HRESULT RoInitialize(RO_INIT_TYPE initType)',
             /** @param {number[]} args */
             handler: ([type])=>{
                 const wanted = (type >>> 0) === RO_INIT_MULTITHREADED ? 'multi' : 'single';
@@ -83,9 +82,8 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /** void RoUninitialize(void) */
         RoUninitialize: {
-            argBytes: 0,
+            sig: 'void RoUninitialize(void)',
             handler: ()=>{
                 if (starts > 0 && --starts === 0)
                 {
@@ -95,14 +93,10 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /**
-         * HRESULT RoGetActivationFactory(HSTRING activatableClassId, REFIID iid,
-         *     void **factory), and RoActivateInstance(HSTRING, IInspectable **)
-         *
-         * No class of the runtime is registered here.
-         */
+        /** No class of the runtime is registered here. */
         RoGetActivationFactory: {
-            argBytes: 12,
+            sig: 'HRESULT RoGetActivationFactory(HSTRING activatableClassId, REFIID iid, '
+                + 'void **factory)',
             /** @param {number[]} args */
             handler: ([, , out])=>{
                 if (out !== 0)
@@ -130,13 +124,10 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /**
-         * HRESULT WindowsCreateString(PCNZWCH sourceString, UINT32 length, HSTRING *string)
-         *
-         * A copy of the text, terminated; no text is the empty string, NULL.
-         */
+        /** A copy of the text, terminated; no text is the empty string, NULL. */
         WindowsCreateString: {
-            argBytes: 12,
+            sig: 'HRESULT WindowsCreateString(PCNZWCH sourceString, UINT32 length, '
+                + 'HSTRING *string)',
             /** @param {number[]} args */
             handler: ([source, length, out])=>{
                 if (!out)
@@ -173,14 +164,10 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /**
-         * HRESULT WindowsCreateStringReference(PCWSTR sourceString, UINT32 length,
-         *     HSTRING_HEADER *hstringHeader, HSTRING *string)
-         *
-         * The caller's header over the caller's text, which must be terminated.
-         */
+        /** The caller's header over the caller's text, which must be terminated. */
         WindowsCreateStringReference: {
-            argBytes: 16,
+            sig: 'HRESULT WindowsCreateStringReference(PCWSTR sourceString, UINT32 length, '
+                + 'HSTRING_HEADER *hstringHeader, HSTRING *string)',
             /** @param {number[]} args */
             handler: ([source, length, header, out])=>{
                 if (!out || !header)
@@ -210,9 +197,9 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /** HRESULT WindowsDeleteString(HSTRING string): a reference is the caller's to keep. */
+        /** A reference is the caller's to keep. */
         WindowsDeleteString: {
-            argBytes: 4,
+            sig: 'HRESULT WindowsDeleteString(HSTRING string)',
             /** @param {number[]} args */
             handler: ([string])=>{
                 const at = headerOf(string);
@@ -224,10 +211,8 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /** PCWSTR WindowsGetStringRawBuffer(HSTRING string, UINT32 *length) */
         WindowsGetStringRawBuffer: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PCWSTR WindowsGetStringRawBuffer(HSTRING string, UINT32 *length)',
             /** @param {number[]} args */
             handler: ([string, length])=>{
                 const at = headerOf(string);
@@ -245,9 +230,8 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /** UINT32 WindowsGetStringLen(HSTRING string) */
         WindowsGetStringLen: {
-            argBytes: 4,
+            sig: 'UINT32 WindowsGetStringLen(HSTRING string)',
             /** @param {number[]} args */
             handler: ([string])=>{
                 const at = headerOf(string);
@@ -255,9 +239,8 @@ export function createCombaseFunctions(host){
             },
         },
 
-        /** BOOL WindowsIsStringEmpty(HSTRING string) */
         WindowsIsStringEmpty: {
-            argBytes: 4,
+            sig: 'BOOL WindowsIsStringEmpty(HSTRING string)',
             /** @param {number[]} args */
             handler: ([string])=>{
                 const at = headerOf(string);

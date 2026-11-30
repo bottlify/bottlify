@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
 import { CLSID_TASKBAR_LIST, registerTaskbarListClass } from './taskbar.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const IID_ITASKBAR_LIST = '{56FDF342-FD6D-11D0-958A-006097C9A090}';
 const IID_ITASKBAR_LIST2 = '{602D4995-B13A-429B-A66E-1935E44F4317}';
@@ -21,13 +22,14 @@ test('the taskbar list is made, takes every call of XP\'s two interfaces, and ha
         assert.ok(object, 'CoCreateInstance(CLSID_TaskbarList) finds it');
         const list = object.queryInterface(IID_ITASKBAR_LIST);
         assert.deepEqual(list.methods.slice(3).map((/** @type {any} */ method)=>
-            [method.name, method.argBytes]), [['HrInit', 4], ['AddTab', 8], ['DeleteTab', 8],
+            [method.name, argBytesOf(method, { method: true })]), [['HrInit', 4], ['AddTab', 8],
+            ['DeleteTab', 8],
             ['ActivateTab', 8], ['SetActiveAlt', 8]]);
         const list2 = object.queryInterface(IID_ITASKBAR_LIST2);
         assert.deepEqual(list2.methods.slice(3).map((/** @type {any} */ method)=>method.name),
             ['HrInit', 'AddTab', 'DeleteTab', 'ActivateTab', 'SetActiveAlt',
                 'MarkFullscreenWindow']);
-        assert.equal(list2.methods.at(-1).argBytes, 12);
+        assert.equal(argBytesOf(list2.methods.at(-1)), 12);
         for (const method of list2.methods.slice(3))
         {
             assert.equal(await method.invoke(object, [0x10010, 1]), 0, `${method.name} is taken`);

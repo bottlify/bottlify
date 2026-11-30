@@ -40,6 +40,7 @@ import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bufferPort } from '../../../system/port.js';
+import { signed } from '../../../system/signature.js';
 
 /** Success, and the errors a caller distinguishes. */
 const MMSYSERR_NOERROR = 0;
@@ -466,8 +467,10 @@ const SUBTYPE_TAIL = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38
  */
 export function judgeWaveFormat(header, direct){
     const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-    const fieldWord = (/** @type {number} */ at)=>(at + 2 <= header.length ? view.getUint16(at, true) : 0);
-    const fieldDword = (/** @type {number} */ at)=>(at + 4 <= header.length ? view.getUint32(at, true) : 0);
+    const fieldWord = (/** @type {number} */ at)=>(at + 2 <= header.length ? view.getUint16(at,
+        true) : 0);
+    const fieldDword = (/** @type {number} */ at)=>(at + 4 <= header.length ? view.getUint32(at,
+        true) : 0);
     const plain = fieldWord(0);
     const channels = fieldWord(2);
     const rate = fieldDword(4);
@@ -1203,8 +1206,6 @@ export function createWinmmFunctions(host){
 
     const table = {
         /**
-         * DWORD timeGetTime(void)
-         *
          * The guest's own clock. A frame loop divides by the difference between
          * two of these, so it must be the clock that advances with the guest.
          * Where kernel32 keeps its clock block the export is GetTickCount's
@@ -1212,45 +1213,42 @@ export function createWinmmFunctions(host){
          * build without one, and is the reference that routine keeps to.
          */
         timeGetTime: {
-            argBytes: 0,
+            sig: 'DWORD timeGetTime(void)',
             handler: ()=>host.now() >>> 0,
         },
 
         /**
-         * MMRESULT timeBeginPeriod(UINT uPeriod) / timeEndPeriod(UINT)
-         *
          * A request for finer timer resolution. There is one clock here and it
          * is as fine as it is, so the request is granted by having nothing to
          * do -- which is also what happens on a machine already at that period.
          */
-        timeBeginPeriod: { argBytes: 4, handler: ()=>MMSYSERR_NOERROR },
+        timeBeginPeriod: {
+            sig: 'MMRESULT timeBeginPeriod(UINT uPeriod)',
+            handler: ()=>MMSYSERR_NOERROR,
+        },
 
         /**
-         * MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, LPTIMECALLBACK lpTimeProc,
-         *                       DWORD_PTR dwUser, UINT fuEvent)
-         * MMRESULT timeKillEvent(UINT uTimerID)
-         *
          * The timer's routine runs on the timer thread (`timers.js`), never
          * on the caller; the resolution is accepted and not honoured beyond
          * the clock's own millisecond.
          */
         timeSetEvent: {
-            argBytes: 20,
+            sig: 'MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, '
+                + 'LPTIMECALLBACK lpTimeProc, DWORD_PTR dwUser, UINT fuEvent)',
             /** @param {number[]} args */
             handler: ([delay, , proc, user, flags])=>
                 host.timers ? host.timers.set(delay >>> 0, wholeAddress(proc), user >>> 0,
                     flags >>> 0) : 0,
         },
         timeKillEvent: {
-            argBytes: 4,
+            sig: 'MMRESULT timeKillEvent(UINT uTimerID)',
             /** @param {number[]} args */
             handler: ([id])=>(host.timers ? host.timers.kill(id >>> 0) : MMSYSERR_INVALPARAM),
         },
         timeEndPeriod: { argBytes: 4, handler: ()=>MMSYSERR_NOERROR },
 
-        /** MMRESULT timeGetSystemTime(LPMMTIME pmmt, UINT cbmmt) */
         timeGetSystemTime: {
-            argBytes: 8,
+            sig: 'MMRESULT timeGetSystemTime(LPMMTIME pmmt, UINT cbmmt)',
             /** @param {number[]} args */
             handler: ([time, size])=>{
                 if ((size >>> 0) < 8)
@@ -1263,13 +1261,11 @@ export function createWinmmFunctions(host){
         },
 
         /**
-         * MMRESULT timeGetDevCaps(LPTIMECAPS ptc, UINT cbtc)
-         *
          * The periods timeSetEvent takes, one millisecond to MAX_PERIOD: the
          * clock has no finer grain than that, and a longer delay is refused.
          */
         timeGetDevCaps: {
-            argBytes: 8,
+            sig: 'MMRESULT timeGetDevCaps(LPTIMECAPS ptc, UINT cbtc)',
             /** @param {number[]} args */
             handler: ([caps, size])=>{
                 if (!caps || (size >>> 0) < 8)
@@ -1281,19 +1277,15 @@ export function createWinmmFunctions(host){
             },
         },
 
-        /** UINT waveOutGetNumDevs(void) */
-        waveOutGetNumDevs: { argBytes: 0, handler: ()=>1 },
+        waveOutGetNumDevs: { sig: 'UINT waveOutGetNumDevs(void)', handler: ()=>1 },
 
         /**
-         * MMRESULT waveOutGetVolume(HWAVEOUT hwo, LPDWORD pdwVolume)
-         * MMRESULT waveOutSetVolume(HWAVEOUT hwo, DWORD dwVolume)
-         *
          * One level, the low word, for the one device whichever handle or id
          * names it, and read back in both words as a device without separate
          * left and right control reports it.
          */
         waveOutGetVolume: {
-            argBytes: 8,
+            sig: 'MMRESULT waveOutGetVolume(HWAVEOUT hwo, LPDWORD pdwVolume)',
             /** @param {number[]} args */
             handler: ([hwo, out])=>{
                 const target = volumeTarget(hwo);
@@ -1311,7 +1303,7 @@ export function createWinmmFunctions(host){
             },
         },
         waveOutSetVolume: {
-            argBytes: 8,
+            sig: 'MMRESULT waveOutSetVolume(HWAVEOUT hwo, DWORD dwVolume)',
             /** @param {number[]} args */
             handler: ([hwo, level])=>{
                 const target = volumeTarget(hwo);
@@ -1336,14 +1328,16 @@ export function createWinmmFunctions(host){
         },
 
         /**
-         * MMRESULT waveOutGetErrorTextA(MMRESULT mmrError, LPSTR pszText, UINT cchText)
-         * MMRESULT waveOutGetErrorTextW(MMRESULT, LPWSTR, UINT)
-         *
          * waveIn's pair is this pair under another name, and midiIn's is
          * midiOut's: winmm exports each as the other.
          */
-        waveOutGetErrorTextA: errorText(false, WAVE_ERROR_TEXT),
-        waveOutGetErrorTextW: errorText(true, WAVE_ERROR_TEXT),
+        waveOutGetErrorTextA: signed(
+            'MMRESULT waveOutGetErrorTextA(MMRESULT mmrError, '
+                + 'LPSTR pszText, UINT cchText)',
+            errorText(false, WAVE_ERROR_TEXT)),
+        waveOutGetErrorTextW: signed(
+            'MMRESULT waveOutGetErrorTextW(MMRESULT, LPWSTR, UINT)',
+            errorText(true, WAVE_ERROR_TEXT)),
         waveInGetErrorTextA: errorText(false, WAVE_ERROR_TEXT),
         waveInGetErrorTextW: errorText(true, WAVE_ERROR_TEXT),
         midiOutGetErrorTextA: errorText(false, MIDI_ERROR_TEXT),
@@ -1351,12 +1345,8 @@ export function createWinmmFunctions(host){
         midiInGetErrorTextA: errorText(false, MIDI_ERROR_TEXT),
         midiInGetErrorTextW: errorText(true, MIDI_ERROR_TEXT),
 
-        /**
-         * MMRESULT waveOutGetDevCapsA(UINT_PTR uDeviceID, LPWAVEOUTCAPSA pwoc,
-         *                             UINT cbwoc)
-         */
         waveOutGetDevCapsA: {
-            argBytes: 12,
+            sig: 'MMRESULT waveOutGetDevCapsA(UINT_PTR uDeviceID, LPWAVEOUTCAPSA pwoc, UINT cbwoc)',
             /** @param {number[]} args */
             handler: ([device, caps, size])=>{
                 // WAVE_MAPPER is -1 and names whichever device the system would
@@ -1374,9 +1364,9 @@ export function createWinmmFunctions(host){
             },
         },
 
-        /** MMRESULT waveOutGetDevCapsW(UINT_PTR, LPWAVEOUTCAPSW, UINT): the name in UTF-16. */
+        /** The name in UTF-16. */
         waveOutGetDevCapsW: {
-            argBytes: 12,
+            sig: 'MMRESULT waveOutGetDevCapsW(UINT_PTR, LPWAVEOUTCAPSW, UINT)',
             /** @param {number[]} args */
             handler: ([device, caps, size])=>{
                 if (volumeTarget(device) !== MMSYSERR_NOERROR)
@@ -1392,8 +1382,6 @@ export function createWinmmFunctions(host){
         },
 
         /**
-         * MMRESULT waveOutMessage(HWAVEOUT hwo, UINT uMsg, DWORD_PTR dw1, DWORD_PTR dw2)
-         *
          * The driver messages a program sends past the API, to the device by
          * id or by handle: whether it may be mapped, its interface name and
          * the name's size, and -- asked of WAVE_MAPPER -- the device the
@@ -1401,7 +1389,7 @@ export function createWinmmFunctions(host){
          * one this driver does not support.
          */
         waveOutMessage: {
-            argBytes: 16,
+            sig: 'MMRESULT waveOutMessage(HWAVEOUT hwo, UINT uMsg, DWORD_PTR dw1, DWORD_PTR dw2)',
             /** @param {number[]} args */
             handler: ([hwo, message, first, second])=>{
                 const target = volumeTarget(hwo);
@@ -1410,17 +1398,16 @@ export function createWinmmFunctions(host){
             },
         },
 
-        /** MMRESULT waveOutGetID(HWAVEOUT hwo, LPUINT puDeviceID) */
-        waveOutGetID: onDevice(8, (device, [, out])=>{
+        waveOutGetID: signed(
+            'MMRESULT waveOutGetID(HWAVEOUT hwo, LPUINT puDeviceID)',
+            onDevice(8, (device, [, out])=>{
             // The id the device was opened by: WAVE_MAPPER's -1 for one the
             // mapper chose, as winmm's wave tests read it back.
-            guest.set32(out, device.openedAs);
-            return MMSYSERR_NOERROR;
-        }),
+                guest.set32(out, device.openedAs);
+                return MMSYSERR_NOERROR;
+            })),
 
         /**
-         * MMRESULT waveOutGetPosition(HWAVEOUT hwo, LPMMTIME pmmt, UINT cbmmt)
-         *
          * Where the cursor has reached. This is what a program polls when it
          * does not wait on anything, and polling it is what moves the cursor at
          * all -- there is no interrupt here, so time is credited to the device
@@ -1433,30 +1420,31 @@ export function createWinmmFunctions(host){
          * `wType` saying so, and an MMTIME shorter than its twelve bytes is
          * MMSYSERR_ERROR.
          */
-        waveOutGetPosition: onDevice(12, (device, [, time, size])=>{
-            if ((size >>> 0) < MMTIME_SIZE)
-            {
-                return MMSYSERR_ERROR;
-            }
-            const wanted = guest.u32(time);
-            const head = device.queue[0]?.length ?? 0;
-            const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
-            const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
-            guest.set32s(time, [unit, unit === TIME_SAMPLES
-                ? Math.floor(bytes / device.blockAlign) : bytes]);
-            return MMSYSERR_NOERROR;
-        }),
+        waveOutGetPosition: signed(
+            'MMRESULT waveOutGetPosition(HWAVEOUT hwo, '
+                + 'LPMMTIME pmmt, UINT cbmmt)',
+            onDevice(12, (device, [, time, size])=>{
+                if ((size >>> 0) < MMTIME_SIZE)
+                {
+                    return MMSYSERR_ERROR;
+                }
+                const wanted = guest.u32(time);
+                const head = device.queue[0]?.length ?? 0;
+                const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
+                const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
+                guest.set32s(time, [unit, unit === TIME_SAMPLES
+                    ? Math.floor(bytes / device.blockAlign) : bytes]);
+                return MMSYSERR_NOERROR;
+            })),
 
         /**
-         * MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT_PTR uDeviceID,
-         *                      LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback,
-         *                      DWORD_PTR dwInstance, DWORD fdwOpen)
-         *
          * WAVE_FORMAT_QUERY asks whether the format would be accepted without
          * opening anything, and a program uses it to choose among formats.
          */
         waveOutOpen: {
-            argBytes: 24,
+            sig: 'MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT_PTR uDeviceID, '
+                + 'LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, '
+                + 'DWORD fdwOpen)',
             /** @param {number[]} args */
             handler: ([out, device, format, callback, instance, flags])=>{
                 if ((device | 0) !== -1 && (device >>> 0) !== 0)
@@ -1558,53 +1546,53 @@ export function createWinmmFunctions(host){
         waveOutUnprepareHeader: unprepare,
 
         /**
-         * MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)
-         *
          * The buffer stays the caller's; only its length is taken. Refusing an
          * unprepared header is not pedantry -- preparing is what tells the
          * caller its memory is about to be read by something else.
          */
-        waveOutWrite: onDevice(12, (device, [, header, size])=>{
-            if ((size >>> 0) < WAVEHDR.size)
-            {
-                return MMSYSERR_INVALPARAM;
-            }
+        waveOutWrite: signed(
+            'MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)',
+            onDevice(12, (device, [, header, size])=>{
+                if ((size >>> 0) < WAVEHDR.size)
+                {
+                    return MMSYSERR_INVALPARAM;
+                }
 
-            const at = header;
-            const flags = flagsOf(at);
-            if ((flags & WHDR_PREPARED) === 0)
-            {
-                return WAVERR_UNPREPARED;
-            }
-            if ((flags & WHDR_INQUEUE) !== 0)
-            {
-                return WAVERR_STILLPLAYING;
-            }
+                const at = header;
+                const flags = flagsOf(at);
+                if ((flags & WHDR_PREPARED) === 0)
+                {
+                    return WAVERR_UNPREPARED;
+                }
+                if ((flags & WHDR_INQUEUE) !== 0)
+                {
+                    return WAVERR_STILLPLAYING;
+                }
 
-            const length = guest.u32(at + WAVEHDR.dwBufferLength);
-            setFlags(at, flags & ~WHDR_DONE | WHDR_INQUEUE);
-            if (device.queue.length === 0)
-            {
+                const length = guest.u32(at + WAVEHDR.dwBufferLength);
+                setFlags(at, flags & ~WHDR_DONE | WHDR_INQUEUE);
+                if (device.queue.length === 0)
+                {
                 // The cursor starts now, not whenever the device was opened.
-                device.sinceMs = host.now();
-                device.playedBytes = 0;
-            }
-            device.queue.push({ header: at, length });
-            device.written++;
-            device.bytesWritten += length;
-            // The bytes are copied out now rather than referred to. The buffer
-            // stays the caller's and it is entitled to refill it the moment the
-            // header comes back, which is long before the sound in it has been
-            // heard.
-            if (device.track && length > 0)
-            {
-                const bytes = guest.snapshot(guest.ptr(at + WAVEHDR.lpData), length);
-                device.track.write(device.companded ? Uint8Array.from(new Uint8Array(
-                    Int16Array.from(bytes, byte=>expandG711(byte,
-                        device.companded === WAVE_FORMAT_ALAW)).buffer)) : bytes);
-            }
-            return MMSYSERR_NOERROR;
-        }),
+                    device.sinceMs = host.now();
+                    device.playedBytes = 0;
+                }
+                device.queue.push({ header: at, length });
+                device.written++;
+                device.bytesWritten += length;
+                // The bytes are copied out now rather than referred to. The buffer
+                // stays the caller's and it is entitled to refill it the moment the
+                // header comes back, which is long before the sound in it has been
+                // heard.
+                if (device.track && length > 0)
+                {
+                    const bytes = guest.snapshot(guest.ptr(at + WAVEHDR.lpData), length);
+                    device.track.write(device.companded ? Uint8Array.from(new Uint8Array(
+                        Int16Array.from(bytes, byte=>expandG711(byte,
+                            device.companded === WAVE_FORMAT_ALAW)).buffer)) : bytes);
+                }
+                return MMSYSERR_NOERROR;
+            })),
 
         /** MMRESULT waveOutPause / waveOutRestart */
         waveOutPause: onDevice(4, device=>{
@@ -1635,14 +1623,12 @@ export function createWinmmFunctions(host){
         },
 
         /**
-         * MMRESULT waveOutReset(HWAVEOUT hwo)
-         *
          * Every queued buffer comes back marked done. A program calls this to
          * stop, and then waits for its buffers -- so they have to arrive, or the
          * wait never ends.
          */
         waveOutReset: {
-            argBytes: 4,
+            sig: 'MMRESULT waveOutReset(HWAVEOUT hwo)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const device = deviceOf(handle);
@@ -1671,55 +1657,50 @@ export function createWinmmFunctions(host){
             },
         },
 
-        /** MMRESULT waveOutClose(HWAVEOUT hwo) */
-        waveOutClose: onDevice(4, (device, [handle])=>{
-            if (device.queue.length > 0)
-            {
+        waveOutClose: signed(
+            'MMRESULT waveOutClose(HWAVEOUT hwo)',
+            onDevice(4, (device, [handle])=>{
+                if (device.queue.length > 0)
+                {
                 // Documented, and a program depends on it: it closes, sees
                 // this, resets, and closes again.
-                return WAVERR_STILLPLAYING;
-            }
-            device.track?.close();
-            devices.delete(handle >>> 0);
-            notice(device, MM_WOM_CLOSE, 0);
-            return MMSYSERR_NOERROR;
-        }),
+                    return WAVERR_STILLPLAYING;
+                }
+                device.track?.close();
+                devices.delete(handle >>> 0);
+                notice(device, MM_WOM_CLOSE, 0);
+                return MMSYSERR_NOERROR;
+            })),
 
-        /**
-         * BOOL PlaySoundA(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)
-         * BOOL sndPlaySoundA(LPCSTR pszSound, UINT fuSound)
-         */
         PlaySoundA: {
-            argBytes: 12,
+            sig: 'BOOL PlaySoundA(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
             /** @param {number[]} args */
             handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
         },
         sndPlaySoundA: {
-            argBytes: 8,
+            sig: 'BOOL sndPlaySoundA(LPCSTR pszSound, UINT fuSound)',
             /** @param {number[]} args */
             handler: ([sound, flags])=>playSound(sound, flags >>> 0),
         },
-        /** BOOL PlaySound(LPCSTR, HMODULE, DWORD): PlaySoundA under the name it had first. */
+        /** PlaySoundA under the name it had first. */
         PlaySound: {
-            argBytes: 12,
+            sig: 'BOOL PlaySound(LPCSTR, HMODULE, DWORD)',
             /** @param {number[]} args */
             handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
         },
 
         /**
          * BOOL PlaySoundW(LPCWSTR, HMODULE, DWORD) and
-         * BOOL sndPlaySoundW(LPCWSTR, UINT)
-         *
          * The same calls: a sound is played only from a WAVE image in
          * memory, and no name -- the one thing the width is about -- is read.
          */
         PlaySoundW: {
-            argBytes: 12,
+            sig: 'BOOL PlaySound(LPCSTR, HMODULE, DWORD)',
             /** @param {number[]} args */
             handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
         },
         sndPlaySoundW: {
-            argBytes: 8,
+            sig: 'BOOL sndPlaySoundW(LPCWSTR, UINT)',
             /** @param {number[]} args */
             handler: ([sound, flags])=>playSound(sound, flags >>> 0),
         },
@@ -1744,14 +1725,12 @@ export function createWinmmFunctions(host){
         waveInGetID: noDevice(8, MMSYSERR_INVALHANDLE),
 
         /**
-         * MMRESULT waveInMessage(HWAVEIN hwi, UINT uMsg, DWORD_PTR dw1, DWORD_PTR dw2)
-         *
          * Only the mapper answers, and what it answers is that there is no
          * device to prefer: -1, as winmm's capture tests expect of a machine
          * without one.
          */
         waveInMessage: {
-            argBytes: 16,
+            sig: 'MMRESULT waveInMessage(HWAVEIN hwi, UINT uMsg, DWORD_PTR dw1, DWORD_PTR dw2)',
             /** @param {number[]} args */
             handler: ([hwi, message, first, second])=>((hwi | 0) === -1
                 && (message === DRVM_MAPPER_PREFERRED_GET
@@ -1832,52 +1811,53 @@ export function createWinmmFunctions(host){
         mciSendCommandW: sendCommand(true),
 
         /**
-         * MCIERROR mciSendStringA(LPCSTR lpszCommand, LPSTR lpszReturnString,
-         *                         UINT cchReturn, HWND hwndCallback)
-         * MCIERROR mciSendStringW(LPCWSTR, LPWSTR, UINT, HWND)
-         *
          * The string form of the same machine: what it answers is written to
          * the caller's buffer, and an error leaves the buffer empty.
          */
-        mciSendStringA: sendString(false),
-        mciSendStringW: sendString(true),
+        mciSendStringA: signed(
+            'MCIERROR mciSendStringA(LPCSTR lpszCommand, '
+                + 'LPSTR lpszReturnString, UINT cchReturn, HWND hwndCallback)',
+            sendString(false)),
+        mciSendStringW: signed(
+            'MCIERROR mciSendStringW(LPCWSTR, LPWSTR, UINT, HWND)',
+            sendString(true)),
 
-        /**
-         * MCIDEVICEID mciGetDeviceIDA(LPCSTR pszDevice)
-         * MCIDEVICEID mciGetDeviceIDW(LPCWSTR pszDevice)
-         *
-         * No device of any name is open, and `all` is every device's id.
-         */
+        /** No device of any name is open, and `all` is every device's id. */
         mciGetDeviceIDA: {
-            argBytes: 4,
+            sig: 'MCIDEVICEID mciGetDeviceIDA(LPCSTR pszDevice)',
             /** @param {number[]} args */
             handler: ([name])=>(!name ? 0 : deviceIdOf(guest.cstr(name, 128))
                 || (video?.deviceId(guest.cstr(name, 128)) ?? 0)),
         },
         mciGetDeviceIDW: {
-            argBytes: 4,
+            sig: 'MCIDEVICEID mciGetDeviceIDW(LPCWSTR pszDevice)',
             /** @param {number[]} args */
             handler: ([name])=>(!name ? 0 : deviceIdOf(guest.wstr(name, 256))
                 || (video?.deviceId(guest.wstr(name, 256)) ?? 0)),
         },
-        /**
-         * MCIDEVICEID mciGetDeviceIDFromElementIDA(DWORD dwElementID, LPCSTR lpstrType)
-         * MCIDEVICEID mciGetDeviceIDFromElementIDW(DWORD, LPCWSTR)
-         *
-         * An element id belongs to a device that opened it, and none is open.
-         */
-        mciGetDeviceIDFromElementIDA: { argBytes: 8, handler: ()=>0 },
-        mciGetDeviceIDFromElementIDW: { argBytes: 8, handler: ()=>0 },
+        /** An element id belongs to a device that opened it, and none is open. */
+        mciGetDeviceIDFromElementIDA: {
+            sig: 'MCIDEVICEID mciGetDeviceIDFromElementIDA(DWORD dwElementID, '
+                + 'LPCSTR lpstrType)',
+            handler: ()=>0,
+        },
+        mciGetDeviceIDFromElementIDW: {
+            sig: 'MCIDEVICEID mciGetDeviceIDFromElementIDW(DWORD, '
+                + 'LPCWSTR)',
+            handler: ()=>0,
+        },
 
         /**
-         * BOOL mciGetErrorStringA(MCIERROR mcierr, LPSTR pszText, UINT cchText)
-         * BOOL mciGetErrorStringW(MCIERROR, LPWSTR, UINT)
-         *
          * TRUE with the text of an MCI error, cut to the buffer; FALSE, and
          * the buffer left alone, for a code MCI has no text for.
          */
-        mciGetErrorStringA: errorString(false),
-        mciGetErrorStringW: errorString(true),
+        mciGetErrorStringA: signed(
+            'BOOL mciGetErrorStringA(MCIERROR mcierr, LPSTR pszText, '
+                + 'UINT cchText)',
+            errorString(false)),
+        mciGetErrorStringW: signed(
+            'BOOL mciGetErrorStringW(MCIERROR, LPWSTR, UINT)',
+            errorString(true)),
 
         /**
          * Joysticks. The input layer is a stub, so there are none -- and a
@@ -1889,11 +1869,14 @@ export function createWinmmFunctions(host){
         joyGetPosEx: { argBytes: 8, handler: ()=>JOYERR_PARMS },
         joyGetPos: { argBytes: 8, handler: ()=>JOYERR_PARMS },
         /**
-         * MMRESULT joyConfigChanged(DWORD dwFlags): the control panel telling
+         * The control panel telling
          * the driver its settings moved. With no joystick there is nothing to
          * reread, and the notice is taken.
          */
-        joyConfigChanged: { argBytes: 4, handler: ()=>JOYERR_NOERROR },
+        joyConfigChanged: {
+            sig: 'MMRESULT joyConfigChanged(DWORD dwFlags)',
+            handler: ()=>JOYERR_NOERROR,
+        },
     };
 
     return {

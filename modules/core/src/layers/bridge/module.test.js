@@ -56,6 +56,8 @@ async function bridge(){
     let running = main;
     /** @type {any[]} */
     const resumed = [];
+    /** @type {Map<string, number>} what each registered trap pops */
+    const cleanups = new Map();
 
     /** @type {any} */
     const apis = {
@@ -67,7 +69,9 @@ async function bridge(){
             writeReg32: (which, value)=>{
                 regs[which] = value >>> 0;
             },
-            registerTrap: ()=>{
+            /** @param {string} name @param {number} cleanup */
+            registerTrap: (name, cleanup)=>{
+                cleanups.set(name, cleanup);
                 const id = nextTrap++;
                 return { id, address: 0x00900000 + id * 16 };
             },
@@ -136,6 +140,7 @@ async function bridge(){
             cells.set(esp, 0x00401000);
             /** @type {any} */ (onTrap)(id);
         },
+        cleanups,
         /** Which trap id the last `register` took. */
         lastTrap: ()=>nextTrap - 1,
     };
@@ -631,4 +636,24 @@ test('a host call that fails is named in the failure, with where it was thrown',
     assert.ok(failure, 'the run is told');
     assert.match(failure.message, /^TEST\.dll!Broken: Offset is outside the bounds of the DataView/);
     assert.match(failure.message, /\(at .*module\.test\.js:\d+:\d+\)+$/, 'and where in our code');
+});
+
+test('a function declared by its signature pops what the signature says', async()=>{
+    const machine = await bridge();
+    const handler = ()=>0;
+    machine.api.register('TEST.dll!BySignature', {
+        sig: 'BOOL BySignature(HANDLE h, LARGE_INTEGER n, LPCSTR name)', handler });
+    machine.api.register('TEST.dll!ByBytes', { argBytes: 16, handler });
+    machine.api.register('TEST.dll!Overridden', {
+        sig: 'int Overridden(const char *fmt, ...)', argBytes: 12, handler });
+    assert.equal(machine.cleanups.get('TEST.dll!BySignature'), 16);
+    assert.equal(machine.cleanups.get('TEST.dll!ByBytes'), 16);
+    assert.equal(machine.cleanups.get('TEST.dll!Overridden'), 12,
+        'a field named beside the sig wins');
+});
+
+test('a function declaring neither a signature nor argBytes is refused', async()=>{
+    const machine = await bridge();
+    assert.throws(()=>machine.api.register('TEST.dll!Nothing', { handler: ()=>0 }),
+        /neither sig nor argBytes/);
 });

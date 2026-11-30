@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createDriveFunctions, onVolume, volumeName } from './drives.js';
 import { decodeAnsi } from './locale.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const DRIVE_NO_ROOT_DIR = 1;
 const DRIVE_FIXED = 3;
@@ -182,7 +183,7 @@ test('a label set on a volume is the one its information reads back', ()=>{
     const { fns, bytes, errors } = setup(['C']);
     plant(bytes, 0x100, 'C:\\');
     plant(bytes, 0x120, 'WAR3');
-    assert.equal(fns.SetVolumeLabelA.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetVolumeLabelA), 8);
     assert.equal(fns.SetVolumeLabelA.handler([0x100, 0x120]), 1);
     assert.equal(fns.GetVolumeInformationA.handler([0x100, 0x200, 32, 0, 0, 0, 0, 0]), 1);
     assert.equal(String.fromCharCode(...bytes.slice(0x200, 0x204)), 'WAR3');
@@ -298,14 +299,14 @@ test('the wide free-space calls answer what the A calls answer', ()=>{
     bytes[0x306] = 0;
     bytes[0x307] = 0;
 
-    assert.equal(fns.GetDiskFreeSpaceW.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetDiskFreeSpaceW), 20);
     assert.equal(fns.GetDiskFreeSpaceA.handler([0x200, 0x100, 0x104, 0x108, 0x10c]), 1);
     const narrow = [0x100, 0x104, 0x108, 0x10c].map(at=>dword(bytes, at));
     bytes.fill(0, 0x100, 0x110);
     assert.equal(fns.GetDiskFreeSpaceW.handler([0x300, 0x100, 0x104, 0x108, 0x10c]), 1);
     assert.deepEqual([0x100, 0x104, 0x108, 0x10c].map(at=>dword(bytes, at)), narrow);
 
-    assert.equal(fns.GetDiskFreeSpaceExW.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetDiskFreeSpaceExW), 16);
     assert.equal(fns.GetDiskFreeSpaceExW.handler([0x300, 0, 0x118, 0]), 1);
     assert.equal(dword(bytes, 0x118) + dword(bytes, 0x11c) * 0x1_0000_0000,
         33.5 * 1024 * 1024 * 1024);
@@ -315,7 +316,7 @@ test('QueryDosDevice names the device behind a drive letter, and lists every dri
     const bs = String.fromCharCode(92);
     const { fns, bytes, errors } = setup(['C', 'D', 'E'], { D: { kind: 'cdrom' } });
     plant(bytes, 0x200, 'c:');
-    assert.equal(fns.QueryDosDeviceA.argBytes, 12);
+    assert.equal(argBytesOf(fns.QueryDosDeviceA), 12);
 
     const length = fns.QueryDosDeviceA.handler([0x200, 0x300, 0x40]);
     const first = `${bs}Device${bs}HarddiskVolume1\0\0`;
@@ -375,7 +376,7 @@ test('a path\'s volume is its drive\'s root, in the namespace the path was writt
     assert.equal(read(0x200), `C:${bs}`, 'no drive: the current one');
     assert.equal(fns.GetVolumePathNameA.handler([0x100, 0x200, 2]), 0, 'no room even for C:');
     assert.equal(errors.at(-1), 206, 'ERROR_FILENAME_EXCED_RANGE');
-    assert.equal(fns.GetVolumePathNameW.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetVolumePathNameW), 12);
 });
 
 test('a drive\'s root names its volume, the volume names the root, and the search walks them', ()=>{
@@ -559,7 +560,7 @@ test('a volume is described the same by its handle, natively and by its root', (
     const { fns, bytes, errors } = setup(['C', 'D'], { D: { kind: 'cdrom', label: 'DISC',
         serial: 0x1234, size: 2048 * 10, unicode: true } }, { handles });
     const byHandle = fns.GetVolumeInformationByHandleW;
-    assert.equal(byHandle.argBytes, 32);
+    assert.equal(argBytesOf(byHandle), 32);
     assert.equal(byHandle.handler([0xffffffff, 0x100, 20, 0x180, 0x184, 0x188, 0x190, 20]), 0);
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
     assert.equal(byHandle.handler([0x44, 0, 0, 0, 0, 0, 0, 0]), 1, 'nothing asked');
@@ -577,7 +578,7 @@ test('a volume is described the same by its handle, natively and by its root', (
     assert.equal(errors.at(-1), 24, 'ERROR_BAD_LENGTH');
 
     const query = /** @type {any} */ (byHandle).natives.NtQueryVolumeInformationFile;
-    assert.equal(query.argBytes, 20);
+    assert.equal(argBytesOf(query), 20);
     const system = ansiAt(bytes, 0x290);
     assert.equal(query.handler([0x44, 0x300, 0x400, 50, 5]), 0, 'FileFsAttributeInformation');
     assert.equal(dword(bytes, 0x400), dword(bytes, 0x288));

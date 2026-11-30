@@ -307,21 +307,18 @@ export function registerDxDiagClasses(host){
     const container = {
         id: IID_IDXDIAG_CONTAINER,
         methods: [
-            /** HRESULT GetNumberOfChildContainers(DWORD *pdwCount) */
-            { name: 'GetNumberOfChildContainers', argBytes: 8,
-                invoke: (object, [out])=>count(out, nodeOf(object).children.size) },
-            /** HRESULT EnumChildContainerNames(DWORD, LPWSTR, DWORD) */
-            { name: 'EnumChildContainerNames', argBytes: 16,
-                invoke: (object, [index, out, size])=>
+            { sig: 'HRESULT GetNumberOfChildContainers(DWORD *pdwCount)',
+                name: 'GetNumberOfChildContainers', invoke: (object, [out])=>count(out,
+                    nodeOf(object).children.size) },
+            { sig: 'HRESULT EnumChildContainerNames(DWORD, LPWSTR, DWORD)',
+                name: 'EnumChildContainerNames', invoke: (object, [index, out, size])=>
                     enumerate([...nodeOf(object).children.keys()], index, out, size) },
             /**
-             * HRESULT GetChildContainer(LPCWSTR pwszContainer, IDxDiagContainer **)
-             *
              * A name may be a path, its parts joined by dots, each one a
              * level further down.
              */
-            { name: 'GetChildContainer', argBytes: 12,
-                invoke: (object, [name, out])=>{
+            { sig: 'HRESULT GetChildContainer(LPCWSTR pwszContainer, IDxDiagContainer **)',
+                name: 'GetChildContainer', invoke: (object, [name, out])=>{
                     if ((name >>> 0) === 0 || (out >>> 0) === 0)
                     {
                         return E_INVALIDARG;
@@ -341,22 +338,19 @@ export function registerDxDiagClasses(host){
                     }
                     return publishContainer(node, out >>> 0);
                 } },
-            /** HRESULT GetNumberOfProps(DWORD *pdwCount) */
-            { name: 'GetNumberOfProps', argBytes: 8,
-                invoke: (object, [out])=>count(out, nodeOf(object).properties.size) },
-            /** HRESULT EnumPropNames(DWORD, LPWSTR, DWORD) */
-            { name: 'EnumPropNames', argBytes: 16,
-                invoke: (object, [index, out, size])=>
+            { sig: 'HRESULT GetNumberOfProps(DWORD *pdwCount)',
+                name: 'GetNumberOfProps', invoke: (object, [out])=>count(out,
+                    nodeOf(object).properties.size) },
+            { sig: 'HRESULT EnumPropNames(DWORD, LPWSTR, DWORD)',
+                name: 'EnumPropNames', invoke: (object, [index, out, size])=>
                     enumerate([...nodeOf(object).properties.keys()], index, out, size) },
             /**
-             * HRESULT GetProp(LPCWSTR pwszPropName, VARIANT *pvarProp)
-             *
              * A copy the caller owns: a string is a BSTR it frees with
              * VariantClear. The VARIANT is written over, as one a caller has
              * just initialised is.
              */
-            { name: 'GetProp', argBytes: 12,
-                invoke: (object, [name, out])=>{
+            { sig: 'HRESULT GetProp(LPCWSTR pwszPropName, VARIANT *pvarProp)',
+                name: 'GetProp', invoke: (object, [name, out])=>{
                     if ((name >>> 0) === 0 || (out >>> 0) === 0)
                     {
                         return E_INVALIDARG;
@@ -398,14 +392,12 @@ export function registerDxDiagClasses(host){
                 id: IID_IDXDIAG_PROVIDER,
                 methods: [
                     /**
-                     * HRESULT Initialize(DXDIAG_INIT_PARAMS *pParams)
-                     *
                      * The block has to be the size and the header version
                      * this provider knows; a second call is as good as the
                      * first.
                      */
-                    { name: 'Initialize', argBytes: 8,
-                        invoke: (_, [params])=>{
+                    { sig: 'HRESULT Initialize(DXDIAG_INIT_PARAMS *pParams)',
+                        name: 'Initialize', invoke: (_, [params])=>{
                             if ((params >>> 0) === 0)
                             {
                                 return E_POINTER;
@@ -420,9 +412,8 @@ export function registerDxDiagClasses(host){
                                 host.directx, host.physicalMemory ?? 0);
                             return S_OK;
                         } },
-                    /** HRESULT GetRootContainer(IDxDiagContainer **ppInstance) */
-                    { name: 'GetRootContainer', argBytes: 8,
-                        invoke: (_, [out])=>{
+                    { sig: 'HRESULT GetRootContainer(IDxDiagContainer **ppInstance)',
+                        name: 'GetRootContainer', invoke: (_, [out])=>{
                             if (!tree)
                             {
                                 return CO_E_NOTINITIALIZED;

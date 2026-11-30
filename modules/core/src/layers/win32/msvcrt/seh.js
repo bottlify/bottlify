@@ -457,8 +457,6 @@ export function createCrtSeh(host){
     };
 
     /**
-     * void _seh_longjmp_unwind(jmp_buf *env)
-     *
      * The routine `_setjmp3` names for a frame with `__try` blocks:
      * a longjmp back into that frame runs its `__finally` blocks from
      * the level it is at down to the level the mark was set at.
@@ -468,7 +466,7 @@ export function createCrtSeh(host){
      * toolchain's import library asks for the stdcall-decorated name.
      */
     const sehLongjmpUnwind = {
-        argBytes: 4,
+        sig: 'void _seh_longjmp_unwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
             const at = wholeAddress(buffer);
@@ -486,14 +484,11 @@ export function createCrtSeh(host){
         localUnwind,
 
         table: {
-            /** EXCEPTION_DISPOSITION _except_handler3(record, frame, context, dispatcher) */
-            _except_handler3: { argBytes: 16,
-                handler: (/** @type {number[]} */ args)=>exceptHandler3(args) },
+            _except_handler3: { sig: 'EXCEPTION_DISPOSITION _except_handler3(record, frame, '
+                                    + 'context, dispatcher)',
+            handler: (/** @type {number[]} */ args)=>exceptHandler3(args) },
 
             /**
-             * EXCEPTION_DISPOSITION _except_handler4_common(PUINT cookie,
-             *     PCOOKIE_CHECK check, record, frame, context, dispatcher)
-             *
              * Visual C++ 2005's: the image's own _except_handler4 calls it with
              * its security cookie, and the frame is _except_handler3's but for
              * the encoded table (`eh4`). The check routine verifies the
@@ -502,23 +497,22 @@ export function createCrtSeh(host){
              * does not need to be told of to stay inside the table.
              */
             _except_handler4_common: {
+                sig: 'EXCEPTION_DISPOSITION _except_handler4_common(PUINT cookie, '
+                    + 'PCOOKIE_CHECK check, record, frame, context, dispatcher)',
                 convention: 'cdecl',
-                argBytes: 24,
                 /** @param {number[]} args */
                 handler: ([cookie, , record, frame, context, dispatcher])=>exceptHandler3(
                     [record, frame, context, dispatcher], eh4(guest.u32(wholeAddress(cookie)))),
             },
 
             /**
-             * void _local_unwind2(PEXCEPTION_REGISTRATION frame, int stop)
-             *
              * What the compiler calls on its own, not the dispatcher: a
              * `return` or `goto` out of a `__try` that has `__finally` blocks
              * inside it runs them this way before it leaves.
              */
             _local_unwind2: {
+                sig: 'void _local_unwind2(PEXCEPTION_REGISTRATION frame, int stop)',
                 convention: 'cdecl',
-                argBytes: 8,
                 /** @param {number[]} args */
                 handler: ([frame, stop])=>{
                     const asked = host.currentThread?.();
@@ -530,8 +524,6 @@ export function createCrtSeh(host){
             },
 
             /**
-             * int _abnormal_termination(void)
-             *
              * Asked from inside a `__finally`: whether it runs because the
              * guarded block ended normally or because it is being left early
              * -- an exception taking the frame away, or a jump out of the
@@ -541,8 +533,8 @@ export function createCrtSeh(host){
              * started.
              */
             _abnormal_termination: {
+                sig: 'int _abnormal_termination(void)',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>{
                     const thread = host.currentThread?.();
                     return thread && (unwinding.get(thread) ?? 0) > 0 ? 1 : 0;
@@ -550,8 +542,6 @@ export function createCrtSeh(host){
             },
 
             /**
-             * int _setjmp(jmp_buf env)
-             *
              * The buffer keeps what longjmp has to put back: the registers the
              * caller relies on, and the head of the handler chain. Its layout
              * is the runtime's own, so this pair only has to agree with itself
@@ -559,8 +549,8 @@ export function createCrtSeh(host){
              * buffer between two runtimes.
              */
             _setjmp: {
+                sig: 'int _setjmp(jmp_buf env)',
                 convention: 'cdecl',
-                argBytes: 4,
                 code: ()=>SETJMP_CODE.setjmp,
                 /**
                  * @param {number[]} args
@@ -570,16 +560,14 @@ export function createCrtSeh(host){
             },
 
             /**
-             * int _setjmp3(jmp_buf env, int count, ...)
-             *
              * The spelling the compiler emits for `setjmp`. After the count
              * come what a longjmp back here needs to unwind the calling
              * frame itself: the routine that does it, the level to unwind to,
              * and whatever data that routine reads.
              */
             _setjmp3: {
+                sig: 'int _setjmp3(jmp_buf env, int count, ...)',
                 convention: 'cdecl',
-                argBytes: 8,
                 code: ()=>SETJMP_CODE.setjmp3,
                 /**
                  * @param {number[]} args
@@ -604,16 +592,14 @@ export function createCrtSeh(host){
             _seh_longjmp_unwind: sehLongjmpUnwind,
 
             /**
-             * void longjmp(jmp_buf env, int value)
-             *
              * Back to the mark. Every frame the program registered since then
              * is below it, and each gets its handler called with the unwinding
              * flag on the way, exactly as for an exception that is caught at
              * the mark -- which is how a `__finally` between the two runs.
              */
             longjmp: {
+                sig: 'void longjmp(jmp_buf env, int value)',
                 convention: 'cdecl',
-                argBytes: 8,
                 /** @param {number[]} args */
                 handler: ([buffer, value])=>{
                     const at = wholeAddress(buffer);

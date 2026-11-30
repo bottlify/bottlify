@@ -44,6 +44,7 @@ import { TESS, tessellate } from './tess.js';
 import { createImages } from './images.js';
 import { utf16z } from '../../win32/common/utf16.js';
 import { wholeAddress } from '../../../system/address.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 // The x86-64 of the functions that answer in the guest: gluProject and
 // gluCheckExtension take it as their exports' `long`. The matrix helpers'
@@ -556,13 +557,19 @@ export function createGlu(deps){
 
         // --- the arithmetic that answers in the guest ---
 
-        gluProject: { ...guestEntry(inGuest.gluProject, COMPILED.gluProject, guestHost),
-            lastError: false },
-        gluCheckExtension: { ...guestEntry(inGuest.gluCheckExtension, COMPILED.gluCheckExtension,
+        gluProject: { sig: 'GLint gluProject(GLdouble objX, GLdouble objY, GLdouble objZ, '
+                          + 'const GLdouble *model, const GLdouble *proj, const GLint *viewport, '
+                          + 'GLdouble *winX, GLdouble *winY, GLdouble *winZ)',
+        ...guestEntry(inGuest.gluProject, COMPILED.gluProject, guestHost),
+        lastError: false },
+        gluCheckExtension: { sig: 'GLint gluCheckExtension(const GLubyte *extName, '
+                                 + 'const GLubyte *extString)',
+        ...guestEntry(inGuest.gluCheckExtension, COMPILED.gluCheckExtension,
             guestHost), lastError: false },
 
         gluUnProject: {
-            argBytes: 48,
+            sig: 'GLint gluUnProject(GLdouble winX, winY, winZ, const GLdouble *model, '
+                + 'const GLdouble *proj, const GLint *viewport, GLdouble *objX, *objY, *objZ)',
             lastError: false,
             /** @param {number[]} args */
             handler: args=>{
@@ -575,7 +582,9 @@ export function createGlu(deps){
         },
 
         gluUnProject4: {
-            argBytes: 76,
+            sig: 'GLint gluUnProject4(GLdouble winX, winY, winZ, clipW, const GLdouble *model, '
+                + 'const GLdouble *proj, const GLint *viewport, GLdouble nearVal, farVal, '
+                + 'GLdouble *objX, *objY, *objZ, *objW)',
             lastError: false,
             /** @param {number[]} args */
             handler: args=>{
@@ -984,7 +993,7 @@ export function createGlu(deps){
     };
     for (const [name, bytes] of Object.entries(GLU_ARGUMENT_BYTES))
     {
-        if (!table[name] || table[name].argBytes !== bytes)
+        if (!table[name] || argBytesOf(table[name]) !== bytes)
         {
             throw new Error(`glu: ${name} is not bound with ${bytes} bytes of arguments`);
         }

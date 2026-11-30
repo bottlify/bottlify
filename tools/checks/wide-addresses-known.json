@@ -15,7 +15,6 @@
   "MSI.dll!MsiSetExternalUIA": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
   "MSI.dll!MsiSetExternalUIW": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
   "MSI.dll!MsiSetInternalUI": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "MSVFW32.dll!ICLocate": "argument 1 a pointer: memory differs at window offset 0x4cb7c",
   "OLEAUT32.dll!VarBstrFromI4": "writes differ: argument 1 a pointer: memory differs at window offset 0x866d0, 0x866d4, 0x866d8, 0x866dc",
   "OLEAUT32.dll!VarBstrFromUI4": "writes differ: argument 1 a pointer: memory differs at window offset 0x86720, 0x86724, 0x86728, 0x8672c",
   "OLEAUT32.dll!VarCyMulI4": "faults at one base only: argument 2 a pointer: threw GUEST_ACCESS low, nothing high",
@@ -56,18 +55,6 @@
   "msvcrt.dll!_ismbstrail": "faults at one base only: argument 2 a pointer: threw GUEST_ACCESS low, nothing high",
   "msvcrt.dll!itoa": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
   "msvcrt.dll!rand_s": "writes differ: argument 1 a pointer: memory differs at window offset 0x10000",
-  "ntdll.dll!_i64toa": "RAX sign-extended: argument 3 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_i64tow": "RAX sign-extended: argument 3 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_itoa": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_itow": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_ltoa": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_ltow": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_ui64toa": "RAX sign-extended: argument 3 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_ui64tow": "RAX sign-extended: argument 3 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_ultoa": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_ultow": "RAX sign-extended: argument 2 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_wcslwr": "RAX sign-extended: argument 1 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
-  "ntdll.dll!_wcsupr": "RAX sign-extended: argument 1 a pointer: RAX 0x110000 low, 0xffffffff90110000 high",
   "ole32.dll!CoCreateGuid": "writes differ: argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c"
  }
 }

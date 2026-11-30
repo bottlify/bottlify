@@ -8,6 +8,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEventLogFunctions } from './eventlog.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -75,8 +76,9 @@ test('a source without a name is refused, the wide form reads UTF-16, calls are 
         bytes.set([0x41, 0, 0x42, 0, 0, 0], 0x200);
         const log = fns.RegisterEventSourceW.handler([0, 0x200]);
         assert.equal(table.get(log)?.object.source, 'AB');
-        assert.deepEqual([fns.RegisterEventSourceA.argBytes, fns.DeregisterEventSource.argBytes,
-            fns.ReportEventA.argBytes, fns.ReportEventW.argBytes], [8, 4, 36, 36]);
+        assert.deepEqual([argBytesOf(fns.RegisterEventSourceA),
+            argBytesOf(fns.DeregisterEventSource),
+            argBytesOf(fns.ReportEventA), argBytesOf(fns.ReportEventW)], [8, 4, 36, 36]);
     });
 
 test('an event reported is read back as an EVENTLOGRECORD, oldest first, then the end', ()=>{
@@ -210,7 +212,7 @@ test('a classic trace provider registers, is never enabled, and unregisters', ()
     assert.equal(fns.GetTraceLoggerHandle.handler([0x600]) >>> 0, 0xffffffff);
     assert.equal(fns.GetTraceEnableLevel.handler([1, 0]), 0);
     assert.equal(fns.TraceEvent.handler([1, 0, 0x600]), 6, 'no session is anyone\'s logger');
-    assert.equal(fns.TraceMessage.argBytes, 0, 'cdecl');
+    assert.equal(argBytesOf(fns.TraceMessage), 0, 'cdecl');
     assert.equal(fns.UnregisterTraceGuids.handler([handle, 0]), 0);
     assert.equal(fns.UnregisterTraceGuids.handler([handle, 0]), 87);
 });

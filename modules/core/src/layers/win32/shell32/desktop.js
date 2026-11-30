@@ -18,6 +18,7 @@
 
 import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const E_FAIL = 0x80004005 | 0;
 
@@ -277,24 +278,19 @@ export function createDesktopFunctions(host){
     };
 
     return {
-        /**
-         * UINT_PTR SHAppBarMessage(DWORD dwMessage, PAPPBARDATA pData)
-         */
         SHAppBarMessage: {
+            sig: 'UINT_PTR SHAppBarMessage(DWORD dwMessage, PAPPBARDATA pData)',
             returns: 'pointer',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([message, data])=>appBarMessage(message >>> 0, wholeAddress(data)),
         },
 
         /**
-         * void SHGetSettings(LPSHELLFLAGSTATE lpsfs, DWORD dwMask)
-         *
          * The bits the mask names, each as a fresh profile has it; the bits it
          * does not name are left as the caller had them.
          */
         SHGetSettings: {
-            argBytes: 8,
+            sig: 'void SHGetSettings(LPSHELLFLAGSTATE lpsfs, DWORD dwMask)',
             /** @param {number[]} args */
             handler: ([state, mask])=>{
                 if (wholeAddress(state) === 0)
@@ -315,33 +311,33 @@ export function createDesktopFunctions(host){
             },
         },
 
-        /**
-         * int ShellAboutA(HWND hWnd, LPCSTR szApp, LPCSTR szOtherStuff, HICON hIcon)
-         * int ShellAboutW(HWND, LPCWSTR, LPCWSTR, HICON)
-         *
-         * A modal box that returns TRUE once it is closed (`aboutBox`).
-         */
-        ShellAboutA: about(address=>guest.cstr(address, ABOUT_TEXT_LIMIT) ?? ''),
-        ShellAboutW: about(address=>guest.wstr(address, ABOUT_TEXT_LIMIT * 2) ?? ''),
+        /** A modal box that returns TRUE once it is closed (`aboutBox`). */
+        ShellAboutA: signed(
+            'int ShellAboutA(HWND hWnd, LPCSTR szApp, LPCSTR szOtherStuff, '
+                + 'HICON hIcon)',
+            about(address=>guest.cstr(address, ABOUT_TEXT_LIMIT) ?? '')),
+        ShellAboutW: signed(
+            'int ShellAboutW(HWND, LPCWSTR, LPCWSTR, HICON)',
+            about(address=>guest.wstr(address, ABOUT_TEXT_LIMIT * 2) ?? '')),
 
         /**
-         * HRESULT SHLoadInProc(REFCLSID rclsid)
-         *
          * Makes an object inside Explorer's process, to live as long as the
          * shell does. There is no shell process to make it in: E_FAIL, and
          * the object's server is not loaded into this one in its place, since
          * the object would then run where the program does not expect it.
          */
-        SHLoadInProc: refuse('SHLoadInProc', { argBytes: 4, answer: E_FAIL,
-            why: 'no shell process to load an object into' }),
+        SHLoadInProc: signed(
+            'HRESULT SHLoadInProc(REFCLSID rclsid)',
+            refuse('SHLoadInProc', { argBytes: 4, answer: E_FAIL,
+                why: 'no shell process to load an object into' })),
 
         /**
-         * void SHAddToRecentDocs(UINT uFlags, LPCVOID pv)
-         *
          * A document noted in the Start menu's recent list. There is no Start
          * menu and nothing is kept; the call has no answer to give.
          */
-        SHAddToRecentDocs: refuse('SHAddToRecentDocs', { argBytes: 8, answer: 0,
-            why: 'no recent-documents list: nothing is kept' }),
+        SHAddToRecentDocs: signed(
+            'void SHAddToRecentDocs(UINT uFlags, LPCVOID pv)',
+            refuse('SHAddToRecentDocs', { argBytes: 8, answer: 0,
+                why: 'no recent-documents list: nothing is kept' })),
     };
 }

@@ -11,6 +11,7 @@ import {
 } from './seh.js';
 import { Disposition, EH_UNWINDING, RECORD } from '../kernel32/seh.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const FRAME = 0x20000;
 const TABLE = 0x30000;
@@ -359,7 +360,7 @@ test('_seh_longjmp_unwind answers to its undecorated name and the decorated one'
     const table = /** @type {Record<string, any>} */ (machine().crt.table);
     assert.ok(table._seh_longjmp_unwind);
     assert.equal(table._seh_longjmp_unwind, table['_seh_longjmp_unwind@4']);
-    assert.equal(table._seh_longjmp_unwind.argBytes, 4);
+    assert.equal(argBytesOf(table._seh_longjmp_unwind), 4);
 });
 
 test('_except_handler4_common reads Visual C++ 2005\'s frame: the table under the cookie, past'
@@ -389,7 +390,7 @@ test('_except_handler4_common reads Visual C++ 2005\'s frame: the table under th
         m.put(at + SCOPE_ENTRY.TARGET, entry.target);
     });
     const handler = m.crt.table._except_handler4_common;
-    assert.equal(handler.argBytes, 24);
+    assert.equal(argBytesOf(handler), 24);
     assert.equal(handler.convention, 'cdecl');
 
     const answer = await handler.handler([COOKIE_AT, 0, m.record(0), FRAME, 0, 0]);

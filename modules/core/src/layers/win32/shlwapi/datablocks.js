@@ -23,6 +23,7 @@
 import { dwordBytes } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
+import { signed } from '../../../system/signature.js';
 
 /** Each is [ordinal, name]. @type {readonly (readonly [number, string])[]} */
 export const DATABLOCK_ORDINALS = Object.freeze([
@@ -258,13 +259,11 @@ export function createDataBlockFunctions(host){
 
     return {
         /**
-         * BOOL SHAddDataBlock(LPDBLIST *lppList, const DATABLOCK_HEADER *lpNewItem)
-         *
          * A copy of the block added at the end; a block smaller than its
          * header, or one claiming to be a container, is refused.
          */
         SHAddDataBlock: {
-            argBytes: 8,
+            sig: 'BOOL SHAddDataBlock(LPDBLIST *lppList, const DATABLOCK_HEADER *lpNewItem)',
             /** @param {number[]} args */
             handler: ([slot, item])=>{
                 if (wholeAddress(slot) === 0 || wholeAddress(item) === 0)
@@ -281,9 +280,8 @@ export function createDataBlockFunctions(host){
             },
         },
 
-        /** BOOL SHRemoveDataBlock(LPDBLIST *lppList, DWORD dwSignature) */
         SHRemoveDataBlock: {
-            argBytes: 8,
+            sig: 'BOOL SHRemoveDataBlock(LPDBLIST *lppList, DWORD dwSignature)',
             /** @param {number[]} args */
             handler: ([slot, signature])=>{
                 if (wholeAddress(slot) === 0)
@@ -302,14 +300,11 @@ export function createDataBlockFunctions(host){
         },
 
         /**
-         * DATABLOCK_HEADER *SHFindDataBlock(LPDBLIST lpList, DWORD dwSignature)
-         *
          * Where in the list the block is -- inside its container when it has
          * one -- or NULL.
          */
         SHFindDataBlock: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'DATABLOCK_HEADER *SHFindDataBlock(LPDBLIST lpList, DWORD dwSignature)',
             /** @param {number[]} args */
             handler: ([list, signature])=>{
                 if (wholeAddress(list) === 0)
@@ -322,9 +317,8 @@ export function createDataBlockFunctions(host){
             },
         },
 
-        /** void SHFreeDataBlockList(LPDBLIST lpList) */
         SHFreeDataBlockList: {
-            argBytes: 4,
+            sig: 'void SHFreeDataBlockList(LPDBLIST lpList)',
             /** @param {number[]} args */
             handler: ([list])=>{
                 if (wholeAddress(list) !== 0)
@@ -336,14 +330,12 @@ export function createDataBlockFunctions(host){
         },
 
         /**
-         * HRESULT SHWriteDataBlockList(IStream *lpStream, LPDBLIST lpList)
-         *
          * One Write of each block as it is stored, then one of the zero that
          * ends the list; a Write that fails is the answer, one that wrote
          * short STG_E_MEDIUMFULL.
          */
         SHWriteDataBlockList: {
-            argBytes: 8,
+            sig: 'HRESULT SHWriteDataBlockList(IStream *lpStream, LPDBLIST lpList)',
             /** @param {number[]} args */
             handler: ([stream, list])=>{
                 if (wholeAddress(stream) === 0)
@@ -373,14 +365,12 @@ export function createDataBlockFunctions(host){
         },
 
         /**
-         * HRESULT SHReadDataBlockList(IStream *lpStream, LPDBLIST *lppList)
-         *
          * Each block's size, then the rest of it, to the zero that ends the
          * list. A block larger than any list holds is passed over with two
          * seeks -- where the stream is, then past it -- and ends the reading.
          */
         SHReadDataBlockList: {
-            argBytes: 8,
+            sig: 'HRESULT SHReadDataBlockList(IStream *lpStream, LPDBLIST *lppList)',
             /** @param {number[]} args */
             handler: ([stream, slot])=>{
                 if (wholeAddress(stream) === 0 || wholeAddress(slot) === 0)
@@ -428,19 +418,22 @@ export function createDataBlockFunctions(host){
             },
         },
 
-        /** INT SHStringFromGUIDA(REFGUID guid, LPSTR lpszDest, INT cchMax) */
-        SHStringFromGUIDA: stringFromGuid(false),
-        SHStringFromGUIDW: stringFromGuid(true),
+        SHStringFromGUIDA: signed(
+            'INT SHStringFromGUIDA(REFGUID guid, LPSTR lpszDest, '
+                + 'INT cchMax)',
+            stringFromGuid(false)),
+        SHStringFromGUIDW: signed(
+            'INT SHStringFromGUIDW(REFGUID guid, LPSTR lpszDest, '
+                + 'INT cchMax)',
+            stringFromGuid(true)),
 
         /**
-         * BOOL SHIsEmptyStream(IStream *lpStream)
-         *
          * Whether its Stat says it is empty; when Stat cannot say, whether a
          * DWORD cannot be read from it -- one that can is put back with a
          * seek to the start (Wine's test_SHIsEmptyStream).
          */
         SHIsEmptyStream: {
-            argBytes: 4,
+            sig: 'BOOL SHIsEmptyStream(IStream *lpStream)',
             /** @param {number[]} args */
             handler: ([stream])=>{
                 if (wholeAddress(stream) === 0)
@@ -464,18 +457,18 @@ export function createDataBlockFunctions(host){
             },
         },
 
-        /** HRESULT IStream_Read(IStream *pstm, void *pv, ULONG cb): E_FAIL when short. */
+        /** E_FAIL when short. */
         IStream_Read: {
-            argBytes: 12,
+            sig: 'HRESULT IStream_Read(IStream *pstm, void *pv, ULONG cb)',
             /** @param {number[]} args */
             handler: ([stream, buffer, size])=>withScratch(4, function* (count){
                 return yield* readExactly(stream, buffer, size >>> 0, count);
             }),
         },
 
-        /** HRESULT IStream_Write(IStream *pstm, const void *pv, ULONG cb): E_FAIL when short. */
+        /** E_FAIL when short. */
         IStream_Write: {
-            argBytes: 12,
+            sig: 'HRESULT IStream_Write(IStream *pstm, const void *pv, ULONG cb)',
             /** @param {number[]} args */
             handler: ([stream, buffer, size])=>withScratch(4, function* (count){
                 const status = yield* method(stream, WRITE, buffer, size, count);
@@ -483,18 +476,18 @@ export function createDataBlockFunctions(host){
             }),
         },
 
-        /** HRESULT IStream_Reset(IStream *pstm): back to the start. */
+        /** Back to the start. */
         IStream_Reset: {
-            argBytes: 4,
+            sig: 'HRESULT IStream_Reset(IStream *pstm)',
             /** @param {number[]} args */
             handler: ([stream])=>withScratch(4, function* (){
                 return yield* method(stream, SEEK, 0, 0, STREAM_SEEK_SET, 0);
             }),
         },
 
-        /** HRESULT IStream_Size(IStream *pstm, ULARGE_INTEGER *pui): Stat's size. */
+        /** Stat's size. */
         IStream_Size: {
-            argBytes: 8,
+            sig: 'HRESULT IStream_Size(IStream *pstm, ULARGE_INTEGER *pui)',
             /** @param {number[]} args */
             handler: ([stream, out])=>withScratch(STATSTG.SIZE_OF, function* (at){
                 const status = yield* method(stream, STAT, at, STATFLAG_NONAME);

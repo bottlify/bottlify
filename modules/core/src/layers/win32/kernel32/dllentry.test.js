@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEntryPointCaller } from './dllentry.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const TEB = 0x7000;
 const ESP = 0x2ff000;
@@ -94,7 +95,7 @@ test('an exception out of the entry point is taken, unwound, and answered with 0
     const frameBase = record - 20;
     assert.deepEqual(log[2], { continueAt: { eip: 0x200, esp: frameBase },
         options: { below: frameBase } }, 'then the call ends where its own return would land');
-    assert.equal(registered['<guarded-abandoned-3:0>'].argBytes, 12,
+    assert.equal(argBytesOf(registered['<guarded-abandoned-3:0>']), 12,
         'popping the three arguments');
     assert.equal(registered['<guarded-abandoned-3:0>'].handler([]), 0);
 

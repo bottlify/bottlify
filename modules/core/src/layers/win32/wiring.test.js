@@ -28,6 +28,7 @@ import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
 import { logHost, testLog } from '../log/testing.fixture.js';
 import { cpuForMemory } from '../memory/cpu.fixture.js';
+import { argBytesOf } from '../../system/signature.js';
 
 const ARENA = { base: 0x100000, size: 0x200000 };
 
@@ -213,7 +214,7 @@ test('AVRT takes a thread\'s registration and writes its task index; PSAPI names
         assert.equal(avrt.AvRevertMmThreadCharacteristics.handler([handle]), 1);
         assert.equal(avrt.AvRevertMmThreadCharacteristics.handler([0]), 0);
         assert.equal(typeof libraries['PSAPI.DLL'].GetProcessImageFileNameA.handler, 'function');
-        assert.equal(libraries['PSAPI.DLL'].GetProcessImageFileNameW.argBytes, 12);
+        assert.equal(argBytesOf(libraries['PSAPI.DLL'].GetProcessImageFileNameW), 12);
         await win32Module.dispose();
     });
 

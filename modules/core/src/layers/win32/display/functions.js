@@ -18,6 +18,7 @@
 import { processAwareness, setProcessAwareness } from '../user32/dpi.js';
 import { struct } from '../../../system/layout.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 
@@ -84,9 +85,9 @@ const dwordBytes = value=>{
 export function createShcoreFunctions(host){
     const { guest } = host;
     return {
-        /** HRESULT SetProcessDpiAwareness(PROCESS_DPI_AWARENESS value): once a process. */
+        /** Once a process. */
         SetProcessDpiAwareness: {
-            argBytes: 4,
+            sig: 'HRESULT SetProcessDpiAwareness(PROCESS_DPI_AWARENESS value)',
             /** @param {number[]} args */
             handler: ([value])=>{
                 if ((value >>> 0) > PROCESS_PER_MONITOR_DPI_AWARE)
@@ -97,9 +98,8 @@ export function createShcoreFunctions(host){
             },
         },
 
-        /** HRESULT GetProcessDpiAwareness(HANDLE hprocess, PROCESS_DPI_AWARENESS *value) */
         GetProcessDpiAwareness: {
-            argBytes: 8,
+            sig: 'HRESULT GetProcessDpiAwareness(HANDLE hprocess, PROCESS_DPI_AWARENESS *value)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (!out)
@@ -111,12 +111,10 @@ export function createShcoreFunctions(host){
             },
         },
 
-        /**
-         * HRESULT GetDpiForMonitor(HMONITOR hmonitor, MONITOR_DPI_TYPE dpiType,
-         *     UINT *dpiX, UINT *dpiY): the one monitor's 96, whatever is asked.
-         */
+        /** The one monitor's 96, whatever is asked. */
         GetDpiForMonitor: {
-            argBytes: 16,
+            sig: 'HRESULT GetDpiForMonitor(HMONITOR hmonitor, MONITOR_DPI_TYPE dpiType, '
+                + 'UINT *dpiX, UINT *dpiY)',
             /** @param {number[]} args */
             handler: ([, type, x, y])=>{
                 if ((type >>> 0) > 2 || !x || !y)
@@ -129,9 +127,9 @@ export function createShcoreFunctions(host){
             },
         },
 
-        /** HRESULT GetScaleFactorForMonitor(HMONITOR, DEVICE_SCALE_FACTOR *): 100 per cent. */
+        /** 100 per cent. */
         GetScaleFactorForMonitor: {
-            argBytes: 8,
+            sig: 'HRESULT GetScaleFactorForMonitor(HMONITOR, DEVICE_SCALE_FACTOR *)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (!out)
@@ -159,9 +157,9 @@ export function createDwmapiFunctions(host){
     /** What a program set, by window and attribute, read back as it was. @type {Map<string, Uint8Array>} */
     const set = new Map();
     return {
-        /** HRESULT DwmIsCompositionEnabled(BOOL *pfEnabled): always on, as from Windows 8. */
+        /** Always on, as from Windows 8. */
         DwmIsCompositionEnabled: {
-            argBytes: 4,
+            sig: 'HRESULT DwmIsCompositionEnabled(BOOL *pfEnabled)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (!out)
@@ -174,14 +172,12 @@ export function createDwmapiFunctions(host){
         },
 
         /**
-         * HRESULT DwmGetWindowAttribute(HWND hwnd, DWORD dwAttribute, PVOID pvAttribute,
-         *     DWORD cbAttribute)
-         *
          * The frame bounds are the window's rectangle, no window is cloaked,
          * and an attribute set is read back as set.
          */
         DwmGetWindowAttribute: {
-            argBytes: 16,
+            sig: 'HRESULT DwmGetWindowAttribute(HWND hwnd, DWORD dwAttribute, PVOID pvAttribute, '
+                + 'DWORD cbAttribute)',
             /** @param {number[]} args */
             handler: ([hwnd, attribute, out, size])=>{
                 const which = attribute >>> 0;
@@ -208,9 +204,9 @@ export function createDwmapiFunctions(host){
             },
         },
 
-        /** HRESULT DwmSetWindowAttribute(HWND, DWORD, LPCVOID, DWORD): kept, nothing drawn. */
+        /** Kept, nothing drawn. */
         DwmSetWindowAttribute: {
-            argBytes: 16,
+            sig: 'HRESULT DwmSetWindowAttribute(HWND, DWORD, LPCVOID, DWORD)',
             /** @param {number[]} args */
             handler: ([hwnd, attribute, value, size])=>{
                 if (!value || (attribute >>> 0) === 0
@@ -224,22 +220,20 @@ export function createDwmapiFunctions(host){
             },
         },
 
-        /** HRESULT DwmExtendFrameIntoClientArea(HWND, const MARGINS *): the frame is not drawn apart. */
+        /** The frame is not drawn apart. */
         DwmExtendFrameIntoClientArea: {
-            argBytes: 8,
+            sig: 'HRESULT DwmExtendFrameIntoClientArea(HWND, const MARGINS *)',
             /** @param {number[]} args */
             handler: ([, margins])=>(!margins ? E_INVALIDARG : S_OK),
         },
 
-        /** BOOL DwmDefWindowProc(HWND, UINT, WPARAM, LPARAM, LRESULT *): nothing is its to handle. */
+        /** Nothing is its to handle. */
         DwmDefWindowProc: {
-            argBytes: 20,
+            sig: 'BOOL DwmDefWindowProc(HWND, UINT, WPARAM, LPARAM, LRESULT *)',
             handler: ()=>0,
         },
 
         /**
-         * HRESULT DwmGetCompositionTimingInfo(HWND hwnd, DWM_TIMING_INFO *info)
-         *
          * The composition's refresh, as a renderer that paces itself on it
          * (WPF) reads it: the display's rate, the period and the last vertical
          * blank on QueryPerformanceCounter's clock, and the refreshes so far.
@@ -248,7 +242,7 @@ export function createDwmapiFunctions(host){
          * hwnd must be NULL, as from Windows 8.1.
          */
         DwmGetCompositionTimingInfo: {
-            argBytes: 8,
+            sig: 'HRESULT DwmGetCompositionTimingInfo(HWND hwnd, DWM_TIMING_INFO *info)',
             /** @param {number[]} args */
             handler: ([hwnd, info])=>{
                 const T = DWM_TIMING_INFO.at(guest.pointerSize);
@@ -276,22 +270,24 @@ export function createDwmapiFunctions(host){
             },
         },
 
-        /** HRESULT DwmFlush(void) */
-        DwmFlush: { argBytes: 0, handler: ()=>S_OK },
+        DwmFlush: { sig: 'HRESULT DwmFlush(void)', handler: ()=>S_OK },
 
         /**
-         * HRESULT DwmEnableComposition(UINT uCompositionAction): S_OK and
+         * S_OK and
          * nothing changes, as from Windows 8, where composition cannot be
          * turned off - DwmIsCompositionEnabled above says the same.
          */
-        DwmEnableComposition: { argBytes: 4, handler: ()=>S_OK },
+        DwmEnableComposition: {
+            sig: 'HRESULT DwmEnableComposition(UINT uCompositionAction)',
+            handler: ()=>S_OK,
+        },
 
         /**
-         * HRESULT DwmEnableMMCSS(BOOL fEnableMMCSS): the window manager's
+         * The window manager's
          * multimedia scheduling, which has no thread here to raise. S_OK, as
          * a program that looks it up calls it without checking the lookup.
          */
-        DwmEnableMMCSS: { argBytes: 4, handler: ()=>S_OK },
+        DwmEnableMMCSS: { sig: 'HRESULT DwmEnableMMCSS(BOOL fEnableMMCSS)', handler: ()=>S_OK },
     };
 }
 
@@ -412,32 +408,37 @@ export function createSessionInformationFunctions(host){
 
     return {
         /**
-         * BOOL WTSQuerySessionInformation(HANDLE hServer, DWORD SessionId,
-         *     WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, DWORD *pBytesReturned)
-         *
          * The console session, 1, active, the machine's one user's; the
          * buffer is WTSFreeMemory's to give back.
          */
-        WTSQuerySessionInformationA: querySession(false),
-        WTSQuerySessionInformationW: querySession(true),
+        WTSQuerySessionInformationA: signed(
+            'BOOL WTSQuerySessionInformation(HANDLE hServer, '
+                + 'DWORD SessionId, WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, '
+                + 'DWORD *pBytesReturned)',
+            querySession(false)),
+        WTSQuerySessionInformationW: signed(
+            'BOOL WTSQuerySessionInformationW(HANDLE hServer, '
+                + 'DWORD SessionId, WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, '
+                + 'DWORD *pBytesReturned)',
+            querySession(true)),
+
+        WTSEnumerateSessionsA: signed(
+            'BOOL WTSEnumerateSessions(HANDLE hServer, '
+                + 'DWORD Reserved, DWORD Version, PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)',
+            enumerateSessions(false)),
+        WTSEnumerateSessionsW: signed(
+            'BOOL WTSEnumerateSessionsW(HANDLE hServer, '
+                + 'DWORD Reserved, DWORD Version, PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)',
+            enumerateSessions(true)),
 
         /**
-         * BOOL WTSEnumerateSessions(HANDLE hServer, DWORD Reserved, DWORD Version,
-         *     PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)
-         */
-        WTSEnumerateSessionsA: enumerateSessions(false),
-        WTSEnumerateSessionsW: enumerateSessions(true),
-
-        /**
-         * BOOL WTSQueryUserToken(ULONG SessionId, PHANDLE phToken)
-         *
          * The token of the user signed in to the session: the console's, which
          * is the machine's one user, whose token every process has. A service
          * asks it to start a program as that user. Another session has no user:
          * ERROR_NO_TOKEN.
          */
         WTSQueryUserToken: {
-            argBytes: 8,
+            sig: 'BOOL WTSQueryUserToken(ULONG SessionId, PHANDLE phToken)',
             /** @param {number[]} args */
             handler: ([session, out])=>{
                 if (!out)
@@ -454,9 +455,8 @@ export function createSessionInformationFunctions(host){
             },
         },
 
-        /** void WTSFreeMemory(PVOID pMemory) */
         WTSFreeMemory: {
-            argBytes: 4,
+            sig: 'void WTSFreeMemory(PVOID pMemory)',
             /** @param {number[]} args */
             handler: ([address])=>{
                 if (address)

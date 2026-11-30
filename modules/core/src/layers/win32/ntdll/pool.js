@@ -22,6 +22,7 @@
 
 import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** The kernel32 calls these are made of. */
 export const POOL_ENTRIES = ['QueueUserWorkItem', 'RegisterWaitForSingleObject',
@@ -49,7 +50,7 @@ const STATUS_TOO_MANY_THREADS = 0xc0000129;
 /**
  * @param {{ kernel32: Record<string, { handler: Function }>, deletions: PoolDeletions,
  *     guest: import('../common/guest.js').Guest }} host
- * @returns {Record<string, { argBytes: number, handler: Function }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: Function }>}
  */
 export function createPoolFunctions({ kernel32, deletions, guest }){
     /** A Win32 error the API refused with, as its status. @param {number} error */
@@ -83,128 +84,215 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
     });
     /** @param {number} instance @param {string} name @param {number[]} args */
     const onCompletion = (instance, name, args)=>objects.onCompletion(instance, name, args);
-    /** @type {Record<string, { argBytes: number, handler: Function }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */
     const tp = !objects ? {} : {
         /** NTSTATUS TpAllocPool(TP_POOL **out, PVOID reserved) */
-        TpAllocPool: fn(8, ([out])=>{
-            const pool = objects.allocPool();
-            if (pool === 0)
-            {
-                return STATUS.NO_MEMORY;
-            }
-            guest.set32(wholeAddress(out), pool);
-            return STATUS.SUCCESS;
-        }),
+        TpAllocPool: signed(
+            'NTSTATUS TpAllocPool(TP_POOL **out, PVOID reserved)',
+            fn(8, ([out])=>{
+                const pool = objects.allocPool();
+                if (pool === 0)
+                {
+                    return STATUS.NO_MEMORY;
+                }
+                guest.set32(wholeAddress(out), pool);
+                return STATUS.SUCCESS;
+            })),
         /** VOID TpReleasePool(TP_POOL *) */
-        TpReleasePool: act(4, ([pool])=>objects.releasePool(pool)),
+        TpReleasePool: signed(
+            'VOID TpReleasePool(TP_POOL *)',
+            act(4, ([pool])=>objects.releasePool(pool))),
         /** VOID TpSetPoolMaxThreads(TP_POOL *, DWORD) */
-        TpSetPoolMaxThreads: act(8, ([pool, max])=>objects.setMax(pool, max)),
+        TpSetPoolMaxThreads: signed(
+            'VOID TpSetPoolMaxThreads(TP_POOL *, DWORD)',
+            act(8, ([pool, max])=>objects.setMax(pool, max))),
         /** NTSTATUS TpSetPoolMinThreads(TP_POOL *, DWORD) */
-        TpSetPoolMinThreads: fn(8, ([pool, min])=>
-            (objects.setMin(pool, min) ? STATUS.SUCCESS : STATUS.NO_MEMORY)),
+        TpSetPoolMinThreads: signed(
+            'NTSTATUS TpSetPoolMinThreads(TP_POOL *, DWORD)',
+            fn(8, ([pool, min])=>
+                (objects.setMin(pool, min) ? STATUS.SUCCESS : STATUS.NO_MEMORY))),
         /** NTSTATUS TpSetPoolStackInformation(TP_POOL *, TP_POOL_STACK_INFORMATION *) */
-        TpSetPoolStackInformation: fn(8, ([pool, information])=>
-            (objects.setStack(pool, information) ? STATUS.SUCCESS : STATUS.INVALID_PARAMETER)),
+        TpSetPoolStackInformation: signed(
+            'NTSTATUS TpSetPoolStackInformation(TP_POOL *, '
+                + 'TP_POOL_STACK_INFORMATION *)',
+            fn(8, ([pool, information])=>
+                (objects.setStack(pool, information) ? STATUS.SUCCESS : STATUS.INVALID_PARAMETER))),
         /** NTSTATUS TpQueryPoolStackInformation(TP_POOL *, TP_POOL_STACK_INFORMATION *) */
-        TpQueryPoolStackInformation: fn(8, ([pool, information])=>
-            (objects.queryStack(pool, information) ? STATUS.SUCCESS : STATUS.INVALID_PARAMETER)),
+        TpQueryPoolStackInformation: signed(
+            'NTSTATUS TpQueryPoolStackInformation(TP_POOL *, '
+                + 'TP_POOL_STACK_INFORMATION *)',
+            fn(8, ([pool, information])=>
+                (objects.queryStack(pool,
+                    information) ? STATUS.SUCCESS : STATUS.INVALID_PARAMETER))),
 
         /** NTSTATUS TpAllocCleanupGroup(TP_CLEANUP_GROUP **out) */
-        TpAllocCleanupGroup: fn(4, ([out])=>{
-            const group = objects.allocGroup();
-            if (group === 0)
-            {
-                return STATUS.NO_MEMORY;
-            }
-            guest.set32(wholeAddress(out), group);
-            return STATUS.SUCCESS;
-        }),
+        TpAllocCleanupGroup: signed(
+            'NTSTATUS TpAllocCleanupGroup(TP_CLEANUP_GROUP **out)',
+            fn(4, ([out])=>{
+                const group = objects.allocGroup();
+                if (group === 0)
+                {
+                    return STATUS.NO_MEMORY;
+                }
+                guest.set32(wholeAddress(out), group);
+                return STATUS.SUCCESS;
+            })),
         /** VOID TpReleaseCleanupGroup(TP_CLEANUP_GROUP *) */
-        TpReleaseCleanupGroup: act(4, ([group])=>objects.releaseGroup(group)),
+        TpReleaseCleanupGroup: signed(
+            'VOID TpReleaseCleanupGroup(TP_CLEANUP_GROUP *)',
+            act(4, ([group])=>objects.releaseGroup(group))),
         /** VOID TpReleaseCleanupGroupMembers(TP_CLEANUP_GROUP *, BOOL cancel, PVOID userdata) */
-        TpReleaseCleanupGroupMembers: fn(12, ([group, cancel, userdata])=>
-            objects.releaseMembers(group, cancel, userdata)),
+        TpReleaseCleanupGroupMembers: signed(
+            'VOID TpReleaseCleanupGroupMembers(TP_CLEANUP_GROUP *, '
+                + 'BOOL cancel, PVOID userdata)',
+            fn(12, ([group, cancel, userdata])=>
+                objects.releaseMembers(group, cancel, userdata))),
 
         /** NTSTATUS TpAllocWork(TP_WORK **, PTP_WORK_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *) */
-        TpAllocWork: alloc('work'),
+        TpAllocWork: signed(
+            'NTSTATUS TpAllocWork(TP_WORK **, PTP_WORK_CALLBACK, PVOID, '
+                + 'TP_CALLBACK_ENVIRON *)',
+            alloc('work')),
         /** VOID TpPostWork(TP_WORK *) */
-        TpPostWork: act(4, ([work])=>objects.post(work)),
+        TpPostWork: signed('VOID TpPostWork(TP_WORK *)', act(4, ([work])=>objects.post(work))),
         /** VOID TpWaitForWork(TP_WORK *, BOOL cancel) */
-        TpWaitForWork: fn(8, ([work, cancel])=>objects.waitFor(work, cancel)),
+        TpWaitForWork: signed(
+            'VOID TpWaitForWork(TP_WORK *, BOOL cancel)',
+            fn(8, ([work, cancel])=>objects.waitFor(work, cancel))),
         /** VOID TpReleaseWork(TP_WORK *) */
-        TpReleaseWork: act(4, ([work])=>objects.close(work)),
+        TpReleaseWork: signed(
+            'VOID TpReleaseWork(TP_WORK *)',
+            act(4, ([work])=>objects.close(work))),
         /** NTSTATUS TpSimpleTryPost(PTP_SIMPLE_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *) */
-        TpSimpleTryPost: fn(12, ([callback, context, environment])=>
-            statusOf(objects.simple(callback, context, environment))),
+        TpSimpleTryPost: signed(
+            'NTSTATUS TpSimpleTryPost(PTP_SIMPLE_CALLBACK, PVOID, '
+                + 'TP_CALLBACK_ENVIRON *)',
+            fn(12, ([callback, context, environment])=>
+                statusOf(objects.simple(callback, context, environment)))),
 
         /** NTSTATUS TpAllocTimer(TP_TIMER **, PTP_TIMER_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *) */
-        TpAllocTimer: alloc('timer'),
+        TpAllocTimer: signed(
+            'NTSTATUS TpAllocTimer(TP_TIMER **, PTP_TIMER_CALLBACK, PVOID, '
+                + 'TP_CALLBACK_ENVIRON *)',
+            alloc('timer')),
         /** VOID TpSetTimer(TP_TIMER *, LARGE_INTEGER *due, LONG period, LONG window) */
-        TpSetTimer: act(16, ([timer, due, period])=>objects.setTimer(timer, due, period)),
+        TpSetTimer: signed(
+            'VOID TpSetTimer(TP_TIMER *, LARGE_INTEGER *due, LONG period, '
+                + 'LONG window)',
+            act(16, ([timer, due, period])=>objects.setTimer(timer, due, period))),
         /** BOOL TpSetTimerEx(TP_TIMER *, LARGE_INTEGER *, LONG, LONG): whether it was set */
-        TpSetTimerEx: fn(16, ([timer, due, period])=>
-            (objects.setTimer(timer, due, period) ? 1 : 0)),
+        TpSetTimerEx: signed(
+            'BOOL TpSetTimerEx(TP_TIMER *, LARGE_INTEGER *, LONG, LONG)',
+            fn(16, ([timer, due, period])=>
+                (objects.setTimer(timer, due, period) ? 1 : 0))),
         /** BOOL TpIsTimerSet(TP_TIMER *) */
-        TpIsTimerSet: fn(4, ([timer])=>(objects.isTimerSet(timer) ? 1 : 0)),
+        TpIsTimerSet: signed(
+            'BOOL TpIsTimerSet(TP_TIMER *)',
+            fn(4, ([timer])=>(objects.isTimerSet(timer) ? 1 : 0))),
         /** VOID TpWaitForTimer(TP_TIMER *, BOOL cancel) */
-        TpWaitForTimer: fn(8, ([timer, cancel])=>objects.waitFor(timer, cancel)),
+        TpWaitForTimer: signed(
+            'VOID TpWaitForTimer(TP_TIMER *, BOOL cancel)',
+            fn(8, ([timer, cancel])=>objects.waitFor(timer, cancel))),
         /** VOID TpReleaseTimer(TP_TIMER *) */
-        TpReleaseTimer: act(4, ([timer])=>objects.close(timer)),
+        TpReleaseTimer: signed(
+            'VOID TpReleaseTimer(TP_TIMER *)',
+            act(4, ([timer])=>objects.close(timer))),
 
         /** NTSTATUS TpAllocWait(TP_WAIT **, PTP_WAIT_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *) */
-        TpAllocWait: alloc('wait'),
+        TpAllocWait: signed(
+            'NTSTATUS TpAllocWait(TP_WAIT **, PTP_WAIT_CALLBACK, PVOID, '
+                + 'TP_CALLBACK_ENVIRON *)',
+            alloc('wait')),
         /** VOID TpSetWait(TP_WAIT *, HANDLE, LARGE_INTEGER *timeout) */
-        TpSetWait: act(12, ([wait, object, timeout])=>objects.setWait(wait, object, timeout)),
+        TpSetWait: signed(
+            'VOID TpSetWait(TP_WAIT *, HANDLE, LARGE_INTEGER *timeout)',
+            act(12, ([wait, object, timeout])=>objects.setWait(wait, object, timeout))),
         /** BOOL TpSetWaitEx(TP_WAIT *, HANDLE, LARGE_INTEGER *, PVOID): whether one was under way */
-        TpSetWaitEx: fn(16, ([wait, object, timeout])=>
-            (objects.setWait(wait, object, timeout) ? 1 : 0)),
+        TpSetWaitEx: signed(
+            'BOOL TpSetWaitEx(TP_WAIT *, HANDLE, LARGE_INTEGER *, PVOID)',
+            fn(16, ([wait, object, timeout])=>
+                (objects.setWait(wait, object, timeout) ? 1 : 0))),
         /** VOID TpWaitForWait(TP_WAIT *, BOOL cancel) */
-        TpWaitForWait: fn(8, ([wait, cancel])=>objects.waitFor(wait, cancel)),
+        TpWaitForWait: signed(
+            'VOID TpWaitForWait(TP_WAIT *, BOOL cancel)',
+            fn(8, ([wait, cancel])=>objects.waitFor(wait, cancel))),
         /** VOID TpReleaseWait(TP_WAIT *) */
-        TpReleaseWait: act(4, ([wait])=>objects.close(wait)),
+        TpReleaseWait: signed(
+            'VOID TpReleaseWait(TP_WAIT *)',
+            act(4, ([wait])=>objects.close(wait))),
 
         /**
          * NTSTATUS TpAllocIoCompletion(TP_IO **, HANDLE, PTP_IO_CALLBACK, PVOID,
          *     TP_CALLBACK_ENVIRON *)
          */
-        TpAllocIoCompletion: fn(20, ([out, file, callback, context, environment])=>{
-            const made = objects.createIo(file, callback, context, environment, true);
-            if (typeof made !== 'number')
-            {
-                return statusOf(made.error);
-            }
-            guest.set32(wholeAddress(out), made);
-            return STATUS.SUCCESS;
-        }),
+        TpAllocIoCompletion: signed(
+            'NTSTATUS TpAllocIoCompletion(TP_IO **, HANDLE, '
+                + 'PTP_IO_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *)',
+            fn(20, ([out, file, callback, context, environment])=>{
+                const made = objects.createIo(file, callback, context, environment, true);
+                if (typeof made !== 'number')
+                {
+                    return statusOf(made.error);
+                }
+                guest.set32(wholeAddress(out), made);
+                return STATUS.SUCCESS;
+            })),
         /** VOID TpStartAsyncIoOperation(TP_IO *) */
-        TpStartAsyncIoOperation: act(4, ([io])=>objects.startIo(io)),
+        TpStartAsyncIoOperation: signed(
+            'VOID TpStartAsyncIoOperation(TP_IO *)',
+            act(4, ([io])=>objects.startIo(io))),
         /** VOID TpCancelAsyncIoOperation(TP_IO *) */
-        TpCancelAsyncIoOperation: act(4, ([io])=>objects.cancelIo(io)),
+        TpCancelAsyncIoOperation: signed(
+            'VOID TpCancelAsyncIoOperation(TP_IO *)',
+            act(4, ([io])=>objects.cancelIo(io))),
         /** VOID TpWaitForIoCompletion(TP_IO *, BOOL cancel) */
-        TpWaitForIoCompletion: fn(8, ([io, cancel])=>objects.waitFor(io, cancel)),
+        TpWaitForIoCompletion: signed(
+            'VOID TpWaitForIoCompletion(TP_IO *, BOOL cancel)',
+            fn(8, ([io, cancel])=>objects.waitFor(io, cancel))),
         /** VOID TpReleaseIoCompletion(TP_IO *) */
-        TpReleaseIoCompletion: act(4, ([io])=>objects.close(io)),
+        TpReleaseIoCompletion: signed(
+            'VOID TpReleaseIoCompletion(TP_IO *)',
+            act(4, ([io])=>objects.close(io))),
 
         /** NTSTATUS TpCallbackMayRunLong(TP_CALLBACK_INSTANCE *) */
-        TpCallbackMayRunLong: fn(4, ([instance])=>
-            (objects.mayRunLong(instance) ? STATUS.SUCCESS : STATUS_TOO_MANY_THREADS)),
+        TpCallbackMayRunLong: signed(
+            'NTSTATUS TpCallbackMayRunLong(TP_CALLBACK_INSTANCE *)',
+            fn(4, ([instance])=>
+                (objects.mayRunLong(instance) ? STATUS.SUCCESS : STATUS_TOO_MANY_THREADS))),
         /** VOID TpCallbackReleaseSemaphoreOnCompletion(TP_CALLBACK_INSTANCE *, HANDLE, DWORD) */
-        TpCallbackReleaseSemaphoreOnCompletion: act(12, ([instance, semaphore, count])=>
-            onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0, 0])),
+        TpCallbackReleaseSemaphoreOnCompletion: signed(
+            'VOID TpCallbackReleaseSemaphoreOnCompletion(TP_CALLBACK_INSTANCE *, '
+                + 'HANDLE, DWORD)',
+            act(12, ([instance, semaphore, count])=>
+                onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0, 0]))),
         /** VOID TpCallbackSetEventOnCompletion(TP_CALLBACK_INSTANCE *, HANDLE) */
-        TpCallbackSetEventOnCompletion: act(8, ([instance, event])=>
-            onCompletion(instance, 'SetEvent', [event >>> 0])),
+        TpCallbackSetEventOnCompletion: signed(
+            'VOID TpCallbackSetEventOnCompletion(TP_CALLBACK_INSTANCE *, '
+                + 'HANDLE)',
+            act(8, ([instance, event])=>
+                onCompletion(instance, 'SetEvent', [event >>> 0]))),
         /** VOID TpCallbackReleaseMutexOnCompletion(TP_CALLBACK_INSTANCE *, HANDLE) */
-        TpCallbackReleaseMutexOnCompletion: act(8, ([instance, mutex])=>
-            onCompletion(instance, 'ReleaseMutex', [mutex >>> 0])),
+        TpCallbackReleaseMutexOnCompletion: signed(
+            'VOID TpCallbackReleaseMutexOnCompletion(TP_CALLBACK_INSTANCE *, '
+                + 'HANDLE)',
+            act(8, ([instance, mutex])=>
+                onCompletion(instance, 'ReleaseMutex', [mutex >>> 0]))),
         /** VOID TpCallbackLeaveCriticalSectionOnCompletion(TP_CALLBACK_INSTANCE *, RTL_CRITICAL_SECTION *) */
-        TpCallbackLeaveCriticalSectionOnCompletion: act(8, ([instance, section])=>
-            onCompletion(instance, 'LeaveCriticalSection', [section >>> 0])),
+        TpCallbackLeaveCriticalSectionOnCompletion: signed(
+            'VOID TpCallbackLeaveCriticalSectionOnCompletion(TP_CALLBACK_INSTANCE *, '
+                + 'RTL_CRITICAL_SECTION *)',
+            act(8, ([instance, section])=>
+                onCompletion(instance, 'LeaveCriticalSection', [section >>> 0]))),
         /** VOID TpCallbackUnloadDllOnCompletion(TP_CALLBACK_INSTANCE *, HMODULE) */
-        TpCallbackUnloadDllOnCompletion: act(8, ([instance, module])=>
-            onCompletion(instance, 'FreeLibrary', [module >>> 0])),
+        TpCallbackUnloadDllOnCompletion: signed(
+            'VOID TpCallbackUnloadDllOnCompletion(TP_CALLBACK_INSTANCE *, '
+                + 'HMODULE)',
+            act(8, ([instance, module])=>
+                onCompletion(instance, 'FreeLibrary', [module >>> 0]))),
         /** VOID TpDisassociateCallback(TP_CALLBACK_INSTANCE *) */
-        TpDisassociateCallback: act(4, ([instance])=>objects.disassociate(instance)),
+        TpDisassociateCallback: signed(
+            'VOID TpDisassociateCallback(TP_CALLBACK_INSTANCE *)',
+            act(4, ([instance])=>objects.disassociate(instance))),
     };
 
     /**
@@ -230,38 +318,32 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
 
     return {
         ...tp,
-        /** NTSTATUS RtlQueueWorkItem(PRTL_WORK_ITEM_ROUTINE, PVOID Context, ULONG Flags) */
         RtlQueueWorkItem: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlQueueWorkItem(PRTL_WORK_ITEM_ROUTINE, PVOID Context, ULONG Flags)',
             handler: (/** @type {number[]} */ args)=>call('QueueUserWorkItem', args),
         },
 
-        /**
-         * NTSTATUS RtlRegisterWait(PHANDLE NewWaitObject, HANDLE Object,
-         *     RTL_WAITORTIMERCALLBACKFUNC Callback, PVOID Context, ULONG Milliseconds,
-         *     ULONG Flags)
-         */
         RtlRegisterWait: {
-            argBytes: 24,
+            sig: 'NTSTATUS RtlRegisterWait(PHANDLE NewWaitObject, HANDLE Object, '
+                + 'RTL_WAITORTIMERCALLBACKFUNC Callback, PVOID Context, ULONG Milliseconds, '
+                + 'ULONG Flags)',
             handler: (/** @type {number[]} */ args)=>call('RegisterWaitForSingleObject', args),
         },
 
-        /** NTSTATUS RtlDeregisterWait(HANDLE WaitHandle): no event, returning at once. */
+        /** No event, returning at once. */
         RtlDeregisterWait: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlDeregisterWait(HANDLE WaitHandle)',
             handler: (/** @type {number[]} */ [wait])=>deletions.deregisterWait(wait, 0),
         },
 
-        /** NTSTATUS RtlDeregisterWaitEx(HANDLE WaitHandle, HANDLE CompletionEvent) */
         RtlDeregisterWaitEx: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlDeregisterWaitEx(HANDLE WaitHandle, HANDLE CompletionEvent)',
             handler: (/** @type {number[]} */ [wait, event])=>
                 deletions.deregisterWait(wait, event),
         },
 
-        /** NTSTATUS RtlCreateTimerQueue(PHANDLE NewTimerQueue) */
         RtlCreateTimerQueue: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlCreateTimerQueue(PHANDLE NewTimerQueue)',
             handler: (/** @type {number[]} */ [out])=>{
                 const queue = kernel32.CreateTimerQueue.handler([]) >>> 0;
                 if (queue === 0)
@@ -274,35 +356,31 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         },
 
         /**
-         * NTSTATUS RtlCreateTimer(HANDLE TimerQueue, PHANDLE NewTimer,
-         *     RTL_WAITORTIMERCALLBACKFUNC Callback, PVOID Parameter, DWORD DueTime,
-         *     DWORD Period, ULONG Flags)
-         *
          * CreateTimerQueueTimer's, the queue and the new timer's place the
          * other way round.
          */
         RtlCreateTimer: {
-            argBytes: 28,
+            sig: 'NTSTATUS RtlCreateTimer(HANDLE TimerQueue, PHANDLE NewTimer, '
+                + 'RTL_WAITORTIMERCALLBACKFUNC Callback, PVOID Parameter, DWORD DueTime, '
+                + 'DWORD Period, ULONG Flags)',
             handler: (/** @type {number[]} */ [queue, out, ...rest])=>
                 call('CreateTimerQueueTimer', [out, queue, ...rest]),
         },
 
-        /** NTSTATUS RtlUpdateTimer(HANDLE TimerQueue, HANDLE Timer, DWORD DueTime, DWORD Period) */
         RtlUpdateTimer: {
-            argBytes: 16,
+            sig: 'NTSTATUS RtlUpdateTimer(HANDLE TimerQueue, HANDLE Timer, DWORD DueTime, '
+                + 'DWORD Period)',
             handler: (/** @type {number[]} */ args)=>call('ChangeTimerQueueTimer', args),
         },
 
-        /** NTSTATUS RtlDeleteTimer(HANDLE TimerQueue, HANDLE Timer, HANDLE CompletionEvent) */
         RtlDeleteTimer: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlDeleteTimer(HANDLE TimerQueue, HANDLE Timer, HANDLE CompletionEvent)',
             handler: (/** @type {number[]} */ [, timer, event])=>
                 deletions.deleteTimer(timer, event),
         },
 
-        /** NTSTATUS RtlDeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent) */
         RtlDeleteTimerQueueEx: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlDeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent)',
             handler: (/** @type {number[]} */ [queue, event])=>
                 deletions.deleteTimerQueue(queue, event),
         },

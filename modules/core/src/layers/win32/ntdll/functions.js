@@ -180,7 +180,7 @@ const KERNEL32_ALIASES = Object.freeze({
 });
 
 /**
- * @typedef {{ argBytes: number, convention?: string, handler: Function,
+ * @typedef {{ argBytes?: number, sig?: string, convention?: string, handler: Function,
  *     natives?: Record<string, any> }} Entry
  *     `natives`: the native calls ntdll publishes over the state this entry's
  *     own table keeps.
@@ -305,9 +305,9 @@ function createUserInfoFunctions(kernel32, guest){
         return info;
     };
     return {
-        /** BOOLEAN RtlGetUserInfoHeap(HANDLE, ULONG, PVOID, PVOID *UserValue, PULONG UserFlags) */
         RtlGetUserInfoHeap: {
-            argBytes: 20,
+            sig: 'BOOLEAN RtlGetUserInfoHeap(HANDLE, ULONG, PVOID, PVOID *UserValue, '
+                + 'PULONG UserFlags)',
             /** @param {number[]} args */
             handler: ([heap, , block, value, flags])=>{
                 const info = infoOf(heap >>> 0, wholeAddress(block));
@@ -326,9 +326,8 @@ function createUserInfoFunctions(kernel32, guest){
                 return 1;
             },
         },
-        /** BOOLEAN RtlSetUserValueHeap(HANDLE, ULONG, PVOID, PVOID UserValue) */
         RtlSetUserValueHeap: {
-            argBytes: 16,
+            sig: 'BOOLEAN RtlSetUserValueHeap(HANDLE, ULONG, PVOID, PVOID UserValue)',
             /** @param {number[]} args */
             handler: ([heap, , block, value])=>{
                 const info = infoOf(heap >>> 0, wholeAddress(block), true);
@@ -340,9 +339,9 @@ function createUserInfoFunctions(kernel32, guest){
                 return 1;
             },
         },
-        /** BOOLEAN RtlSetUserFlagsHeap(HANDLE, ULONG, PVOID, ULONG FlagsReset, ULONG FlagsSet) */
         RtlSetUserFlagsHeap: {
-            argBytes: 20,
+            sig: 'BOOLEAN RtlSetUserFlagsHeap(HANDLE, ULONG, PVOID, ULONG FlagsReset, '
+                + 'ULONG FlagsSet)',
             /** @param {number[]} args */
             handler: ([heap, , block, reset, set])=>{
                 if (((reset | set) & ~SETTABLE_USER_FLAGS) !== 0)
@@ -501,16 +500,12 @@ export function createNtdllFunctions(host){
         ...alias(kernel32, KERNEL32_ALIASES),
         ...kernel32.HeapCreate && kernel32.HeapDestroy ? {
             /**
-             * PVOID RtlCreateHeap(ULONG Flags, PVOID HeapBase, SIZE_T ReserveSize,
-             *   SIZE_T CommitSize, PVOID Lock, PRTL_HEAP_PARAMETERS Parameters)
-             *
              * HeapCreate's heap, which is what kernel32's is on Windows. A heap
              * laid over memory the caller gives is not made here: NULL.
              */
             RtlCreateHeap: {
-                returns: 'pointer',
-                argBytes: 24,
-                sizes: [2, 3],
+                sig: 'PVOID RtlCreateHeap(ULONG Flags, PVOID HeapBase, SIZE_T ReserveSize, '
+                    + 'SIZE_T CommitSize, PVOID Lock, PRTL_HEAP_PARAMETERS Parameters)',
                 /** @param {number[]} args */
                 handler: ([flags, base, reserve, commit])=>{
                     if (wholeAddress(base) !== 0)
@@ -523,14 +518,9 @@ export function createNtdllFunctions(host){
                         commit >>> 0, reserve >>> 0]) >>> 0;
                 },
             },
-            /**
-             * PVOID RtlDestroyHeap(PVOID Heap)
-             *
-             * NULL once the heap is gone; the heap itself when it could not be.
-             */
+            /** NULL once the heap is gone; the heap itself when it could not be. */
             RtlDestroyHeap: {
-                returns: 'pointer',
-                argBytes: 4,
+                sig: 'PVOID RtlDestroyHeap(PVOID Heap)',
                 /** @param {number[]} args */
                 handler: ([heap])=>(kernel32.HeapDestroy.handler([heap]) !== 0 ? 0
                     : wholeAddress(heap)),
@@ -779,8 +769,6 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * NTSTATUS LdrUnloadDll(PVOID BaseAddress)
-         *
          * FreeLibrary underneath, as a status. Its presence is what a program
          * built with the Microsoft Layer for Unicode asks to tell NT from
          * Windows 9x: without it the program loads unicows.dll, whose NT
@@ -789,7 +777,7 @@ export function createNtdllFunctions(host){
         ...(kernel32.FreeLibrary
             ? {
                 LdrUnloadDll: {
-                    argBytes: 4,
+                    sig: 'NTSTATUS LdrUnloadDll(PVOID BaseAddress)',
                     /** @param {number[]} args */
                     handler: ([module])=>(kernel32.FreeLibrary.handler([module]) !== 0
                         ? STATUS.SUCCESS : STATUS.DLL_NOT_FOUND),
@@ -798,15 +786,13 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * NTSTATUS NtQuerySystemTime(PLARGE_INTEGER SystemTime)
-         *
          * GetSystemTimeAsFileTime's clock, as a status: no place to put it is
          * an access violation.
          */
         ...(kernel32.GetSystemTimeAsFileTime
             ? {
                 NtQuerySystemTime: {
-                    argBytes: 4,
+                    sig: 'NTSTATUS NtQuerySystemTime(PLARGE_INTEGER SystemTime)',
                     /** @param {number[]} args */
                     handler: ([out])=>{
                         if (wholeAddress(out) === 0)
@@ -821,9 +807,6 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * NTSTATUS NtQueryDefaultLocale(BOOLEAN UserProfile, PLCID DefaultLocaleId)
-         * NTSTATUS NtSetDefaultLocale(BOOLEAN UserProfile, LCID DefaultLocaleId)
-         *
          * The user's or the system's default locale, as GetUserDefaultLCID and
          * GetSystemDefaultLCID answer them. The flag is a BOOLEAN, its low
          * byte: a caller that leaves garbage above it still asks for the
@@ -833,7 +816,8 @@ export function createNtdllFunctions(host){
         ...(kernel32.GetUserDefaultLCID && kernel32.GetSystemDefaultLCID
             ? {
                 NtQueryDefaultLocale: {
-                    argBytes: 8,
+                    sig: 'NTSTATUS NtQueryDefaultLocale(BOOLEAN UserProfile, '
+                        + 'PLCID DefaultLocaleId)',
                     /** @param {number[]} args */
                     handler: ([user, out])=>{
                         const lcid = ((user & 0xff) !== 0 ? kernel32.GetUserDefaultLCID
@@ -843,7 +827,7 @@ export function createNtdllFunctions(host){
                     },
                 },
                 NtSetDefaultLocale: {
-                    argBytes: 8,
+                    sig: 'NTSTATUS NtSetDefaultLocale(BOOLEAN UserProfile, LCID DefaultLocaleId)',
                     /** @param {number[]} args */
                     handler: ([user, lcid])=>{
                         const which = (user & 0xff) !== 0 ? 'user' : 'system';
@@ -862,8 +846,6 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * NTSTATUS NtUnloadKey(POBJECT_ATTRIBUTES TargetKey)
-         *
          * A hive RegLoadKey mounted, named the native way --
          * \REGISTRY\Machine\<key> or \REGISTRY\User\<key> -- unloaded
          * through the same table: a key that is no loaded hive is refused,
@@ -872,7 +854,7 @@ export function createNtdllFunctions(host){
         ...(host.advapi32?.[UNLOAD_KEY]
             ? {
                 NtUnloadKey: {
-                    argBytes: 4,
+                    sig: 'NTSTATUS NtUnloadKey(POBJECT_ATTRIBUTES TargetKey)',
                     /** @param {number[]} args */
                     handler: ([attributes])=>{
                         const name = wholeAddress(attributes) === 0 ? 0
@@ -902,13 +884,11 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * NTSTATUS NtShutdownSystem(SHUTDOWN_ACTION Action)
-         *
          * No machine to stop or restart: not implemented, as advapi32's
          * InitiateSystemShutdown answers.
          */
         NtShutdownSystem: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtShutdownSystem(SHUTDOWN_ACTION Action)',
             handler: ()=>{
                 host.divergence?.('NtShutdownSystem', 'there is no machine to restart');
                 return STATUS.NOT_IMPLEMENTED;
@@ -916,8 +896,6 @@ export function createNtdllFunctions(host){
         },
 
         /**
-         * NTSTATUS NtClose(HANDLE Handle)
-         *
          * kernel32's, which CloseHandle answers from: one handle table, so
          * whatever the handle names it closes the same way. A registry key
          * is the registry's own.
@@ -925,7 +903,7 @@ export function createNtdllFunctions(host){
         ...(natives.NtClose
             ? {
                 NtClose: {
-                    argBytes: 4,
+                    sig: 'NTSTATUS NtClose(HANDLE Handle)',
                     /** @param {number[]} args */
                     handler: ([handle])=>registry?.close(handle >>> 0)
                         ?? natives.NtClose.handler([handle]),
@@ -934,13 +912,11 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * ULONG RtlNtStatusToDosError(NTSTATUS Status)
-         *
          * The one bridge between the two error domains, and the reason a program
          * can call an Nt entry point and still report through GetLastError.
          */
         RtlNtStatusToDosError: {
-            argBytes: 4,
+            sig: 'ULONG RtlNtStatusToDosError(NTSTATUS Status)',
             /** @param {number[]} args */
             handler: ([status])=>{
                 // The status is kept in the thread's block as it is turned
@@ -954,9 +930,9 @@ export function createNtdllFunctions(host){
             },
         },
 
-        /** NTSTATUS RtlGetLastNtStatus(void): the status the last error was made from. */
+        /** The status the last error was made from. */
         RtlGetLastNtStatus: {
-            argBytes: 0,
+            sig: 'NTSTATUS RtlGetLastNtStatus(void)',
             handler: ()=>{
                 const teb = host.teb();
                 return teb === 0 ? 0 : guest.u32(teb + lastStatusOffset);
@@ -964,13 +940,11 @@ export function createNtdllFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlFormatCurrentUserKeyPath(PUNICODE_STRING CurrentUserKeyPath)
-         *
          * \REGISTRY\USER\ and the user's SID, in a buffer of the process
          * heap that RtlFreeUnicodeString gives back.
          */
         RtlFormatCurrentUserKeyPath: {
-            argBytes: 4,
+            sig: 'NTSTATUS RtlFormatCurrentUserKeyPath(PUNICODE_STRING CurrentUserKeyPath)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const text = `\\REGISTRY\\USER\\${USER_SID_TEXT}`;
@@ -989,9 +963,6 @@ export function createNtdllFunctions(host){
         },
 
         /**
-         * NTSTATUS NtOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess,
-         *     POBJECT_ATTRIBUTES ObjectAttributes, ULONG OpenOptions)
-         *
          * NtOpenKey with the open options Windows 7 added: backup-restore
          * and opening a link itself change nothing for a key here; any other
          * bit is STATUS_INVALID_PARAMETER.
@@ -999,7 +970,8 @@ export function createNtdllFunctions(host){
         ...(registry?.entries?.NtOpenKey
             ? {
                 NtOpenKeyEx: {
-                    argBytes: 16,
+                    sig: 'NTSTATUS NtOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, '
+                        + 'POBJECT_ATTRIBUTES ObjectAttributes, ULONG OpenOptions)',
                     /** @param {number[]} args */
                     handler: ([out, access, attributes, options])=>(
                         ((options >>> 0) & ~OPEN_KEY_OPTIONS) !== 0 ? STATUS.INVALID_PARAMETER
@@ -1009,14 +981,11 @@ export function createNtdllFunctions(host){
             : {}),
 
         /**
-         * PIMAGE_NT_HEADERS RtlImageNtHeader(PVOID BaseOfImage)
-         *
          * The headers an image's DOS stub points at, when the stub is one and
          * they carry the PE signature; NULL for anything else.
          */
         RtlImageNtHeader: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PIMAGE_NT_HEADERS RtlImageNtHeader(PVOID BaseOfImage)',
             /** @param {number[]} args */
             handler: ([base])=>{
                 const at = wholeAddress(base);
@@ -1033,10 +1002,9 @@ export function createNtdllFunctions(host){
             },
         },
 
-        /** PPEB RtlGetCurrentPeb(void): where the running thread's block says it is. */
+        /** Where the running thread's block says it is. */
         RtlGetCurrentPeb: {
-            returns: 'pointer',
-            argBytes: 0,
+            sig: 'PPEB RtlGetCurrentPeb(void)',
             handler: ()=>{
                 const teb = host.teb();
                 if (teb === 0)
@@ -1048,70 +1016,56 @@ export function createNtdllFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlWalkHeap(HANDLE HeapHandle, PVOID Entry)
-         *
          * kernel32's HeapWalk is this walk on Windows, answered here as a
          * status: its end is STATUS_NO_MORE_ENTRIES, which a caller's
          * `while (!RtlWalkHeap(...))` stops on. HeapWalk hands out no entries
          * here, so the two structures' different layouts never show.
          */
         RtlWalkHeap: {
-            argBytes: 8,
+            sig: 'NTSTATUS RtlWalkHeap(HANDLE HeapHandle, PVOID Entry)',
             /** @param {number[]} args */
             handler: ([heap, entry])=>
                 (kernel32.HeapWalk.handler([heap, entry]) !== 0 ? 0 : STATUS.NO_MORE_ENTRIES),
         },
 
         /**
-         * VOID RtlZeroMemory(VOID UNALIGNED *Destination, SIZE_T Length)
-         *
          * The memory trio are the C runtime's functions with the arguments in a
          * different order, and they call it rather than repeating it. The order
          * is the whole difference and it is where the mistakes are: the fill
          * value comes last here and second there.
          */
         RtlZeroMemory: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'VOID RtlZeroMemory(VOID UNALIGNED *Destination, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([destination, length])=>crt.memset.handler([destination, 0, length]),
         },
 
-        /** VOID RtlFillMemory(VOID UNALIGNED *Destination, SIZE_T Length, UCHAR Fill) */
         RtlFillMemory: {
-            argBytes: 12,
-            sizes: [1],
+            sig: 'VOID RtlFillMemory(VOID UNALIGNED *Destination, SIZE_T Length, UCHAR Fill)',
             /** @param {number[]} args */
             handler: ([destination, length, fill])=>
                 crt.memset.handler([destination, fill, length]),
         },
 
         /**
-         * VOID RtlMoveMemory(VOID UNALIGNED *Destination,
-         *                    const VOID UNALIGNED *Source, SIZE_T Length)
-         *
          * Named for what it promises: the regions may overlap, and memmove is the
          * function that already honours that.
          */
         RtlMoveMemory: {
-            argBytes: 12,
-            sizes: [2],
+            sig: 'VOID RtlMoveMemory(VOID UNALIGNED *Destination, const VOID UNALIGNED *Source, '
+                + 'SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([destination, source, length])=>
                 crt.memmove.handler([destination, source, length]),
         },
 
         /**
-         * SIZE_T RtlCompareMemory(const VOID *Source1, const VOID *Source2,
-         *                         SIZE_T Length)
-         *
          * Answers how many leading bytes matched, not an ordering. Code that
          * treats this as memcmp reads a complete match as "greater than", and
          * every equality test it makes comes out backwards.
          */
         RtlCompareMemory: {
-            argBytes: 12,
-            sizes: [2],
+            sig: 'SIZE_T RtlCompareMemory(const VOID *Source1, const VOID *Source2, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([left, right, length])=>{
                 const total = length >>> 0;
@@ -1127,14 +1081,11 @@ export function createNtdllFunctions(host){
         },
 
         /**
-         * SIZE_T RtlCompareMemoryUlong(PVOID Source, SIZE_T Length, ULONG Pattern)
-         *
          * How many bytes, in whole ULONGs from the start, hold the pattern; a
          * length past the last whole ULONG is not looked at.
          */
         RtlCompareMemoryUlong: {
-            argBytes: 12,
-            sizes: [1],
+            sig: 'SIZE_T RtlCompareMemoryUlong(PVOID Source, SIZE_T Length, ULONG Pattern)',
             /** @param {number[]} args */
             handler: ([source, length, pattern])=>{
                 const words = (length >>> 0) >>> 2;
@@ -1148,10 +1099,8 @@ export function createNtdllFunctions(host){
             },
         },
 
-        /** VOID RtlFillMemoryUlong(PVOID Destination, SIZE_T Length, ULONG Pattern) */
         RtlFillMemoryUlong: {
-            argBytes: 12,
-            sizes: [1],
+            sig: 'VOID RtlFillMemoryUlong(PVOID Destination, SIZE_T Length, ULONG Pattern)',
             /** @param {number[]} args */
             handler: ([destination, length, pattern])=>{
                 fillPattern(destination, (length & ~3) >>> 0, [pattern]);
@@ -1159,10 +1108,8 @@ export function createNtdllFunctions(host){
             },
         },
 
-        /** VOID RtlFillMemoryUlonglong(PVOID Destination, SIZE_T Length, ULONGLONG Pattern) */
         RtlFillMemoryUlonglong: {
-            argBytes: 16,
-            quadwords: [2],
+            sig: 'VOID RtlFillMemoryUlonglong(PVOID Destination, SIZE_T Length, ULONGLONG Pattern)',
             /** @param {number[]} args */
             handler: ([destination, length, low, high])=>{
                 fillPattern(destination, (length & ~7) >>> 0, [low, high]);
@@ -1182,7 +1129,9 @@ export function createNtdllFunctions(host){
          * is built on). Any other class takes none and is not asked this way.
          */
         /** @type {any} */ (table).NtQuerySystemInformationEx = {
-            argBytes: 24,
+            sig: 'NTSTATUS NtQuerySystemInformationEx(SYSTEM_INFORMATION_CLASS, '
+                + 'PVOID InputBuffer, ULONG InputLength, PVOID SystemInformation, ULONG Length, '
+                + 'PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([infoClass, input, inputLength, buffer, length, returnLength])=>{
                 if ((infoClass >>> 0) !== SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)

@@ -116,13 +116,9 @@ export function createHttpapiFunctions(host){
     };
 
     return {
-        /**
-         * ULONG HttpInitialize(HTTPAPI_VERSION Version, ULONG Flags, PVOID pReserved)
-         *
-         * The version is two USHORTs passed by value: 1.0 or 2.0.
-         */
+        /** The version is two USHORTs passed by value: 1.0 or 2.0. */
         HttpInitialize: {
-            argBytes: 12,
+            sig: 'ULONG HttpInitialize(HTTPAPI_VERSION Version, ULONG Flags, PVOID pReserved)',
             /** @param {number[]} args */
             handler: ([version, flags, spare])=>{
                 const major = version & 0xffff;
@@ -136,23 +132,18 @@ export function createHttpapiFunctions(host){
             },
         },
 
-        /** ULONG HttpTerminate(ULONG Flags, PVOID pReserved) */
         HttpTerminate: {
-            argBytes: 8,
+            sig: 'ULONG HttpTerminate(ULONG Flags, PVOID pReserved)',
             /** @param {number[]} args */
             handler: ([flags, spare])=>((flags & ~HTTP_INITIALIZE_ALL) !== 0 || flags === 0
                 || spare !== 0 ? ERROR_INVALID_PARAMETER : NO_ERROR),
         },
 
-        /**
-         * ULONG HttpSetServiceConfiguration(HANDLE ServiceHandle,
-         *   HTTP_SERVICE_CONFIG_ID ConfigId, PVOID pConfigInformation,
-         *   ULONG ConfigInformationLength, LPOVERLAPPED pOverlapped)
-         *
-         * A URL reservation made: a prefix already reserved is ERROR_ALREADY_EXISTS.
-         */
+        /** A URL reservation made: a prefix already reserved is ERROR_ALREADY_EXISTS. */
         HttpSetServiceConfiguration: {
-            argBytes: 20,
+            sig: 'ULONG HttpSetServiceConfiguration(HANDLE ServiceHandle, '
+                + 'HTTP_SERVICE_CONFIG_ID ConfigId, PVOID pConfigInformation, '
+                + 'ULONG ConfigInformationLength, LPOVERLAPPED pOverlapped)',
             /** @param {number[]} args */
             handler: ([, id, record, length])=>{
                 if ((id >>> 0) >= CONFIG_IDS || !record || (length >>> 0) === 0)
@@ -179,14 +170,10 @@ export function createHttpapiFunctions(host){
             },
         },
 
-        /**
-         * ULONG HttpDeleteServiceConfiguration(HANDLE, HTTP_SERVICE_CONFIG_ID,
-         *   PVOID pConfigInformation, ULONG ConfigInformationLength, LPOVERLAPPED)
-         *
-         * A URL reservation taken off: one not made is ERROR_FILE_NOT_FOUND.
-         */
+        /** A URL reservation taken off: one not made is ERROR_FILE_NOT_FOUND. */
         HttpDeleteServiceConfiguration: {
-            argBytes: 20,
+            sig: 'ULONG HttpDeleteServiceConfiguration(HANDLE, HTTP_SERVICE_CONFIG_ID, '
+                + 'PVOID pConfigInformation, ULONG ConfigInformationLength, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([, id, record, length])=>{
                 if ((id >>> 0) >= CONFIG_IDS || !record || (length >>> 0) === 0)
@@ -215,17 +202,15 @@ export function createHttpapiFunctions(host){
         },
 
         /**
-         * ULONG HttpQueryServiceConfiguration(HANDLE, HTTP_SERVICE_CONFIG_ID,
-         *   PVOID pInput, ULONG InputLength, PVOID pOutput, ULONG OutputLength,
-         *   PULONG pReturnLength, LPOVERLAPPED)
-         *
          * A URL reservation by its prefix (HttpServiceConfigQueryExact) or by
          * its place among them (HttpServiceConfigQueryNext, dwToken), written
          * as an HTTP_SERVICE_CONFIG_URLACL_SET with its two strings after it;
          * a buffer too small is ERROR_INSUFFICIENT_BUFFER with the size wanted.
          */
         HttpQueryServiceConfiguration: {
-            argBytes: 32,
+            sig: 'ULONG HttpQueryServiceConfiguration(HANDLE, HTTP_SERVICE_CONFIG_ID, '
+                + 'PVOID pInput, ULONG InputLength, PVOID pOutput, ULONG OutputLength, '
+                + 'PULONG pReturnLength, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([, id, input, inputLength, output, outputLength, returned])=>{
                 if ((id >>> 0) >= CONFIG_IDS || !input

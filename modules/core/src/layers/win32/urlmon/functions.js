@@ -146,16 +146,14 @@ export function createUrlmonFunctions(host){
 
     return {
         /**
-         * HRESULT CoInternetSetFeatureEnabled(INTERNETFEATURELIST FeatureEntry,
-         *     DWORD dwFlags, BOOL fEnable)
-         *
          * A feature of Internet Explorer's controls turned on or off for the
          * process. One set for a thread, or for a zone's threads, is kept for
          * the whole process (there is one place the controls look), and one
          * asked into the registry is not written there; each is said.
          */
         CoInternetSetFeatureEnabled: {
-            argBytes: 12,
+            sig: 'HRESULT CoInternetSetFeatureEnabled(INTERNETFEATURELIST FeatureEntry, '
+                + 'DWORD dwFlags, BOOL fEnable)',
             /** @param {number[]} args */
             handler: ([feature, flags, enable])=>{
                 if ((feature >>> 0) >= FEATURE_ENTRY_COUNT || (flags >>> 0) === 0
@@ -177,14 +175,13 @@ export function createUrlmonFunctions(host){
         },
 
         /**
-         * HRESULT CoInternetIsFeatureEnabled(INTERNETFEATURELIST FeatureEntry, DWORD dwFlags)
-         *
          * S_OK when on, S_FALSE when off: as the process set it, else as a
          * process that is not Internet Explorer starts, with object caching
          * on and the rest off.
          */
         CoInternetIsFeatureEnabled: {
-            argBytes: 8,
+            sig: 'HRESULT CoInternetIsFeatureEnabled(INTERNETFEATURELIST FeatureEntry, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([feature])=>{
                 if ((feature >>> 0) >= FEATURE_ENTRY_COUNT)
@@ -197,10 +194,6 @@ export function createUrlmonFunctions(host){
         },
 
         /**
-         * HRESULT FindMimeFromData(LPBC pBC, LPCWSTR pwzUrl, LPVOID pBuffer,
-         *     DWORD cbSize, LPCWSTR pwzMimeProposed, DWORD dwMimeFlags,
-         *     LPWSTR *ppwzMimeOut, DWORD dwReserved)
-         *
          * The data's own type when its first bytes name one; else the type
          * the caller proposed; else the one the URL's extension is registered
          * with; else, with data, text or bytes as the data looks. Without
@@ -208,7 +201,9 @@ export function createUrlmonFunctions(host){
          * E_FAIL. The answer is the caller's to free with CoTaskMemFree.
          */
         FindMimeFromData: {
-            argBytes: 32,
+            sig: 'HRESULT FindMimeFromData(LPBC pBC, LPCWSTR pwzUrl, LPVOID pBuffer, '
+                + 'DWORD cbSize, LPCWSTR pwzMimeProposed, DWORD dwMimeFlags, '
+                + 'LPWSTR *ppwzMimeOut, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([, url, buffer, size, proposed, , out])=>{
                 if (wholeAddress(out) === 0 || (wholeAddress(url) === 0
@@ -239,13 +234,11 @@ export function createUrlmonFunctions(host){
         },
 
         /**
-         * HRESULT ObtainUserAgentString(DWORD dwOption, LPSTR pcszUAOut, DWORD *cbSize)
-         *
          * The string and its terminator into the buffer; one too small is
          * E_OUTOFMEMORY with the size it needs written back.
          */
         ObtainUserAgentString: {
-            argBytes: 12,
+            sig: 'HRESULT ObtainUserAgentString(DWORD dwOption, LPSTR pcszUAOut, DWORD *cbSize)',
             /** @param {number[]} args */
             handler: ([, out, size])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(size) === 0)

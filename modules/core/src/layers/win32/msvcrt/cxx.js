@@ -104,30 +104,25 @@ export function createCxxFunctions(host){
          * void _chkesp(void): code in the guest (`CHKESP_CODE`), since a
          * host handler's answer would land in EAX over the checked call's.
          */
-        _chkesp: { code: ()=>CHKESP_CODE },
+        _chkesp: { sig: 'void _chkesp(void)', code: ()=>CHKESP_CODE },
 
         /**
-         * void *__RTCastToVoid(void *object)
-         *
          * `dynamic_cast<void*>` yields the complete object, which is the only
          * way a program can compare two pointers into the same object for
          * identity.
          */
         __RTCastToVoid: {
-            returns: 'pointer',
+            sig: 'void *__RTCastToVoid(void *object)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([object])=>(wholeAddress(object) === 0
                 ? 0
                 : object - i32(locatorOf(object) + LOCATOR.OFFSET)),
         },
 
-        /** void *__RTtypeid(void *object) */
         __RTtypeid: {
-            returns: 'pointer',
+            sig: 'void *__RTtypeid(void *object)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([object])=>(wholeAddress(object) === 0
                 ? 0
@@ -135,16 +130,14 @@ export function createCxxFunctions(host){
         },
 
         /**
-         * void _purecall(void)
-         *
          * A call through a vtable slot that was never overridden, which happens
          * when a constructor or destructor calls a virtual function on a
          * half-built object. There is no return that means anything: the caller
          * would carry on as though the call had succeeded.
          */
         _purecall: {
+            sig: 'void _purecall(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>{
                 host.abort?.('pure virtual function call');
                 return 0;

@@ -54,6 +54,7 @@ import {
 } from '../ddraw/constants.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const HWND = 0x00010044;
 const SCREEN = { width: 16, height: 16, bitsPerPixel: 32, displayWidth: 16, displayHeight: 16 };
@@ -1747,7 +1748,7 @@ test('DirectDrawEnumerate names the primary display driver to its callback, the 
 
         calls.length = 0;
         const ex = libraries.DirectDrawEnumerateExA;
-        assert.equal(ex.argBytes, 12);
+        assert.equal(argBytesOf(ex), 12);
         assert.equal(await ex.handler([0, 0, 0]), DDERR_INVALIDPARAMS);
         assert.equal(await ex.handler([0x1234, 0, ~0]), DDERR_INVALIDPARAMS, 'unknown flags');
         assert.equal(calls.length, 0);

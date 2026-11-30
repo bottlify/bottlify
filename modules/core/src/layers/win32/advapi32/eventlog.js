@@ -30,6 +30,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -840,67 +841,88 @@ export function createEventLogFunctions(host){
     };
 
     return {
-        /** ULONG StopTrace(TRACEHANDLE, LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES) */
-        StopTraceA: controlAs(false, EVENT_TRACE_CONTROL_STOP),
-        StopTraceW: controlAs(true, EVENT_TRACE_CONTROL_STOP),
-        /** ULONG QueryTrace(TRACEHANDLE, LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES) */
-        QueryTraceA: controlAs(false, EVENT_TRACE_CONTROL_QUERY),
-        QueryTraceW: controlAs(true, EVENT_TRACE_CONTROL_QUERY),
-        /** ULONG FlushTrace(TRACEHANDLE, LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES) */
-        FlushTraceA: controlAs(false, EVENT_TRACE_CONTROL_FLUSH),
-        FlushTraceW: controlAs(true, EVENT_TRACE_CONTROL_FLUSH),
-        /** ULONG UpdateTrace(TRACEHANDLE, LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES) */
-        UpdateTraceA: controlAs(false, EVENT_TRACE_CONTROL_UPDATE),
-        UpdateTraceW: controlAs(true, EVENT_TRACE_CONTROL_UPDATE),
-        /** ULONG EnableTrace(ULONG Enable, ULONG EnableFlag, ULONG EnableLevel, LPCGUID, TRACEHANDLE) */
-        EnableTrace: enableTrace(4, 24, { quadwords: [4] }),
-        /**
-         * ULONG EnableTraceEx2(TRACEHANDLE, LPCGUID, ULONG ControlCode, UCHAR Level,
-         *     ULONGLONG MatchAnyKeyword, ULONGLONG MatchAllKeyword, ULONG Timeout,
-         *     PENABLE_TRACE_PARAMETERS)
-         */
-        EnableTraceEx2: enableTrace(0, 44, { quadwords: [0, 5, 7] }),
-        /** TRACEHANDLE OpenTrace(PEVENT_TRACE_LOGFILE Logfile) */
-        OpenTraceA: openTrace,
-        OpenTraceW: openTrace,
-        /** ULONG ProcessTrace(PTRACEHANDLE, ULONG HandleCount, LPFILETIME, LPFILETIME) */
-        ProcessTrace: { argBytes: 16, handler: ()=>ERROR_INVALID_HANDLE },
-        /** ULONG CloseTrace(TRACEHANDLE) */
-        CloseTrace: { argBytes: 8, quadwords: [0], handler: ()=>ERROR_INVALID_HANDLE },
+        StopTraceA: signed(
+            'ULONG StopTrace(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(false, EVENT_TRACE_CONTROL_STOP)),
+        StopTraceW: signed(
+            'ULONG StopTraceW(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(true, EVENT_TRACE_CONTROL_STOP)),
+        QueryTraceA: signed(
+            'ULONG QueryTrace(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(false, EVENT_TRACE_CONTROL_QUERY)),
+        QueryTraceW: signed(
+            'ULONG QueryTraceW(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(true, EVENT_TRACE_CONTROL_QUERY)),
+        FlushTraceA: signed(
+            'ULONG FlushTrace(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(false, EVENT_TRACE_CONTROL_FLUSH)),
+        FlushTraceW: signed(
+            'ULONG FlushTraceW(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(true, EVENT_TRACE_CONTROL_FLUSH)),
+        UpdateTraceA: signed(
+            'ULONG UpdateTrace(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(false, EVENT_TRACE_CONTROL_UPDATE)),
+        UpdateTraceW: signed(
+            'ULONG UpdateTraceW(TRACEHANDLE, LPCTSTR InstanceName, '
+                + 'PEVENT_TRACE_PROPERTIES)',
+            controlAs(true, EVENT_TRACE_CONTROL_UPDATE)),
+        EnableTrace: signed(
+            'ULONG EnableTrace(ULONG Enable, ULONG EnableFlag, '
+                + 'ULONG EnableLevel, LPCGUID, TRACEHANDLE)',
+            enableTrace(4, 24, { quadwords: [4] })),
+        EnableTraceEx2: signed(
+            'ULONG EnableTraceEx2(TRACEHANDLE, LPCGUID, '
+                + 'ULONG ControlCode, UCHAR Level, ULONGLONG MatchAnyKeyword, '
+                + 'ULONGLONG MatchAllKeyword, ULONG Timeout, PENABLE_TRACE_PARAMETERS)',
+            enableTrace(0, 44, { quadwords: [0, 5, 7] })),
+        OpenTraceA: signed('TRACEHANDLE OpenTrace(PEVENT_TRACE_LOGFILE Logfile)', openTrace),
+        OpenTraceW: signed('TRACEHANDLE OpenTraceW(PEVENT_TRACE_LOGFILE Logfile)', openTrace),
+        ProcessTrace: {
+            sig: 'ULONG ProcessTrace(PTRACEHANDLE, ULONG HandleCount, LPFILETIME, '
+                + 'LPFILETIME)',
+            handler: ()=>ERROR_INVALID_HANDLE,
+        },
+        CloseTrace: { sig: 'ULONG CloseTrace(TRACEHANDLE)', handler: ()=>ERROR_INVALID_HANDLE },
 
-        /**
-         * ULONG RegisterTraceGuids(WMIDPREQUEST RequestAddress, PVOID RequestContext,
-         *     LPCGUID ControlGuid, ULONG GuidCount, PTRACE_GUID_REGISTRATION TraceGuidReg,
-         *     LPCTSTR MofImagePath, LPCTSTR MofResourceName, PTRACEHANDLE RegistrationHandle)
-         */
-        RegisterTraceGuidsA: registerTraceGuids,
-        RegisterTraceGuidsW: registerTraceGuids,
-        /** ULONG UnregisterTraceGuids(TRACEHANDLE RegistrationHandle) */
+        RegisterTraceGuidsA: signed(
+            'ULONG RegisterTraceGuids(WMIDPREQUEST RequestAddress, '
+                + 'PVOID RequestContext, LPCGUID ControlGuid, ULONG GuidCount, '
+                + 'PTRACE_GUID_REGISTRATION TraceGuidReg, LPCTSTR MofImagePath, '
+                + 'LPCTSTR MofResourceName, PTRACEHANDLE RegistrationHandle)',
+            registerTraceGuids),
+        RegisterTraceGuidsW: signed(
+            'ULONG RegisterTraceGuidsW(WMIDPREQUEST RequestAddress, '
+                + 'PVOID RequestContext, LPCGUID ControlGuid, ULONG GuidCount, '
+                + 'PTRACE_GUID_REGISTRATION TraceGuidReg, LPCTSTR MofImagePath, '
+                + 'LPCTSTR MofResourceName, PTRACEHANDLE RegistrationHandle)',
+            registerTraceGuids),
         UnregisterTraceGuids: {
-            argBytes: 8,
-            quadwords: [0],
+            sig: 'ULONG UnregisterTraceGuids(TRACEHANDLE RegistrationHandle)',
             /** @param {number[]} args */
             handler: ([low, high])=>((high >>> 0) === 0 && traceRegistrations.delete(low >>> 0)
                 ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER),
         },
         /**
-         * TRACEHANDLE GetTraceLoggerHandle(PVOID Buffer)
-         *
          * Read out of the WNODE_HEADER an enable callback is handed, which no
          * provider here is ever handed: INVALID_HANDLE_VALUE, ERROR_INVALID_HANDLE.
          */
         GetTraceLoggerHandle: {
-            argBytes: 4,
+            sig: 'TRACEHANDLE GetTraceLoggerHandle(PVOID Buffer)',
             handler: ()=>{
                 host.setRegisters?.({ edx: 0xffffffff });
                 host.setLastError(ERROR_INVALID_HANDLE);
                 return -1;
             },
         },
-        /** UCHAR GetTraceEnableLevel(TRACEHANDLE), ULONG GetTraceEnableFlags(TRACEHANDLE) */
         GetTraceEnableLevel: {
-            argBytes: 8,
-            quadwords: [0],
+            sig: 'UCHAR GetTraceEnableLevel(TRACEHANDLE)',
             handler: ()=>{
                 host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
@@ -915,35 +937,28 @@ export function createEventLogFunctions(host){
             },
         },
         /**
-         * ULONG TraceEvent(TRACEHANDLE SessionHandle, PEVENT_TRACE_HEADER EventTrace)
-         *
          * A logger handle is only ever handed to an enabled provider, and none
          * is: whatever handle comes is no session's.
          */
         TraceEvent: {
-            argBytes: 12,
-            quadwords: [0],
+            sig: 'ULONG TraceEvent(TRACEHANDLE SessionHandle, PEVENT_TRACE_HEADER EventTrace)',
             /** @param {number[]} args */
             handler: ([, , header])=>(wholeAddress(header) === 0
                 ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE),
         },
-        /**
-         * ULONG TraceMessage(TRACEHANDLE LoggerHandle, ULONG MessageFlags,
-         *     LPCGUID MessageGuid, USHORT MessageNumber, ...) -- cdecl
-         */
-        TraceMessage: { argBytes: 0, handler: ()=>ERROR_INVALID_HANDLE },
+        /** Cdecl */
+        TraceMessage: {
+            argBytes: 0, handler: ()=>ERROR_INVALID_HANDLE,
+        },
 
         /**
-         * ULONG EventWrite(REGHANDLE RegHandle, PCEVENT_DESCRIPTOR EventDescriptor,
-         *     ULONG UserDataCount, PEVENT_DATA_DESCRIPTOR UserData)
-         *
          * Nothing listens, so an event of a registered provider goes nowhere
          * and is a success; an unregistered handle and a missing descriptor
          * are refused.
          */
         EventWrite: {
-            argBytes: 20,
-            quadwords: [0],
+            sig: 'ULONG EventWrite(REGHANDLE RegHandle, PCEVENT_DESCRIPTOR EventDescriptor, '
+                + 'ULONG UserDataCount, PEVENT_DATA_DESCRIPTOR UserData)',
             /** @param {number[]} args */
             handler: ([low, high, descriptor, count, data])=>{
                 if (!registered(low, high))
@@ -955,13 +970,9 @@ export function createEventLogFunctions(host){
                     ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
             },
         },
-        /**
-         * ULONG EventWriteTransfer(REGHANDLE, PCEVENT_DESCRIPTOR, LPCGUID ActivityId,
-         *     LPCGUID RelatedActivityId, ULONG UserDataCount, PEVENT_DATA_DESCRIPTOR)
-         */
         EventWriteTransfer: {
-            argBytes: 28,
-            quadwords: [0],
+            sig: 'ULONG EventWriteTransfer(REGHANDLE, PCEVENT_DESCRIPTOR, LPCGUID ActivityId, '
+                + 'LPCGUID RelatedActivityId, ULONG UserDataCount, PEVENT_DATA_DESCRIPTOR)',
             /** @param {number[]} args */
             handler: ([low, high, descriptor, , , count, data])=>{
                 if (!registered(low, high))
@@ -973,28 +984,21 @@ export function createEventLogFunctions(host){
                     ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
             },
         },
-        /**
-         * ULONG EventSetInformation(REGHANDLE, EVENT_INFO_CLASS InformationClass,
-         *     PVOID EventInformation, ULONG InformationLength)
-         *
-         * A provider's traits or the binary tracking it asks for: kept nowhere.
-         */
+        /** A provider's traits or the binary tracking it asks for: kept nowhere. */
         EventSetInformation: {
-            argBytes: 20,
-            quadwords: [0],
+            sig: 'ULONG EventSetInformation(REGHANDLE, EVENT_INFO_CLASS InformationClass, '
+                + 'PVOID EventInformation, ULONG InformationLength)',
             /** @param {number[]} args */
             handler: ([low, high])=>(registered(low, high)
                 ? ERROR_SUCCESS : ERROR_INVALID_HANDLE),
         },
         /**
-         * ULONG EventActivityIdControl(ULONG ControlCode, LPGUID ActivityId)
-         *
          * The calling thread's activity id: GET (1), SET (2), CREATE (3, a new
          * one written, the thread's left), GET_SET (4, swapped) and
          * CREATE_SET (5, a new one set, the old one written).
          */
         EventActivityIdControl: {
-            argBytes: 8,
+            sig: 'ULONG EventActivityIdControl(ULONG ControlCode, LPGUID ActivityId)',
             /** @param {number[]} args */
             handler: ([code, pointer])=>{
                 if (wholeAddress(pointer) === 0 || (code >>> 0) < 1 || (code >>> 0) > 5)
@@ -1038,55 +1042,83 @@ export function createEventLogFunctions(host){
             },
         },
 
-        /** HANDLE RegisterEventSource(LPCTSTR lpUNCServerName, LPCTSTR lpSourceName) */
-        RegisterEventSourceA: open(false, true),
-        RegisterEventSourceW: open(true, true),
-        /** HANDLE OpenEventLog(LPCTSTR lpUNCServerName, LPCTSTR lpSourceName) */
-        OpenEventLogA: open(false, false),
-        OpenEventLogW: open(true, false),
-        /** HANDLE OpenBackupEventLog(LPCTSTR lpUNCServerName, LPCTSTR lpFileName) */
-        OpenBackupEventLogA: openBackup(false),
-        OpenBackupEventLogW: openBackup(true),
+        RegisterEventSourceA: signed(
+            'HANDLE RegisterEventSource(LPCTSTR lpUNCServerName, '
+                + 'LPCTSTR lpSourceName)',
+            open(false, true)),
+        RegisterEventSourceW: signed(
+            'HANDLE RegisterEventSourceW(LPCTSTR lpUNCServerName, '
+                + 'LPCTSTR lpSourceName)',
+            open(true, true)),
+        OpenEventLogA: signed(
+            'HANDLE OpenEventLog(LPCTSTR lpUNCServerName, '
+                + 'LPCTSTR lpSourceName)',
+            open(false, false)),
+        OpenEventLogW: signed(
+            'HANDLE OpenEventLogW(LPCTSTR lpUNCServerName, '
+                + 'LPCTSTR lpSourceName)',
+            open(true, false)),
+        OpenBackupEventLogA: signed(
+            'HANDLE OpenBackupEventLog(LPCTSTR lpUNCServerName, '
+                + 'LPCTSTR lpFileName)',
+            openBackup(false)),
+        OpenBackupEventLogW: signed(
+            'HANDLE OpenBackupEventLogW(LPCTSTR lpUNCServerName, '
+                + 'LPCTSTR lpFileName)',
+            openBackup(true)),
 
-        /** BOOL DeregisterEventSource(HANDLE hEventLog) */
         DeregisterEventSource: {
-            argBytes: 4,
+            sig: 'BOOL DeregisterEventSource(HANDLE hEventLog)',
             /** @param {number[]} args */
             handler: ([handle])=>close(handle),
         },
-        /** BOOL CloseEventLog(HANDLE hEventLog) */
         CloseEventLog: {
-            argBytes: 4,
+            sig: 'BOOL CloseEventLog(HANDLE hEventLog)',
             /** @param {number[]} args */
             handler: ([handle])=>close(handle),
         },
 
-        /**
-         * BOOL ReportEvent(HANDLE hEventLog, WORD wType, WORD wCategory, DWORD dwEventID,
-         *   PSID lpUserSid, WORD wNumStrings, DWORD dwDataSize, LPCTSTR *lpStrings,
-         *   LPVOID lpRawData)
-         */
-        ReportEventA: report(false),
-        ReportEventW: report(true),
+        ReportEventA: signed(
+            'BOOL ReportEvent(HANDLE hEventLog, WORD wType, '
+                + 'WORD wCategory, DWORD dwEventID, PSID lpUserSid, WORD wNumStrings, '
+                + 'DWORD dwDataSize, LPCTSTR *lpStrings, LPVOID lpRawData)',
+            report(false)),
+        ReportEventW: signed(
+            'BOOL ReportEventW(HANDLE hEventLog, WORD wType, '
+                + 'WORD wCategory, DWORD dwEventID, PSID lpUserSid, WORD wNumStrings, '
+                + 'DWORD dwDataSize, LPCTSTR *lpStrings, LPVOID lpRawData)',
+            report(true)),
 
-        /**
-         * BOOL ReadEventLog(HANDLE hEventLog, DWORD dwReadFlags, DWORD dwRecordOffset,
-         *   LPVOID lpBuffer, DWORD nNumberOfBytesToRead, DWORD *pnBytesRead,
-         *   DWORD *pnMinNumberOfBytesNeeded)
-         */
-        ReadEventLogA: readLog(false),
-        ReadEventLogW: readLog(true),
+        ReadEventLogA: signed(
+            'BOOL ReadEventLog(HANDLE hEventLog, DWORD dwReadFlags, '
+                + 'DWORD dwRecordOffset, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, '
+                + 'DWORD *pnBytesRead, DWORD *pnMinNumberOfBytesNeeded)',
+            readLog(false)),
+        ReadEventLogW: signed(
+            'BOOL ReadEventLogW(HANDLE hEventLog, DWORD dwReadFlags, '
+                + 'DWORD dwRecordOffset, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, '
+                + 'DWORD *pnBytesRead, DWORD *pnMinNumberOfBytesNeeded)',
+            readLog(true)),
 
-        /** BOOL BackupEventLog(HANDLE hEventLog, LPCTSTR lpBackupFileName) */
-        BackupEventLogA: backupLog(false),
-        BackupEventLogW: backupLog(true),
-        /** BOOL ClearEventLog(HANDLE hEventLog, LPCTSTR lpBackupFileName) */
-        ClearEventLogA: clearLog(false),
-        ClearEventLogW: clearLog(true),
+        BackupEventLogA: signed(
+            'BOOL BackupEventLog(HANDLE hEventLog, '
+                + 'LPCTSTR lpBackupFileName)',
+            backupLog(false)),
+        BackupEventLogW: signed(
+            'BOOL BackupEventLogW(HANDLE hEventLog, '
+                + 'LPCTSTR lpBackupFileName)',
+            backupLog(true)),
+        ClearEventLogA: signed(
+            'BOOL ClearEventLog(HANDLE hEventLog, '
+                + 'LPCTSTR lpBackupFileName)',
+            clearLog(false)),
+        ClearEventLogW: signed(
+            'BOOL ClearEventLogW(HANDLE hEventLog, '
+                + 'LPCTSTR lpBackupFileName)',
+            clearLog(true)),
 
-        /** BOOL GetNumberOfEventLogRecords(HANDLE hEventLog, PDWORD NumberOfRecords) */
         GetNumberOfEventLogRecords: {
-            argBytes: 8,
+            sig: 'BOOL GetNumberOfEventLogRecords(HANDLE hEventLog, PDWORD NumberOfRecords)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1103,9 +1135,8 @@ export function createEventLogFunctions(host){
             },
         },
 
-        /** BOOL GetOldestEventLogRecord(HANDLE hEventLog, PDWORD OldestRecord) */
         GetOldestEventLogRecord: {
-            argBytes: 8,
+            sig: 'BOOL GetOldestEventLogRecord(HANDLE hEventLog, PDWORD OldestRecord)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1122,14 +1153,10 @@ export function createEventLogFunctions(host){
             },
         },
 
-        /**
-         * BOOL GetEventLogInformation(HANDLE hEventLog, DWORD dwInfoLevel,
-         *   LPVOID lpBuffer, DWORD cbBufSize, LPDWORD pcbBytesNeeded)
-         *
-         * EVENTLOG_FULL_INFORMATION: no log here is ever full.
-         */
+        /** EVENTLOG_FULL_INFORMATION: no log here is ever full. */
         GetEventLogInformation: {
-            argBytes: 20,
+            sig: 'BOOL GetEventLogInformation(HANDLE hEventLog, DWORD dwInfoLevel, '
+                + 'LPVOID lpBuffer, DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
             /** @param {number[]} args */
             handler: ([handle, level, buffer, size, needed])=>{
                 if ((level >>> 0) !== EVENTLOG_FULL_INFO)
@@ -1155,32 +1182,35 @@ export function createEventLogFunctions(host){
         },
 
         /**
-         * ULONG StartTrace(PTRACEHANDLE TraceHandle, LPCTSTR InstanceName,
-         *   PEVENT_TRACE_PROPERTIES Properties)
-         *
          * A session by its name: the properties have to be as large as they
          * say and hold the name, offsets past their fixed part, one file
          * mode, a file unless the session is real-time, and the kernel
          * logger's GUID only under its own name.
          */
-        StartTraceA: startTrace(false),
-        StartTraceW: startTrace(true),
-        /**
-         * ULONG ControlTrace(TRACEHANDLE TraceHandle, LPCTSTR InstanceName,
-         *   PEVENT_TRACE_PROPERTIES Properties, ULONG ControlCode)
-         */
-        ControlTraceA: controlTrace(false),
-        ControlTraceW: controlTrace(true),
+        StartTraceA: signed(
+            'ULONG StartTrace(PTRACEHANDLE TraceHandle, '
+                + 'LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES Properties)',
+            startTrace(false)),
+        StartTraceW: signed(
+            'ULONG StartTraceW(PTRACEHANDLE TraceHandle, '
+                + 'LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES Properties)',
+            startTrace(true)),
+        ControlTraceA: signed(
+            'ULONG ControlTrace(TRACEHANDLE TraceHandle, '
+                + 'LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES Properties, ULONG ControlCode)',
+            controlTrace(false)),
+        ControlTraceW: signed(
+            'ULONG ControlTraceW(TRACEHANDLE TraceHandle, '
+                + 'LPCTSTR InstanceName, PEVENT_TRACE_PROPERTIES Properties, ULONG ControlCode)',
+            controlTrace(true)),
 
         /**
-         * ULONG EnumerateTraceGuids(PTRACE_GUID_PROPERTIES *GuidPropertiesArray,
-         *   ULONG PropertyArrayCount, PULONG GuidCount)
-         *
          * The providers registered on the machine: none outside the process
          * names one to a session here, so the count is zero.
          */
         EnumerateTraceGuids: {
-            argBytes: 12,
+            sig: 'ULONG EnumerateTraceGuids(PTRACE_GUID_PROPERTIES *GuidPropertiesArray, '
+                + 'ULONG PropertyArrayCount, PULONG GuidCount)',
             /** @param {number[]} args */
             handler: ([, , count])=>{
                 if (wholeAddress(count) === 0)
@@ -1192,12 +1222,9 @@ export function createEventLogFunctions(host){
             },
         },
 
-        /**
-         * ULONG EventRegister(LPCGUID ProviderId, PENABLECALLBACK, PVOID CallbackContext,
-         *   PREGHANDLE RegHandle)
-         */
         EventRegister: {
-            argBytes: 16,
+            sig: 'ULONG EventRegister(LPCGUID ProviderId, PENABLECALLBACK, '
+                + 'PVOID CallbackContext, PREGHANDLE RegHandle)',
             /** @param {number[]} args */
             handler: ([guid, , , out])=>{
                 if (wholeAddress(guid) === 0 || wholeAddress(out) === 0)
@@ -1211,24 +1238,19 @@ export function createEventLogFunctions(host){
                 return ERROR_SUCCESS;
             },
         },
-        /** ULONG EventUnregister(REGHANDLE RegHandle) */
         EventUnregister: {
-            argBytes: 8,
-            quadwords: [0],
+            sig: 'ULONG EventUnregister(REGHANDLE RegHandle)',
             /** @param {number[]} args */
             handler: ([low, high])=>((high >>> 0) === 0 && providers.delete(low >>> 0)
                 ? ERROR_SUCCESS : ERROR_INVALID_HANDLE),
         },
         /**
-         * ULONG EventWriteString(REGHANDLE RegHandle, UCHAR Level, ULONGLONG Keyword,
-         *   PCWSTR String)
-         *
          * Nothing here traces it, but a handle that was never registered and
          * a missing string are refused.
          */
         EventWriteString: {
-            argBytes: 24,
-            quadwords: [0, 3],
+            sig: 'ULONG EventWriteString(REGHANDLE RegHandle, UCHAR Level, ULONGLONG Keyword, '
+                + 'PCWSTR String)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [low, high, , , , text])=>{
                 if ((high >>> 0) !== 0 || !providers.has(low >>> 0))

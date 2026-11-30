@@ -27,12 +27,14 @@
  * the same whether the tree it was built from leaned left or right.
  */
 
-import { canonicalGuid, formatGuid, GUID_NULL, GUID_SIZE, guidBytes } from '../../../system/guid.js';
+import { canonicalGuid, formatGuid, GUID_NULL, GUID_SIZE,
+    guidBytes } from '../../../system/guid.js';
 import { HKEY_CLASSES_ROOT } from '../advapi32/registry.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { foldName, sameName, upcaseUnit } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -3876,199 +3878,240 @@ export function createMonikerFunctions(env){
 
     return {
         /** HRESULT CreateBindCtx(DWORD reserved, LPBC *ppbc) */
-        CreateBindCtx: entry(8, async([reserved, out])=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            if (reserved !== 0)
-            {
-                return E_INVALIDARG;
-            }
-            const context = await makeBindContext();
-            guest.setPtr(out, context);
-            return context === 0 ? E_OUTOFMEMORY : S_OK;
-        }),
+        CreateBindCtx: signed(
+            'HRESULT CreateBindCtx(DWORD reserved, LPBC *ppbc)',
+            entry(8, async([reserved, out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                if (reserved !== 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const context = await makeBindContext();
+                guest.setPtr(out, context);
+                return context === 0 ? E_OUTOFMEMORY : S_OK;
+            })),
 
         /** HRESULT CreateItemMoniker(LPCOLESTR lpszDelim, LPCOLESTR lpszItem, LPMONIKER *ppmk) */
-        CreateItemMoniker: entry(12, ([delimiter, item, out], thread)=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return answerMoniker(newState('item', { delimiter: oleString(delimiter),
-                name: oleString(item) ?? '' }), out, thread);
-        }),
+        CreateItemMoniker: signed(
+            'HRESULT CreateItemMoniker(LPCOLESTR lpszDelim, '
+                + 'LPCOLESTR lpszItem, LPMONIKER *ppmk)',
+            entry(12, ([delimiter, item, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return answerMoniker(newState('item', { delimiter: oleString(delimiter),
+                    name: oleString(item) ?? '' }), out, thread);
+            })),
 
         /** HRESULT CreateFileMoniker(LPCOLESTR lpszPathName, LPMONIKER *ppmk) */
-        CreateFileMoniker: entry(8, ([pathAt, out], thread)=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            const path = oleString(pathAt);
-            if (path === null)
-            {
-                return MK_E_SYNTAX;
-            }
-            guest.setPtr(out, 0);
-            return answerMoniker(newState('file', { path: normalisePath(path) }), out, thread);
-        }),
+        CreateFileMoniker: signed(
+            'HRESULT CreateFileMoniker(LPCOLESTR lpszPathName, '
+                + 'LPMONIKER *ppmk)',
+            entry(8, ([pathAt, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                const path = oleString(pathAt);
+                if (path === null)
+                {
+                    return MK_E_SYNTAX;
+                }
+                guest.setPtr(out, 0);
+                return answerMoniker(newState('file', { path: normalisePath(path) }), out, thread);
+            })),
 
         /** HRESULT CreateClassMoniker(REFCLSID rclsid, LPMONIKER *ppmk) */
-        CreateClassMoniker: entry(8, ([clsidAt, out], thread)=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            guest.setPtr(out, 0);
-            if (clsidAt === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return answerMoniker(newState('class', { clsid: guest.guid(clsidAt) }), out, thread);
-        }),
+        CreateClassMoniker: signed(
+            'HRESULT CreateClassMoniker(REFCLSID rclsid, '
+                + 'LPMONIKER *ppmk)',
+            entry(8, ([clsidAt, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                guest.setPtr(out, 0);
+                if (clsidAt === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return answerMoniker(newState('class', { clsid: guest.guid(clsidAt) }), out,
+                    thread);
+            })),
 
         /** HRESULT CreatePointerMoniker(LPUNKNOWN punk, LPMONIKER *ppmk) */
-        CreatePointerMoniker: entry(8, async([unknown, out], thread)=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            if (unknown !== 0)
-            {
-                await addRef(unknown, thread);
-            }
-            return answerMoniker(newState('pointer', { target: unknown }), out, thread);
-        }),
+        CreatePointerMoniker: signed(
+            'HRESULT CreatePointerMoniker(LPUNKNOWN punk, '
+                + 'LPMONIKER *ppmk)',
+            entry(8, async([unknown, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                if (unknown !== 0)
+                {
+                    await addRef(unknown, thread);
+                }
+                return answerMoniker(newState('pointer', { target: unknown }), out, thread);
+            })),
 
         /**
          * HRESULT CreateObjrefMoniker(LPUNKNOWN punk, LPMONIKER *ppmk)
          *
          * A pointer moniker that marshals its object rather than itself.
          */
-        CreateObjrefMoniker: entry(8, async([unknown, out], thread)=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            if (unknown !== 0)
-            {
-                await addRef(unknown, thread);
-            }
-            return answerMoniker(newState('pointer', { target: unknown, objref: true }), out,
-                thread);
-        }),
+        CreateObjrefMoniker: signed(
+            'HRESULT CreateObjrefMoniker(LPUNKNOWN punk, '
+                + 'LPMONIKER *ppmk)',
+            entry(8, async([unknown, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                if (unknown !== 0)
+                {
+                    await addRef(unknown, thread);
+                }
+                return answerMoniker(newState('pointer', { target: unknown, objref: true }), out,
+                    thread);
+            })),
 
         /** HRESULT CreateAntiMoniker(LPMONIKER *ppmk) */
-        CreateAntiMoniker: entry(4, ([out], thread)=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            return answerMoniker(newState('anti', { count: 1 }), out, thread);
-        }),
+        CreateAntiMoniker: signed(
+            'HRESULT CreateAntiMoniker(LPMONIKER *ppmk)',
+            entry(4, ([out], thread)=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                return answerMoniker(newState('anti', { count: 1 }), out, thread);
+            })),
 
         /**
          * HRESULT CreateGenericComposite(LPMONIKER pmkFirst, LPMONIKER pmkRest,
          *                                LPMONIKER *ppmkComposite)
          */
-        CreateGenericComposite: entry(12, async([left, right, out], thread)=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            guest.setPtr(out, 0);
-            const made = await compose(left, right, thread);
-            guest.setPtr(out, made.value);
-            return made.hr;
-        }),
+        CreateGenericComposite: signed(
+            'HRESULT CreateGenericComposite(LPMONIKER pmkFirst, '
+                + 'LPMONIKER pmkRest, LPMONIKER *ppmkComposite)',
+            entry(12, async([left, right, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                guest.setPtr(out, 0);
+                const made = await compose(left, right, thread);
+                guest.setPtr(out, made.value);
+                return made.hr;
+            })),
 
         /**
          * HRESULT MkParseDisplayName(LPBC pbc, LPCOLESTR szUserName, ULONG *pchEaten,
          *                            LPMONIKER *ppmk)
          */
-        MkParseDisplayName: entry(16, ([context, name, eaten, out], thread)=>
-            parseName(context, name, eaten, out, thread)),
+        MkParseDisplayName: signed(
+            'HRESULT MkParseDisplayName(LPBC pbc, '
+                + 'LPCOLESTR szUserName, ULONG *pchEaten, LPMONIKER *ppmk)',
+            entry(16, ([context, name, eaten, out], thread)=>
+                parseName(context, name, eaten, out, thread))),
 
         /** HRESULT BindMoniker(LPMONIKER pmk, DWORD grfOpt, REFIID iidResult, LPVOID *ppvResult) */
-        BindMoniker: entry(16, async([moniker, options, iid, out], thread)=>{
-            if (moniker === 0 || out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            if (options !== 0)
-            {
-                return E_INVALIDARG;
-            }
-            const context = await makeBindContext();
-            if (context === 0)
-            {
-                return E_OUTOFMEMORY;
-            }
-            const hr = await call(moniker, SLOT.BIND_TO_OBJECT, [context, 0, iid, out], thread);
-            await release(context, thread);
-            return hr;
-        }),
+        BindMoniker: signed(
+            'HRESULT BindMoniker(LPMONIKER pmk, DWORD grfOpt, '
+                + 'REFIID iidResult, LPVOID *ppvResult)',
+            entry(16, async([moniker, options, iid, out], thread)=>{
+                if (moniker === 0 || out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                if (options !== 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const context = await makeBindContext();
+                if (context === 0)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                const hr = await call(moniker, SLOT.BIND_TO_OBJECT, [context, 0, iid, out], thread);
+                await release(context, thread);
+                return hr;
+            })),
 
         /**
          * HRESULT MonikerCommonPrefixWith(LPMONIKER pmkThis, LPMONIKER pmkOther,
          *                                 LPMONIKER *ppmkCommon)
          */
-        MonikerCommonPrefixWith: entry(12, async([mine, theirs, out], thread)=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            const prefix = await commonPrefix(mine, theirs, thread);
-            guest.setPtr(out, prefix.value);
-            return prefix.hr;
-        }),
+        MonikerCommonPrefixWith: signed(
+            'HRESULT MonikerCommonPrefixWith(LPMONIKER pmkThis, '
+                + 'LPMONIKER pmkOther, LPMONIKER *ppmkCommon)',
+            entry(12, async([mine, theirs, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                const prefix = await commonPrefix(mine, theirs, thread);
+                guest.setPtr(out, prefix.value);
+                return prefix.hr;
+            })),
 
         /**
          * HRESULT MonikerRelativePathTo(LPMONIKER pmkSrc, LPMONIKER pmkDest,
          *                               LPMONIKER *ppmkRelPath, BOOL dwReserved)
          */
-        MonikerRelativePathTo: entry(16, async([from, to, out], thread)=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            if (from === 0 || to === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const relative = await relativePath(from, to, thread, false);
-            guest.setPtr(out, relative.value);
-            return relative.hr;
-        }),
+        MonikerRelativePathTo: signed(
+            'HRESULT MonikerRelativePathTo(LPMONIKER pmkSrc, '
+                + 'LPMONIKER pmkDest, LPMONIKER *ppmkRelPath, BOOL dwReserved)',
+            entry(16, async([from, to, out], thread)=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                if (from === 0 || to === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const relative = await relativePath(from, to, thread, false);
+                guest.setPtr(out, relative.value);
+                return relative.hr;
+            })),
 
         /** HRESULT GetClassFile(LPCOLESTR szFilename, CLSID *pclsid) */
-        GetClassFile: entry(8, async([pathAt, out])=>{
-            const path = oleString(pathAt);
-            if (path === null || out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const { hr, clsid } = await classOfFile(path);
-            if (hr >= 0)
-            {
-                guest.setBytes(out, guidBytes(clsid));
-            }
-            return hr;
-        }),
+        GetClassFile: signed(
+            'HRESULT GetClassFile(LPCOLESTR szFilename, CLSID *pclsid)',
+            entry(8, async([pathAt, out])=>{
+                const path = oleString(pathAt);
+                if (path === null || out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const { hr, clsid } = await classOfFile(path);
+                if (hr >= 0)
+                {
+                    guest.setBytes(out, guidBytes(clsid));
+                }
+                return hr;
+            })),
 
         /**
          * HRESULT CoGetInstanceFromFile(COSERVERINFO *pServerInfo, CLSID *pClsid,
          *     IUnknown *punkOuter, DWORD dwClsCtx, DWORD grfMode, OLECHAR *pwszName,
          *     DWORD dwCount, MULTI_QI *pResults)
          */
-        CoGetInstanceFromFile: entry(32, instanceFromFile),
+        CoGetInstanceFromFile: signed(
+            'HRESULT CoGetInstanceFromFile(COSERVERINFO *pServerInfo, '
+                + 'CLSID *pClsid, IUnknown *punkOuter, DWORD dwClsCtx, DWORD grfMode, '
+                + 'OLECHAR *pwszName, DWORD dwCount, MULTI_QI *pResults)',
+            entry(32, instanceFromFile)),
     };
 }

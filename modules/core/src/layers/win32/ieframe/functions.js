@@ -34,7 +34,7 @@ export function createIeframe(host){
     host.registry.registerClass(CLSID_WEB_BROWSER, ()=>browsers.definition(false));
     host.registry.registerClass(CLSID_WEB_BROWSER_V1, ()=>browsers.definition(true));
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const functions = {
         // The count of browser sessions IE keeps for the process, one for each
         // control with a site: the shell asks it whether a browser is still

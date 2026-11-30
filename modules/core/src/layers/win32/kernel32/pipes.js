@@ -51,6 +51,7 @@ import { allows, mappedAccess } from './access.js';
 import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { foldName } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -2949,25 +2950,27 @@ export function createNamedPipes(host){
          *   DWORD nDefaultTimeOut, LPSECURITY_ATTRIBUTES lpSecurityAttributes), and W
          */
         CreateNamedPipeA: {
-            argBytes: 32,
+            sig: 'HANDLE CreateNamedPipeA(LPCSTR lpName, DWORD dwOpenMode, DWORD dwPipeMode, '
+                + 'DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize, '
+                + 'DWORD nDefaultTimeOut, LPSECURITY_ATTRIBUTES lpSecurityAttributes)',
             /** @param {number[]} args */
             handler: ([name, ...rest])=>createPipe(nameAt(name, false), rest),
         },
         CreateNamedPipeW: {
-            argBytes: 32,
+            sig: 'HANDLE CreateNamedPipeW(LPCSTR lpName, DWORD dwOpenMode, DWORD dwPipeMode, '
+                + 'DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize, '
+                + 'DWORD nDefaultTimeOut, LPSECURITY_ATTRIBUTES lpSecurityAttributes)',
             /** @param {number[]} args */
             handler: ([name, ...rest])=>createPipe(nameAt(name, true), rest),
         },
 
         /**
-         * BOOL ConnectNamedPipe(HANDLE hNamedPipe, LPOVERLAPPED lpOverlapped)
-         *
          * A client that came first is ERROR_PIPE_CONNECTED, which is a good
          * connection; one that came and went is ERROR_NO_DATA. Otherwise the
          * instance listens and the call waits, parked or overlapped.
          */
         ConnectNamedPipe: {
-            argBytes: 8,
+            sig: 'BOOL ConnectNamedPipe(HANDLE hNamedPipe, LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: ([handle, overlapped])=>{
                 const end = endOf(handle);
@@ -2998,14 +3001,12 @@ export function createNamedPipes(host){
         },
 
         /**
-         * BOOL DisconnectNamedPipe(HANDLE hNamedPipe)
-         *
          * The server's: the client is cut off -- its handle stays, and every
          * call on it says the pipe is not connected -- what was unread either
          * way is dropped, and the instance may be connected again.
          */
         DisconnectNamedPipe: {
-            argBytes: 4,
+            sig: 'BOOL DisconnectNamedPipe(HANDLE hNamedPipe)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const end = endOf(handle);
@@ -3026,17 +3027,24 @@ export function createNamedPipes(host){
          * BOOL CallNamedPipeA(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize,
          *   LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut), and W
          */
-        CallNamedPipeA: callNamedPipe(false),
-        CallNamedPipeW: callNamedPipe(true),
+        CallNamedPipeA: signed(
+            'BOOL CallNamedPipeA(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize, '
+                + 'LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut)',
+            callNamedPipe(false)),
+        CallNamedPipeW: signed(
+            'BOOL CallNamedPipeW(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize, '
+                + 'LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut)',
+            callNamedPipe(true)),
 
         /** BOOL WaitNamedPipeA(LPCSTR lpNamedPipeName, DWORD nTimeOut), and W */
-        WaitNamedPipeA: waitNamedPipe(false),
-        WaitNamedPipeW: waitNamedPipe(true),
+        WaitNamedPipeA: signed(
+            'BOOL WaitNamedPipeA(LPCSTR lpNamedPipeName, DWORD nTimeOut)',
+            waitNamedPipe(false)),
+        WaitNamedPipeW: signed(
+            'BOOL WaitNamedPipeW(LPCSTR lpNamedPipeName, DWORD nTimeOut)',
+            waitNamedPipe(true)),
 
         /**
-         * BOOL TransactNamedPipe(HANDLE, LPVOID lpInBuffer, DWORD nInBufferSize,
-         *   LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, LPOVERLAPPED)
-         *
          * A message written, then the answer read, on a message pipe read as one.
          * Its write never waits for room; an answer already waiting unread
          * refuses the transaction, ERROR_PIPE_BUSY, before anything is written
@@ -3044,17 +3052,15 @@ export function createNamedPipes(host){
          * OVERLAPPED - Wine's test_transact takes either).
          */
         TransactNamedPipe: {
-            argBytes: 28,
+            sig: 'BOOL TransactNamedPipe(HANDLE, LPVOID lpInBuffer, DWORD nInBufferSize, '
+                + 'LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ args)=>transact(args),
         },
 
-        /**
-         * BOOL GetNamedPipeInfo(HANDLE, LPDWORD lpFlags, LPDWORD lpOutBufferSize,
-         *   LPDWORD lpInBufferSize, LPDWORD lpMaxInstances)
-         */
         GetNamedPipeInfo: {
-            argBytes: 20,
+            sig: 'BOOL GetNamedPipeInfo(HANDLE, LPDWORD lpFlags, LPDWORD lpOutBufferSize, '
+                + 'LPDWORD lpInBufferSize, LPDWORD lpMaxInstances)',
             /** @param {number[]} args */
             handler: ([handle, flags, outSize, inSize, max])=>{
                 const pipe = queried(handle);
@@ -3076,20 +3082,26 @@ export function createNamedPipes(host){
          *   LPDWORD lpMaxCollectionCount, LPDWORD lpCollectDataTimeout,
          *   LPSTR lpUserName, DWORD nMaxUserNameSize), and W
          */
-        GetNamedPipeHandleStateA: handleState(false),
-        GetNamedPipeHandleStateW: handleState(true),
+        GetNamedPipeHandleStateA: signed(
+            'BOOL GetNamedPipeHandleStateA(HANDLE, '
+                + 'LPDWORD lpState, LPDWORD lpCurInstances, LPDWORD lpMaxCollectionCount, '
+                + 'LPDWORD lpCollectDataTimeout, LPSTR lpUserName, DWORD nMaxUserNameSize)',
+            handleState(false)),
+        GetNamedPipeHandleStateW: signed(
+            'BOOL GetNamedPipeHandleStateW(HANDLE, '
+                + 'LPDWORD lpState, LPDWORD lpCurInstances, LPDWORD lpMaxCollectionCount, '
+                + 'LPDWORD lpCollectDataTimeout, LPSTR lpUserName, DWORD nMaxUserNameSize)',
+            handleState(true)),
 
         /**
-         * BOOL SetNamedPipeHandleState(HANDLE, LPDWORD lpMode,
-         *   LPDWORD lpMaxCollectionCount, LPDWORD lpCollectDataTimeout)
-         *
          * The read mode and the wait mode; message reading of a byte pipe is
          * refused, and so is a handle without FILE_WRITE_ATTRIBUTES, as the
          * native set refuses it. The collection values are a remote client's
          * and taken.
          */
         SetNamedPipeHandleState: {
-            argBytes: 16,
+            sig: 'BOOL SetNamedPipeHandleState(HANDLE, LPDWORD lpMode, '
+                + 'LPDWORD lpMaxCollectionCount, LPDWORD lpCollectDataTimeout)',
             /** @param {number[]} args */
             handler: ([handle, modePointer])=>{
                 const end = endOf(handle);
@@ -3130,9 +3142,8 @@ export function createNamedPipes(host){
             },
         },
 
-        /** BOOL GetNamedPipeClientProcessId(HANDLE Pipe, PULONG ClientProcessId) */
         GetNamedPipeClientProcessId: {
-            argBytes: 8,
+            sig: 'BOOL GetNamedPipeClientProcessId(HANDLE Pipe, PULONG ClientProcessId)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const pipe = queried(handle);
@@ -3145,9 +3156,8 @@ export function createNamedPipes(host){
             },
         },
 
-        /** BOOL GetNamedPipeServerProcessId(HANDLE Pipe, PULONG ServerProcessId) */
         GetNamedPipeServerProcessId: {
-            argBytes: 8,
+            sig: 'BOOL GetNamedPipeServerProcessId(HANDLE Pipe, PULONG ServerProcessId)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const pipe = queried(handle);
@@ -3164,7 +3174,10 @@ export function createNamedPipes(host){
          * BOOL GetNamedPipeClientSessionId(HANDLE Pipe, PULONG ClientSessionId), and the
          * server's: both ends are the interactive user's, in its one session.
          */
-        GetNamedPipeClientSessionId: sessionOf(),
+        GetNamedPipeClientSessionId: signed(
+            'BOOL GetNamedPipeClientSessionId(HANDLE Pipe, '
+                + 'PULONG ClientSessionId)',
+            sessionOf()),
         GetNamedPipeServerSessionId: sessionOf(),
 
         /**
@@ -3175,18 +3188,22 @@ export function createNamedPipes(host){
          * this machine: no room is ERROR_INSUFFICIENT_BUFFER, any other call
          * ERROR_PIPE_LOCAL, and the buffer is left as it was.
          */
-        GetNamedPipeClientComputerNameA: clientComputerName(),
-        GetNamedPipeClientComputerNameW: clientComputerName(),
+        GetNamedPipeClientComputerNameA: signed(
+            'BOOL GetNamedPipeClientComputerNameA(HANDLE Pipe, '
+                + 'LPSTR ClientComputerName, ULONG ClientComputerNameLength)',
+            clientComputerName()),
+        GetNamedPipeClientComputerNameW: signed(
+            'BOOL GetNamedPipeClientComputerNameW(HANDLE Pipe, '
+                + 'LPSTR ClientComputerName, ULONG ClientComputerNameLength)',
+            clientComputerName()),
 
         /**
-         * BOOL SetFileCompletionNotificationModes(HANDLE FileHandle, UCHAR Flags)
-         *
          * FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: an operation that finishes in
          * its own call posts no packet; FILE_SKIP_SET_EVENT_ON_HANDLE: nor sets
          * its event. Kept for every handle; the pipes read them.
          */
         SetFileCompletionNotificationModes: {
-            argBytes: 8,
+            sig: 'BOOL SetFileCompletionNotificationModes(HANDLE FileHandle, UCHAR Flags)',
             /** @param {number[]} args */
             handler: ([handle, flags])=>{
                 const error = setCompletionModes(handle, flags,
@@ -3393,12 +3410,6 @@ export function createNamedPipes(host){
      */
     const natives = {
         /**
-         * NTSTATUS NtCreateNamedPipeFile(PHANDLE FileHandle, ULONG DesiredAccess,
-         *   POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, ULONG ShareAccess,
-         *   ULONG CreateDisposition, ULONG CreateOptions, ULONG NamedPipeType,
-         *   ULONG ReadMode, ULONG CompletionMode, ULONG MaximumInstances,
-         *   ULONG InboundQuota, ULONG OutboundQuota, PLARGE_INTEGER DefaultTimeout)
-         *
          * The server instance CreateNamedPipe makes, by the pipe's name in the
          * object namespace (`\??\pipe\` or the device's own `\Device\NamedPipe\`,
          * in any case, as the pipe file system compares names). Which way bytes
@@ -3411,7 +3422,11 @@ export function createNamedPipes(host){
          * Windows 7 and later write it.
          */
         NtCreateNamedPipeFile: {
-            argBytes: 56,
+            sig: 'NTSTATUS NtCreateNamedPipeFile(PHANDLE FileHandle, ULONG DesiredAccess, '
+                + 'POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, ULONG ShareAccess, '
+                + 'ULONG CreateDisposition, ULONG CreateOptions, ULONG NamedPipeType, '
+                + 'ULONG ReadMode, ULONG CompletionMode, ULONG MaximumInstances, '
+                + 'ULONG InboundQuota, ULONG OutboundQuota, PLARGE_INTEGER DefaultTimeout)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, status, share, disposition, options, type,
                 readMode, completion, maxInstances, inbound, outbound, timeout])=>{

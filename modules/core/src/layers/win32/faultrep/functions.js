@@ -23,10 +23,10 @@ export const FRRV_ERR_NO_DW = 4;
  */
 export function createFaultrepFunctions(host = {}){
     return {
-        /** EFaultRepRetVal ReportFault(LPEXCEPTION_POINTERS pep, DWORD dwMode) */
-        ReportFault: { argBytes: 8, handler: ()=>{
-            host.reported?.();
-            return FRRV_ERR_NO_DW;
-        } },
+        ReportFault: { sig: 'EFaultRepRetVal ReportFault(LPEXCEPTION_POINTERS pep, DWORD dwMode)',
+            handler: ()=>{
+                host.reported?.();
+                return FRRV_ERR_NO_DW;
+            } },
     };
 }

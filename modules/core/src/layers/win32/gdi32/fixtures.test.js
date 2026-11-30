@@ -58,7 +58,7 @@ export function painted(width, height, { answer = ()=>0, canWrite } = {}){
         setLastError: code=>errors.push(code),
         canWrite,
     });
-    const fns = /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (gdi.table));
     /**
      * A top-down DIB section selected into a memory DC of its own.

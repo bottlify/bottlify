@@ -19,6 +19,7 @@ import { createThemeFunctions } from './functions.js';
 import { createMessageQueue } from '../user32/messages.js';
 import { createWindowFunctions } from '../user32/windows.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_HANDLE = 0x80070006;
@@ -84,7 +85,7 @@ const THEME_CALLS = [
     'GetThemeTextExtent', 'GetThemeTextMetrics', 'HitTestThemeBackground',
 ];
 
-/** @typedef {{ argBytes: number, handler: (args: number[]) => any }} Entry */
+/** @typedef {{ argBytes?: number, sig?: string, handler: (args: number[]) => any }} Entry */
 
 /** @param {number} [size] @param {4 | 8} [pointerSize] @param {number} [origin] */
 function fakeMemory(size = 0x10000, pointerSize = 4, origin = 0){
@@ -158,7 +159,7 @@ test('exports exactly what XP SP3 exports, each popping its own arguments', ()=>
     assert.deepEqual(Object.keys(fns).sort(), Object.keys(XP_EXPORTS).sort());
     for (const [name, bytes] of Object.entries(XP_EXPORTS))
     {
-        assert.equal(fns[name].argBytes, bytes, name);
+        assert.equal(argBytesOf(fns[name]), bytes, name);
     }
     for (const later of ['BeginBufferedPaint', 'EndBufferedPaint', 'BufferedPaintSetAlpha',
         'DrawThemeTextEx', 'GetThemeBitmap', 'GetThemeStream', 'OpenThemeDataEx',
@@ -185,7 +186,7 @@ test('a Windows 7 machine exports 7\'s functions beside XP\'s, BufferedPaintInit
     assert.deepEqual(Object.keys(fns).sort(), Object.keys(all).sort());
     for (const [name, bytes] of Object.entries(all))
     {
-        assert.equal(fns[name].argBytes, bytes, name);
+        assert.equal(argBytesOf(fns[name]), bytes, name);
     }
     assert.equal(fns.BufferedPaintInit.handler([]), S_OK);
     assert.equal(fns.BufferedPaintUnInit.handler([]), S_OK);
@@ -302,7 +303,7 @@ test('every call about a theme refuses the handle it is given and writes nothing
         {
             // Every pointer argument points at the out buffer, so a write
             // anywhere the call might make one shows.
-            const args = new Array(fns[name].argBytes / 4).fill(OUT);
+            const args = new Array(argBytesOf(fns[name]) / 4).fill(OUT);
             args[0] = theme;
             assert.equal(fns[name].handler(args), E_HANDLE, `${name}(0x${theme.toString(16)})`);
         }
@@ -739,7 +740,7 @@ test('Windows 10 adds OpenThemeDataForDpi, which opens no theme as OpenThemeData
     const { fns, errors } = setup({ windows: 10 });
     assert.deepEqual(Object.keys(fns).sort(),
         Object.keys({ ...XP_EXPORTS, ...WIN7_EXPORTS, OpenThemeDataForDpi: 12 }).sort());
-    assert.equal(fns.OpenThemeDataForDpi.argBytes, 12);
+    assert.equal(argBytesOf(fns.OpenThemeDataForDpi), 12);
     assert.equal(fns.OpenThemeDataForDpi.handler([0, RECT_IN, 96]), 0);
     assert.equal(fns.OpenThemeDataForDpi.handler([0, 0, 96]), 0);
     assert.deepEqual(errors, [E_PROP_ID_UNSUPPORTED, E_POINTER]);

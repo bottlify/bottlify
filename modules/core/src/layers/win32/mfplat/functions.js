@@ -93,76 +93,78 @@ export function createMfplatFunctions(host){
         guid=>/** @type {Uint8Array} */ (parseGuid(guid)));
 
     const table = {
-        /** HRESULT MFStartup(ULONG version, DWORD flags) */
-        MFStartup: { argBytes: 8, handler: (/** @type {number[]} */ [version])=>{
-            if (!SDK_VERSIONS.has(version >>> 16))
-            {
-                return MF_E_BAD_STARTUP_VERSION;
-            }
-            started++;
-            return S_OK;
-        } },
-        /** HRESULT MFShutdown(void): a shutdown with nothing started has no effect. */
-        MFShutdown: { argBytes: 0, handler: ()=>{
-            started = Math.max(0, started - 1);
-            return S_OK;
-        } },
-        /** HRESULT MFLockPlatform(void), MFUnlockPlatform(void) */
-        MFLockPlatform: { argBytes: 0, handler: ()=>{
-            locks++;
-            return S_OK;
-        } },
+        MFStartup: { sig: 'HRESULT MFStartup(ULONG version, DWORD flags)',
+            handler: (/** @type {number[]} */ [version])=>{
+                if (!SDK_VERSIONS.has(version >>> 16))
+                {
+                    return MF_E_BAD_STARTUP_VERSION;
+                }
+                started++;
+                return S_OK;
+            } },
+        /** A shutdown with nothing started has no effect. */
+        MFShutdown: { sig: 'HRESULT MFShutdown(void)',
+            handler: ()=>{
+                started = Math.max(0, started - 1);
+                return S_OK;
+            } },
+        MFLockPlatform: { sig: 'HRESULT MFLockPlatform(void)',
+            handler: ()=>{
+                locks++;
+                return S_OK;
+            } },
         MFUnlockPlatform: { argBytes: 0, handler: ()=>{
             locks--;
             return S_OK;
         } },
 
-        /** HRESULT MFCreateAttributes(IMFAttributes **attributes, UINT32 size) */
-        MFCreateAttributes: { argBytes: 8, handler: (/** @type {number[]} */ [out])=>
+        MFCreateAttributes: { sig: 'HRESULT MFCreateAttributes(IMFAttributes **attributes, '
+                                  + 'UINT32 size)',
+        handler: (/** @type {number[]} */ [out])=>
             hand(out, objects.createStore()) },
-        /** HRESULT MFCreateMediaType(IMFMediaType **type) */
-        MFCreateMediaType: { argBytes: 4, handler: (/** @type {number[]} */ [out])=>
-            hand(out, objects.createMediaType()) },
-        /** HRESULT MFCreateSample(IMFSample **sample) */
-        MFCreateSample: { argBytes: 4, handler: (/** @type {number[]} */ [out])=>
-            hand(out, objects.createSample()) },
-        /** HRESULT MFCreateMemoryBuffer(DWORD max, IMFMediaBuffer **buffer) */
-        MFCreateMemoryBuffer: { argBytes: 8, handler: (/** @type {number[]} */ [max, out])=>
+        MFCreateMediaType: { sig: 'HRESULT MFCreateMediaType(IMFMediaType **type)',
+            handler: (/** @type {number[]} */ [out])=>
+                hand(out, objects.createMediaType()) },
+        MFCreateSample: { sig: 'HRESULT MFCreateSample(IMFSample **sample)',
+            handler: (/** @type {number[]} */ [out])=>
+                hand(out, objects.createSample()) },
+        MFCreateMemoryBuffer: { sig: 'HRESULT MFCreateMemoryBuffer(DWORD max, '
+                                    + 'IMFMediaBuffer **buffer)',
+        handler: (/** @type {number[]} */ [max, out])=>
             (wholeAddress(out) === 0 ? E_INVALIDARG : hand(out, objects.createBuffer(max))) },
-        /** HRESULT MFCreateAlignedMemoryBuffer(DWORD max, DWORD alignment, IMFMediaBuffer **buffer) */
-        MFCreateAlignedMemoryBuffer: { argBytes: 12,
-            handler: (/** @type {number[]} */ [max, mask, out])=>(wholeAddress(out) === 0 ? E_INVALIDARG
-                : hand(out, objects.createBuffer(max, mask))) },
+        MFCreateAlignedMemoryBuffer: { sig: 'HRESULT MFCreateAlignedMemoryBuffer(DWORD max, '
+                                           + 'DWORD alignment, IMFMediaBuffer **buffer)',
+        handler: (/** @type {number[]} */ [max, mask, out])=>(wholeAddress(out) === 0 ? E_INVALIDARG
+            : hand(out, objects.createBuffer(max, mask))) },
 
-        /**
-         * HRESULT MFCreateMediaEvent(MediaEventType type, REFGUID extended,
-         *     HRESULT status, const PROPVARIANT *value, IMFMediaEvent **event)
-         */
-        MFCreateMediaEvent: { argBytes: 20,
-            handler: (/** @type {number[]} */ [type, extended, status, value, out])=>{
-                if (wholeAddress(out) === 0)
+        MFCreateMediaEvent: { sig: 'HRESULT MFCreateMediaEvent(MediaEventType type, '
+                                  + 'REFGUID extended, HRESULT status, const PROPVARIANT *value, '
+                                  + 'IMFMediaEvent **event)',
+        handler: (/** @type {number[]} */ [type, extended, status, value, out])=>{
+            if (wholeAddress(out) === 0)
+            {
+                return E_POINTER;
+            }
+            const made = objects.createEvent(type,
+                (extended >>> 0) === 0 ? GUID_NULL : guidAt(extended), status, value);
+            if (!made)
+            {
+                return E_OUTOFMEMORY;
+            }
+            return drive((function* (){
+                const copied = yield made.copied;
+                if (copied !== S_OK)
                 {
-                    return E_POINTER;
+                    made.object.release();
+                    return copied;
                 }
-                const made = objects.createEvent(type,
-                    (extended >>> 0) === 0 ? GUID_NULL : guidAt(extended), status, value);
-                if (!made)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                return drive((function* (){
-                    const copied = yield made.copied;
-                    if (copied !== S_OK)
-                    {
-                        made.object.release();
-                        return copied;
-                    }
-                    return kit.give(out, made.object);
-                })());
-            } },
+                return kit.give(out, made.object);
+            })());
+        } },
 
-        /** HRESULT MFFrameRateToAverageTimePerFrame(UINT32 numerator, UINT32 denominator, UINT64 *time) */
-        MFFrameRateToAverageTimePerFrame: { argBytes: 12,
+        MFFrameRateToAverageTimePerFrame: {
+            sig: 'HRESULT MFFrameRateToAverageTimePerFrame(UINT32 numerator, '
+            + 'UINT32 denominator, UINT64 *time)',
             handler: (/** @type {number[]} */ [numerator, denominator, out])=>{
                 if (wholeAddress(out) === 0)
                 {
@@ -170,9 +172,11 @@ export function createMfplatFunctions(host){
                 }
                 putU64(out, frameRateToTime(numerator >>> 0, denominator >>> 0));
                 return S_OK;
-            } },
-        /** HRESULT MFAverageTimePerFrameToFrameRate(UINT64 time, UINT32 *numerator, UINT32 *denominator) */
-        MFAverageTimePerFrameToFrameRate: { argBytes: 16, quadwords: [0],
+            },
+        },
+        MFAverageTimePerFrameToFrameRate: {
+            sig: 'HRESULT MFAverageTimePerFrameToFrameRate(UINT64 time, '
+            + 'UINT32 *numerator, UINT32 *denominator)',
             handler: (/** @type {number[]} */ [low, high, numerator, denominator])=>{
                 if (wholeAddress(numerator) === 0 || wholeAddress(denominator) === 0)
                 {
@@ -182,59 +186,58 @@ export function createMfplatFunctions(host){
                 host.guest.set32(numerator, rate.numerator);
                 host.guest.set32(denominator, rate.denominator);
                 return S_OK;
-            } },
+            },
+        },
         /** LONGLONG MFllMulDiv(LONGLONG a, LONGLONG b, LONGLONG c, LONGLONG d): (a * b + d) / c */
-        MFllMulDiv: { argBytes: 32, quadwords: [0, 2, 4, 6], handler: (/** @type {number[]} */ args)=>{
-            const [a, b, c, d] = [0, 2, 4, 6]
-                .map(at=>BigInt.asIntN(64, kit.wide(args[at], args[at + 1])));
-            return answer64(mulDiv(a, b, c, d));
-        } },
-        /**
-         * HRESULT MFCalculateImageSize(REFGUID subtype, UINT32 width, UINT32 height, UINT32 *size)
-         *
-         * A subtype it does not lay out is E_INVALIDARG with the size zeroed.
-         */
-        MFCalculateImageSize: { argBytes: 16,
-            handler: (/** @type {number[]} */ [subtype, width, height, out])=>{
-                if (wholeAddress(out) === 0 || (subtype >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                const size = imageSize(guidAt(subtype), width >>> 0, height >>> 0);
-                host.guest.set32(out, size ?? 0);
-                return size === null ? E_INVALIDARG : S_OK;
+        MFllMulDiv: { sig: 'LONGLONG MFllMulDiv(LONGLONG a, LONGLONG b, LONGLONG c, LONGLONG d)',
+            handler: (/** @type {number[]} */ args)=>{
+                const [a, b, c, d] = [0, 2, 4, 6]
+                    .map(at=>BigInt.asIntN(64, kit.wide(args[at], args[at + 1])));
+                return answer64(mulDiv(a, b, c, d));
             } },
-        /**
-         * void *MFHeapAlloc(size_t size, ULONG flags, char *file, int line, EAllocationType type)
-         *
-         * The process heap's: the file, line and type are a debugging aid.
-         */
-        MFHeapAlloc: { returns: 'pointer', argBytes: 20, sizes: [0],
-            handler: (/** @type {number[]} */ [size])=>
-                wholeAddress(host.heap.allocate(Math.max(size >>> 0, 1))) },
-        /** void MFHeapFree(void *block) */
-        MFHeapFree: { argBytes: 4, handler: (/** @type {number[]} */ [block])=>{
-            if (wholeAddress(block) !== 0)
-            {
-                host.heap.free(wholeAddress(block));
-            }
-            return 0;
-        } },
-        /** HRESULT MFGetTimerPeriodicity(DWORD *period): 10 ms, the platform timer's. */
-        MFGetTimerPeriodicity: { argBytes: 4, handler: (/** @type {number[]} */ [out])=>{
-            if (wholeAddress(out) === 0)
+        /** A subtype it does not lay out is E_INVALIDARG with the size zeroed. */
+        MFCalculateImageSize: { sig: 'HRESULT MFCalculateImageSize(REFGUID subtype, '
+                                    + 'UINT32 width, UINT32 height, UINT32 *size)',
+        handler: (/** @type {number[]} */ [subtype, width, height, out])=>{
+            if (wholeAddress(out) === 0 || (subtype >>> 0) === 0)
             {
                 return E_POINTER;
             }
-            host.guest.set32(out, TIMER_PERIOD_MS);
-            return S_OK;
+            const size = imageSize(guidAt(subtype), width >>> 0, height >>> 0);
+            host.guest.set32(out, size ?? 0);
+            return size === null ? E_INVALIDARG : S_OK;
         } },
-        /** MFTIME MFGetSystemTime(void): the clock in 100-nanosecond units. */
-        MFGetSystemTime: { argBytes: 0, handler: ()=>
-            answer64(BigInt(Math.floor((host.now?.() ?? 0) * 10_000))) },
+        /** The process heap's: the file, line and type are a debugging aid. */
+        MFHeapAlloc: { sig: 'void *MFHeapAlloc(size_t size, ULONG flags, char *file, int line, '
+                           + 'EAllocationType type)',
+        handler: (/** @type {number[]} */ [size])=>
+            wholeAddress(host.heap.allocate(Math.max(size >>> 0, 1))) },
+        MFHeapFree: { sig: 'void MFHeapFree(void *block)',
+            handler: (/** @type {number[]} */ [block])=>{
+                if (wholeAddress(block) !== 0)
+                {
+                    host.heap.free(wholeAddress(block));
+                }
+                return 0;
+            } },
+        /** 10 ms, the platform timer's. */
+        MFGetTimerPeriodicity: { sig: 'HRESULT MFGetTimerPeriodicity(DWORD *period)',
+            handler: (/** @type {number[]} */ [out])=>{
+                if (wholeAddress(out) === 0)
+                {
+                    return E_POINTER;
+                }
+                host.guest.set32(out, TIMER_PERIOD_MS);
+                return S_OK;
+            } },
+        /** The clock in 100-nanosecond units. */
+        MFGetSystemTime: { sig: 'MFTIME MFGetSystemTime(void)',
+            handler: ()=>
+                answer64(BigInt(Math.floor((host.now?.() ?? 0) * 10_000))) },
 
-        /** HRESULT MFGetAttributesAsBlobSize(IMFAttributes *attributes, UINT32 *size) */
-        MFGetAttributesAsBlobSize: { argBytes: 8,
+        MFGetAttributesAsBlobSize: {
+            sig: 'HRESULT MFGetAttributesAsBlobSize(IMFAttributes *attributes, '
+            + 'UINT32 *size)',
             handler: (/** @type {number[]} */ [attributes, out])=>{
                 if (wholeAddress(attributes) === 0 || wholeAddress(out) === 0)
                 {
@@ -246,37 +249,34 @@ export function createMfplatFunctions(host){
                     host.guest.set32(out, blobOf(items).length);
                     return S_OK;
                 })());
-            } },
-        /**
-         * HRESULT MFGetAttributesAsBlob(IMFAttributes *attributes, UINT8 *buffer, UINT size)
-         *
-         * A buffer short of the whole is MF_E_BUFFERTOOSMALL, nothing written.
-         */
-        MFGetAttributesAsBlob: { argBytes: 12,
-            handler: (/** @type {number[]} */ [attributes, buffer, size])=>{
-                if (wholeAddress(attributes) === 0 || wholeAddress(buffer) === 0)
+            },
+        },
+        /** A buffer short of the whole is MF_E_BUFFERTOOSMALL, nothing written. */
+        MFGetAttributesAsBlob: { sig: 'HRESULT MFGetAttributesAsBlob(IMFAttributes *attributes, '
+                                     + 'UINT8 *buffer, UINT size)',
+        handler: (/** @type {number[]} */ [attributes, buffer, size])=>{
+            if (wholeAddress(attributes) === 0 || wholeAddress(buffer) === 0)
+            {
+                return E_POINTER;
+            }
+            return drive((function* (){
+                const bytes = blobOf(yield objects.attributes.itemsOf(attributes,
+                    host.callerThread?.()));
+                if (bytes.length > (size >>> 0))
                 {
-                    return E_POINTER;
+                    return MF_E_BUFFERTOOSMALL;
                 }
-                return drive((function* (){
-                    const bytes = blobOf(yield objects.attributes.itemsOf(attributes,
-                        host.callerThread?.()));
-                    if (bytes.length > (size >>> 0))
-                    {
-                        return MF_E_BUFFERTOOSMALL;
-                    }
-                    host.guest.setBytes(wholeAddress(buffer), bytes);
-                    return S_OK;
-                })());
-            } },
+                host.guest.setBytes(wholeAddress(buffer), bytes);
+                return S_OK;
+            })());
+        } },
         /**
-         * HRESULT MFInitAttributesFromBlob(IMFAttributes *attributes, const UINT8 *buffer,
-         *     UINT size)
-         *
          * Bytes that are not a whole blob are E_INVALIDARG, the store untouched;
          * a good one replaces everything the store held.
          */
-        MFInitAttributesFromBlob: { argBytes: 12,
+        MFInitAttributesFromBlob: {
+            sig: 'HRESULT MFInitAttributesFromBlob(IMFAttributes *attributes, '
+            + 'const UINT8 *buffer, UINT size)',
             handler: (/** @type {number[]} */ [attributes, buffer, size])=>{
                 if (wholeAddress(attributes) === 0 || wholeAddress(buffer) === 0)
                 {
@@ -289,79 +289,75 @@ export function createMfplatFunctions(host){
                     return E_INVALIDARG;
                 }
                 return objects.attributes.copyInto(attributes, items, host.callerThread?.());
-            } },
+            },
+        },
 
+        MFCreateFile: { sig: 'HRESULT MFCreateFile(MF_FILE_ACCESSMODE access, '
+                            + 'MF_FILE_OPENMODE open, MF_FILE_FLAGS flags, LPCWSTR url, '
+                            + 'IMFByteStream **stream)',
+        handler: (/** @type {number[]} */ [access, open, flags, url, out])=>{
+            if (wholeAddress(out) === 0 || wholeAddress(url) === 0)
+            {
+                return E_POINTER;
+            }
+            host.guest.setPtr(out, 0);
+            return streams.createFile(access >>> 0, open >>> 0, flags >>> 0,
+                kit.wideString(url)).then(made=>(typeof made === 'number' ? made
+                : kit.give(out, made)));
+        } },
         /**
-         * HRESULT MFCreateFile(MF_FILE_ACCESSMODE access, MF_FILE_OPENMODE open,
-         *     MF_FILE_FLAGS flags, LPCWSTR url, IMFByteStream **stream)
-         */
-        MFCreateFile: { argBytes: 20,
-            handler: (/** @type {number[]} */ [access, open, flags, url, out])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(url) === 0)
-                {
-                    return E_POINTER;
-                }
-                host.guest.setPtr(out, 0);
-                return streams.createFile(access >>> 0, open >>> 0, flags >>> 0,
-                    kit.wideString(url)).then(made=>(typeof made === 'number' ? made
-                    : kit.give(out, made)));
-            } },
-        /**
-         * HRESULT MFCreateTempFile(MF_FILE_ACCESSMODE access, MF_FILE_OPENMODE open,
-         *     MF_FILE_FLAGS flags, IMFByteStream **stream)
-         *
          * A file of a new name in the user's temporary folder, deleted when
          * the stream closes.
          */
-        MFCreateTempFile: { argBytes: 16,
-            handler: (/** @type {number[]} */ [access, open, flags, out])=>{
-                if (wholeAddress(out) === 0)
-                {
-                    return E_POINTER;
-                }
-                host.guest.setPtr(out, 0);
-                if (!host.tempPath)
-                {
-                    return E_NOTIMPL;
-                }
-                return host.tempPath().then(folder=>streams.createFile(access >>> 0, open >>> 0,
-                    flags >>> 0, `${folder}${globalThis.crypto.randomUUID()}.tmp`, true))
-                    .then(made=>(typeof made === 'number' ? made : kit.give(out, made)));
-            } },
+        MFCreateTempFile: { sig: 'HRESULT MFCreateTempFile(MF_FILE_ACCESSMODE access, '
+                                + 'MF_FILE_OPENMODE open, MF_FILE_FLAGS flags, '
+                                + 'IMFByteStream **stream)',
+        handler: (/** @type {number[]} */ [access, open, flags, out])=>{
+            if (wholeAddress(out) === 0)
+            {
+                return E_POINTER;
+            }
+            host.guest.setPtr(out, 0);
+            if (!host.tempPath)
+            {
+                return E_NOTIMPL;
+            }
+            return host.tempPath().then(folder=>streams.createFile(access >>> 0, open >>> 0,
+                flags >>> 0, `${folder}${globalThis.crypto.randomUUID()}.tmp`, true))
+                .then(made=>(typeof made === 'number' ? made : kit.give(out, made)));
+        } },
 
-        /**
-         * HRESULT MFCreateAsyncResult(IUnknown *object, IMFAsyncCallback *callback,
-         *     IUnknown *state, IMFAsyncResult **result)
-         */
-        MFCreateAsyncResult: { argBytes: 16,
-            handler: (/** @type {number[]} */ [object, callback, state, out])=>{
-                if (wholeAddress(out) === 0)
+        MFCreateAsyncResult: { sig: 'HRESULT MFCreateAsyncResult(IUnknown *object, '
+                                   + 'IMFAsyncCallback *callback, IUnknown *state, '
+                                   + 'IMFAsyncResult **result)',
+        handler: (/** @type {number[]} */ [object, callback, state, out])=>{
+            if (wholeAddress(out) === 0)
+            {
+                return E_INVALIDARG;
+            }
+            const made = async.create(object, callback, state);
+            if (!made)
+            {
+                return E_OUTOFMEMORY;
+            }
+            return drive((function* (){
+                for (const ref of made.held)
                 {
-                    return E_INVALIDARG;
+                    yield ref;
                 }
-                const made = async.create(object, callback, state);
-                if (!made)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                return drive((function* (){
-                    for (const ref of made.held)
-                    {
-                        yield ref;
-                    }
-                    return kit.give(out, made.made);
-                })());
-            } },
-        /** HRESULT MFInvokeCallback(IMFAsyncResult *result) */
-        MFInvokeCallback: { argBytes: 4, handler: (/** @type {number[]} */ [result])=>
-            (started === 0 ? MF_E_SHUTDOWN : async.invoke(result)) },
+                return kit.give(out, made.made);
+            })());
+        } },
+        MFInvokeCallback: { sig: 'HRESULT MFInvokeCallback(IMFAsyncResult *result)',
+            handler: (/** @type {number[]} */ [result])=>
+                (started === 0 ? MF_E_SHUTDOWN : async.invoke(result)) },
         /**
-         * HRESULT MFPutWorkItem(DWORD queue, IMFAsyncCallback *callback, IUnknown *state)
-         *
          * A result made for the callback and invoked on the platform's thread;
          * the work holds it, the caller never sees it.
          */
-        MFPutWorkItem: { argBytes: 12, handler: (/** @type {number[]} */ [queue, callback, state])=>{
+        MFPutWorkItem: { sig: 'HRESULT MFPutWorkItem(DWORD queue, IMFAsyncCallback *callback, '
+                             + 'IUnknown *state)',
+        handler: (/** @type {number[]} */ [queue, callback, state])=>{
             if (started === 0)
             {
                 return MF_E_SHUTDOWN;
@@ -390,34 +386,34 @@ export function createMfplatFunctions(host){
                 return hr;
             })());
         } },
-        /** HRESULT MFAllocateWorkQueue(DWORD *queue) */
-        MFAllocateWorkQueue: { argBytes: 4, handler: (/** @type {number[]} */ [out])=>{
-            if (wholeAddress(out) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if (started === 0)
-            {
-                return MF_E_SHUTDOWN;
-            }
-            host.guest.set32(out, async.allocateQueue());
-            return S_OK;
-        } },
-        /** HRESULT MFLockWorkQueue(DWORD queue), MFUnlockWorkQueue(DWORD queue) */
-        MFLockWorkQueue: { argBytes: 4, handler: (/** @type {number[]} */ [queue])=>
-            async.lockQueue(queue, 1) },
+        MFAllocateWorkQueue: { sig: 'HRESULT MFAllocateWorkQueue(DWORD *queue)',
+            handler: (/** @type {number[]} */ [out])=>{
+                if (wholeAddress(out) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (started === 0)
+                {
+                    return MF_E_SHUTDOWN;
+                }
+                host.guest.set32(out, async.allocateQueue());
+                return S_OK;
+            } },
+        MFLockWorkQueue: { sig: 'HRESULT MFLockWorkQueue(DWORD queue)',
+            handler: (/** @type {number[]} */ [queue])=>
+                async.lockQueue(queue, 1) },
         MFUnlockWorkQueue: { argBytes: 4, handler: (/** @type {number[]} */ [queue])=>
             async.lockQueue(queue, -1) },
 
         /**
-         * HRESULT MFTRegister(CLSID clsid, GUID category, LPWSTR name, UINT32 flags,
-         *     UINT32 inputs, MFT_REGISTER_TYPE_INFO *input, UINT32 outputs,
-         *     MFT_REGISTER_TYPE_INFO *output, IMFAttributes *attributes)
-         *
          * No transform this build could load is registered: refused as a
          * user who may not write the machine's registration is refused.
          */
-        MFTRegister: { argBytes: 60, structs: { 0: 4, 4: 4 }, handler: ()=>{
+        MFTRegister: { sig: 'HRESULT MFTRegister(CLSID clsid, GUID category, LPWSTR name, '
+                           + 'UINT32 flags, UINT32 inputs, MFT_REGISTER_TYPE_INFO *input, '
+                           + 'UINT32 outputs, MFT_REGISTER_TYPE_INFO *output, '
+                           + 'IMFAttributes *attributes)',
+        handler: ()=>{
             kit.sayOnce('MFTRegister',
                 'a transform is not registered: refused with E_ACCESSDENIED');
             return E_ACCESSDENIED;

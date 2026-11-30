@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRefusals } from './refusal.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('a refused call answers the failure, leaves the last error and says why once', ()=>{
     /** @type {number[]} */
@@ -18,7 +19,7 @@ test('a refused call answers the failure, leaves the last error and says why onc
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     });
     const entry = refuse('OpenPrinterW', { argBytes: 12, lastError: 1801, why: 'no printer' });
-    assert.equal(entry.argBytes, 12);
+    assert.equal(argBytesOf(entry), 12);
     assert.equal(entry.handler(), 0);
     assert.equal(entry.handler(), 0);
     assert.deepEqual(errors, [1801, 1801], 'the last error on every call');

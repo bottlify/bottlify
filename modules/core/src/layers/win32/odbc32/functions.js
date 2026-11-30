@@ -203,9 +203,9 @@ export function createOdbcFunctions(host){
     };
 
     return {
-        /** SQLRETURN SQLAllocEnv(SQLHENV *EnvironmentHandle): ODBC 2's, its version so set. */
+        /** ODBC 2's, its version so set. */
         SQLAllocEnv: {
-            argBytes: 4,
+            sig: 'SQLRETURN SQLAllocEnv(SQLHENV *EnvironmentHandle)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 const code = allocHandle(SQL_HANDLE_ENV, 0, out);
@@ -217,27 +217,25 @@ export function createOdbcFunctions(host){
                 return code;
             },
         },
-        /** SQLRETURN SQLAllocConnect(SQLHENV, SQLHDBC *) */
         SQLAllocConnect: {
-            argBytes: 8,
+            sig: 'SQLRETURN SQLAllocConnect(SQLHENV, SQLHDBC *)',
             /** @param {number[]} args */
             handler: ([environment, out])=>allocHandle(SQL_HANDLE_DBC, environment, out),
         },
-        /** SQLRETURN SQLAllocStmt(SQLHDBC, SQLHSTMT *) */
         SQLAllocStmt: {
-            argBytes: 8,
+            sig: 'SQLRETURN SQLAllocStmt(SQLHDBC, SQLHSTMT *)',
             /** @param {number[]} args */
             handler: ([connection, out])=>allocHandle(SQL_HANDLE_STMT, connection, out),
         },
-        /** SQLRETURN SQLAllocHandle(SQLSMALLINT HandleType, SQLHANDLE InputHandle, SQLHANDLE *) */
         SQLAllocHandle: {
-            argBytes: 12,
+            sig: 'SQLRETURN SQLAllocHandle(SQLSMALLINT HandleType, SQLHANDLE InputHandle, '
+                + 'SQLHANDLE *)',
             /** @param {number[]} args */
             handler: ([type, input, out])=>allocHandle(type << 16 >> 16, input, out),
         },
-        /** SQLRETURN SQLSetEnvAttr(SQLHENV, SQLINTEGER Attribute, SQLPOINTER Value, SQLINTEGER) */
         SQLSetEnvAttr: {
-            argBytes: 16,
+            sig: 'SQLRETURN SQLSetEnvAttr(SQLHENV, SQLINTEGER Attribute, SQLPOINTER Value, '
+                + 'SQLINTEGER)',
             /** @param {number[]} args */
             handler: ([environment, attribute, value])=>{
                 const held = find(environment, SQL_HANDLE_ENV);
@@ -252,47 +250,43 @@ export function createOdbcFunctions(host){
                 return SQL_SUCCESS;
             },
         },
-        /** SQLRETURN SQLFreeHandle(SQLSMALLINT HandleType, SQLHANDLE Handle) */
         SQLFreeHandle: {
-            argBytes: 8,
+            sig: 'SQLRETURN SQLFreeHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)',
             /** @param {number[]} args */
             handler: ([type, handle])=>free(handle, type << 16 >> 16),
         },
-        /** SQLRETURN SQLFreeEnv(SQLHENV) */
         SQLFreeEnv: {
-            argBytes: 4,
+            sig: 'SQLRETURN SQLFreeEnv(SQLHENV)',
             /** @param {number[]} args */
             handler: ([handle])=>free(handle, SQL_HANDLE_ENV),
         },
-        /** SQLRETURN SQLFreeConnect(SQLHDBC) */
         SQLFreeConnect: {
-            argBytes: 4,
+            sig: 'SQLRETURN SQLFreeConnect(SQLHDBC)',
             /** @param {number[]} args */
             handler: ([handle])=>free(handle, SQL_HANDLE_DBC),
         },
-        /** SQLRETURN SQLFreeStmt(SQLHSTMT, SQLUSMALLINT Option) */
         SQLFreeStmt: {
-            argBytes: 8,
+            sig: 'SQLRETURN SQLFreeStmt(SQLHSTMT, SQLUSMALLINT Option)',
             /** @param {number[]} args */
             handler: ([handle, option])=>((option & 0xffff) === SQL_DROP
                 ? free(handle, SQL_HANDLE_STMT)
                 : find(handle, SQL_HANDLE_STMT) ? SQL_SUCCESS : SQL_INVALID_HANDLE),
         },
-        /** SQLRETURN SQLConnect(SQLHDBC, SQLCHAR *ServerName, ..., 7 arguments) */
         SQLConnect: {
+            sig: 'SQLRETURN SQLConnect(SQLHDBC, SQLCHAR *ServerName, ..., 7 arguments)',
             argBytes: 28,
             /** @param {number[]} args */
             handler: ([connection])=>connect(connection),
         },
-        /** SQLRETURN SQLDriverConnect(SQLHDBC, SQLHWND, SQLCHAR *In, ..., 8 arguments) */
         SQLDriverConnect: {
+            sig: 'SQLRETURN SQLDriverConnect(SQLHDBC, SQLHWND, SQLCHAR *In, ..., 8 arguments)',
             argBytes: 32,
             /** @param {number[]} args */
             handler: ([connection])=>connect(connection),
         },
-        /** SQLRETURN SQLDisconnect(SQLHDBC): nothing is ever open. */
+        /** Nothing is ever open. */
         SQLDisconnect: {
-            argBytes: 4,
+            sig: 'SQLRETURN SQLDisconnect(SQLHDBC)',
             /** @param {number[]} args */
             handler: ([connection])=>{
                 const held = find(connection, SQL_HANDLE_DBC);
@@ -309,18 +303,16 @@ export function createOdbcFunctions(host){
          * the list of data sources, which holds none.
          */
         SQLDataSources: {
+            sig: 'SQLRETURN SQLDataSources(SQLHENV, SQLUSMALLINT Direction, ..., 8 arguments)',
             argBytes: 32,
             /** @param {number[]} args */
             handler: ([environment])=>(find(environment, SQL_HANDLE_ENV)
                 ? SQL_NO_DATA : SQL_INVALID_HANDLE),
         },
-        /**
-         * SQLRETURN SQLGetDiagRec(SQLSMALLINT HandleType, SQLHANDLE, SQLSMALLINT RecNumber,
-         *     SQLCHAR *SQLState, SQLINTEGER *NativeError, SQLCHAR *MessageText,
-         *     SQLSMALLINT BufferLength, SQLSMALLINT *TextLength)
-         */
         SQLGetDiagRec: {
-            argBytes: 32,
+            sig: 'SQLRETURN SQLGetDiagRec(SQLSMALLINT HandleType, SQLHANDLE, '
+                + 'SQLSMALLINT RecNumber, SQLCHAR *SQLState, SQLINTEGER *NativeError, '
+                + 'SQLCHAR *MessageText, SQLSMALLINT BufferLength, SQLSMALLINT *TextLength)',
             /** @param {number[]} args */
             handler: ([type, handle, number, state, native, message, room, length])=>{
                 const held = find(handle, type << 16 >> 16);
@@ -337,13 +329,13 @@ export function createOdbcFunctions(host){
             },
         },
         /**
-         * SQLRETURN SQLError(SQLHENV, SQLHDBC, SQLHSTMT, SQLCHAR *SQLState,
-         *     SQLINTEGER *NativeError, SQLCHAR *MessageText, SQLSMALLINT BufferLength,
-         *     SQLSMALLINT *TextLength): ODBC 2's, the innermost handle given asked, and
+         * ODBC 2's, the innermost handle given asked, and
          * the record it answers taken off it.
          */
         SQLError: {
-            argBytes: 32,
+            sig: 'SQLRETURN SQLError(SQLHENV, SQLHDBC, SQLHSTMT, SQLCHAR *SQLState, '
+                + 'SQLINTEGER *NativeError, SQLCHAR *MessageText, SQLSMALLINT BufferLength, '
+                + 'SQLSMALLINT *TextLength)',
             /** @param {number[]} args */
             handler: ([environment, connection, statement, state, native, message, room,
                 length])=>{

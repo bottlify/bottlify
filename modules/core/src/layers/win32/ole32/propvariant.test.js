@@ -14,6 +14,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPropVariantFunctions } from './propvariant.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
@@ -280,7 +281,8 @@ test('the types a PROPVARIANT may hold copy and clear, and the rest are refused'
     assert.equal(await m.fns.PropVariantClear.handler([SOURCE]), STG_E_INVALIDPARAMETER);
     assert.deepEqual(m.read(SOURCE), [0, 0, 0]);
     assert.equal(await m.fns.PropVariantClear.handler([0]), S_OK, 'NULL is nothing to clear');
-    assert.deepEqual([m.fns.PropVariantCopy.argBytes, m.fns.PropVariantClear.argBytes], [8, 4]);
+    assert.deepEqual([argBytesOf(m.fns.PropVariantCopy), argBytesOf(m.fns.PropVariantClear)], [8,
+        4]);
 });
 
 test('strings are copied into memory of their own, and a BSTR up to its first NUL', async()=>{
@@ -507,7 +509,7 @@ test('FreePropVariantArray clears each record in turn, and refuses only a NULL a
     m.set(SOURCE + 16, VT_LPSTR, text);
     m.set(SOURCE + 32, VT_I4, 7);
     m.set(SOURCE + 48, 0x7fff, 1);
-    assert.equal(m.fns.FreePropVariantArray.argBytes, 8);
+    assert.equal(argBytesOf(m.fns.FreePropVariantArray), 8);
     assert.equal(await m.fns.FreePropVariantArray.handler([4, SOURCE]), S_OK,
         'a type it does not know is zeroed and passed over');
     assert.equal(m.references.get(unknown), 1);

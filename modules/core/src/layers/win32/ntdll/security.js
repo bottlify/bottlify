@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 /**
  * The Rtl forms of the SID, ACL and security descriptor calls, over advapi32's.
@@ -75,7 +76,7 @@ const AS_STATUS = {
 };
 
 /**
- * @typedef {{ argBytes: number, handler: Function }} Entry
+ * @typedef {{ argBytes?: number, sig?: string, handler: Function }} Entry
  */
 
 /**
@@ -125,7 +126,7 @@ export function createSecurityFunctions(host){
         if (entry)
         {
             table[rtl] = {
-                argBytes: entry.argBytes,
+                argBytes: argBytesOf(entry),
                 /** @param {number[]} args */
                 handler: args=>status(entry, args),
             };
@@ -163,7 +164,10 @@ export function createSecurityFunctions(host){
             return STATUS_SUCCESS;
         },
     });
-    table.RtlGetOwnerSecurityDescriptor = sidOf(4, SE_OWNER_DEFAULTED);
+    table.RtlGetOwnerSecurityDescriptor = signed(
+        'NTSTATUS RtlGetOwnerSecurityDescriptor(PSECURITY_DESCRIPTOR, '
+            + 'PSID *Owner, PBOOLEAN OwnerDefaulted)',
+        sidOf(4, SE_OWNER_DEFAULTED));
     table.RtlGetGroupSecurityDescriptor = sidOf(8, SE_GROUP_DEFAULTED);
 
     /**
@@ -174,7 +178,7 @@ export function createSecurityFunctions(host){
      * its size.
      */
     table.RtlFirstFreeAce = {
-        argBytes: 8,
+        sig: 'BOOLEAN RtlFirstFreeAce(PACL Acl, PVOID *FirstFree)',
         /** @param {number[]} args */
         handler: ([acl, out])=>{
             guest.setPtr(out, 0);
@@ -212,7 +216,9 @@ export function createSecurityFunctions(host){
          * More than eight subauthorities is no SID: STATUS_INVALID_SID.
          */
         table.RtlAllocateAndInitializeSid = {
-            argBytes: entry.argBytes,
+            sig: 'NTSTATUS RtlAllocateAndInitializeSid(PSID_IDENTIFIER_AUTHORITY, BYTE Count, '
+                + 'DWORD Sub0..Sub7, PSID *Sid)',
+            argBytes: argBytesOf(entry),
             /** @param {number[]} args */
             handler: args=>((args[1] & 0xff) > 8 ? STATUS_INVALID_SID : status(entry, args)),
         };

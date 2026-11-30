@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBcryptFunctions, createBcryptPrimitivesFunctions } from './functions.js';
 import { IN_PLACE, externalGrowth, guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const STATUS_INVALID_HANDLE = 0xc0000008 | 0;
 const STATUS_INVALID_PARAMETER = 0xc000000d | 0;
@@ -30,7 +31,7 @@ test('BCryptGenRandom fills a buffer from the system generator the flag names', 
     // Wine's bcrypt test_BCryptGenRandom: the flag with no handle is the
     // system's generator; no flag and no handle is no generator at all.
     const { memory, fns } = machine();
-    assert.equal(fns.BCryptGenRandom.argBytes, 16);
+    assert.equal(argBytesOf(fns.BCryptGenRandom), 16);
     assert.equal(fns.BCryptGenRandom.handler([0, 0x100, 64, BCRYPT_USE_SYSTEM_PREFERRED_RNG]), 0);
     assert.ok(memory.subarray(0x100, 0x140).some(byte=>byte !== 0), 'random bytes were written');
     assert.equal(memory[0x140], 0, 'and nothing past the count');

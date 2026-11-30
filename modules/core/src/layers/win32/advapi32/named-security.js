@@ -39,6 +39,7 @@ import {
 } from './tokens.js';
 import { createDescriptorCodec } from './descriptors.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** Where the file-security record hook sits in the table, past the named exports. */
 export const RECORD_SECURITY = Symbol('recordSecurity');
@@ -712,18 +713,66 @@ export function createNamedSecurityFunctions(host){
     });
 
     return {
-        DecryptFileA: decryptFile(false),
-        DecryptFileW: decryptFile(true),
-        GetNamedSecurityInfoA: getNamedSecurityInfo(false),
-        GetNamedSecurityInfoW: getNamedSecurityInfo(true),
-        SetNamedSecurityInfoA: setNamedSecurityInfo(false),
-        SetNamedSecurityInfoW: setNamedSecurityInfo(true),
-        GetFileSecurityA: getFileSecurity(false),
-        GetFileSecurityW: getFileSecurity(true),
-        SetFileSecurityA: setFileSecurity(false),
-        SetFileSecurityW: setFileSecurity(true),
-        RegGetKeySecurity: regGetKeySecurity,
-        RegSetKeySecurity: regSetKeySecurity,
+        DecryptFileA: signed(
+            'BOOL DecryptFileA(LPCTSTR lpFileName, DWORD dwReserved)',
+            decryptFile(false)),
+        DecryptFileW: signed(
+            'BOOL DecryptFileW(LPCTSTR lpFileName, DWORD dwReserved)',
+            decryptFile(true)),
+        GetNamedSecurityInfoA: signed(
+            'DWORD GetNamedSecurityInfoA(LPCTSTR pObjectName, '
+                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, '
+                + 'PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl, '
+                + 'PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
+            getNamedSecurityInfo(false)),
+        GetNamedSecurityInfoW: signed(
+            'DWORD GetNamedSecurityInfoW(LPCTSTR pObjectName, '
+                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, '
+                + 'PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl, '
+                + 'PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
+            getNamedSecurityInfo(true)),
+        SetNamedSecurityInfoA: signed(
+            'DWORD SetNamedSecurityInfoA(LPTSTR pObjectName, '
+                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID psidOwner, '
+                + 'PSID psidGroup, PACL pDacl, PACL pSacl)',
+            setNamedSecurityInfo(false)),
+        SetNamedSecurityInfoW: signed(
+            'DWORD SetNamedSecurityInfoW(LPTSTR pObjectName, '
+                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID psidOwner, '
+                + 'PSID psidGroup, PACL pDacl, PACL pSacl)',
+            setNamedSecurityInfo(true)),
+        GetFileSecurityA: signed(
+            'BOOL GetFileSecurityA(LPCTSTR lpFileName, '
+                + 'SECURITY_INFORMATION RequestedInformation, '
+                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, DWORD nLength, '
+                + 'LPDWORD lpnLengthNeeded)',
+            getFileSecurity(false)),
+        GetFileSecurityW: signed(
+            'BOOL GetFileSecurityW(LPCTSTR lpFileName, '
+                + 'SECURITY_INFORMATION RequestedInformation, '
+                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, DWORD nLength, '
+                + 'LPDWORD lpnLengthNeeded)',
+            getFileSecurity(true)),
+        SetFileSecurityA: signed(
+            'BOOL SetFileSecurityA(LPCTSTR lpFileName, '
+                + 'SECURITY_INFORMATION SecurityInformation, '
+                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
+            setFileSecurity(false)),
+        SetFileSecurityW: signed(
+            'BOOL SetFileSecurityW(LPCTSTR lpFileName, '
+                + 'SECURITY_INFORMATION SecurityInformation, '
+                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
+            setFileSecurity(true)),
+        RegGetKeySecurity: signed(
+            'LONG RegGetKeySecurity(HKEY hKey, '
+                + 'SECURITY_INFORMATION SecurityInformation, '
+                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
+            regGetKeySecurity),
+        RegSetKeySecurity: signed(
+            'LONG RegSetKeySecurity(HKEY hKey, '
+                + 'SECURITY_INFORMATION SecurityInformation, '
+                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
+            regSetKeySecurity),
         /**
          * Keeps the descriptor CreateFile or CreateDirectory was given, as
          * SetFileSecurity keeps one: the owner, group and DACL it holds, under

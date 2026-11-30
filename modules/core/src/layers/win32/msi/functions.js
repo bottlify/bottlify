@@ -228,7 +228,7 @@ export const SERVE_CUSTOM_ACTIONS = Symbol('serve custom actions');
 
 /**
  * @param {MsiHost} host
- * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any }>
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>
  *     & { [SERVE_CUSTOM_ACTIONS]: (io: import('./remote.js').PipeIo, thread: unknown)
  *     => Promise<number> }}
  */
@@ -1740,7 +1740,7 @@ export function createMsiFunctions(host){
         guest.setBytes(buffer, wide ? utf16z(text) : encodeAnsi(`${text}\0`));
     };
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const exports = {
         ...createProductFunctions({
             registration, hive: host.hive, files: host.files, fullPath: host.fullPath, reader,
@@ -3058,7 +3058,7 @@ export function createMsiFunctions(host){
             return first !== ERROR_SUCCESS ? first : second;
         }),
         DllGetVersion: {
-            argBytes: 4,
+            sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             handler: ([info])=>{
                 if (!info)
                 {

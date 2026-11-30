@@ -603,15 +603,13 @@ export function createPropVariantFunctions(host){
 
     const table = {
         /**
-         * HRESULT PropVariantCopy(PROPVARIANT *pvarDest, const PROPVARIANT *pvarSrc)
-         *
          * The destination is not cleared first, and is written only once
          * the whole copy is made: a type it may not hold, or memory that
          * runs out part of the way, leaves it as it was and gives back
          * whatever had been made.
          */
         PropVariantCopy: {
-            argBytes: 8,
+            sig: 'HRESULT PropVariantCopy(PROPVARIANT *pvarDest, const PROPVARIANT *pvarSrc)',
             /** @param {number[]} args */
             handler: ([dest, src])=>{
                 if (wholeAddress(dest) === 0 || wholeAddress(src) === 0)
@@ -636,13 +634,11 @@ export function createPropVariantFunctions(host){
         },
 
         /**
-         * HRESULT PropVariantClear(PROPVARIANT *pvar)
-         *
          * NULL is nothing to clear. Whatever the type, the record is zero
          * afterwards.
          */
         PropVariantClear: {
-            argBytes: 4,
+            sig: 'HRESULT PropVariantClear(PROPVARIANT *pvar)',
             /** @param {number[]} args */
             handler: ([pvar])=>{
                 if (wholeAddress(pvar) === 0)
@@ -663,8 +659,6 @@ export function createPropVariantFunctions(host){
         },
 
         /**
-         * HRESULT FreePropVariantArray(ULONG cVariants, PROPVARIANT *rgvars)
-         *
          * PropVariantClear on each, one after another: a clear that has to
          * release an interface answers only once the program's Release has,
          * and the next waits for it. A record PropVariantClear refuses is
@@ -672,7 +666,7 @@ export function createPropVariantFunctions(host){
          * S_OK whatever the records held; only a NULL array is refused.
          */
         FreePropVariantArray: {
-            argBytes: 8,
+            sig: 'HRESULT FreePropVariantArray(ULONG cVariants, PROPVARIANT *rgvars)',
             /** @param {number[]} args */
             handler: ([count, rgvars])=>{
                 if (wholeAddress(rgvars) === 0)

@@ -477,14 +477,12 @@ export function createIphlpapiFunctions(host){
         ...createIphlpapiTables(host, { interfaces, luidOf, interfaceRow, ifRow2, guidBytes }),
 
         /**
-         * DWORD GetIfEntry(PMIB_IFROW pIfRow)
-         *
          * The row of the interface whose index the caller put in dwIndex:
          * the adapter or the loopback. The traffic counters are zero -- no
          * count of them is kept.
          */
         GetIfEntry: {
-            argBytes: 4,
+            sig: 'DWORD GetIfEntry(PMIB_IFROW pIfRow)',
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0)
@@ -502,14 +500,12 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * DWORD GetInterfaceInfo(PIP_INTERFACE_INFO pIfTable, PULONG dwOutBufLen)
-         *
          * The adapters, the loopback not among them: the one, by its index and
          * its device name. The size, with ERROR_INSUFFICIENT_BUFFER, while the
          * buffer is short of it or absent.
          */
         GetInterfaceInfo: {
-            argBytes: 8,
+            sig: 'DWORD GetInterfaceInfo(PIP_INTERFACE_INFO pIfTable, PULONG dwOutBufLen)',
             /** @param {number[]} args */
             handler: ([table, size])=>{
                 if (wholeAddress(size) === 0)
@@ -536,13 +532,11 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * DWORD GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutBufLen)
-         *
          * The size the list needs, with ERROR_BUFFER_OVERFLOW, while the
          * buffer is short of it or absent; otherwise the list, written.
          */
         GetAdaptersInfo: {
-            argBytes: 8,
+            sig: 'DWORD GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutBufLen)',
             /** @param {number[]} args */
             handler: ([info, size])=>{
                 if (wholeAddress(size) === 0)
@@ -559,8 +553,6 @@ export function createIphlpapiFunctions(host){
             },
         },
         /**
-         * DWORD GetIpAddrTable(PMIB_IPADDRTABLE pIpAddrTable, PULONG pdwSize, BOOL bOrder)
-         *
          * The IPv4 addresses: the adapter's where it has a network, and the
          * loopback's, each a MIB_IPADDRROW (the address in network order, the
          * interface, the mask, the broadcast's low bit, the largest
@@ -569,7 +561,7 @@ export function createIphlpapiFunctions(host){
          * buffer is short of it or absent.
          */
         GetIpAddrTable: {
-            argBytes: 12,
+            sig: 'DWORD GetIpAddrTable(PMIB_IPADDRTABLE pIpAddrTable, PULONG pdwSize, BOOL bOrder)',
             /** @param {number[]} args */
             handler: ([table, size, order])=>{
                 if (wholeAddress(size) === 0)
@@ -611,13 +603,11 @@ export function createIphlpapiFunctions(host){
             },
         },
         /**
-         * DWORD GetNumberOfInterfaces(PDWORD pdwNumIf)
-         *
          * The interface table counts the loopback interface beside the
          * adapter, as GetIfTable lists both on a real machine.
          */
         GetNumberOfInterfaces: {
-            argBytes: 4,
+            sig: 'DWORD GetNumberOfInterfaces(PDWORD pdwNumIf)',
             /** @param {number[]} args */
             handler: ([count])=>{
                 if (wholeAddress(count) === 0)
@@ -629,9 +619,6 @@ export function createIphlpapiFunctions(host){
             },
         },
         /**
-         * ULONG GetAdaptersAddresses(ULONG Family, ULONG Flags, PVOID Reserved,
-         *   PIP_ADAPTER_ADDRESSES AdapterAddresses, PULONG SizePointer)
-         *
          * The adapter, then the loopback, with their IPv4 addresses (and with
          * GAA_FLAG_INCLUDE_PREFIX, the on-link network, the address and the
          * broadcast address as prefixes). There is no IPv6 stack: AF_INET6
@@ -641,7 +628,8 @@ export function createIphlpapiFunctions(host){
          * the buffer is short of it or absent.
          */
         GetAdaptersAddresses: {
-            argBytes: 20,
+            sig: 'ULONG GetAdaptersAddresses(ULONG Family, ULONG Flags, PVOID Reserved, '
+                + 'PIP_ADAPTER_ADDRESSES AdapterAddresses, PULONG SizePointer)',
             /** @param {number[]} args */
             handler: ([family, flags, reserved, addresses, size])=>{
                 if (wholeAddress(size) === 0 || wholeAddress(reserved) !== 0
@@ -665,14 +653,12 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * NETIOAPI_API GetIfEntry2(PMIB_IF_ROW2 Row)
-         *
          * The row of the interface the caller named: by InterfaceLuid when
          * it is set, else by InterfaceIndex. One that is not there is
          * ERROR_FILE_NOT_FOUND.
          */
         GetIfEntry2: {
-            argBytes: 4,
+            sig: 'NETIOAPI_API GetIfEntry2(PMIB_IF_ROW2 Row)',
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0)
@@ -695,13 +681,11 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * NETIOAPI_API GetIfTable2(PMIB_IF_TABLE2 *Table)
-         *
          * Every interface's row, in a table this library allocates and
          * FreeMibTable frees.
          */
         GetIfTable2: {
-            argBytes: 4,
+            sig: 'NETIOAPI_API GetIfTable2(PMIB_IF_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -723,9 +707,8 @@ export function createIphlpapiFunctions(host){
             },
         },
 
-        /** VOID FreeMibTable(PVOID Memory) */
         FreeMibTable: {
-            argBytes: 4,
+            sig: 'VOID FreeMibTable(PVOID Memory)',
             /** @param {number[]} args */
             handler: ([memory])=>{
                 if (wholeAddress(memory) !== 0)
@@ -736,12 +719,9 @@ export function createIphlpapiFunctions(host){
             },
         },
 
-        /**
-         * NETIO_STATUS ConvertInterfaceGuidToLuid(const GUID *InterfaceGuid,
-         *   PNET_LUID InterfaceLuid)
-         */
         ConvertInterfaceGuidToLuid: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceGuidToLuid(const GUID *InterfaceGuid, '
+                + 'PNET_LUID InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([guid, luid])=>{
                 if (wholeAddress(guid) === 0 || wholeAddress(luid) === 0)
@@ -763,14 +743,12 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * DWORD GetBestInterface(IPAddr dwDestAddr, PDWORD pdwBestIfIndex)
-         *
          * The loopback for the loopback network and for this machine's own
          * address; the adapter for anywhere else while it has a network, and
          * no route at all without one.
          */
         GetBestInterface: {
-            argBytes: 8,
+            sig: 'DWORD GetBestInterface(IPAddr dwDestAddr, PDWORD pdwBestIfIndex)',
             /** @param {number[]} args */
             handler: ([destination, out])=>{
                 if (wholeAddress(out) === 0)
@@ -794,8 +772,6 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * DWORD NotifyAddrChange(PHANDLE Handle, LPOVERLAPPED overlapped)
-         *
          * The address only changes when the run starts, so no change is ever
          * reported. Overlapped, the request is pending (ERROR_IO_PENDING) and
          * its event is never signalled until it is cancelled; without an
@@ -804,7 +780,7 @@ export function createIphlpapiFunctions(host){
          * a machine whose address never moves.
          */
         NotifyAddrChange: {
-            argBytes: 8,
+            sig: 'DWORD NotifyAddrChange(PHANDLE Handle, LPOVERLAPPED overlapped)',
             /** @param {number[]} args */
             handler: ([handle, overlapped])=>{
                 if (wholeAddress(overlapped) === 0)
@@ -827,15 +803,13 @@ export function createIphlpapiFunctions(host){
         },
 
         /**
-         * BOOL CancelIPChangeNotify(LPOVERLAPPED notifyOverlapped)
-         *
          * TRUE for a request NotifyAddrChange left pending, which completes
          * as cancelled - STATUS_CANCELLED in its OVERLAPPED, its event and
          * its handle set - so GetOverlappedResult answers
          * ERROR_OPERATION_ABORTED; FALSE for any other.
          */
         CancelIPChangeNotify: {
-            argBytes: 4,
+            sig: 'BOOL CancelIPChangeNotify(LPOVERLAPPED notifyOverlapped)',
             /** @param {number[]} args */
             handler: ([overlapped])=>{
                 const at = wholeAddress(overlapped);
@@ -867,7 +841,7 @@ export function createIphlpapiFunctions(host){
          * adapter's is ERROR_INVALID_PARAMETER.
          */
         IpReleaseAddress: {
-            argBytes: 4,
+            sig: 'DWORD IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)',
             /** @param {number[]} args */
             handler: ([map])=>(wholeAddress(map) === 0 || readU32(wholeAddress(map)) !== INDEX
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),

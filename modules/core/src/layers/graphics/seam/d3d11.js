@@ -1852,21 +1852,17 @@ export function createDirect3D11Seam(describe, kit, guests){
             cs: child(IID.ID3D11ComputeShader), context, classLinkage, commandList,
         },
         library: {
-            /**
-             * HRESULT D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
-             *     const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*,
-             *     ID3D11DeviceContext**)
-             */
             D3D11CreateDevice: {
-                argBytes: 40,
+                sig: 'HRESULT D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, '
+                    + 'const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, '
+                    + 'ID3D11DeviceContext**)',
                 /** @param {number[]} args */
                 handler: args=>createEntry(args, false),
             },
-            /**
-             * HRESULT D3D11CreateDeviceAndSwapChain(..., const DXGI_SWAP_CHAIN_DESC*,
-             *     IDXGISwapChain**, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
-             */
             D3D11CreateDeviceAndSwapChain: {
+                sig: 'HRESULT D3D11CreateDeviceAndSwapChain(..., const DXGI_SWAP_CHAIN_DESC*, '
+                    + 'IDXGISwapChain**, ID3D11Device**, D3D_FEATURE_LEVEL*, '
+                    + 'ID3D11DeviceContext**)',
                 argBytes: 48,
                 /** @param {number[]} args */
                 handler: args=>createEntry(args, true),

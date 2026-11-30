@@ -421,13 +421,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
 
     return {
         /**
-         * BOOL ChangeWindowMessageFilter(UINT message, DWORD dwFlag)
-         *
          * MSGFLT_ADD or MSGFLT_REMOVE for the whole process: accepted, as
          * there is no lower integrity level to filter.
          */
         ChangeWindowMessageFilter: {
-            argBytes: 8,
+            sig: 'BOOL ChangeWindowMessageFilter(UINT message, DWORD dwFlag)',
             /** @param {number[]} args */
             handler: ([, flag])=>{
                 if ((flag >>> 0) !== MSGFLT_ADD && (flag >>> 0) !== MSGFLT_REMOVE)
@@ -440,15 +438,13 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * BOOL ChangeWindowMessageFilterEx(HWND hwnd, UINT message, DWORD action,
-         *     PCHANGEFILTERSTRUCT pChangeFilterStruct)
-         *
          * For one window of this process: MSGFLT_RESET, MSGFLT_ALLOW,
          * MSGFLT_DISALLOW. The structure, when given, must say its size and
          * is told whether the message was let in or kept out already.
          */
         ChangeWindowMessageFilterEx: {
-            argBytes: 16,
+            sig: 'BOOL ChangeWindowMessageFilterEx(HWND hwnd, UINT message, DWORD action, '
+                + 'PCHANGEFILTERSTRUCT pChangeFilterStruct)',
             /** @param {number[]} args */
             handler: ([hwnd, message, action, info])=>{
                 if (!windowOf?.(hwnd >>> 0))
@@ -490,19 +486,17 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /** HDESK OpenInputDesktop(DWORD dwFlags, BOOL fInherit, ACCESS_MASK dwDesiredAccess) */
         OpenInputDesktop: {
-            argBytes: 12,
+            sig: 'HDESK OpenInputDesktop(DWORD dwFlags, BOOL fInherit, '
+                + 'ACCESS_MASK dwDesiredAccess)',
             /** @param {number[]} args */
             handler: ([, inherit])=>open(input, inherit !== 0),
         },
 
-        /**
-         * HDESK CreateDesktopA(LPCSTR lpszDesktop, LPCSTR lpszDevice, DEVMODEA *pDevmode,
-         *     DWORD dwFlags, ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)
-         */
         CreateDesktopA: {
-            argBytes: 24,
+            sig: 'HDESK CreateDesktopA(LPCSTR lpszDesktop, LPCSTR lpszDevice, '
+                + 'DEVMODEA *pDevmode, DWORD dwFlags, ACCESS_MASK dwDesiredAccess, '
+                + 'LPSECURITY_ATTRIBUTES lpsa)',
             /** @param {number[]} args */
             handler: args=>createDesktop(args, false),
         },
@@ -514,28 +508,26 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             handler: args=>createDesktop(args, true),
         },
 
-        /** HDESK OpenDesktopA(LPCSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, ACCESS_MASK) */
         OpenDesktopA: {
-            argBytes: 16,
+            sig: 'HDESK OpenDesktopA(LPCSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, '
+                + 'ACCESS_MASK)',
             /** @param {number[]} args */
             handler: args=>openDesktop(args, false),
         },
 
-        /** HDESK OpenDesktopW(LPCWSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, ACCESS_MASK) */
         OpenDesktopW: {
-            argBytes: 16,
+            sig: 'HDESK OpenDesktopW(LPCWSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, '
+                + 'ACCESS_MASK)',
             /** @param {number[]} args */
             handler: args=>openDesktop(args, true),
         },
 
         /**
-         * BOOL SwitchDesktop(HDESK hDesktop)
-         *
          * Makes a desktop the one that takes the input, and the one
          * OpenInputDesktop opens from then on.
          */
         SwitchDesktop: {
-            argBytes: 4,
+            sig: 'BOOL SwitchDesktop(HDESK hDesktop)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const entry = named(handle, 'desktop');
@@ -548,21 +540,18 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /** BOOL CloseDesktop(HDESK hDesktop) */
         CloseDesktop: {
-            argBytes: 4,
+            sig: 'BOOL CloseDesktop(HDESK hDesktop)',
             /** @param {number[]} args */
             handler: ([handle])=>close(handle, 'desktop'),
         },
 
         /**
-         * HWND GetShellWindow(void)
-         *
          * The calling thread's desktop's shell window, which only
          * SetShellWindow names: there is no shell here to have made one.
          */
         GetShellWindow: {
-            argBytes: 0,
+            sig: 'HWND GetShellWindow(void)',
             handler: ()=>{
                 const shell = opened.get(threadHandle())?.object.shell ?? 0;
                 return windowOf?.(shell) ? shell : 0;
@@ -570,14 +559,12 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * BOOL SetShellWindow(HWND hwnd)
-         *
          * Names the desktop's shell window, once: refused while one is, and
          * for a topmost window. The shell window goes to the bottom of the
          * stacking.
          */
         SetShellWindow: {
-            argBytes: 4,
+            sig: 'BOOL SetShellWindow(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const WS_EX_TOPMOST = 0x00000008;
@@ -602,13 +589,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * HDESK GetThreadDesktop(DWORD dwThreadId)
-         *
          * The handle of the desktop the thread is on, the same every time:
          * it is the thread's, and not the caller's to close.
          */
         GetThreadDesktop: {
-            argBytes: 4,
+            sig: 'HDESK GetThreadDesktop(DWORD dwThreadId)',
             /** @param {number[]} args */
             handler: ([thread])=>{
                 if ((thread >>> 0) === 0)
@@ -626,13 +611,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * BOOL SetThreadDesktop(HDESK hDesktop)
-         *
          * Puts the calling thread on a desktop. The handle becomes the one
          * GetThreadDesktop answers, and closing it fails while it is.
          */
         SetThreadDesktop: {
-            argBytes: 4,
+            sig: 'BOOL SetThreadDesktop(HDESK hDesktop)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!named(handle, 'desktop'))
@@ -645,13 +628,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * BOOL EnumDesktopWindows(HDESK hDesktop, WNDENUMPROC lpfn, LPARAM lParam)
-         *
          * The top-level windows, which here are every one on the desktop that
          * takes the input and none on any other.
          */
         EnumDesktopWindows: {
-            argBytes: 12,
+            sig: 'BOOL EnumDesktopWindows(HDESK hDesktop, WNDENUMPROC lpfn, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, callback] = args;
@@ -681,34 +662,27 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /** BOOL EnumDesktopsA(HWINSTA hwinsta, DESKTOPENUMPROCA lpEnumFunc, LPARAM lParam) */
         EnumDesktopsA: {
-            argBytes: 12,
+            sig: 'BOOL EnumDesktopsA(HWINSTA hwinsta, DESKTOPENUMPROCA lpEnumFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>enumDesktops(args, false),
         },
 
-        /** BOOL EnumDesktopsW(HWINSTA hwinsta, DESKTOPENUMPROCW lpEnumFunc, LPARAM lParam) */
         EnumDesktopsW: {
-            argBytes: 12,
+            sig: 'BOOL EnumDesktopsW(HWINSTA hwinsta, DESKTOPENUMPROCW lpEnumFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>enumDesktops(args, true),
         },
 
-        /**
-         * BOOL EnumWindowStationsA(WINSTAENUMPROCA lpEnumFunc, LPARAM lParam)
-         *
-         * The stations by name: WinSta0 and those CreateWindowStation made.
-         */
+        /** The stations by name: WinSta0 and those CreateWindowStation made. */
         EnumWindowStationsA: {
-            argBytes: 8,
+            sig: 'BOOL EnumWindowStationsA(WINSTAENUMPROCA lpEnumFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>enumNames(stations, args[0],
                 /** @type {number} */ (forwarded(args, 1, true)), false),
         },
-        /** BOOL EnumWindowStationsW(WINSTAENUMPROCW lpEnumFunc, LPARAM lParam) */
         EnumWindowStationsW: {
-            argBytes: 8,
+            sig: 'BOOL EnumWindowStationsW(WINSTAENUMPROCW lpEnumFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>enumNames(stations, args[0],
                 /** @type {number} */ (forwarded(args, 1, true)), true),
@@ -719,25 +693,25 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
          *     DWORD nLength), and the W form: the same, no text being set.
          */
         SetUserObjectInformationA: {
-            argBytes: 16,
+            sig: 'BOOL SetUserObjectInformationA(HANDLE hObj, int nIndex, PVOID pvInfo, '
+                + 'DWORD nLength)',
             /** @param {number[]} args */
             handler: args=>setUserObjectInformation(args),
         },
         SetUserObjectInformationW: {
-            argBytes: 16,
+            sig: 'BOOL SetUserObjectInformationW(HANDLE hObj, int nIndex, PVOID pvInfo, '
+                + 'DWORD nLength)',
             /** @param {number[]} args */
             handler: args=>setUserObjectInformation(args),
         },
 
         /**
-         * BOOL GetUserObjectSecurity(HANDLE hObj, PSECURITY_INFORMATION pSIRequested,
-         *     PSECURITY_DESCRIPTOR pSID, DWORD nLength, LPDWORD lpnLengthNeeded)
-         *
          * The size is written whether or not it fits; a buffer too small is
          * ERROR_INSUFFICIENT_BUFFER.
          */
         GetUserObjectSecurity: {
-            argBytes: 20,
+            sig: 'BOOL GetUserObjectSecurity(HANDLE hObj, PSECURITY_INFORMATION pSIRequested, '
+                + 'PSECURITY_DESCRIPTOR pSID, DWORD nLength, LPDWORD lpnLengthNeeded)',
             /** @param {number[]} args */
             handler: ([handle, requested, into, length, needed])=>{
                 if (!opened.has(handle >>> 0))
@@ -760,14 +734,12 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * BOOL SetUserObjectSecurity(HANDLE hObj, PSECURITY_INFORMATION pSIRequested,
-         *     PSECURITY_DESCRIPTOR pSID)
-         *
          * Accepted and not kept: the engine's desktops and stations have no
          * security to change, and GetUserObjectSecurity answers as before.
          */
         SetUserObjectSecurity: {
-            argBytes: 12,
+            sig: 'BOOL SetUserObjectSecurity(HANDLE hObj, PSECURITY_INFORMATION pSIRequested, '
+                + 'PSECURITY_DESCRIPTOR pSID)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!opened.has(handle >>> 0))
@@ -784,9 +756,8 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /** HWINSTA GetProcessWindowStation(void) */
         GetProcessWindowStation: {
-            argBytes: 0,
+            sig: 'HWINSTA GetProcessWindowStation(void)',
             handler: ()=>{
                 if (stationHandle === 0 || !opened.has(stationHandle)
                     || opened.get(stationHandle)?.object !== processStation)
@@ -797,9 +768,8 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /** HWINSTA OpenWindowStationA(LPCSTR lpszWinSta, BOOL fInherit, ACCESS_MASK) */
         OpenWindowStationA: {
-            argBytes: 12,
+            sig: 'HWINSTA OpenWindowStationA(LPCSTR lpszWinSta, BOOL fInherit, ACCESS_MASK)',
             /** @param {number[]} args */
             handler: ([name, inherit])=>{
                 const found = wholeAddress(name) === 0 ? null
@@ -808,9 +778,8 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /** HWINSTA OpenWindowStationW(LPCWSTR lpszWinSta, BOOL fInherit, ACCESS_MASK) */
         OpenWindowStationW: {
-            argBytes: 12,
+            sig: 'HWINSTA OpenWindowStationW(LPCWSTR lpszWinSta, BOOL fInherit, ACCESS_MASK)',
             /** @param {number[]} args */
             handler: ([name, inherit])=>{
                 const found = wholeAddress(name) === 0 ? null
@@ -824,26 +793,26 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
          *     ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa), and the W form
          */
         CreateWindowStationA: {
-            argBytes: 16,
+            sig: 'HWINSTA CreateWindowStationA(LPCSTR lpwinsta, DWORD dwFlags, '
+                + 'ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)',
             /** @param {number[]} args */
             handler: args=>createStation(args, false),
         },
         CreateWindowStationW: {
-            argBytes: 16,
+            sig: 'HWINSTA CreateWindowStationW(LPCSTR lpwinsta, DWORD dwFlags, '
+                + 'ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)',
             /** @param {number[]} args */
             handler: args=>createStation(args, true),
         },
 
-        /** BOOL CloseWindowStation(HWINSTA hWinSta) */
         CloseWindowStation: {
-            argBytes: 4,
+            sig: 'BOOL CloseWindowStation(HWINSTA hWinSta)',
             /** @param {number[]} args */
             handler: ([handle])=>close(handle, 'station'),
         },
 
-        /** BOOL SetProcessWindowStation(HWINSTA hWinSta) */
         SetProcessWindowStation: {
-            argBytes: 4,
+            sig: 'BOOL SetProcessWindowStation(HWINSTA hWinSta)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const entry = named(handle, 'station');
@@ -857,15 +826,13 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         },
 
         /**
-         * BOOL GetUserObjectInformationA(HANDLE hObj, int nIndex, PVOID pvInfo,
-         *     DWORD nLength, LPDWORD lpnLengthNeeded)
-         *
          * A desktop's or a station's flags, name, kind, or whether it takes
          * the input; the size wanted is written whether or not it fits, and
          * one that does not is ERROR_INSUFFICIENT_BUFFER.
          */
         GetUserObjectInformationA: {
-            argBytes: 20,
+            sig: 'BOOL GetUserObjectInformationA(HANDLE hObj, int nIndex, PVOID pvInfo, '
+                + 'DWORD nLength, LPDWORD lpnLengthNeeded)',
             /** @param {number[]} args */
             handler: args=>userObjectInformation(args, false),
         },

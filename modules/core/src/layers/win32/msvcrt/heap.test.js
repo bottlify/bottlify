@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createHeapFunctions, LATER_HEAP } from './heap.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * An allocator with the same surface as the process heap, and a switch that
@@ -107,7 +108,7 @@ test('_aligned_malloc answers a multiple of any power of two, and refuses anythi
     const [EINVAL, ENOMEM] = [22, 12];
     assert.deepEqual(errno, [EINVAL, EINVAL, EINVAL, ENOMEM]);
     assert.doesNotThrow(()=>table._aligned_free.handler([0]), 'freeing NULL does nothing');
-    assert.deepEqual([table._aligned_malloc.argBytes, table._aligned_free.argBytes], [8, 4]);
+    assert.deepEqual([argBytesOf(table._aligned_malloc), argBytesOf(table._aligned_free)], [8, 4]);
 });
 
 test('_aligned_realloc moves the contents to a block aligned anew, and frees the old', ()=>{
@@ -125,7 +126,7 @@ test('_aligned_realloc moves the contents to a block aligned anew, and frees the
     assert.equal(table._aligned_realloc.handler([shrunk, 0, 16]), 0, 'a size of zero frees');
     const fresh = table._aligned_realloc.handler([0, 16, 64]);
     assert.equal(fresh % 64, 0, 'no block is _aligned_malloc');
-    assert.equal(table._aligned_realloc.argBytes, 12);
+    assert.equal(argBytesOf(table._aligned_realloc), 12);
 });
 
 test('the later runtimes\' recalloc forms zero what the block did not hold, and msvcrt has none',
@@ -347,7 +348,7 @@ test('_aligned_offset_malloc aligns the byte at the offset, inside the block', (
     assert.equal(table._aligned_offset_malloc.handler([256, 16, 256]), 0, 'past the block');
     assert.equal(table._aligned_offset_malloc.handler([256, 3, 0]), 0);
     assert.deepEqual(errno, [22, 22]);
-    assert.equal(table._aligned_offset_malloc.argBytes, 12);
+    assert.equal(argBytesOf(table._aligned_offset_malloc), 12);
 });
 
 test('_aligned_realloc and _aligned_offset_realloc move the bytes both blocks hold', ()=>{
@@ -372,8 +373,9 @@ test('_aligned_realloc and _aligned_offset_realloc move the bytes both blocks ho
         Array.from({ length: 50 }, (_, i)=>i + 1), 'the old block was still whole');
     assert.equal(table._aligned_realloc.handler([plain, 0, 64]), 0, 'a size of zero frees');
     assert.notEqual(table._aligned_realloc.handler([0, 16, 8]), 0, 'no block allocates');
-    assert.deepEqual([table._aligned_realloc.argBytes, table._aligned_offset_realloc.argBytes],
-        [12, 16]);
+    assert.deepEqual([argBytesOf(table._aligned_realloc),
+        argBytesOf(table._aligned_offset_realloc)],
+    [12, 16]);
 });
 
 test('at 64 bits past 4 GiB: an aligned block keeps a whole pointer, free and the new handler'

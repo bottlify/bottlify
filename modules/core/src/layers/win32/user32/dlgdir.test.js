@@ -14,6 +14,7 @@ import { createMessageQueue } from './messages.js';
 import { createWindowFunctions } from './windows.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * A volume of a few files: C: with a games directory, and a D: with nothing
@@ -229,8 +230,8 @@ test('the combo-box forms fill and read a combo box the same way', ()=>{
     m.fns.SendMessageA.handler([m.combo, CB_SETCURSEL, 0, 0]);
     assert.equal(m.fns.DlgDirSelectComboBoxExA.handler([m.dialog, OUT, 64, 102]), 1);
     assert.equal(m.text(OUT), '..\\');
-    assert.equal(m.fns.DlgDirListComboBoxA.argBytes, 20);
-    assert.equal(m.fns.DlgDirSelectComboBoxExA.argBytes, 16);
+    assert.equal(argBytesOf(m.fns.DlgDirListComboBoxA), 20);
+    assert.equal(argBytesOf(m.fns.DlgDirSelectComboBoxExA), 16);
 });
 
 test('the wide forms read and write UTF-16', ()=>{

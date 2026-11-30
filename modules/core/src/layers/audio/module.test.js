@@ -28,6 +28,7 @@ import {
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testCache } from '../cache/testing.fixture.js';
 import { testWin32 } from './win32.fixture.js';
+import { argBytesOf } from '../../system/signature.js';
 
 /**
  * A run's cache with room for one sound output's table (20 MiB, a segment of
@@ -626,7 +627,7 @@ test('the MPEG provider is a library beside DirectSound, with an entry point', a
     assert.ok(provider, 'listed with the rest');
     assert.deepEqual(f.api.runtimes(), ['Mp3dec.asi'],
         'and a runtime the engine answers for, whoever brought a copy');
-    assert.equal(provider?.DllMain.argBytes, 12);
+    assert.equal(argBytesOf(provider?.DllMain), 12);
     assert.ok(provider?.ASI_stream_open && provider?.ASI_stream_process);
     assert.deepEqual(audioModule.diagnostics().metrics?.mp3, {
         registered: false, provider: 0, opens: 0, failedOpens: 0, open: 0, samplesOut: 0,

@@ -26,6 +26,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { fieldOf, struct, write as writeField } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
+import { signed } from '../../../system/signature.js';
 
 /** The last errors DeleteFile and RemoveDirectory leave. */
 const ERROR_FILE_NOT_FOUND = 2;
@@ -627,13 +628,10 @@ export function createPathFunctions(host){
     });
 
     return {
-        /**
-         * void _splitpath(const char *path, char *drive, char *dir,
-         *                 char *fname, char *ext)
-         */
         _splitpath: {
+            sig: 'void _splitpath(const char *path, char *drive, char *dir, char *fname, '
+                + 'char *ext)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: ([path, drive, directory, name, extension])=>{
                 const parts = splitPath(ansi.read(path), host.isLead);
@@ -645,20 +643,16 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * errno_t _splitpath_s(const char *path, char *drive, size_t driveSize,
-         *     char *dir, size_t dirSize, char *fname, size_t nameSize, char *ext,
-         *     size_t extSize)
-         */
-        _splitpath_s: splitSecure(ansi.read, ansi.write, false),
+        _splitpath_s: signed(
+            'errno_t _splitpath_s(const char *path, char *drive, '
+                + 'size_t driveSize, char *dir, size_t dirSize, char *fname, size_t nameSize, '
+                + 'char *ext, size_t extSize)',
+            splitSecure(ansi.read, ansi.write, false)),
 
-        /**
-         * void _makepath(char *path, const char *drive, const char *dir,
-         *                const char *fname, const char *ext)
-         */
         _makepath: {
+            sig: 'void _makepath(char *path, const char *drive, const char *dir, '
+                + 'const char *fname, const char *ext)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: ([path, drive, directory, name, extension])=>{
                 const read = (/** @type {number} */ pointer)=>(
@@ -669,14 +663,10 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * errno_t _makepath_s(char *path, size_t size, const char *drive,
-         *                     const char *dir, const char *fname, const char *ext)
-         */
         _makepath_s: {
+            sig: 'errno_t _makepath_s(char *path, size_t size, const char *drive, '
+                + 'const char *dir, const char *fname, const char *ext)',
             convention: 'cdecl',
-            argBytes: 24,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([path, size, drive, directory, name, extension])=>{
                 const read = (/** @type {number} */ pointer)=>(
@@ -687,13 +677,10 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * void _wmakepath(wchar_t *path, const wchar_t *drive, const wchar_t *dir,
-         *                 const wchar_t *fname, const wchar_t *ext)
-         */
         _wmakepath: {
+            sig: 'void _wmakepath(wchar_t *path, const wchar_t *drive, const wchar_t *dir, '
+                + 'const wchar_t *fname, const wchar_t *ext)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: ([path, drive, directory, name, extension])=>{
                 const read = (/** @type {number} */ pointer)=>(
@@ -704,15 +691,11 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * void _wsplitpath(const wchar_t *path, wchar_t *drive, wchar_t *dir,
-         *                  wchar_t *fname, wchar_t *ext)
-         *
-         * _splitpath's parts in UTF-16; a null part is not written.
-         */
+        /** _splitpath's parts in UTF-16; a null part is not written. */
         _wsplitpath: {
+            sig: 'void _wsplitpath(const wchar_t *path, wchar_t *drive, wchar_t *dir, '
+                + 'wchar_t *fname, wchar_t *ext)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: ([path, drive, directory, name, extension])=>{
                 const parts = splitPath(utf16.read(path), undefined, true);
@@ -728,13 +711,12 @@ export function createPathFunctions(host){
         _wsplitpath_s: splitSecure(utf16.read, utf16.write, true),
 
         /**
-         * wchar_t *_wgetcwd(wchar_t *buffer, int size): `_getcwd` in
+         * `_getcwd` in
          * UTF-16, `size` counted in characters.
          */
         _wgetcwd: {
-            returns: 'pointer',
+            sig: 'wchar_t *_wgetcwd(wchar_t *buffer, int size)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([buffer, size])=>{
                 const text = host.files.currentDirectory();
@@ -754,28 +736,25 @@ export function createPathFunctions(host){
             },
         },
 
-        /** int _wchdir(const wchar_t *path) */
-        _wchdir: operation(4, ([path])=>{
-            const text = utf16.read(path);
-            if (!exists(text))
-            {
-                return ENOENT;
-            }
-            host.files.setCurrentDirectory(text);
-            return 0;
-        }),
+        _wchdir: signed(
+            'int _wchdir(const wchar_t *path)',
+            operation(4, ([path])=>{
+                const text = utf16.read(path);
+                if (!exists(text))
+                {
+                    return ENOENT;
+                }
+                host.files.setCurrentDirectory(text);
+                return 0;
+            })),
 
         /**
-         * wchar_t *_wfullpath(wchar_t *absolute, const wchar_t *relative, size_t max)
-         *
          * _fullpath in UTF-16, `max` counted in characters; a null
          * destination is one allocated for the caller to free.
          */
         _wfullpath: {
-            returns: 'pointer',
+            sig: 'wchar_t *_wfullpath(wchar_t *absolute, const wchar_t *relative, size_t max)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, relative, max])=>{
                 const text = fullPath(utf16.read(relative), host.files.currentDirectory());
@@ -794,10 +773,9 @@ export function createPathFunctions(host){
             },
         },
 
-        /** void _wsearchenv(const wchar_t *file, const wchar_t *variable, wchar_t *result) */
         _wsearchenv: {
+            sig: 'void _wsearchenv(const wchar_t *file, const wchar_t *variable, wchar_t *result)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([file, variable, result])=>{
                 utf16.write(result,
@@ -806,15 +784,10 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * errno_t _wmakepath_s(wchar_t *path, size_t size, const wchar_t *drive,
-         *                      const wchar_t *dir, const wchar_t *fname,
-         *                      const wchar_t *ext)
-         */
         _wmakepath_s: {
+            sig: 'errno_t _wmakepath_s(wchar_t *path, size_t size, const wchar_t *drive, '
+                + 'const wchar_t *dir, const wchar_t *fname, const wchar_t *ext)',
             convention: 'cdecl',
-            argBytes: 24,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([path, size, drive, directory, name, extension])=>{
                 const read = (/** @type {number} */ pointer)=>(
@@ -825,22 +798,19 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * errno_t _wsearchenv_s(const wchar_t *file, const wchar_t *variable,
-         *                       wchar_t *result, size_t size)
-         */
-        _wsearchenv_s: searchSecure(utf16.read, utf16.write, 2),
+        _wsearchenv_s: signed(
+            'errno_t _wsearchenv_s(const wchar_t *file, '
+                + 'const wchar_t *variable, wchar_t *result, size_t size)',
+            searchSecure(utf16.read, utf16.write, 2)),
 
         /**
-         * void _searchenv(const char *file, const char *variable, char *result)
-         *
          * The file in the current directory, or else in the first of the
          * directories the variable lists that has it: the directory as the
          * list spells it and the name, or an empty string for none.
          */
         _searchenv: {
+            sig: 'void _searchenv(const char *file, const char *variable, char *result)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([file, variable, result])=>{
                 ansi.write(result, searchEnvironment(ansi.read(file), ansi.read(variable))
@@ -849,22 +819,15 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * errno_t _searchenv_s(const char *file, const char *variable, char *result,
-         *                      size_t size)
-         */
-        _searchenv_s: searchSecure(ansi.read, ansi.write, 1),
+        _searchenv_s: signed(
+            'errno_t _searchenv_s(const char *file, const char *variable, '
+                + 'char *result, size_t size)',
+            searchSecure(ansi.read, ansi.write, 1)),
 
-        /**
-         * char *_fullpath(char *absolute, const char *relative, size_t max)
-         *
-         * A null destination means "allocate one", and the caller frees it.
-         */
+        /** A null destination means "allocate one", and the caller frees it. */
         _fullpath: {
-            returns: 'pointer',
+            sig: 'char *_fullpath(char *absolute, const char *relative, size_t max)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, relative, max])=>{
                 const text = fullPath(ansi.read(relative), host.files.currentDirectory());
@@ -884,16 +847,13 @@ export function createPathFunctions(host){
         },
 
         /**
-         * char *_getcwd(char *buffer, int size)
-         *
          * With no buffer the one allocated is at least `size` bytes, larger
          * only if the path needs it: a caller asks for room to append a file
          * name to the directory and does so in place.
          */
         _getcwd: {
-            returns: 'pointer',
+            sig: 'char *_getcwd(char *buffer, int size)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([buffer, size])=>{
                 const text = host.files.currentDirectory();
@@ -914,16 +874,13 @@ export function createPathFunctions(host){
         },
 
         /**
-         * char *_tempnam(const char *dir, const char *prefix)
-         *
          * A name no file has: in the directory TMP names, if it is one, else
          * in `dir` if that is one, else in the current directory -- the
          * prefix and a number, on the heap for the caller to free.
          */
         _tempnam: {
-            returns: 'pointer',
+            sig: 'char *_tempnam(const char *dir, const char *prefix)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([dir, prefix])=>{
                 const text = temporaryName(wholeAddress(dir) === 0 ? null : ansi.read(dir),
@@ -935,8 +892,6 @@ export function createPathFunctions(host){
         },
 
         /**
-         * char *_mktemp(char *template)
-         *
          * The template's six closing X's made a name no file has, in place:
          * a letter, 'a' first, then five digits of the process -- the next
          * letter while the name is taken. Null for a template that does not
@@ -944,9 +899,8 @@ export function createPathFunctions(host){
          * then left as it was.
          */
         _mktemp: {
-            returns: 'pointer',
+            sig: 'char *_mktemp(char *template)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([template])=>{
                 if (wholeAddress(template) === 0)
@@ -964,11 +918,10 @@ export function createPathFunctions(host){
             },
         },
 
-        /** wchar_t *_wmktemp(wchar_t *template): `_mktemp` over a wide template. */
+        /** `_mktemp` over a wide template. */
         _wmktemp: {
-            returns: 'pointer',
+            sig: 'wchar_t *_wmktemp(wchar_t *template)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([template])=>{
                 if (wholeAddress(template) === 0)
@@ -987,17 +940,14 @@ export function createPathFunctions(host){
         },
 
         /**
-         * char *tmpnam(char *str)
-         *
          * A name in the root of the current drive no file has: a backslash,
          * 's', the stem, a dot and a count -- nothing after the dot the first
          * time. Into the caller's buffer, or one of the runtime's own that
          * the next call writes over.
          */
         tmpnam: {
-            returns: 'pointer',
+            sig: 'char *tmpnam(char *str)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 const next = ()=>`\\s${TMPNAM_STEM}.${tmpnamCount === 0 ? ''
@@ -1023,11 +973,9 @@ export function createPathFunctions(host){
             },
         },
 
-        /** wchar_t *_wtempnam(const wchar_t *dir, const wchar_t *prefix) */
         _wtempnam: {
-            returns: 'pointer',
+            sig: 'wchar_t *_wtempnam(const wchar_t *dir, const wchar_t *prefix)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([dir, prefix])=>{
                 const text = temporaryName(wholeAddress(dir) === 0 ? null : utf16.read(dir),
@@ -1041,168 +989,197 @@ export function createPathFunctions(host){
             },
         },
 
-        /** int _chdir(const char *path) */
-        _chdir: operation(4, ([path])=>{
-            const text = ansi.read(path);
-            if (!exists(text))
-            {
-                return ENOENT;
-            }
-            host.files.setCurrentDirectory(text);
-            return 0;
-        }),
-
-        /** int _mkdir(const char *path) -- EEXIST for any name already taken. */
-        _mkdir: operation(4, ([path])=>{
-            const text = ansi.read(path);
-            if (host.files.mkdir(text) === true)
-            {
+        _chdir: signed(
+            'int _chdir(const char *path)',
+            operation(4, ([path])=>{
+                const text = ansi.read(path);
+                if (!exists(text))
+                {
+                    return ENOENT;
+                }
+                host.files.setCurrentDirectory(text);
                 return 0;
-            }
-            return exists(text) ? EEXIST : ENOENT;
-        }),
+            })),
+
+        /** EEXIST for any name already taken. */
+        _mkdir: signed(
+            'int _mkdir(const char *path)',
+            operation(4, ([path])=>{
+                const text = ansi.read(path);
+                if (host.files.mkdir(text) === true)
+                {
+                    return 0;
+                }
+                return exists(text) ? EEXIST : ENOENT;
+            })),
 
         /**
-         * int _rmdir(const char *path)
-         *
          * ENOTEMPTY covers every refusal of a name that is there: not a
          * directory, not empty, or the one the process stands in.
          */
-        _rmdir: operation(4, ([path])=>removal(ansi.read(path), ENOTEMPTY)),
+        _rmdir: signed(
+            'int _rmdir(const char *path)',
+            operation(4, ([path])=>removal(ansi.read(path), ENOTEMPTY))),
 
-        /** int _unlink(const char *path) -- EACCES for a directory or a read-only file. */
-        _unlink: operation(4, ([path])=>removal(ansi.read(path), EACCES)),
+        /** EACCES for a directory or a read-only file. */
+        _unlink: signed(
+            'int _unlink(const char *path)',
+            operation(4, ([path])=>removal(ansi.read(path), EACCES))),
 
-        /** int remove(const char *path) */
-        remove: operation(4, ([path])=>removal(ansi.read(path), EACCES)),
+        remove: signed('int remove(const char *path)',
+            operation(4, ([path])=>removal(ansi.read(path), EACCES))),
 
         /**
-         * int rename(const char *from, const char *to)
-         *
          * ENOENT when the old name is not there; any other refusal is EACCES,
          * which is what the new name already existing is.
          */
-        rename: operation(8, ([from, to])=>{
-            const source = ansi.read(from);
-            if (host.files.rename(source, ansi.read(to)) === true)
-            {
-                return 0;
-            }
-            return exists(source) ? EACCES : ENOENT;
-        }, 2),
+        rename: signed(
+            'int rename(const char *from, const char *to)',
+            operation(8, ([from, to])=>{
+                const source = ansi.read(from);
+                if (host.files.rename(source, ansi.read(to)) === true)
+                {
+                    return 0;
+                }
+                return exists(source) ? EACCES : ENOENT;
+            }, 2)),
 
         /**
-         * int _access(const char *path, int mode)
-         *
          * The mode asks about read (4), write (2) and existence (0). Nothing in
          * this runtime marks a file unreadable, so what it really answers is
          * whether the path exists -- and a write check against a read-only file
          * would need a permission bit the filesystem does not carry.
          */
-        _access: operation(8, ([path])=>(exists(ansi.read(path)) ? 0 : ENOENT)),
+        _access: signed(
+            'int _access(const char *path, int mode)',
+            operation(8, ([path])=>(exists(ansi.read(path)) ? 0 : ENOENT))),
 
         /**
-         * int _chmod(const char *path, int mode)
-         *
          * ENOENT when the path is not there. The read-only bit the mode asks
          * for has nowhere to go -- the filesystem carries no permissions, as
          * _access says -- so a path that exists takes it and answers 0.
          */
-        _chmod: operation(8, ([path])=>(exists(ansi.read(path)) ? 0 : ENOENT)),
+        _chmod: signed(
+            'int _chmod(const char *path, int mode)',
+            operation(8, ([path])=>(exists(ansi.read(path)) ? 0 : ENOENT))),
 
         /**
-         * unsigned long _getdrives(void)
-         *
          * A bit per letter, A first, and the same set GetLogicalDrives reports.
          * A program populates a drive list from whichever of the two it happens
          * to call, so the two disagreeing means a drive that exists through one
          * name and not through the other.
          */
         _getdrives: {
+            sig: 'unsigned long _getdrives(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>(host.drives?.() ?? ['C'])
                 .reduce((mask, letter)=>
                     mask | 1 << (letter[0].toUpperCase().charCodeAt(0) - 0x41), 0) >>> 0,
         },
 
         /**
-         * intptr_t _findfirst(const char *filespec, struct _finddata_t *fileinfo)
-         *
          * A 64-bit msvcrt.dll's time_t is an __int64: there `_findfirst` is
          * `_findfirst64i32` and `_findfirsti64` is `_findfirst64`, as its
          * exports and the headers' names are (Wine's win64 spec entries).
          */
-        _findfirst: findFirst(time64 ? FINDDATA64I32 : FINDDATA32),
+        _findfirst: signed(
+            'intptr_t _findfirst(const char *filespec, '
+                + 'struct _finddata_t *fileinfo)',
+            findFirst(time64 ? FINDDATA64I32 : FINDDATA32)),
 
-        /** int _findnext(intptr_t handle, struct _finddata_t *fileinfo) */
-        _findnext: findNext(time64 ? FINDDATA64I32 : FINDDATA32),
+        _findnext: signed(
+            'int _findnext(intptr_t handle, struct _finddata_t *fileinfo)',
+            findNext(time64 ? FINDDATA64I32 : FINDDATA32)),
 
-        /**
-         * intptr_t _findfirsti64(const char *filespec, struct _finddatai64_t *fileinfo)
-         *
-         * `_findfirst` with sizes that go past 4 GiB.
-         */
-        _findfirsti64: findFirst(time64 ? FINDDATA64 : FINDDATA32I64),
+        /** `_findfirst` with sizes that go past 4 GiB. */
+        _findfirsti64: signed(
+            'intptr_t _findfirsti64(const char *filespec, '
+                + 'struct _finddatai64_t *fileinfo)',
+            findFirst(time64 ? FINDDATA64 : FINDDATA32I64)),
 
-        /** int _findnexti64(intptr_t handle, struct _finddatai64_t *fileinfo) */
-        _findnexti64: findNext(time64 ? FINDDATA64 : FINDDATA32I64),
+        _findnexti64: signed(
+            'int _findnexti64(intptr_t handle, '
+                + 'struct _finddatai64_t *fileinfo)',
+            findNext(time64 ? FINDDATA64 : FINDDATA32I64)),
 
-        /** intptr_t _findfirst64(const char *filespec, struct __finddata64_t *fileinfo) */
-        _findfirst64: findFirst(FINDDATA64),
-        /** int _findnext64(intptr_t handle, struct __finddata64_t *fileinfo) */
-        _findnext64: findNext(FINDDATA64),
-        /** intptr_t _findfirst64i32(const char *filespec, struct _finddata64i32_t *fileinfo) */
-        _findfirst64i32: findFirst(FINDDATA64I32),
-        /** int _findnext64i32(intptr_t handle, struct _finddata64i32_t *fileinfo) */
-        _findnext64i32: findNext(FINDDATA64I32),
+        _findfirst64: signed(
+            'intptr_t _findfirst64(const char *filespec, '
+                + 'struct __finddata64_t *fileinfo)',
+            findFirst(FINDDATA64)),
+        _findnext64: signed(
+            'int _findnext64(intptr_t handle, '
+                + 'struct __finddata64_t *fileinfo)',
+            findNext(FINDDATA64)),
+        _findfirst64i32: signed(
+            'intptr_t _findfirst64i32(const char *filespec, '
+                + 'struct _finddata64i32_t *fileinfo)',
+            findFirst(FINDDATA64I32)),
+        _findnext64i32: signed(
+            'int _findnext64i32(intptr_t handle, '
+                + 'struct _finddata64i32_t *fileinfo)',
+            findNext(FINDDATA64I32)),
 
-        /** int _wmkdir(const wchar_t *path) -- `_mkdir`, the path wide. */
-        _wmkdir: operation(4, ([path])=>{
-            const text = utf16.read(path);
-            if (host.files.mkdir(text) === true)
-            {
-                return 0;
-            }
-            return exists(text) ? EEXIST : ENOENT;
-        }),
+        /** `_mkdir`, the path wide. */
+        _wmkdir: signed(
+            'int _wmkdir(const wchar_t *path)',
+            operation(4, ([path])=>{
+                const text = utf16.read(path);
+                if (host.files.mkdir(text) === true)
+                {
+                    return 0;
+                }
+                return exists(text) ? EEXIST : ENOENT;
+            })),
 
-        /** int _wrmdir(const wchar_t *path) */
-        _wrmdir: operation(4, ([path])=>removal(utf16.read(path), ENOTEMPTY)),
+        _wrmdir: signed(
+            'int _wrmdir(const wchar_t *path)',
+            operation(4, ([path])=>removal(utf16.read(path), ENOTEMPTY))),
 
-        /** int _wunlink/_wremove(const wchar_t *path) */
-        _wunlink: operation(4, ([path])=>removal(utf16.read(path), EACCES)),
-        _wremove: operation(4, ([path])=>removal(utf16.read(path), EACCES)),
+        _wunlink: signed(
+            'int _wunlink(const wchar_t *path)',
+            operation(4, ([path])=>removal(utf16.read(path), EACCES))),
+        _wremove: signed(
+            'int _wremove(const wchar_t *path)',
+            operation(4, ([path])=>removal(utf16.read(path), EACCES))),
 
-        /** int _wrename(const wchar_t *from, const wchar_t *to) */
-        _wrename: operation(8, ([from, to])=>{
-            const source = utf16.read(from);
-            if (host.files.rename(source, utf16.read(to)) === true)
-            {
-                return 0;
-            }
-            return exists(source) ? EACCES : ENOENT;
-        }, 2),
+        _wrename: signed(
+            'int _wrename(const wchar_t *from, const wchar_t *to)',
+            operation(8, ([from, to])=>{
+                const source = utf16.read(from);
+                if (host.files.rename(source, utf16.read(to)) === true)
+                {
+                    return 0;
+                }
+                return exists(source) ? EACCES : ENOENT;
+            }, 2)),
 
-        /** intptr_t _wfindfirst(const wchar_t *filespec, struct _wfinddata_t *fileinfo) */
-        _wfindfirst: findFirst(time64 ? WFINDDATA64I32 : WFINDDATA32),
+        _wfindfirst: signed(
+            'intptr_t _wfindfirst(const wchar_t *filespec, '
+                + 'struct _wfinddata_t *fileinfo)',
+            findFirst(time64 ? WFINDDATA64I32 : WFINDDATA32)),
 
-        /** int _wfindnext(intptr_t handle, struct _wfinddata_t *fileinfo) */
-        _wfindnext: findNext(time64 ? WFINDDATA64I32 : WFINDDATA32),
+        _wfindnext: signed(
+            'int _wfindnext(intptr_t handle, struct _wfinddata_t *fileinfo)',
+            findNext(time64 ? WFINDDATA64I32 : WFINDDATA32)),
 
-        /**
-         * intptr_t _wfindfirsti64(const wchar_t *filespec,
-         *                         struct _wfinddatai64_t *fileinfo)
-         */
-        _wfindfirsti64: findFirst(time64 ? WFINDDATA64 : WFINDDATA32I64),
+        _wfindfirsti64: signed(
+            'intptr_t _wfindfirsti64(const wchar_t *filespec, '
+                + 'struct _wfinddatai64_t *fileinfo)',
+            findFirst(time64 ? WFINDDATA64 : WFINDDATA32I64)),
 
-        /** int _wfindnexti64(intptr_t handle, struct _wfinddatai64_t *fileinfo) */
-        _wfindnexti64: findNext(time64 ? WFINDDATA64 : WFINDDATA32I64),
+        _wfindnexti64: signed(
+            'int _wfindnexti64(intptr_t handle, '
+                + 'struct _wfinddatai64_t *fileinfo)',
+            findNext(time64 ? WFINDDATA64 : WFINDDATA32I64)),
 
-        /** int _waccess(const wchar_t *path, int mode) -- `_access`, wide. */
-        _waccess: operation(8, ([path])=>(exists(utf16.read(path)) ? 0 : ENOENT)),
+        /** `_access`, wide. */
+        _waccess: signed(
+            'int _waccess(const wchar_t *path, int mode)',
+            operation(8, ([path])=>(exists(utf16.read(path)) ? 0 : ENOENT))),
 
-        /** int _findclose(intptr_t handle) -- EBADF for a handle not open. */
-        _findclose: operation(4, ([handle])=>(searches.delete(handle | 0) ? 0 : EBADF), 0),
+        /** EBADF for a handle not open. */
+        _findclose: signed(
+            'int _findclose(intptr_t handle)',
+            operation(4, ([handle])=>(searches.delete(handle | 0) ? 0 : EBADF), 0)),
     };
 }

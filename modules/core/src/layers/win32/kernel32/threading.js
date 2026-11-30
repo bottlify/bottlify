@@ -21,6 +21,7 @@ import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventState
 import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.x86.js';
 import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
+import { argBytesOf, signed } from '../../../system/signature.js';
 
 /**
  * The kernel32 surface a threaded program calls.
@@ -39,7 +40,8 @@ import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
  * What the export binding hands WaitForSingleObject's guest code (sync.js's
  * GuestBuilder, which this module cannot name: sync.js imports it).
  *
- * @typedef {{ register: (name: string, fn: { argBytes: number, handler: Function }) => number }}
+ * @typedef {{ register: (name: string, fn: { argBytes?: number, sig?: string, handler: Function })
+ *     => number }}
  *     PollBuilder
  */
 
@@ -1028,7 +1030,7 @@ export function createThreadingFunctions(host){
             return done;
         }
         const trap = builder.register(`KERNEL32.dll!${name}`, {
-            argBytes: table[name].argBytes,
+            argBytes: argBytesOf(table[name]),
             /** @param {number[]} args */
             handler: args=>table[name].handler(args),
         });
@@ -1187,10 +1189,9 @@ export function createThreadingFunctions(host){
     };
 
     const table = {
-        /** HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD) */
         CreateThread: {
-            argBytes: 24,
-            sizes: [1],
+            sig: 'HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, '
+                + 'LPVOID, DWORD, LPDWORD)',
             addresses: [2, 3],
             /** @param {number[]} args */
             handler: ([, stackSize, start, parameter, flags, threadIdOut])=>{
@@ -1242,8 +1243,6 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * BOOL SwitchToThread(void)
-         *
          * Gives the rest of the caller's turn to another thread ready to run
          * and answers whether there was one: zero, at once, when there was
          * not. Unlike Sleep(0) it yields to a thread of lower priority too, so
@@ -1252,7 +1251,7 @@ export function createThreadingFunctions(host){
          * is enough.
          */
         SwitchToThread: {
-            argBytes: 0,
+            sig: 'BOOL SwitchToThread(void)',
             handler: ()=>{
                 const self = host.currentThread();
                 const ready = kernel.threads().filter((/** @type {any} */ thread)=>
@@ -1273,9 +1272,6 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * BOOL GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped,
-         *     LPDWORD lpNumberOfBytesTransferred, BOOL bWait)
-         *
          * Reads the operation's outcome where the I/O left it, in the
          * OVERLAPPED: InternalHigh is the byte count, and Internal the status,
          * an error status answering FALSE with its Win32 error. One still
@@ -1288,7 +1284,8 @@ export function createThreadingFunctions(host){
          * status as it ends.
          */
         GetOverlappedResult: {
-            argBytes: 16,
+            sig: 'BOOL GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped, '
+                + 'LPDWORD lpNumberOfBytesTransferred, BOOL bWait)',
             /** @param {number[]} args */
             handler: ([file, overlapped, transferred, wait])=>{
                 /** @param {number} offset */
@@ -1361,8 +1358,6 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)
-         *
          * Guest code first: a signalled event the host does not keep is
          * taken there, a poll of an event that is not signalled times out
          * there, a free mutex or one the caller owns is taken there
@@ -1370,7 +1365,7 @@ export function createThreadingFunctions(host){
          * poll of one at zero (`semaphore-guest.js`); everything else comes here.
          */
         WaitForSingleObject: {
-            argBytes: 8,
+            sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'WaitForSingleObject',
                 (at, trap, words)=>waitOneCode(at, trap, words, wordValues(),
@@ -1491,24 +1486,27 @@ export function createThreadingFunctions(host){
             },
         },
 
-        /**
-         * HANDLE CreateSemaphoreA/W(LPSECURITY_ATTRIBUTES, LONG lInitialCount,
-         *                           LONG lMaximumCount, LPCSTR/LPCWSTR lpName)
-         */
-        CreateSemaphoreA: createSemaphore.ansi,
-        CreateSemaphoreW: createSemaphore.wide,
+        CreateSemaphoreA: signed(
+            'HANDLE CreateSemaphoreA(LPSECURITY_ATTRIBUTES, '
+                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName)',
+            createSemaphore.ansi),
+        CreateSemaphoreW: signed(
+            'HANDLE CreateSemaphoreW(LPSECURITY_ATTRIBUTES, '
+                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName)',
+            createSemaphore.wide),
+
+        CreateSemaphoreExA: signed(
+            'HANDLE CreateSemaphoreExA(LPSECURITY_ATTRIBUTES, '
+                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName, DWORD dwFlags, '
+                + 'DWORD dwDesiredAccess)',
+            createSemaphoreEx.ansi),
+        CreateSemaphoreExW: signed(
+            'HANDLE CreateSemaphoreExW(LPSECURITY_ATTRIBUTES, '
+                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName, DWORD dwFlags, '
+                + 'DWORD dwDesiredAccess)',
+            createSemaphoreEx.wide),
 
         /**
-         * HANDLE CreateSemaphoreExA/W(LPSECURITY_ATTRIBUTES, LONG lInitialCount,
-         *     LONG lMaximumCount, LPCSTR/LPCWSTR lpName, DWORD dwFlags,
-         *     DWORD dwDesiredAccess)
-         */
-        CreateSemaphoreExA: createSemaphoreEx.ansi,
-        CreateSemaphoreExW: createSemaphoreEx.wide,
-
-        /**
-         * BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)
-         *
          * Releasing past the maximum fails and releases nothing -- it does not
          * clamp. A caller uses exactly that to detect its own double release,
          * and the previous count is written only on success, which is what makes
@@ -1518,7 +1516,7 @@ export function createThreadingFunctions(host){
          * (`semaphore-guest.js`); everything else comes here.
          */
         ReleaseSemaphore: {
-            argBytes: 12,
+            sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'ReleaseSemaphore',
                 (at, trap, words)=>boundRoutine(host.pointerSize === 8
@@ -1566,41 +1564,57 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * HANDLE OpenMutexA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpName)
-         *
          * Finds a mutex a create in this same process already named; a name
          * nothing here made is "no such thing" -- not an error a caller cannot
          * tell apart from a failure to open one that exists.
          */
-        OpenMutexA: openMutex.ansi,
-        OpenMutexW: openMutex.wide,
+        OpenMutexA: signed(
+            'HANDLE OpenMutexA(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'LPCSTR lpName)',
+            openMutex.ansi),
+        OpenMutexW: signed(
+            'HANDLE OpenMutexW(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'LPCSTR lpName)',
+            openMutex.wide),
 
         /**
-         * HANDLE OpenEventA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpName)
-         *
          * Routinely succeeds: one process names an event in one library and
          * opens it by name in another, which is how two parts of the same
          * program that do not know about each other agree on a signal.
          */
-        OpenEventA: openEvent.ansi,
-        OpenEventW: openEvent.wide,
+        OpenEventA: signed(
+            'HANDLE OpenEventA(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'LPCSTR lpName)',
+            openEvent.ansi),
+        OpenEventW: signed(
+            'HANDLE OpenEventW(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'LPCSTR lpName)',
+            openEvent.wide),
 
-        /** HANDLE OpenSemaphoreA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpName) */
-        OpenSemaphoreA: openSemaphore.ansi,
-        OpenSemaphoreW: openSemaphore.wide,
+        OpenSemaphoreA: signed(
+            'HANDLE OpenSemaphoreA(DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, LPCSTR lpName)',
+            openSemaphore.ansi),
+        OpenSemaphoreW: signed(
+            'HANDLE OpenSemaphoreW(DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, LPCSTR lpName)',
+            openSemaphore.wide),
 
-        /** HANDLE OpenWaitableTimerA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpTimerName) */
-        OpenWaitableTimerA: openWaitableTimer.ansi,
-        OpenWaitableTimerW: openWaitableTimer.wide,
+        OpenWaitableTimerA: signed(
+            'HANDLE OpenWaitableTimerA(DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, LPCSTR lpTimerName)',
+            openWaitableTimer.ansi),
+        OpenWaitableTimerW: signed(
+            'HANDLE OpenWaitableTimerW(DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, LPCSTR lpTimerName)',
+            openWaitableTimer.wide),
 
         /**
-         * BOOL CompareObjectHandles(HANDLE hFirstObjectHandle, HANDLE hSecondObjectHandle)
-         *
          * Whether two handles name one kernel object; a handle that names
          * none is not the same as anything.
          */
         CompareObjectHandles: {
-            argBytes: 8,
+            sig: 'BOOL CompareObjectHandles(HANDLE hFirstObjectHandle, HANDLE hSecondObjectHandle)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const one = object(first >>> 0);
@@ -1609,15 +1623,13 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * BOOL DuplicateHandle(HANDLE hSourceProcessHandle, HANDLE hSourceHandle,
-         *   HANDLE hTargetProcessHandle, LPHANDLE lpTargetHandle,
-         *   DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwOptions)
-         *
          * NtDuplicateObject's answer as a Win32 one, bInheritHandle its
          * OBJ_INHERIT.
          */
         DuplicateHandle: {
-            argBytes: 28,
+            sig: 'BOOL DuplicateHandle(HANDLE hSourceProcessHandle, HANDLE hSourceHandle, '
+                + 'HANDLE hTargetProcessHandle, LPHANDLE lpTargetHandle, DWORD dwDesiredAccess, '
+                + 'BOOL bInheritHandle, DWORD dwOptions)',
             /** @param {number[]} args */
             handler: ([sourceProcess, source, targetProcess, target, desired, inherit, options])=>{
                 const status = duplicate([sourceProcess, source, targetProcess, target, desired,
@@ -1630,12 +1642,13 @@ export function createThreadingFunctions(host){
                 return 1;
             },
             natives: {
-                /**
-                 * NTSTATUS NtDuplicateObject(HANDLE SourceProcess, HANDLE SourceHandle,
-                 *   HANDLE TargetProcess, PHANDLE TargetHandle, ACCESS_MASK DesiredAccess,
-                 *   ULONG HandleAttributes, ULONG Options)
-                 */
-                NtDuplicateObject: { argBytes: 28, handler: duplicate },
+                NtDuplicateObject: {
+                    sig: 'NTSTATUS NtDuplicateObject(HANDLE SourceProcess, '
+                        + 'HANDLE SourceHandle, HANDLE TargetProcess, '
+                        + 'PHANDLE TargetHandle, ACCESS_MASK DesiredAccess, '
+                        + 'ULONG HandleAttributes, ULONG Options)',
+                    handler: duplicate,
+                },
             },
         },
 
@@ -1649,7 +1662,7 @@ export function createThreadingFunctions(host){
          * sockets from children by clearing their inherit flag.
          */
         GetHandleInformation: {
-            argBytes: 8,
+            sig: 'BOOL GetHandleInformation(HANDLE hObject, LPDWORD lpdwFlags)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const flags = flagsOf(handle);
@@ -1663,7 +1676,7 @@ export function createThreadingFunctions(host){
             },
         },
         SetHandleInformation: {
-            argBytes: 12,
+            sig: 'BOOL SetHandleInformation(HANDLE hObject, DWORD dwMask, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([handle, mask, flags])=>{
                 const now = flagsOf(handle);
@@ -1678,13 +1691,13 @@ export function createThreadingFunctions(host){
             },
             natives: {
                 /**
-                 * NTSTATUS NtSetInformationObject(HANDLE, OBJECT_INFORMATION_CLASS,
-                 *   PVOID Information, ULONG Length): ObjectHandleFlagInformation,
+                 * ObjectHandleFlagInformation,
                  *   OBJECT_HANDLE_FLAG_INFORMATION's two BOOLEANs, Inherit and
                  *   ProtectFromClose. Another class is refused, and said.
                  */
                 NtSetInformationObject: {
-                    argBytes: 16,
+                    sig: 'NTSTATUS NtSetInformationObject(HANDLE, OBJECT_INFORMATION_CLASS, '
+                        + 'PVOID Information, ULONG Length)',
                     /** @param {number[]} args */
                     handler: ([handle, infoClass, information, length])=>{
                         if ((infoClass >>> 0) !== OBJECT_HANDLE_FLAG_INFORMATION)
@@ -1706,22 +1719,30 @@ export function createThreadingFunctions(host){
             },
         },
 
-        /** HANDLE CreateMutexA/W(LPSECURITY_ATTRIBUTES, BOOL bInitialOwner, LPCSTR/LPCWSTR) */
-        CreateMutexA: createMutex.ansi,
-        CreateMutexW: createMutex.wide,
+        CreateMutexA: signed(
+            'HANDLE CreateMutexA(LPSECURITY_ATTRIBUTES, '
+                + 'BOOL bInitialOwner, LPCSTR/LPCWSTR)',
+            createMutex.ansi),
+        CreateMutexW: signed(
+            'HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES, '
+                + 'BOOL bInitialOwner, LPCSTR/LPCWSTR)',
+            createMutex.wide),
 
-        /** HANDLE CreateMutexExA/W(LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR, DWORD dwFlags, DWORD) */
-        CreateMutexExA: createMutexEx.ansi,
-        CreateMutexExW: createMutexEx.wide,
+        CreateMutexExA: signed(
+            'HANDLE CreateMutexExA(LPSECURITY_ATTRIBUTES, '
+                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
+            createMutexEx.ansi),
+        CreateMutexExW: signed(
+            'HANDLE CreateMutexExW(LPSECURITY_ATTRIBUTES, '
+                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
+            createMutexEx.wide),
 
         /**
-         * BOOL ReleaseMutex(HANDLE)
-         *
          * Guest code first: a mutex the caller owns, which the host does not
          * keep, is given back there (`wait-one.js`); everything else comes here.
          */
         ReleaseMutex: {
-            argBytes: 4,
+            sig: 'BOOL ReleaseMutex(HANDLE)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'ReleaseMutex',
                 (at, trap, words)=>releaseMutexCode(at, trap, words, wordValues())),
@@ -1744,26 +1765,31 @@ export function createThreadingFunctions(host){
             },
         },
 
-        /**
-         * HANDLE CreateEventA/W(LPSECURITY_ATTRIBUTES, BOOL bManualReset,
-         *                       BOOL bInitialState, LPCSTR/LPCWSTR)
-         */
-        CreateEventA: createEvent.ansi,
-        CreateEventW: createEvent.wide,
+        CreateEventA: signed(
+            'HANDLE CreateEventA(LPSECURITY_ATTRIBUTES, BOOL bManualReset, '
+                + 'BOOL bInitialState, LPCSTR/LPCWSTR)',
+            createEvent.ansi),
+        CreateEventW: signed(
+            'HANDLE CreateEventW(LPSECURITY_ATTRIBUTES, BOOL bManualReset, '
+                + 'BOOL bInitialState, LPCSTR/LPCWSTR)',
+            createEvent.wide),
 
-        /** HANDLE CreateEventExA/W(LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR, DWORD dwFlags, DWORD) */
-        CreateEventExA: createEventEx.ansi,
-        CreateEventExW: createEventEx.wide,
+        CreateEventExA: signed(
+            'HANDLE CreateEventExA(LPSECURITY_ATTRIBUTES, '
+                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
+            createEventEx.ansi),
+        CreateEventExW: signed(
+            'HANDLE CreateEventExW(LPSECURITY_ATTRIBUTES, '
+                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
+            createEventEx.wide),
 
         /**
-         * BOOL SetEvent(HANDLE)
-         *
          * Guest code first: an event nobody is queued on is signalled there,
          * and one signalled already is left so (`wait-one.js`); everything
          * else comes here.
          */
         SetEvent: {
-            argBytes: 4,
+            sig: 'BOOL SetEvent(HANDLE)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'SetEvent',
                 (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), true)),
@@ -1780,15 +1806,13 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * BOOL PulseEvent(HANDLE)
-         *
          * Signalled and reset in one step: the waiters it can release go --
          * every one of them for a manual-reset event, one for an auto-reset
          * one -- and the event is left unsignalled whether anyone was waiting
          * or not.
          */
         PulseEvent: {
-            argBytes: 4,
+            sig: 'BOOL PulseEvent(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = object(handle >>> 0, 'event');
@@ -1803,14 +1827,12 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * BOOL ResetEvent(HANDLE)
-         *
          * Guest code first: an event the host does not keep is cleared there,
          * and one not signalled is left so (`wait-one.js`); everything else
          * comes here.
          */
         ResetEvent: {
-            argBytes: 4,
+            sig: 'BOOL ResetEvent(HANDLE)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'ResetEvent',
                 (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), false)),
@@ -1843,23 +1865,27 @@ export function createThreadingFunctions(host){
          * The completion routine a caller passes is not modelled: there are no
          * APCs here, so it is ignored and never runs. A program that arms a
          * timer and waits on it, which is what a limiter does, is unaffected.
-         *
-         * HANDLE CreateWaitableTimerA/W(LPSECURITY_ATTRIBUTES, BOOL bManualReset, LPCSTR/LPCWSTR)
-         * BOOL SetWaitableTimer(HANDLE, const LARGE_INTEGER* pDueTime, LONG lPeriod,
-         *     PTIMERAPCROUTINE, LPVOID, BOOL fResume)
-         * BOOL CancelWaitableTimer(HANDLE)
          */
-        CreateWaitableTimerA: createWaitableTimer.ansi,
-        CreateWaitableTimerW: createWaitableTimer.wide,
-        /**
-         * HANDLE CreateWaitableTimerExA/W(LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR,
-         *     DWORD dwFlags, DWORD dwDesiredAccess)
-         */
-        CreateWaitableTimerExA: createWaitableTimerEx.ansi,
-        CreateWaitableTimerExW: createWaitableTimerEx.wide,
+        CreateWaitableTimerA: signed(
+            'HANDLE CreateWaitableTimerA(LPSECURITY_ATTRIBUTES, '
+                + 'BOOL bManualReset, LPCSTR/LPCWSTR)',
+            createWaitableTimer.ansi),
+        CreateWaitableTimerW: signed(
+            'HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES, '
+                + 'BOOL bManualReset, LPCSTR/LPCWSTR)',
+            createWaitableTimer.wide),
+        CreateWaitableTimerExA: signed(
+            'HANDLE CreateWaitableTimerExA(LPSECURITY_ATTRIBUTES, '
+                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD dwDesiredAccess)',
+            createWaitableTimerEx.ansi),
+        CreateWaitableTimerExW: signed(
+            'HANDLE CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES, '
+                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD dwDesiredAccess)',
+            createWaitableTimerEx.wide),
 
         SetWaitableTimer: {
-            argBytes: 24,
+            sig: 'BOOL SetWaitableTimer(HANDLE, const LARGE_INTEGER* pDueTime, LONG lPeriod, '
+                + 'PTIMERAPCROUTINE, LPVOID, BOOL fResume)',
             /** @param {number[]} args */
             handler: ([handle, dueTime, period, routine, argument])=>{
                 const timer = object(handle >>> 0, 'timer');
@@ -1891,7 +1917,7 @@ export function createThreadingFunctions(host){
         },
 
         CancelWaitableTimer: {
-            argBytes: 4,
+            sig: 'BOOL CancelWaitableTimer(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const timer = object(handle >>> 0, 'timer');
@@ -1905,9 +1931,9 @@ export function createThreadingFunctions(host){
             },
         },
 
-        /** VOID ExitThread(DWORD dwExitCode) — does not return */
+        /** Does not return */
         ExitThread: {
-            argBytes: 4,
+            sig: 'VOID ExitThread(DWORD dwExitCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 // Hold the thread before ending it: terminating clears the
@@ -1928,11 +1954,9 @@ export function createThreadingFunctions(host){
          * copy of itself is running: this process and the children it started
          * that are still running, and their threads, as they stood when it was
          * taken. A walk ends with the error the end of a real walk carries.
-         *
-         * HANDLE CreateToolhelp32Snapshot(DWORD dwFlags, DWORD th32ProcessID)
          */
         CreateToolhelp32Snapshot: {
-            argBytes: 8,
+            sig: 'HANDLE CreateToolhelp32Snapshot(DWORD dwFlags, DWORD th32ProcessID)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 const listed = host.processes?.() ?? listProcesses(kernel, {
@@ -1964,7 +1988,7 @@ export function createThreadingFunctions(host){
          * buffer may have been cut short; the caller grows it and asks again.
          */
         K32EnumProcesses: {
-            argBytes: 12,
+            sig: 'BOOL K32EnumProcesses(DWORD *lpidProcess, DWORD cb, LPDWORD lpcbNeeded)',
             /** @param {number[]} args */
             handler: ([ids, size, needed])=>{
                 if (wholeAddress(needed) === 0)
@@ -1994,15 +2018,13 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * HANDLE OpenThread(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId)
-         *
          * A new handle to a thread of this process that is still an object -
          * running, or ended and held (`threadObjectLives`) - or to
          * a thread of a child it started that it knows the id of -- the first,
          * or one it made there; any other id is refused.
          */
         OpenThread: {
-            argBytes: 12,
+            sig: 'HANDLE OpenThread(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId)',
             /** @param {number[]} args */
             handler: ([desired, inherit, id])=>{
                 const wanted = id >>> 0;
@@ -2037,14 +2059,12 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * DWORD GetProcessId(HANDLE Process)
-         *
          * The id of the process a handle names: this one's for its own
          * pseudo-handle, a child's as CreateProcess reported it. A handle to
          * no process is zero and ERROR_INVALID_HANDLE.
          */
         GetProcessId: {
-            argBytes: 4,
+            sig: 'DWORD GetProcessId(HANDLE Process)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const found = object(handle >>> 0, 'process');
@@ -2058,14 +2078,12 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * DWORD GetThreadId(HANDLE Thread) and DWORD GetProcessIdOfThread(HANDLE Thread)
-         *
          * A thread's id, and the id of the process it runs in: a thread of
          * this process, or a child's first thread through the handle
          * CreateProcess gave for it.
          */
         GetThreadId: {
-            argBytes: 4,
+            sig: 'DWORD GetThreadId(HANDLE Thread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const own = object(handle >>> 0, 'thread');
@@ -2098,7 +2116,7 @@ export function createThreadingFunctions(host){
          * snapshot's processes in turn.
          */
         Process32First: {
-            argBytes: 8,
+            sig: 'BOOL Process32First(HANDLE, LPPROCESSENTRY32)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkSnapshot(handle, entry, true, true),
         },
@@ -2109,7 +2127,7 @@ export function createThreadingFunctions(host){
         },
         /** Process32FirstW and Process32NextW: the same, into a PROCESSENTRY32W. */
         Process32FirstW: {
-            argBytes: 8,
+            sig: 'BOOL Process32FirstW(HANDLE, LPPROCESSENTRY32)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkSnapshot(handle, entry, true, true, true),
         },
@@ -2124,7 +2142,7 @@ export function createThreadingFunctions(host){
          * snapshot's threads in turn.
          */
         Thread32First: {
-            argBytes: 8,
+            sig: 'BOOL Thread32First(HANDLE, LPTHREADENTRY32)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkSnapshot(handle, entry, false, true),
         },
@@ -2140,7 +2158,7 @@ export function createThreadingFunctions(host){
          * TH32CS_SNAPMODULE in turn, the image first.
          */
         Module32First: {
-            argBytes: 8,
+            sig: 'BOOL Module32First(HANDLE, LPMODULEENTRY32)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkModules(handle, entry, false, true),
         },
@@ -2150,7 +2168,7 @@ export function createThreadingFunctions(host){
             handler: ([handle, entry])=>walkModules(handle, entry, false, false),
         },
         Module32FirstW: {
-            argBytes: 8,
+            sig: 'BOOL Module32FirstW(HANDLE, LPMODULEENTRY32)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkModules(handle, entry, true, true),
         },
@@ -2162,28 +2180,27 @@ export function createThreadingFunctions(host){
 
         /**
          * BOOL Heap32ListFirst/Heap32ListNext(HANDLE, LPHEAPLIST32),
-         * BOOL Heap32First(LPHEAPENTRY32, DWORD th32ProcessID, ULONG_PTR th32HeapID)
          * and BOOL Heap32Next(LPHEAPENTRY32): no heap is listed (`noHeaps`).
          */
         Heap32ListFirst: {
-            argBytes: 8,
+            sig: 'BOOL Heap32ListFirst(HANDLE, LPHEAPLIST32)',
             /** @param {number[]} args */
             handler: ([handle])=>noHeaps(handle),
         },
         Heap32ListNext: {
-            argBytes: 8,
+            sig: 'BOOL Heap32ListNext(HANDLE, LPHEAPLIST32)',
             /** @param {number[]} args */
             handler: ([handle])=>noHeaps(handle),
         },
         Heap32First: {
-            argBytes: 12,
+            sig: 'BOOL Heap32First(LPHEAPENTRY32, DWORD th32ProcessID, ULONG_PTR th32HeapID)',
             handler: ()=>{
                 host.setLastError(ERROR_NO_MORE_FILES);
                 return 0;
             },
         },
         Heap32Next: {
-            argBytes: 4,
+            sig: 'BOOL Heap32Next(LPHEAPENTRY32)',
             handler: ()=>{
                 host.setLastError(ERROR_NO_MORE_FILES);
                 return 0;
@@ -2192,10 +2209,6 @@ export function createThreadingFunctions(host){
     };
 
     /**
-     * HANDLE CreateRemoteThread(HANDLE hProcess, LPSECURITY_ATTRIBUTES, SIZE_T,
-     *                           LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD)
-     * HANDLE CreateRemoteThreadEx(..., LPPROC_THREAD_ATTRIBUTE_LIST, LPDWORD)
-     *
      * A thread in this process is CreateThread's. One in a child is the
      * child's CreateThread, made where the child runs, at an address in its
      * memory; this process gets a handle of its own to it, and its id.
@@ -2253,12 +2266,17 @@ export function createThreadingFunctions(host){
             ...createDirectoryNatives({ guest,
                 kernel, namedObjects: host.namedObjects }) } },
         CreateRemoteThread: {
-            argBytes: 28,
+            sig: 'HANDLE CreateRemoteThread(HANDLE hProcess, LPSECURITY_ATTRIBUTES, SIZE_T, '
+                + 'LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD)',
             /** @param {number[]} args */
             handler: ([process, ...rest])=>remoteThread(process, rest),
         },
         CreateRemoteThreadEx: {
-            argBytes: 32,
+            sig: 'HANDLE CreateRemoteThreadEx(HANDLE hProcess, '
+                + 'LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, '
+                + 'LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, '
+                + 'DWORD dwCreationFlags, LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList, '
+                + 'LPDWORD lpThreadId)',
             /** @param {number[]} args */
             handler: ([process, attributes, stack, start, parameter, flags, , threadId])=>
                 remoteThread(process, [attributes, stack, start, parameter, flags, threadId]),

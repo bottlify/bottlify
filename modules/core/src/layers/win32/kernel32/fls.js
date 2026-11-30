@@ -37,6 +37,7 @@
 import { TEB, TEB64 } from './teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { imm32 } from '../../../system/x86.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 /** FLS_MAXIMUM_AVAILABLE: indexes 1 to 127, 0 being none. */
 const FLS_SLOTS = 128;
@@ -275,9 +276,8 @@ export function createFiberLocalStorage(host){
     };
 
     const table = {
-        /** DWORD FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback) */
         FlsAlloc: {
-            argBytes: 4,
+            sig: 'DWORD FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback)',
             /** @param {number[]} args */
             handler: ([callback])=>{
                 for (let index = 1; index < FLS_SLOTS; index++)
@@ -304,9 +304,8 @@ export function createFiberLocalStorage(host){
             },
         },
 
-        /** BOOL FlsFree(DWORD dwFlsIndex) */
         FlsFree: {
-            argBytes: 4,
+            sig: 'BOOL FlsFree(DWORD dwFlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
                 const at = index >>> 0;
@@ -327,10 +326,8 @@ export function createFiberLocalStorage(host){
             },
         },
 
-        /** PVOID FlsGetValue(DWORD dwFlsIndex) */
         FlsGetValue: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PVOID FlsGetValue(DWORD dwFlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
                 const at = index >>> 0;
@@ -345,9 +342,8 @@ export function createFiberLocalStorage(host){
             },
         },
 
-        /** BOOL FlsSetValue(DWORD dwFlsIndex, PVOID lpFlsData) */
         FlsSetValue: {
-            argBytes: 8,
+            sig: 'BOOL FlsSetValue(DWORD dwFlsIndex, PVOID lpFlsData)',
             /** @param {number[]} args */
             handler: ([index, value])=>{
                 const at = index >>> 0;
@@ -376,8 +372,8 @@ export function createFiberLocalStorage(host){
      * @param {string} label @param {any} spec
      */
     const placed = (make, label, spec)=>(/** @type {any} */ builder)=>{
-        const trap = builder.register(label, { argBytes: spec.argBytes, handler: spec.handler,
-            returns: spec.returns });
+        const trap = builder.register(label, { argBytes: argBytesOf(spec), handler: spec.handler,
+            returns: shapeOf(spec).returns });
         const size = make(0, trap).length;
         const at = host.allocateCode?.(size) ?? 0;
         if (at !== 0)

@@ -880,7 +880,8 @@ export function createSlimSync(host, enterCritical, enterSection){
      * reaches the trap it names.
      *
      * @param {LongRoutine} routine
-     * @param {Record<string, { argBytes: number, handler: (args: number[]) => any }>} traps
+     * @param {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any
+     *     }>} traps
      * @returns {(builder: LongBuilder) => Uint8Array}
      */
     const bindLong = (routine, traps)=>builder=>{
@@ -1038,9 +1039,8 @@ export function createSlimSync(host, enterCritical, enterSection){
     };
 
     return {
-        /** VOID InitializeSRWLock(PSRWLOCK) */
         InitializeSRWLock: {
-            argBytes: 4,
+            sig: 'VOID InitializeSRWLock(PSRWLOCK)',
             /** @param {number[]} args */
             handler: ([lock])=>{
                 locks.delete(wholeAddress(lock));
@@ -1048,41 +1048,36 @@ export function createSlimSync(host, enterCritical, enterSection){
                 return 0;
             },
         },
-        /** VOID AcquireSRWLockExclusive(PSRWLOCK) */
         AcquireSRWLockExclusive: {
-            argBytes: 4,
+            sig: 'VOID AcquireSRWLockExclusive(PSRWLOCK)',
             /** @param {any} builder */
             guest: builder=>srwPlaced(builder).acquireExclusive,
             /** @param {number[]} args */
             handler: ([lock])=>acquire(wholeAddress(lock), true),
         },
-        /** VOID AcquireSRWLockShared(PSRWLOCK) */
         AcquireSRWLockShared: {
-            argBytes: 4,
+            sig: 'VOID AcquireSRWLockShared(PSRWLOCK)',
             /** @param {any} builder */
             guest: builder=>srwPlaced(builder).acquireShared,
             /** @param {number[]} args */
             handler: ([lock])=>acquire(wholeAddress(lock), false),
         },
-        /** BOOLEAN TryAcquireSRWLockExclusive(PSRWLOCK) */
         TryAcquireSRWLockExclusive: {
-            argBytes: 4,
+            sig: 'BOOLEAN TryAcquireSRWLockExclusive(PSRWLOCK)',
             /** @param {any} builder */
             guest: builder=>srwPlaced(builder).tryExclusive,
             /** @param {number[]} args */
             handler: ([lock])=>(take(wholeAddress(lock), true) ? 1 : 0),
         },
-        /** BOOLEAN TryAcquireSRWLockShared(PSRWLOCK) */
         TryAcquireSRWLockShared: {
-            argBytes: 4,
+            sig: 'BOOLEAN TryAcquireSRWLockShared(PSRWLOCK)',
             /** @param {any} builder */
             guest: builder=>srwPlaced(builder).tryShared,
             /** @param {number[]} args */
             handler: ([lock])=>(take(wholeAddress(lock), false) ? 1 : 0),
         },
-        /** VOID ReleaseSRWLockExclusive(PSRWLOCK) */
         ReleaseSRWLockExclusive: {
-            argBytes: 4,
+            sig: 'VOID ReleaseSRWLockExclusive(PSRWLOCK)',
             /** @param {any} builder */
             guest: builder=>srwPlaced(builder).releaseExclusive,
             /** @param {number[]} args */
@@ -1091,9 +1086,8 @@ export function createSlimSync(host, enterCritical, enterSection){
                 return 0;
             },
         },
-        /** VOID ReleaseSRWLockShared(PSRWLOCK) */
         ReleaseSRWLockShared: {
-            argBytes: 4,
+            sig: 'VOID ReleaseSRWLockShared(PSRWLOCK)',
             /** @param {any} builder */
             guest: builder=>srwPlaced(builder).releaseShared,
             /** @param {number[]} args */
@@ -1103,9 +1097,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             },
         },
 
-        /** VOID InitializeConditionVariable(PCONDITION_VARIABLE) */
         InitializeConditionVariable: {
-            argBytes: 4,
+            sig: 'VOID InitializeConditionVariable(PCONDITION_VARIABLE)',
             /** @param {number[]} args */
             handler: ([variable])=>{
                 conditions.delete(wholeAddress(variable));
@@ -1113,40 +1106,32 @@ export function createSlimSync(host, enterCritical, enterSection){
                 return 0;
             },
         },
-        /** VOID WakeConditionVariable(PCONDITION_VARIABLE) */
         WakeConditionVariable: {
-            argBytes: 4,
+            sig: 'VOID WakeConditionVariable(PCONDITION_VARIABLE)',
             /** @param {number[]} args */
             handler: ([variable])=>{
                 wakeSleepers(wholeAddress(variable), 1);
                 return 0;
             },
         },
-        /** VOID WakeAllConditionVariable(PCONDITION_VARIABLE) */
         WakeAllConditionVariable: {
-            argBytes: 4,
+            sig: 'VOID WakeAllConditionVariable(PCONDITION_VARIABLE)',
             /** @param {number[]} args */
             handler: ([variable])=>{
                 wakeSleepers(wholeAddress(variable), Infinity);
                 return 0;
             },
         },
-        /**
-         * BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE, PSRWLOCK,
-         *                                DWORD dwMilliseconds, ULONG Flags)
-         */
         SleepConditionVariableSRW: {
-            argBytes: 16,
+            sig: 'BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE, PSRWLOCK, '
+                + 'DWORD dwMilliseconds, ULONG Flags)',
             /** @param {any} builder */
             guest: builder=>placed(builder).srw,
             long: bindLong(sleepSrwLongCode(), { ...sleepTraps, sleep: sleepTraps.sleepSrw }),
         },
-        /**
-         * BOOL SleepConditionVariableCS(PCONDITION_VARIABLE, PCRITICAL_SECTION,
-         *                               DWORD dwMilliseconds)
-         */
         SleepConditionVariableCS: {
-            argBytes: 12,
+            sig: 'BOOL SleepConditionVariableCS(PCONDITION_VARIABLE, PCRITICAL_SECTION, '
+                + 'DWORD dwMilliseconds)',
             /** @param {any} builder */
             guest: builder=>placed(builder).cs,
             ...enterSection ? {
@@ -1155,9 +1140,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             } : {},
         },
 
-        /** VOID InitOnceInitialize(PINIT_ONCE) */
         InitOnceInitialize: {
-            argBytes: 4,
+            sig: 'VOID InitOnceInitialize(PINIT_ONCE)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 onceWaiters.delete(wholeAddress(pointer));
@@ -1167,16 +1151,14 @@ export function createSlimSync(host, enterCritical, enterSection){
         },
 
         /**
-         * BOOL InitOnceBeginInitialize(LPINIT_ONCE, DWORD dwFlags,
-         *                              PBOOL fPending, LPVOID *lpContext)
-         *
          * Whether the caller is the one to initialise (pending) or it is done
          * and here is the context. A synchronous begin while another thread is
          * initialising waits for it; an asynchronous one runs beside the
          * others, and the two kinds do not mix.
          */
         InitOnceBeginInitialize: {
-            argBytes: 16,
+            sig: 'BOOL InitOnceBeginInitialize(LPINIT_ONCE, DWORD dwFlags, PBOOL fPending, '
+                + 'LPVOID *lpContext)',
             /** @param {number[]} args */
             handler: ([pointer, flags, pending, context])=>{
                 const once = wholeAddress(pointer);
@@ -1221,13 +1203,11 @@ export function createSlimSync(host, enterCritical, enterSection){
         },
 
         /**
-         * BOOL InitOnceComplete(LPINIT_ONCE, DWORD dwFlags, LPVOID lpContext)
-         *
          * The context keeps its two low bits clear -- they are the state --
          * and a failure has none to keep.
          */
         InitOnceComplete: {
-            argBytes: 12,
+            sig: 'BOOL InitOnceComplete(LPINIT_ONCE, DWORD dwFlags, LPVOID lpContext)',
             /** @param {number[]} args */
             handler: ([pointer, flags, context])=>{
                 const once = wholeAddress(pointer);
@@ -1254,12 +1234,9 @@ export function createSlimSync(host, enterCritical, enterSection){
             },
         },
 
-        /**
-         * BOOL InitOnceExecuteOnce(PINIT_ONCE, PINIT_ONCE_FN InitFn,
-         *                          PVOID Parameter, LPVOID *Context)
-         */
         InitOnceExecuteOnce: {
-            argBytes: 16,
+            sig: 'BOOL InitOnceExecuteOnce(PINIT_ONCE, PINIT_ONCE_FN InitFn, PVOID Parameter, '
+                + 'LPVOID *Context)',
             /** @param {any} builder */
             guest: builder=>executeOnceAt(builder),
             long: bindLong(executeOnceLongCode(), onceTraps),

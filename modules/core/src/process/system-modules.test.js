@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSystemModules, shapeOf } from './system-modules.js';
+import { argBytesOf } from '../system/signature.js';
 
 const ALIGN = 0x10000;
 
@@ -128,7 +129,7 @@ test('a table\'s shape is what it was before the hash was shared: processes comp
         {
             const text = `;${exported}:${fn.code ? 'c' : ''}${fn.long ? 'l' : ''}`
                 + `${fn.data ? 'd' : ''}${fn.handler ? 'h' : ''}${fn.guest ? 'g' : ''}`
-                + `${fn.guestLong ? 'G' : ''}${fn.argBytes ?? ''}`;
+                + `${fn.guestLong ? 'G' : ''}${argBytesOf(fn) ?? ''}`;
             for (let index = 0; index < text.length; index++)
             {
                 hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);

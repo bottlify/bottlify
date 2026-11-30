@@ -48,6 +48,7 @@ import { Disposition, EH_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUA
     from '../kernel32/seh.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
+import { signed } from '../../../system/signature.js';
 
 /** The exception code every C++ throw raises: 0xE0 followed by "msc". */
 export const EH_EXCEPTION_NUMBER = 0xe06d7363;
@@ -676,8 +677,6 @@ export function createCxxExceptions(host){
     };
 
     /**
-     * void __CxxLongjmpUnwind(jmp_buf *env)
-     *
      * The routine `_setjmp3` names for a C++ frame: a longjmp back
      * into it destroys the objects the frame made since the mark, down
      * to the state the mark was set in. The buffer carries the frame's
@@ -688,7 +687,7 @@ export function createCxxExceptions(host){
      * toolchain's import library asks for the stdcall-decorated name.
      */
     const cxxLongjmpUnwind = {
-        argBytes: 4,
+        sig: 'void __CxxLongjmpUnwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
             const at = wholeAddress(buffer);
@@ -746,28 +745,26 @@ export function createCxxExceptions(host){
             },
 
             /**
-             * EXCEPTION_DISPOSITION __CxxFrameHandler(record, frame, context,
-             *   dispatcher)
-             *
              * Reached from the compiler's stub for the frame, with the
              * function's tables in EAX. The three spellings are three
              * compiler generations reading the same tables; the later ones
              * add fields the magic number announces.
              */
-            __CxxFrameHandler: frameHandlerEntry,
+            __CxxFrameHandler: signed(
+                'EXCEPTION_DISPOSITION __CxxFrameHandler(record, '
+                    + 'frame, context, dispatcher)',
+                frameHandlerEntry),
             __CxxFrameHandler2: frameHandlerEntry,
             __CxxFrameHandler3: frameHandlerEntry,
 
             /**
-             * void _CxxThrowException(void *pExceptionObject, _ThrowInfo *pThrowInfo)
-             *
              * A `throw`. With neither argument it is `throw;`, which throws
              * the object of the innermost catch the thread is inside -- and
              * with no catch to be inside, there is nothing to rethrow and the
              * program terminates.
              */
             _CxxThrowException: {
-                argBytes: 8,
+                sig: 'void _CxxThrowException(void *pExceptionObject, _ThrowInfo *pThrowInfo)',
                 /** @param {number[]} args */
                 handler: ([object, throwInfo])=>{
                     const thread = host.currentThread();
@@ -799,15 +796,13 @@ export function createCxxExceptions(host){
             __CxxLongjmpUnwind: cxxLongjmpUnwind,
 
             /**
-             * void __DestructExceptionObject(EXCEPTION_RECORD *record)
-             *
              * The thrown object a C++ exception's record carries, destroyed by
              * the destructor its throw information names; any other
              * exception carries none, and is left alone.
              */
             __DestructExceptionObject: {
+                sig: 'void __DestructExceptionObject(EXCEPTION_RECORD *record)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([record])=>{
                     const at = wholeAddress(record);
@@ -823,17 +818,16 @@ export function createCxxExceptions(host){
                 },
             },
 
-            /** bool __uncaught_exception(void) -- a C name in msvcrt.dll. */
+            /** A C name in msvcrt.dll. */
             __uncaught_exception: {
+                sig: 'bool __uncaught_exception(void)',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>(inFlight(host.currentThread()) > 0 ? 1 : 0),
             },
 
-            /** terminate_function set_terminate(terminate_function) */
             '?set_terminate@@YAP6AXXZP6AXXZ@Z': {
+                sig: 'terminate_function set_terminate(terminate_function)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
@@ -842,10 +836,9 @@ export function createCxxExceptions(host){
                 },
             },
 
-            /** unexpected_function set_unexpected(unexpected_function) */
             '?set_unexpected@@YAP6AXXZP6AXXZ@Z': {
+                sig: 'unexpected_function set_unexpected(unexpected_function)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
@@ -855,22 +848,20 @@ export function createCxxExceptions(host){
             },
 
             /**
-             * _se_translator_function _set_se_translator(_se_translator_function)
-             *
              * msvcrt.dll exports this one under its C++ name only; the C name
              * is a later runtime's, and an import by it never binds here.
              */
-            '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z': setTranslator,
+            '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z': signed(
+                '_se_translator_function _set_se_translator(_se_translator_function)',
+                setTranslator),
 
             /**
-             * void abort(void)
-             *
              * The process ends with exit code 3, the runtime's own, and the
              * call never returns.
              */
             abort: {
+                sig: 'void abort(void)',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>{
                     host.abort('abort');
                     return host.park();
@@ -878,14 +869,12 @@ export function createCxxExceptions(host){
             },
 
             /**
-             * void _assert(const char *message, const char *file, unsigned line)
-             *
              * A failed assert() in a release-linked program: the runtime's
              * message, then the process ends as abort ends it.
              */
             _assert: {
+                sig: 'void _assert(const char *message, const char *file, unsigned line)',
                 convention: 'cdecl',
-                argBytes: 12,
                 /** @param {number[]} args */
                 handler: ([message, file, line])=>{
                     const text = guest.cstr(message, 1024);
@@ -895,10 +884,9 @@ export function createCxxExceptions(host){
                 },
             },
 
-            /** void terminate(void) */
             '?terminate@@YAXXZ': {
+                sig: 'void terminate(void)',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>terminate('terminate'),
             },
         },

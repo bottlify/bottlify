@@ -13,6 +13,7 @@ import { createGdiFunctions } from '../gdi32/functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * Image lists over gdi32 and the drawing engine, wired as the win32 module
@@ -80,7 +81,7 @@ function machine(wired = {}){
         bitmapSize: bitmap=>gdi.bitmapSize(bitmap),
         vtables: wired.vtables,
     });
-    const fns = /** @type {Record<string, { argBytes: number,
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (lists.functions));
 
     /**
@@ -196,7 +197,7 @@ test('ImageList_DrawIndirect refuses no structure, no DC, no list and a missing 
     }
     put([56, list, 3, screen.dc]);
     assert.equal(m.fns.ImageList_DrawIndirect.handler([PARAMS]), 0, 'past the end');
-    assert.equal(m.fns.ImageList_DrawIndirect.argBytes, 4);
+    assert.equal(argBytesOf(m.fns.ImageList_DrawIndirect), 4);
 
     assert.equal(m.fns.ImageList_Destroy.handler([list]), 1);
     assert.deepEqual(bitmaps.map(bitmap=>m.gdi32.DeleteObject.handler([bitmap])), [1, 1, 1],
@@ -316,13 +317,13 @@ test('ILD_NORMAL puts the background colour behind the image, and ILD_MASK draws
         assert.deepEqual(ex(0xff000000), [0xff0000, 0x445566], 'CLR_DEFAULT: the list\'s');
         assert.deepEqual(drawn(()=>m.fns.ImageList_DrawEx.handler([list, 0, dest.dc, 1, 0, 1, 0,
             CLR_NONE, CLR_NONE, ILD_IMAGE])), [0x777777, 0x000000], 'its first column only');
-        assert.equal(m.fns.ImageList_DrawEx.argBytes, 40);
+        assert.equal(argBytesOf(m.fns.ImageList_DrawEx), 40);
     });
 
 test('an icon is appended at -1 or put in place, and counted', ()=>{
     const { fns } = machine();
     const list = fns.ImageList_Create.handler([4, 4, ILC_COLOR32, 1, 1]);
-    assert.equal(fns.ImageList_ReplaceIcon.argBytes, 12);
+    assert.equal(argBytesOf(fns.ImageList_ReplaceIcon), 12);
     assert.equal(fns.ImageList_ReplaceIcon.handler([list, -1, 0x1234]), 0, 'appended first');
     assert.equal(fns.ImageList_ReplaceIcon.handler([list, -1, 0x1234]), 1);
     assert.equal(fns.ImageList_GetImageCount.handler([list]), 2);
@@ -358,7 +359,7 @@ test('ImageList_SetIconSize empties the list and takes images of the new size', 
     const list = m.fns.ImageList_Create.handler([2, 1, ILC_COLOR32 | ILC_MASK, 1, 1]);
     m.fns.ImageList_Add.handler([list, m.section(4, 1, [1, 2, 3, 4]).bitmap, 0]);
     assert.equal(m.fns.ImageList_GetImageCount.handler([list]), 2);
-    assert.equal(m.fns.ImageList_SetIconSize.argBytes, 12);
+    assert.equal(argBytesOf(m.fns.ImageList_SetIconSize), 12);
 
     assert.equal(m.fns.ImageList_SetIconSize.handler([list, 4, 1]), 1);
     assert.equal(m.fns.ImageList_GetImageCount.handler([list]), 0, 'every image went');
@@ -383,7 +384,7 @@ test('ImageList_SetImageCount grows and cuts the list, keeping the images it kee
     // to none; the first image survives both ways.
     const m = machine();
     const big = m.fns.ImageList_Create.handler([84, 84, ILC_COLOR16, 0, 3]);
-    assert.equal(m.fns.ImageList_SetImageCount.argBytes, 8);
+    assert.equal(argBytesOf(m.fns.ImageList_SetImageCount), 8);
     for (const count of [3, 1, 0])
     {
         assert.equal(m.fns.ImageList_SetImageCount.handler([big, count]), 1);
@@ -456,7 +457,7 @@ test('ImageList_Merge lays the second image over the first, offset, in a list of
     assert.notEqual(m.fns.ImageList_Merge.handler([empty, -1, second, 0, 0, 0]), 0);
     assert.notEqual(m.fns.ImageList_Merge.handler([empty, 0, empty, -1, 0, 0]), 0);
     assert.equal(m.fns.ImageList_Merge.handler([0xdeadbeef, 0, second, 0, 0, 0]), 0);
-    assert.equal(m.fns.ImageList_Merge.argBytes, 24);
+    assert.equal(argBytesOf(m.fns.ImageList_Merge), 24);
 });
 
 test('ImageList_SetDragCursorImage merges the cursor into the drag, its hot spot kept', ()=>{
@@ -486,7 +487,7 @@ test('ImageList_SetDragCursorImage merges the cursor into the drag, its hot spot
                 'the merged list goes with the drag');
         }
     }
-    assert.equal(m.fns.ImageList_SetDragCursorImage.argBytes, 16);
+    assert.equal(argBytesOf(m.fns.ImageList_SetDragCursorImage), 16);
 });
 
 test('an overlay image is drawn over the image a style names it for', ()=>{
@@ -512,7 +513,7 @@ test('an overlay image is drawn over the image a style names it for', ()=>{
             `${image} as ${overlay}`);
     }
     assert.equal(m.fns.ImageList_SetOverlayImage.handler([0xdeadbeef, 0, 1]), 0);
-    assert.equal(m.fns.ImageList_SetOverlayImage.argBytes, 12);
+    assert.equal(argBytesOf(m.fns.ImageList_SetOverlayImage), 12);
 });
 
 test('ImageList_Duplicate is a list of its own with the same images', ()=>{
@@ -533,7 +534,7 @@ test('ImageList_Duplicate is a list of its own with the same images', ()=>{
     m.fns.ImageList_Draw.handler([copy, 1, screen.dc, 0, 0, ILD_TRANSPARENT]);
     assert.deepEqual(screen.pixels().map(pixel=>pixel & 0xffffff), [0x333333, 0x444444]);
     assert.equal(m.fns.ImageList_Duplicate.handler([0xdeadbeef]), 0);
-    assert.equal(m.fns.ImageList_Duplicate.argBytes, 4);
+    assert.equal(argBytesOf(m.fns.ImageList_Duplicate), 4);
 });
 
 test('ImageList_Copy moves or swaps images within one list, and refuses between two', ()=>{
@@ -555,7 +556,7 @@ test('ImageList_Copy moves or swaps images within one list, and refuses between 
     assert.equal(m.fns.ImageList_Copy.handler([list, 0, list, 1, 0]), 1, 'ILCF_MOVE');
     assert.deepEqual(drawn(0), [0x111111, 0x777777]);
     assert.equal(m.fns.ImageList_GetFlags.handler([list]) & ILC_MASK, ILC_MASK);
-    assert.equal(m.fns.ImageList_Copy.argBytes, 20);
+    assert.equal(argBytesOf(m.fns.ImageList_Copy), 20);
 });
 
 /**
@@ -703,7 +704,7 @@ test('ImageList_LoadImageW loads through user32\'s wide LoadImage', ()=>{
     assert.notEqual(list, 0);
     assert.deepEqual(asked, ['LoadImageW']);
     assert.equal(made.fns.ImageList_GetImageCount.handler([list]), 2);
-    assert.equal(made.fns.ImageList_LoadImageW.argBytes, 28);
+    assert.equal(argBytesOf(made.fns.ImageList_LoadImageW), 28);
 });
 
 test('ImageList_GetIcon makes an icon of the image and its mask through CreateIcon', ()=>{
@@ -737,5 +738,5 @@ test('ImageList_GetIcon makes an icon of the image and its mask through CreateIc
     assert.equal(released.length, 2, 'the guest memory given back');
     assert.equal(icon.handler([list, 1, 0]), 0, 'no such image');
     assert.equal(icon.handler([0xdeadbeef, 0, 0]), 0);
-    assert.equal(icon.argBytes, 12);
+    assert.equal(argBytesOf(icon), 12);
 });

@@ -596,7 +596,8 @@ export function registerMsxmlClasses(host){
         /** @param {string} name */
         const named = name=>element.attributes.find(one=>one.name === name);
         const handlers = {
-            getNamedItem: (/** @type {number[]} */ [name, out])=>answerNode(out, named(readBstr(name))),
+            getNamedItem: (/** @type {number[]} */ [name, out])=>answerNode(out,
+                named(readBstr(name))),
             setNamedItem: (/** @type {number[]} */ [pointer, out])=>{
                 const node = nodeAt(pointer);
                 if (!node || node.type !== NODE.ATTRIBUTE)
@@ -635,7 +636,8 @@ export function registerMsxmlClasses(host){
                     && namespaceOf(one, prefixOf(one.name)) === space)
                     ?? (space === '' ? named(local) : undefined));
             },
-            nextNode: (/** @type {number[]} */ [out])=>answerNode(out, element.attributes[cursor++]),
+            nextNode: (/** @type {number[]} */ [out])=>answerNode(out,
+                element.attributes[cursor++]),
             reset: ()=>{
                 cursor = 0;
                 return S_OK;
@@ -986,7 +988,8 @@ export function registerMsxmlClasses(host){
             answerLong(out, node.value.length);
             return S_OK;
         },
-        substringData: (/** @type {number[]} */ [offset, count, out])=>(offset >>> 0) > node.value.length
+        substringData: (/** @type {number[]} */ [offset, count,
+            out])=>(offset >>> 0) > node.value.length
             ? E_INVALIDARG : answerString(out, node.value.substr(offset >>> 0, count >>> 0)),
         appendData: (/** @type {number[]} */ [text])=>{
             node.value += readBstr(text);
@@ -1061,9 +1064,10 @@ export function registerMsxmlClasses(host){
             state.root.children = [];
             const lineStart = text.lastIndexOf('\n', e.at - 1) + 1;
             const lineEnd = text.indexOf('\n', e.at);
-            state.error = { code: /must have a top level/.test(e.reason) ? XML_E_MISSINGROOT
-                : XML_E_INVALID, reason: `${e.reason}\r\n`, line: e.line, column: e.column,
-            at: e.at, source: text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd), url };
+            state.error = {
+                code: /must have a top level/.test(e.reason) ? XML_E_MISSINGROOT
+                    : XML_E_INVALID, reason: `${e.reason}\r\n`, line: e.line, column: e.column,
+                at: e.at, source: text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd), url };
             return false;
         }
     };
@@ -1164,7 +1168,8 @@ export function registerMsxmlClasses(host){
                 const names = /** @type {Record<number, string>} */ ({ [NODE.TEXT]: '#text',
                     [NODE.COMMENT]: '#comment', [NODE.CDATA]: '#cdata-section',
                     [NODE.FRAGMENT]: '#document-fragment' });
-                if (!/** @type {number[]} */ ([NODE.ELEMENT, NODE.ATTRIBUTE, NODE.TEXT, NODE.CDATA, NODE.COMMENT,
+                if (!/** @type {number[]} */ ([NODE.ELEMENT, NODE.ATTRIBUTE, NODE.TEXT, NODE.CDATA,
+                    NODE.COMMENT,
                     NODE.PROCESSING_INSTRUCTION, NODE.FRAGMENT]).includes(made))
                 {
                     return E_INVALIDARG;
@@ -1196,7 +1201,8 @@ export function registerMsxmlClasses(host){
                 if (/^[a-z][a-z0-9+.-]+:\/\//i.test(path))
                 {
                     diverge('IXMLDOMDocument::load', `${path.split(':')[0]}: is not fetched here`);
-                    state.error = { ...NO_ERROR, code: RESOURCE_NOT_FOUND,
+                    state.error = {
+                        ...NO_ERROR, code: RESOURCE_NOT_FOUND,
                         reason: 'The system cannot locate the resource specified.\r\n', url: path };
                     return loaded(out, false);
                 }
@@ -1204,7 +1210,8 @@ export function registerMsxmlClasses(host){
                 if (!bytes)
                 {
                     state.root.children = [];
-                    state.error = { ...NO_ERROR, code: RESOURCE_NOT_FOUND,
+                    state.error = {
+                        ...NO_ERROR, code: RESOURCE_NOT_FOUND,
                         reason: 'The system cannot locate the object specified.\r\n', url: path };
                     return loaded(out, false);
                 }

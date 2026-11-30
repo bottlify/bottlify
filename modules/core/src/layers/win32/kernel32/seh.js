@@ -47,6 +47,7 @@ import {
     CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup,
 } from './debug-registers.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** EXCEPTION_RECORD, and the size the whole of one occupies. */
 export const RECORD = Object.freeze({
@@ -637,7 +638,6 @@ export function createSeh(host){
             },
         },
         remove: {
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const at = list.findIndex(one=>one.handle === wholeAddress(handle));
@@ -1231,31 +1231,32 @@ export function createSeh(host){
         /** The guest-callable half. */
         table: {
             /**
-             * PVOID AddVectoredExceptionHandler(ULONG First, PVECTORED_EXCEPTION_HANDLER)
-             *
              * A handler every exception in the process is offered before any
              * frame's, first in line when First is nonzero; the handle it
              * answers removes it again.
              */
-            AddVectoredExceptionHandler: exceptionHandlers.add,
-            /** ULONG RemoveVectoredExceptionHandler(PVOID Handle) */
-            RemoveVectoredExceptionHandler: exceptionHandlers.remove,
+            AddVectoredExceptionHandler: signed(
+                'PVOID AddVectoredExceptionHandler(ULONG First, '
+                    + 'PVECTORED_EXCEPTION_HANDLER)',
+                exceptionHandlers.add),
+            RemoveVectoredExceptionHandler: signed(
+                'ULONG RemoveVectoredExceptionHandler(PVOID Handle)',
+                exceptionHandlers.remove),
             /**
-             * PVOID AddVectoredContinueHandler(ULONG First, PVECTORED_EXCEPTION_HANDLER)
-             *
              * Called when a handler has decided an exception is fixed and
              * execution goes on, with the context it will go on with.
              */
-            AddVectoredContinueHandler: continueHandlers.add,
-            /** ULONG RemoveVectoredContinueHandler(PVOID Handle) */
-            RemoveVectoredContinueHandler: continueHandlers.remove,
+            AddVectoredContinueHandler: signed(
+                'PVOID AddVectoredContinueHandler(ULONG First, '
+                    + 'PVECTORED_EXCEPTION_HANDLER)',
+                continueHandlers.add),
+            RemoveVectoredContinueHandler: signed(
+                'ULONG RemoveVectoredContinueHandler(PVOID Handle)',
+                continueHandlers.remove),
 
-            /**
-             * VOID RaiseException(DWORD dwExceptionCode, DWORD dwExceptionFlags,
-             *                     DWORD nNumberOfArguments, const ULONG_PTR *lpArguments)
-             */
             RaiseException: {
-                argBytes: 16,
+                sig: 'VOID RaiseException(DWORD dwExceptionCode, DWORD dwExceptionFlags, '
+                    + 'DWORD nNumberOfArguments, const ULONG_PTR *lpArguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, args])=>{
                     const from = wholeAddress(args);
@@ -1294,9 +1295,6 @@ export function createSeh(host){
             },
 
             /**
-             * VOID RtlUnwind(PVOID TargetFrame, PVOID TargetIp,
-             *                PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)
-             *
              * The handlers are shown the caller's context as it stands once
              * the call returns - its return address, its stack past the four
              * arguments, ReturnValue in Eax - and the call returns what Eax
@@ -1305,7 +1303,8 @@ export function createSeh(host){
              * where the caller goes on: the call returns to it as any does.
              */
             RtlUnwind: {
-                argBytes: 16,
+                sig: 'VOID RtlUnwind(PVOID TargetFrame, PVOID TargetIp, '
+                    + 'PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)',
                 /** @param {number[]} args */
                 handler: ([targetFrame, , record, returnValue])=>{
                     const registers = host.registers();
@@ -1318,15 +1317,10 @@ export function createSeh(host){
                 },
             },
 
-            /**
-             * LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(
-             *     LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter)
-             *
-             * Answers with the one it replaces, because a caller chains to it.
-             */
+            /** Answers with the one it replaces, because a caller chains to it. */
             SetUnhandledExceptionFilter: {
-                returns: 'pointer',
-                argBytes: 4,
+                sig: 'LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter( '
+                    + 'LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter)',
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
@@ -1336,8 +1330,6 @@ export function createSeh(host){
             },
 
             /**
-             * LONG UnhandledExceptionFilter(struct _EXCEPTION_POINTERS *ExceptionInfo)
-             *
              * The installed filter is guest code and is called. A program's
              * last-chance handler is where it writes its own crash report, and
              * declining to run it is declining the only account of the failure
@@ -1350,7 +1342,7 @@ export function createSeh(host){
              * test_unhandled_exception_filter).
              */
             UnhandledExceptionFilter: {
-                argBytes: 4,
+                sig: 'LONG UnhandledExceptionFilter(struct _EXCEPTION_POINTERS *ExceptionInfo)',
                 /** @param {number[]} args */
                 handler: ([pointers])=>{
                     // A diagnostic: what it could not read is left out, and the

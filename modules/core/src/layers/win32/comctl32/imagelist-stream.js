@@ -253,14 +253,12 @@ function createImageListStreams(host, lists){
 
     const functions = {
         /**
-         * BOOL ImageList_Write(HIMAGELIST himl, LPSTREAM pstm)
-         *
          * The header, the image and the mask, each with one call of the
          * stream's Write; FALSE for no list or no stream, or when the stream
          * refuses any of them.
          */
         ImageList_Write: {
-            argBytes: 8,
+            sig: 'BOOL ImageList_Write(HIMAGELIST himl, LPSTREAM pstm)',
             /** @param {number[]} args */
             handler: async([handle, stream])=>{
                 // Named before anything is awaited: past the first call into
@@ -292,13 +290,11 @@ function createImageListStreams(host, lists){
         },
 
         /**
-         * HRESULT ImageList_WriteEx(HIMAGELIST himl, DWORD dwFlags, LPSTREAM pstm)
-         *
          * ImageList_Write as an HRESULT. ILP_DOWNLEVEL asks for the 5.82
          * library's form, which is the one form written here.
          */
         ImageList_WriteEx: {
-            argBytes: 12,
+            sig: 'HRESULT ImageList_WriteEx(HIMAGELIST himl, DWORD dwFlags, LPSTREAM pstm)',
             /** @param {number[]} args */
             handler: async([handle, , stream])=>{
                 if (wholeAddress(stream) === 0)
@@ -311,15 +307,13 @@ function createImageListStreams(host, lists){
         },
 
         /**
-         * HIMAGELIST ImageList_Read(LPSTREAM pstm)
-         *
          * A list made from what ImageList_Write wrote, read from where the
          * stream stands. A header that is not the 5.82 library's -- another
          * magic or version, no image size -- a bitmap that is not one, or a
          * stream that ends early answers NULL and makes no list.
          */
         ImageList_Read: {
-            argBytes: 4,
+            sig: 'HIMAGELIST ImageList_Read(LPSTREAM pstm)',
             /** @param {number[]} args */
             handler: async([stream])=>{
                 const thread = host.callerThread?.();

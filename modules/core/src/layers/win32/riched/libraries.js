@@ -33,14 +33,12 @@ export function createRichedLibraries(host){
         'RICHED32.DLL': {},
         'RICHED20.DLL': {
             /**
-             * HRESULT CreateTextServices(IUnknown *punkOuter, ITextHost *pITextHost,
-             *                            IUnknown **ppUnk)
-             *
              * The out pointer is cleared, so a caller that checks it rather
              * than the HRESULT sees nothing made.
              */
             CreateTextServices: {
-                argBytes: 12,
+                sig: 'HRESULT CreateTextServices(IUnknown *punkOuter, ITextHost *pITextHost, '
+                    + 'IUnknown **ppUnk)',
                 /** @param {number[]} args */
                 handler: ([, , out])=>{
                     if (wholeAddress(out) === 0)

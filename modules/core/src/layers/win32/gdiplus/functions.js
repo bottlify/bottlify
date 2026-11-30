@@ -100,9 +100,6 @@ export function createGdiplusFunctions(host){
         ...text.functions,
 
         /**
-         * Status GdiplusStartup(ULONG_PTR *token, const GdiplusStartupInput *input,
-         *   GdiplusStartupOutput *output)
-         *
          * Versions 1 and 2 start (GDI+ 1.0 and 1.1); another is
          * UnsupportedGdiplusVersion. A caller that suppressed the background
          * thread is handed the hook and unhook it must call itself in the
@@ -111,7 +108,8 @@ export function createGdiplusFunctions(host){
          * call went to address zero.
          */
         GdiplusStartup: {
-            argBytes: 12,
+            sig: 'Status GdiplusStartup(ULONG_PTR *token, const GdiplusStartupInput *input, '
+                + 'GdiplusStartupOutput *output)',
             /** @param {number[]} args */
             handler: async([token, input, output])=>{
                 if (!token || !input)
@@ -141,12 +139,12 @@ export function createGdiplusFunctions(host){
         },
 
         /**
-         * Status GdiplusNotificationHook(ULONG_PTR *token): the work the background
+         * The work the background
          * thread would do on the caller's message loop. There is none here; a
          * token for the unhook.
          */
         GdiplusNotificationHook: {
-            argBytes: 4,
+            sig: 'Status GdiplusNotificationHook(ULONG_PTR *token)',
             /** @param {number[]} args */
             handler: ([token])=>{
                 if (!token)
@@ -158,30 +156,25 @@ export function createGdiplusFunctions(host){
             },
         },
 
-        /** void GdiplusNotificationUnhook(ULONG_PTR token) */
         GdiplusNotificationUnhook: {
-            argBytes: 4,
+            sig: 'void GdiplusNotificationUnhook(ULONG_PTR token)',
             handler: ()=>0,
         },
 
-        /** void GdiplusShutdown(ULONG_PTR token) */
         GdiplusShutdown: {
-            argBytes: 4,
+            sig: 'void GdiplusShutdown(ULONG_PTR token)',
             handler: ()=>0,
         },
 
-        /** void *GdipAlloc(size_t size): memory GdipFree gives back, zero when none is left. */
+        /** Memory GdipFree gives back, zero when none is left. */
         GdipAlloc: {
-            returns: 'pointer',
-            argBytes: 4,
-            sizes: [0],
+            sig: 'void *GdipAlloc(size_t size)',
             /** @param {number[]} args */
             handler: ([size])=>host.allocate(Math.max(1, size >>> 0)),
         },
 
-        /** void GdipFree(void *ptr) */
         GdipFree: {
-            argBytes: 4,
+            sig: 'void GdipFree(void *ptr)',
             /** @param {number[]} args */
             handler: ([address])=>{
                 if (address)
@@ -193,13 +186,11 @@ export function createGdiplusFunctions(host){
         },
 
         /**
-         * HPALETTE GdipCreateHalftonePalette(void)
-         *
          * GDI's halftone palette, which WinForms selects into a DC at every
          * WM_PAINT of a control (Control.SetUpPalette); the caller owns it.
          */
         GdipCreateHalftonePalette: {
-            argBytes: 0,
+            sig: 'HPALETTE GdipCreateHalftonePalette(void)',
             handler: ()=>(host.gdi32 ? host.gdi32('CreateHalftonePalette', [0]) >>> 0 : 0),
         },
     };

@@ -23,6 +23,7 @@ import { guestEntry } from './guest-code.js';
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.x86.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} StringHost
@@ -99,7 +100,7 @@ export function createStringFunctions(host){
 
     /**
      * @param {(text: string) => string} transform
-     * @returns {{ convention: string, argBytes: number, handler: Function }}
+     * @returns {{ convention: string, argBytes?: number, sig?: string, handler: Function }}
      */
     const inPlace = transform=>({
         convention: 'cdecl',
@@ -114,44 +115,66 @@ export function createStringFunctions(host){
 
     /** @type {Record<string, any>} */
     const table = {
-        /** char *strrchr(const char *str, int ch) -- in the guest */
-        strrchr: { ...guestEntry(inGuest.strrchr, COMPILED.strrchr, host), returns: 'pointer' },
+        /** In the guest */
+        strrchr: {
+            sig: 'char * strrchr(const char *str, int ch)',
+            ...guestEntry(inGuest.strrchr, COMPILED.strrchr, host),
+        },
 
-        /** char *strpbrk(const char *str, const char *accept) -- in the guest */
-        strpbrk: { ...guestEntry(inGuest.strpbrk, COMPILED.strpbrk, host), returns: 'pointer' },
+        /** In the guest */
+        strpbrk: {
+            sig: 'char * strpbrk(const char *str, const char *accept)',
+            ...guestEntry(inGuest.strpbrk, COMPILED.strpbrk, host),
+        },
 
-        /** size_t strspn(const char *str, const char *accept) -- in the guest */
-        strspn: { ...guestEntry(inGuest.strspn, COMPILED.strspn, host) },
+        /** In the guest */
+        strspn: {
+            sig: 'size_t strspn(const char *str, const char *accept)',
+            ...guestEntry(inGuest.strspn, COMPILED.strspn, host),
+        },
 
-        /** size_t strcspn(const char *str, const char *reject) -- in the guest */
-        strcspn: { ...guestEntry(inGuest.strcspn, COMPILED.strcspn, host) },
+        /** In the guest */
+        strcspn: {
+            sig: 'size_t strcspn(const char *str, const char *reject)',
+            ...guestEntry(inGuest.strcspn, COMPILED.strcspn, host),
+        },
 
-        /** char *strncat(char *dest, const char *src, size_t count) -- in the guest */
-        strncat: { ...guestEntry(inGuest.strncat, COMPILED.strncat, host), returns: 'pointer' },
+        /** In the guest */
+        strncat: {
+            sig: 'char * strncat(char *dest, const char *src, size_t count)',
+            ...guestEntry(inGuest.strncat, COMPILED.strncat, host),
+        },
 
-        /** int _strnicmp(const char *l, const char *r, size_t count) -- in the guest */
-        _strnicmp: guestEntry(inGuest._strnicmp, COMPILED._strnicmp, host),
+        /** In the guest */
+        _strnicmp: signed(
+            'int _strnicmp(const char *l, const char *r, size_t count)',
+            guestEntry(inGuest._strnicmp, COMPILED._strnicmp, host)),
 
-        /** char *_strupr(char *str) -- in the guest */
-        _strupr: { ...guestEntry(inGuest._strupr, COMPILED._strupr, host), returns: 'pointer' },
+        /** In the guest */
+        _strupr: {
+            sig: 'char * _strupr(char *str)',
+            ...guestEntry(inGuest._strupr, COMPILED._strupr, host),
+        },
 
-        /** char *_strlwr(char *str) -- in the guest */
-        _strlwr: { ...guestEntry(inGuest._strlwr, COMPILED._strlwr, host), returns: 'pointer' },
+        /** In the guest */
+        _strlwr: {
+            sig: 'char * _strlwr(char *str)',
+            ...guestEntry(inGuest._strlwr, COMPILED._strlwr, host),
+        },
 
-        /** char *_strrev(char *str) */
-        _strrev: { ...inPlace(text=>[...text].reverse().join('')), returns: 'pointer' },
+        _strrev: {
+            sig: 'char * _strrev(char *str)',
+            ...inPlace(text=>[...text].reverse().join('')),
+        },
 
         /**
-         * char *strtok(char *str, const char *delimiters)
-         *
          * It edits the string it is given, writing a terminator over each
          * delimiter it stops at, and remembers where it left off. A caller
          * passes null on every call after the first to mean "carry on".
          */
         strtok: {
-            returns: 'pointer',
+            sig: 'char *strtok(char *str, const char *delimiters)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([string, delimiters])=>{
                 if (wholeAddress(string) !== 0)
@@ -199,16 +222,13 @@ export function createStringFunctions(host){
         },
 
         /**
-         * char *_strdup(const char *str)
-         *
          * The caller frees this, so it comes from the same allocator everything
          * else does rather than from storage this file keeps. A null string
          * duplicates to null, errno untouched, as msvcrt checks for it.
          */
         _strdup: {
-            returns: 'pointer',
+            sig: 'char *_strdup(const char *str)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([string])=>{
                 if (wholeAddress(string) === 0)
@@ -227,15 +247,13 @@ export function createStringFunctions(host){
         },
 
         /**
-         * void _swab(char *source, char *destination, int count)
-         *
          * Each pair of bytes swapped, `count` bytes, an odd last byte left
          * where it is -- in the destination as it was, not copied. The
          * source is read whole first, so a swap in place is one.
          */
         _swab: {
+            sig: 'void _swab(char *source, char *destination, int count)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([source, destination, count])=>{
                 const length = (count | 0) & ~1;
@@ -256,15 +274,13 @@ export function createStringFunctions(host){
         },
 
         /**
-         * int strcoll(const char *left, const char *right)
-         *
          * Under the C locale the collation is the bytes' order, so this is
          * strcmp: the bytes compared as unsigned chars, answered -1, 0 or 1 as
          * msvcrt's strcmp answers. No string is _NLSCMPERROR and EINVAL.
          */
         strcoll: {
+            sig: 'int strcoll(const char *left, const char *right)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([left, right])=>{
                 if (wholeAddress(left) === 0 || wholeAddress(right) === 0)
@@ -292,17 +308,14 @@ export function createStringFunctions(host){
         },
 
         /**
-         * size_t strxfrm(char *destination, const char *source, size_t count)
-         *
          * Under the C locale a string is its own collation key: as much of
          * the source and its terminator as `count` holds, and the source's
          * length whatever fits. No source, or no destination for a count, is
          * INT_MAX and EINVAL.
          */
         strxfrm: {
+            sig: 'size_t strxfrm(char *destination, const char *source, size_t count)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [2],
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 const room = count >>> 0;
@@ -321,42 +334,45 @@ export function createStringFunctions(host){
         },
 
         /**
-         * int _memicmp(const void *left, const void *right, size_t count)
-         *
          * memcmp with the ASCII letters folded to lower case, the answer the
          * difference of the first two bytes that differ -- in the guest; no
          * buffer for a count is this handler's, _NLSCMPERROR and EINVAL.
          */
-        _memicmp: guestEntry(inGuest._memicmp, COMPILED._memicmp, host, {
-            argBytes: 12,
-            /** @param {number[]} args */
-            handler: ([left, right, count])=>{
-                const length = count >>> 0;
-                if (length === 0)
-                {
-                    return 0;
-                }
-                if (wholeAddress(left) === 0 || wholeAddress(right) === 0)
-                {
-                    host.errno?.(EINVAL);
-                    return NLS_COMPARE_ERROR;
-                }
-                const a = guest.snapshot(left, length);
-                const b = guest.snapshot(right, length);
-                for (let at = 0; at < length; at++)
-                {
-                    const difference = inGuest.LOWER[a[at]] - inGuest.LOWER[b[at]];
-                    if (difference !== 0)
+        _memicmp: signed(
+            'int _memicmp(const void *left, const void *right, size_t count)',
+            guestEntry(inGuest._memicmp, COMPILED._memicmp, host, {
+                argBytes: 12,
+                /** @param {number[]} args */
+                handler: ([left, right, count])=>{
+                    const length = count >>> 0;
+                    if (length === 0)
                     {
-                        return difference;
+                        return 0;
                     }
-                }
-                return 0;
-            },
-        }),
+                    if (wholeAddress(left) === 0 || wholeAddress(right) === 0)
+                    {
+                        host.errno?.(EINVAL);
+                        return NLS_COMPARE_ERROR;
+                    }
+                    const a = guest.snapshot(left, length);
+                    const b = guest.snapshot(right, length);
+                    for (let at = 0; at < length; at++)
+                    {
+                        const difference = inGuest.LOWER[a[at]] - inGuest.LOWER[b[at]];
+                        if (difference !== 0)
+                        {
+                            return difference;
+                        }
+                    }
+                    return 0;
+                },
+            })),
 
-        /** void *memchr(const void *buffer, int value, size_t count) -- in the guest */
-        memchr: { ...guestEntry(inGuest.memchr, COMPILED.memchr, host), returns: 'pointer' },
+        /** In the guest */
+        memchr: {
+            sig: 'void * memchr(const void *buffer, int value, size_t count)',
+            ...guestEntry(inGuest.memchr, COMPILED.memchr, host),
+        },
 
         // The classifiers, under the C locale, in the guest (`inguest.js`):
         // 1 for a byte of the class, 0 for anything else, EOF included.
@@ -366,18 +382,14 @@ export function createStringFunctions(host){
             COMPILED[/** @type {'isalpha'} */ (name)], host)])),
 
         /**
-         * int _tolower/_toupper(int c)
-         *
          * The case moved by the distance from 'A' to 'a' whatever `c` is:
          * unlike tolower they do not ask whether it is a letter - the caller
          * is meant to know - so `_tolower(0)` is 0x20.
          */
-        _tolower: { convention: 'cdecl', argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([code])=>((code | 0) + 0x20) | 0 },
-        _toupper: { convention: 'cdecl', argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([code])=>((code | 0) - 0x20) | 0 },
+        _tolower: { sig: 'int _tolower/_toupper(int c)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>((code | 0) + 0x20) | 0 },
+        _toupper: { sig: 'int _tolower/_toupper(int c)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>((code | 0) - 0x20) | 0 },
     };
 
     // The table `_pctype` points at and `_isctype` reads: one mask per byte,

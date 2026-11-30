@@ -80,11 +80,11 @@ export function createDxva2Functions(host){
     const { guest } = host;
     const MONITOR = PHYSICAL_MONITOR.at(guest.pointerSize);
 
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */
     const table = {
-        /** BOOL GetNumberOfPhysicalMonitorsFromHMONITOR(HMONITOR, LPDWORD): one. */
+        /** One. */
         GetNumberOfPhysicalMonitorsFromHMONITOR: {
-            argBytes: 8,
+            sig: 'BOOL GetNumberOfPhysicalMonitorsFromHMONITOR(HMONITOR, LPDWORD)',
             handler: ([monitor, out])=>{
                 if (!host.isMonitor(monitor >>> 0))
                 {
@@ -100,14 +100,12 @@ export function createDxva2Functions(host){
         },
 
         /**
-         * BOOL GetPhysicalMonitorsFromHMONITOR(HMONITOR, DWORD dwPhysicalMonitorArraySize,
-         *     LPPHYSICAL_MONITOR pPhysicalMonitorArray)
-         *
          * The array must hold exactly the count asked before; each entry is a
          * new handle the caller destroys.
          */
         GetPhysicalMonitorsFromHMONITOR: {
-            argBytes: 12,
+            sig: 'BOOL GetPhysicalMonitorsFromHMONITOR(HMONITOR, '
+                + 'DWORD dwPhysicalMonitorArraySize, LPPHYSICAL_MONITOR pPhysicalMonitorArray)',
             handler: ([monitor, count, array])=>{
                 if (!host.isMonitor(monitor >>> 0))
                 {
@@ -126,15 +124,14 @@ export function createDxva2Functions(host){
             },
         },
 
-        /** BOOL DestroyPhysicalMonitor(HANDLE hMonitor) */
         DestroyPhysicalMonitor: {
-            argBytes: 4,
+            sig: 'BOOL DestroyPhysicalMonitor(HANDLE hMonitor)',
             handler: ([handle])=>(open.delete(handle) ? 1 : fail(ERROR_INVALID_HANDLE)),
         },
 
-        /** BOOL DestroyPhysicalMonitors(DWORD dwPhysicalMonitorArraySize, LPPHYSICAL_MONITOR) */
         DestroyPhysicalMonitors: {
-            argBytes: 8,
+            sig: 'BOOL DestroyPhysicalMonitors(DWORD dwPhysicalMonitorArraySize, '
+                + 'LPPHYSICAL_MONITOR)',
             handler: ([count, array])=>{
                 if ((count >>> 0) !== 0 && !array)
                 {

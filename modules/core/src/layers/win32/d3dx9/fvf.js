@@ -270,12 +270,9 @@ const D3DERR_INVALIDCALL = 0x8876086c;
 export function createDeclarationFunctions(host){
     const { guest } = host;
     return {
-        /**
-         * HRESULT D3DXDeclaratorFromFVF(DWORD FVF,
-         *     D3DVERTEXELEMENT9 pDeclaration[MAX_FVF_DECL_SIZE])
-         */
         D3DXDeclaratorFromFVF: {
-            argBytes: 8,
+            sig: 'HRESULT D3DXDeclaratorFromFVF(DWORD FVF, '
+                + 'D3DVERTEXELEMENT9 pDeclaration[MAX_FVF_DECL_SIZE])',
             /** @param {number[]} args */
             handler: ([fvf, out])=>{
                 const elements = declaratorFromFvf(fvf >>> 0);
@@ -287,9 +284,9 @@ export function createDeclarationFunctions(host){
                 return D3D_OK;
             },
         },
-        /** HRESULT D3DXFVFFromDeclarator(const D3DVERTEXELEMENT9 *pDeclaration, DWORD *pFVF) */
         D3DXFVFFromDeclarator: {
-            argBytes: 8,
+            sig: 'HRESULT D3DXFVFFromDeclarator(const D3DVERTEXELEMENT9 *pDeclaration, '
+                + 'DWORD *pFVF)',
             /** @param {number[]} args */
             handler: ([declaration, out])=>{
                 if (wholeAddress(declaration) === 0 || wholeAddress(out) === 0)
@@ -306,17 +303,16 @@ export function createDeclarationFunctions(host){
                 return D3D_OK;
             },
         },
-        /** UINT D3DXGetDeclVertexSize(const D3DVERTEXELEMENT9 *pDecl, DWORD Stream) */
         D3DXGetDeclVertexSize: {
-            argBytes: 8,
+            sig: 'UINT D3DXGetDeclVertexSize(const D3DVERTEXELEMENT9 *pDecl, DWORD Stream)',
             /** @param {number[]} args */
             handler: ([declaration, stream])=>(wholeAddress(declaration) === 0 ? 0
                 : declVertexSize(readDeclaration(guest, declaration) ?? [],
                     stream >>> 0)),
         },
-        /** UINT D3DXGetDeclLength(const D3DVERTEXELEMENT9 *pDecl) -- the elements before the end. */
+        /** The elements before the end. */
         D3DXGetDeclLength: {
-            argBytes: 4,
+            sig: 'UINT D3DXGetDeclLength(const D3DVERTEXELEMENT9 *pDecl)',
             /** @param {number[]} args */
             handler: ([declaration])=>(wholeAddress(declaration) === 0 ? 0
                 : readDeclaration(guest, declaration)?.length ?? MAX_FVF_DECL_SIZE),

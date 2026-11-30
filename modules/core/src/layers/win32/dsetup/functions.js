@@ -22,6 +22,7 @@ import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
+import { signed } from '../../../system/signature.js';
 
 /** DirectXSetup's answer when everything is in place and no restart is needed. */
 export const DSETUPERR_SUCCESS = 0;
@@ -104,9 +105,6 @@ export function createDsetupFunctions(host){
         return 1;
     };
     /**
-     * INT DirectXSetupA(HWND hWnd, LPSTR lpszRootPath, DWORD dwFlags)
-     * INT DirectXSetupW(HWND hWnd, LPWSTR lpszRootPath, DWORD dwFlags)
-     *
      * Installs the runtime from the redistributable at the path. What it would
      * copy is no newer than what is here, so it copies nothing and says the
      * install succeeded without a restart, which is what a caller that
@@ -124,9 +122,6 @@ export function createDsetupFunctions(host){
     };
 
     /**
-     * UINT DirectXSetupGetEULAA(LPSTR lpszEULA, UINT cchEULA, WORD LangID)
-     * UINT DirectXSetupGetEULAW(LPWSTR lpszEULA, UINT cchEULA, WORD LangID)
-     *
      * The licence of the redistributable the program brought, which a game's
      * autorun shows in a window of its own before it installs. Asked with no
      * room, the characters it needs, its terminator counted; with room, the
@@ -180,13 +175,11 @@ export function createDsetupFunctions(host){
 
     return {
         /**
-         * INT DirectXSetupGetVersion(DWORD *pdwVersion, DWORD *pdwMinorVersion)
-         *
          * TRUE, with the installed version in whichever of the two the caller
          * passed; either may be NULL when that half is not wanted.
          */
         DirectXSetupGetVersion: {
-            argBytes: 8,
+            sig: 'INT DirectXSetupGetVersion(DWORD *pdwVersion, DWORD *pdwMinorVersion)',
             /** @param {number[]} args */
             handler: ([version, revision])=>{
                 if (version !== 0)
@@ -201,38 +194,65 @@ export function createDsetupFunctions(host){
             },
         },
 
-        DirectXSetupA: setup,
-        DirectXSetupW: setup,
-        DirectXSetupGetEULAA: licence(false),
-        DirectXSetupGetEULAW: licence(true),
+        DirectXSetupA: signed(
+            'INT DirectXSetupA(HWND hWnd, LPSTR lpszRootPath, '
+                + 'DWORD dwFlags)',
+            setup),
+        DirectXSetupW: signed(
+            'INT DirectXSetupW(HWND hWnd, LPWSTR lpszRootPath, '
+                + 'DWORD dwFlags)',
+            setup),
+        DirectXSetupGetEULAA: signed(
+            'UINT DirectXSetupGetEULAA(LPSTR lpszEULA, '
+                + 'UINT cchEULA, WORD LangID)',
+            licence(false)),
+        DirectXSetupGetEULAW: signed(
+            'UINT DirectXSetupGetEULAW(LPWSTR lpszEULA, '
+                + 'UINT cchEULA, WORD LangID)',
+            licence(true)),
 
         // The rest of what a program that brought its own copy may look up:
         // this one is loaded in its place, and an export it lacks would be a
         // failure the copy never had.
 
-        /** INT DirectXSetupSetCallback(DSETUP_CALLBACK Callback): nothing installs, so nothing reports. */
-        DirectXSetupSetCallback: { argBytes: 4, handler: ()=>0 },
-        /** BOOL DirectXSetupIsJapan(void) */
-        DirectXSetupIsJapan: { argBytes: 0, handler: ()=>0 },
-        /** BOOL DirectXSetupIsJapanNec(void) */
-        DirectXSetupIsJapanNec: { argBytes: 0, handler: ()=>0 },
+        /** Nothing installs, so nothing reports. */
+        DirectXSetupSetCallback: {
+            sig: 'INT DirectXSetupSetCallback(DSETUP_CALLBACK Callback)',
+            handler: ()=>0,
+        },
+        DirectXSetupIsJapan: { sig: 'BOOL DirectXSetupIsJapan(void)', handler: ()=>0 },
+        DirectXSetupIsJapanNec: { sig: 'BOOL DirectXSetupIsJapanNec(void)', handler: ()=>0 },
         /**
-         * INT DirectXDeviceDriverSetupA(HWND, LPSTR driverClass, LPSTR driverPath, LPDWORD version)
-         *
          * A display or sound driver from the redistributable: the devices here
          * are the engine's, so there is none to put down.
          */
-        DirectXDeviceDriverSetupA: { argBytes: 16, handler: ()=>DSETUPERR_SUCCESS },
-        DirectXDeviceDriverSetupW: { argBytes: 16, handler: ()=>DSETUPERR_SUCCESS },
+        DirectXDeviceDriverSetupA: {
+            sig: 'INT DirectXDeviceDriverSetupA(HWND, '
+                + 'LPSTR driverClass, LPSTR driverPath, LPDWORD version)',
+            handler: ()=>DSETUPERR_SUCCESS,
+        },
+        DirectXDeviceDriverSetupW: {
+            sig: 'INT DirectXDeviceDriverSetupW(HWND, '
+                + 'LPSTR driverClass, LPSTR driverPath, LPDWORD version)',
+            handler: ()=>DSETUPERR_SUCCESS,
+        },
         /**
-         * BOOL DirectXRegisterApplicationA(HWND, LPDIRECTXREGISTERAPPA)
-         * BOOL DirectXUnRegisterApplication(HWND, LPGUID)
-         *
          * A game's entry in the DirectPlay lobby's list, which nothing here
          * reads: answered as done, and said.
          */
-        DirectXRegisterApplicationA: { argBytes: 8, handler: ()=>unlisted() },
-        DirectXRegisterApplicationW: { argBytes: 8, handler: ()=>unlisted() },
-        DirectXUnRegisterApplication: { argBytes: 8, handler: ()=>unlisted() },
+        DirectXRegisterApplicationA: {
+            sig: 'BOOL DirectXRegisterApplicationA(HWND, '
+                + 'LPDIRECTXREGISTERAPPA)',
+            handler: ()=>unlisted(),
+        },
+        DirectXRegisterApplicationW: {
+            sig: 'BOOL DirectXRegisterApplicationW(HWND, '
+                + 'LPDIRECTXREGISTERAPPA)',
+            handler: ()=>unlisted(),
+        },
+        DirectXUnRegisterApplication: {
+            sig: 'BOOL DirectXUnRegisterApplication(HWND, LPGUID)',
+            handler: ()=>unlisted(),
+        },
     };
 }

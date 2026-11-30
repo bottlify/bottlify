@@ -596,12 +596,12 @@ export function createTypeLibraryObjects(host){
         return typeInfoFor(owner, hreftype, standard);
     };
 
+    /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const TYPELIB_METHODS = Object.freeze([
         ...IUNKNOWN_METHODS,
-        /** UINT GetTypeInfoCount(): the count itself, not an HRESULT. */
-        { name: 'GetTypeInfoCount', argBytes: 4,
-            /** @param {ComAdapter} object */
-            invoke: object=>object.state.library.typeInfos.length },
+        /** The count itself, not an HRESULT. */
+        { sig: 'UINT GetTypeInfoCount()',
+            name: 'GetTypeInfoCount', invoke: object=>object.state.library.typeInfos.length },
         { name: 'GetTypeInfo', argBytes: 12,
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
@@ -818,6 +818,7 @@ export function createTypeLibraryObjects(host){
         return hits;
     };
 
+    /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const TYPEINFO_METHODS = Object.freeze([
         ...IUNKNOWN_METHODS,
         { name: 'GetTypeAttr', argBytes: 8,
@@ -1056,30 +1057,28 @@ export function createTypeLibraryObjects(host){
             invoke: (object, [names, count, out])=>
                 getIDsOfNames(object.state.owner.library, object.state.description,
                     names >>> 0, count >>> 0, out >>> 0) },
-        /**
-         * HRESULT Invoke(PVOID pvInstance, MEMBERID memid, WORD wFlags,
-         *     DISPPARAMS *pDispParams, VARIANT *pVarResult,
-         *     EXCEPINFO *pExcepInfo, UINT *puArgErr)
-         */
-        { name: 'Invoke', argBytes: 32,
-            /** @param {ComAdapter} object @param {number[]} args */
-            invoke: (object, [instance, memid, flags, params, result, excepInfo, argErr])=>{
-                /** @type {TypeInfoState} */
-                const state = object.state;
-                const type = state.description;
-                if ((instance >>> 0) === 0 || (params >>> 0) === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                const fn = invoker.find(inheritedFunctionsOf(state.owner.library, type),
-                    memid | 0, flags & 0xffff);
-                if (!fn)
-                {
-                    return DISP_E_MEMBERNOTFOUND;
-                }
-                return invoker.invoke(state.owner.library, type, fn, instance >>> 0,
-                    flags & 0xffff, params >>> 0, result >>> 0, excepInfo >>> 0, argErr >>> 0);
-            } },
+        { sig: 'HRESULT Invoke(PVOID pvInstance, MEMBERID memid, WORD wFlags, '
+              + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, '
+              + 'UINT *puArgErr)',
+        name: 'Invoke', invoke: (object, [instance, memid, flags, params, result, excepInfo,
+            argErr])=>
+        {
+            /** @type {TypeInfoState} */
+            const state = object.state;
+            const type = state.description;
+            if ((instance >>> 0) === 0 || (params >>> 0) === 0)
+            {
+                return E_INVALIDARG;
+            }
+            const fn = invoker.find(inheritedFunctionsOf(state.owner.library, type),
+                memid | 0, flags & 0xffff);
+            if (!fn)
+            {
+                return DISP_E_MEMBERNOTFOUND;
+            }
+            return invoker.invoke(state.owner.library, type, fn, instance >>> 0,
+                flags & 0xffff, params >>> 0, result >>> 0, excepInfo >>> 0, argErr >>> 0);
+        } },
         { name: 'GetDocumentation', argBytes: 24,
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [memberId, name, doc, helpContext, helpFile])=>{

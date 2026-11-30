@@ -74,7 +74,7 @@ const XUSER_INDEX_ANY = 0xff;
 const XINPUT_FLAG_GAMEPAD = 0x00000001;
 
 /**
- * @typedef {{ argBytes: number, handler: (args: number[]) => number }} Export
+ * @typedef {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} Export
  */
 
 /**
@@ -108,13 +108,13 @@ export function createXInput(){
 
     /** DWORD XInputGetState(DWORD, XINPUT_STATE*) */
     const XInputGetState = {
-        argBytes: 8,
+        sig: 'DWORD XInputGetState(DWORD, XINPUT_STATE*)',
         /** @param {number[]} args */
         handler: ([index, state])=>slot(index, given(state)),
     };
     /** DWORD XInputSetState(DWORD, XINPUT_VIBRATION*) */
     const XInputSetState = {
-        argBytes: 8,
+        sig: 'DWORD XInputSetState(DWORD, XINPUT_VIBRATION*)',
         /** @param {number[]} args */
         handler: ([index, vibration])=>slot(index, given(vibration)),
     };
@@ -124,7 +124,7 @@ export function createXInput(){
      * Zero or XINPUT_FLAG_GAMEPAD are the only flags there are.
      */
     const XInputGetCapabilities = {
-        argBytes: 12,
+        sig: 'DWORD XInputGetCapabilities(DWORD, DWORD flags, XINPUT_CAPABILITIES*)',
         /** @param {number[]} args */
         handler: ([index, flags, capabilities])=>slot(index,
             ((flags >>> 0) & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
@@ -132,7 +132,7 @@ export function createXInput(){
 
     /** DWORD XInputGetDSoundAudioDeviceGuids(DWORD, GUID* render, GUID* capture) */
     const XInputGetDSoundAudioDeviceGuids = {
-        argBytes: 12,
+        sig: 'DWORD XInputGetDSoundAudioDeviceGuids(DWORD, GUID* render, GUID* capture)',
         /** @param {number[]} args */
         handler: ([index, render, capture])=>slot(index,
             given(render) && given(capture)),
@@ -148,7 +148,7 @@ export function createXInput(){
     };
     /** DWORD XInputGetBatteryInformation(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*) */
     const XInputGetBatteryInformation = {
-        argBytes: 12,
+        sig: 'DWORD XInputGetBatteryInformation(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*)',
         /** @param {number[]} args */
         handler: ([index, , information])=>slot(index, given(information)),
     };
@@ -159,7 +159,7 @@ export function createXInput(){
      * with none of them holding a pad the answer is the same.
      */
     const XInputGetKeystroke = {
-        argBytes: 12,
+        sig: 'DWORD XInputGetKeystroke(DWORD, DWORD reserved, XINPUT_KEYSTROKE*)',
         /** @param {number[]} args */
         handler: ([index, , keystroke])=>slot(
             (index >>> 0) === XUSER_INDEX_ANY ? 0 : index, given(keystroke)),
@@ -192,23 +192,21 @@ export function createXInput(){
                 XInputEnable,
                 XInputGetBatteryInformation,
                 XInputGetKeystroke,
-                /** DWORD XInputGetStateEx(DWORD, XINPUT_STATE*): GetState with the guide button. */
+                /** GetState with the guide button. */
                 XInputGetStateEx: XInputGetState,
-                /** DWORD XInputGetCapabilitiesEx(DWORD, DWORD, DWORD, XINPUT_CAPABILITIES_EX*) */
                 XInputGetCapabilitiesEx: {
-                    argBytes: 16,
+                    sig: 'DWORD XInputGetCapabilitiesEx(DWORD, DWORD, DWORD, '
+                        + 'XINPUT_CAPABILITIES_EX*)',
                     /** @param {number[]} args */
                     handler: ([, index, flags, capabilities])=>slot(index,
                         ((flags >>> 0) & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
                 },
                 /**
-                 * DWORD XInputGetAudioDeviceIds(DWORD, LPWSTR, UINT*, LPWSTR, UINT*)
-                 *
                  * A headset is found through the pad it is plugged into, and
                  * there is none.
                  */
                 XInputGetAudioDeviceIds: {
-                    argBytes: 20,
+                    sig: 'DWORD XInputGetAudioDeviceIds(DWORD, LPWSTR, UINT*, LPWSTR, UINT*)',
                     /** @param {number[]} args */
                     handler: ([index])=>slot(index, true),
                 },

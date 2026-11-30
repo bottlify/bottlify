@@ -17,6 +17,8 @@
  * so.
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** MAKE_AVIERR(n): SEVERITY_ERROR, FACILITY_ITF, 0x4000 + n. */
 const avierr = (/** @type {number} */ n)=>(0x80044000 + n) >>> 0;
 export const AVIERR_UNSUPPORTED = avierr(101);
@@ -53,99 +55,116 @@ export function createAvifilFunctions(host){
         return AVIERR_BADHANDLE;
     } };
     return {
-        /** void AVIFileInit(void), void AVIFileExit(void): nothing to load or unload. */
-        AVIFileInit: { argBytes: 0, handler: ()=>0 },
+        /** Nothing to load or unload. */
+        AVIFileInit: { sig: 'void AVIFileInit(void)', handler: ()=>0 },
         AVIFileExit: { argBytes: 0, handler: ()=>0 },
 
-        AVIFileOpenA: open,
-        AVIFileOpenW: open,
-        AVIFileCreateStreamA: createStream,
-        AVIFileCreateStreamW: createStream,
+        AVIFileOpenA: signed(
+            'HRESULT AVIFileOpenA(PAVIFILE *ppfile, LPCSTR szFile, '
+                + 'UINT uMode, LPCLSID lpHandler)',
+            open),
+        AVIFileOpenW: signed(
+            'HRESULT AVIFileOpenW(PAVIFILE *ppfile, LPCSTR szFile, '
+                + 'UINT uMode, LPCLSID lpHandler)',
+            open),
+        AVIFileCreateStreamA: signed(
+            'HRESULT AVIFileCreateStreamA(PAVIFILE pfile, '
+                + 'PAVISTREAM *ppavi, AVISTREAMINFO *psi)',
+            createStream),
+        AVIFileCreateStreamW: signed(
+            'HRESULT AVIFileCreateStreamW(PAVIFILE pfile, '
+                + 'PAVISTREAM *ppavi, AVISTREAMINFO *psi)',
+            createStream),
 
-        /**
-         * ULONG AVIFileRelease(PAVIFILE pfile), ULONG AVIStreamRelease(PAVISTREAM pavi)
-         *
-         * The remaining reference count; nothing is held, so zero.
-         */
-        AVIFileRelease: { argBytes: 4, handler: ()=>0 },
+        /** The remaining reference count; nothing is held, so zero. */
+        AVIFileRelease: { sig: 'ULONG AVIFileRelease(PAVIFILE pfile)', handler: ()=>0 },
         AVIStreamRelease: { argBytes: 4, handler: ()=>0 },
 
-        /**
-         * HRESULT AVIStreamWrite(PAVISTREAM pavi, LONG lStart, LONG lSamples,
-         *     LPVOID lpBuffer, LONG cbBuffer, DWORD dwFlags,
-         *     LONG *plSampWritten, LONG *plBytesWritten)
-         *
-         * No stream exists to write to; the counts written are zero.
-         */
-        AVIStreamWrite: { argBytes: 32, handler: (/** @type {number[]} */ args)=>{
+        /** No stream exists to write to; the counts written are zero. */
+        AVIStreamWrite: { sig: 'HRESULT AVIStreamWrite(PAVISTREAM pavi, LONG lStart, '
+                              + 'LONG lSamples, LPVOID lpBuffer, LONG cbBuffer, DWORD dwFlags, '
+                              + 'LONG *plSampWritten, LONG *plBytesWritten)',
+        handler: (/** @type {number[]} */ args)=>{
             none(args[6]);
             none(args[7]);
             return AVIERR_BADHANDLE;
         } },
 
-        /** HRESULT AVIFileGetStream(PAVIFILE pfile, PAVISTREAM *ppavi, DWORD fccType, LONG lParam) */
-        AVIFileGetStream: { argBytes: 16, handler: (/** @type {number[]} */ [, out])=>{
+        AVIFileGetStream: { sig: 'HRESULT AVIFileGetStream(PAVIFILE pfile, PAVISTREAM *ppavi, '
+                                + 'DWORD fccType, LONG lParam)',
+        handler: (/** @type {number[]} */ [, out])=>{
             clear(out);
             return AVIERR_BADHANDLE;
         } },
-        /**
-         * HRESULT AVIFileInfoA(PAVIFILE pfile, AVIFILEINFOA *pfi, LONG lSize),
-         * HRESULT AVIStreamInfoA(PAVISTREAM pavi, AVISTREAMINFOA *psi, LONG lSize)
-         */
-        AVIFileInfoA: { argBytes: 12, handler: ()=>AVIERR_BADHANDLE },
-        AVIStreamInfoA: { argBytes: 12, handler: ()=>AVIERR_BADHANDLE },
+        /** HRESULT AVIFileInfoA(PAVIFILE pfile, AVIFILEINFOA *pfi, LONG lSize), */
+        AVIFileInfoA: {
+            sig: 'HRESULT AVIFileInfoA(PAVIFILE pfile, AVIFILEINFOA *pfi, LONG lSize)',
+            handler: ()=>AVIERR_BADHANDLE,
+        },
+        AVIStreamInfoA: {
+            sig: 'HRESULT AVIStreamInfoA(PAVISTREAM pavi, AVISTREAMINFOA *psi, '
+                + 'LONG lSize)',
+            handler: ()=>AVIERR_BADHANDLE,
+        },
 
-        /**
-         * HRESULT AVIStreamRead(PAVISTREAM pavi, LONG lStart, LONG lSamples,
-         *     LPVOID lpBuffer, LONG cbBuffer, LONG *plBytes, LONG *plSamples)
-         */
-        AVIStreamRead: { argBytes: 28, handler: (/** @type {number[]} */ args)=>{
+        AVIStreamRead: { sig: 'HRESULT AVIStreamRead(PAVISTREAM pavi, LONG lStart, '
+                             + 'LONG lSamples, LPVOID lpBuffer, LONG cbBuffer, LONG *plBytes, '
+                             + 'LONG *plSamples)',
+        handler: (/** @type {number[]} */ args)=>{
             none(args[5]);
             none(args[6]);
             return AVIERR_BADHANDLE;
         } },
-        /** HRESULT AVIStreamReadFormat(PAVISTREAM pavi, LONG lPos, LPVOID lpFormat, LONG *lpcbFormat) */
-        AVIStreamReadFormat: { argBytes: 16, handler: ()=>AVIERR_BADHANDLE },
+        AVIStreamReadFormat: {
+            sig: 'HRESULT AVIStreamReadFormat(PAVISTREAM pavi, LONG lPos, '
+                + 'LPVOID lpFormat, LONG *lpcbFormat)',
+            handler: ()=>AVIERR_BADHANDLE,
+        },
 
-        /**
-         * LONG AVIStreamStart(PAVISTREAM pavi), LONG AVIStreamLength(PAVISTREAM pavi)
-         *
-         * -1 is the documented answer when the stream cannot say.
-         */
-        AVIStreamStart: { argBytes: 4, handler: ()=>-1 },
+        /** -1 is the documented answer when the stream cannot say. */
+        AVIStreamStart: { sig: 'LONG AVIStreamStart(PAVISTREAM pavi)', handler: ()=>-1 },
         AVIStreamLength: { argBytes: 4, handler: ()=>-1 },
 
         /**
          * PGETFRAME AVIStreamGetFrameOpen(PAVISTREAM pavi, LPBITMAPINFOHEADER lpbiWanted),
          * LPVOID AVIStreamGetFrame(PGETFRAME pg, LONG lPos),
-         * HRESULT AVIStreamGetFrameClose(PGETFRAME pg)
-         *
          * No decompressor to open one with: NULL, and NULL is not a frame object.
          */
-        AVIStreamGetFrameOpen: { returns: 'pointer', argBytes: 8, handler: ()=>0 },
-        AVIStreamGetFrame: { returns: 'pointer', argBytes: 8, handler: ()=>0 },
-        AVIStreamGetFrameClose: { argBytes: 4, handler: ()=>AVIERR_BADHANDLE },
+        AVIStreamGetFrameOpen: {
+            sig: 'PGETFRAME AVIStreamGetFrameOpen(PAVISTREAM pavi, '
+                + 'LPBITMAPINFOHEADER lpbiWanted)',
+            handler: ()=>0,
+        },
+        AVIStreamGetFrame: {
+            sig: 'LPVOID AVIStreamGetFrame(PGETFRAME pg, LONG lPos)',
+            handler: ()=>0,
+        },
+        AVIStreamGetFrameClose: {
+            sig: 'HRESULT AVIStreamGetFrameClose(PGETFRAME pg)',
+            handler: ()=>AVIERR_BADHANDLE,
+        },
 
-        /**
-         * BOOL AVISaveOptions(HWND hwnd, UINT uiFlags, int nStreams,
-         *     PAVISTREAM *ppavi, LPAVICOMPRESSOPTIONS *plpOptions)
-         *
-         * FALSE, as when the person cancels the dialog: there is nothing to choose from.
-         */
-        AVISaveOptions: { argBytes: 20, handler: ()=>0 },
+        /** FALSE, as when the person cancels the dialog: there is nothing to choose from. */
+        AVISaveOptions: {
+            sig: 'BOOL AVISaveOptions(HWND hwnd, UINT uiFlags, int nStreams, '
+                + 'PAVISTREAM *ppavi, LPAVICOMPRESSOPTIONS *plpOptions)',
+            handler: ()=>0,
+        },
 
-        /** HRESULT AVIStreamSetFormat(PAVISTREAM pavi, LONG lPos, LPVOID lpFormat, LONG cbFormat) */
-        AVIStreamSetFormat: { argBytes: 16, handler: ()=>AVIERR_BADHANDLE },
+        AVIStreamSetFormat: {
+            sig: 'HRESULT AVIStreamSetFormat(PAVISTREAM pavi, LONG lPos, '
+                + 'LPVOID lpFormat, LONG cbFormat)',
+            handler: ()=>AVIERR_BADHANDLE,
+        },
 
-        /**
-         * HRESULT AVIMakeCompressedStream(PAVISTREAM *ppsCompressed,
-         *     PAVISTREAM psSource, AVICOMPRESSOPTIONS *lpOptions, CLSID *pclsidHandler)
-         *
-         * There are no compressors to make one with.
-         */
-        AVIMakeCompressedStream: { argBytes: 16, handler: (/** @type {number[]} */ [out])=>{
-            clear(out);
-            return AVIERR_UNSUPPORTED;
-        } },
+        /** There are no compressors to make one with. */
+        AVIMakeCompressedStream: {
+            sig: 'HRESULT AVIMakeCompressedStream(PAVISTREAM *ppsCompressed, '
+            + 'PAVISTREAM psSource, AVICOMPRESSOPTIONS *lpOptions, CLSID *pclsidHandler)',
+            handler: (/** @type {number[]} */ [out])=>{
+                clear(out);
+                return AVIERR_UNSUPPORTED;
+            },
+        },
     };
 }

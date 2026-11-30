@@ -363,62 +363,58 @@ export function createDirectoryListFunctions({ host, call }){
 
     return {
         /**
-         * int DlgDirListA(HWND hDlg, LPSTR lpPathSpec, int nIDListBox,
-         *                 int nIDStaticPath, UINT uFileType)
-         *
          * The list box filled with what the path's directory holds, that
          * directory made current and shown in the static, the pattern left
          * in lpPathSpec. FALSE for a directory that is not there.
          */
         DlgDirListA: {
-            argBytes: 20,
+            sig: 'int DlgDirListA(HWND hDlg, LPSTR lpPathSpec, int nIDListBox, '
+                + 'int nIDStaticPath, UINT uFileType)',
             /** @param {number[]} args */
             handler: args=>dirList(args, false, false),
         },
         DlgDirListW: {
-            argBytes: 20,
+            sig: 'int DlgDirListW(HWND hDlg, LPSTR lpPathSpec, int nIDListBox, '
+                + 'int nIDStaticPath, UINT uFileType)',
             /** @param {number[]} args */
             handler: args=>dirList(args, true, false),
         },
 
-        /** int DlgDirListComboBoxA(HWND, LPSTR, int nIDComboBox, int, UINT): the same, a combo box. */
+        /** The same, a combo box. */
         DlgDirListComboBoxA: {
-            argBytes: 20,
+            sig: 'int DlgDirListComboBoxA(HWND, LPSTR, int nIDComboBox, int, UINT)',
             /** @param {number[]} args */
             handler: args=>dirList(args, false, true),
         },
         DlgDirListComboBoxW: {
-            argBytes: 20,
+            sig: 'int DlgDirListComboBoxW(HWND, LPSTR, int nIDComboBox, int, UINT)',
             /** @param {number[]} args */
             handler: args=>dirList(args, true, true),
         },
 
         /**
-         * BOOL DlgDirSelectExA(HWND hwndDlg, LPSTR lpString, int chCount, int idListBox)
-         *
          * The selected entry as a path piece: TRUE for a directory or a
          * drive, FALSE for a file -- or for nothing selected, when the
          * buffer is left alone.
          */
         DlgDirSelectExA: {
-            argBytes: 16,
+            sig: 'BOOL DlgDirSelectExA(HWND hwndDlg, LPSTR lpString, int chCount, int idListBox)',
             /** @param {number[]} args */
             handler: args=>dirSelect(args, false, false),
         },
         DlgDirSelectExW: {
-            argBytes: 16,
+            sig: 'BOOL DlgDirSelectExW(HWND hwndDlg, LPSTR lpString, int chCount, int idListBox)',
             /** @param {number[]} args */
             handler: args=>dirSelect(args, true, false),
         },
 
-        /** BOOL DlgDirSelectComboBoxExA(HWND, LPSTR, int cchOut, int idComboBox) */
         DlgDirSelectComboBoxExA: {
-            argBytes: 16,
+            sig: 'BOOL DlgDirSelectComboBoxExA(HWND, LPSTR, int cchOut, int idComboBox)',
             /** @param {number[]} args */
             handler: args=>dirSelect(args, false, true),
         },
         DlgDirSelectComboBoxExW: {
-            argBytes: 16,
+            sig: 'BOOL DlgDirSelectComboBoxExW(HWND, LPSTR, int cchOut, int idComboBox)',
             /** @param {number[]} args */
             handler: args=>dirSelect(args, true, true),
         },

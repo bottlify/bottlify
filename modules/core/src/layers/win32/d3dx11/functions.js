@@ -15,6 +15,7 @@
  */
 
 import { createD3dx10Functions } from '../d3dx10/functions.js';
+import { signed } from '../../../system/signature.js';
 
 /** D3D11_SDK_VERSION, which D3DX11CheckVersion holds a program's to. */
 const D3D11_SDK_VERSION = 7;
@@ -68,30 +69,32 @@ export function createD3dx11Functions(host, version){
 
     return {
         ...kept,
-        /**
-         * HRESULT D3DX11FilterTexture(ID3D11DeviceContext*, ID3D11Resource *pTexture,
-         *     UINT SrcLevel, UINT MipFilter)
-         *
-         * D3DX 10's, the context first.
-         */
+        /** D3DX 10's, the context first. */
         D3DX11FilterTexture: {
-            argBytes: 16,
+            sig: 'HRESULT D3DX11FilterTexture(ID3D11DeviceContext*, ID3D11Resource *pTexture, '
+                + 'UINT SrcLevel, UINT MipFilter)',
             handler: (/** @type {number[]} */ [, ...rest])=>
                 shared.D3DX11FilterTexture.handler(rest),
         },
-        /** HRESULT D3DX11SaveTextureToFile(ID3D11DeviceContext*, ID3D11Resource*, format, file) */
-        D3DX11SaveTextureToFileA: refused('D3DX11SaveTextureToFileA', 16,
-            'refused: saving a Direct3D 11 texture to a file is not implemented'),
-        D3DX11SaveTextureToFileW: refused('D3DX11SaveTextureToFileW', 16,
-            'refused: saving a Direct3D 11 texture to a file is not implemented'),
-        /** HRESULT D3DX11SaveTextureToMemory(context, resource, format, ID3D10Blob**, flags) */
-        D3DX11SaveTextureToMemory: refused('D3DX11SaveTextureToMemory', 20,
-            'refused: saving a Direct3D 11 texture to memory is not implemented'),
-        /**
-         * HRESULT D3DX11LoadTextureFromTexture(ID3D11DeviceContext*, ID3D11Resource *pSrc,
-         *     D3DX11_TEXTURE_LOAD_INFO*, ID3D11Resource *pDst)
-         */
-        D3DX11LoadTextureFromTexture: refused('D3DX11LoadTextureFromTexture', 16,
-            'refused: copying one Direct3D 11 texture into another is not implemented'),
+        D3DX11SaveTextureToFileA: signed(
+            'HRESULT D3DX11SaveTextureToFile(ID3D11DeviceContext*, '
+                + 'ID3D11Resource*, format, file)',
+            refused('D3DX11SaveTextureToFileA', 16,
+                'refused: saving a Direct3D 11 texture to a file is not implemented')),
+        D3DX11SaveTextureToFileW: signed(
+            'HRESULT D3DX11SaveTextureToFileW(ID3D11DeviceContext*, '
+                + 'ID3D11Resource*, format, file)',
+            refused('D3DX11SaveTextureToFileW', 16,
+                'refused: saving a Direct3D 11 texture to a file is not implemented')),
+        D3DX11SaveTextureToMemory: signed(
+            'HRESULT D3DX11SaveTextureToMemory(context, '
+                + 'resource, format, ID3D10Blob**, flags)',
+            refused('D3DX11SaveTextureToMemory', 20,
+                'refused: saving a Direct3D 11 texture to memory is not implemented')),
+        D3DX11LoadTextureFromTexture: signed(
+            'HRESULT D3DX11LoadTextureFromTexture(ID3D11DeviceContext*, '
+                + 'ID3D11Resource *pSrc, D3DX11_TEXTURE_LOAD_INFO*, ID3D11Resource *pDst)',
+            refused('D3DX11LoadTextureFromTexture', 16,
+                'refused: copying one Direct3D 11 texture into another is not implemented')),
     };
 }

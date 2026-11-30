@@ -12,6 +12,7 @@ import {
 } from './spawn.js';
 import { createProcessTable } from '../../kernel/internal/processes.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE } from './cross-process.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -282,7 +283,7 @@ test('QueryFullProcessImageName answers this process\'s image and a child\'s', (
     const child = view.getUint32(0x200, true);
     assert.equal(ask('QueryFullProcessImageNameA', [child, 0, 0x400], 260), 1);
     assert.equal(ansi(), 'C:\\App\\child.exe');
-    assert.equal(fns.QueryFullProcessImageNameW.argBytes, 16);
+    assert.equal(argBytesOf(fns.QueryFullProcessImageNameW), 16);
 });
 
 test('GetProcessImageFileName answers the image by its volume\'s device', ()=>{
@@ -292,7 +293,7 @@ test('GetProcessImageFileName answers the image by its volume\'s device', ()=>{
     host.nativePath = (/** @type {string} */ path)=>`\\Device\\HarddiskVolume1${path.slice(2)}`;
     const fns = /** @type {Record<string, any>} */ (createSpawnFunctions(host));
     const native = '\\Device\\HarddiskVolume1\\App\\launcher.exe';
-    assert.equal(fns.K32GetProcessImageFileNameA.argBytes, 12);
+    assert.equal(argBytesOf(fns.K32GetProcessImageFileNameA), 12);
     assert.equal(fns.K32GetProcessImageFileNameA.handler([CURRENT_PROCESS, 0x400, 260]),
         native.length, 'the characters, without the terminator');
     assert.equal(new TextDecoder().decode(host.bytes.subarray(0x400, 0x400 + native.length + 1)),
@@ -490,7 +491,7 @@ test('OpenProcess finds the program itself, its children and the run\'s other pr
     fns.CreateProcessA.handler([putAnsi(host, 0x100, 'child.exe'), 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     const child = pending(host);
 
-    assert.equal(fns.OpenProcess.argBytes, 12);
+    assert.equal(argBytesOf(fns.OpenProcess), 12);
     const opened = fns.OpenProcess.handler([PROCESS_ALL_ACCESS, 0, child.id]);
     assert.notEqual(opened, 0);
     assert.notEqual(opened, child.handle, 'a handle of its own');
@@ -683,10 +684,10 @@ test('every request is reported while the stack that made it still stands', ()=>
 test('argument sizes match what the guest compiled against', ()=>{
     const fns = createSpawnFunctions(fakeHost());
 
-    assert.equal(fns.CreateProcessA.argBytes, 40);
-    assert.equal(fns.CreateProcessW.argBytes, 40);
-    assert.equal(fns.WinExec.argBytes, 8);
-    assert.equal(fns.WriteProcessMemory.argBytes, 20);
+    assert.equal(argBytesOf(fns.CreateProcessA), 40);
+    assert.equal(argBytesOf(fns.CreateProcessW), 40);
+    assert.equal(argBytesOf(fns.WinExec), 8);
+    assert.equal(argBytesOf(fns.WriteProcessMemory), 20);
 });
 
 test('the launcher every spelling shares finds one image and opens the handles', ()=>{
@@ -789,7 +790,7 @@ test('ReadProcessMemory reads this process, and a child\'s memory in the child',
         args: [0x401001, { out: 2 }, 2, { out: 4 }] });
     assert.deepEqual([...host.bytes.slice(0x800, 0x802)], [0x22, 0x33]);
     assert.equal(host.view.getUint32(0x700, true), 2);
-    assert.equal(fns.ReadProcessMemory.argBytes, 20);
+    assert.equal(argBytesOf(fns.ReadProcessMemory), 20);
 });
 
 test('ReadProcessMemory of this process where nothing is mapped is ERROR_PARTIAL_COPY', ()=>{
@@ -941,7 +942,7 @@ test('this process and its children are in the interactive session, and no other
     assert.equal(fns.ProcessIdToSessionId.handler([0x7777, 0x100]), 0);
     assert.equal(host.errors.at(-1), 87);
     assert.equal(fns.WTSGetActiveConsoleSessionId.handler(), 1);
-    assert.equal(fns.ProcessIdToSessionId.argBytes, 8);
+    assert.equal(argBytesOf(fns.ProcessIdToSessionId), 8);
 });
 
 test('a process-thread attribute list is laid out as Windows lays it, each kind once', ()=>{
@@ -979,8 +980,8 @@ test('a process-thread attribute list is laid out as Windows lays it, each kind 
     assert.deepEqual([0, 8].map(word), [(1 << 0 | 1 << 2 | 1 << 3) >>> 0, 3]);
     assert.deepEqual([20, 24, 28, 32, 36, 40].map(word),
         [0x20000, 4, VALUE, 0x20002, 16, VALUE], 'each entry its number, size and value');
-    assert.deepEqual([fns.InitializeProcThreadAttributeList.argBytes,
-        fns.UpdateProcThreadAttribute.argBytes, fns.DeleteProcThreadAttributeList.argBytes],
+    assert.deepEqual([argBytesOf(fns.InitializeProcThreadAttributeList),
+        argBytesOf(fns.UpdateProcThreadAttribute), argBytesOf(fns.DeleteProcThreadAttributeList)],
     [16, 28, 4]);
 });
 

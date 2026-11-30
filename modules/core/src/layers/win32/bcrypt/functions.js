@@ -226,14 +226,12 @@ export function createBcryptFunctions(host){
 
     return {
         /**
-         * NTSTATUS BCryptGetFipsAlgorithmMode(BOOLEAN *pfEnabled)
-         *
          * FIPS mode is off, as on a machine whose policy does not set it. The
          * .NET runtime asks it before its first cryptographic type, and a
          * configuration that names one fails whole without it.
          */
         BCryptGetFipsAlgorithmMode: {
-            argBytes: 4,
+            sig: 'NTSTATUS BCryptGetFipsAlgorithmMode(BOOLEAN *pfEnabled)',
             /** @param {number[]} args */
             handler: ([enabled])=>{
                 if (!enabled)
@@ -246,14 +244,12 @@ export function createBcryptFunctions(host){
         },
 
         /**
-         * NTSTATUS BCryptOpenAlgorithmProvider(BCRYPT_ALG_HANDLE *phAlgorithm,
-         *   LPCWSTR pszAlgId, LPCWSTR pszImplementation, ULONG dwFlags)
-         *
          * A handle for one of the generators; any other algorithm is
          * STATUS_NOT_FOUND, as from a machine whose providers lack it.
          */
         BCryptOpenAlgorithmProvider: {
-            argBytes: 16,
+            sig: 'NTSTATUS BCryptOpenAlgorithmProvider(BCRYPT_ALG_HANDLE *phAlgorithm, '
+                + 'LPCWSTR pszAlgId, LPCWSTR pszImplementation, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([out, id, , flags])=>{
                 if (!out || !id)
@@ -276,16 +272,14 @@ export function createBcryptFunctions(host){
         },
 
         /**
-         * NTSTATUS BCryptGetProperty(BCRYPT_HANDLE hObject, LPCWSTR pszProperty,
-         *   PUCHAR pbOutput, ULONG cbOutput, ULONG *pcbResult, ULONG dwFlags)
-         *
          * Of a hash algorithm or a hash: its object's length, its digest's
          * length, its block's length and its name. With no buffer, the size it
          * needs; with too small a one, STATUS_BUFFER_TOO_SMALL; a property this
          * does not keep, STATUS_NOT_SUPPORTED.
          */
         BCryptGetProperty: {
-            argBytes: 24,
+            sig: 'NTSTATUS BCryptGetProperty(BCRYPT_HANDLE hObject, LPCWSTR pszProperty, '
+                + 'PUCHAR pbOutput, ULONG cbOutput, ULONG *pcbResult, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([object, property, output, room, result])=>{
                 const key = keys.get(object >>> 0);
@@ -344,16 +338,14 @@ export function createBcryptFunctions(host){
         },
 
         /**
-         * NTSTATUS BCryptCreateHash(BCRYPT_ALG_HANDLE hAlgorithm,
-         *   BCRYPT_HASH_HANDLE *phHash, PUCHAR pbHashObject, ULONG cbHashObject,
-         *   PUCHAR pbSecret, ULONG cbSecret, ULONG dwFlags)
-         *
          * A hash of the algorithm, keyed by the secret when the algorithm was
          * opened for an HMAC. The caller's hash object is not used: the state
          * is kept here.
          */
         BCryptCreateHash: {
-            argBytes: 28,
+            sig: 'NTSTATUS BCryptCreateHash(BCRYPT_ALG_HANDLE hAlgorithm, '
+                + 'BCRYPT_HASH_HANDLE *phHash, PUCHAR pbHashObject, ULONG cbHashObject, '
+                + 'PUCHAR pbSecret, ULONG cbSecret, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm, out, , , secret, secretLength])=>{
                 const opened = algorithms.get(algorithm >>> 0);
@@ -391,12 +383,9 @@ export function createBcryptFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS BCryptHashData(BCRYPT_HASH_HANDLE hHash, PUCHAR pbInput,
-         *   ULONG cbInput, ULONG dwFlags)
-         */
         BCryptHashData: {
-            argBytes: 16,
+            sig: 'NTSTATUS BCryptHashData(BCRYPT_HASH_HANDLE hHash, PUCHAR pbInput, '
+                + 'ULONG cbInput, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([hash, input, length])=>{
                 const held = hashes.get(hash >>> 0);
@@ -413,14 +402,12 @@ export function createBcryptFunctions(host){
         },
 
         /**
-         * NTSTATUS BCryptFinishHash(BCRYPT_HASH_HANDLE hHash, PUCHAR pbOutput,
-         *   ULONG cbOutput, ULONG dwFlags)
-         *
          * The digest, into exactly its length - any other is
          * STATUS_INVALID_PARAMETER. The hash then takes no more data.
          */
         BCryptFinishHash: {
-            argBytes: 16,
+            sig: 'NTSTATUS BCryptFinishHash(BCRYPT_HASH_HANDLE hHash, PUCHAR pbOutput, '
+                + 'ULONG cbOutput, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([hash, output, length])=>{
                 const held = hashes.get(hash >>> 0);
@@ -446,15 +433,11 @@ export function createBcryptFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS BCryptDuplicateHash(BCRYPT_HASH_HANDLE hHash,
-         *   BCRYPT_HASH_HANDLE *phNewHash, PUCHAR pbHashObject, ULONG cbHashObject,
-         *   ULONG dwFlags)
-         *
-         * A hash where this one stands, going on apart from it.
-         */
+        /** A hash where this one stands, going on apart from it. */
         BCryptDuplicateHash: {
-            argBytes: 20,
+            sig: 'NTSTATUS BCryptDuplicateHash(BCRYPT_HASH_HANDLE hHash, '
+                + 'BCRYPT_HASH_HANDLE *phNewHash, PUCHAR pbHashObject, ULONG cbHashObject, '
+                + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([hash, out])=>{
                 const held = hashes.get(hash >>> 0);
@@ -475,14 +458,12 @@ export function createBcryptFunctions(host){
         },
 
         /**
-         * NTSTATUS BCryptSetProperty(BCRYPT_HANDLE hObject, LPCWSTR pszProperty,
-         *   PUCHAR pbInput, ULONG cbInput, ULONG dwFlags)
-         *
          * An AES algorithm's or key's chaining mode, CBC or ECB; another mode, or
          * another property, is STATUS_NOT_SUPPORTED.
          */
         BCryptSetProperty: {
-            argBytes: 20,
+            sig: 'NTSTATUS BCryptSetProperty(BCRYPT_HANDLE hObject, LPCWSTR pszProperty, '
+                + 'PUCHAR pbInput, ULONG cbInput, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([object, property, input, length])=>{
                 const target = keys.get(object >>> 0) ?? algorithms.get(object >>> 0);
@@ -511,15 +492,13 @@ export function createBcryptFunctions(host){
         },
 
         /**
-         * NTSTATUS BCryptGenerateSymmetricKey(BCRYPT_ALG_HANDLE hAlgorithm,
-         *   BCRYPT_KEY_HANDLE *phKey, PUCHAR pbKeyObject, ULONG cbKeyObject,
-         *   PUCHAR pbSecret, ULONG cbSecret, ULONG dwFlags)
-         *
          * An AES key of a 16-, 24- or 32-byte secret, in the algorithm's chaining
          * mode; the caller's key object is not used, the state is kept here.
          */
         BCryptGenerateSymmetricKey: {
-            argBytes: 28,
+            sig: 'NTSTATUS BCryptGenerateSymmetricKey(BCRYPT_ALG_HANDLE hAlgorithm, '
+                + 'BCRYPT_KEY_HANDLE *phKey, PUCHAR pbKeyObject, ULONG cbKeyObject, '
+                + 'PUCHAR pbSecret, ULONG cbSecret, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm, out, , , secret, secretLength])=>{
                 const opened = algorithms.get(algorithm >>> 0);
@@ -542,12 +521,10 @@ export function createBcryptFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS BCryptDuplicateKey(BCRYPT_KEY_HANDLE hKey, BCRYPT_KEY_HANDLE *phNewKey,
-         *   PUCHAR pbKeyObject, ULONG cbKeyObject, ULONG dwFlags)
-         */
         BCryptDuplicateKey: {
-            argBytes: 20,
+            sig: 'NTSTATUS BCryptDuplicateKey(BCRYPT_KEY_HANDLE hKey, '
+                + 'BCRYPT_KEY_HANDLE *phNewKey, PUCHAR pbKeyObject, ULONG cbKeyObject, '
+                + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([key, out])=>{
                 const held = keys.get(key >>> 0);
@@ -566,35 +543,31 @@ export function createBcryptFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS BCryptEncrypt(BCRYPT_KEY_HANDLE hKey, PUCHAR pbInput, ULONG cbInput,
-         *   VOID *pPaddingInfo, PUCHAR pbIV, ULONG cbIV, PUCHAR pbOutput, ULONG cbOutput,
-         *   ULONG *pcbResult, ULONG dwFlags)
-         */
         BCryptEncrypt: {
-            argBytes: 40,
+            sig: 'NTSTATUS BCryptEncrypt(BCRYPT_KEY_HANDLE hKey, PUCHAR pbInput, ULONG cbInput, '
+                + 'VOID *pPaddingInfo, PUCHAR pbIV, ULONG cbIV, PUCHAR pbOutput, ULONG cbOutput, '
+                + 'ULONG *pcbResult, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: args=>crypt(args, true),
         },
 
-        /** NTSTATUS BCryptDecrypt(the same arguments as BCryptEncrypt) */
         BCryptDecrypt: {
+            sig: 'NTSTATUS BCryptDecrypt(the same arguments as BCryptEncrypt)',
             argBytes: 40,
             /** @param {number[]} args */
             handler: args=>crypt(args, false),
         },
 
         /**
-         * NTSTATUS BCryptImportKey(BCRYPT_ALG_HANDLE hAlgorithm, BCRYPT_KEY_HANDLE hImportKey,
-         *   LPCWSTR pszBlobType, BCRYPT_KEY_HANDLE *phKey, PUCHAR pbKeyObject,
-         *   ULONG cbKeyObject, PUCHAR pbInput, ULONG cbInput, ULONG dwFlags)
-         *
          * An AES key from a BCRYPT_KEY_DATA_BLOB: its header (the magic 'KDBM',
          * version 1, the key's length) and the key. Another blob type is not
          * supported; a wrapped import (hImportKey) is not either.
          */
         BCryptImportKey: {
-            argBytes: 36,
+            sig: 'NTSTATUS BCryptImportKey(BCRYPT_ALG_HANDLE hAlgorithm, '
+                + 'BCRYPT_KEY_HANDLE hImportKey, LPCWSTR pszBlobType, BCRYPT_KEY_HANDLE *phKey, '
+                + 'PUCHAR pbKeyObject, ULONG cbKeyObject, PUCHAR pbInput, ULONG cbInput, '
+                + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm, wrapping, type, out, , , input, inputLength])=>{
                 const opened = algorithms.get(algorithm >>> 0);
@@ -633,15 +606,11 @@ export function createBcryptFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS BCryptExportKey(BCRYPT_KEY_HANDLE hKey, BCRYPT_KEY_HANDLE hExportKey,
-         *   LPCWSTR pszBlobType, PUCHAR pbOutput, ULONG cbOutput, ULONG *pcbResult,
-         *   ULONG dwFlags)
-         *
-         * An AES key as a BCRYPT_KEY_DATA_BLOB; with no buffer, its size.
-         */
+        /** An AES key as a BCRYPT_KEY_DATA_BLOB; with no buffer, its size. */
         BCryptExportKey: {
-            argBytes: 28,
+            sig: 'NTSTATUS BCryptExportKey(BCRYPT_KEY_HANDLE hKey, BCRYPT_KEY_HANDLE hExportKey, '
+                + 'LPCWSTR pszBlobType, PUCHAR pbOutput, ULONG cbOutput, ULONG *pcbResult, '
+                + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([key, wrapping, type, output, room, result])=>{
                 const held = keys.get(key >>> 0);
@@ -687,33 +656,28 @@ export function createBcryptFunctions(host){
         BCryptDeriveKey: { argBytes: 28, handler: ()=>STATUS_INVALID_HANDLE },
         BCryptDestroySecret: { argBytes: 4, handler: ()=>STATUS_INVALID_HANDLE },
 
-        /** NTSTATUS BCryptDestroyKey(BCRYPT_KEY_HANDLE hKey) */
         BCryptDestroyKey: {
-            argBytes: 4,
+            sig: 'NTSTATUS BCryptDestroyKey(BCRYPT_KEY_HANDLE hKey)',
             /** @param {number[]} args */
             handler: ([key])=>(keys.delete(key >>> 0) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE),
         },
 
-        /** NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE hHash) */
         BCryptDestroyHash: {
-            argBytes: 4,
+            sig: 'NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE hHash)',
             /** @param {number[]} args */
             handler: ([hash])=>(hashes.delete(hash >>> 0)
                 ? STATUS_SUCCESS : STATUS_INVALID_HANDLE),
         },
 
-        /** NTSTATUS BCryptCloseAlgorithmProvider(BCRYPT_ALG_HANDLE hAlgorithm, ULONG dwFlags) */
         BCryptCloseAlgorithmProvider: {
-            argBytes: 8,
+            sig: 'NTSTATUS BCryptCloseAlgorithmProvider(BCRYPT_ALG_HANDLE hAlgorithm, '
+                + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm])=>(algorithms.delete(algorithm >>> 0)
                 ? STATUS_SUCCESS : STATUS_INVALID_HANDLE),
         },
 
         /**
-         * NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer,
-         *   ULONG cbBuffer, ULONG dwFlags)
-         *
          * The buffer filled from the system's generator: named by the flag
          * with no handle, or by an RNG handle -- an opened one or Windows 10's
          * pseudo-handle -- without it. The flag with a handle is
@@ -723,7 +687,8 @@ export function createBcryptFunctions(host){
          * conformance tests have it.
          */
         BCryptGenRandom: {
-            argBytes: 16,
+            sig: 'NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, '
+                + 'ULONG cbBuffer, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([generator, buffer, count, flags])=>{
                 const system = (flags & BCRYPT_USE_SYSTEM_PREFERRED_RNG) !== 0;
@@ -757,10 +722,8 @@ export function createBcryptFunctions(host){
  */
 export function createBcryptPrimitivesFunctions(host){
     return {
-        /** BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData) */
         ProcessPrng: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData)',
             /** @param {number[]} args */
             handler: ([buffer, count])=>{
                 fillRandom(host, buffer, count >>> 0);

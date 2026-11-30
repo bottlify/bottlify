@@ -547,9 +547,8 @@ export function createUrlMonikers(host){
     });
 
     return {
-        /** HRESULT CreateURLMoniker(IMoniker *pmkContext, LPCWSTR szURL, IMoniker **ppmk) */
         CreateURLMoniker: {
-            argBytes: 12,
+            sig: 'HRESULT CreateURLMoniker(IMoniker *pmkContext, LPCWSTR szURL, IMoniker **ppmk)',
             /** @param {number[]} args */
             handler: async([context, urlAt, out])=>{
                 if (wholeAddress(urlAt) === 0 || wholeAddress(out) === 0)
@@ -564,12 +563,9 @@ export function createUrlMonikers(host){
             },
         },
 
-        /**
-         * HRESULT RegisterBindStatusCallback(IBindCtx *pbc, IBindStatusCallback *pbsc,
-         *     IBindStatusCallback **ppbscPrevious, DWORD dwReserved)
-         */
         RegisterBindStatusCallback: {
-            argBytes: 16,
+            sig: 'HRESULT RegisterBindStatusCallback(IBindCtx *pbc, IBindStatusCallback *pbsc, '
+                + 'IBindStatusCallback **ppbscPrevious, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: async([context, callback, previousOut])=>{
                 if (wholeAddress(context) === 0 || wholeAddress(callback) === 0)
@@ -592,16 +588,14 @@ export function createUrlMonikers(host){
         },
 
         /**
-         * HRESULT CreateAsyncBindCtx(DWORD reserved, IBindStatusCallback *pBSCb,
-         *     IEnumFORMATETC *pEFetc, IBindCtx **ppBC)
-         *
          * A bind context, as CreateBindCtx makes it, with the callback
          * registered on it as RegisterBindStatusCallback registers one. A
          * format enumerator is not kept, said once: the media a bind offers
          * here are its own.
          */
         CreateAsyncBindCtx: {
-            argBytes: 16,
+            sig: 'HRESULT CreateAsyncBindCtx(DWORD reserved, IBindStatusCallback *pBSCb, '
+                + 'IEnumFORMATETC *pEFetc, IBindCtx **ppBC)',
             /** @param {number[]} args */
             handler: async([, callback, formats, out])=>{
                 if (wholeAddress(callback) === 0 || wholeAddress(out) === 0)
@@ -636,13 +630,11 @@ export function createUrlMonikers(host){
         },
 
         /**
-         * HRESULT IsAsyncMoniker(IMoniker *pmk)
-         *
          * S_OK for a moniker that binds asynchronously - one that answers
          * IMonikerAsync, as a URL moniker does - S_FALSE for another.
          */
         IsAsyncMoniker: {
-            argBytes: 4,
+            sig: 'HRESULT IsAsyncMoniker(IMoniker *pmk)',
             /** @param {number[]} args */
             handler: async([moniker])=>{
                 if (wholeAddress(moniker) === 0)
@@ -665,14 +657,12 @@ export function createUrlMonikers(host){
         },
 
         /**
-         * HRESULT CopyStgMedium(const STGMEDIUM *pcstgmedSrc, STGMEDIUM *pstgmedDest)
-         *
          * The medium copied with what it holds made the copy's own: an
          * interface given a reference, a global block or a file name copied.
          * A GDI handle or a metafile is refused, said once.
          */
         CopyStgMedium: {
-            argBytes: 8,
+            sig: 'HRESULT CopyStgMedium(const STGMEDIUM *pcstgmedSrc, STGMEDIUM *pstgmedDest)',
             /** @param {number[]} args */
             handler: async([source, target])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
@@ -735,15 +725,13 @@ export function createUrlMonikers(host){
         },
 
         /**
-         * HRESULT HlinkSimpleNavigateToMoniker(IMoniker *pmkTarget, LPCWSTR szLocation,
-         *     LPCWSTR szTargetFrameName, IUnknown *pUnk, IBindCtx *pbc,
-         *     IBindStatusCallback *, DWORD grfHLNF, DWORD dwReserved)
-         *
          * Opening a link in the user's browser: there is none to open it in,
          * so the link is taken and said once.
          */
         HlinkSimpleNavigateToMoniker: {
-            argBytes: 32,
+            sig: 'HRESULT HlinkSimpleNavigateToMoniker(IMoniker *pmkTarget, LPCWSTR szLocation, '
+                + 'LPCWSTR szTargetFrameName, IUnknown *pUnk, IBindCtx *pbc, '
+                + 'IBindStatusCallback *, DWORD grfHLNF, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([target])=>{
                 const url = urls.get(wholeAddress(target)) ?? 'a moniker not made here';
@@ -753,15 +741,13 @@ export function createUrlMonikers(host){
         },
 
         /**
-         * HRESULT URLDownloadToFileW(LPUNKNOWN pCaller, LPCWSTR szURL, LPCWSTR szFileName,
-         *     DWORD dwReserved, LPBINDSTATUSCALLBACK lpfnCB)
-         *
          * A file: URL copied to the file named; another scheme is not
          * fetched here, INET_E_DOWNLOAD_FAILURE, said once. The callback is
          * not told of the copy.
          */
         URLDownloadToFileW: {
-            argBytes: 20,
+            sig: 'HRESULT URLDownloadToFileW(LPUNKNOWN pCaller, LPCWSTR szURL, '
+                + 'LPCWSTR szFileName, DWORD dwReserved, LPBINDSTATUSCALLBACK lpfnCB)',
             /** @param {number[]} args */
             handler: async([, urlAt, target])=>{
                 if (wholeAddress(urlAt) === 0 || wholeAddress(target) === 0)
@@ -781,9 +767,8 @@ export function createUrlMonikers(host){
             },
         },
 
-        /** HRESULT RevokeBindStatusCallback(IBindCtx *pbc, IBindStatusCallback *pbsc) */
         RevokeBindStatusCallback: {
-            argBytes: 8,
+            sig: 'HRESULT RevokeBindStatusCallback(IBindCtx *pbc, IBindStatusCallback *pbsc)',
             /** @param {number[]} args */
             handler: ([context,
                 callback])=>(wholeAddress(context) === 0 || wholeAddress(callback) === 0

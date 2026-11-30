@@ -59,6 +59,7 @@ import {
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** ABC: the three widths of one character, A and C the bearings either side of B. */
 const ABC_SIZE = 12;
@@ -2677,34 +2678,29 @@ export function createGdiFunctions(host){
         ...drawing.functions,
         ...metafiles.functions,
 
-        /** HDC GetDC(HWND hWnd) */
         GetDC: {
-            argBytes: 4,
+            sig: 'HDC GetDC(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>createContext(hwnd >>> 0, 'window').hdc,
         },
 
         /**
-         * HDC GetWindowDC(HWND hWnd)
-         *
          * The difference from GetDC is the non-client area, which nothing models
          * yet: a window is its client area until there is a frame around it.
          */
         GetWindowDC: {
-            argBytes: 4,
+            sig: 'HDC GetWindowDC(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>createContext(hwnd >>> 0, 'window').hdc,
         },
 
         /**
-         * int ReleaseDC(HWND hWnd, HDC hDC)
-         *
          * A window's context goes back whichever window the call names: the
          * context knows its own (dce.c test_parameters). Anything else, and
          * one gone back already, is refused.
          */
         ReleaseDC: {
-            argBytes: 8,
+            sig: 'int ReleaseDC(HWND hWnd, HDC hDC)',
             /** @param {number[]} args */
             handler: ([, handle])=>{
                 const dc = dcOf(handle);
@@ -2718,60 +2714,54 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HDC CreateDCA(LPCSTR pwszDriver, LPCSTR pwszDevice, LPCSTR pszPort,
-         *               const DEVMODEA *pdm)
-         *
          * A DC on the display, owned by the caller rather than borrowed from
          * a window, so it goes back through DeleteDC. The display is the only
          * device there is: a printer or a named device has nothing behind it.
          */
         CreateDCA: {
-            argBytes: 16,
+            sig: 'HDC CreateDCA(LPCSTR pwszDriver, LPCSTR pwszDevice, LPCSTR pszPort, '
+                + 'const DEVMODEA *pdm)',
             /** @param {number[]} args */
             handler: ([driver, device])=>(namesDisplay(ansiName(driver), ansiName(device))
                 ? createContext(0, 'display').hdc : 0),
         },
 
-        /** HDC CreateDCW(LPCWSTR, LPCWSTR, LPCWSTR, const DEVMODEW *): CreateDCA in wide text */
+        /** CreateDCA in wide text */
         CreateDCW: {
-            argBytes: 16,
+            sig: 'HDC CreateDCW(LPCWSTR, LPCWSTR, LPCWSTR, const DEVMODEW *)',
             /** @param {number[]} args */
             handler: ([driver, device])=>(namesDisplay(wideName(driver), wideName(device))
                 ? createContext(0, 'display').hdc : 0),
         },
 
         /**
-         * HDC CreateICA(LPCSTR pszDriver, LPCSTR pszDevice, LPCSTR pszPort,
-         *               const DEVMODEA *pdm)
-         *
          * An information context: a DC a program asks about rather than draws
          * on, so the display's as CreateDCA makes it, and DeleteDC takes it back.
          */
         CreateICA: {
-            argBytes: 16,
+            sig: 'HDC CreateICA(LPCSTR pszDriver, LPCSTR pszDevice, LPCSTR pszPort, '
+                + 'const DEVMODEA *pdm)',
             /** @param {number[]} args */
             handler: ([driver, device])=>(namesDisplay(ansiName(driver), ansiName(device))
                 ? createContext(0, 'display').hdc : 0),
         },
 
-        /** HDC CreateICW(LPCWSTR, LPCWSTR, LPCWSTR, const DEVMODEW *): CreateICA in wide text */
+        /** CreateICA in wide text */
         CreateICW: {
-            argBytes: 16,
+            sig: 'HDC CreateICW(LPCWSTR, LPCWSTR, LPCWSTR, const DEVMODEW *)',
             /** @param {number[]} args */
             handler: ([driver, device])=>(namesDisplay(wideName(driver), wideName(device))
                 ? createContext(0, 'display').hdc : 0),
         },
 
         /**
-         * NTSTATUS D3DKMTCreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)
-         *
          * A memory DC with a DIB section over pixels the program already has,
          * top-down at the pitch it names: pMemory, Format, Width, Height,
          * Pitch, hDeviceDc and pColorTable in, hDc and hBitmap out. The pixels
          * stay the program's: deleting the bitmap gives nothing back.
          */
         D3DKMTCreateDCFromMemory: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTCreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
                 if (wholeAddress(desc) === 0)
@@ -2808,7 +2798,7 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * ULONG GdiEntry13(void) - DdQueryDisplaySettingsUniqueness
+         * DdQueryDisplaySettingsUniqueness
          *
          * A number that changes whenever the display's mode does: a caller
          * keeps it with what it made for the mode (WPF's renderer, its
@@ -2816,7 +2806,7 @@ export function createGdiFunctions(host){
          * each call, so a change through any path counts.
          */
         GdiEntry13: {
-            argBytes: 0,
+            sig: 'ULONG GdiEntry13(void)',
             handler: ()=>{
                 const mode = `${screen.width}x${screen.height}x${screen.bitsPerPixel ?? 32}`;
                 if (mode !== displayMode.seen)
@@ -2829,14 +2819,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * NTSTATUS D3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *desc)
-         *
          * The one display adapter, by any device name: pDeviceName in,
          * hAdapter and AdapterLuid out. What a kernel-mode adapter answers
          * of itself is not kept here (D3DKMTQueryAdapterInfo).
          */
         D3DKMTOpenAdapterFromDeviceName: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
                 if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) === 0)
@@ -2849,14 +2837,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * NTSTATUS D3DKMTQueryAdapterInfo(const D3DKMT_QUERYADAPTERINFO *desc)
-         *
          * What the display driver's kernel half says of the adapter, which no
          * driver here has: STATUS_NOT_SUPPORTED, said once. A program asking
          * is told what a driver that keeps none of it tells.
          */
         D3DKMTQueryAdapterInfo: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTQueryAdapterInfo(const D3DKMT_QUERYADAPTERINFO *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
                 if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) !== KMT_ADAPTER)
@@ -2874,13 +2860,11 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * NTSTATUS D3DKMTOpenAdapterFromHdc(D3DKMT_OPENADAPTERFROMHDC *desc)
-         *
          * The adapter behind a display DC: hDc in, hAdapter, AdapterLuid and
          * VidPnSourceId out. A memory DC has no adapter behind it.
          */
         D3DKMTOpenAdapterFromHdc: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTOpenAdapterFromHdc(D3DKMT_OPENADAPTERFROMHDC *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
                 const dc = wholeAddress(desc) === 0 ? null : dcOf(guest.u32(wholeAddress(desc)));
@@ -2894,15 +2878,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * NTSTATUS D3DKMTEscape(const D3DKMT_ESCAPE *desc)
-         *
          * Private data for the display driver, which a driver reads by its
          * own rules: no driver here takes any, so every escape to the open
          * adapter is STATUS_NOT_SUPPORTED, said once -- what a program asking
          * another vendor's driver is told.
          */
         D3DKMTEscape: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTEscape(const D3DKMT_ESCAPE *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
                 if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) !== KMT_ADAPTER)
@@ -2919,17 +2901,15 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** NTSTATUS D3DKMTCloseAdapter(const D3DKMT_CLOSEADAPTER *desc) */
         D3DKMTCloseAdapter: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTCloseAdapter(const D3DKMT_CLOSEADAPTER *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>(wholeAddress(desc) !== 0
                 && guest.u32(wholeAddress(desc)) === KMT_ADAPTER ? 0 : STATUS_INVALID_PARAMETER),
         },
 
-        /** NTSTATUS D3DKMTDestroyDCFromMemory(const D3DKMT_DESTROYDCFROMMEMORY *desc) */
         D3DKMTDestroyDCFromMemory: {
-            argBytes: 4,
+            sig: 'NTSTATUS D3DKMTDestroyDCFromMemory(const D3DKMT_DESTROYDCFROMMEMORY *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
                 if (wholeAddress(desc) === 0)
@@ -2947,9 +2927,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HDC CreateCompatibleDC(HDC hdc) */
         CreateCompatibleDC: {
-            argBytes: 4,
+            sig: 'HDC CreateCompatibleDC(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 // A null HDC means "compatible with the screen", which is what a
@@ -2967,9 +2946,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** BOOL DeleteDC(HDC hdc) */
         DeleteDC: {
-            argBytes: 4,
+            sig: 'BOOL DeleteDC(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2985,11 +2963,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HDC CreateEnhMetaFileA(HDC hdcRef, LPCSTR lpFilename, const RECT *lprc,
-         *                        LPCSTR lpDesc)
-         * HDC CreateEnhMetaFileW(HDC hdcRef, LPCWSTR lpFilename, const RECT *lprc,
-         *                        LPCWSTR lpDesc)
-         *
          * A metafile in memory: a DC that accepts drawing over a memory DC's
          * surface and records it (`metafiles.js`), which CloseEnhMetaFile turns
          * into a metafile handle. lprc is the picture's frame in hundredths of
@@ -2999,21 +2972,22 @@ export function createGdiFunctions(host){
          * written.
          */
         CreateEnhMetaFileA: {
-            argBytes: 16,
+            sig: 'HDC CreateEnhMetaFileA(HDC hdcRef, LPCSTR lpFilename, const RECT *lprc, '
+                + 'LPCSTR lpDesc)',
             /** @param {number[]} args */
             handler: ([reference, file, frame, description])=>createEnhMetaFile(reference, file,
                 'CreateEnhMetaFileA', 'enhmetafile', { frame, description }),
         },
         CreateEnhMetaFileW: {
-            argBytes: 16,
+            sig: 'HDC CreateEnhMetaFileW(HDC hdcRef, LPCWSTR lpFilename, const RECT *lprc, '
+                + 'LPCWSTR lpDesc)',
             /** @param {number[]} args */
             handler: ([reference, file, frame, description])=>createEnhMetaFile(reference, file,
                 'CreateEnhMetaFileW', 'enhmetafile', { frame, description, wide: true }),
         },
 
-        /** HENHMETAFILE CloseEnhMetaFile(HDC hdc) */
         CloseEnhMetaFile: {
-            argBytes: 4,
+            sig: 'HENHMETAFILE CloseEnhMetaFile(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -3029,25 +3003,22 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HDC CreateMetaFileA(LPCSTR pszFile) / CreateMetaFileW(LPCWSTR)
-         *
          * The Windows 3 metafile, made as the enhanced one is: in memory only,
          * closing empty.
          */
         CreateMetaFileA: {
-            argBytes: 4,
+            sig: 'HDC CreateMetaFileA(LPCSTR pszFile)',
             /** @param {number[]} args */
             handler: ([file])=>createEnhMetaFile(0, file, 'CreateMetaFileA', 'metafile'),
         },
         CreateMetaFileW: {
-            argBytes: 4,
+            sig: 'HDC CreateMetaFileW(LPCSTR pszFile)',
             /** @param {number[]} args */
             handler: ([file])=>createEnhMetaFile(0, file, 'CreateMetaFileW', 'metafile'),
         },
 
-        /** HMETAFILE CloseMetaFile(HDC hdc) */
         CloseMetaFile: {
-            argBytes: 4,
+            sig: 'HMETAFILE CloseMetaFile(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -3061,25 +3032,22 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** BOOL DeleteMetaFile(HMETAFILE hmf) */
         DeleteMetaFile: {
-            argBytes: 4,
+            sig: 'BOOL DeleteMetaFile(HMETAFILE hmf)',
             /** @param {number[]} args */
             handler: ([handle])=>(objects.get(handle)?.type === 'metafile'
                 && objects.remove(handle) ? 1 : 0),
         },
 
-        /** BOOL DeleteEnhMetaFile(HENHMETAFILE hmf) */
         DeleteEnhMetaFile: {
-            argBytes: 4,
+            sig: 'BOOL DeleteEnhMetaFile(HENHMETAFILE hmf)',
             /** @param {number[]} args */
             handler: ([handle])=>(objects.get(handle)?.type === 'enhmetafile'
                 && objects.remove(handle) ? 1 : 0),
         },
 
-        /** int SaveDC(HDC hdc) */
         SaveDC: {
-            argBytes: 4,
+            sig: 'int SaveDC(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -3097,9 +3065,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** BOOL RestoreDC(HDC hdc, int nSavedDC) */
         RestoreDC: {
-            argBytes: 8,
+            sig: 'BOOL RestoreDC(HDC hdc, int nSavedDC)',
             /** @param {number[]} args */
             handler: ([handle, saved])=>{
                 const dc = dcOf(handle);
@@ -3130,16 +3097,14 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HGDIOBJ GetStockObject(int i) */
         GetStockObject: {
-            argBytes: 4,
+            sig: 'HGDIOBJ GetStockObject(int i)',
             /** @param {number[]} args */
             handler: ([index])=>stockObject(index | 0),
         },
 
-        /** BOOL DeleteObject(HGDIOBJ ho) */
         DeleteObject: {
-            argBytes: 4,
+            sig: 'BOOL DeleteObject(HGDIOBJ ho)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const record = objects.get(handle);
@@ -3158,9 +3123,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HGDIOBJ SelectObject(HDC hdc, HGDIOBJ h) */
         SelectObject: {
-            argBytes: 8,
+            sig: 'HGDIOBJ SelectObject(HDC hdc, HGDIOBJ h)',
             /** @param {number[]} args */
             handler: ([handle, object])=>{
                 const dc = dcOf(handle);
@@ -3168,9 +3132,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HGDIOBJ GetCurrentObject(HDC hdc, UINT type) */
         GetCurrentObject: {
-            argBytes: 8,
+            sig: 'HGDIOBJ GetCurrentObject(HDC hdc, UINT type)',
             /** @param {number[]} args */
             handler: ([handle, type])=>{
                 const dc = dcOf(handle);
@@ -3198,13 +3161,11 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD GetObjectType(HGDIOBJ h)
-         *
          * A context is OBJ_MEMDC when it is a memory one and OBJ_DC otherwise;
          * a handle that is no GDI object is 0 with ERROR_INVALID_HANDLE.
          */
         GetObjectType: {
-            argBytes: 4,
+            sig: 'DWORD GetObjectType(HGDIOBJ h)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -3229,22 +3190,19 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HPEN CreatePen(int iStyle, int cWidth, COLORREF color)
-         *
          * A cosmetic pen, its fields as GetObject will give them back: the
          * width's magnitude, a style it does not know -- PS_USERSTYLE,
          * PS_ALTERNATE and the numbers past them -- as PS_SOLID, and PS_NULL
          * the stock NULL_PEN whatever came with it (Wine's pen.c test_logpen).
          */
         CreatePen: {
-            argBytes: 12,
+            sig: 'HPEN CreatePen(int iStyle, int cWidth, COLORREF color)',
             /** @param {number[]} args */
             handler: ([style, width, color])=>cosmeticPen(style >>> 0, width | 0, color >>> 0),
         },
 
-        /** HPEN CreatePenIndirect(const LOGPEN *plpen) */
         CreatePenIndirect: {
-            argBytes: 4,
+            sig: 'HPEN CreatePenIndirect(const LOGPEN *plpen)',
             /** @param {number[]} args */
             handler: ([logpen])=>{
                 if (wholeAddress(logpen) === 0)
@@ -3257,16 +3215,14 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HPEN ExtCreatePen(DWORD dwPenStyle, DWORD dwWidth, const LOGBRUSH *plbrush,
-         *                   DWORD dwStyleCount, const DWORD *lpStyle)
-         *
          * A pen of a style and a brush, which GetObject answers as an
          * EXTLOGPEN. A cosmetic pen is one pixel wide and cannot be
          * PS_INSIDEFRAME; only PS_USERSTYLE takes a dash table, and it must
          * have one of at most sixteen entries. PS_NULL is the stock pen.
          */
         ExtCreatePen: {
-            argBytes: 20,
+            sig: 'HPEN ExtCreatePen(DWORD dwPenStyle, DWORD dwWidth, const LOGBRUSH *plbrush, '
+                + 'DWORD dwStyleCount, const DWORD *lpStyle)',
             /** @param {number[]} args */
             handler: ([style, width, brush, count, dashes])=>{
                 const kind = (style >>> 0) & PS_STYLE_MASK;
@@ -3316,18 +3272,16 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HBRUSH CreateSolidBrush(COLORREF color) */
         CreateSolidBrush: {
-            argBytes: 4,
+            sig: 'HBRUSH CreateSolidBrush(COLORREF color)',
             /** @param {number[]} args */
             handler: ([color])=>objects.create('brush', {
                 style: BS_SOLID, color: color >>> 0, hatch: 0,
             }),
         },
 
-        /** HBRUSH CreateBrushIndirect(const LOGBRUSH *plbrush) */
         CreateBrushIndirect: {
-            argBytes: 4,
+            sig: 'HBRUSH CreateBrushIndirect(const LOGBRUSH *plbrush)',
             /** @param {number[]} args */
             handler: ([logbrush])=>{
                 const fields = readLogBrush(guest, logbrush);
@@ -3355,32 +3309,27 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HBRUSH CreatePatternBrush(HBITMAP hbm)
-         *
          * A brush over a bitmap, which is what the BS_PATTERN form of a
          * LOGBRUSH describes with its hatch field holding the handle. A handle
          * that is not a bitmap makes no brush.
          */
         CreatePatternBrush: {
-            argBytes: 4,
+            sig: 'HBRUSH CreatePatternBrush(HBITMAP hbm)',
             /** @param {number[]} args */
             handler: ([bitmap])=>patternBrush(bitmap),
         },
 
         /**
-         * HBRUSH CreateDIBPatternBrushPt(const void *lpPackedDIB, UINT iUsage)
-         * HBRUSH CreateDIBPatternBrush(HGLOBAL hglbDIBPacked, UINT fuColorSpec)
-         *
          * A brush over a packed DIB, which the BS_DIBPATTERNPT and BS_DIBPATTERN
          * forms of a LOGBRUSH describe; an HGLOBAL is read where it locks to.
          */
         CreateDIBPatternBrushPt: {
-            argBytes: 8,
+            sig: 'HBRUSH CreateDIBPatternBrushPt(const void *lpPackedDIB, UINT iUsage)',
             /** @param {number[]} args */
             handler: ([packed, usage])=>dibPatternBrush(wholeAddress(packed), usage >>> 0),
         },
         CreateDIBPatternBrush: {
-            argBytes: 8,
+            sig: 'HBRUSH CreateDIBPatternBrush(HGLOBAL hglbDIBPacked, UINT fuColorSpec)',
             /** @param {number[]} args */
             handler: ([packed, usage])=>
                 dibPatternBrush(host.lockGlobal?.(wholeAddress(packed)) ?? wholeAddress(packed),
@@ -3388,14 +3337,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HBRUSH CreateHatchBrush(int iHatch, COLORREF color)
-         *
          * The six hatches up to HS_DIAGCROSS; the indices after them up to
          * HS_API_MAX are solid brushes of the colour, and past it there is no
          * brush, the last error untouched (Wine's brush.c test_hatch_brush).
          */
         CreateHatchBrush: {
-            argBytes: 8,
+            sig: 'HBRUSH CreateHatchBrush(int iHatch, COLORREF color)',
             /** @param {number[]} args */
             handler: ([hatch, color])=>{
                 const index = wholeAddress(hatch);
@@ -3409,14 +3356,11 @@ export function createGdiFunctions(host){
             },
         },
 
-        /**
-         * HFONT CreateFontA(int cHeight, int cWidth, int cEscapement, int cOrientation,
-         *   int cWeight, DWORD bItalic, DWORD bUnderline, DWORD bStrikeOut, DWORD iCharSet,
-         *   DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, DWORD iPitchAndFamily,
-         *   LPCSTR pszFaceName)
-         */
         CreateFontA: {
-            argBytes: 56,
+            sig: 'HFONT CreateFontA(int cHeight, int cWidth, int cEscapement, int cOrientation, '
+                + 'int cWeight, DWORD bItalic, DWORD bUnderline, DWORD bStrikeOut, '
+                + 'DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, '
+                + 'DWORD iPitchAndFamily, LPCSTR pszFaceName)',
             /** @param {number[]} args */
             handler: args=>objects.create('font', logFont({
                 height: args[0] | 0,
@@ -3438,9 +3382,8 @@ export function createGdiFunctions(host){
             })),
         },
 
-        /** HFONT CreateFontIndirectA(const LOGFONTA *lplf) */
         CreateFontIndirectA: {
-            argBytes: 4,
+            sig: 'HFONT CreateFontIndirectA(const LOGFONTA *lplf)',
             /** @param {number[]} args */
             handler: ([logfont])=>(wholeAddress(logfont) === 0
                 ? 0
@@ -3448,37 +3391,36 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HFONT CreateFontIndirectExA(const ENUMLOGFONTEXDVA *)
-         * HFONT CreateFontIndirectExW(const ENUMLOGFONTEXDVW *)
-         *
          * The LOGFONT the structure opens with; the full name, style and
          * script after it and the design vector name nothing a face here has.
          * A null pointer is zero with the last error left alone (Wine's
          * test_CreateFontIndirectEx).
          */
         CreateFontIndirectExA: {
-            argBytes: 4,
+            sig: 'HFONT CreateFontIndirectExA(const ENUMLOGFONTEXDVA *)',
             /** @param {number[]} args */
             handler: args=>table.CreateFontIndirectA.handler(args),
         },
         CreateFontIndirectExW: {
-            argBytes: 4,
+            sig: 'HFONT CreateFontIndirectExW(const ENUMLOGFONTEXDVW *)',
             /** @param {number[]} args */
             handler: args=>table.CreateFontIndirectW.handler(args),
         },
 
-        /** HFONT CreateFontIndirectW(const LOGFONTW *lplf) */
         CreateFontIndirectW: {
-            argBytes: 4,
+            sig: 'HFONT CreateFontIndirectW(const LOGFONTW *lplf)',
             /** @param {number[]} args */
             handler: ([logfont])=>(wholeAddress(logfont) === 0
                 ? 0
                 : objects.create('font', readLogFontW(guest, logfont))),
         },
 
-        /** HFONT CreateFontW(..., LPCWSTR pszFaceName): CreateFontA with the face name wide. */
+        /** CreateFontA with the face name wide. */
         CreateFontW: {
-            argBytes: 56,
+            sig: 'HFONT CreateFontW(int cHeight, int cWidth, int cEscapement, int cOrientation, '
+                + 'int cWeight, DWORD bItalic, DWORD bUnderline, DWORD bStrikeOut, '
+                + 'DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, '
+                + 'DWORD iPitchAndFamily, LPCWSTR pszFaceName)',
             /** @param {number[]} args */
             handler: args=>objects.create('font', logFont({
                 height: args[0] | 0,
@@ -3498,9 +3440,8 @@ export function createGdiFunctions(host){
             })),
         },
 
-        /** HBITMAP CreateCompatibleBitmap(HDC hdc, int cx, int cy) */
         CreateCompatibleBitmap: {
-            argBytes: 12,
+            sig: 'HBITMAP CreateCompatibleBitmap(HDC hdc, int cx, int cy)',
             /** @param {number[]} args */
             handler: ([handle, cx, cy])=>{
                 const dc = dcOf(handle);
@@ -3548,9 +3489,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HBITMAP CreateBitmap(int nWidth, int nHeight, UINT nPlanes, UINT nBitCount,
-         *                      const VOID *lpBits)
-         *
          * lpBits, when there are any, is the whole image in the bitmap's own
          * layout, and it is copied: the buffer is the caller's, free to be
          * reused or freed the moment this returns. A zero width or height is
@@ -3558,7 +3496,8 @@ export function createGdiFunctions(host){
          * past 0x7ffffff is ERROR_INVALID_PARAMETER (Wine's test_bitmap).
          */
         CreateBitmap: {
-            argBytes: 20,
+            sig: 'HBITMAP CreateBitmap(int nWidth, int nHeight, UINT nPlanes, UINT nBitCount, '
+                + 'const VOID *lpBits)',
             /** @param {number[]} args */
             handler: ([width, height, planes, bitCount, bits])=>{
                 if ((width | 0) > MAX_BITMAP_SIDE || (height | 0) > MAX_BITMAP_SIDE)
@@ -3598,14 +3537,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HBITMAP CreateBitmapIndirect(const BITMAP *pbm)
-         *
          * CreateBitmap with its arguments in a BITMAP, whose bmType must be zero.
          * bmWidthBytes is not read: the rows are as wide as the width and depth
          * make them (Wine's test_CreateBitmap).
          */
         CreateBitmapIndirect: {
-            argBytes: 4,
+            sig: 'HBITMAP CreateBitmapIndirect(const BITMAP *pbm)',
             /** @param {number[]} args */
             handler: ([bitmap])=>{
                 if (wholeAddress(bitmap) === 0 || guest.u32(bitmap + BITMAP.bmType) !== 0)
@@ -3623,17 +3560,14 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HBITMAP CreateDiscardableBitmap(HDC hdc, int cx, int cy): CreateCompatibleBitmap. */
+        /** CreateCompatibleBitmap. */
         CreateDiscardableBitmap: {
-            argBytes: 12,
+            sig: 'HBITMAP CreateDiscardableBitmap(HDC hdc, int cx, int cy)',
             /** @param {number[]} args */
             handler: args=>table.CreateCompatibleBitmap.handler(args),
         },
 
         /**
-         * LONG GetBitmapBits(HBITMAP hbit, LONG cb, LPVOID lpvBits)
-         * LONG SetBitmapBits(HBITMAP hbm, DWORD cb, const VOID *pvBits)
-         *
          * A bitmap's bits in the device-dependent layout, rows top-down and
          * each padded to a WORD, whatever the bitmap is: a DIB section's
          * DWORD-padded rows, bottom-up or not, are converted on the way. A
@@ -3642,7 +3576,7 @@ export function createGdiFunctions(host){
          * bytes it moved.
          */
         GetBitmapBits: {
-            argBytes: 12,
+            sig: 'LONG GetBitmapBits(HBITMAP hbit, LONG cb, LPVOID lpvBits)',
             /** @param {number[]} args */
             handler: ([handle, count, out])=>{
                 const bits = bitsOf(handle);
@@ -3661,7 +3595,7 @@ export function createGdiFunctions(host){
         },
 
         SetBitmapBits: {
-            argBytes: 12,
+            sig: 'LONG SetBitmapBits(HBITMAP hbm, DWORD cb, const VOID *pvBits)',
             /** @param {number[]} args */
             handler: ([handle, count, source])=>{
                 const bits = bitsOf(handle);
@@ -3676,16 +3610,14 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HBITMAP CreateDIBSection(HDC hdc, const BITMAPINFO *pbmi, UINT usage,
-         *   VOID **ppvBits, HANDLE hSection, DWORD offset)
-         *
          * A null ppvBits is not refused: the section is created and the pointer
          * simply goes nowhere. The documentation does not say what happens, and
          * a program that asks for a surface it cannot address has not failed at
          * this call. A null pbmi describes nothing to make.
          */
         CreateDIBSection: {
-            argBytes: 24,
+            sig: 'HBITMAP CreateDIBSection(HDC hdc, const BITMAPINFO *pbmi, UINT usage, '
+                + 'VOID **ppvBits, HANDLE hSection, DWORD offset)',
             /** @param {number[]} args */
             handler: ([hdc, info, usage, bitsOut, section])=>{
                 if (wholeAddress(info) === 0)
@@ -3790,17 +3722,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * UINT SetDIBColorTable(HDC hdc, UINT iStart, UINT cEntries,
-         *                       const RGBQUAD *prgbq)
-         * UINT GetDIBColorTable(HDC hdc, UINT iStart, UINT cEntries, RGBQUAD *prgbq)
-         *
          * The colour table of the DIB section selected into the DC, changed in
          * place: a program draws with indices and sets what they mean later,
          * and what it sets is what its next blit shows. Both answer how many
          * entries they touched, which is none for a DC over anything else.
          */
         SetDIBColorTable: {
-            argBytes: 16,
+            sig: 'UINT SetDIBColorTable(HDC hdc, UINT iStart, UINT cEntries, const RGBQUAD *prgbq)',
             /** @param {number[]} args */
             handler: ([hdc, start, count, quads])=>{
                 const colors = colorTableOf(hdc);
@@ -3818,7 +3746,7 @@ export function createGdiFunctions(host){
         },
 
         GetDIBColorTable: {
-            argBytes: 16,
+            sig: 'UINT GetDIBColorTable(HDC hdc, UINT iStart, UINT cEntries, RGBQUAD *prgbq)',
             /** @param {number[]} args */
             handler: ([hdc, start, count, quads])=>{
                 const colors = colorTableOf(hdc);
@@ -3842,9 +3770,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HBITMAP CreateDIBitmap(HDC hdc, const BITMAPINFOHEADER *pbmih,
-         *   DWORD flInit, const VOID *pjBits, const BITMAPINFO *pbmi, UINT iUsage)
-         *
          * A device-dependent bitmap, as CreateCompatibleBitmap makes one: the
          * header gives its size and nothing else, and its depth is the DC's
          * -- one bit with no DC at all (Wine's test_createdibitmap, which also
@@ -3854,7 +3779,8 @@ export function createGdiFunctions(host){
          * bitmap rather than a black one.
          */
         CreateDIBitmap: {
-            argBytes: 24,
+            sig: 'HBITMAP CreateDIBitmap(HDC hdc, const BITMAPINFOHEADER *pbmih, DWORD flInit, '
+                + 'const VOID *pjBits, const BITMAPINFO *pbmi, UINT iUsage)',
             /** @param {number[]} args */
             handler: ([hdc, infoHeader, init, bits, info, usage])=>{
                 const CBM_INIT = 4;
@@ -3900,9 +3826,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** HPALETTE CreatePalette(const LOGPALETTE *plpal) */
         CreatePalette: {
-            argBytes: 4,
+            sig: 'HPALETTE CreatePalette(const LOGPALETTE *plpal)',
             /** @param {number[]} args */
             handler: ([logpalette])=>{
                 const palette = readLogPalette(guest, logpalette);
@@ -3910,9 +3835,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** COLORREF SetTextColor(HDC hdc, COLORREF color) */
         SetTextColor: {
-            argBytes: 8,
+            sig: 'COLORREF SetTextColor(HDC hdc, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, color])=>{
                 const dc = dcOf(handle);
@@ -3926,16 +3850,14 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** COLORREF GetTextColor(HDC hdc) */
         GetTextColor: {
-            argBytes: 4,
+            sig: 'COLORREF GetTextColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.textColor ?? CLR_INVALID,
         },
 
-        /** COLORREF SetBkColor(HDC hdc, COLORREF color) */
         SetBkColor: {
-            argBytes: 8,
+            sig: 'COLORREF SetBkColor(HDC hdc, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, color])=>{
                 const dc = dcOf(handle);
@@ -3955,11 +3877,13 @@ export function createGdiFunctions(host){
          * The color the DC's DC_BRUSH or DC_PEN stands for; answers the one
          * before, CLR_INVALID for a handle that is no DC.
          */
-        SetDCBrushColor: setDcColor('Brush', 'dcBrushColor'),
+        SetDCBrushColor: signed(
+            'COLORREF SetDCBrushColor(HDC hdc, COLORREF color)',
+            setDcColor('Brush', 'dcBrushColor')),
         SetDCPenColor: setDcColor('Pen', 'dcPenColor'),
         /** COLORREF GetDCBrushColor(HDC hdc), GetDCPenColor alike */
         GetDCBrushColor: {
-            argBytes: 4,
+            sig: 'COLORREF GetDCBrushColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcBrushColor ?? CLR_INVALID,
         },
@@ -3969,16 +3893,14 @@ export function createGdiFunctions(host){
             handler: ([handle])=>dcOf(handle)?.dcPenColor ?? CLR_INVALID,
         },
 
-        /** COLORREF GetBkColor(HDC hdc) */
         GetBkColor: {
-            argBytes: 4,
+            sig: 'COLORREF GetBkColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.bkColor ?? CLR_INVALID,
         },
 
-        /** int SetBkMode(HDC hdc, int mode) */
         SetBkMode: {
-            argBytes: 8,
+            sig: 'int SetBkMode(HDC hdc, int mode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
@@ -3992,16 +3914,14 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** int GetBkMode(HDC hdc) */
         GetBkMode: {
-            argBytes: 4,
+            sig: 'int GetBkMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.bkMode ?? 0,
         },
 
-        /** int SetROP2(HDC hdc, int rop2) */
         SetROP2: {
-            argBytes: 8,
+            sig: 'int SetROP2(HDC hdc, int rop2)',
             /** @param {number[]} args */
             handler: ([handle, rop2])=>{
                 const dc = dcOf(handle);
@@ -4015,21 +3935,18 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** int GetROP2(HDC hdc) */
         GetROP2: {
-            argBytes: 4,
+            sig: 'int GetROP2(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.rop2 ?? 0,
         },
 
         /**
-         * int SetPolyFillMode(HDC hdc, int mode) / int GetPolyFillMode(HDC hdc)
-         *
          * ALTERNATE until a program says WINDING; any other mode is refused
          * with zero, as is a handle that is no DC.
          */
         SetPolyFillMode: {
-            argBytes: 8,
+            sig: 'int SetPolyFillMode(HDC hdc, int mode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
@@ -4049,15 +3966,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD SetMapperFlags(HDC hdc, DWORD flags)
-         *
          * Whether the font mapper should prefer faces drawn for the device's
          * aspect ratio. Every face here is drawn for every ratio, so the
          * flags are kept and the ones they replaced answered, and they change
          * no choice; GDI_ERROR for a handle that is no DC.
          */
         SetMapperFlags: {
-            argBytes: 8,
+            sig: 'DWORD SetMapperFlags(HDC hdc, DWORD flags)',
             /** @param {number[]} args */
             handler: ([handle, flags])=>{
                 const dc = dcOf(handle);
@@ -4072,16 +3987,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL SetColorAdjustment(HDC hdc, const COLORADJUSTMENT *lpca)
-         * BOOL GetColorAdjustment(HDC hdc, LPCOLORADJUSTMENT lpca)
-         *
          * The adjustment HALFTONE stretching applies to a source. It is kept,
          * saved with the DC and read back; a structure of the wrong size,
          * with an unknown flag or a field outside its documented range is
          * refused. Stretching does not apply it.
          */
         SetColorAdjustment: {
-            argBytes: 8,
+            sig: 'BOOL SetColorAdjustment(HDC hdc, const COLORADJUSTMENT *lpca)',
             /** @param {number[]} args */
             handler: ([handle, given])=>{
                 const dc = dcOf(handle);
@@ -4105,7 +4017,7 @@ export function createGdiFunctions(host){
             },
         },
         GetColorAdjustment: {
-            argBytes: 8,
+            sig: 'BOOL GetColorAdjustment(HDC hdc, LPCOLORADJUSTMENT lpca)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -4123,8 +4035,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * int SetMapMode(HDC hdc, int iMode)
-         *
          * The mode sets the extents it fixes -- one to one for MM_TEXT, the
          * device's inch against the mode's units for the fixed ones, with y
          * turned upwards; MM_ISOTROPIC starts from MM_LOMETRIC's and
@@ -4133,7 +4043,7 @@ export function createGdiFunctions(host){
          * the mapping yet: it draws in device units whatever the mode.
          */
         SetMapMode: {
-            argBytes: 8,
+            sig: 'int SetMapMode(HDC hdc, int iMode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
@@ -4154,16 +4064,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD SetLayout(HDC hdc, DWORD dwLayout)
-         * DWORD GetLayout(HDC hdc)
-         *
          * The layout, and the one it replaced; GDI_ERROR for no DC. Turning
          * right-to-left on makes the mode MM_ANISOTROPIC, extents kept, and
          * turning it off leaves the mode as it then is. Of the drawing calls,
          * SetDIBitsToDevice places through it; the rest draw in device units.
          */
         SetLayout: {
-            argBytes: 8,
+            sig: 'DWORD SetLayout(HDC hdc, DWORD dwLayout)',
             /** @param {number[]} args */
             handler: ([handle, layout])=>{
                 const dc = dcOf(handle);
@@ -4181,14 +4088,13 @@ export function createGdiFunctions(host){
             },
         },
         GetLayout: {
-            argBytes: 4,
+            sig: 'DWORD GetLayout(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.layout ?? GDI_ERROR,
         },
 
-        /** int SetGraphicsMode(HDC hdc, int iMode) / int GetGraphicsMode(HDC hdc) */
         SetGraphicsMode: {
-            argBytes: 8,
+            sig: 'int SetGraphicsMode(HDC hdc, int iMode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
@@ -4217,16 +4123,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL SetWorldTransform(HDC hdc, const XFORM *lpxf)
-         * BOOL GetWorldTransform(HDC hdc, LPXFORM lpxf)
-         * BOOL ModifyWorldTransform(HDC hdc, const XFORM *lpxf, DWORD mode)
-         *
          * A DC's world transform, which only GM_ADVANCED may change. It maps
          * coordinates through LPtoDP and DPtoLP; the drawing layer does not
          * apply it, and that is reported when one is set.
          */
         SetWorldTransform: {
-            argBytes: 8,
+            sig: 'BOOL SetWorldTransform(HDC hdc, const XFORM *lpxf)',
             /** @param {number[]} args */
             handler: ([handle, xform])=>{
                 const dc = dcOf(handle);
@@ -4244,7 +4146,7 @@ export function createGdiFunctions(host){
             },
         },
         GetWorldTransform: {
-            argBytes: 8,
+            sig: 'BOOL GetWorldTransform(HDC hdc, LPXFORM lpxf)',
             /** @param {number[]} args */
             handler: ([handle, xform])=>{
                 const dc = dcOf(handle);
@@ -4257,7 +4159,7 @@ export function createGdiFunctions(host){
             },
         },
         ModifyWorldTransform: {
-            argBytes: 12,
+            sig: 'BOOL ModifyWorldTransform(HDC hdc, const XFORM *lpxf, DWORD mode)',
             /** @param {number[]} args */
             handler: ([handle, xform, mode])=>{
                 const dc = dcOf(handle);
@@ -4283,37 +4185,32 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** int GetMapMode(HDC hdc) */
         GetMapMode: {
-            argBytes: 4,
+            sig: 'int GetMapMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.mapMode ?? 0,
         },
 
-        /** BOOL SetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt) */
         SetViewportOrgEx: {
-            argBytes: 16,
+            sig: 'BOOL SetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: args=>setOrigin(args, 'viewportOrg'),
         },
 
-        /** BOOL LPtoDP(HDC hdc, LPPOINT lppt, int c) */
         LPtoDP: {
-            argBytes: 12,
+            sig: 'BOOL LPtoDP(HDC hdc, LPPOINT lppt, int c)',
             /** @param {number[]} args */
             handler: args=>convertPoints(args, true),
         },
 
-        /** BOOL DPtoLP(HDC hdc, LPPOINT lppt, int c) */
         DPtoLP: {
-            argBytes: 12,
+            sig: 'BOOL DPtoLP(HDC hdc, LPPOINT lppt, int c)',
             /** @param {number[]} args */
             handler: args=>convertPoints(args, false),
         },
 
-        /** BOOL OffsetWindowOrgEx(HDC hdc, int x, int y, LPPOINT lppt) */
         OffsetWindowOrgEx: {
-            argBytes: 16,
+            sig: 'BOOL OffsetWindowOrgEx(HDC hdc, int x, int y, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: ([handle, x, y, out])=>{
                 const dc = dcOf(handle);
@@ -4332,34 +4229,27 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** BOOL SetWindowOrgEx(HDC hdc, int x, int y, LPPOINT lppt) */
         SetWindowOrgEx: {
-            argBytes: 16,
+            sig: 'BOOL SetWindowOrgEx(HDC hdc, int x, int y, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: args=>setOrigin(args, 'windowOrg'),
         },
 
-        /** BOOL SetViewportExtEx(HDC hdc, int x, int y, LPSIZE lpsz) */
         SetViewportExtEx: {
-            argBytes: 16,
+            sig: 'BOOL SetViewportExtEx(HDC hdc, int x, int y, LPSIZE lpsz)',
             /** @param {number[]} args */
             handler: args=>setExtent(args, 'viewportExt'),
         },
 
-        /** BOOL SetWindowExtEx(HDC hdc, int x, int y, LPSIZE lpsz) */
         SetWindowExtEx: {
-            argBytes: 16,
+            sig: 'BOOL SetWindowExtEx(HDC hdc, int x, int y, LPSIZE lpsz)',
             /** @param {number[]} args */
             handler: args=>setExtent(args, 'windowExt'),
         },
 
-        /**
-         * BOOL MoveToEx(HDC hdc, int x, int y, LPPOINT lppt)
-         *
-         * In an open path the move is where the next figure begins.
-         */
+        /** In an open path the move is where the next figure begins. */
         MoveToEx: {
-            argBytes: 16,
+            sig: 'BOOL MoveToEx(HDC hdc, int x, int y, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: args=>{
                 const moved = setOrigin(args, 'position');
@@ -4373,36 +4263,28 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL GetCurrentPositionEx(HDC hdc, LPPOINT lppt)
-         * BOOL GetViewportOrgEx(HDC hdc, LPPOINT lppt)
-         * BOOL GetWindowOrgEx(HDC hdc, LPPOINT lppt)
-         *
          * The current position is the drawing's as much as MoveToEx's: the
          * drawing context keeps it on this same record, so a LineTo or a
          * PolyBezierTo has moved it by the time it is read.
          */
         GetCurrentPositionEx: {
-            argBytes: 8,
+            sig: 'BOOL GetCurrentPositionEx(HDC hdc, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: args=>getOrigin(args, 'position'),
         },
         GetViewportOrgEx: {
-            argBytes: 8,
+            sig: 'BOOL GetViewportOrgEx(HDC hdc, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: args=>getOrigin(args, 'viewportOrg'),
         },
         GetWindowOrgEx: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowOrgEx(HDC hdc, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: args=>getOrigin(args, 'windowOrg'),
         },
 
-        /**
-         * BOOL GetViewportExtEx(HDC hdc, LPSIZE lpsize)
-         * BOOL GetWindowExtEx(HDC hdc, LPSIZE lpsize)
-         */
         GetViewportExtEx: {
-            argBytes: 8,
+            sig: 'BOOL GetViewportExtEx(HDC hdc, LPSIZE lpsize)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -4416,7 +4298,7 @@ export function createGdiFunctions(host){
         },
 
         GetWindowExtEx: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowExtEx(HDC hdc, LPSIZE lpsize)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -4429,24 +4311,18 @@ export function createGdiFunctions(host){
             },
         },
 
-        /**
-         * HMETAFILE CopyMetaFileA(HMETAFILE hmfSrc, LPCSTR lpszFile)
-         * HMETAFILE CopyMetaFileW(HMETAFILE hmfSrc, LPCWSTR lpszFile)
-         */
         CopyMetaFileA: {
-            argBytes: 8,
+            sig: 'HMETAFILE CopyMetaFileA(HMETAFILE hmfSrc, LPCSTR lpszFile)',
             /** @param {number[]} args */
             handler: args=>copyMetaFile(args, 'CopyMetaFileA'),
         },
         CopyMetaFileW: {
-            argBytes: 8,
+            sig: 'HMETAFILE CopyMetaFileW(HMETAFILE hmfSrc, LPCWSTR lpszFile)',
             /** @param {number[]} args */
             handler: args=>copyMetaFile(args, 'CopyMetaFileW'),
         },
 
         /**
-         * BOOL EnumMetaFile(HDC hdc, HMETAFILE hmf, MFENUMPROC proc, LPARAM lParam)
-         *
          * Each record but the end-of-file one goes to the callback. A metafile
          * here holds no other: drawing on a metafile DC is not recorded (which
          * CreateMetaFile reports) and none is made from bits. So the callback
@@ -4454,21 +4330,19 @@ export function createGdiFunctions(host){
          * is no metafile is FALSE.
          */
         EnumMetaFile: {
-            argBytes: 16,
+            sig: 'BOOL EnumMetaFile(HDC hdc, HMETAFILE hmf, MFENUMPROC proc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([, metafile])=>(objects.get(metafile)?.type === 'metafile' ? 1 : 0),
         },
 
         /**
-         * BOOL PlayMetaFileRecord(HDC hdc, LPHANDLETABLE lpht, LPMETARECORD lpmr,
-         *                         UINT noObjs)
-         *
          * No Windows metafile here holds a record to play, and one handed in
          * from elsewhere is not played: refused, and reported, so the caller
          * draws without it.
          */
         PlayMetaFileRecord: {
-            argBytes: 16,
+            sig: 'BOOL PlayMetaFileRecord(HDC hdc, LPHANDLETABLE lpht, LPMETARECORD lpmr, '
+                + 'UINT noObjs)',
             /** @param {number[]} args */
             handler: ([handle, , record])=>{
                 if (dcOf(handle) && wholeAddress(record) !== 0)
@@ -4479,51 +4353,36 @@ export function createGdiFunctions(host){
             },
         },
 
-        /**
-         * int StartDocA(HDC hdc, const DOCINFOA *lpdi)
-         * int StartDocW(HDC hdc, const DOCINFOW *lpdi)
-         * int StartPage(HDC hdc)
-         * int EndPage(HDC hdc)
-         * int EndDoc(HDC hdc)
-         * int AbortDoc(HDC hdc)
-         * int SetAbortProc(HDC hdc, ABORTPROC proc)
-         */
-        StartDocA: { argBytes: 8, handler: noPrintJob },
-        StartDocW: { argBytes: 8, handler: noPrintJob },
-        StartPage: { argBytes: 4, handler: noPrintJob },
-        EndPage: { argBytes: 4, handler: noPrintJob },
-        EndDoc: { argBytes: 4, handler: noPrintJob },
-        AbortDoc: { argBytes: 4, handler: noPrintJob },
-        SetAbortProc: { argBytes: 8, handler: noPrintJob },
+        StartDocA: { sig: 'int StartDocA(HDC hdc, const DOCINFOA *lpdi)', handler: noPrintJob },
+        StartDocW: { sig: 'int StartDocW(HDC hdc, const DOCINFOW *lpdi)', handler: noPrintJob },
+        StartPage: { sig: 'int StartPage(HDC hdc)', handler: noPrintJob },
+        EndPage: { sig: 'int EndPage(HDC hdc)', handler: noPrintJob },
+        EndDoc: { sig: 'int EndDoc(HDC hdc)', handler: noPrintJob },
+        AbortDoc: { sig: 'int AbortDoc(HDC hdc)', handler: noPrintJob },
+        SetAbortProc: { sig: 'int SetAbortProc(HDC hdc, ABORTPROC proc)', handler: noPrintJob },
 
-        /**
-         * int EnumFontFamiliesExA(HDC hdc, LPLOGFONTA lpLogfont, FONTENUMPROCA lpProc,
-         *                         LPARAM lParam, DWORD dwFlags)
-         * int EnumFontFamiliesExW(HDC hdc, LPLOGFONTW lpLogfont, FONTENUMPROCW lpProc,
-         *                         LPARAM lParam, DWORD dwFlags)
-         */
         EnumFontFamiliesExA: {
-            argBytes: 20,
+            sig: 'int EnumFontFamiliesExA(HDC hdc, LPLOGFONTA lpLogfont, FONTENUMPROCA lpProc, '
+                + 'LPARAM lParam, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: args=>enumerateFaces(args, false, undefined, forwarded(args, 3, true)),
         },
 
         EnumFontFamiliesExW: {
-            argBytes: 20,
+            sig: 'int EnumFontFamiliesExW(HDC hdc, LPLOGFONTW lpLogfont, FONTENUMPROCW lpProc, '
+                + 'LPARAM lParam, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: args=>enumerateFaces(args, true, undefined, forwarded(args, 3, true)),
         },
 
         /**
-         * int EnumFontFamiliesA(HDC hdc, LPCSTR lpszFamily, FONTENUMPROCA lpProc,
-         *                      LPARAM lParam)
-         *
          * The older call: a family name where the Ex call takes a LOGFONT, and
          * every character set. Its ENUMLOGFONT and NEWTEXTMETRIC are the
          * leading parts of the Ex call's structures, so the same answers serve.
          */
         EnumFontFamiliesA: {
-            argBytes: 16,
+            sig: 'int EnumFontFamiliesA(HDC hdc, LPCSTR lpszFamily, FONTENUMPROCA lpProc, '
+                + 'LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>enumerateFaces([args[0], 0, args[2]], false, {
                 charSet: DEFAULT_CHARSET,
@@ -4533,14 +4392,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * int EnumFontFamiliesW(HDC hdc, LPCWSTR lpszFamily, FONTENUMPROCW lpProc,
-         *                      LPARAM lParam)
-         *
          * EnumFontFamiliesA with the family named in UTF-16 and the
          * callback handed ENUMLOGFONTW and NEWTEXTMETRICW.
          */
         EnumFontFamiliesW: {
-            argBytes: 16,
+            sig: 'int EnumFontFamiliesW(HDC hdc, LPCWSTR lpszFamily, FONTENUMPROCW lpProc, '
+                + 'LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>enumerateFaces([args[0], 0, args[2]], true, {
                 charSet: DEFAULT_CHARSET,
@@ -4550,21 +4407,18 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * int EnumFontsA(HDC hdc, LPCSTR lpLogfont, FONTENUMPROCA lpProc, LPARAM lParam)
-         * int EnumFontsW(HDC hdc, LPCWSTR lpLogfont, FONTENUMPROCW lpProc, LPARAM lParam)
-         *
          * The oldest call, a face name as EnumFontFamilies takes a family's:
          * its callback reads a LOGFONT and a TEXTMETRIC, the leading parts of
          * what EnumFontFamilies hands, so the same answers serve.
          */
         EnumFontsA: {
-            argBytes: 16,
+            sig: 'int EnumFontsA(HDC hdc, LPCSTR lpLogfont, FONTENUMPROCA lpProc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>(/** @type {any} */ (table)).EnumFontFamiliesA.handler(args),
         },
 
         EnumFontsW: {
-            argBytes: 16,
+            sig: 'int EnumFontsW(HDC hdc, LPCWSTR lpLogfont, FONTENUMPROCW lpProc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>(/** @type {any} */ (table)).EnumFontFamiliesW.handler(args),
         },
@@ -4575,39 +4429,26 @@ export function createGdiFunctions(host){
          * spellings without Ex add and remove with no flags. A scalable font
          * resource cannot be written: zero, the documented failure, which an
          * installer notes and moves on from.
-         *
-         * int AddFontResourceA(LPCSTR lpszFilename)
-         * int AddFontResourceW(LPCWSTR lpszFilename)
-         * int AddFontResourceExA(LPCSTR name, DWORD fl, PVOID res)
-         * int AddFontResourceExW(LPCWSTR name, DWORD fl, PVOID res)
-         * BOOL RemoveFontResourceA(LPCSTR lpFileName)
-         * BOOL RemoveFontResourceW(LPCWSTR lpFileName)
-         * BOOL RemoveFontResourceExA(LPCSTR name, DWORD fl, PVOID pdv)
-         * BOOL RemoveFontResourceExW(LPCWSTR name, DWORD fl, PVOID pdv)
-         * BOOL CreateScalableFontResourceA(DWORD fdwHidden, LPCSTR lpszFontRes,
-         *                                  LPCSTR lpszFontFile, LPCSTR lpszCurrentPath)
          */
-        AddFontResourceA: { argBytes: 4,
+        AddFontResourceA: { sig: 'int AddFontResourceA(LPCSTR lpszFilename)',
             handler: (/** @type {number[]} */ [name])=>fontResources.add(nameAt(name, false), 0) },
-        AddFontResourceW: { argBytes: 4,
+        AddFontResourceW: { sig: 'int AddFontResourceW(LPCWSTR lpszFilename)',
             handler: (/** @type {number[]} */ [name])=>fontResources.add(nameAt(name, true), 0) },
-        AddFontResourceExA: { argBytes: 12,
+        AddFontResourceExA: { sig: 'int AddFontResourceExA(LPCSTR name, DWORD fl, PVOID res)',
             handler: (/** @type {number[]} */ [name, flags])=>
                 fontResources.add(nameAt(name, false), flags) },
-        AddFontResourceExW: { argBytes: 12,
+        AddFontResourceExW: { sig: 'int AddFontResourceExW(LPCWSTR name, DWORD fl, PVOID res)',
             handler: (/** @type {number[]} */ [name, flags])=>
                 fontResources.add(nameAt(name, true), flags) },
         /**
-         * HANDLE AddFontMemResourceEx(PVOID pFileView, DWORD cjSize, PVOID pvResrved,
-         *                             DWORD *pNumFonts)
-         *
          * A font the program carries in its own data, private to it: each
          * face it holds is drawn under its family name from here on. Zero,
          * with nothing counted, for bytes that are no font or a platform that
          * takes none.
          */
         AddFontMemResourceEx: {
-            argBytes: 16,
+            sig: 'HANDLE AddFontMemResourceEx(PVOID pFileView, DWORD cjSize, PVOID pvResrved, '
+                + 'DWORD *pNumFonts)',
             /** @param {number[]} args */
             handler: ([view, size, , count])=>{
                 const add = host.graphics?.addFont;
@@ -4641,16 +4482,22 @@ export function createGdiFunctions(host){
                     });
             },
         },
-        RemoveFontResourceA: { argBytes: 4,
-            handler: (/** @type {number[]} */ [name])=>fontResources.remove(nameAt(name, false), 0) },
-        RemoveFontResourceW: { argBytes: 4,
-            handler: (/** @type {number[]} */ [name])=>fontResources.remove(nameAt(name, true), 0) },
-        RemoveFontResourceExA: { argBytes: 12,
-            handler: (/** @type {number[]} */ [name, flags])=>
-                fontResources.remove(nameAt(name, false), flags) },
-        RemoveFontResourceExW: { argBytes: 12,
-            handler: (/** @type {number[]} */ [name, flags])=>
-                fontResources.remove(nameAt(name, true), flags) },
+        RemoveFontResourceA: {
+            sig: 'BOOL RemoveFontResourceA(LPCSTR lpFileName)',
+            handler: (/** @type {number[]} */ [name])=>fontResources.remove(nameAt(name, false), 0),
+        },
+        RemoveFontResourceW: {
+            sig: 'BOOL RemoveFontResourceW(LPCWSTR lpFileName)',
+            handler: (/** @type {number[]} */ [name])=>fontResources.remove(nameAt(name, true), 0),
+        },
+        RemoveFontResourceExA: { sig: 'BOOL RemoveFontResourceExA(LPCSTR name, DWORD fl, '
+                                     + 'PVOID pdv)',
+        handler: (/** @type {number[]} */ [name, flags])=>
+            fontResources.remove(nameAt(name, false), flags) },
+        RemoveFontResourceExW: { sig: 'BOOL RemoveFontResourceExW(LPCWSTR name, DWORD fl, '
+                                     + 'PVOID pdv)',
+        handler: (/** @type {number[]} */ [name, flags])=>
+            fontResources.remove(nameAt(name, true), flags) },
         // The face stays drawable: a run keeps the fonts it was given.
         RemoveFontMemResourceEx: {
             argBytes: 4,
@@ -4659,14 +4506,12 @@ export function createGdiFunctions(host){
         },
 
         CreateScalableFontResourceA: {
-            argBytes: 16,
+            sig: 'BOOL CreateScalableFontResourceA(DWORD fdwHidden, LPCSTR lpszFontRes, '
+                + 'LPCSTR lpszFontFile, LPCSTR lpszCurrentPath)',
             handler: ()=>0,
         },
 
         /**
-         * UINT GetTextCharset(HDC hdc)
-         * UINT GetTextCharsetInfo(HDC hdc, LPFONTSIGNATURE lpSig, DWORD dwFlags)
-         *
          * The character set of the font the DC has selected, as its
          * TEXTMETRIC reports it, and DEFAULT_CHARSET for a handle that is
          * not a DC, which is the documented failure. A signature is asked
@@ -4675,8 +4520,6 @@ export function createGdiFunctions(host){
          * is the zeros the documentation gives any other font.
          */
         /**
-         * BOOL TranslateCharsetInfo(DWORD *lpSrc, LPCHARSETINFO lpCs, DWORD dwFlags)
-         *
          * One of a character set, an ANSI code page or a font signature's
          * code-page bits, and the CHARSETINFO all three describe: TCI_SRCCHARSET
          * and TCI_SRCCODEPAGE take the value itself where the pointer would
@@ -4684,7 +4527,7 @@ export function createGdiFunctions(host){
          * value no set answers to fails and leaves the structure alone.
          */
         TranslateCharsetInfo: {
-            argBytes: 12,
+            sig: 'BOOL TranslateCharsetInfo(DWORD *lpSrc, LPCHARSETINFO lpCs, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([source, out, flags])=>{
                 const TCI_SRCCHARSET = 1;
@@ -4728,7 +4571,7 @@ export function createGdiFunctions(host){
         },
 
         GetTextCharset: {
-            argBytes: 4,
+            sig: 'UINT GetTextCharset(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -4737,7 +4580,7 @@ export function createGdiFunctions(host){
         },
 
         GetTextCharsetInfo: {
-            argBytes: 12,
+            sig: 'UINT GetTextCharsetInfo(HDC hdc, LPFONTSIGNATURE lpSig, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([handle, signature])=>{
                 const dc = dcOf(handle);
@@ -4754,8 +4597,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD GetFontLanguageInfo(HDC hdc)
-         *
          * Zero, a font "treated as a simple Latin font", unless its character
          * set says otherwise: a double-byte set is GCP_DBCS, and Hebrew and
          * Arabic are read in an order that GCP_REORDER announces. No kerning
@@ -4763,7 +4604,7 @@ export function createGdiFunctions(host){
          * them. GCP_ERROR for a handle that is not a DC.
          */
         GetFontLanguageInfo: {
-            argBytes: 4,
+            sig: 'DWORD GetFontLanguageInfo(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -4780,62 +4621,51 @@ export function createGdiFunctions(host){
             },
         },
 
-        /**
-         * BOOL ScaleViewportExtEx(HDC, int xn, int dx, int yn, int yd, LPSIZE)
-         * BOOL ScaleWindowExtEx(HDC, int xn, int xd, int yn, int yd, LPSIZE)
-         */
         ScaleViewportExtEx: {
-            argBytes: 24,
+            sig: 'BOOL ScaleViewportExtEx(HDC, int xn, int dx, int yn, int yd, LPSIZE)',
             /** @param {number[]} args */
             handler: args=>scaleExtent(args, 'viewportExt'),
         },
 
         ScaleWindowExtEx: {
-            argBytes: 24,
+            sig: 'BOOL ScaleWindowExtEx(HDC, int xn, int xd, int yn, int yd, LPSIZE)',
             /** @param {number[]} args */
             handler: args=>scaleExtent(args, 'windowExt'),
         },
 
         /**
-         * BOOL FixBrushOrgEx(HDC, int x, int y, LPPOINT ptl)
-         *
          * Does nothing and answers FALSE since Windows 2000, the point left
          * as it was (Wine's brush.c test_brush_org).
          */
-        FixBrushOrgEx: { argBytes: 16, handler: ()=>0 },
+        FixBrushOrgEx: {
+            sig: 'BOOL FixBrushOrgEx(HDC, int x, int y, LPPOINT ptl)',
+            handler: ()=>0,
+        },
 
         /**
-         * HCOLORSPACE GetColorSpace(HDC hdc)
-         *
          * No colour space: image colour management is not done here, and a
          * program that finds none selected does none of its own.
          */
-        GetColorSpace: { argBytes: 4, handler: ()=>0 },
+        GetColorSpace: { sig: 'HCOLORSPACE GetColorSpace(HDC hdc)', handler: ()=>0 },
 
-        /**
-         * BOOL GetICMProfileA(HDC hdc, LPDWORD pBufSize, LPSTR pszFilename)
-         * BOOL GetICMProfileW(HDC hdc, LPDWORD pBufSize, LPWSTR pszFilename)
-         */
         GetICMProfileA: {
-            argBytes: 12,
+            sig: 'BOOL GetICMProfileA(HDC hdc, LPDWORD pBufSize, LPSTR pszFilename)',
             /** @param {number[]} args */
             handler: args=>icmProfile(args, false),
         },
         GetICMProfileW: {
-            argBytes: 12,
+            sig: 'BOOL GetICMProfileW(HDC hdc, LPDWORD pBufSize, LPWSTR pszFilename)',
             /** @param {number[]} args */
             handler: args=>icmProfile(args, true),
         },
 
         /**
-         * int SetICMMode(HDC hdc, int mode)
-         *
          * Whether colour management is on for the DC, kept and answered;
          * ICM_QUERY asks without changing it, and it starts off (Wine's icm.c
          * test_SetICMMode). Nothing here manages colour either way.
          */
         SetICMMode: {
-            argBytes: 8,
+            sig: 'int SetICMMode(HDC hdc, int mode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const ICM_OFF = 1;
@@ -4856,48 +4686,48 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * int EnumICMProfilesA(HDC, ICMENUMPROCA, LPARAM)
-         * int EnumICMProfilesW(HDC, ICMENUMPROCW, LPARAM)
-         *
          * -1, nothing to enumerate: the one profile GetICMProfile names is
          * not a file a procedure could open.
          */
-        EnumICMProfilesA: { argBytes: 12, handler: ()=>0xffffffff },
-        EnumICMProfilesW: { argBytes: 12, handler: ()=>0xffffffff },
+        EnumICMProfilesA: {
+            sig: 'int EnumICMProfilesA(HDC, ICMENUMPROCA, LPARAM)',
+            handler: ()=>0xffffffff,
+        },
+        EnumICMProfilesW: {
+            sig: 'int EnumICMProfilesW(HDC, ICMENUMPROCW, LPARAM)',
+            handler: ()=>0xffffffff,
+        },
 
         /**
-         * BOOL SetICMProfileA(HDC hdc, LPSTR lpFileName)
-         * BOOL SetICMProfileW(HDC hdc, LPWSTR lpFileName)
-         *
          * No file is ERROR_INVALID_PARAMETER and no DC ERROR_INVALID_HANDLE,
          * in that order; a profile named is taken, and changes nothing drawn.
          */
         SetICMProfileA: {
-            argBytes: 8,
+            sig: 'BOOL SetICMProfileA(HDC hdc, LPSTR lpFileName)',
             /** @param {number[]} args */
             handler: args=>setIcmProfile(args),
         },
         SetICMProfileW: {
-            argBytes: 8,
+            sig: 'BOOL SetICMProfileW(HDC hdc, LPWSTR lpFileName)',
             /** @param {number[]} args */
             handler: args=>setIcmProfile(args),
         },
 
         Escape: { argBytes: 20, handler: ()=>0 },
 
-        /** int GetDeviceCaps(HDC hdc, int index) */
         /**
-         * int ExtEscape(HDC hdc, int iEscape, int cjInput, LPCSTR lpInData,
-         *               int cjOutput, LPSTR lpOutData)
-         *
          * No driver escape is implemented, QUERYESCSUPPORT included: zero is
          * the documented answer for one that is not, and a program probing
          * its graphics driver takes it as one.
          */
-        ExtEscape: { argBytes: 24, handler: ()=>0 },
+        ExtEscape: {
+            sig: 'int ExtEscape(HDC hdc, int iEscape, int cjInput, LPCSTR lpInData, '
+                + 'int cjOutput, LPSTR lpOutData)',
+            handler: ()=>0,
+        },
 
         GetDeviceCaps: {
-            argBytes: 8,
+            sig: 'int GetDeviceCaps(HDC hdc, int index)',
             /** @param {number[]} args */
             handler: ([handle, index])=>{
                 const dc = dcOf(handle);
@@ -4906,14 +4736,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * UINT GetBoundsRect(HDC hdc, LPRECT lprect, UINT flags)
-         *
          * The bounds in logical units, DCB_SET when there are any and
          * DCB_RESET with an empty rectangle when not; DCB_RESET empties them
          * after they are read. Without a rectangle to write, it answers zero.
          */
         GetBoundsRect: {
-            argBytes: 12,
+            sig: 'UINT GetBoundsRect(HDC hdc, LPRECT lprect, UINT flags)',
             /** @param {number[]} args */
             handler: ([handle, rect, flags])=>{
                 const dc = dcOf(handle);
@@ -4941,8 +4769,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * UINT SetBoundsRect(HDC hdc, const RECT *lprect, UINT flags)
-         *
          * The bounds are kept in device units: DCB_RESET empties them,
          * DCB_ACCUMULATE adds the rectangle given in logical units, an empty
          * one adding nothing, and DCB_ENABLE and DCB_DISABLE turn the
@@ -4952,7 +4778,7 @@ export function createGdiFunctions(host){
          * `clipped`).
          */
         SetBoundsRect: {
-            argBytes: 12,
+            sig: 'UINT SetBoundsRect(HDC hdc, const RECT *lprect, UINT flags)',
             /** @param {number[]} args */
             handler: ([handle, rect, flags])=>{
                 const dc = dcOf(handle);
@@ -4997,27 +4823,24 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * HDC ResetDCA/W(HDC hdc, const DEVMODEA/W *lpInitData)
-         *
          * A DC put back to the device mode given. There is one display mode
          * here and a DC's own settings are the program's to change, so nothing
          * is reset; the call answers the DC's own handle, which is what Windows
          * answers with on success.
          */
         ResetDCA: {
-            argBytes: 8,
+            sig: 'HDC ResetDCA/W(HDC hdc, const DEVMODEA/W *lpInitData)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle) ? handle >>> 0 : 0,
         },
         ResetDCW: {
-            argBytes: 8,
+            sig: 'HDC ResetDCA/W(HDC hdc, const DEVMODEA/W *lpInitData)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle) ? handle >>> 0 : 0,
         },
 
-        /** BOOL GetTextMetricsW(HDC hdc, LPTEXTMETRICW lptm) */
         GetTextMetricsW: {
-            argBytes: 8,
+            sig: 'BOOL GetTextMetricsW(HDC hdc, LPTEXTMETRICW lptm)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -5030,9 +4853,8 @@ export function createGdiFunctions(host){
             },
         },
 
-        /** BOOL GetTextExtentPoint32W(HDC hdc, LPCWSTR lpString, int c, LPSIZE psizl) */
         GetTextExtentPoint32W: {
-            argBytes: 16,
+            sig: 'BOOL GetTextExtentPoint32W(HDC hdc, LPCWSTR lpString, int c, LPSIZE psizl)',
             /** @param {number[]} args */
             handler: ([handle, string, count, out])=>{
                 const dc = dcOf(handle);
@@ -5047,15 +4869,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * LONG GdiGetCharDimensions(HDC hdc, LPTEXTMETRICW lptm, LONG *height)
-         *
          * The average width of the DC's font as dialog units are measured
          * by it - the extent of the 52 Latin letters, halved and rounded up
          * over 26 - with the font's metrics and height where asked. A
          * handle that is not a DC answers 0 and leaves both alone.
          */
         GdiGetCharDimensions: {
-            argBytes: 12,
+            sig: 'LONG GdiGetCharDimensions(HDC hdc, LPTEXTMETRICW lptm, LONG *height)',
             /** @param {number[]} args */
             handler: ([handle, out, height])=>{
                 const dc = dcOf(handle);
@@ -5077,15 +4897,13 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD GdiGetCodePage(HDC hdc)
-         *
          * The code page the DC's font's character set stands for: the
          * system's ANSI page for DEFAULT_CHARSET and for a handle that is not
          * a DC, its OEM page for OEM_CHARSET, the Macintosh Roman page for
          * MAC_CHARSET, and TranslateCharsetInfo's page for every other set.
          */
         GdiGetCodePage: {
-            argBytes: 4,
+            sig: 'DWORD GdiGetCodePage(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -5104,70 +4922,62 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count,
-         *   int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)
-         *
          * The whole string's extent, each prefix's extent in lpnDx, and in
          * lpnFit how many characters fit within nMaxExtent; the I form takes
          * glyph indices, which are characters here.
          */
         GetTextExtentExPointA: {
-            argBytes: 28,
+            sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
+                + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
             /** @param {number[]} args */
             handler: args=>textExtentEx(args, (string, count)=>decodeAnsi(
                 guest.snapshot(string, count))),
         },
         GetTextExtentExPointW: {
-            argBytes: 28,
+            sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
+                + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
             /** @param {number[]} args */
             handler: args=>textExtentEx(args, (string, count)=>wideText(string, count, true)),
         },
         GetTextExtentExPointI: {
-            argBytes: 28,
+            sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
+                + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
             /** @param {number[]} args */
             handler: args=>textExtentEx(args, (string, count)=>wideText(string, count, true)),
         },
 
         /**
-         * UINT GetOutlineTextMetricsA/W(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRIC potm)
-         *
          * Zero: a font here reports no TMPF_TRUETYPE, and a font that is not
          * an outline font has no outline metrics. A TrueType face on Windows
          * would answer them, so the refusal is reported.
          */
         GetOutlineTextMetricsA: {
-            argBytes: 12,
+            sig: 'UINT GetOutlineTextMetricsA/W(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRIC potm)',
             /** @param {number[]} args */
             handler: ([handle])=>noOutlineMetrics(handle, 'GetOutlineTextMetricsA'),
         },
         GetOutlineTextMetricsW: {
-            argBytes: 12,
+            sig: 'UINT GetOutlineTextMetricsA/W(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRIC potm)',
             /** @param {number[]} args */
             handler: ([handle])=>noOutlineMetrics(handle, 'GetOutlineTextMetricsW'),
         },
 
-        /**
-         * DWORD GetKerningPairsA/W(HDC hdc, DWORD nPairs, LPKERNINGPAIR lpKernPair)
-         *
-         * None: a font here spaces every pair of characters by their widths.
-         */
+        /** None: a font here spaces every pair of characters by their widths. */
         GetKerningPairsA: {
-            argBytes: 12,
+            sig: 'DWORD GetKerningPairsA/W(HDC hdc, DWORD nPairs, LPKERNINGPAIR lpKernPair)',
             handler: ()=>0,
         },
         GetKerningPairsW: {
-            argBytes: 12,
+            sig: 'DWORD GetKerningPairsA/W(HDC hdc, DWORD nPairs, LPKERNINGPAIR lpKernPair)',
             handler: ()=>0,
         },
 
         /**
-         * DWORD GetFontUnicodeRanges(HDC hdc, LPGLYPHSET lpgs)
-         *
          * The one range a font here covers, from its first character to its
          * last; with no buffer, the size the GLYPHSET needs.
          */
         GetFontUnicodeRanges: {
-            argBytes: 8,
+            sig: 'DWORD GetFontUnicodeRanges(HDC hdc, LPGLYPHSET lpgs)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -5188,8 +4998,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD GetFontData(HDC hdc, DWORD dwTable, DWORD dwOffset, PVOID pvBuffer, DWORD cjBuffer)
-         *
          * A font here is no TrueType file, but its 'cmap' table is answered:
          * a text layout that finds glyphs by reading the font's own character
          * map, rather than by GetGlyphIndices, otherwise finds none and draws
@@ -5199,7 +5007,8 @@ export function createGdiFunctions(host){
          * GDI_ERROR.
          */
         GetFontData: {
-            argBytes: 20,
+            sig: 'DWORD GetFontData(HDC hdc, DWORD dwTable, DWORD dwOffset, PVOID pvBuffer, '
+                + 'DWORD cjBuffer)',
             /** @param {number[]} args */
             handler: ([handle, tag, offset, out, size])=>{
                 const dc = dcOf(handle);
@@ -5225,13 +5034,11 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL SetTextJustification(HDC hdc, int extra, int count)
-         *
          * Kept on the DC; the extra space is not spread through the breaks
          * text is drawn with, which is reported when there is any.
          */
         SetTextJustification: {
-            argBytes: 12,
+            sig: 'BOOL SetTextJustification(HDC hdc, int extra, int count)',
             /** @param {number[]} args */
             handler: ([handle, extra, count])=>{
                 const dc = dcOf(handle);
@@ -5245,42 +5052,38 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD GetCharacterPlacementA/W(HDC hdc, LPCSTR/LPCWSTR lpString, int nCount,
-         *   int nMexExtent, LPGCP_RESULTS lpResults, DWORD dwFlags)
-         *
          * Left to right, one glyph per character, placed by its advance:
          * the arrays the results name are filled as far as they reach, and
          * the answer is the string's extent, width low and height high.
          */
         GetCharacterPlacementA: {
-            argBytes: 24,
+            sig: 'DWORD GetCharacterPlacementA/W(HDC hdc, LPCSTR/LPCWSTR lpString, int nCount, '
+                + 'int nMexExtent, LPGCP_RESULTS lpResults, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: args=>characterPlacement(args, false),
         },
         GetCharacterPlacementW: {
-            argBytes: 24,
+            sig: 'DWORD GetCharacterPlacementA/W(HDC hdc, LPCSTR/LPCWSTR lpString, int nCount, '
+                + 'int nMexExtent, LPGCP_RESULTS lpResults, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: args=>characterPlacement(args, true),
         },
 
-        /** BOOL GetCharWidth32W(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer) */
         GetCharWidth32W: {
-            argBytes: 16,
+            sig: 'BOOL GetCharWidth32W(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>
                 writeWidths(handle, first >>> 0, last >>> 0, out, 4, width=>[width], 0xffff),
         },
 
         /**
-         * BOOL GetCharABCWidthsA(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)
-         *
          * Each character's own advance, measured as GetCharWidth measures it,
          * as the black box, with no bearing either side: real bearings need
          * a rasterised glyph, and text laid out against these widths stays
          * consistent with what is drawn and with every other measurement.
          */
         GetCharABCWidthsA: {
-            argBytes: 16,
+            sig: 'BOOL GetCharABCWidthsA(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>
                 writeWidths(handle, first >>> 0, last >>> 0, out, ABC_SIZE,
@@ -5288,59 +5091,52 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL GetCharABCWidthsI(HDC hdc, UINT giFirst, UINT cgi, LPWORD pgi, LPABC pabc)
-         * BOOL GetCharWidthI(HDC hdc, UINT giFirst, UINT cgi, LPWORD pgi, LPINT piWidths)
-         *
          * The widths by glyph index -- the list given, or the run from the
          * first -- where an index is the character GetGlyphIndices named.
          */
         GetCharABCWidthsI: {
-            argBytes: 20,
+            sig: 'BOOL GetCharABCWidthsI(HDC hdc, UINT giFirst, UINT cgi, LPWORD pgi, LPABC pabc)',
             /** @param {number[]} args */
             handler: args=>glyphWidths(args, ABC_SIZE, width=>[0, width, 0]),
         },
         GetCharWidthI: {
-            argBytes: 20,
+            sig: 'BOOL GetCharWidthI(HDC hdc, UINT giFirst, UINT cgi, LPWORD pgi, LPINT piWidths)',
             /** @param {number[]} args */
             handler: args=>glyphWidths(args, 4, width=>[width]),
         },
 
         /**
-         * BOOL GetCharABCWidthsFloatA/W(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)
-         * BOOL GetCharWidthFloatA/W(HDC, UINT iFirst, UINT iLast, PFLOAT)
-         *
          * The same widths as floats; a null DC or buffer is refused.
          * GetCharWidthFloat answers a sixteenth of the width, as Windows does
          * whatever its documentation says (decisions.md A253).
          */
         GetCharABCWidthsFloatA: {
-            argBytes: 16,
+            sig: 'BOOL GetCharABCWidthsFloatA(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
                 out, ABC_SIZE, width=>[0, floatBits(width), 0], 0xff),
         },
         GetCharABCWidthsFloatW: {
-            argBytes: 16,
+            sig: 'BOOL GetCharABCWidthsFloatW(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
                 out, ABC_SIZE, width=>[0, floatBits(width), 0], 0xffff),
         },
         GetCharWidthFloatA: {
-            argBytes: 16,
+            sig: 'BOOL GetCharWidthFloatA(HDC, UINT iFirst, UINT iLast, PFLOAT)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
                 out, 4, width=>[floatBits(width / 16)], 0xff),
         },
         GetCharWidthFloatW: {
-            argBytes: 16,
+            sig: 'BOOL GetCharWidthFloatW(HDC, UINT iFirst, UINT iLast, PFLOAT)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
                 out, 4, width=>[floatBits(width / 16)], 0xffff),
         },
 
-        /** BOOL GetCharABCWidthsW(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC) */
         GetCharABCWidthsW: {
-            argBytes: 16,
+            sig: 'BOOL GetCharABCWidthsW(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>
                 writeWidths(handle, first >>> 0, last >>> 0, out, ABC_SIZE,
@@ -5348,46 +5144,44 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * DWORD GetGlyphOutlineA/W(HDC hdc, UINT uChar, UINT fuFormat, LPGLYPHMETRICS lpgm,
-         *   DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)
-         *
          * A glyph's metrics, from the same measurements text is laid out
          * with. Its outline or bitmap is the font engine's, which is not
          * reached from here: those formats are refused, and that reported.
          */
         GetGlyphOutlineA: {
-            argBytes: 28,
+            sig: 'DWORD GetGlyphOutlineA/W(HDC hdc, UINT uChar, UINT fuFormat, '
+                + 'LPGLYPHMETRICS lpgm, DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)',
             /** @param {number[]} args */
             handler: args=>glyphOutline(args, 'GetGlyphOutlineA'),
         },
         GetGlyphOutlineW: {
-            argBytes: 28,
+            sig: 'DWORD GetGlyphOutlineA/W(HDC hdc, UINT uChar, UINT fuFormat, '
+                + 'LPGLYPHMETRICS lpgm, DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)',
             /** @param {number[]} args */
             handler: args=>glyphOutline(args, 'GetGlyphOutlineW'),
         },
 
         /**
-         * DWORD GetGlyphIndicesA/W(HDC hdc, LPCSTR/LPCWSTR lpstr, int c, LPWORD pgi, DWORD fl)
-         *
          * A character's glyph is its own code within the font's range: the
          * font engine's table of glyphs is not reached from here, which is
          * reported. One outside the range is the default character, or
          * 0xffff under GGI_MARK_NONEXISTING_GLYPHS.
          */
         GetGlyphIndicesA: {
-            argBytes: 20,
+            sig: 'DWORD GetGlyphIndicesA/W(HDC hdc, LPCSTR/LPCWSTR lpstr, int c, LPWORD pgi, '
+                + 'DWORD fl)',
             /** @param {number[]} args */
             handler: args=>glyphIndices(args, false),
         },
         GetGlyphIndicesW: {
-            argBytes: 20,
+            sig: 'DWORD GetGlyphIndicesA/W(HDC hdc, LPCSTR/LPCWSTR lpstr, int c, LPWORD pgi, '
+                + 'DWORD fl)',
             /** @param {number[]} args */
             handler: args=>glyphIndices(args, true),
         },
 
-        /** BOOL GetTextMetricsA(HDC hdc, LPTEXTMETRICA lptm) */
         GetTextMetricsA: {
-            argBytes: 8,
+            sig: 'BOOL GetTextMetricsA(HDC hdc, LPTEXTMETRICA lptm)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -5401,14 +5195,12 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * int GetTextFaceA(HDC hdc, int c, LPSTR lpName)
-         *
          * With a buffer, the bytes written before the terminator, the name
          * cut to fit; with none, the size a buffer needs, terminator and all.
          * A count of zero writes nothing.
          */
         GetTextFaceA: {
-            argBytes: 12,
+            sig: 'int GetTextFaceA(HDC hdc, int c, LPSTR lpName)',
             /** @param {number[]} args */
             handler: ([handle, count, out])=>{
                 const dc = dcOf(handle);
@@ -5432,13 +5224,11 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * int GetTextFaceW(HDC hdc, int c, LPWSTR lpName)
-         *
          * As the ANSI call, but what a buffer was given counts the terminator
          * too, as Windows' wide call does.
          */
         GetTextFaceW: {
-            argBytes: 12,
+            sig: 'int GetTextFaceW(HDC hdc, int c, LPWSTR lpName)',
             /** @param {number[]} args */
             handler: ([handle, count, out])=>{
                 const dc = dcOf(handle);
@@ -5462,9 +5252,6 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL GdiRealizationInfo(HDC hdc, DWORD *info)
-         * BOOL GetFontRealizationInfo(HDC hdc, struct font_realization_info *info)
-         *
          * The font the DC draws with as realized: flags, a cache number and
          * an instance id, which GetFontFileInfo and GetFontFileData take. The
          * newer call reads its structure's size first and answers its 16- or
@@ -5473,7 +5260,7 @@ export function createGdiFunctions(host){
          * no style is simulated, the browser draws the weight and slant asked.
          */
         GdiRealizationInfo: {
-            argBytes: 8,
+            sig: 'BOOL GdiRealizationInfo(HDC hdc, DWORD *info)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const realized = realizationOf(handle);
@@ -5486,7 +5273,7 @@ export function createGdiFunctions(host){
             },
         },
         GetFontRealizationInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetFontRealizationInfo(HDC hdc, struct font_realization_info *info)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const realized = realizationOf(handle);
@@ -5507,11 +5294,6 @@ export function createGdiFunctions(host){
             },
         },
         /**
-         * BOOL GetFontFileInfo(DWORD instance_id, DWORD file_index,
-         *                      struct font_fileinfo *info, SIZE_T size, SIZE_T *needed)
-         * BOOL GetFontFileData(DWORD instance_id, DWORD file_index, UINT64 offset,
-         *                      void *buff, SIZE_T size)
-         *
          * The file a realized font came from. Faces here are drawn through the
          * browser and come from no file, so the answer is an empty one: no
          * time, no size, an empty path -- what Windows answers for a font
@@ -5519,8 +5301,8 @@ export function createGdiFunctions(host){
          * told even when the buffer is short, as Windows tells it.
          */
         GetFontFileInfo: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'BOOL GetFontFileInfo(DWORD instance_id, DWORD file_index, '
+                + 'struct font_fileinfo *info, SIZE_T size, SIZE_T *needed)',
             /** @param {number[]} args */
             handler: ([instance, index, out, size, needed])=>{
                 if (!isRealization(instance) || (index >>> 0) !== 0)
@@ -5544,8 +5326,8 @@ export function createGdiFunctions(host){
             },
         },
         GetFontFileData: {
-            argBytes: 24,
-            quadwords: [2],
+            sig: 'BOOL GetFontFileData(DWORD instance_id, DWORD file_index, UINT64 offset, '
+                + 'void *buff, SIZE_T size)',
             /** @param {number[]} args */
             handler: ([instance, index, offsetLow, offsetHigh, , size])=>{
                 if (!isRealization(instance) || (index >>> 0) !== 0
@@ -5559,13 +5341,11 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, LPSIZE psizl)
-         *
          * The count is authoritative and the string need not be terminated,
          * as with TextOut.
          */
         GetTextExtentPoint32A: {
-            argBytes: 16,
+            sig: 'BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, LPSIZE psizl)',
             /** @param {number[]} args */
             handler: ([handle, string, count, out])=>{
                 const dc = dcOf(handle);
@@ -5582,13 +5362,11 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * BOOL GetCharWidth32A(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)
-         *
          * One advance per character of the range, in the context's font.
          * GetCharWidthA is the same call under its older name.
          */
         GetCharWidth32A: {
-            argBytes: 16,
+            sig: 'BOOL GetCharWidth32A(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
             /** @param {number[]} args */
             handler: ([handle, first, last, out])=>
                 writeWidths(handle, first >>> 0, last >>> 0, out, 4, width=>[width], 0xff),

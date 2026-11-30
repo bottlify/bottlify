@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { CHKESP_CODE, createCxxFunctions, EH_PROLOG_CODE } from './cxx.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * Builds the RTTI graph a compiler emits for one class, laid out exactly as
@@ -121,7 +122,7 @@ test('raw_name is the decorated name inside the descriptor, and pops nothing', (
     const raw = table['?raw_name@type_info@@QBEPBDXZ'];
     assert.equal(memory.readCString(raw.handler([graph.types.derived]), 64), '.?AVDerived@@');
     assert.equal(raw.convention, 'thiscall');
-    assert.equal(raw.argBytes, 4);
+    assert.equal(argBytesOf(raw), 4);
 });
 
 test('_EH_prolog is code of its own, not a variable: it lies in .text, apart from the data', ()=>{

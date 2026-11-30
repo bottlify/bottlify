@@ -7,8 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { longCall } from './long-call.fixture.js';
+import { answersAddress, shapeOf } from '../../../system/signature.js';
 import {
-    answersAddress, declareAddresses, declaringOnRead, forwarded, paramsOf, pointerArg,
+    forwarded, paramsOf, pointerArg,
     pointerWidth, wholeAddress, wholeAnswer, wideOf, wideParams,
 } from './pointers.js';
 
@@ -106,59 +107,29 @@ test('an argument handed on to a routine: whole from a 64-bit caller, by its typ
 
 test('each function is declared the address arguments its signature names', ()=>{
     const handler = ()=>0;
-    const own = { argBytes: 8, handler, addresses: [1] };
-    const shared = { argBytes: 12, handler };
-    // Exported first under a name the table has none for (a Zw... alias), then its own.
-    const native = { argBytes: 8, handler };
-    /** @type {Record<string, Record<string, any>>} */
-    const libraries = {
-        'A.dll': {
-            CreateFileA: { argBytes: 28, handler },
-            Quad: { argBytes: 16, handler, quadwords: [0] },
-            Float: { argBytes: 8, handler, floats: { 1: 'f32' } },
-            ByValue: { argBytes: 24, handler, structs: { 1: 4 } },
-            Short: { argBytes: 4, handler },
-            Own: own,
-            Member: { convention: 'thiscall', argBytes: 8, handler },
-            Unlisted: { argBytes: 8, handler },
-            Data: { data: ()=>new Uint8Array(4) },
-            First: shared,
-            ZwNative: native,
-        },
-        'B.dll': { Second: shared, NtNative: native },
-    };
-    declareAddresses(libraries, {
-        CreateFileA: [0, 3], Quad: [0, 1, 2], Float: [0, 1], ByValue: [0, 2, 5], Short: [0, 1],
-        Own: [0], First: [2], Second: [0], NtNative: [1],
-    });
-    const a = libraries['A.dll'];
-    assert.deepEqual(a.CreateFileA.addresses, [0, 3]);
-    assert.deepEqual(a.Quad.addresses, [2], 'a quadword\'s halves are none');
-    assert.deepEqual(a.Float.addresses, [0], 'a float is none');
-    assert.deepEqual(a.ByValue.addresses, [0, 5], 'a structure\'s dwords are none');
-    assert.deepEqual(a.Short.addresses, [0], 'none past the arguments');
-    assert.deepEqual(own.addresses, [1], 'its own declaration stays');
-    assert.deepEqual(a.Member.addresses, [0], 'a member\'s this');
-    assert.equal(a.Unlisted.addresses, undefined);
-    assert.equal(a.Data.addresses, undefined);
-    assert.deepEqual(/** @type {any} */ (shared).addresses, [2], 'one function: its first name');
-    assert.deepEqual(/** @type {any} */ (native).addresses, [1], 'the name the table has');
-});
-
-test('a layer\'s library is declared as it is first read, and not made before', ()=>{
-    let made = 0;
-    /** @type {Record<string, Record<string, any>>} */
-    const tables = {};
-    Object.defineProperty(tables, 'GLU32.dll', { enumerable: true, get: ()=>{
-        made++;
-        return { gluPickMatrix: { argBytes: 36, quadwords: [0, 2, 4, 6], handler: ()=>0 } };
-    } });
-    /** @type {Record<string, any>} */
-    const all = {};
-    Object.defineProperties(all, declaringOnRead(tables, { gluPickMatrix: [8] }));
-    assert.equal(made, 0, 'merging makes nothing');
-    assert.deepEqual(all['GLU32.dll'].gluPickMatrix.addresses, [8]);
-    assert.deepEqual(Object.keys(all), ['GLU32.dll']);
+    const places = (/** @type {any} */ spec, /** @type {any} */ form = undefined)=>shapeOf(spec,
+        form).addresses;
+    assert.deepEqual(places({ sig: 'HANDLE CreateFileA(LPCSTR n, DWORD a, DWORD s, '
+        + 'LPSECURITY_ATTRIBUTES p, DWORD d, DWORD f, HANDLE t)', handler }), [0, 3]);
+    assert.deepEqual(places({ sig: 'int Quad(LARGE_INTEGER n, LPCSTR p, LPCSTR q)', handler }), [2,
+        3],
+    'a quadword\'s halves are none');
+    assert.deepEqual(places({ sig: 'int Float(LPCSTR p, float f)', handler }), [0],
+        'a float is none');
+    assert.deepEqual(places({ sig: 'int ByValue(LPCSTR p, GUID g, LPCSTR q)', handler }), [0, 5],
+        'a structure\'s dwords are none');
+    assert.deepEqual(places({ sig: 'int Short(LPCSTR p, LPCSTR q, LPCSTR r)', argBytes: 8,
+        handler }),
+    [0, 1], 'none past the arguments the spec says it has');
+    assert.deepEqual(places({ sig: 'int Own(LPCSTR p, LPCSTR q)', addresses: [1], handler }), [1],
+        'its own declaration stays');
+    assert.deepEqual(places({ sig: 'int Member(LPCSTR p)', handler }, { thiscall: true }), [0, 1],
+        'a member\'s this, and what the signature says after it');
+    assert.deepEqual(places({ convention: 'thiscall', argBytes: 4, handler }, { thiscall: true }),
+        [0]);
+    assert.equal(places({ argBytes: 8, handler }), undefined, 'a spec with no signature says none');
+    assert.deepEqual(places({ sig: 'int Run(WNDPROC proc, SIZE_T n)', handler }), [0],
+        'a routine of the program\'s is an address, a size is none');
 });
 
 test('a C++ function whose decorated name answers an address answers it whole past 4 GiB',
@@ -178,18 +149,20 @@ test('a C++ function whose decorated name answers an address answers it whole pa
             '??8type_info@@QBEHABV0@@Z': member(()=>-1),
             '??_Fbad_cast@@QAEXXZ': member(()=>0),
         };
-        declareAddresses({ 'msvcrt.dll': table }, {});
-        for (const name of Object.keys(table))
+        for (const [name, spec] of Object.entries(table))
         {
-            assert.equal(answersAddress(name), /** @type {any} */ (table)[name].returns === 'pointer',
-                name);
+            assert.equal(answersAddress(name), shapeOf(spec, { name }).returns === 'pointer', name);
         }
-        assert.equal(await longCall(table['??0exception@@QAE@XZ'], [self, 0]), BigInt(self),
+        /** @param {string} name */
+        const called = name=>({ ...table[/** @type {keyof typeof table} */ (name)],
+            ...shapeOf(table[/** @type {keyof typeof table} */ (name)], { thiscall: true,
+                name }) });
+        assert.equal(await longCall(called('??0exception@@QAE@XZ'), [self, 0]), BigInt(self),
             'this, whole, both ways in');
-        assert.equal(await longCall(table['?what@exception@@UEBAPEBDXZ'], [self, 0]),
+        assert.equal(await longCall(called('?what@exception@@UEBAPEBDXZ'), [self, 0]),
             BigInt(self + 8));
-        assert.equal(await longCall(table['?_query_new_handler@@YAP6AHI@ZXZ'], []), BigInt(self));
-        assert.equal(await longCall(table['??8type_info@@QBEHABV0@@Z'], [self, 0]),
+        assert.equal(await longCall(called('?_query_new_handler@@YAP6AHI@ZXZ'), []), BigInt(self));
+        assert.equal(await longCall(called('??8type_info@@QBEHABV0@@Z'), [self, 0]),
             0xffffffffffffffffn, 'an int sign-extended as ever');
         assert.equal(answersAddress('??1exception@@UAE@XZ'), false);
     });

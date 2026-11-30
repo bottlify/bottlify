@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EMR, META, emfRecords, readEmfHeader, viewOf, wmfRecords } from './emf.js';
 import { painted } from './fixtures.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const RECT = 0x1000;
 const OUT = 0x2000;
@@ -108,7 +109,7 @@ test('PlayEnhMetaFile draws the picture fitted to the rectangle it is given', ()
     assert.equal(pixel(10, 10) & 0xffffff, WHITE_PIXEL);
     assert.equal(fns.PlayEnhMetaFile.handler([dc, metafile, 0]), 0, 'no rectangle');
     assert.equal(fns.PlayEnhMetaFile.handler([dc, dc, RECT]), 0, 'no metafile');
-    assert.equal(fns.PlayEnhMetaFile.argBytes, 12);
+    assert.equal(argBytesOf(fns.PlayEnhMetaFile), 12);
 });
 
 test('SetEnhMetaFileBits takes what XP takes, and GetEnhMetaFileBits gives it back', ()=>{
@@ -147,7 +148,7 @@ test('SetEnhMetaFileBits takes what XP takes, and GetEnhMetaFileBits gives it ba
     assert.equal(fns.GetEnhMetaFilePaletteEntries.handler([metafile, 0, 0]), 0, 'no palette');
     assert.equal(fns.GetEnhMetaFilePaletteEntries.handler([0x9999, 0, 0]), 0xffffffff);
     assert.deepEqual([fns.SetEnhMetaFileBits, fns.GetEnhMetaFileBits, fns.GetEnhMetaFileHeader,
-        fns.GetEnhMetaFilePaletteEntries].map(fn=>fn.argBytes), [8, 12, 12, 12]);
+        fns.GetEnhMetaFilePaletteEntries].map(fn=>argBytesOf(fn)), [8, 12, 12, 12]);
 });
 
 test('CopyEnhMetaFile copies in memory and refuses a file', ()=>{
@@ -163,7 +164,7 @@ test('CopyEnhMetaFile copies in memory and refuses a file', ()=>{
     assert.equal(fns.CopyEnhMetaFileA.handler([copy, OUT]), 0);
     assert.equal(errors.at(-1), ERROR_NOT_SUPPORTED);
     assert.equal(fns.CopyEnhMetaFileW.handler([0x9999, 0]), 0);
-    assert.equal(fns.CopyEnhMetaFileA.argBytes, 8);
+    assert.equal(argBytesOf(fns.CopyEnhMetaFileA), 8);
 });
 
 test('GetWinMetaFileBits carries the EMF whole, and SetWinMetaFileBits gives it back', ()=>{
@@ -228,8 +229,8 @@ test('GetWinMetaFileBits carries the EMF whole, and SetWinMetaFileBits gives it 
     assert.deepEqual(bitsOf(machine, back), emf, 'exactly the EMF that went in');
     assert.equal(fns.GetWinMetaFileBits.handler([metafile, size - 1, at, MM_ANISOTROPIC, 0]),
         0, 'a buffer too small for the whole');
-    assert.equal(fns.GetWinMetaFileBits.argBytes, 20);
-    assert.equal(fns.SetWinMetaFileBits.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetWinMetaFileBits), 20);
+    assert.equal(argBytesOf(fns.SetWinMetaFileBits), 16);
 });
 
 test('SetWinMetaFileBits records a WMF of its own onto the picture\'s viewport', ()=>{
@@ -289,7 +290,7 @@ test('a Windows metafile closes blank, gives its bits, and plays', ()=>{
     assert.equal(fns.GetMetaFileBitsEx.handler([0xdeadbeef, 0, 0]), 0, 'not a metafile');
     const copy = fns.CopyMetaFileA.handler([metafile, 0]);
     assert.equal(fns.GetMetaFileBitsEx.handler([copy, 0, 0]), 24, 'a copy has the same bits');
-    assert.equal(fns.GetMetaFileBitsEx.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetMetaFileBitsEx), 12);
 });
 
 test('SetMetaFileBitsEx makes a metafile of a memory WMF\'s bytes, which plays', ()=>{
@@ -322,7 +323,7 @@ test('SetMetaFileBitsEx makes a metafile of a memory WMF\'s bytes, which plays',
     view.setUint16(at, 2, true);
     assert.equal(fns.SetMetaFileBitsEx.handler([size, at]), 0, 'a disk metafile');
     assert.equal(errors.at(-1), ERROR_INVALID_DATA);
-    assert.equal(fns.SetMetaFileBitsEx.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetMetaFileBitsEx), 8);
 });
 
 test('a call no record keeps leaves nothing, and GdiComment is kept', ()=>{

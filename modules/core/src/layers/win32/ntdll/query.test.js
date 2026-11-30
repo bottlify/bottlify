@@ -12,6 +12,7 @@ import { STATUS } from './status.js';
 import { LDR_DATA, LDR_ENTRY, PEB, TEB, createProcessBlocks } from '../kernel32/teb.js';
 import { VER, WINDOWS_VERSIONS, setCondition } from '../kernel32/versions.js';
 import { testProcessors } from '../kernel.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const TEB_AT = 0x1000;
 const PEB_AT = 0x2000;
@@ -398,9 +399,9 @@ test('the debug classes answer what the debugger records, this process\'s and a 
 test('argument sizes match what the guest compiled against', ()=>{
     const fns = createQueryFunctions(fakeHost());
 
-    assert.equal(fns.RtlGetVersion.argBytes, 4);
-    assert.equal(fns.NtQuerySystemInformation.argBytes, 16);
-    assert.equal(fns.NtQueryInformationProcess.argBytes, 20);
+    assert.equal(argBytesOf(fns.RtlGetVersion), 4);
+    assert.equal(argBytesOf(fns.NtQuerySystemInformation), 16);
+    assert.equal(argBytesOf(fns.NtQueryInformationProcess), 20);
 });
 
 test('RtlVerifyVersionInfo compares against the version the process block holds', ()=>{
@@ -446,7 +447,7 @@ test('RtlVerifyVersionInfo compares against the version the process block holds'
     assert.equal(ask(6, 3), STATUS.SUCCESS);
     assert.equal(ask(10, 1), STATUS.REVISION_MISMATCH);
     assert.equal(ask(10, 0, 0), STATUS.INVALID_PARAMETER, 'a request that names nothing');
-    assert.equal(fns.RtlVerifyVersionInfo.argBytes, 16);
+    assert.equal(argBytesOf(fns.RtlVerifyVersionInfo), 16);
 });
 
 test('NtQueryObject lists the object types whatever handle is given', ()=>{
@@ -495,7 +496,7 @@ test('NtQueryObject answers the basic class for a handle that names something', 
         handleAccess: handle=>(handle === 0x4c ? 0x00100002 : null),
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     });
-    assert.equal(fns.NtQueryObject.argBytes, 20);
+    assert.equal(argBytesOf(fns.NtQueryObject), 20);
 
     assert.equal(fns.NtQueryObject.handler([0x44, 0, BUFFER, 0x38, RETURN_LENGTH]),
         STATUS.SUCCESS);
@@ -562,7 +563,7 @@ test('a thread is not opened by id, and says so', ()=>{
     const said = [];
     const fns = /** @type {Record<string, any>} */ (createQueryFunctions({ ...fakeHost(),
         divergence: api=>said.push(api) }));
-    assert.equal(fns.NtOpenThread.argBytes, 16);
+    assert.equal(argBytesOf(fns.NtOpenThread), 16);
     assert.equal(fns.NtOpenThread.handler([0, 0, 0, 0]), STATUS.NOT_IMPLEMENTED);
     assert.deepEqual(said, ['NtOpenThread']);
 });
@@ -602,7 +603,7 @@ test('the system file cache is sized by a well-formed request, and nothing else 
     // lifting the cache's bounds sends; there is no cache here to bound.
     const host = fakeHost();
     const fns = createQueryFunctions(host);
-    assert.equal(fns.NtSetSystemInformation.argBytes, 12);
+    assert.equal(argBytesOf(fns.NtSetSystemInformation), 12);
     assert.equal(fns.NtSetSystemInformation.handler([21, BUFFER, 36]), STATUS.SUCCESS);
     assert.equal(fns.NtSetSystemInformation.handler([21, BUFFER, 32]),
         STATUS.INFO_LENGTH_MISMATCH);

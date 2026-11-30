@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import {
     createFileTimeFunctions, fileAttributes, BY_HANDLE_FILE_INFORMATION, TIME_ZONE_INFORMATION,
 } from './filetime.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('a file is archived until a program clears it, a reparse point too; a directory is not', ()=>{
     const ARCHIVE = 0x20;
@@ -273,7 +274,7 @@ test('GetFileInformationByHandleEx answers the four classes and refuses the rest
     assert.equal(errors.at(-1), 87, 'a class this build does not answer');
     assert.equal(fns.GetFileInformationByHandleEx.handler([99, 0, 0x400, 40]), 0);
     assert.equal(errors.at(-1), 6);
-    assert.equal(fns.GetFileInformationByHandleEx.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetFileInformationByHandleEx), 16);
 
     // A named pipe's end: its name below the pipe file system's root.
     assert.equal(fns.GetFileInformationByHandleEx.handler([12, 2, 0x400, 0x100]), 1);
@@ -302,7 +303,7 @@ const words = (bytes, at)=>{
 test('SystemTimeToTzSpecificLocalTime with no zone is this machine\'s, which is UTC', ()=>{
     const { fns, bytes } = setup();
     putWords(bytes, 0x100, [2026, 10, 0, 4, 13, 45, 30, 250]);
-    assert.equal(fns.SystemTimeToTzSpecificLocalTime.argBytes, 12);
+    assert.equal(argBytesOf(fns.SystemTimeToTzSpecificLocalTime), 12);
     assert.equal(fns.SystemTimeToTzSpecificLocalTime.handler([0, 0x100, 0x120]), 1);
     assert.deepEqual(words(bytes, 0x120), [2026, 10, 0, 4, 13, 45, 30, 250],
         'unchanged, the day of the week (Sunday) computed');
@@ -439,7 +440,7 @@ test('TzSpecificLocalTimeToSystemTime reads daylight off the local clock, as Win
         [south, 4, 4, 1, 0, 4], [south, 4, 4, 1, 59, 4], [south, 4, 4, 2, 0, 6],
         [south, 10, 24, 1, 0, 5], [south, 10, 24, 1, 59, 5], [south, 10, 24, 2, 0, 5],
     ];
-    assert.equal(fns.TzSpecificLocalTimeToSystemTime.argBytes, 12);
+    assert.equal(argBytesOf(fns.TzSpecificLocalTimeToSystemTime), 12);
     for (const [zone, month, day, hour, minute, expected] of cases)
     {
         putWords(bytes, 0x100, [2004, month, 0, day, hour, minute, 0, 0]);

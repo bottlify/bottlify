@@ -235,7 +235,7 @@ export const SHLWAPI_ORDINALS = Object.freeze(Object.fromEntries([
  *     library  Another library's exports, asked for when a call is made: the one
  *              that is not there is said so, and answers nothing.
  * @param {(api: string, detail: string) => void} [report]
- * @returns {Record<string, { argBytes: number, handler: (args: number[]) => any }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
  */
 export function createForwards(library, report){
     return Object.fromEntries(SHLWAPI_FORWARDS.map(([ordinal, name, home, target, words])=>[name, {

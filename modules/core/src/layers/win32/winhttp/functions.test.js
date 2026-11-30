@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createDhcpFunctions, createWinhttpFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function setup(){
     const memory = new Uint8Array(0x10000);
@@ -35,7 +36,7 @@ function setup(){
 
 test('WinHttpCheckPlatform says the platform runs WinHTTP', ()=>{
     const { fns } = setup();
-    assert.equal(fns.WinHttpCheckPlatform.argBytes, 0);
+    assert.equal(argBytesOf(fns.WinHttpCheckPlatform), 0);
     assert.equal(fns.WinHttpCheckPlatform.handler(), 1);
 });
 
@@ -143,7 +144,7 @@ test('the DHCP client answers version 2 and holds no lease to ask about', ()=>{
     assert.equal(fns.DhcpCApiInitialize.handler([4]), 0);
     assert.equal(memory[4], 2);
     assert.equal(fns.DhcpRequestParams.handler(), 1168, 'ERROR_NOT_FOUND');
-    assert.equal(fns.DhcpRequestParams.argBytes, 44);
+    assert.equal(argBytesOf(fns.DhcpRequestParams), 44);
 });
 
 test('past 4 GiB WinHTTP writes its pointer outs and URL_COMPONENTS whole', ()=>{

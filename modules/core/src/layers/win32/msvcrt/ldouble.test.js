@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { decimalToExtended, extendedBytes, extendedDigits, STRINGTOLD } from './ldouble.js';
 import { createConversionFunctions } from './convert.js';
 import { fakeMemory } from './harness.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** Ten bytes, the ones given first and zeros after. @param {number[]} bytes */
 const ten = bytes=>[...bytes, ...new Array(10 - bytes.length).fill(0)];
@@ -78,7 +79,7 @@ test('__STRINGTOLD writes the value and where the reading stopped, and leaves er
     const value = memory.allocate(10);
     const end = memory.allocate(4);
     const text = memory.put('1e0 rest');
-    assert.equal(table.__STRINGTOLD.argBytes, 16);
+    assert.equal(argBytesOf(table.__STRINGTOLD), 16);
     assert.equal(table.__STRINGTOLD.handler([value, end, text, 0]), 0);
     assert.deepEqual([...memory.bytes.subarray(value, value + 10)],
         [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);

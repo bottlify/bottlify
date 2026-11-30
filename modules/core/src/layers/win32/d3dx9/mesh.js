@@ -442,15 +442,13 @@ export function createMeshFunctions(host, buffers){
 
     return {
         /**
-         * HRESULT D3DXValidMesh(LPD3DXMESH pMeshIn, const DWORD *pAdjacency,
-         *     LPD3DXBUFFER *ppErrorsAndWarnings)
-         *
          * D3DXERR_INVALIDMESH, and what is wrong as text, for a mesh meshErrors
          * finds fault with. The bowties and back-to-back faces D3DX also
          * reports are not looked for.
          */
         D3DXValidMesh: {
-            argBytes: 12,
+            sig: 'HRESULT D3DXValidMesh(LPD3DXMESH pMeshIn, const DWORD *pAdjacency, '
+                + 'LPD3DXBUFFER *ppErrorsAndWarnings)',
             /** @param {number[]} args */
             handler: ([mesh, adjacency, out])=>{
                 if (wholeAddress(out) !== 0)
@@ -476,16 +474,14 @@ export function createMeshFunctions(host, buffers){
         },
 
         /**
-         * HRESULT D3DXCleanMesh(D3DXCLEANTYPE CleanType, LPD3DXMESH pMeshIn,
-         *     const DWORD *pAdjacencyIn, LPD3DXMESH *ppMeshOut, DWORD *pAdjacencyOut,
-         *     LPD3DXBUFFER *ppErrorsAndWarnings)
-         *
          * A mesh D3DXValidMesh passes is answered as itself, a reference added,
          * its adjacency copied out; one it fails, as it fails it. Neither
          * bowties nor back-to-back faces are looked for, so none is split.
          */
         D3DXCleanMesh: {
-            argBytes: 24,
+            sig: 'HRESULT D3DXCleanMesh(D3DXCLEANTYPE CleanType, LPD3DXMESH pMeshIn, '
+                + 'const DWORD *pAdjacencyIn, LPD3DXMESH *ppMeshOut, DWORD *pAdjacencyOut, '
+                + 'LPD3DXBUFFER *ppErrorsAndWarnings)',
             /** @param {number[]} args */
             handler: ([, mesh, adjacency, meshOut, adjacencyOut, out])=>{
                 for (const at of [meshOut, out])
@@ -526,17 +522,15 @@ export function createMeshFunctions(host, buffers){
         },
 
         /**
-         * HRESULT D3DXConvertMeshSubsetToSingleStrip(LPD3DXBASEMESH MeshIn,
-         *     DWORD AttribId, DWORD IBOptions, LPDIRECT3DINDEXBUFFER9 *ppIndexBuffer,
-         *     DWORD *pNumIndices)
-         *
          * The faces the mesh's attribute table gives the attribute, as one strip
          * (singleStrip) in a new index buffer on the mesh's device, made as the
          * IB_ options and 32BIT ask. A subset with no faces, or indices too big
          * for 16 bits, answers D3DERR_INVALIDCALL.
          */
         D3DXConvertMeshSubsetToSingleStrip: {
-            argBytes: 20,
+            sig: 'HRESULT D3DXConvertMeshSubsetToSingleStrip(LPD3DXBASEMESH MeshIn, '
+                + 'DWORD AttribId, DWORD IBOptions, LPDIRECT3DINDEXBUFFER9 *ppIndexBuffer, '
+                + 'DWORD *pNumIndices)',
             /** @param {number[]} args */
             handler: ([mesh, attribute, options, out, countOut])=>{
                 if (wholeAddress(out) !== 0)
@@ -555,15 +549,13 @@ export function createMeshFunctions(host, buffers){
         },
 
         /**
-         * HRESULT D3DXComputeNormals(LPD3DXBASEMESH pMesh, const DWORD *pAdjacency)
-         *
          * The normal of every vertex of the mesh (vertexNormals), written into
          * the vertices in place. The mesh's declaration must have a position
          * and a normal, both of three floats; with an adjacency, vertices the
          * mesh says are one point share one normal.
          */
         D3DXComputeNormals: {
-            argBytes: 8,
+            sig: 'HRESULT D3DXComputeNormals(LPD3DXBASEMESH pMesh, const DWORD *pAdjacency)',
             /** @param {number[]} args */
             handler: ([mesh, adjacency])=>{
                 if (wholeAddress(mesh) === 0 || !host.callGuest || !host.heap)
@@ -575,14 +567,12 @@ export function createMeshFunctions(host, buffers){
         },
 
         /**
-         * HRESULT D3DXComputeBoundingBox(const D3DXVECTOR3 *pFirstPosition,
-         *     DWORD NumVertices, DWORD dwStride, D3DXVECTOR3 *pMin, D3DXVECTOR3 *pMax)
-         *
          * The first position starts both corners, so no vertices at all still
          * reads one: the documentation gives no other answer for an empty run.
          */
         D3DXComputeBoundingBox: {
-            argBytes: 20,
+            sig: 'HRESULT D3DXComputeBoundingBox(const D3DXVECTOR3 *pFirstPosition, '
+                + 'DWORD NumVertices, DWORD dwStride, D3DXVECTOR3 *pMin, D3DXVECTOR3 *pMax)',
             /** @param {number[]} args */
             handler: ([first, count, stride, minOut, maxOut])=>{
                 if (wholeAddress(first) === 0 || wholeAddress(minOut) === 0
@@ -608,14 +598,12 @@ export function createMeshFunctions(host, buffers){
         },
 
         /**
-         * HRESULT D3DXComputeBoundingSphere(const D3DXVECTOR3 *pFirstPosition,
-         *     DWORD NumVertices, DWORD dwStride, D3DXVECTOR3 *pCenter, FLOAT *pRadius)
-         *
          * The centre is the mean of the positions, not the smallest enclosing
          * sphere's; the radius is the farthest position from it.
          */
         D3DXComputeBoundingSphere: {
-            argBytes: 20,
+            sig: 'HRESULT D3DXComputeBoundingSphere(const D3DXVECTOR3 *pFirstPosition, '
+                + 'DWORD NumVertices, DWORD dwStride, D3DXVECTOR3 *pCenter, FLOAT *pRadius)',
             /** @param {number[]} args */
             handler: ([first, count, stride, centerOut, radiusOut])=>{
                 if (wholeAddress(first) === 0 || wholeAddress(centerOut) === 0

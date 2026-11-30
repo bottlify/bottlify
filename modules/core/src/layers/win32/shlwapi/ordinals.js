@@ -20,6 +20,7 @@ import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { dwordBytes, u32Of } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * Each is [ordinal, name]: the number a program imports the function by.
@@ -195,7 +196,8 @@ const wordBytes = value=>Uint8Array.of(value & 0xff, (value >>> 8) & 0xff);
 
 /**
  * @param {OrdinalHost} host
- * @returns {Record<string, { argBytes: number, convention?: 'cdecl', returns?: string,
+ * @returns {Record<string, { argBytes?: number, sig?: string, convention?: 'cdecl', returns?:
+ *     string,
  *     handler: (args: number[]) => any }>}
  */
 export function createOrdinalFunctions(host){
@@ -565,14 +567,13 @@ export function createOrdinalFunctions(host){
 
     return {
         /**
-         * HRESULT ConnectToConnectionPoint(IUnknown *lpUnkSink, REFIID riid, BOOL fConnect,
-         *     IUnknown *lpUnknown, LPDWORD lpCookie, IConnectionPoint **lppCP)
-         *
          * The sink advised on, or unadvised from, the container's point for
          * the interface; the point handed back when asked for, else released.
          */
         ConnectToConnectionPoint: {
-            argBytes: 24,
+            sig: 'HRESULT ConnectToConnectionPoint(IUnknown *lpUnkSink, REFIID riid, '
+                + 'BOOL fConnect, IUnknown *lpUnknown, LPDWORD lpCookie, '
+                + 'IConnectionPoint **lppCP)',
             /** @param {number[]} args */
             handler: ([sink, riid, connect, unknown, cookie, pointOut])=>{
                 if (wholeAddress(pointOut) !== 0)
@@ -614,35 +615,27 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * HRESULT IConnectionPoint_SimpleInvoke(IConnectionPoint *iCP, DISPID dispId,
-         *                                       DISPPARAMS *dispParams)
-         */
         IConnectionPoint_SimpleInvoke: {
-            argBytes: 12,
+            sig: 'HRESULT IConnectionPoint_SimpleInvoke(IConnectionPoint *iCP, DISPID dispId, '
+                + 'DISPPARAMS *dispParams)',
             /** @param {number[]} args */
             handler: ([point, dispId, params])=>invokeSinks(point, dispId, params),
         },
 
-        /**
-         * HRESULT IConnectionPoint_InvokeWithCancel(IConnectionPoint *iCP, DISPID dispId,
-         *     DISPPARAMS *dispParams, DWORD unknown1, DWORD unknown2)
-         */
         IConnectionPoint_InvokeWithCancel: {
-            argBytes: 20,
+            sig: 'HRESULT IConnectionPoint_InvokeWithCancel(IConnectionPoint *iCP, '
+                + 'DISPID dispId, DISPPARAMS *dispParams, DWORD unknown1, DWORD unknown2)',
             /** @param {number[]} args */
             handler: ([point, dispId, params])=>invokeSinks(point, dispId, params),
         },
 
         /**
-         * HRESULT IUnknown_QueryServiceExec(IUnknown *lpUnknown, REFIID service,
-         *     const GUID *group, DWORD cmdId, DWORD cmdOpt, VARIANT *pIn, VARIANT *pOut)
-         *
          * The object's service provider asked for the service's command
          * target, and its Exec called with the rest.
          */
         IUnknown_QueryServiceExec: {
-            argBytes: 28,
+            sig: 'HRESULT IUnknown_QueryServiceExec(IUnknown *lpUnknown, REFIID service, '
+                + 'const GUID *group, DWORD cmdId, DWORD cmdOpt, VARIANT *pIn, VARIANT *pOut)',
             /** @param {number[]} args */
             handler: ([unknown, service, group, command, options, input, output])=>{
                 if (wholeAddress(unknown) === 0)
@@ -673,14 +666,12 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HRESULT IUnknown_ProfferService(IUnknown *lpUnknown, REFGUID service,
-         *                                 IServiceProvider *pService, DWORD *pCookie)
-         *
          * The service offered through the object's IProfferService, or, for
          * no service, the one the cookie names revoked and the cookie cleared.
          */
         IUnknown_ProfferService: {
-            argBytes: 16,
+            sig: 'HRESULT IUnknown_ProfferService(IUnknown *lpUnknown, REFGUID service, '
+                + 'IServiceProvider *pService, DWORD *pCookie)',
             /** @param {number[]} args */
             handler: ([unknown, service, provided, cookie])=>{
                 if (wholeAddress(unknown) === 0)
@@ -723,13 +714,11 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HRESULT IUnknown_GetClassID(IUnknown *lpUnknown, CLSID *clsid)
-         *
          * IPersist's GetClassID, or IPersistFolder's; a null object is
          * E_FAIL with CLSID_NULL written.
          */
         IUnknown_GetClassID: {
-            argBytes: 8,
+            sig: 'HRESULT IUnknown_GetClassID(IUnknown *lpUnknown, CLSID *clsid)',
             /** @param {number[]} args */
             handler: ([unknown, clsid])=>{
                 if (wholeAddress(unknown) === 0)
@@ -757,13 +746,12 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HRESULT SHPropertyBag_ReadLONG(IPropertyBag *ppb, LPCWSTR pszPropName, LPLONG pValue)
-         *
          * The bag's value asked for as VT_I4 and taken only when it is one:
          * anything else is DISP_E_BADVARTYPE, the value left alone.
          */
         SHPropertyBag_ReadLONG: {
-            argBytes: 12,
+            sig: 'HRESULT SHPropertyBag_ReadLONG(IPropertyBag *ppb, LPCWSTR pszPropName, '
+                + 'LPLONG pValue)',
             /** @param {number[]} args */
             handler: ([bag, name, value])=>{
                 if (wholeAddress(bag) === 0 || wholeAddress(name) === 0
@@ -792,13 +780,11 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HANDLE SHAllocShared(LPCVOID lpvData, DWORD dwSize, DWORD dwProcId)
-         *
          * A mapping of the size, holding the data when there is some, as a
          * handle the process named owns.
          */
         SHAllocShared: {
-            argBytes: 12,
+            sig: 'HANDLE SHAllocShared(LPCVOID lpvData, DWORD dwSize, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([data, size, process])=>{
                 const mapping = await kernel32('CreateFileMappingA',
@@ -826,10 +812,9 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /** PVOID SHLockShared(HANDLE hShared, DWORD dwProcId): a view of it here. */
+        /** A view of it here. */
         SHLockShared: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PVOID SHLockShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
                 if ((shared >>> 0) === 0)
@@ -853,21 +838,18 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /** BOOL SHUnlockShared(LPVOID lpView) */
         SHUnlockShared: {
-            argBytes: 4,
+            sig: 'BOOL SHUnlockShared(LPVOID lpView)',
             /** @param {number[]} args */
             handler: async([view])=>((await kernel32('UnmapViewOfFile', [view])) ? 1 : 0),
         },
 
         /**
-         * BOOL SHFreeShared(HANDLE hShared, DWORD dwProcId)
-         *
          * A null handle is TRUE with the last error left alone (Wine's
          * test_alloc_shared).
          */
         SHFreeShared: {
-            argBytes: 8,
+            sig: 'BOOL SHFreeShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
                 if ((shared >>> 0) === 0)
@@ -884,29 +866,29 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * HANDLE SHMapHandle(HANDLE hShared, DWORD dwSrcProcId, DWORD dwDstProcId,
-         *                    DWORD dwAccess, DWORD dwOptions)
-         */
         SHMapHandle: {
-            argBytes: 20,
+            sig: 'HANDLE SHMapHandle(HANDLE hShared, DWORD dwSrcProcId, DWORD dwDstProcId, '
+                + 'DWORD dwAccess, DWORD dwOptions)',
             /** @param {number[]} args */
             handler: async([shared, from, to, access, options])=>((shared >>> 0) === 0 ? 0
                 : (await duplicate(shared, from, to, access >>> 0, options >>> 0)) >>> 0),
         },
 
-        /** HRESULT GetAcceptLanguagesA(LPSTR pszLanguages, DWORD *pcchLanguages) */
-        GetAcceptLanguagesA: getAcceptLanguages(false),
-        GetAcceptLanguagesW: getAcceptLanguages(true),
+        GetAcceptLanguagesA: signed(
+            'HRESULT GetAcceptLanguagesA(LPSTR pszLanguages, '
+                + 'DWORD *pcchLanguages)',
+            getAcceptLanguages(false)),
+        GetAcceptLanguagesW: signed(
+            'HRESULT GetAcceptLanguagesW(LPSTR pszLanguages, '
+                + 'DWORD *pcchLanguages)',
+            getAcceptLanguages(true)),
 
         /**
-         * LONG SHSetWindowBits(HWND hwnd, INT offset, UINT mask, UINT flags)
-         *
          * The bits of the mask set to the flags' and the rest kept; the long
          * as it was, and 0 with GetWindowLong's error for no window.
          */
         SHSetWindowBits: {
-            argBytes: 16,
+            sig: 'LONG SHSetWindowBits(HWND hwnd, INT offset, UINT mask, UINT flags)',
             /** @param {number[]} args */
             handler: async([hwnd, offset, mask, flags])=>{
                 const old = (await user32('GetWindowLongA', [hwnd, offset])) >>> 0;
@@ -920,15 +902,13 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HWND SHSetParentHwnd(HWND hWnd, HWND hWndParent)
-         *
          * The window made the parent's child, or a popup of its own for no
          * parent, its style following; a window already a child of its
          * parent is answered with the parent SetParent leaves it with, the
          * other changes with NULL (Wine's test_SHSetParentHwnd).
          */
         SHSetParentHwnd: {
-            argBytes: 8,
+            sig: 'HWND SHSetParentHwnd(HWND hWnd, HWND hWndParent)',
             /** @param {number[]} args */
             handler: async([hwnd, parent])=>{
                 if ((hwnd >>> 0) === 0)
@@ -958,13 +938,9 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * int SHSearchMapInt(const int *lpKeys, const int *lpValues, int iLen, int iKey)
-         *
-         * The value beside the first key that matches, or -1.
-         */
+        /** The value beside the first key that matches, or -1. */
         SHSearchMapInt: {
-            argBytes: 16,
+            sig: 'int SHSearchMapInt(const int *lpKeys, const int *lpValues, int iLen, int iKey)',
             /** @param {number[]} args */
             handler: ([keys, values, length, key])=>{
                 if (wholeAddress(keys) === 0 || wholeAddress(values) === 0)
@@ -986,14 +962,10 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * BOOL FDSA_Initialize(DWORD block_size, DWORD inc, FDSA_info *info,
-         *                      void *mem, DWORD init_blocks)
-         *
-         * An array over the caller's block; a growth step of 0 is 1.
-         */
+        /** An array over the caller's block; a growth step of 0 is 1. */
         FDSA_Initialize: {
-            argBytes: 20,
+            sig: 'BOOL FDSA_Initialize(DWORD block_size, DWORD inc, FDSA_info *info, void *mem, '
+                + 'DWORD init_blocks)',
             /** @param {number[]} args */
             handler: ([size, inc, info, mem, blocks])=>{
                 if (wholeAddress(info) === 0)
@@ -1011,13 +983,11 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * BOOL FDSA_Destroy(FDSA_info *info)
-         *
          * FALSE when the array was one shlwapi grew into, which it frees;
          * TRUE when it is still the caller's (Wine's test_fdsa).
          */
         FDSA_Destroy: {
-            argBytes: 4,
+            sig: 'BOOL FDSA_Destroy(FDSA_info *info)',
             /** @param {number[]} args */
             handler: async([info])=>{
                 const state = fdsa(info);
@@ -1031,14 +1001,12 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * DWORD FDSA_InsertItem(FDSA_info *info, DWORD where, const void *block)
-         *
          * The item put at `where`, the end for anything past it, the array
          * grown by the step into a block of shlwapi's own when it is full;
          * the place it went.
          */
         FDSA_InsertItem: {
-            argBytes: 12,
+            sig: 'DWORD FDSA_InsertItem(FDSA_info *info, DWORD where, const void *block)',
             /** @param {number[]} args */
             handler: async([info, where, block])=>{
                 const state = fdsa(info);
@@ -1073,9 +1041,9 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /** BOOL FDSA_DeleteItem(FDSA_info *info, DWORD where): FALSE past the last item. */
+        /** FALSE past the last item. */
         FDSA_DeleteItem: {
-            argBytes: 8,
+            sig: 'BOOL FDSA_DeleteItem(FDSA_info *info, DWORD where)',
             /** @param {number[]} args */
             handler: ([info, where])=>{
                 const state = fdsa(info);
@@ -1093,15 +1061,13 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HWND SHCreateWorkerWindowA(WNDPROC wndProc, HWND hWndParent, DWORD dwExStyle,
-         *                            DWORD dwStyle, HMENU hMenu, LONG_PTR wnd_extra)
-         *
          * A window of the "WorkerA" class shlwapi registers once, one pointer
          * of extra bytes holding `wnd_extra`, and the window procedure the
          * caller gives in place of DefWindowProc's.
          */
         SHCreateWorkerWindowA: {
-            argBytes: 24,
+            sig: 'HWND SHCreateWorkerWindowA(WNDPROC wndProc, HWND hWndParent, DWORD dwExStyle, '
+                + 'DWORD dwStyle, HMENU hMenu, LONG_PTR wnd_extra)',
             /** @param {number[]} args */
             handler: ([procedure, parent, exStyle, style, menu, extra])=>
                 scratch(64, async at=>{
@@ -1145,9 +1111,8 @@ export function createOrdinalFunctions(host){
                 }),
         },
 
-        /** BOOL GUIDFromStringA(LPCSTR idstr, CLSID *id) */
         GUIDFromStringA: {
-            argBytes: 8,
+            sig: 'BOOL GUIDFromStringA(LPCSTR idstr, CLSID *id)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
                 const bytes = wholeAddress(text) === 0 ? null
@@ -1161,9 +1126,8 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /** BOOL GUIDFromStringW(LPCWSTR idstr, CLSID *id) */
         GUIDFromStringW: {
-            argBytes: 8,
+            sig: 'BOOL GUIDFromStringW(LPCWSTR idstr, CLSID *id)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
                 const bytes = wholeAddress(text) === 0 ? null
@@ -1178,15 +1142,14 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HRESULT WINAPIV SHPackDispParams(DISPPARAMS *params, VARIANTARG *args,
-         *                                  UINT cnt, ...)
-         *
          * The variadic pairs of type and value put in the variants last
          * first, as IDispatch::Invoke takes them; an empty type is a 4-byte
          * integer, which is how Windows packs one (Wine's
          * test_SHPackDispParams).
          */
         SHPackDispParams: {
+            sig: 'HRESULT WINAPIV SHPackDispParams(DISPPARAMS *params, VARIANTARG *args, '
+                + 'UINT cnt, ...)',
             convention: 'cdecl',
             argBytes: 12 + PACK_MOST * 12,
             /** @param {number[]} args */
@@ -1219,15 +1182,13 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * DWORD SHGetIniStringW(LPCWSTR appName, LPCWSTR keyName, LPWSTR out,
-         *                       DWORD outLen, LPCWSTR filename)
-         *
          * GetPrivateProfileString with an empty default; the length of the
          * first string it gave (Wine's test_SHGetIniString: the key list of
          * a section is counted to its first key).
          */
         SHGetIniStringW: {
-            argBytes: 20,
+            sig: 'DWORD SHGetIniStringW(LPCWSTR appName, LPCWSTR keyName, LPWSTR out, '
+                + 'DWORD outLen, LPCWSTR filename)',
             /** @param {number[]} args */
             handler: ([app, key, out, room, file])=>{
                 if ((room >>> 0) === 0 || wholeAddress(out) === 0)
@@ -1241,29 +1202,29 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * BOOL SHSetIniStringW(LPCWSTR appName, LPCWSTR keyName, LPCWSTR str,
-         *                      LPCWSTR filename)
-         */
         SHSetIniStringW: {
-            argBytes: 16,
+            sig: 'BOOL SHSetIniStringW(LPCWSTR appName, LPCWSTR keyName, LPCWSTR str, '
+                + 'LPCWSTR filename)',
             /** @param {number[]} args */
             handler: async([app, key, value, file])=>
                 ((await kernel32('WritePrivateProfileStringW', [app, key, value, file])) ? 1 : 0),
         },
 
-        /** INT SHFormatDateTimeA(const FILETIME *, DWORD *flags, LPSTR buf, UINT size) */
-        SHFormatDateTimeA: shFormatDateTime(false),
-        SHFormatDateTimeW: shFormatDateTime(true),
+        SHFormatDateTimeA: signed(
+            'INT SHFormatDateTimeA(const FILETIME *, DWORD *flags, '
+                + 'LPSTR buf, UINT size)',
+            shFormatDateTime(false)),
+        SHFormatDateTimeW: signed(
+            'INT SHFormatDateTimeW(const FILETIME *, DWORD *flags, '
+                + 'LPSTR buf, UINT size)',
+            shFormatDateTime(true)),
 
         /**
-         * DWORD SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)
-         *
          * The bits named by the values under the object's key in the shell's
          * compatibility list; 0 for an object with none, and for no CLSID.
          */
         SHGetObjectCompatFlags: {
-            argBytes: 8,
+            sig: 'DWORD SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)',
             /** @param {number[]} args */
             handler: async([, clsid])=>{
                 if (wholeAddress(clsid) === 0)
@@ -1301,24 +1262,19 @@ export function createOrdinalFunctions(host){
         },
 
         /**
-         * HKEY SHGetShellKey(DWORD flags, LPCWSTR sub_key, BOOL create)
-         *
          * The key the flags name under HKCU or HKLM, a subkey of it when one
          * is named, created when asked; NULL for no root (Vista on).
          */
         SHGetShellKey: {
-            argBytes: 12,
+            sig: 'HKEY SHGetShellKey(DWORD flags, LPCWSTR sub_key, BOOL create)',
             /** @param {number[]} args */
             handler: async([flags, subKey, create])=>(await shellKey(flags, subKey, create !== 0))
                 >>> 0,
         },
 
-        /**
-         * HRESULT SKGetValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value, DWORD *type,
-         *                     void *data, DWORD *count)
-         */
         SKGetValueW: {
-            argBytes: 24,
+            sig: 'HRESULT SKGetValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value, DWORD *type, '
+                + 'void *data, DWORD *count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, data, count])=>{
                 const key = await shellKey(flags, subKey, false);
@@ -1333,12 +1289,9 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * HRESULT SKSetValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value, DWORD type,
-         *                     void *data, DWORD count)
-         */
         SKSetValueW: {
-            argBytes: 24,
+            sig: 'HRESULT SKSetValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value, DWORD type, '
+                + 'void *data, DWORD count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, data, count])=>{
                 const key = await shellKey(flags, subKey, true);
@@ -1352,9 +1305,8 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /** HRESULT SKDeleteValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value) */
         SKDeleteValueW: {
-            argBytes: 12,
+            sig: 'HRESULT SKDeleteValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value])=>{
                 const key = await shellKey(flags, subKey, false);
@@ -1368,14 +1320,10 @@ export function createOrdinalFunctions(host){
             },
         },
 
-        /**
-         * HRESULT SKAllocValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value, DWORD *type,
-         *                       void **data, DWORD *count)
-         *
-         * The value in a block of LocalAlloc's the caller frees.
-         */
+        /** The value in a block of LocalAlloc's the caller frees. */
         SKAllocValueW: {
-            argBytes: 24,
+            sig: 'HRESULT SKAllocValueW(DWORD flags, LPCWSTR subkey, LPCWSTR value, DWORD *type, '
+                + 'void **data, DWORD *count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, dataOut, count])=>{
                 if (wholeAddress(dataOut) === 0)

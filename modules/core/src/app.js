@@ -58,8 +58,6 @@ import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/stor
 import { openAccount } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
-import { declaringOnRead } from './layers/win32/common/pointers.js';
-import { POINTER_ARGUMENTS } from './layers/win32/common/pointer-arguments.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
@@ -2452,9 +2450,7 @@ async function buildApp(options){
     // concerned: it imports Direct3DCreate8 exactly as it imports CreateFileA,
     // and nothing about how they are reached should differ.
     // Merged name by name as each layer keeps it: win32's are made when first
-    // read, and a spread would make them all. The other layers' are declared
-    // their address arguments by the signature table as they are made, as
-    // win32 declares its own: a 64-bit caller's past 4 GiB reaches them whole.
+    // read, and a spread would make them all.
     /** @type {Record<string, Record<string, any>>} */
     const allLibraries = {};
     Object.defineProperties(allLibraries, Object.getOwnPropertyDescriptors(win32.libraries()));
@@ -2462,7 +2458,7 @@ async function buildApp(options){
         audio.libraries?.() ?? {}, input.libraries?.() ?? {},
         core.api('media').libraries?.() ?? {}])
     {
-        Object.defineProperties(allLibraries, declaringOnRead(tables, POINTER_ARGUMENTS));
+        Object.defineProperties(allLibraries, Object.getOwnPropertyDescriptors(tables));
     }
     /**
      * The names answered from this engine's table even beside a file the

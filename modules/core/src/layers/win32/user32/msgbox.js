@@ -467,58 +467,44 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
     };
 
     return {
-        /**
-         * int MessageBoxIndirectA(const MSGBOXPARAMSA *lpmbp)
-         * int MessageBoxIndirectW(const MSGBOXPARAMSW *lpmbp)
-         */
         MessageBoxIndirectA: {
-            argBytes: 4,
+            sig: 'int MessageBoxIndirectA(const MSGBOXPARAMSA *lpmbp)',
             /** @param {number[]} args */
             handler: ([params])=>indirect(params, false),
         },
         MessageBoxIndirectW: {
-            argBytes: 4,
+            sig: 'int MessageBoxIndirectW(const MSGBOXPARAMSW *lpmbp)',
             /** @param {number[]} args */
             handler: ([params])=>indirect(params, true),
         },
 
-        /**
-         * int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType)
-         *
-         * Modal: the identifier of the button pressed, and not before.
-         */
+        /** Modal: the identifier of the button pressed, and not before. */
         MessageBoxA: {
-            argBytes: 16,
+            sig: 'int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
                 messageBox(owner, textAt(text, false), captionAt(caption, false), type >>> 0,
                     false),
         },
 
-        /** int MessageBoxW(HWND, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType) */
         MessageBoxW: {
-            argBytes: 16,
+            sig: 'int MessageBoxW(HWND, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
                 messageBox(owner, textAt(text, true), captionAt(caption, true), type >>> 0, true),
         },
 
-        /**
-         * int MessageBoxExA(HWND, LPCSTR, LPCSTR, UINT uType, WORD wLanguageId)
-         *
-         * The labels are the system's whatever language is asked for.
-         */
+        /** The labels are the system's whatever language is asked for. */
         MessageBoxExA: {
-            argBytes: 20,
+            sig: 'int MessageBoxExA(HWND, LPCSTR, LPCSTR, UINT uType, WORD wLanguageId)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
                 messageBox(owner, textAt(text, false), captionAt(caption, false), type >>> 0,
                     false),
         },
 
-        /** int MessageBoxExW(HWND, LPCWSTR, LPCWSTR, UINT uType, WORD wLanguageId) */
         MessageBoxExW: {
-            argBytes: 20,
+            sig: 'int MessageBoxExW(HWND, LPCWSTR, LPCWSTR, UINT uType, WORD wLanguageId)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
                 messageBox(owner, textAt(text, true), captionAt(caption, true), type >>> 0, true),

@@ -64,6 +64,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { signed as signedSpec } from '../../../system/signature.js';
 
 /** The prefix, in bytes, and where the caller's pointer sits relative to it. */
 const PREFIX_BYTES = 4;
@@ -668,11 +669,12 @@ export function createAutomationFunctions(host){
      */
     const settle = (owed, thread, hr)=>{
         // The object, its vtable slot and the arguments after it.
-        const calls = /** @type {[number, number, number[]][]} */ ([...owed.addRef.map(object=>[object, 1, []]),
-            ...owed.recordCopy.map(([info, from, to])=>[info, RECORDINFO_RECORDCLEAR + 1,
-                [from, to]]),
-            ...owed.recordClear.map(([info, record])=>[info, RECORDINFO_RECORDCLEAR, [record]]),
-            ...owed.release.map(object=>[object, 2, []])]);
+        const calls = /** @type {[number, number,
+            number[]][]} */ ([...owed.addRef.map(object=>[object, 1, []]),
+                ...owed.recordCopy.map(([info, from, to])=>[info, RECORDINFO_RECORDCLEAR + 1,
+                    [from, to]]),
+                ...owed.recordClear.map(([info, record])=>[info, RECORDINFO_RECORDCLEAR, [record]]),
+                ...owed.release.map(object=>[object, 2, []])]);
         if (calls.length === 0)
         {
             return hr;
@@ -2474,7 +2476,7 @@ export function createAutomationFunctions(host){
      * one VariantChangeType makes. A date from a string is read as a date,
      * by VarDateFromStr below.
      *
-     * @type {Record<string, { argBytes: number, addresses?: number[],
+     * @type {Record<string, { argBytes?: number, sig?: string, addresses?: number[],
      *     handler: (args: number[]) => number | Promise<number> }>}
      */
     const conversions = {};
@@ -2812,10 +2814,8 @@ export function createAutomationFunctions(host){
         VarDecCmp: exactComparison(VT_DECIMAL, [DEC, DEC]),
         VarDecCmpR8: exactComparison(VT_DECIMAL, [DEC, R8]),
 
-        /** HRESULT VarR8Round(double dblIn, int nDig, double *pDblOut) */
         VarR8Round: {
-            argBytes: 16,
-            floats: { 0: 'f64' },
+            sig: 'HRESULT VarR8Round(double dblIn, int nDig, double *pDblOut)',
             /** @param {number[]} args */
             handler: ([low, high, places, out])=>{
                 if ((places | 0) < 0 || wholeAddress(out) === 0)
@@ -2977,9 +2977,8 @@ export function createAutomationFunctions(host){
     };
 
     Object.assign(conversions, {
-        /** HRESULT SafeArrayAllocDescriptor(UINT cDims, SAFEARRAY **ppsaOut) */
         SafeArrayAllocDescriptor: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayAllocDescriptor(UINT cDims, SAFEARRAY **ppsaOut)',
             /** @param {number[]} args */
             handler: ([cDims, out])=>{
                 const dims = wholeAddress(cDims);
@@ -2998,13 +2997,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayAllocDescriptorEx(VARTYPE vt, UINT cDims, SAFEARRAY **ppsaOut)
-         *
          * As SafeArrayAllocDescriptor, with the type's features and element
          * size recorded; a type no array holds is described with no size.
          */
         SafeArrayAllocDescriptorEx: {
-            argBytes: 12,
+            sig: 'HRESULT SafeArrayAllocDescriptorEx(VARTYPE vt, UINT cDims, SAFEARRAY **ppsaOut)',
             /** @param {number[]} args */
             handler: ([vt, cDims, out])=>{
                 const dims = wholeAddress(cDims);
@@ -3027,16 +3024,14 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT SafeArrayAllocData(SAFEARRAY *psa) */
         SafeArrayAllocData: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayAllocData(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>allocateData(wholeAddress(psa)),
         },
 
-        /** HRESULT SafeArrayDestroyData(SAFEARRAY *psa) */
         SafeArrayDestroyData: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayDestroyData(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
                 const thread = host.callerThread?.();
@@ -3046,9 +3041,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT SafeArrayDestroyDescriptor(SAFEARRAY *psa) */
         SafeArrayDestroyDescriptor: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayDestroyDescriptor(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
                 if (wholeAddress(psa) === 0)
@@ -3062,47 +3056,35 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /**
-         * SAFEARRAY *SafeArrayCreateEx(VARTYPE vt, UINT cDims, SAFEARRAYBOUND *rgsabound,
-         *                              void *pvExtra)
-         */
         SafeArrayCreateEx: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'SAFEARRAY *SafeArrayCreateEx(VARTYPE vt, UINT cDims, '
+                + 'SAFEARRAYBOUND *rgsabound, void *pvExtra)',
             /** @param {number[]} args */
             handler: ([vt, cDims, rgsabound, extra])=>createArray(vt & 0xffff, cDims >>> 0,
                 wholeAddress(rgsabound), wholeAddress(extra)),
         },
 
-        /** SAFEARRAY *SafeArrayCreateVector(VARTYPE vt, LONG lLbound, ULONG cElements) */
         SafeArrayCreateVector: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'SAFEARRAY *SafeArrayCreateVector(VARTYPE vt, LONG lLbound, ULONG cElements)',
             /** @param {number[]} args */
             handler: ([vt, lower, elements])=>createArray(vt & 0xffff, 1, 0, 0,
                 { lower: lower | 0, elements: elements >>> 0 }),
         },
 
-        /**
-         * SAFEARRAY *SafeArrayCreateVectorEx(VARTYPE vt, LONG lLbound, ULONG cElements,
-         *                                    void *pvExtra)
-         */
         SafeArrayCreateVectorEx: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'SAFEARRAY *SafeArrayCreateVectorEx(VARTYPE vt, LONG lLbound, ULONG cElements, '
+                + 'void *pvExtra)',
             /** @param {number[]} args */
             handler: ([vt, lower, elements, extra])=>createArray(vt & 0xffff, 1, 0,
                 wholeAddress(extra), { lower: lower | 0, elements: elements >>> 0 }),
         },
 
         /**
-         * HRESULT SafeArrayCopyData(SAFEARRAY *psaSource, SAFEARRAY *psaTarget)
-         *
          * Into an array of the same shape: what the target held is emptied,
          * then each element copied as SafeArrayCopy copies it.
          */
         SafeArrayCopyData: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayCopyData(SAFEARRAY *psaSource, SAFEARRAY *psaTarget)',
             /** @param {number[]} args */
             handler: ([psaSource, psaTarget])=>{
                 const source = safeArrayAt(wholeAddress(psaSource));
@@ -3123,9 +3105,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT SafeArrayGetIID(SAFEARRAY *psa, GUID *pguid) */
         SafeArrayGetIID: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayGetIID(SAFEARRAY *psa, GUID *pguid)',
             /** @param {number[]} args */
             handler: ([psa, guid])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -3138,9 +3119,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT SafeArraySetIID(SAFEARRAY *psa, REFGUID guid) */
         SafeArraySetIID: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArraySetIID(SAFEARRAY *psa, REFGUID guid)',
             /** @param {number[]} args */
             handler: ([psa, guid])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -3154,13 +3134,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayGetVartype(SAFEARRAY *psa, VARTYPE *pvt)
-         *
          * The VARTYPE the prefix keeps, VT_RECORD for a record array, or the
          * one its features name; E_INVALIDARG when none says.
          */
         SafeArrayGetVartype: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayGetVartype(SAFEARRAY *psa, VARTYPE *pvt)',
             /** @param {number[]} args */
             handler: ([psa, pvt])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -3187,9 +3165,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT SafeArraySetRecordInfo(SAFEARRAY *psa, IRecordInfo *prinfo) */
         SafeArraySetRecordInfo: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArraySetRecordInfo(SAFEARRAY *psa, IRecordInfo *prinfo)',
             /** @param {number[]} args */
             handler: ([psa, info])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -3205,9 +3182,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT SafeArrayGetRecordInfo(SAFEARRAY *psa, IRecordInfo **prinfo) */
         SafeArrayGetRecordInfo: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayGetRecordInfo(SAFEARRAY *psa, IRecordInfo **prinfo)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -3311,12 +3287,9 @@ export function createAutomationFunctions(host){
     const TOKEN_HEADER = 4;
 
     Object.assign(conversions, {
-        /**
-         * HRESULT VarFormat(LPVARIANT pVarIn, LPOLESTR lpszFormat, int nFirstDay,
-         *                   int nFirstWeek, ULONG dwFlags, BSTR *pbstrOut)
-         */
         VarFormat: {
-            argBytes: 24,
+            sig: 'HRESULT VarFormat(LPVARIANT pVarIn, LPOLESTR lpszFormat, int nFirstDay, '
+                + 'int nFirstWeek, ULONG dwFlags, BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([pin, format, firstDay, firstWeek, , out])=>{
                 if (wholeAddress(pin) === 0 || wholeAddress(out) === 0 || (firstDay | 0) < 0
@@ -3343,12 +3316,9 @@ export function createAutomationFunctions(host){
             args[1] | 0, args[2] | 0, args[3] | 0, args[4] | 0,
             { prefix: '$', parensByDefault: true })),
 
-        /**
-         * HRESULT VarFormatDateTime(LPVARIANT pVarIn, int iNamedFormat, ULONG dwFlags,
-         *                           BSTR *pbstrOut)
-         */
         VarFormatDateTime: {
-            argBytes: 16,
+            sig: 'HRESULT VarFormatDateTime(LPVARIANT pVarIn, int iNamedFormat, ULONG dwFlags, '
+                + 'BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([pin, named, , out])=>{
                 if (wholeAddress(pin) === 0 || wholeAddress(out) === 0)
@@ -3377,14 +3347,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarWeekdayName(int iWeekday, int fAbbrev, int iFirstDay,
-         *                        ULONG dwFlags, BSTR *pbstrOut)
-         *
          * The day iWeekday counts to from iFirstDay, 1 for Sunday, 0 for the
          * locale's first day -- Sunday in English.
          */
         VarWeekdayName: {
-            argBytes: 20,
+            sig: 'HRESULT VarWeekdayName(int iWeekday, int fAbbrev, int iFirstDay, '
+                + 'ULONG dwFlags, BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([weekday, abbreviated, firstDay, , out])=>{
                 if (wholeAddress(out) === 0 || (weekday | 0) < 1 || (weekday | 0) > 7
@@ -3398,9 +3366,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT VarMonthName(int iMonth, int fAbbrev, ULONG dwFlags, BSTR *pbstrOut) */
         VarMonthName: {
-            argBytes: 16,
+            sig: 'HRESULT VarMonthName(int iMonth, int fAbbrev, ULONG dwFlags, BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([month, abbreviated, , out])=>(wholeAddress(out) === 0 || (month | 0) < 1
                 || (month | 0) > 12 ? E_INVALIDARG
@@ -3409,14 +3376,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT GetAltMonthNames(LCID lcid, LPOLESTR **str)
-         *
          * The genitive month names a language writes a date with, where it
          * has them -- Russian and Polish -- and Arabic's transliterated
          * ones; English has none, and gets NULL, as Windows answers for it.
          */
         GetAltMonthNames: {
-            argBytes: 8,
+            sig: 'HRESULT GetAltMonthNames(LCID lcid, LPOLESTR **str)',
             /** @param {number[]} args */
             handler: ([lcid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -3450,14 +3415,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarTokenizeFormatString(LPOLESTR lpszFormat, LPBYTE rgbTok, int cbTok,
-         *     int iFirstDay, int iFirstWeek, LCID lcid, int *pcbActual)
-         *
          * The tokens are VarFormatFromTokens' own to read: the format kept
          * whole, behind its length and the first day it was given.
          */
         VarTokenizeFormatString: {
-            argBytes: 28,
+            sig: 'HRESULT VarTokenizeFormatString(LPOLESTR lpszFormat, LPBYTE rgbTok, int cbTok, '
+                + 'int iFirstDay, int iFirstWeek, LCID lcid, int *pcbActual)',
             /** @param {number[]} args */
             handler: ([format, tokens, room, firstDay, , , actual])=>{
                 if (wholeAddress(tokens) === 0 || (room | 0) < TOKEN_HEADER)
@@ -3484,12 +3447,9 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /**
-         * HRESULT VarFormatFromTokens(LPVARIANT pVarIn, LPOLESTR lpszFormat,
-         *     LPBYTE pbTokCur, ULONG dwFlags, BSTR *pbstrOut, LCID lcid)
-         */
         VarFormatFromTokens: {
-            argBytes: 24,
+            sig: 'HRESULT VarFormatFromTokens(LPVARIANT pVarIn, LPOLESTR lpszFormat, '
+                + 'LPBYTE pbTokCur, ULONG dwFlags, BSTR *pbstrOut, LCID lcid)',
             /** @param {number[]} args */
             handler: ([pin, , tokens, , out, lcid])=>{
                 if (wholeAddress(pin) === 0 || wholeAddress(tokens) === 0
@@ -3512,10 +3472,8 @@ export function createAutomationFunctions(host){
     const table = {
         ...conversions,
 
-        /** BSTR SysAllocString(const OLECHAR *psz) */
         SysAllocString: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'BSTR SysAllocString(const OLECHAR *psz)',
             /** @param {number[]} args */
             handler: ([psz])=>{
                 const source = wholeAddress(psz);
@@ -3529,24 +3487,19 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** BSTR SysAllocStringLen(const OLECHAR *strIn, UINT ui) */
         SysAllocStringLen: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'BSTR SysAllocStringLen(const OLECHAR *strIn, UINT ui)',
             /** @param {number[]} args */
             handler: ([strIn, ui])=>allocateFrom(wholeAddress(strIn), ui >>> 0),
         },
 
         /**
-         * BSTR SysAllocStringByteLen(LPCSTR psz, UINT len)
-         *
          * The one entry point whose length is bytes rather than characters:
          * it is how ANSI text and raw bytes are carried in a BSTR, so nothing
          * here interprets what it copies.
          */
         SysAllocStringByteLen: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'BSTR SysAllocStringByteLen(LPCSTR psz, UINT len)',
             /** @param {number[]} args */
             handler: ([psz, len])=>{
                 const source = wholeAddress(psz);
@@ -3564,9 +3517,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** INT SysReAllocString(BSTR *pbstr, const OLECHAR *psz) */
         SysReAllocString: {
-            argBytes: 8,
+            sig: 'INT SysReAllocString(BSTR *pbstr, const OLECHAR *psz)',
             /** @param {number[]} args */
             handler: ([pbstr, psz])=>{
                 const slot = wholeAddress(pbstr);
@@ -3588,9 +3540,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** INT SysReAllocStringLen(BSTR *pbstr, const OLECHAR *psz, UINT len) */
         SysReAllocStringLen: {
-            argBytes: 12,
+            sig: 'INT SysReAllocStringLen(BSTR *pbstr, const OLECHAR *psz, UINT len)',
             /** @param {number[]} args */
             handler: ([pbstr, psz, len])=>{
                 const slot = wholeAddress(pbstr);
@@ -3632,9 +3583,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** void SysFreeString(BSTR bstrString) */
         SysFreeString: {
-            argBytes: 4,
+            sig: 'void SysFreeString(BSTR bstrString)',
             /** @param {number[]} args */
             handler: ([bstr])=>{
                 // Documented as a no-op for NULL, so wrappers pass it on.
@@ -3643,28 +3593,26 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** UINT SysStringLen(BSTR pbstr) — in characters */
+        /** In characters */
         SysStringLen: {
-            argBytes: 4,
+            sig: 'UINT SysStringLen(BSTR pbstr)',
             /** @param {number[]} args */
             handler: ([bstr])=>byteLengthOf(wholeAddress(bstr)) >>> 1,
         },
 
-        /** UINT SysStringByteLen(BSTR bstr) — in bytes */
+        /** In bytes */
         SysStringByteLen: {
-            argBytes: 4,
+            sig: 'UINT SysStringByteLen(BSTR bstr)',
             /** @param {number[]} args */
             handler: ([bstr])=>byteLengthOf(wholeAddress(bstr)),
         },
 
         /**
-         * HRESULT VarBstrCat(BSTR bstrLeft, BSTR bstrRight, BSTR *pbstrResult)
-         *
          * A NULL operand is the empty string. The lengths are added in bytes,
          * so an odd-length byte string stays as long as it was.
          */
         VarBstrCat: {
-            argBytes: 12,
+            sig: 'HRESULT VarBstrCat(BSTR bstrLeft, BSTR bstrRight, BSTR *pbstrResult)',
             /** @param {number[]} args */
             handler: ([left, right, result])=>{
                 if (wholeAddress(result) === 0)
@@ -3693,15 +3641,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarBstrCmp(BSTR bstrLeft, BSTR bstrRight, LCID lcid, ULONG dwFlags)
-         *
          * VARCMP_LT, VARCMP_EQ or VARCMP_GT. A NULL or empty string is less
          * than any other and equal to another such. With no locale the strings
          * are compared as bytes, a shorter one before a longer one it begins;
          * with one, as CompareString compares text under the flags.
          */
         VarBstrCmp: {
-            argBytes: 16,
+            sig: 'HRESULT VarBstrCmp(BSTR bstrLeft, BSTR bstrRight, LCID lcid, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([left, right, lcid, flags])=>{
                 const leftBytes = byteLengthOf(wholeAddress(left));
@@ -3737,15 +3683,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * ULONG BSTR_UserSize(ULONG *pFlags, ULONG StartingSize, BSTR *pBstr)
-         *
          * A BSTR on the wire is MS-OAUT's FLAGGED_WORD_BLOB as NDR lays a
          * conformant structure down, from a four-byte boundary: the element
          * count, the byte count, the element count again, then the elements --
          * an odd byte count rounded up to whole characters.
          */
         BSTR_UserSize: {
-            argBytes: 12,
+            sig: 'ULONG BSTR_UserSize(ULONG *pFlags, ULONG StartingSize, BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, start, pbstr])=>{
                 const units = (byteLengthOf(guest.ptr(wholeAddress(pbstr))) + 1) >>> 1;
@@ -3754,15 +3698,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * unsigned char *BSTR_UserMarshal(ULONG *pFlags, unsigned char *pBuffer,
-         *   BSTR *pBstr)
-         *
          * A NULL BSTR goes as no elements and a byte count of all ones, which
          * is how the other side tells it from an empty one.
          */
         BSTR_UserMarshal: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'unsigned char *BSTR_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
+                + 'BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, buffer, pbstr])=>{
                 const from = wholeAddress(buffer);
@@ -3784,15 +3725,10 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /**
-         * unsigned char *BSTR_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer,
-         *   BSTR *pBstr)
-         *
-         * The string the slot held is freed and a new one made from the wire.
-         */
+        /** The string the slot held is freed and a new one made from the wire. */
         BSTR_UserUnmarshal: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'unsigned char *BSTR_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, '
+                + 'BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, buffer, pbstr])=>{
                 const at = Math.ceil(wholeAddress(buffer) / 4) * 4;
@@ -3806,9 +3742,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** void BSTR_UserFree(ULONG *pFlags, BSTR *pBstr) */
         BSTR_UserFree: {
-            argBytes: 8,
+            sig: 'void BSTR_UserFree(ULONG *pFlags, BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, pbstr])=>{
                 const slot = wholeAddress(pbstr);
@@ -3818,25 +3753,28 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** ULONG VARIANT_UserSize(ULONG *pFlags, ULONG StartingSize, VARIANT *pVar) */
-        VARIANT_UserSize: noWireForm('VARIANT_UserSize', ([, start])=>start >>> 0),
+        VARIANT_UserSize: signedSpec(
+            'ULONG VARIANT_UserSize(ULONG *pFlags, ULONG StartingSize, '
+                + 'VARIANT *pVar)',
+            noWireForm('VARIANT_UserSize', ([, start])=>start >>> 0)),
 
-        /** unsigned char *VARIANT_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, VARIANT *pVar) */
         VARIANT_UserMarshal: {
+            sig: 'unsigned char * VARIANT_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
+                + 'VARIANT *pVar)',
             ...noWireForm('VARIANT_UserMarshal', ([, buffer])=>wholeAddress(buffer)),
-            returns: 'pointer',
         },
 
-        /** unsigned char *VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, VARIANT *pVar) */
-        VARIANT_UserUnmarshal: { ...noWireForm('VARIANT_UserUnmarshal', ([, buffer, pvar])=>{
+        VARIANT_UserUnmarshal: { sig: 'unsigned char * VARIANT_UserUnmarshal(ULONG *pFlags, '
+                                     + 'unsigned char *pBuffer, VARIANT *pVar)',
+        ...noWireForm('VARIANT_UserUnmarshal', ([, buffer, pvar])=>{
             const owed = nothingOwed();
             clear(wholeAddress(pvar), owed);
             return settle(owed, host.callerThread?.(), wholeAddress(buffer));
-        }), returns: 'pointer' },
+        }) },
 
-        /** void VARIANT_UserFree(ULONG *pFlags, VARIANT *pVar) -- its contents, as VariantClear */
+        /** Its contents, as VariantClear */
         VARIANT_UserFree: {
-            argBytes: 8,
+            sig: 'void VARIANT_UserFree(ULONG *pFlags, VARIANT *pVar)',
             /** @param {number[]} args */
             handler: ([, pvar])=>{
                 const owed = nothingOwed();
@@ -3845,27 +3783,29 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** ULONG LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY *ppsa) */
-        LPSAFEARRAY_UserSize: noWireForm('LPSAFEARRAY_UserSize', ([, start])=>start >>> 0),
+        LPSAFEARRAY_UserSize: signedSpec(
+            'ULONG LPSAFEARRAY_UserSize(ULONG *pFlags, '
+                + 'ULONG StartingSize, LPSAFEARRAY *ppsa)',
+            noWireForm('LPSAFEARRAY_UserSize', ([, start])=>start >>> 0)),
 
-        /** unsigned char *LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, LPSAFEARRAY *ppsa) */
         LPSAFEARRAY_UserMarshal: {
+            sig: 'unsigned char * LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
+                + 'LPSAFEARRAY *ppsa)',
             ...noWireForm('LPSAFEARRAY_UserMarshal', ([, buffer])=>wholeAddress(buffer)),
-            returns: 'pointer',
         },
 
-        /** unsigned char *LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, LPSAFEARRAY *ppsa) */
         LPSAFEARRAY_UserUnmarshal: {
+            sig: 'unsigned char * LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, '
+                + 'unsigned char *pBuffer, LPSAFEARRAY *ppsa)',
             ...noWireForm('LPSAFEARRAY_UserUnmarshal', ([, buffer, ppsa])=>{
                 guest.setPtr(wholeAddress(ppsa), 0);
                 return wholeAddress(buffer);
             }),
-            returns: 'pointer',
         },
 
-        /** void LPSAFEARRAY_UserFree(ULONG *pFlags, LPSAFEARRAY *ppsa) -- the array, as SafeArrayDestroy */
+        /** The array, as SafeArrayDestroy */
         LPSAFEARRAY_UserFree: {
-            argBytes: 8,
+            sig: 'void LPSAFEARRAY_UserFree(ULONG *pFlags, LPSAFEARRAY *ppsa)',
             /**
              * @param {number[]} args
              * @returns {number | Promise<number>}
@@ -3873,9 +3813,8 @@ export function createAutomationFunctions(host){
             handler: ([, ppsa])=>table.SafeArrayDestroy.handler([guest.ptr(wholeAddress(ppsa))]),
         },
 
-        /** void VariantInit(VARIANTARG *pvarg) */
         VariantInit: {
-            argBytes: 4,
+            sig: 'void VariantInit(VARIANTARG *pvarg)',
             /** @param {number[]} args */
             handler: ([pvarg])=>{
                 const variant = wholeAddress(pvarg);
@@ -3891,9 +3830,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT VariantClear(VARIANTARG *pvarg) */
         VariantClear: {
-            argBytes: 4,
+            sig: 'HRESULT VariantClear(VARIANTARG *pvarg)',
             /** @param {number[]} args */
             handler: ([pvarg])=>{
                 const variant = wholeAddress(pvarg);
@@ -3912,13 +3850,9 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /**
-         * HRESULT VariantCopy(VARIANTARG *pvargDest, const VARIANTARG *pvargSrc)
-         *
-         * A reference is copied as a reference: only VariantCopyInd follows it.
-         */
+        /** A reference is copied as a reference: only VariantCopyInd follows it. */
         VariantCopy: {
-            argBytes: 8,
+            sig: 'HRESULT VariantCopy(VARIANTARG *pvargDest, const VARIANTARG *pvargSrc)',
             /** @param {number[]} args */
             handler: ([pvargDest, pvargSrc])=>{
                 const thread = host.callerThread?.();
@@ -3935,9 +3869,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT VariantCopyInd(VARIANT *pvarDest, const VARIANTARG *pvargSrc) */
         VariantCopyInd: {
-            argBytes: 8,
+            sig: 'HRESULT VariantCopyInd(VARIANT *pvarDest, const VARIANTARG *pvargSrc)',
             /** @param {number[]} args */
             handler: ([pvarDest, pvargSrc])=>{
                 const dest = wholeAddress(pvarDest);
@@ -4020,12 +3953,9 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /**
-         * HRESULT VariantChangeType(VARIANTARG *pvargDest,
-         *     const VARIANTARG *pvarSrc, USHORT wFlags, VARTYPE vt)
-         */
         VariantChangeType: {
-            argBytes: 16,
+            sig: 'HRESULT VariantChangeType(VARIANTARG *pvargDest, const VARIANTARG *pvarSrc, '
+                + 'USHORT wFlags, VARTYPE vt)',
             /** @param {number[]} args */
             handler: ([pvargDest, pvarSrc, wFlags, vt])=>{
                 const thread = host.callerThread?.();
@@ -4036,14 +3966,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VariantChangeTypeEx(VARIANTARG *pvargDest,
-         *     const VARIANTARG *pvarSrc, LCID lcid, USHORT wFlags, VARTYPE vt)
-         *
          * The locale decides how a number is spelled, and this build spells one
          * way; a program that asked for another gets the invariant form.
          */
         VariantChangeTypeEx: {
-            argBytes: 20,
+            sig: 'HRESULT VariantChangeTypeEx(VARIANTARG *pvargDest, const VARIANTARG *pvarSrc, '
+                + 'LCID lcid, USHORT wFlags, VARTYPE vt)',
             /** @param {number[]} args */
             handler: ([pvargDest, pvarSrc, lcid, wFlags, vt])=>{
                 if ((lcid >>> 0) !== 0)
@@ -4060,42 +3988,44 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarBstrFromBool(VARIANT_BOOL boolIn, LCID lcid, ULONG dwFlags,
-         *                         BSTR *pbstrOut)
-         *
          * The one spelling the English locale uses: "True" for VARIANT_TRUE and
          * "False" for VARIANT_FALSE, which is every nonzero against zero. The
          * locale and flags are accepted and ignored, since this build speaks
          * one language; the out pointer is required, E_POINTER without it.
          */
-        VarBstrFromBool: toBstr(16, ([boolIn])=>(boolIn ? 'True' : 'False')),
+        VarBstrFromBool: signedSpec(
+            'HRESULT VarBstrFromBool(VARIANT_BOOL boolIn, LCID lcid, '
+                + 'ULONG dwFlags, BSTR *pbstrOut)',
+            toBstr(16, ([boolIn])=>(boolIn ? 'True' : 'False'))),
 
         /**
-         * HRESULT VarBstrFromCy(CY cyIn, LCID lcid, ULONG dwFlags, BSTR *pbstrOut)
-         *
          * As many places as the value needs, '.' before them, no thousands
          * separators: 1.5, 0.0009, -922337203685477.5808.
          */
-        VarBstrFromCy: toBstr(20, ([low, high, lcid])=>{
-            english('VarBstrFromCy', lcid);
-            return textOfCurrency(BigInt.asIntN(64, BigInt(high >>> 0) << 32n | BigInt(low >>> 0)));
-        }, { quadwords: [0] }),
+        VarBstrFromCy: signedSpec(
+            'HRESULT VarBstrFromCy(CY cyIn, LCID lcid, ULONG dwFlags, '
+                + 'BSTR *pbstrOut)',
+            toBstr(20, ([low, high, lcid])=>{
+                english('VarBstrFromCy', lcid);
+                return textOfCurrency(BigInt.asIntN(64,
+                    BigInt(high >>> 0) << 32n | BigInt(low >>> 0)));
+            }, { quadwords: [0] })),
 
         /**
-         * HRESULT VarBstrFromDate(DATE dateIn, LCID lcid, ULONG dwFlags, BSTR *pbstrOut)
-         *
          * M/D/YYYY h:mm:ss AM, as the English short date and time spell it: the
          * date alone at midnight, the time alone on day zero, or the half
          * VAR_TIMEVALUEONLY or VAR_DATEVALUEONLY asks for. A day no DATE can
          * name is an invalid argument.
          */
-        VarBstrFromDate: toBstr(20, ([low, high, lcid, flags])=>{
-            english('VarBstrFromDate', lcid);
-            return textOfDate(doubleOf(low, high), flags >>> 0) ?? E_INVALIDARG;
-        }, { floats: { 0: 'f64' } }),
-        /** HRESULT VarRound(LPVARIANT pvarIn, int cDecimals, LPVARIANT pvarResult) */
+        VarBstrFromDate: signedSpec(
+            'HRESULT VarBstrFromDate(DATE dateIn, LCID lcid, '
+                + 'ULONG dwFlags, BSTR *pbstrOut)',
+            toBstr(20, ([low, high, lcid, flags])=>{
+                english('VarBstrFromDate', lcid);
+                return textOfDate(doubleOf(low, high), flags >>> 0) ?? E_INVALIDARG;
+            }, { floats: { 0: 'f64' } })),
         VarRound: {
-            argBytes: 12,
+            sig: 'HRESULT VarRound(LPVARIANT pvarIn, int cDecimals, LPVARIANT pvarResult)',
             /** @param {number[]} args */
             handler: ([pin, places, pout])=>{
                 if ((places | 0) < 0 || wholeAddress(pin) === 0 || wholeAddress(pout) === 0)
@@ -4160,13 +4090,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarCmp(LPVARIANT pvarLeft, LPVARIANT pvarRight, LCID lcid, ULONG dwFlags)
-         *
          * VARCMP_LT, EQ or GT, VARCMP_NULL when either side is null. A number
          * is below any text; empty is zero beside a number and "" beside text.
          */
         VarCmp: {
-            argBytes: 16,
+            sig: 'HRESULT VarCmp(LPVARIANT pvarLeft, LPVARIANT pvarRight, LCID lcid, '
+                + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([pleft, pright, lcid, flags])=>{
                 if (wholeAddress(pleft) === 0 || wholeAddress(pright) === 0)
@@ -4195,13 +4124,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarCat(LPVARIANT left, LPVARIANT right, LPVARIANT out)
-         *
          * Both sides as text, null and empty as nothing; null only when both
          * are null.
          */
         VarCat: {
-            argBytes: 12,
+            sig: 'HRESULT VarCat(LPVARIANT left, LPVARIANT right, LPVARIANT out)',
             /** @param {number[]} args */
             handler: ([pleft, pright, pout])=>{
                 const left = readOperand(wholeAddress(pleft));
@@ -4230,16 +4157,16 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarAdd(LPVARIANT pvarLeft, LPVARIANT pvarRight, LPVARIANT pvarResult)
          * HRESULT VarSub, VarMul, VarDiv, VarIdiv, VarMod, VarAnd, VarOr, VarXor
          *     (the same three)
-         * HRESULT VarNeg(LPVARIANT pvarIn, LPVARIANT pvarResult), VarNot (the same)
-         *
          * The operators of Visual Basic and of every language's variant type,
          * by the type tables arithmetic.js keeps. An interface is not asked for
          * its value property: beside anything but a null it is a mismatch.
          */
-        VarAdd: binary(add),
+        VarAdd: signedSpec(
+            'HRESULT VarAdd(LPVARIANT pvarLeft, LPVARIANT pvarRight, '
+                + 'LPVARIANT pvarResult)',
+            binary(add)),
         VarSub: binary(subtract),
         VarMul: binary(multiply),
         VarDiv: binary(divide),
@@ -4248,28 +4175,27 @@ export function createAutomationFunctions(host){
         VarAnd: binary(and),
         VarOr: binary(or),
         VarXor: binary(xor),
-        VarNeg: unary(negate),
+        VarNeg: signedSpec('HRESULT VarNeg(LPVARIANT pvarIn, LPVARIANT pvarResult)', unary(negate)),
         VarNot: unary(not),
 
         /**
-         * HRESULT VarDateFromStr(OLECHAR *strIn, LCID lcid, ULONG dwFlags, DATE *pdateOut)
-         *
          * A date in the English order -- month, day, year, then year, month,
          * day, then day, month, year, whichever the numbers allow -- or with a
          * month's name, and a time before it or after it; a two-digit year is
          * 1930 to 2029, and a date written without a year is in this one.
          * VAR_TIMEVALUEONLY and VAR_DATEVALUEONLY keep one half of the answer.
          */
-        VarDateFromStr: fromString('VarDateFromStr', (text, flags)=>{
-            const date = dateFromText(text, flags, thisYear);
-            return date === null ? DISP_E_TYPEMISMATCH
-                : valueBytes(view=>view.setFloat64(0, date, true));
-        }),
+        VarDateFromStr: signedSpec(
+            'HRESULT VarDateFromStr(OLECHAR *strIn, LCID lcid, '
+                + 'ULONG dwFlags, DATE *pdateOut)',
+            fromString('VarDateFromStr', (text, flags)=>{
+                const date = dateFromText(text, flags, thisYear);
+                return date === null ? DISP_E_TYPEMISMATCH
+                    : valueBytes(view=>view.setFloat64(0, date, true));
+            })),
 
-        /** HRESULT VarUdateFromDate(DATE dateIn, ULONG dwFlags, UDATE *pudateOut) */
         VarUdateFromDate: {
-            argBytes: 16,
-            floats: { 0: 'f64' },
+            sig: 'HRESULT VarUdateFromDate(DATE dateIn, ULONG dwFlags, UDATE *pudateOut)',
             /** @param {number[]} args */
             handler: ([low, high, , out])=>{
                 const fields = fieldsOf(doubleOf(low, high));
@@ -4283,9 +4209,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** HRESULT VarDateFromUdate(UDATE *pudateIn, ULONG dwFlags, DATE *pdateOut) */
         VarDateFromUdate: {
-            argBytes: 12,
+            sig: 'HRESULT VarDateFromUdate(UDATE *pudateIn, ULONG dwFlags, DATE *pdateOut)',
             /** @param {number[]} args */
             handler: ([udate, flags, out])=>{
                 const words = Array.from({ length: 8 },
@@ -4302,14 +4227,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * INT SystemTimeToVariantTime(LPSYSTEMTIME, double *pvtime)
-         *
          * Stricter than VarDateFromUdate: every field in its range, save a
          * day of zero, which is the last of the month before. A two-digit
          * year below 50 is this century.
          */
         SystemTimeToVariantTime: {
-            argBytes: 8,
+            sig: 'INT SystemTimeToVariantTime(LPSYSTEMTIME, double *pvtime)',
             /** @param {number[]} args */
             handler: ([time, out])=>{
                 const [year, month, , day, hour, minute, second] = Array.from({ length: 8 },
@@ -4326,10 +4249,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** INT VariantTimeToSystemTime(double vtime, LPSYSTEMTIME lpSystemTime) */
         VariantTimeToSystemTime: {
-            argBytes: 12,
-            floats: { 0: 'f64' },
+            sig: 'INT VariantTimeToSystemTime(double vtime, LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([low, high, out])=>{
                 const fields = fieldsOf(doubleOf(low, high));
@@ -4344,13 +4265,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * INT DosDateTimeToVariantTime(USHORT wDosDate, USHORT wDosTime, double *pvtime)
-         *
          * The packed fields as they are, a day or month of zero rolling back
          * and a day past the month's end rolling on, up to the last DOS year.
          */
         DosDateTimeToVariantTime: {
-            argBytes: 12,
+            sig: 'INT DosDateTimeToVariantTime(USHORT wDosDate, USHORT wDosTime, double *pvtime)',
             /** @param {number[]} args */
             handler: ([date, time, out])=>{
                 const year = 1980 + ((date >>> 9) & 0x7f);
@@ -4368,10 +4287,8 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /** INT VariantTimeToDosDateTime(double vtime, USHORT *pwDosDate, USHORT *pwDosTime) */
         VariantTimeToDosDateTime: {
-            argBytes: 16,
-            floats: { 0: 'f64' },
+            sig: 'INT VariantTimeToDosDateTime(double vtime, USHORT *pwDosDate, USHORT *pwDosTime)',
             /** @param {number[]} args */
             handler: ([low, high, dateOut, timeOut])=>{
                 const fields = fieldsOf(doubleOf(low, high));
@@ -4388,15 +4305,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarParseNumFromStr(LPCOLESTR strIn, LCID lcid, ULONG dwFlags,
-         *                            NUMPARSE *pnumprs, BYTE *rgbDig)
-         *
          * cDig comes in as the digit buffer's size and goes out as the count
          * written; dwInFlags is only read. Nothing is written when the string
          * holds no number, or when NUMPRS_USE_ALL is set and some is left over.
          */
         VarParseNumFromStr: {
-            argBytes: 20,
+            sig: 'HRESULT VarParseNumFromStr(LPCOLESTR strIn, LCID lcid, ULONG dwFlags, '
+                + 'NUMPARSE *pnumprs, BYTE *rgbDig)',
             /** @param {number[]} args */
             handler: ([strIn, lcid, , pnumprs, rgbDig])=>{
                 const numprs = wholeAddress(pnumprs);
@@ -4432,14 +4347,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT VarNumFromParseNum(NUMPARSE *pnumprs, BYTE *rgbDig,
-         *                            ULONG dwVtBits, VARIANT *pvar)
-         *
          * The parsed number as the smallest type the caller allows; an
          * overflow when none holds it.
          */
         VarNumFromParseNum: {
-            argBytes: 16,
+            sig: 'HRESULT VarNumFromParseNum(NUMPARSE *pnumprs, BYTE *rgbDig, ULONG dwVtBits, '
+                + 'VARIANT *pvar)',
             /** @param {number[]} args */
             handler: ([pnumprs, rgbDig, vtBits, pvar])=>{
                 const numprs = wholeAddress(pnumprs);
@@ -4466,9 +4379,6 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SetErrorInfo(ULONG dwReserved, IErrorInfo *perrinfo)
-         * HRESULT GetErrorInfo(ULONG dwReserved, IErrorInfo **pperrinfo)
-         *
          * The error-information slot, one per thread as on Windows. Getting
          * it hands the interface over and clears the slot, which is why a
          * caller that gets it twice finds nothing the second time; a call
@@ -4483,7 +4393,7 @@ export function createAutomationFunctions(host){
          * already gone, whose methods the next reader called.
          */
         SetErrorInfo: {
-            argBytes: 8,
+            sig: 'HRESULT SetErrorInfo(ULONG dwReserved, IErrorInfo *perrinfo)',
             /** @param {number[]} args */
             handler: ([reserved, errorInfo])=>{
                 if ((reserved >>> 0) !== 0)
@@ -4508,7 +4418,7 @@ export function createAutomationFunctions(host){
         },
 
         GetErrorInfo: {
-            argBytes: 8,
+            sig: 'HRESULT GetErrorInfo(ULONG dwReserved, IErrorInfo **pperrinfo)',
             /** @param {number[]} args */
             handler: ([reserved, out])=>{
                 if ((reserved >>> 0) !== 0)
@@ -4527,8 +4437,6 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT GetActiveObject(REFCLSID rclsid, void *pvReserved, IUnknown **ppunk)
-         *
          * Looks a class up in the running object table, where another process
          * registers the object it serves. No other process registers one here,
          * so the answer is the one Windows gives for a class nobody is running:
@@ -4536,7 +4444,7 @@ export function createAutomationFunctions(host){
          * "start your own instance" rather than a failure.
          */
         GetActiveObject: {
-            argBytes: 12,
+            sig: 'HRESULT GetActiveObject(REFCLSID rclsid, void *pvReserved, IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: ([, , out])=>{
                 const MK_E_UNAVAILABLE = 0x800401e3;
@@ -4550,21 +4458,18 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT LoadTypeLib(LPCOLESTR szFile, ITypeLib **pptlib)
-         * HRESULT LoadTypeLibEx(LPCOLESTR szFile, REGKIND regkind, ITypeLib **pptlib)
-         *
          * The file is read off the volume and parsed whole; what the caller
          * gets is an ITypeLib over the description. LoadTypeLib registers
          * nothing: a library is registered by whoever calls RegisterTypeLib,
          * and the Ex form's REGKIND_REGISTER asks for exactly that.
          */
         LoadTypeLib: {
-            argBytes: 8,
+            sig: 'HRESULT LoadTypeLib(LPCOLESTR szFile, ITypeLib **pptlib)',
             /** @param {number[]} args */
             handler: ([file, out])=>loadTypeLib(wholeAddress(file), wholeAddress(out)),
         },
         LoadTypeLibEx: {
-            argBytes: 12,
+            sig: 'HRESULT LoadTypeLibEx(LPCOLESTR szFile, REGKIND regkind, ITypeLib **pptlib)',
             /** @param {number[]} args */
             handler: ([file, regKind, out])=>{
                 const REGKIND_REGISTER = 1;
@@ -4582,15 +4487,14 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT LoadRegTypeLib(REFGUID, WORD wVerMajor, WORD wVerMinor, LCID, ITypeLib **)
-         *
          * The registered path of that version of the library, then LoadTypeLib
          * on it. Only the exact version is found: a newer compatible one is
          * what Windows would fall back to, and nothing here has registered
          * more than one.
          */
         LoadRegTypeLib: {
-            argBytes: 20,
+            sig: 'HRESULT LoadRegTypeLib(REFGUID, WORD wVerMajor, WORD wVerMinor, LCID, '
+                + 'ITypeLib **)',
             /** @param {number[]} args */
             handler: ([guid, major, minor, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -4624,23 +4528,20 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT RegisterTypeLib(ITypeLib *ptlib, LPCOLESTR szFullPath, LPCOLESTR szHelpDir)
-         *
          * Writes the keys LoadRegTypeLib reads: the library's name as the
          * version key's default, the path under 0\win32, the flags and the
          * help directory beside it. The ITypeLib has to be one this library
          * handed out, because the description behind it is what is written.
          */
-        RegisterTypeLib: registerTypeLib,
+        RegisterTypeLib: signedSpec(
+            'HRESULT RegisterTypeLib(ITypeLib *ptlib, '
+                + 'LPCOLESTR szFullPath, LPCOLESTR szHelpDir)',
+            registerTypeLib),
 
-        /**
-         * HRESULT UnRegisterTypeLib(REFGUID, WORD wVerMajor, WORD wVerMinor,
-         *                           LCID lcid, SYSKIND syskind)
-         *
-         * Removes what RegisterTypeLib wrote, leaves down to the library key.
-         */
+        /** Removes what RegisterTypeLib wrote, leaves down to the library key. */
         UnRegisterTypeLib: {
-            argBytes: 20,
+            sig: 'HRESULT UnRegisterTypeLib(REFGUID, WORD wVerMajor, WORD wVerMinor, LCID lcid, '
+                + 'SYSKIND syskind)',
             /** @param {number[]} args */
             handler: ([guid, major, minor])=>{
                 const hive = host.hive;
@@ -4666,29 +4567,24 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * SAFEARRAY *SafeArrayCreate(VARTYPE vt, UINT cDims, SAFEARRAYBOUND *rgsabound)
-         *
          * A descriptor and zeroed data for the type and bounds asked for.
          * The caller's bounds name the leftmost dimension first; the
          * descriptor keeps them the other way round, which is the order the
          * bound readers below count from.
          */
         SafeArrayCreate: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'SAFEARRAY *SafeArrayCreate(VARTYPE vt, UINT cDims, SAFEARRAYBOUND *rgsabound)',
             /** @param {number[]} args */
             handler: ([vt, cDims, rgsabound])=>createArray(vt & 0xffff, cDims >>> 0,
                 wholeAddress(rgsabound), 0),
         },
 
         /**
-         * HRESULT SafeArrayDestroy(SAFEARRAY *psa)
-         *
          * The elements that own something are released first, as
          * VariantClear releases them; a locked array is the caller's still.
          */
         SafeArrayDestroy: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayDestroy(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
                 const thread = host.callerThread?.();
@@ -4699,15 +4595,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psaboundNew)
-         *
          * Changes the rightmost dimension, which is the slowest-varying and
          * so the one whose elements sit at the end of the data: growing
          * appends zeroed elements, shrinking drops the last ones, and what
          * they owned goes with them.
          */
         SafeArrayRedim: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psaboundNew)',
             /** @param {number[]} args */
             handler: ([psa, psaboundNew])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -4753,16 +4647,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayGetElement(SAFEARRAY *psa, LONG *rgIndices, void *pv)
-         * HRESULT SafeArrayPutElement(SAFEARRAY *psa, LONG *rgIndices, void *pv)
-         *
          * One element, copied the way its type is copied: a string is
          * duplicated, a variant goes through VariantCopy and an interface
          * takes a reference of its own, so what the caller gets is its own to
          * free, and what it put stays the array's.
          */
         SafeArrayGetElement: {
-            argBytes: 12,
+            sig: 'HRESULT SafeArrayGetElement(SAFEARRAY *psa, LONG *rgIndices, void *pv)',
             /** @param {number[]} args */
             handler: ([psa, rgIndices, pv])=>{
                 const at = elementAt(wholeAddress(psa), wholeAddress(rgIndices));
@@ -4810,7 +4701,7 @@ export function createAutomationFunctions(host){
             },
         },
         SafeArrayPutElement: {
-            argBytes: 12,
+            sig: 'HRESULT SafeArrayPutElement(SAFEARRAY *psa, LONG *rgIndices, void *pv)',
             /** @param {number[]} args */
             handler: ([psa, rgIndices, pv])=>{
                 const at = elementAt(wholeAddress(psa), wholeAddress(rgIndices));
@@ -4867,13 +4758,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayPtrOfIndex(SAFEARRAY *psa, LONG *rgIndices, void **ppvData)
-         *
          * Where one element lives, not a copy of it. No lock is taken or asked
          * for: the caller is expected to hold one, and nothing here moves data.
          */
         SafeArrayPtrOfIndex: {
-            argBytes: 12,
+            sig: 'HRESULT SafeArrayPtrOfIndex(SAFEARRAY *psa, LONG *rgIndices, void **ppvData)',
             /** @param {number[]} args */
             handler: ([psa, rgIndices, ppvData])=>{
                 if (wholeAddress(ppvData) === 0)
@@ -4891,14 +4780,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayAccessData(SAFEARRAY *psa, void **ppvData)
-         * HRESULT SafeArrayUnaccessData(SAFEARRAY *psa)
-         *
          * A lock and the data pointer; nothing here moves data, so the
          * pointer is the one the descriptor already holds.
          */
         SafeArrayAccessData: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayAccessData(SAFEARRAY *psa, void **ppvData)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -4916,7 +4802,7 @@ export function createAutomationFunctions(host){
             },
         },
         SafeArrayUnaccessData: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayUnaccessData(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -4934,27 +4820,22 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * UINT SafeArrayGetDim(SAFEARRAY *psa)
-         * UINT SafeArrayGetElemsize(SAFEARRAY *psa)
-         * HRESULT SafeArrayGetUBound(SAFEARRAY *psa, UINT nDim, LONG *plUbound)
-         * HRESULT SafeArrayGetLBound(SAFEARRAY *psa, UINT nDim, LONG *plLbound)
-         *
          * Read straight off the descriptor. Dimensions are numbered from one,
          * and the bounds are stored with the last dimension first, which is
          * why dimension n is bound (cDims - n).
          */
         SafeArrayGetDim: {
-            argBytes: 4,
+            sig: 'UINT SafeArrayGetDim(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>safeArrayAt(wholeAddress(psa))?.dims ?? 0,
         },
         SafeArrayGetElemsize: {
-            argBytes: 4,
+            sig: 'UINT SafeArrayGetElemsize(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>safeArrayAt(wholeAddress(psa))?.elementBytes ?? 0,
         },
         SafeArrayGetUBound: {
-            argBytes: 12,
+            sig: 'HRESULT SafeArrayGetUBound(SAFEARRAY *psa, UINT nDim, LONG *plUbound)',
             /** @param {number[]} args */
             handler: ([psa, nDim, out])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -4972,7 +4853,7 @@ export function createAutomationFunctions(host){
             },
         },
         SafeArrayGetLBound: {
-            argBytes: 12,
+            sig: 'HRESULT SafeArrayGetLBound(SAFEARRAY *psa, UINT nDim, LONG *plLbound)',
             /** @param {number[]} args */
             handler: ([psa, nDim, out])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -4991,15 +4872,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayLock(SAFEARRAY *psa)
-         * HRESULT SafeArrayUnlock(SAFEARRAY *psa)
-         *
          * The lock count is what keeps the data where it is while a program
          * holds a pointer into it; nothing here moves data, so the count is
          * kept for the program's sake -- an unlock below zero is its error.
          */
         SafeArrayLock: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayLock(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -5017,7 +4895,7 @@ export function createAutomationFunctions(host){
             },
         },
         SafeArrayUnlock: {
-            argBytes: 4,
+            sig: 'HRESULT SafeArrayUnlock(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
                 const array = safeArrayAt(wholeAddress(psa));
@@ -5035,15 +4913,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT SafeArrayCopy(SAFEARRAY *psa, SAFEARRAY **ppsaOut)
-         *
          * A new descriptor and new data, unlocked. Elements that own something
          * are copied the way their type is copied: a string is duplicated, a
          * variant goes through VariantCopy, and an interface takes a
          * reference of its own.
          */
         SafeArrayCopy: {
-            argBytes: 8,
+            sig: 'HRESULT SafeArrayCopy(SAFEARRAY *psa, SAFEARRAY **ppsaOut)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
                 if (wholeAddress(out) === 0)
@@ -5074,15 +4950,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT DispGetParam(DISPPARAMS *pdispparams, UINT position, VARTYPE vtTarg,
-         *                      VARIANT *pvarResult, UINT *puArgErr)
-         *
          * The positional argument, converted to the type asked for. Named
          * arguments are what the position counts past: the positional ones
          * sit after them, in reverse.
          */
         DispGetParam: {
-            argBytes: 20,
+            sig: 'HRESULT DispGetParam(DISPPARAMS *pdispparams, UINT position, VARTYPE vtTarg, '
+                + 'VARIANT *pvarResult, UINT *puArgErr)',
             /** @param {number[]} args */
             handler: ([pdispparams, position, vtTarg, pvarResult, puArgErr])=>{
                 const params = wholeAddress(pdispparams);
@@ -5124,14 +4998,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT DispGetIDsOfNames(ITypeInfo *ptinfo, OLECHAR **rgszNames,
-         *                           UINT cNames, DISPID *rgdispid)
-         *
          * ITypeInfo::GetIDsOfNames on the type information given, which has
          * to be one this library handed out.
          */
         DispGetIDsOfNames: {
-            argBytes: 16,
+            sig: 'HRESULT DispGetIDsOfNames(ITypeInfo *ptinfo, OLECHAR **rgszNames, UINT cNames, '
+                + 'DISPID *rgdispid)',
             /** @param {number[]} args */
             handler: ([ptinfo, rgszNames, cNames, rgdispid])=>{
                 const typeInfo = typeLibraries?.typeInfoAt(wholeAddress(ptinfo)) ?? null;
@@ -5145,11 +5017,6 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleCreatePropertyFrame(HWND hwndOwner, UINT x, UINT y,
-         *   LPCOLESTR lpszCaption, ULONG cObjects, IUnknown **ppUnk,
-         *   ULONG cPages, LPCLSID pPageClsID, LCID lcid, DWORD dwReserved,
-         *   LPVOID pvReserved)
-         *
          * The modal property sheet an embedded control puts its own settings
          * on, which this build cannot put up: the pages are dialogs belonging to
          * the control, reached through interfaces nothing here implements.
@@ -5162,7 +5029,9 @@ export function createAutomationFunctions(host){
          * caller checks; a stack four dozen bytes short is not.
          */
         OleCreatePropertyFrame: {
-            argBytes: 44,
+            sig: 'HRESULT OleCreatePropertyFrame(HWND hwndOwner, UINT x, UINT y, '
+                + 'LPCOLESTR lpszCaption, ULONG cObjects, IUnknown **ppUnk, ULONG cPages, '
+                + 'LPCLSID pPageClsID, LCID lcid, DWORD dwReserved, LPVOID pvReserved)',
             handler: ()=>{
                 report('Automation', 'OleCreatePropertyFrame cannot show a property'
                     + ' sheet: the pages belong to the object and are not implemented,'
@@ -5172,10 +5041,6 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT DispCallFunc(void *pvInstance, ULONG_PTR oVft, CALLCONV cc,
-         *   VARTYPE vtReturn, UINT cActuals, VARTYPE *prgvt, VARIANTARG **prgpvarg,
-         *   VARIANT *pvargResult)
-         *
          * A call through a vtable slot (an instance given, oVft its byte
          * offset, the instance pushed first) or to oVft itself. Each argument
          * is pushed as its type occupies the stack: two dwords for the 64-bit
@@ -5184,7 +5049,9 @@ export function createAutomationFunctions(host){
          * registers the guest call does not hand over, and is refused.
          */
         DispCallFunc: {
-            argBytes: 32,
+            sig: 'HRESULT DispCallFunc(void *pvInstance, ULONG_PTR oVft, CALLCONV cc, '
+                + 'VARTYPE vtReturn, UINT cActuals, VARTYPE *prgvt, VARIANTARG **prgpvarg, '
+                + 'VARIANT *pvargResult)',
             /** @param {number[]} args */
             handler: ([instance, offset, , returnType, count, types, values, result])=>{
                 const wide64 = new Set([VT_R8, VT_CY, VT_DATE, VT_I8, VT_UI8]);
@@ -5224,14 +5091,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleCreatePictureIndirect(LPPICTDESC lpPictDesc, REFIID riid,
-         *   BOOL fOwn, LPVOID *lplpvObj)
-         *
          * A picture over a bitmap, an icon or a metafile the program has, or
          * an uninitialised one for NULL (`picture.js`).
          */
         OleCreatePictureIndirect: {
-            argBytes: 16,
+            sig: 'HRESULT OleCreatePictureIndirect(LPPICTDESC lpPictDesc, REFIID riid, '
+                + 'BOOL fOwn, LPVOID *lplpvObj)',
             /** @param {number[]} args */
             handler: ([desc, riid, own, out])=>{
                 if (!pictures)
@@ -5251,14 +5116,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleLoadPicture(LPSTREAM lpstream, LONG lSize, BOOL fRunmode,
-         *   REFIID riid, LPVOID *lplpvObj)
-         *
          * The picture an image in a stream makes, read through the stream's
          * own Read from where it stands: lSize bytes, or all it has for 0.
          */
         OleLoadPicture: {
-            argBytes: 20,
+            sig: 'HRESULT OleLoadPicture(LPSTREAM lpstream, LONG lSize, BOOL fRunmode, '
+                + 'REFIID riid, LPVOID *lplpvObj)',
             /** @param {number[]} args */
             handler: ([stream, size, , riid, out])=>{
                 if (!pictures)
@@ -5276,15 +5139,13 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleLoadPicturePath(LPOLESTR szURLorPath, LPUNKNOWN punkCaller,
-         *   DWORD dwReserved, OLE_COLOR clrReserved, REFIID riid, LPVOID *ppvRet)
-         *
          * The picture in a file, named by its path or a file: URL. A file that
          * is not there is INET_E_RESOURCE_NOT_FOUND, as URL monikers answer;
          * a URL of another scheme has no network to come from here.
          */
         OleLoadPicturePath: {
-            argBytes: 24,
+            sig: 'HRESULT OleLoadPicturePath(LPOLESTR szURLorPath, LPUNKNOWN punkCaller, '
+                + 'DWORD dwReserved, OLE_COLOR clrReserved, REFIID riid, LPVOID *ppvRet)',
             /** @param {number[]} args */
             handler: ([path, , , , riid, out])=>{
                 // A call missing its name or its out pointer is refused whole,
@@ -5301,14 +5162,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleLoadPictureFile(VARIANT varFileName, LPDISPATCH *lplpdispPicture)
-         *
          * OleLoadPicturePath's picture, as its IPictureDisp, for a name in a
          * BSTR. The VARIANT comes by value, sixteen bytes of the stack.
          */
         OleLoadPictureFile: {
-            argBytes: 20,
-            structs: { 0: 4 },
+            sig: 'HRESULT OleLoadPictureFile(VARIANT varFileName, LPDISPATCH *lplpdispPicture)',
             /** @param {number[]} args */
             handler: ([type, , name, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -5341,8 +5199,6 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleTranslateColor(OLE_COLOR clr, HPALETTE hpal, COLORREF *pcolorref)
-         *
          * An OLE_COLOR made the COLORREF GDI draws with, by its high byte: an
          * RGB value as it is (palette-relative with a palette), a palette
          * index checked against the palette given, a palette-relative RGB as
@@ -5351,7 +5207,7 @@ export function createAutomationFunctions(host){
          * not have, is E_INVALIDARG. The result pointer may be NULL.
          */
         OleTranslateColor: {
-            argBytes: 12,
+            sig: 'HRESULT OleTranslateColor(OLE_COLOR clr, HPALETTE hpal, COLORREF *pcolorref)',
             /** @param {number[]} args */
             handler: ([color, palette, out])=>{
                 const clr = wholeAddress(color);
@@ -5400,14 +5256,12 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT OleCreateFontIndirect(LPFONTDESC lpFontDesc, REFIID riid,
-         *   LPVOID *lplpvObj)
-         *
          * An IFont nothing here implements; declared so its twelve bytes are
          * popped and the caller is told, rather than left with a short stack.
          */
         OleCreateFontIndirect: {
-            argBytes: 12,
+            sig: 'HRESULT OleCreateFontIndirect(LPFONTDESC lpFontDesc, REFIID riid, '
+                + 'LPVOID *lplpvObj)',
             /** @param {number[]} args */
             handler: ([, , out])=>{
                 report('OLE Automation', 'OleCreateFontIndirect: no IFont object is implemented');
@@ -5419,19 +5273,11 @@ export function createAutomationFunctions(host){
             },
         },
 
-        /**
-         * HRESULT CreateErrorInfo(ICreateErrorInfo **pperrinfo)
-         *
-         * A fresh, empty error object with one reference, the caller's.
-         */
-        /**
-         * HRESULT CreateStdDispatch(IUnknown *punkOuter, void *pvThis,
-         *     ITypeInfo *ptinfo, IUnknown **ppunkStdDisp)
-         *
-         * The object, its type information and the out pointer are required.
-         */
+        /** A fresh, empty error object with one reference, the caller's. */
+        /** The object, its type information and the out pointer are required. */
         CreateStdDispatch: {
-            argBytes: 16,
+            sig: 'HRESULT CreateStdDispatch(IUnknown *punkOuter, void *pvThis, '
+                + 'ITypeInfo *ptinfo, IUnknown **ppunkStdDisp)',
             /** @param {number[]} args */
             handler: ([outer, self, typeInfo, out])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(self) === 0
@@ -5458,13 +5304,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * HRESULT GetRecordInfoFromTypeInfo(ITypeInfo *pTypeInfo, IRecordInfo **ppRecInfo)
-         *
          * An IRecordInfo for a record type this library described; anything
          * but a record is an invalid argument.
          */
         GetRecordInfoFromTypeInfo: {
-            argBytes: 8,
+            sig: 'HRESULT GetRecordInfoFromTypeInfo(ITypeInfo *pTypeInfo, IRecordInfo **ppRecInfo)',
             /** @param {number[]} args */
             handler: ([typeInfo, out])=>{
                 if (wholeAddress(typeInfo) === 0 || wholeAddress(out) === 0)
@@ -5493,13 +5337,11 @@ export function createAutomationFunctions(host){
         },
 
         /**
-         * void ClearCustData(CUSTDATA *pCustData)
-         *
          * Each item's variant cleared, the items' block given back to the
          * task allocator it came from, and both fields zeroed.
          */
         ClearCustData: {
-            argBytes: 4,
+            sig: 'void ClearCustData(CUSTDATA *pCustData)',
             /** @param {number[]} args */
             handler: ([pcust])=>{
                 const custom = wholeAddress(pcust);
@@ -5525,7 +5367,7 @@ export function createAutomationFunctions(host){
         },
 
         CreateErrorInfo: {
-            argBytes: 4,
+            sig: 'HRESULT CreateErrorInfo(ICreateErrorInfo **pperrinfo)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)

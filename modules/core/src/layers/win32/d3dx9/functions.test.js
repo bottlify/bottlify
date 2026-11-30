@@ -13,6 +13,7 @@ import { COMPILED as MATRIX } from './inguest-matrix.x86.js';
 import { COMPILED as VECTOR } from './inguest-vector.x86.js';
 import { COMPILED as QUATERNION } from './inguest-quaternion.x86.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_NOTIMPL = 0x80004001;
 
@@ -88,11 +89,11 @@ test('every mathematical export is there, stdcall, and pops its arguments', ()=>
     for (const [name, count] of Object.entries(MATHEMATICS))
     {
         assert.ok(fns[name], `${name} is exported`);
-        assert.equal(fns[name].argBytes, count * 4, name);
+        assert.equal(argBytesOf(fns[name]), count * 4, name);
         assert.equal(fns[name].convention, 'stdcall', name);
     }
-    assert.equal(fns.D3DXCreateEffectPool.argBytes, 4);
-    assert.equal(fns.D3DXCreateEffectFromResourceA.argBytes, 36);
+    assert.equal(argBytesOf(fns.D3DXCreateEffectPool), 4);
+    assert.equal(argBytesOf(fns.D3DXCreateEffectFromResourceA), 36);
     // Each is guest code in a 64-bit process too: its x86-64 from the same source.
     for (const compiled of [COMPILED, MATRIX, VECTOR, QUATERNION])
     {
@@ -189,7 +190,7 @@ test('D3DXCreateBuffer hands over a zeroed block behind an ID3DXBuffer, freed wi
         } },
     }));
     const view = new DataView(memory.buffer);
-    assert.equal(fns.D3DXCreateBuffer.argBytes, 8);
+    assert.equal(argBytesOf(fns.D3DXCreateBuffer), 8);
     assert.equal(fns.D3DXCreateBuffer.handler([0x424, OUT]), 0);
     assert.equal(view.getUint32(OUT, true), 0x600, 'the interface pointer');
     assert.ok(memory.subarray(0x800, 0x800 + 0x424).every(byte=>byte === 0), 'zeroed');
@@ -210,7 +211,7 @@ test('what is built on a device answers E_NOTIMPL, its objects null, and says so
     for (const [name, [count, ...outs]] of Object.entries(NOT_BUILT))
     {
         const { fns, memory, diverged } = machine();
-        assert.equal(fns[name].argBytes, count * 4, name);
+        assert.equal(argBytesOf(fns[name]), count * 4, name);
         const args = new Array(count).fill(0);
         for (const at of outs)
         {
@@ -271,7 +272,7 @@ test('the device and mesh facilities are exported with the width they pop', ()=>
     const { fns } = machine();
     for (const [name, count] of Object.entries(BUILT))
     {
-        assert.equal(fns[name]?.argBytes, count * 4, name);
+        assert.equal(argBytesOf(fns[name]), count * 4, name);
         assert.ok(!(name in NOT_BUILT), `${name} is not also listed as not built`);
     }
 });
@@ -376,9 +377,9 @@ test('D3DXCheckVersion answers its own SDK version and D3DXDebugMute the setting
     assert.equal(v43.D3DXCheckVersion.handler([32, 42]), 0);
     assert.equal(v43.D3DXCheckVersion.handler([31, 43]), 0);
     assert.equal(d3dxVersionFunctions(24).D3DXCheckVersion.handler([32, 24]), 1);
-    assert.equal(v43.D3DXCheckVersion.argBytes, 8);
+    assert.equal(argBytesOf(v43.D3DXCheckVersion), 8);
     assert.equal(v43.D3DXDebugMute.handler([1]), 0);
     assert.equal(v43.D3DXDebugMute.handler([0]), 1);
     assert.equal(v43.D3DXDebugMute.handler([0]), 0);
-    assert.equal(v43.D3DXDebugMute.argBytes, 4);
+    assert.equal(argBytesOf(v43.D3DXDebugMute), 4);
 });

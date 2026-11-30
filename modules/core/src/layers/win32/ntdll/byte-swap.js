@@ -14,6 +14,8 @@
  * them there).
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** The code of each, by name. */
 export const BYTE_SWAP_CODE = Object.freeze({
     // movzx eax, cx; xchg ah, al; ret
@@ -46,14 +48,14 @@ export function createByteSwapFunctions(host){
         },
     });
     return {
-        /** USHORT FASTCALL RtlUshortByteSwap(USHORT Source) */
-        RtlUshortByteSwap: inRegister('RtlUshortByteSwap'),
-        /** ULONG FASTCALL RtlUlongByteSwap(ULONG Source) */
-        RtlUlongByteSwap: inRegister('RtlUlongByteSwap'),
-        /** ULONGLONG FASTCALL RtlUlonglongByteSwap(ULONGLONG Source) */
+        RtlUshortByteSwap: signed(
+            'USHORT FASTCALL RtlUshortByteSwap(USHORT Source)',
+            inRegister('RtlUshortByteSwap')),
+        RtlUlongByteSwap: signed(
+            'ULONG FASTCALL RtlUlongByteSwap(ULONG Source)',
+            inRegister('RtlUlongByteSwap')),
         RtlUlonglongByteSwap: {
-            argBytes: 8,
-            quadwords: [0],
+            sig: 'ULONGLONG FASTCALL RtlUlonglongByteSwap(ULONGLONG Source)',
             code: ()=>BYTE_SWAP_CODE.RtlUlonglongByteSwap,
             /** @param {number[]} args */
             handler: ([low, high])=>{

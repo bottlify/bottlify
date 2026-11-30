@@ -26,6 +26,7 @@ import { displayModes } from './display.js';
 import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -285,7 +286,7 @@ function setup(
     });
     // Cast once: the table's handlers declare only the arguments they read, and
     // a guest call always arrives with the whole argument array.
-    const table = /** @type {Record<string, { argBytes: number, convention?: string,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string, convention?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
     return { memory, queue, fns: table, contexts, clock, said, diverged, errors,
         screen, cursors, placed, sent };
@@ -640,7 +641,7 @@ test('RedrawWindow invalidates, validates and updates as its flags say', ()=>{
     const RDW_VALIDATE = 0x0008;
     const RDW_UPDATENOW = 0x0100;
 
-    assert.equal(fns.RedrawWindow.argBytes, 16);
+    assert.equal(argBytesOf(fns.RedrawWindow), 16);
     memory.putU32s(RECT_BUFFER, [10, 20, 110, 120]);
     assert.equal(fns.RedrawWindow.handler([hwnd, RECT_BUFFER, 0, RDW_INVALIDATE | RDW_ERASE]), 1);
     memory.fill(OUT_BUFFER, 4);
@@ -657,7 +658,9 @@ test('RedrawWindow invalidates, validates and updates as its flags say', ()=>{
 });
 
 /** The update rectangle GetUpdateRect reports, or null for none. */
-function updateRectOf(/** @type {any} */ memory, /** @type {any} */ fns, /** @type {number} */ hwnd){
+function updateRectOf(/** @type {any} */ memory, /** @type {any} */ fns,
+    /** @type {number} */ hwnd)
+{
     return fns.GetUpdateRect.handler([hwnd, OUT_BUFFER, 0]) === 0
         ? null
         : [RECT.left, RECT.top, RECT.right, RECT.bottom].map(at=>memory.u32(OUT_BUFFER + at));
@@ -698,7 +701,7 @@ test('InvalidateRgn and ValidateRgn take the region\'s own rectangle', ()=>{
     assert.deepEqual(updateRectOf(memory, fns, hwnd), [5, 6, 25, 36]);
     assert.equal(fns.ValidateRgn.handler([hwnd, REGION]), 1);
     assert.equal(updateRectOf(memory, fns, hwnd), null);
-    assert.equal(fns.ValidateRgn.argBytes, 8);
+    assert.equal(argBytesOf(fns.ValidateRgn), 8);
 });
 
 test('ValidateRect takes a band off the update area, and a hole out of it', ()=>{
@@ -741,7 +744,7 @@ test('SetRect writes the four sides, and PtInRect is closed on the left and top 
         memory.u32(RECT_BUFFER + at)), [10, 20, 30, 40]);
     assert.equal(fns.SetRect.handler([0, 1, 2, 3, 4]), 0);
 
-    assert.equal(fns.PtInRect.argBytes, 12, 'the point travels by value');
+    assert.equal(argBytesOf(fns.PtInRect), 12, 'the point travels by value');
     assert.equal(fns.PtInRect.handler([RECT_BUFFER, 10, 20]), 1);
     assert.equal(fns.PtInRect.handler([RECT_BUFFER, 29, 39]), 1);
     assert.equal(fns.PtInRect.handler([RECT_BUFFER, 30, 20]), 0, 'the right edge is outside');
@@ -896,7 +899,7 @@ test('SendMessageTimeoutA is a send whose answer goes out through the pointer', 
     const hwnd = makeWindow(memory, fns);
     const SMTO_NORMAL = 0;
 
-    assert.equal(fns.SendMessageTimeoutA.argBytes, 28);
+    assert.equal(argBytesOf(fns.SendMessageTimeoutA), 28);
     memory.putU32s(OUT_BUFFER, [0xffffffff]);
     assert.equal(await fns.SendMessageTimeoutA.handler(
         [hwnd, 0x0400, 21, 0, SMTO_NORMAL, 1000, OUT_BUFFER]), 1);
@@ -922,7 +925,7 @@ test('MonitorFromPoint finds the monitor for a point on the screen, and none off
     + 'asked for none', ()=>{
     const { fns } = setup();
     const monitor = fns.MonitorFromWindow.handler([0, 1]);
-    assert.equal(fns.MonitorFromPoint.argBytes, 12, 'the point by value');
+    assert.equal(argBytesOf(fns.MonitorFromPoint), 12, 'the point by value');
     assert.equal(fns.MonitorFromPoint.handler([10, 10, 0]), monitor);
     assert.equal(fns.MonitorFromPoint.handler([-5, 10, 0]), 0, 'MONITOR_DEFAULTTONULL');
     assert.equal(fns.MonitorFromPoint.handler([-5, 10, 1]), monitor, 'MONITOR_DEFAULTTOPRIMARY');
@@ -965,7 +968,7 @@ test('EnumDisplayMonitors hands the one monitor to the callback, cut by the clip
         },
     });
     const monitor = fns.MonitorFromWindow.handler([0, 1]);
-    assert.equal(fns.EnumDisplayMonitors.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumDisplayMonitors), 16);
     assert.equal(await fns.EnumDisplayMonitors.handler([0, 0, 0x9000, 0x55]), 1,
         'the callback answering FALSE is not the call failing');
     assert.deepEqual(seen, [[0x9000, monitor, 0, 0x7000, 0x55]]);
@@ -984,7 +987,7 @@ test('EnumDisplayMonitors hands the one monitor to the callback, cut by the clip
 test('SetWindowRgn shapes a live window, which it clips to, and refuses a handle of none', ()=>{
     const { memory, fns, diverged } = setup();
     const hwnd = makeWindow(memory, fns);
-    assert.equal(fns.SetWindowRgn.argBytes, 12);
+    assert.equal(argBytesOf(fns.SetWindowRgn), 12);
     assert.equal(fns.SetWindowRgn.handler([hwnd, 0x1234, 1]), 1);
     assert.equal(fns.SetWindowRgn.handler([hwnd, 0, 1]), 1);
     assert.equal(fns.SetWindowRgn.handler([0x9999, 0x1234, 1]), 0);
@@ -995,7 +998,7 @@ test('SetWindowRgn shapes a live window, which it clips to, and refuses a handle
 test('DrawIcon succeeds without painting, and says so once', ()=>{
     const { fns, diverged } = setup();
 
-    assert.equal(fns.DrawIcon.argBytes, 16);
+    assert.equal(argBytesOf(fns.DrawIcon), 16);
     assert.equal(fns.DrawIcon.handler([0x100, 4, 4, 0x200]), 1);
     assert.equal(fns.DrawIcon.handler([0x100, 4, 4, 0x200]), 1);
     assert.equal(diverged.length, 1, 'a progress display draws its icon on every tick');
@@ -1212,7 +1215,7 @@ test('the display device enumeration names the adapter and the monitor on it', (
 
     memory.fill(DEVICE_BUFFER, DISPLAY_DEVICEA.SIZE / 4);
     memory.putU32s(DEVICE_BUFFER, [DISPLAY_DEVICEA.SIZE]);
-    assert.equal(fns.EnumDisplayDevicesA.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumDisplayDevicesA), 16);
     assert.equal(fns.EnumDisplayDevicesA.handler([0, 0, DEVICE_BUFFER, 0]), 1,
         'the one adapter answers at index zero');
     assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceName, 32),
@@ -1474,7 +1477,8 @@ test('LR_LOADFROMFILE makes a bitmap of a .bmp file, its pixels where bfOffBits 
             const bytes = bmp(0, 0);
             new DataView(bytes.buffer).setInt32(18, width, true);
             new DataView(bytes.buffer).setInt32(22, height, true);
-            return /** @type {[string, Uint8Array]} */ ([`C:\\SETUP\\W${width}H${height}.BMP`, bytes]);
+            return /** @type {[string, Uint8Array]} */ ([`C:\\SETUP\\W${width}H${height}.BMP`,
+                bytes]);
         }),
     ]);
     /** @param {string} path */
@@ -1541,13 +1545,13 @@ test('a bitmap the module does not carry, and a program-manager conversation, ar
     // stack per attempt and returned into them.
     const { fns } = setup();
     assert.equal(fns.LoadBitmapA.handler([0x400000, 101]), 0);
-    assert.equal(fns.LoadBitmapA.argBytes, 8);
+    assert.equal(argBytesOf(fns.LoadBitmapA), 8);
     assert.equal(fns.DdeInitializeA.handler([0x1000, 0x2000, 0, 0]), 0x400f,
         'DMLERR_SYS_ERROR: the exchange is not available, which a program handles');
-    assert.equal(fns.DdeInitializeA.argBytes, 16);
+    assert.equal(argBytesOf(fns.DdeInitializeA), 16);
     assert.equal(fns.DdeCreateStringHandleA.handler([1, 0x100, 0]), 0);
     assert.equal(fns.DdeNameService.handler([1, 0, 0, 1]), 0);
-    assert.equal(fns.DdeNameService.argBytes, 16);
+    assert.equal(argBytesOf(fns.DdeNameService), 16);
 });
 
 test('a DDE client finds no server, and each refusal pops what it was pushed', ()=>{
@@ -1561,7 +1565,7 @@ test('a DDE client finds no server, and each refusal pops what it was pushed', (
     assert.equal(fns.DdeGetLastError.handler([1]), 0, 'DMLERR_NO_ERROR');
     assert.deepEqual(
         ['DdeConnect', 'DdeDisconnect', 'DdeClientTransaction', 'DdeCreateDataHandle',
-            'DdeGetData', 'DdeQueryStringA', 'DdeGetLastError'].map(name=>fns[name].argBytes),
+            'DdeGetData', 'DdeQueryStringA', 'DdeGetLastError'].map(name=>argBytesOf(fns[name])),
         [16, 4, 32, 28, 16, 20, 4]);
 });
 
@@ -1570,7 +1574,7 @@ test('SetWinEventHook registers a hook UnhookWinEvent takes back, and refuses a 
     const { fns } = setup();
     const EVENT_SYSTEM_FOREGROUND = 3;
     const WINEVENT_OUTOFCONTEXT = 0;
-    assert.equal(fns.SetWinEventHook.argBytes, 28);
+    assert.equal(argBytesOf(fns.SetWinEventHook), 28);
     const hook = fns.SetWinEventHook.handler([EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
         0, 0x401000, 0, 0, WINEVENT_OUTOFCONTEXT]);
     assert.notEqual(hook, 0);
@@ -1580,7 +1584,7 @@ test('SetWinEventHook registers a hook UnhookWinEvent takes back, and refuses a 
     assert.equal(fns.SetWinEventHook.handler([3, 3, 0, 0, 0, 0, 0]), 0, 'no procedure');
     assert.equal(fns.UnhookWinEvent.handler([hook]), 1);
     assert.equal(fns.UnhookWinEvent.handler([hook]), 0, 'once');
-    assert.equal(fns.UnhookWinEvent.argBytes, 4);
+    assert.equal(argBytesOf(fns.UnhookWinEvent), 4);
 });
 
 test('CharNext walks a string a byte at a time and stops at its end', ()=>{
@@ -1634,8 +1638,8 @@ test('OemToCharBuff translates a counted buffer between the OEM and ANSI pages',
         assert.equal(fns.OemToCharBuffA.handler([source, target, 3]), 0);
         assert.equal(fns.CharToOemBuffA.handler([source, target, 3]), 0);
     }
-    assert.equal(fns.OemToCharBuffA.argBytes, 12);
-    assert.equal(fns.CharToOemBuffA.argBytes, 12);
+    assert.equal(argBytesOf(fns.OemToCharBuffA), 12);
+    assert.equal(argBytesOf(fns.CharToOemBuffA), 12);
 });
 
 test('OemToCharA copies through the terminator and refuses a null on either side', ()=>{
@@ -1647,7 +1651,7 @@ test('OemToCharA copies through the terminator and refuses a null on either side
     assert.deepEqual([...memory.readMemory(TEXT_BUFFER + 8, 4)],
         [0xfc, 0x61, 0x00, UNTOUCHED & 0xff]);
     assert.equal(fns.OemToCharA.handler([0, TEXT_BUFFER + 8]), 0);
-    assert.equal(fns.OemToCharA.argBytes, 8);
+    assert.equal(argBytesOf(fns.OemToCharA), 8);
 });
 
 test('the wide and uncounted OEM conversions agree with the counted ANSI ones', ()=>{
@@ -1687,7 +1691,7 @@ test('OemKeyScan answers the scan code and shift state that type an OEM characte
     assert.equal(fns.OemKeyScan.handler([0x01]), 0x0002001e, 'control and A');
     assert.equal(fns.OemKeyScan.handler([0x31]), 0x00000002, '1');
     assert.equal(fns.OemKeyScan.handler([0x81]), 0xffffffff, 'u-umlaut: no key on this layout');
-    assert.equal(fns.OemKeyScan.argBytes, 4);
+    assert.equal(argBytesOf(fns.OemKeyScan), 4);
 });
 
 test('wvsprintfA reads its arguments through the list it was handed', ()=>{
@@ -1700,7 +1704,8 @@ test('wvsprintfA reads its arguments through the list it was handed', ()=>{
 
     assert.equal(memory.readCString(OUT_BUFFER, 64), 'Player scored 42 of 100');
     assert.equal(written, 'Player scored 42 of 100'.length);
-    assert.equal(fns.wvsprintfA.argBytes, 12, 'stdcall: three pointers, and the callee pops them');
+    assert.equal(argBytesOf(fns.wvsprintfA), 12,
+        'stdcall: three pointers, and the callee pops them');
 });
 
 test('wvsprintfA stops its va_list window at the end of its region', ()=>{
@@ -1727,7 +1732,7 @@ test('CopyRect copies the four fields and refuses a null on either side', ()=>{
     assert.deepEqual([0, 4, 8, 12].map(at=>memory.u32(OUT_BUFFER + at)), [1, 2, 3, 4]);
     assert.equal(fns.CopyRect.handler([OUT_BUFFER, 0]), 0);
     assert.equal(fns.WaitForInputIdle.handler([0x1234, 5000]), 0, 'a process is idle at once');
-    assert.equal(fns.WaitForInputIdle.argBytes, 8);
+    assert.equal(argBytesOf(fns.WaitForInputIdle), 8);
 });
 
 test('CharLowerA and CharUpperA convert a string in place, or a character by value', ()=>{
@@ -1777,7 +1782,7 @@ test('the IsChar family classifies a character of the ANSI page, or a UTF-16 one
     for (const name of ['IsCharAlphaA', 'IsCharAlphaNumericA', 'IsCharLowerA', 'IsCharUpperA',
         'IsCharAlphaW', 'IsCharAlphaNumericW', 'IsCharLowerW', 'IsCharUpperW'])
     {
-        assert.equal(fns[name].argBytes, 4, `${name} pops its one argument`);
+        assert.equal(argBytesOf(fns[name]), 4, `${name} pops its one argument`);
     }
     assert.equal(ask('IsCharAlphaA', 0x61), 1, 'a letter');
     assert.equal(ask('IsCharAlphaA', 0x31), 0, 'a digit is not');
@@ -1820,7 +1825,7 @@ test('SystemParametersInfoW answers the work area as the A spelling does', ()=>{
     const SPI_GETWORKAREA = 0x0030;
     memory.fill(RECT_BUFFER, 4);
 
-    assert.equal(fns.SystemParametersInfoW.argBytes, 16);
+    assert.equal(argBytesOf(fns.SystemParametersInfoW), 16);
     assert.equal(fns.SystemParametersInfoW.handler([SPI_GETWORKAREA, 0, RECT_BUFFER, 0]), 1);
     assert.deepEqual([0, 4, 8, 12].map(at=>memory.u32(RECT_BUFFER + at)),
         [0, 0, SCREEN.width, SCREEN.height]);
@@ -1868,8 +1873,8 @@ test('SetMessageExtraInfo answers with the value it replaced, which GetMessageEx
     assert.equal(fns.SetMessageExtraInfo.handler([0xdeadbeef]), 0);
     assert.equal(fns.GetMessageExtraInfo.handler([]), 0xdeadbeef);
     assert.equal(fns.SetMessageExtraInfo.handler([7]), 0xdeadbeef);
-    assert.equal(fns.SetMessageExtraInfo.argBytes, 4);
-    assert.equal(fns.GetMessageExtraInfo.argBytes, 0);
+    assert.equal(argBytesOf(fns.SetMessageExtraInfo), 4);
+    assert.equal(argBytesOf(fns.GetMessageExtraInfo), 0);
 });
 
 /** TrackMouseEvent's flags, and the messages its tracking posts. */
@@ -1954,7 +1959,7 @@ test('TrackMouseEvent refuses a wrong cbSize and a window that does not exist', 
     const { memory, fns, errors, track } = trackingSetup();
     memory.putU32s(OUT_BUFFER, [0, TME_QUERY, 0xdeadbeef, 0xdeadbeef]);
 
-    assert.equal(fns.TrackMouseEvent.argBytes, 4);
+    assert.equal(argBytesOf(fns.TrackMouseEvent), 4);
     assert.equal(fns.TrackMouseEvent.handler([OUT_BUFFER]), 0);
     assert.equal(track(TME_HOVER, 0xdeadbeef, 0xdeadbeef), 0);
     assert.equal(track(TME_HOVER | TME_CANCEL, 0xdeadbeef, 0xdeadbeef), 0);
@@ -2135,7 +2140,7 @@ test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
     assert.equal(written, 'Player scored 42 of 100'.length);
     assert.equal(fns.wsprintfA.convention, 'cdecl',
         'the caller pops these, and saying otherwise corrupts the guest stack');
-    assert.ok(fns.wsprintfA.argBytes >= 8 + 4 * 4,
+    assert.ok(argBytesOf(fns.wsprintfA) >= 8 + 4 * 4,
         'and enough slots are read for a format with several conversions');
 });
 
@@ -2172,7 +2177,7 @@ test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16
     assert.equal(readWide(OUT_BUFFER), 'Wide: narrow #7');
     assert.equal(written, 'Wide: narrow #7'.length);
     assert.equal(fns.wsprintfW.convention, 'cdecl');
-    assert.equal(fns.wsprintfW.argBytes, fns.wsprintfA.argBytes);
+    assert.equal(argBytesOf(fns.wsprintfW), argBytesOf(fns.wsprintfA));
 });
 
 test('wsprintf keeps the ANSI page: a byte of the format, a %s or a %c is itself', ()=>{
@@ -2227,7 +2232,7 @@ test('the keyboard is the enhanced one, and anything else asked of it is nothing
     assert.equal(fns.GetKeyboardType.handler([1]), 0, 'subtype');
     assert.equal(fns.GetKeyboardType.handler([2]), 12, 'function keys');
     assert.equal(fns.GetKeyboardType.handler([3]), 0);
-    assert.equal(fns.GetKeyboardType.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetKeyboardType), 4);
 });
 
 test('the double-click time starts at 500 and is what SetDoubleClickTime sets', ()=>{
@@ -2241,9 +2246,9 @@ test('the double-click time starts at 500 and is what SetDoubleClickTime sets', 
 
 test('the caret blinks every 530 ms, and SetLastErrorEx sets the error whatever its type', ()=>{
     const { fns, errors } = setup();
-    assert.equal(fns.GetCaretBlinkTime.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetCaretBlinkTime), 0);
     assert.equal(fns.GetCaretBlinkTime.handler([]), 530);
-    assert.equal(fns.SetLastErrorEx.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetLastErrorEx), 8);
     fns.SetLastErrorEx.handler([1400, 3]);
     assert.equal(errors.at(-1), 1400);
 });
@@ -2407,7 +2412,7 @@ test('VkKeyScan names the key and the shift state that type a character', ()=>{
     assert.equal(fns.VkKeyScanA.handler([0x0a]), 0x020d, 'a line feed: control and enter');
     assert.equal(fns.VkKeyScanW.handler([0x00e9]), 0xffff, 'nothing on this layout types é');
     assert.equal(fns.VkKeyScanExW.handler([0x20, 0]), 0x0020);
-    assert.equal(fns.VkKeyScanExA.argBytes, 8);
+    assert.equal(argBytesOf(fns.VkKeyScanExA), 8);
 });
 
 test('the W spellings of MapVirtualKey are the A ones, and a keypad key has its character', ()=>{
@@ -2686,8 +2691,8 @@ test('both ChangeDisplaySettings spellings pop the stack their signature declare
     // An import nobody wrote gets a stub that cleans up no arguments, so the
     // caller returns with its stack adrift and dies later in a cookie check, a
     // long way from anything that would explain it.
-    assert.equal(fns.ChangeDisplaySettingsA.argBytes, 8);
-    assert.equal(fns.ChangeDisplaySettingsExA.argBytes, 20);
+    assert.equal(argBytesOf(fns.ChangeDisplaySettingsA), 8);
+    assert.equal(argBytesOf(fns.ChangeDisplaySettingsExA), 20);
 });
 
 // --- cursors and icons out of the image ---
@@ -2813,7 +2818,7 @@ test('SendInput injects a mouse move into the input layer', ()=>{
     const { memory, fns, sent } = setup();
     memory.putU32s(INPUT_BUFFER, [0, 10, -5, 0, 0x0001, 0, 0]);
 
-    assert.equal(fns.SendInput.argBytes, 12);
+    assert.equal(argBytesOf(fns.SendInput), 12);
     assert.equal(fns.SendInput.handler([1, INPUT_BUFFER, 28]), 1);
     assert.deepEqual(sent, [{ kind: 'pointerMove', dx: 10, dy: -5 }]);
 });
@@ -3014,7 +3019,7 @@ test('a message registered by name is the same number every time, whatever the c
     memory.putString(FORMAT_BUFFER, 'another');
     assert.notEqual(fns.RegisterWindowMessageA.handler([FORMAT_BUFFER]), first);
     assert.equal(fns.RegisterWindowMessageA.handler([0]), 0, 'and no name is no message');
-    assert.equal(fns.RegisterWindowMessageA.argBytes, 4);
+    assert.equal(argBytesOf(fns.RegisterWindowMessageA), 4);
     assert.equal(fns.RegisterClipboardFormatA.handler([FORMAT_BUFFER]),
         fns.RegisterWindowMessageA.handler([FORMAT_BUFFER]), 'a clipboard format is the same atom');
 });
@@ -3035,7 +3040,7 @@ test('a message registered by a UTF-16 name is the number its narrow name has', 
     const narrow = fns.RegisterWindowMessageA.handler([TEXT_BUFFER]);
     assert.equal(fns.RegisterWindowMessageW.handler([FORMAT_BUFFER]), narrow);
     assert.equal(fns.RegisterClipboardFormatW.handler([FORMAT_BUFFER]), narrow);
-    assert.equal(fns.RegisterWindowMessageW.argBytes, 4);
+    assert.equal(argBytesOf(fns.RegisterWindowMessageW), 4);
 });
 
 test('GetClipboardFormatName reads back a fixed and a registered name', ()=>{
@@ -3059,8 +3064,9 @@ test('GetClipboardFormatName reads back a fixed and a registered name', ()=>{
     // writes nothing -- there is no room even for the terminator.
     assert.equal(fns.GetClipboardFormatNameA.handler([id, 0, 0]), 0);
     assert.equal(fns.GetClipboardFormatNameW.handler([id, 0, 0]), 0);
-    assert.deepEqual([fns.GetClipboardFormatNameA.argBytes, fns.GetClipboardFormatNameW.argBytes],
-        [12, 12]);
+    assert.deepEqual([argBytesOf(fns.GetClipboardFormatNameA),
+        argBytesOf(fns.GetClipboardFormatNameW)],
+    [12, 12]);
 });
 
 // --- hot keys ---
@@ -3073,8 +3079,8 @@ test('a registered hot key answers 1, and its pair is what identifies it', ()=>{
     const hwnd = makeWindow(memory, fns);
 
     assert.equal(fns.RegisterHotKey.handler([hwnd, 7, 0x0001, 0x2a]), 1, 'Alt+F');
-    assert.equal(fns.RegisterHotKey.argBytes, 16);
-    assert.equal(fns.UnregisterHotKey.argBytes, 8);
+    assert.equal(argBytesOf(fns.RegisterHotKey), 16);
+    assert.equal(argBytesOf(fns.UnregisterHotKey), 8);
 
     // The same (hwnd, id) again with a different combination replaces it, as
     // the contract says, rather than colliding with itself.
@@ -3275,9 +3281,9 @@ test('the rectangle helpers work over the caller\'s memory and refuse a null poi
     memory.putU32s(other, [0, 0, 0, 0]);
     assert.equal(fns.UnionRect.handler([union, other, other]), 0, 'two empty ones make nothing');
 
-    assert.equal(fns.PtInRect.argBytes, 12, 'the POINT is two words on the stack');
-    assert.equal(fns.OffsetRect.argBytes, 12);
-    assert.equal(fns.CopyRect.argBytes, 8);
+    assert.equal(argBytesOf(fns.PtInRect), 12, 'the POINT is two words on the stack');
+    assert.equal(argBytesOf(fns.OffsetRect), 12);
+    assert.equal(argBytesOf(fns.CopyRect), 8);
 });
 
 test('GetMessageTime and GetMessagePos describe the message last taken off the queue', ()=>{
@@ -3287,7 +3293,7 @@ test('GetMessageTime and GetMessagePos describe the message last taken off the q
     queue.peek({ hwnd: null, first: 0, last: 0, remove: true });
     assert.equal(fns.GetMessageTime.handler([]), 5000);
     assert.equal(fns.GetMessagePos.handler([]), 17 | 23 << 16);
-    assert.equal(fns.GetMessageTime.argBytes, 0);
+    assert.equal(argBytesOf(fns.GetMessageTime), 0);
 });
 
 test('LoadStringW writes the resource string as code units and counts characters', ()=>{
@@ -3301,7 +3307,7 @@ test('LoadStringW writes the resource string as code units and counts characters
     const units = [...Array(8).keys()].map(at=>
         memory.bytes[OUT_BUFFER + at * 2] | (memory.bytes[OUT_BUFFER + at * 2 + 1] << 8));
     assert.deepEqual(units, [...'Loading'].map(character=>character.charCodeAt(0)).concat(0));
-    assert.equal(fns.LoadStringW.argBytes, 16);
+    assert.equal(argBytesOf(fns.LoadStringW), 16);
 });
 
 test('LoadStringW truncates to the buffer and still terminates it', ()=>{
@@ -3329,7 +3335,7 @@ test('LoadStringW reports nothing for a string the image does not have', ()=>{
 test('EnumDisplaySettingsW fills a DEVMODEW at its own offsets, past the wide device name', ()=>{
     const { memory, fns } = setup();
     memory.fill(DEVMODE_BUFFER, DEVMODEW.SIZE / 4);
-    assert.equal(fns.EnumDisplaySettingsW.argBytes, 12);
+    assert.equal(argBytesOf(fns.EnumDisplaySettingsW), 12);
     assert.equal(fns.EnumDisplaySettingsW.handler([0, -1 >>> 0, DEVMODE_BUFFER]), 1);
     const u16 = (/** @type {number} */ at)=>memory.bytes[at] | memory.bytes[at + 1] << 8;
     assert.equal(u16(DEVMODE_BUFFER + DEVMODEW.dmSize), DEVMODEW.dmDisplayFrequency + 4,
@@ -3338,7 +3344,7 @@ test('EnumDisplaySettingsW fills a DEVMODEW at its own offsets, past the wide de
     assert.equal(memory.u32(DEVMODE_BUFFER + DEVMODEW.dmPelsHeight), SCREEN.height);
     assert.equal(memory.u32(DEVMODE_BUFFER + DEVMODEW.dmBitsPerPel), SCREEN.bitsPerPixel);
     // The ExA form is the same enumeration with a flags argument after it.
-    assert.equal(fns.EnumDisplaySettingsExA.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumDisplaySettingsExA), 16);
     assert.equal(fns.EnumDisplaySettingsExA.handler([0, 0, DEVMODE_BUFFER, 0]), 1);
     assert.equal(fns.EnumDisplaySettingsExW.handler([0, 100000, DEVMODE_BUFFER, 0]), 0,
         'past the end of the list');
@@ -3430,7 +3436,7 @@ test('a desktop with no pens or touch, no display configuration database', ()=>{
 
 test('a device-change registration is a handle, taken back once and not twice', ()=>{
     const { fns, errors } = setup();
-    assert.equal(fns.RegisterDeviceNotificationA.argBytes, 12);
+    assert.equal(argBytesOf(fns.RegisterDeviceNotificationA), 12);
     const handle = fns.RegisterDeviceNotificationW.handler([0x1234, 0x5000, 0]);
     assert.ok(handle);
     assert.equal(fns.RegisterDeviceNotificationA.handler([0, 0x5000, 0]), 0, 'no recipient');
@@ -3463,8 +3469,8 @@ test('keybd_event and mouse_event are one INPUT each, handed over as arguments',
     const MOUSEEVENTF_LEFTDOWN = 0x2;
     const MOUSEEVENTF_WHEEL = 0x800;
     const { fns, sent } = setup();
-    assert.equal(fns.keybd_event.argBytes, 16);
-    assert.equal(fns.mouse_event.argBytes, 20);
+    assert.equal(argBytesOf(fns.keybd_event), 16);
+    assert.equal(argBytesOf(fns.mouse_event), 20);
     fns.keybd_event.handler([0x41, 0x1e, 0, 0]);
     fns.keybd_event.handler([0x41, 0x1e, KEYEVENTF_KEYUP, 0]);
     fns.mouse_event.handler([MOUSEEVENTF_MOVE | MOUSEEVENTF_LEFTDOWN, -3 >>> 0, 4, 0, 0]);
@@ -3510,7 +3516,7 @@ test('GetKeyNameText names a key from its scan code, the extended bit and the si
     const length = fns.GetKeyNameTextW.handler([0x002a0000, 0x100, 3]);
     assert.equal(length, 2, 'cut to the room with its terminator');
     assert.deepEqual([...memory.bytes.slice(0x100, 0x106)], [0x53, 0, 0x68, 0, 0, 0]);
-    assert.equal(fns.GetKeyNameTextW.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetKeyNameTextW), 12);
 });
 
 /** @param {any} memory @param {number} at @param {string} text */
@@ -3532,7 +3538,7 @@ test('CharUpperW and CharLowerW convert UTF-16 in place, or one character by val
     const { memory, fns } = setup();
     putWideText(memory, TEXT_BUFFER, 'Ab-zéбß');
 
-    assert.equal(fns.CharUpperW.argBytes, 4);
+    assert.equal(argBytesOf(fns.CharUpperW), 4);
     assert.equal(fns.CharUpperW.handler([TEXT_BUFFER]), TEXT_BUFFER, 'the pointer is the answer');
     assert.equal(readWideText(memory, TEXT_BUFFER), 'AB-ZÉБß',
         'a letter whose upper case is two is left alone; the string cannot grow');
@@ -3577,7 +3583,8 @@ test('wvsprintfW formats wide through the list it was handed', ()=>{
 
     assert.equal(readWideText(memory, OUT_BUFFER), 'Spieler scored 42 of hundert');
     assert.equal(written, 'Spieler scored 42 of hundert'.length);
-    assert.equal(fns.wvsprintfW.argBytes, 12, 'stdcall: three pointers, and the callee pops them');
+    assert.equal(argBytesOf(fns.wvsprintfW), 12,
+        'stdcall: three pointers, and the callee pops them');
 });
 
 test('GetTabbedTextExtent answers the width and height of a line with its tabs expanded', ()=>{
@@ -3587,7 +3594,7 @@ test('GetTabbedTextExtent answers the width and height of a line with its tabs e
     memory.putString(TEXT_BUFFER, 'ab\tc');
     memory.putU32s(RECT_BUFFER, [40]);
 
-    assert.equal(fns.GetTabbedTextExtentA.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetTabbedTextExtentA), 20);
     assert.equal(fns.GetTabbedTextExtentA.handler([0, TEXT_BUFFER, 4, 1, RECT_BUFFER]),
         (16 << 16 | 48) >>> 0, 'the c starts at the stop at 40');
     assert.equal(fns.GetTabbedTextExtentA.handler([0, TEXT_BUFFER, 4, 0, 0]),
@@ -3608,7 +3615,7 @@ test('WindowFromDC names the window a context was handed out on, until it is giv
     const hwnd = makeWindow(memory, fns, WS_OVERLAPPED | WS_VISIBLE);
 
     const hdc = fns.GetDC.handler([hwnd]);
-    assert.equal(fns.WindowFromDC.argBytes, 4);
+    assert.equal(argBytesOf(fns.WindowFromDC), 4);
     assert.equal(fns.WindowFromDC.handler([hdc]), hwnd);
     fns.ReleaseDC.handler([hwnd, hdc]);
     assert.equal(fns.WindowFromDC.handler([hdc]), 0, 'user32\'s DCE tests: not once released');
@@ -3768,7 +3775,7 @@ const ERROR_INVALID_PARAMETER = 87;
 
 test('AnimateWindow ends where the animation would: shown, activated or hidden', ()=>{
     const { memory, fns, errors } = setup();
-    assert.equal(fns.AnimateWindow.argBytes, 12);
+    assert.equal(argBytesOf(fns.AnimateWindow), 12);
     const hwnd = makeWindow(memory, fns);
 
     assert.equal(fns.AnimateWindow.handler([hwnd, 200, AW_ACTIVATE | AW_BLEND]), 1);
@@ -3853,16 +3860,16 @@ test('LookupIconIdFromDirectory names the group\'s image at the system\'s icon s
     const entry = (side, depth, id)=>[side, side, 0, 0, 1, 0, depth, 0, 0, 0, 0, 0, id, 0];
     memory.writeMemory(GROUP, Uint8Array.from([0, 0, 1, 0, 2, 0,
         ...entry(16, 32, 7), ...entry(32, 32, 9)]));
-    assert.equal(fns.LookupIconIdFromDirectory.argBytes, 8);
+    assert.equal(argBytesOf(fns.LookupIconIdFromDirectory), 8);
     assert.equal(fns.LookupIconIdFromDirectory.handler([GROUP, 1]), 9, 'SM_CXICON, 32');
     assert.equal(fns.LookupIconIdFromDirectoryEx.handler([GROUP, 1, 16, 16, 0]), 7);
-    assert.equal(fns.LookupIconIdFromDirectoryEx.argBytes, 20);
+    assert.equal(argBytesOf(fns.LookupIconIdFromDirectoryEx), 20);
     assert.equal(fns.LookupIconIdFromDirectory.handler([0, 1]), 0, 'no directory');
 });
 
 test('LockSetForegroundWindow takes a lock and an unlock, and nothing else', ()=>{
     const { fns, errors } = setup();
-    assert.equal(fns.LockSetForegroundWindow.argBytes, 4);
+    assert.equal(argBytesOf(fns.LockSetForegroundWindow), 4);
     assert.equal(fns.LockSetForegroundWindow.handler([1]), 1, 'LSFW_LOCK');
     assert.equal(fns.LockSetForegroundWindow.handler([2]), 1, 'LSFW_UNLOCK');
     assert.equal(fns.LockSetForegroundWindow.handler([3]), 0);
@@ -3873,7 +3880,7 @@ test('AllowSetForegroundWindow lends a right every caller has, to a process that
     const ASFW_ANY = 0xffffffff;
     const live = new Set([0x2000]);
     const { fns, errors } = setup({ processExists: id=>live.has(id) });
-    assert.equal(fns.AllowSetForegroundWindow.argBytes, 4);
+    assert.equal(argBytesOf(fns.AllowSetForegroundWindow), 4);
     assert.equal(fns.AllowSetForegroundWindow.handler([ASFW_ANY]), 1, 'every process');
     assert.equal(fns.AllowSetForegroundWindow.handler([0x2000]), 1, 'a process that runs');
     assert.equal(fns.AllowSetForegroundWindow.handler([0x3000]), 0, 'one that does not');
@@ -3887,7 +3894,7 @@ test('AllowSetForegroundWindow lends a right every caller has, to a process that
 test('DisableProcessWindowsGhosting takes nothing and changes nothing', ()=>{
     const { memory, fns, errors } = setup();
     const hwnd = makeWindow(memory, fns, WS_VISIBLE);
-    assert.equal(fns.DisableProcessWindowsGhosting.argBytes, 0);
+    assert.equal(argBytesOf(fns.DisableProcessWindowsGhosting), 0);
     assert.equal(fns.DisableProcessWindowsGhosting.handler([]), 0);
     assert.equal(fns.IsWindowVisible.handler([hwnd]), 1);
     assert.deepEqual(errors, []);
@@ -3898,7 +3905,7 @@ test('WINNLSEnableIME finds the input method off on a system that has none', ()=
     // on this en-US one there is none to turn on, so the state it answers
     // having found stays off whatever was asked before.
     const { fns } = setup();
-    assert.equal(fns.WINNLSEnableIME.argBytes, 8);
+    assert.equal(argBytesOf(fns.WINNLSEnableIME), 8);
     assert.equal(fns.WINNLSEnableIME.handler([0, 1]), 0);
     assert.equal(fns.WINNLSEnableIME.handler([0, 0]), 0);
     assert.equal(fns.WINNLSEnableIME.handler([0, 1]), 0);
@@ -4126,7 +4133,7 @@ test('CharPrevW steps back one unit, and CharNextExA over a double-byte characte
         'a lead byte before the terminator is one character');
     assert.equal(fns.CharNextExA.handler([932, TEXT_BUFFER + 4, 0]), TEXT_BUFFER + 4);
     assert.equal(fns.CharNextExA.handler([932, 0, 0]), 0);
-    assert.equal(fns.CharNextExA.argBytes, 12);
+    assert.equal(argBytesOf(fns.CharNextExA), 12);
 });
 
 test('with no DDE instance its handles are refused, and string handles still compare', ()=>{
@@ -4137,7 +4144,7 @@ test('with no DDE instance its handles are refused, and string handles still com
         ['DdeSetUserHandle', [1, 2, 3]]]))
     {
         assert.equal(fns[name].handler(args), 0, name);
-        assert.equal(fns[name].argBytes, args.length * 4, name);
+        assert.equal(argBytesOf(fns[name]), args.length * 4, name);
     }
     fns.DdeFreeDataHandle.handler([0x10]);
     assert.equal(diverged.filter(line=>line.startsWith('DdeFreeDataHandle')).length, 1,
@@ -4146,7 +4153,7 @@ test('with no DDE instance its handles are refused, and string handles still com
     assert.equal(fns.DdeCmpStringHandles.handler([2, 1]), 1);
     assert.equal(fns.DdeCmpStringHandles.handler([0, 0]), 0);
     assert.equal(fns.SendIMEMessageExA.handler([0, 0]), 0, 'no IME to take the request');
-    assert.equal(fns.SendIMEMessageExW.argBytes, 8);
+    assert.equal(argBytesOf(fns.SendIMEMessageExW), 8);
 });
 
 test('SetActiveWindow refuses what win.c test_SetActiveWindow finds refused', ()=>{
@@ -4186,7 +4193,7 @@ test('SetFocus of a handle that names no window is ERROR_INVALID_WINDOW_HANDLE',
 
 test('SetCaretBlinkTime sets what GetCaretBlinkTime answers, INFINITE included', ()=>{
     const { fns } = setup();
-    assert.equal(fns.SetCaretBlinkTime.argBytes, 4);
+    assert.equal(argBytesOf(fns.SetCaretBlinkTime), 4);
     assert.equal(fns.SetCaretBlinkTime.handler([250]), 1);
     assert.equal(fns.GetCaretBlinkTime.handler([]), 250);
     fns.SetCaretBlinkTime.handler([0xffffffff]);

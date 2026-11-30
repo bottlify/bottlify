@@ -47,7 +47,7 @@ const STATUS_INVALID_PARAMETER_1 = 0xc00000ef;
 const TICKS_PER_MS = 10000n;
 
 /**
- * @typedef {{ argBytes: number, handler: Function }} Entry
+ * @typedef {{ argBytes?: number, sig?: string, handler: Function }} Entry
  */
 
 /**
@@ -109,12 +109,9 @@ export function createWaitFunctions(host){
     const standard = handle=>(handle >>> 0) >= STD_FIRST && (handle >>> 0) <= STD_LAST;
 
     return {
-        /**
-         * NTSTATUS NtWaitForSingleObject(HANDLE Handle, BOOLEAN Alertable,
-         *                                PLARGE_INTEGER Timeout)
-         */
         NtWaitForSingleObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtWaitForSingleObject(HANDLE Handle, BOOLEAN Alertable, '
+                + 'PLARGE_INTEGER Timeout)',
             /** @param {number[]} args */
             handler: ([handle, alertable, timeout])=>{
                 if (standard(handle))
@@ -126,12 +123,9 @@ export function createWaitFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS NtWaitForMultipleObjects(ULONG Count, const HANDLE *Handles,
-         *     WAIT_TYPE WaitType, BOOLEAN Alertable, PLARGE_INTEGER Timeout)
-         */
         NtWaitForMultipleObjects: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtWaitForMultipleObjects(ULONG Count, const HANDLE *Handles, '
+                + 'WAIT_TYPE WaitType, BOOLEAN Alertable, PLARGE_INTEGER Timeout)',
             /** @param {number[]} args */
             handler: ([count, handles, type, alertable, timeout])=>{
                 const total = count >>> 0;
@@ -157,13 +151,11 @@ export function createWaitFunctions(host){
         },
 
         /**
-         * NTSTATUS NtDelayExecution(BOOLEAN Alertable, PLARGE_INTEGER DelayInterval)
-         *
          * SleepEx's answers are already the statuses: STATUS_SUCCESS, and
          * STATUS_USER_APC when an APC ended an alertable delay.
          */
         NtDelayExecution: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtDelayExecution(BOOLEAN Alertable, PLARGE_INTEGER DelayInterval)',
             /** @param {number[]} args */
             handler: ([alertable, interval])=>
                 kernel32.SleepEx.handler([milliseconds(interval), alertable & 0xff]),

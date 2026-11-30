@@ -99,7 +99,7 @@ const floats = values=>values.map(f);
  *     put: (data: number[] | Uint8Array) => number }} Gl
  */
 
-/** @typedef {Record<string, { argBytes: number, handler: (args: number[]) => any }>} Table */
+/** @typedef {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} Table */
 
 /**
  * The processor, with every unbroken routine's trap a `hlt`, and the two

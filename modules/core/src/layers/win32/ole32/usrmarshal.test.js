@@ -13,6 +13,7 @@ import { decodeObjref, encodeObjref } from './objref.js';
 import { parseGuid } from '../../../system/guid.js';
 import { createUserMarshalFunctions } from './usrmarshal.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const WDT_INPROC_CALL = 0x48746457;
 const WDT_REMOTE_CALL = 0x52746457;
@@ -286,7 +287,7 @@ test('every export of the spec is there, with its argument bytes', ()=>{
     assert.deepEqual(Object.keys(fns).sort(), Object.keys(expected).sort());
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
     }
 });
 

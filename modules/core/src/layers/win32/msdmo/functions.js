@@ -297,13 +297,10 @@ export function createMsdmoFunctions(host){
     const copyType = (to, from)=>(media.copy(to, from) ? S_OK : E_OUTOFMEMORY);
 
     return {
-        /**
-         * HRESULT DMORegister(LPCWSTR szName, REFCLSID clsidDMO, REFGUID guidCategory,
-         *     DWORD dwFlags, DWORD cInTypes, const DMO_PARTIAL_MEDIATYPE *pInTypes,
-         *     DWORD cOutTypes, const DMO_PARTIAL_MEDIATYPE *pOutTypes)
-         */
         DMORegister: {
-            argBytes: 32,
+            sig: 'HRESULT DMORegister(LPCWSTR szName, REFCLSID clsidDMO, REFGUID guidCategory, '
+                + 'DWORD dwFlags, DWORD cInTypes, const DMO_PARTIAL_MEDIATYPE *pInTypes, '
+                + 'DWORD cOutTypes, const DMO_PARTIAL_MEDIATYPE *pOutTypes)',
             /** @param {number[]} args */
             handler: ([name, clsid, category, flags, inCount, inTypes, outCount, outTypes])=>{
                 // An object is registered in a category: GUID_NULL, which DMOEnum
@@ -331,13 +328,11 @@ export function createMsdmoFunctions(host){
             },
         },
         /**
-         * HRESULT DMOUnregister(REFCLSID clsidDMO, REFGUID guidCategory)
-         *
          * GUID_NULL takes the object out of every category; S_FALSE when it
          * was in none of those named.
          */
         DMOUnregister: {
-            argBytes: 8,
+            sig: 'HRESULT DMOUnregister(REFCLSID clsidDMO, REFGUID guidCategory)',
             /** @param {number[]} args */
             handler: ([clsid, category])=>{
                 if (clsid === 0 || category === 0)
@@ -368,13 +363,10 @@ export function createMsdmoFunctions(host){
                 return removed ? S_OK : S_FALSE;
             },
         },
-        /**
-         * HRESULT DMOEnum(REFGUID guidCategory, DWORD dwFlags, DWORD cInTypes,
-         *     const DMO_PARTIAL_MEDIATYPE *pInTypes, DWORD cOutTypes,
-         *     const DMO_PARTIAL_MEDIATYPE *pOutTypes, IEnumDMO **ppEnum)
-         */
         DMOEnum: {
-            argBytes: 28,
+            sig: 'HRESULT DMOEnum(REFGUID guidCategory, DWORD dwFlags, DWORD cInTypes, '
+                + 'const DMO_PARTIAL_MEDIATYPE *pInTypes, DWORD cOutTypes, '
+                + 'const DMO_PARTIAL_MEDIATYPE *pOutTypes, IEnumDMO **ppEnum)',
             /** @param {number[]} args */
             handler: ([category, flags, inCount, inTypes, outCount, outTypes, out])=>{
                 if (out === 0 || category === 0)
@@ -396,9 +388,8 @@ export function createMsdmoFunctions(host){
                 return S_OK;
             },
         },
-        /** HRESULT DMOGetName(REFCLSID clsidDMO, WCHAR szName[80]) */
         DMOGetName: {
-            argBytes: 8,
+            sig: 'HRESULT DMOGetName(REFCLSID clsidDMO, WCHAR szName[80])',
             /** @param {number[]} args */
             handler: ([clsid, out])=>{
                 if (clsid === 0 || out === 0)
@@ -414,16 +405,12 @@ export function createMsdmoFunctions(host){
                 return S_OK;
             },
         },
-        /**
-         * HRESULT DMOGetTypes(REFCLSID clsidDMO, ULONG ulInputTypesRequested,
-         *     ULONG *pulInputTypesSupplied, DMO_PARTIAL_MEDIATYPE *pInputTypes,
-         *     ULONG ulOutputTypesRequested, ULONG *pulOutputTypesSupplied,
-         *     DMO_PARTIAL_MEDIATYPE *pOutputTypes)
-         *
-         * Each list as far as it fits; the counts say how much was written.
-         */
+        /** Each list as far as it fits; the counts say how much was written. */
         DMOGetTypes: {
-            argBytes: 28,
+            sig: 'HRESULT DMOGetTypes(REFCLSID clsidDMO, ULONG ulInputTypesRequested, '
+                + 'ULONG *pulInputTypesSupplied, DMO_PARTIAL_MEDIATYPE *pInputTypes, '
+                + 'ULONG ulOutputTypesRequested, ULONG *pulOutputTypesSupplied, '
+                + 'DMO_PARTIAL_MEDIATYPE *pOutputTypes)',
             /** @param {number[]} args */
             handler: ([clsid, inAsked, inGiven, inTypes, outAsked, outGiven, outTypes])=>{
                 if (clsid === 0)
@@ -452,16 +439,14 @@ export function createMsdmoFunctions(host){
                 return S_OK;
             },
         },
-        /** HRESULT MoInitMediaType(DMO_MEDIA_TYPE *pmt, DWORD cbFormat) */
         MoInitMediaType: {
-            argBytes: 8,
+            sig: 'HRESULT MoInitMediaType(DMO_MEDIA_TYPE *pmt, DWORD cbFormat)',
             /** @param {number[]} args */
             handler: ([type, formatBytes])=>(type === 0 ? E_POINTER
                 : initType(type, formatBytes >>> 0)),
         },
-        /** HRESULT MoFreeMediaType(DMO_MEDIA_TYPE *pmt) */
         MoFreeMediaType: {
-            argBytes: 4,
+            sig: 'HRESULT MoFreeMediaType(DMO_MEDIA_TYPE *pmt)',
             /** @param {number[]} args */
             handler: ([type])=>{
                 if (type === 0)
@@ -472,15 +457,13 @@ export function createMsdmoFunctions(host){
                 return S_OK;
             },
         },
-        /** HRESULT MoCopyMediaType(DMO_MEDIA_TYPE *pmtDest, const DMO_MEDIA_TYPE *pmtSrc) */
         MoCopyMediaType: {
-            argBytes: 8,
+            sig: 'HRESULT MoCopyMediaType(DMO_MEDIA_TYPE *pmtDest, const DMO_MEDIA_TYPE *pmtSrc)',
             /** @param {number[]} args */
             handler: ([to, from])=>(to === 0 || from === 0 ? E_POINTER : copyType(to, from)),
         },
-        /** HRESULT MoCreateMediaType(DMO_MEDIA_TYPE **ppmt, DWORD cbFormat) */
         MoCreateMediaType: {
-            argBytes: 8,
+            sig: 'HRESULT MoCreateMediaType(DMO_MEDIA_TYPE **ppmt, DWORD cbFormat)',
             /** @param {number[]} args */
             handler: ([out, formatBytes])=>{
                 if (out === 0)
@@ -503,9 +486,8 @@ export function createMsdmoFunctions(host){
                 return S_OK;
             },
         },
-        /** HRESULT MoDeleteMediaType(DMO_MEDIA_TYPE *pmt) */
         MoDeleteMediaType: {
-            argBytes: 4,
+            sig: 'HRESULT MoDeleteMediaType(DMO_MEDIA_TYPE *pmt)',
             /** @param {number[]} args */
             handler: ([type])=>{
                 if (type === 0)
@@ -517,9 +499,9 @@ export function createMsdmoFunctions(host){
                 return S_OK;
             },
         },
-        /** HRESULT MoDuplicateMediaType(DMO_MEDIA_TYPE **ppmtDest, const DMO_MEDIA_TYPE *pmtSrc) */
         MoDuplicateMediaType: {
-            argBytes: 8,
+            sig: 'HRESULT MoDuplicateMediaType(DMO_MEDIA_TYPE **ppmtDest, '
+                + 'const DMO_MEDIA_TYPE *pmtSrc)',
             /** @param {number[]} args */
             handler: ([out, from])=>{
                 if (out === 0 || from === 0)

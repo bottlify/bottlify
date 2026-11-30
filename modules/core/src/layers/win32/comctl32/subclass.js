@@ -168,14 +168,12 @@ export function createSubclassFunctions(host){
 
     return {
         /**
-         * BOOL SetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass,
-         *                        UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
-         *
          * A procedure and id already installed keep their place and take the
          * new data. No window, or no procedure, is FALSE.
          */
         SetWindowSubclass: {
-            argBytes: 16,
+            sig: 'BOOL SetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
+                + 'UINT_PTR uIdSubclass, DWORD_PTR dwRefData)',
             /** @param {number[]} args */
             handler: ([hwnd, proc, id, ref])=>{
                 if (wholeAddress(proc) === 0 || (hwnd >>> 0) === 0 || !user32('IsWindow', [hwnd])
@@ -210,14 +208,12 @@ export function createSubclassFunctions(host){
         },
 
         /**
-         * BOOL GetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass,
-         *                        UINT_PTR uIdSubclass, DWORD_PTR *pdwRefData)
-         *
          * The data a subclass was installed with; zero through the pointer
          * when there is no such subclass.
          */
         GetWindowSubclass: {
-            argBytes: 16,
+            sig: 'BOOL GetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
+                + 'UINT_PTR uIdSubclass, DWORD_PTR *pdwRefData)',
             /** @param {number[]} args */
             handler: ([hwnd, proc, id, out])=>{
                 const found =
@@ -233,9 +229,9 @@ export function createSubclassFunctions(host){
             },
         },
 
-        /** BOOL RemoveWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, UINT_PTR uIdSubclass) */
         RemoveWindowSubclass: {
-            argBytes: 12,
+            sig: 'BOOL RemoveWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
+                + 'UINT_PTR uIdSubclass)',
             /** @param {number[]} args */
             handler: ([hwnd, proc, id])=>{
                 const held = windows.get(hwnd >>> 0);
@@ -252,14 +248,12 @@ export function createSubclassFunctions(host){
         },
 
         /**
-         * LRESULT DefSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
-         *
          * The next older subclass of the one this message is in, or the
          * window's own procedure. Called from outside any subclass, it is
          * the default procedure's answer.
          */
         DefSubclassProc: {
-            argBytes: 16,
+            sig: 'LRESULT DefSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([hwnd, message, wParam, lParam])=>{
                 const held = windows.get(hwnd >>> 0);

@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createNetbiosFunctions, createSensFunctions, createSessionNotificationFunctions,
     createTelephonyFunctions }
     from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const NCB = 0x100;
 const LANA = 0x200;
@@ -44,7 +45,7 @@ test('NetBIOS enumerates no adapters and refuses a command on one', ()=>{
     assert.equal(Netbios.handler([NCB]), 0x23);
     assert.equal(bytes[NCB + 1], 0x23, 'ncb_retcode');
     assert.equal(bytes[NCB + 49], 0x23, 'ncb_cmd_cplt');
-    assert.equal(Netbios.argBytes, 4);
+    assert.equal(argBytesOf(Netbios), 4);
 });
 
 test('TAPI initialises with no line devices and refuses every device and line', ()=>{
@@ -64,7 +65,7 @@ test('TAPI initialises with no line devices and refuses every device and line', 
     assert.equal(tapi.lineShutdown.handler([app]), 0);
     assert.equal(tapi.lineShutdown.handler([app]), 0x80000015, 'shut down already');
     assert.equal(tapi.lineInitialize.handler([0, 0, 0, 0, COUNT]), 0x80000035);
-    assert.deepEqual(Object.fromEntries(Object.entries(tapi).map(([k, v])=>[k, v.argBytes])), {
+    assert.deepEqual(Object.fromEntries(Object.entries(tapi).map(([k, v])=>[k, argBytesOf(v)])), {
         lineInitialize: 20, lineShutdown: 4, lineNegotiateAPIVersion: 24, lineGetDevCaps: 20,
         lineOpen: 36, lineClose: 4, lineMakeCall: 20, lineGetID: 24, lineAnswer: 12 });
 });
@@ -78,7 +79,7 @@ test('the network is not alive, and that is not an error', ()=>{
 
 test('a window registered for session changes is kept, and none ever comes', ()=>{
     const fns = createSessionNotificationFunctions();
-    assert.equal(fns.WTSRegisterSessionNotification.argBytes, 8);
+    assert.equal(argBytesOf(fns.WTSRegisterSessionNotification), 8);
     assert.equal(fns.WTSRegisterSessionNotification.handler(), 1);
     assert.equal(fns.WTSUnRegisterSessionNotification.handler(), 1);
 });

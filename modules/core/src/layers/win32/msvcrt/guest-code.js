@@ -47,6 +47,7 @@ import { setSingle } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createGuest } from '../common/guest.js';
 import { writeMade } from '../../../system/port.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** How much of a long copy is read before it is written. */
 const MOVE_CHUNK = 0x10000;
@@ -161,7 +162,7 @@ const FLOAT_BIT_HELPERS = {
  * a direct jump's displacement filled in where the code lands.
  *
  * @typedef {Object} CodeBuilder
- * @property {(trap: { convention: string, argBytes: number, handler: Function,
+ * @property {(trap: { convention: string, argBytes?: number, sig?: string, handler: Function,
  *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] })
  *     => number} register
  *     Answers the trap's address.
@@ -174,7 +175,8 @@ const FLOAT_BIT_HELPERS = {
  * function as it was before it was code.
  *
  * @typedef {Object} HostFallback
- * @property {number} argBytes
+ * @property {number} [argBytes]
+ * @property {string} [sig]
  * @property {(args: number[]) => number} handler
  */
 
@@ -495,7 +497,7 @@ export function guestMemory(host){
  *
  * @param {CompiledGuestCode} compiled
  * @param {HostFallback} [fallback]
- * @returns {{ convention: string, argBytes: number,
+ * @returns {{ convention: string, argBytes?: number, sig?: string,
  *     floats?: Record<number, 'f32' | 'f64'>, addresses?: number[], returns?: string,
  *     code: (builder?: CodeBuilder) => Uint8Array,
  *     long?: (builder?: CodeBuilder) => Uint8Array }}
@@ -598,7 +600,7 @@ export function guestExport(compiled, fallback){
  * @param {EntryHost} host
  * @param {HostFallback} [fallback]  What `return host()` answers with, in the
  *     handler and through the trap the code jumps to.
- * @returns {{ convention: string, argBytes: number,
+ * @returns {{ convention: string, argBytes?: number, sig?: string,
  *     floats?: Record<number, 'f32' | 'f64'>, addresses?: number[], returns?: string,
  *     code: (builder?: CodeBuilder) => Uint8Array,
  *     long?: (builder?: CodeBuilder) => Uint8Array, handler: (args: number[]) => number }}
@@ -758,7 +760,7 @@ export function guestEntry(source, compiled, host, fallback){
  * @param {number} fixed  the arguments before `...`
  * @param {{ code: Uint8Array | ((builder?: CodeBuilder) => Uint8Array),
  *     long?: (builder?: CodeBuilder) => Uint8Array }} form
- * @param {{ argBytes: number, handler: (args: number[]) => number }} own
+ * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} own
  */
 export function variadicEntry(fixed, form, own){
     const reach = 4 + 4 * fixed;
@@ -806,7 +808,7 @@ export function variadicEntry(fixed, form, own){
         0x48, 0x83, 0xc4, 0x28,                             // add rsp, 40
         0xc3,                                               // ret
     ];
-    return { convention: 'cdecl', argBytes: own.argBytes, handler: own.handler,
+    return { convention: 'cdecl', argBytes: argBytesOf(own), handler: own.handler,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>joined(head, form.code, builder),
         ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             joined(longHead, long, builder) } : {} };
@@ -835,7 +837,8 @@ export function variadicEntry(fixed, form, own){
  * reference the code is held to. A 64-bit runtime has no such entry.
  *
  * @param {{ code: (builder?: CodeBuilder) => Uint8Array }} form
- * @param {{ convention: string, argBytes: number, handler: (args: number[]) => number }} own
+ * @param {{ convention: string, argBytes?: number, sig?: string, handler: (args: number[]) =>
+ *     number }} own
  */
 export function xmmEntry(form, own){
     const head = [

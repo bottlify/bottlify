@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCacheFunctions } from './cache.js';
 import { createFtpFunctions } from './ftp.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -21,7 +22,7 @@ const ERROR_INTERNET_INCORRECT_HANDLE_TYPE = 12018;
 const URL = 0x100;
 const HANDLE = 0x40;
 
-/** @param {(host: any) => Record<string, { argBytes: number, handler: Function }>} make */
+/** @param {(host: any) => Record<string, { argBytes?: number, sig?: string, handler: Function }>} make */
 function setup(make){
     /** @type {number[]} */
     const errors = [];
@@ -73,7 +74,7 @@ test('the URL cache is empty: each call answers as an empty cache does', ()=>{
     for (const [name, argBytes, args, answer, lastError] of cases)
     {
         const { fns, errors } = setup(createCacheFunctions);
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
         assert.equal(fns[name].handler(args), answer, name);
         assert.deepEqual(errors, lastError === null ? [] : [lastError], name);
     }
@@ -95,7 +96,7 @@ test('FTP and Gopher calls name the handle wrong, and say so once per call', ()=
     for (const [name, argBytes] of calls)
     {
         const { fns, errors, said } = setup(createFtpFunctions);
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
         assert.equal(fns[name].handler([0, 0, 0, 0, 0, 0, 0, 0]), 0, name);
         assert.equal(fns[name].handler([HANDLE, 0, 0, 0, 0, 0, 0, 0]), 0, name);
         assert.deepEqual(errors, [ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE],
@@ -105,7 +106,7 @@ test('FTP and Gopher calls name the handle wrong, and say so once per call', ()=
     for (const name of ['GopherCreateLocatorA', 'GopherCreateLocatorW'])
     {
         const { fns, errors } = setup(createFtpFunctions);
-        assert.equal(fns[name].argBytes, 28);
+        assert.equal(argBytesOf(fns[name]), 28);
         assert.equal(fns[name].handler(), 0);
         assert.deepEqual(errors, [ERROR_INTERNET_UNRECOGNIZED_SCHEME]);
     }

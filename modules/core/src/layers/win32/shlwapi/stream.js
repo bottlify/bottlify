@@ -23,6 +23,7 @@ import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
+import { signed } from '../../../system/signature.js';
 
 export const IID_ISTREAM = '{0000000C-0000-0000-C000-000000000046}';
 export const IID_ISEQUENTIAL_STREAM = '{0C733A30-2A1C-11CE-ADE5-00AA0044773D}';
@@ -297,94 +298,93 @@ export function createStreams(host){
      */
     const published = new Map();
 
-    /** @type {readonly { name: string, argBytes: number, builtin?: string, quadwords?: number[],
+    /** @type {readonly { name: string, argBytes?: number, sig?: string, builtin?: string,
+     *     quadwords?: number[],
      *     invoke?: (object: any, args: number[]) => number | Promise<number> }[]} */
     const methods = Object.freeze([
         ...IUNKNOWN_METHODS,
-        /** HRESULT Read(void *pv, ULONG cb, ULONG *pcbRead): S_FALSE when short. */
-        { name: 'Read', argBytes: 16, invoke: async(object, [buffer, wanted, countOut])=>{
-            const state = stateOf(object);
-            answerOut(countOut, 0);
-            if ((buffer >>> 0) === 0 && (wanted >>> 0) !== 0)
-            {
-                return STG_E_INVALIDPOINTER;
-            }
-            const bytes = await state.backing.read(state.position, wanted >>> 0);
-            if (bytes.length > 0)
-            {
-                guest.setBytes(buffer, bytes);
-            }
-            state.position += bytes.length;
-            answerOut(countOut, bytes.length);
-            return bytes.length < (wanted >>> 0) ? S_FALSE : S_OK;
-        } },
-        /**
-         * HRESULT Write(const void *pv, ULONG cb, ULONG *pcbWritten)
-         *
-         * A stream opened to read refuses with the count untouched.
-         */
-        { name: 'Write', argBytes: 16, invoke: async(object, [buffer, count, countOut])=>{
-            const state = stateOf(object);
-            if ((state.mode & STGM_ACCESS) === STGM_READ)
-            {
-                return STG_E_ACCESSDENIED;
-            }
-            if ((count >>> 0) === 0)
-            {
-                answerOut(countOut, 0);
-                return S_OK;
-            }
-            if ((buffer >>> 0) === 0)
-            {
-                return STG_E_INVALIDPOINTER;
-            }
-            const bytes = guest.snapshot(buffer >>> 0, count >>> 0);
-            if (!await state.backing.write(state.position, bytes))
-            {
-                return STG_E_ACCESSDENIED;
-            }
-            state.position += bytes.length;
-            answerOut(countOut, bytes.length);
-            return S_OK;
-        } },
-        /** HRESULT Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER *plibNewPosition) */
-        { name: 'Seek', argBytes: 20, quadwords: [1],
-            invoke: async(object, [low, high, origin, positionOut])=>{
+        /** S_FALSE when short. */
+        { sig: 'HRESULT Read(void *pv, ULONG cb, ULONG *pcbRead)',
+            name: 'Read', invoke: async(object, [buffer, wanted, countOut])=>{
                 const state = stateOf(object);
-                if ((origin >>> 0) > 2)
+                answerOut(countOut, 0);
+                if ((buffer >>> 0) === 0 && (wanted >>> 0) !== 0)
                 {
-                    return E_INVALIDARG;
+                    return STG_E_INVALIDPOINTER;
                 }
-                const base = origin === 0 ? 0 : origin === 1 ? state.position
-                    : await state.backing.size();
-                const next = state.backing.narrow ? (base + (low >>> 0)) % 0x100000000
-                    : base + quad(low, high);
-                if (next < 0)
+                const bytes = await state.backing.read(state.position, wanted >>> 0);
+                if (bytes.length > 0)
                 {
-                    return STG_E_INVALIDFUNCTION;
+                    guest.setBytes(buffer, bytes);
                 }
-                state.position = next;
-                answerOutQuad(positionOut, next);
+                state.position += bytes.length;
+                answerOut(countOut, bytes.length);
+                return bytes.length < (wanted >>> 0) ? S_FALSE : S_OK;
+            } },
+        /** A stream opened to read refuses with the count untouched. */
+        { sig: 'HRESULT Write(const void *pv, ULONG cb, ULONG *pcbWritten)',
+            name: 'Write', invoke: async(object, [buffer, count, countOut])=>{
+                const state = stateOf(object);
+                if ((state.mode & STGM_ACCESS) === STGM_READ)
+                {
+                    return STG_E_ACCESSDENIED;
+                }
+                if ((count >>> 0) === 0)
+                {
+                    answerOut(countOut, 0);
+                    return S_OK;
+                }
+                if ((buffer >>> 0) === 0)
+                {
+                    return STG_E_INVALIDPOINTER;
+                }
+                const bytes = guest.snapshot(buffer >>> 0, count >>> 0);
+                if (!await state.backing.write(state.position, bytes))
+                {
+                    return STG_E_ACCESSDENIED;
+                }
+                state.position += bytes.length;
+                answerOut(countOut, bytes.length);
                 return S_OK;
             } },
-        /** HRESULT SetSize(ULARGE_INTEGER libNewSize) */
-        { name: 'SetSize', argBytes: 12, quadwords: [1], invoke: async(object, [low, high])=>{
+        { sig: 'HRESULT Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, '
+              + 'ULARGE_INTEGER *plibNewPosition)',
+        name: 'Seek', invoke: async(object, [low, high, origin, positionOut])=>{
             const state = stateOf(object);
-            if ((state.mode & STGM_ACCESS) === STGM_READ)
+            if ((origin >>> 0) > 2)
             {
-                return STG_E_ACCESSDENIED;
+                return E_INVALIDARG;
             }
-            return await state.backing.resize(quad(low, high >>> 0)) ? S_OK : STG_E_ACCESSDENIED;
+            const base = origin === 0 ? 0 : origin === 1 ? state.position
+                : await state.backing.size();
+            const next = state.backing.narrow ? (base + (low >>> 0)) % 0x100000000
+                : base + quad(low, high);
+            if (next < 0)
+            {
+                return STG_E_INVALIDFUNCTION;
+            }
+            state.position = next;
+            answerOutQuad(positionOut, next);
+            return S_OK;
         } },
+        { sig: 'HRESULT SetSize(ULARGE_INTEGER libNewSize)',
+            name: 'SetSize', invoke: async(object, [low, high])=>{
+                const state = stateOf(object);
+                if ((state.mode & STGM_ACCESS) === STGM_READ)
+                {
+                    return STG_E_ACCESSDENIED;
+                }
+                return await state.backing.resize(quad(low,
+                    high >>> 0)) ? S_OK : STG_E_ACCESSDENIED;
+            } },
         /**
-         * HRESULT CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *pcbRead,
-         *                ULARGE_INTEGER *pcbWritten)
-         *
          * As many bytes as there are, up to cb; no destination, or nothing
          * to copy, copies nothing and succeeds (Wine's
          * test_IStream_invalid_operations).
          */
-        { name: 'CopyTo', argBytes: 24, quadwords: [2], invoke: async(object, words)=>{
+        { sig: 'HRESULT CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *pcbRead, '
+              + 'ULARGE_INTEGER *pcbWritten)',
+        name: 'CopyTo', invoke: async(object, words)=>{
             const [destination, low, high, readOut, writtenOut] = words;
             const state = stateOf(object);
             let left = quad(low, high >>> 0);
@@ -427,22 +427,20 @@ export function createStreams(host){
             answerOutQuad(writtenOut, written);
             return status;
         } },
-        /** HRESULT Commit(DWORD grfCommitFlags): the bytes are the file's already. */
-        { name: 'Commit', argBytes: 8, invoke: ()=>S_OK },
-        /** HRESULT Revert(void) */
-        { name: 'Revert', argBytes: 4, invoke: ()=>E_NOTIMPL },
+        /** The bytes are the file's already. */
+        { sig: 'HRESULT Commit(DWORD grfCommitFlags)', name: 'Commit', invoke: ()=>S_OK },
+        { sig: 'HRESULT Revert(void)', name: 'Revert', invoke: ()=>E_NOTIMPL },
         /**
-         * HRESULT LockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType)
-         *
          * Kept as a record the unlock is checked against: one unlock for
          * each lock, the next one STG_E_LOCKVIOLATION.
          */
-        { name: 'LockRegion', argBytes: 24, quadwords: [1, 3], invoke: (object, words)=>{
-            const [offsetLow, offsetHigh, lengthLow, lengthHigh] = words;
-            stateOf(object).locks.push({ offset: quad(offsetLow, offsetHigh >>> 0),
-                length: quad(lengthLow, lengthHigh >>> 0) });
-            return S_OK;
-        } },
+        { sig: 'HRESULT LockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType)',
+            name: 'LockRegion', invoke: (object, words)=>{
+                const [offsetLow, offsetHigh, lengthLow, lengthHigh] = words;
+                stateOf(object).locks.push({ offset: quad(offsetLow, offsetHigh >>> 0),
+                    length: quad(lengthLow, lengthHigh >>> 0) });
+                return S_OK;
+            } },
         { name: 'UnlockRegion', argBytes: 24, quadwords: [1, 3], invoke: (object, words)=>{
             const [offsetLow, offsetHigh, lengthLow, lengthHigh] = words;
             const { locks } = stateOf(object);
@@ -456,41 +454,38 @@ export function createStreams(host){
             locks.splice(at, 1);
             return S_OK;
         } },
-        /**
-         * HRESULT Stat(STATSTG *pstatstg, DWORD grfStatFlag)
-         *
-         * The name in task memory the caller frees, unless it asks for none.
-         */
-        { name: 'Stat', argBytes: 12, invoke: async(object, [out, flags])=>{
-            const state = stateOf(object);
-            if ((out >>> 0) === 0)
-            {
-                return STG_E_INVALIDPOINTER;
-            }
-            const STATSTG = statstgLayout(guest.pointerSize);
-            const record = new Uint8Array(STATSTG.SIZE_OF);
-            const view = new DataView(record.buffer);
-            if ((flags & STATFLAG_NONAME) === 0 && state.backing.name !== null)
-            {
-                const name = state.backing.name;
-                const allocate = host.library?.('ole32.dll')?.CoTaskMemAlloc;
-                const at = allocate ? (/** @type {number} */ (await allocate.handler(
-                    [(name.length + 1) * 2])) >>> 0) : 0;
-                if (!at)
+        /** The name in task memory the caller frees, unless it asks for none. */
+        { sig: 'HRESULT Stat(STATSTG *pstatstg, DWORD grfStatFlag)',
+            name: 'Stat', invoke: async(object, [out, flags])=>{
+                const state = stateOf(object);
+                if ((out >>> 0) === 0)
                 {
-                    return E_OUTOFMEMORY;
+                    return STG_E_INVALIDPOINTER;
                 }
-                guest.writeWide(at, name);
-                view.setUint32(STATSTG.NAME, at, true);
-            }
-            view.setUint32(STATSTG.TYPE, STGTY_STREAM, true);
-            record.set(quadBytes(await state.backing.size()), STATSTG.SIZE);
-            view.setUint32(STATSTG.MODE, state.mode >>> 0, true);
-            guest.setBytes(out, record);
-            return S_OK;
-        } },
-        /** HRESULT Clone(IStream **ppstm): not made, the out pointer untouched. */
-        { name: 'Clone', argBytes: 8, invoke: ()=>E_NOTIMPL },
+                const STATSTG = statstgLayout(guest.pointerSize);
+                const record = new Uint8Array(STATSTG.SIZE_OF);
+                const view = new DataView(record.buffer);
+                if ((flags & STATFLAG_NONAME) === 0 && state.backing.name !== null)
+                {
+                    const name = state.backing.name;
+                    const allocate = host.library?.('ole32.dll')?.CoTaskMemAlloc;
+                    const at = allocate ? (/** @type {number} */ (await allocate.handler(
+                        [(name.length + 1) * 2])) >>> 0) : 0;
+                    if (!at)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    guest.writeWide(at, name);
+                    view.setUint32(STATSTG.NAME, at, true);
+                }
+                view.setUint32(STATSTG.TYPE, STGTY_STREAM, true);
+                record.set(quadBytes(await state.backing.size()), STATSTG.SIZE);
+                view.setUint32(STATSTG.MODE, state.mode >>> 0, true);
+                guest.setBytes(out, record);
+                return S_OK;
+            } },
+        /** Not made, the out pointer untouched. */
+        { sig: 'HRESULT Clone(IStream **ppstm)', name: 'Clone', invoke: ()=>E_NOTIMPL },
     ]);
     const interfaces = Object.freeze({ [IID_ISTREAM]: methods, [IID_ISEQUENTIAL_STREAM]: methods });
 
@@ -581,18 +576,19 @@ export function createStreams(host){
     });
 
     return {
-        /** HRESULT SHCreateStreamOnFileA(LPCSTR pszFile, DWORD grfMode, IStream **ppstm) */
-        SHCreateStreamOnFileA: shCreateStreamOnFile('A'),
-        SHCreateStreamOnFileW: shCreateStreamOnFile('W'),
+        SHCreateStreamOnFileA: signed(
+            'HRESULT SHCreateStreamOnFileA(LPCSTR pszFile, '
+                + 'DWORD grfMode, IStream **ppstm)',
+            shCreateStreamOnFile('A')),
+        SHCreateStreamOnFileW: signed(
+            'HRESULT SHCreateStreamOnFileW(LPCSTR pszFile, '
+                + 'DWORD grfMode, IStream **ppstm)',
+            shCreateStreamOnFile('W')),
 
-        /**
-         * HRESULT SHCreateStreamOnFileEx(LPCWSTR pszFile, DWORD grfMode, DWORD dwAttributes,
-         *     BOOL fCreate, IStream *pstmTemplate, IStream **ppstm)
-         *
-         * A transacted stream to read is refused, as Vista on does.
-         */
+        /** A transacted stream to read is refused, as Vista on does. */
         SHCreateStreamOnFileEx: {
-            argBytes: 24,
+            sig: 'HRESULT SHCreateStreamOnFileEx(LPCWSTR pszFile, DWORD grfMode, '
+                + 'DWORD dwAttributes, BOOL fCreate, IStream *pstmTemplate, IStream **ppstm)',
             /** @param {number[]} args */
             handler: ([path, mode, attributes, create, , out])=>{
                 if (((mode >>> 0) & STGM_TRANSACTED) !== 0 && (mode & STGM_ACCESS) === STGM_READ)
@@ -604,14 +600,9 @@ export function createStreams(host){
             },
         },
 
-        /**
-         * IStream *SHCreateMemStream(const BYTE *pInit, UINT cbInit)
-         *
-         * A stream over a copy of the bytes, open to read and write.
-         */
+        /** A stream over a copy of the bytes, open to read and write. */
         SHCreateMemStream: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'IStream *SHCreateMemStream(const BYTE *pInit, UINT cbInit)',
             /** @param {number[]} args */
             handler: ([initial, size])=>publishStream(memoryBacking(wholeAddress(initial) === 0
                 ? new Uint8Array(0) : guest.snapshot(wholeAddress(initial), size >>> 0)), 0x2),

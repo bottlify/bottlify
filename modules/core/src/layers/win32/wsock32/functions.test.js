@@ -25,6 +25,7 @@ import {
 } from './constants.js';
 import { SOCKADDR_IN_SIZE, writeSockaddr } from './sockaddr.js';
 import { decodeAnsi } from '../kernel32/locale.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const PORT = 6112;
 
@@ -1100,8 +1101,8 @@ test('the WSA event calls are the kernel\'s event calls, a manual-reset event ma
     assert.equal(fx.call('WSAGetLastError'), WSA_INVALID_HANDLE);
     assert.equal(fx.call('WSASetEvent', [0x999]), 0);
     assert.equal(fx.call('WSAResetEvent', [0x999]), 0);
-    assert.equal(fx.winsock.sockets.WSACreateEvent.argBytes, 0);
-    assert.equal(fx.winsock.sockets.WSACloseEvent.argBytes, 4);
+    assert.equal(argBytesOf(fx.winsock.sockets.WSACreateEvent), 0);
+    assert.equal(argBytesOf(fx.winsock.sockets.WSACloseEvent), 4);
 });
 
 test('WSAWaitForMultipleEvents is WaitForMultipleObjectsEx with the same five arguments', async()=>{
@@ -1138,7 +1139,7 @@ test('without a kernel to reach, the event calls and TransmitFile are refused so
     assert.equal(fx.call('WSAWaitForMultipleEvents', [1, 0x500, 0, 0, 0]), 0xffffffff);
     assert.equal(fx.call('TransmitFile', [1, 0, 0, 0, 0, 0, 0]), 0);
     assert.equal(fx.call('WSAGetLastError'), WSAEOPNOTSUPP);
-    assert.equal(fx.winsock.sockets.TransmitFile.argBytes, 28);
+    assert.equal(argBytesOf(fx.winsock.sockets.TransmitFile), 28);
     assert.ok(said.includes('WSACreateEvent') && said.includes('TransmitFile'));
 });
 
@@ -1330,8 +1331,8 @@ test('WSASendTo and WSARecvFrom carry a datagram and who sent it', async()=>{
     assert.equal(fx.read(BUFFER, 4), 'ping');
     assert.equal(fx.bytes[NAME2], AF_INET);
     assert.equal(fx.dword(OUT2), SOCKADDR_IN_SIZE);
-    assert.equal(fx.winsock.sockets.WSARecvFrom.argBytes, 36);
-    assert.equal(fx.winsock.sockets.WSASendTo.argBytes, 36);
+    assert.equal(argBytesOf(fx.winsock.sockets.WSARecvFrom), 36);
+    assert.equal(argBytesOf(fx.winsock.sockets.WSASendTo), 36);
 });
 
 test('a completion routine is refused, never accepted and left unrun', ()=>{

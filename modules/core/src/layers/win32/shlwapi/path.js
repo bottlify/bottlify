@@ -15,6 +15,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signedAll } from '../../../system/signature.js';
 
 /** What a path may be, terminator included. */
 export const MAX_PATH = 260;
@@ -596,585 +597,601 @@ export function createPathFunctions(host, { A, W }){
     };
 
     return {
-        /** BOOL PathIsUNCA(LPCSTR pszPath): two separators to start with. */
-        ...both('PathIsUNC', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && path.length > 1
+        /** Two separators to start with. */
+        ...signedAll(
+            'BOOL PathIsUNCA(LPCSTR pszPath)',
+            both('PathIsUNC', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && path.length > 1
                 && isSeparator(path[0]) && isSeparator(path[1]) ? 1 : 0;
-        }),
+            })),
 
-        /** void PathRemoveExtensionA(LPSTR pszPath): cut at the extension. */
-        ...both('PathRemoveExtension', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            const dot = path === null ? 0 : extensionIndex(path);
-            if (path !== null && dot < path.length)
-            {
-                guest.setBytes(pointer + dot * width.unit, width.sz(''));
-            }
-            return 0;
-        }),
+        /** Cut at the extension. */
+        ...signedAll(
+            'void PathRemoveExtensionA(LPSTR pszPath)',
+            both('PathRemoveExtension', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                const dot = path === null ? 0 : extensionIndex(path);
+                if (path !== null && dot < path.length)
+                {
+                    guest.setBytes(pointer + dot * width.unit, width.sz(''));
+                }
+                return 0;
+            })),
 
         /**
-         * BOOL PathStripToRootA(LPSTR pszPath)
-         *
          * Cuts the path down to its root in place: a drive with its backslash,
          * or a UNC server and share. A path with no root is cut to nothing and
          * refused, which is what removing one component at a time until only a
          * root is left does when there was never a root to reach.
          */
-        ...both('PathStripToRoot', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null)
-            {
-                return 0;
-            }
-            const keep = strippedRoot(path);
-            if ((keep ?? 0) < path.length)
-            {
-                guest.setBytes(pointer + (keep ?? 0) * width.unit, width.sz(''));
-            }
-            return keep === null ? 0 : 1;
-        }),
+        ...signedAll(
+            'BOOL PathStripToRootA(LPSTR pszPath)',
+            both('PathStripToRoot', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null)
+                {
+                    return 0;
+                }
+                const keep = strippedRoot(path);
+                if ((keep ?? 0) < path.length)
+                {
+                    guest.setBytes(pointer + (keep ?? 0) * width.unit, width.sz(''));
+                }
+                return keep === null ? 0 : 1;
+            })),
 
         /**
-         * LPSTR PathAddBackslashA(LPSTR pszPath)
-         *
          * A backslash after the last character unless one is there, answering
          * where the terminator now is; an empty path is left empty, and one of
          * MAX_PATH characters or more is refused untouched.
          */
-        ...both('PathAddBackslash', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null || path.length >= MAX_PATH)
-            {
-                return 0;
-            }
-            const end = (pointer >>> 0) + path.length * width.unit;
-            if (path === '' || path.endsWith('\\'))
-            {
-                return end;
-            }
-            guest.setBytes(end, width.sz('\\'));
-            return end + width.unit;
-        }, { returns: 'pointer' }),
+        ...signedAll(
+            'LPSTR PathAddBackslashA(LPSTR pszPath)',
+            both('PathAddBackslash', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null || path.length >= MAX_PATH)
+                {
+                    return 0;
+                }
+                const end = (pointer >>> 0) + path.length * width.unit;
+                if (path === '' || path.endsWith('\\'))
+                {
+                    return end;
+                }
+                guest.setBytes(end, width.sz('\\'));
+                return end + width.unit;
+            }, { returns: 'pointer' })),
 
         /**
-         * LPSTR PathRemoveBackslashA(LPSTR pszPath)
-         *
          * The last character dropped when it is a backslash and the path is
          * not a root, answering where it stood -- the terminator now, or the
          * last character when it was kept; NULL for NULL.
          */
-        ...both('PathRemoveBackslash', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null)
-            {
-                return 0;
-            }
-            const last = (pointer >>> 0) + Math.max(path.length - 1, 0) * width.unit;
-            if (path.endsWith('\\') && !isRoot(path))
-            {
-                guest.setBytes(last, width.sz(''));
-            }
-            return last;
-        }, { returns: 'pointer' }),
+        ...signedAll(
+            'LPSTR PathRemoveBackslashA(LPSTR pszPath)',
+            both('PathRemoveBackslash', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null)
+                {
+                    return 0;
+                }
+                const last = (pointer >>> 0) + Math.max(path.length - 1, 0) * width.unit;
+                if (path.endsWith('\\') && !isRoot(path))
+                {
+                    guest.setBytes(last, width.sz(''));
+                }
+                return last;
+            }, { returns: 'pointer' })),
 
         /**
-         * BOOL PathCanonicalizeA(LPSTR pszBuf, LPCSTR pszPath)
-         *
          * The `.` and `..` components resolved; an empty path is the root,
          * `\`. Without a source or a destination it is refused with
          * ERROR_INVALID_PARAMETER and the destination is left alone, and a
          * source of MAX_PATH or more is refused (Wine's
          * test_PathCanonicalizeA).
          */
-        ...both('PathCanonicalize', 8, (width, [destination, source])=>{
-            const path = width.read(source);
-            if (path === null || (destination >>> 0) === 0)
-            {
-                host.setLastError?.(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            const result = path.length < MAX_PATH ? canonical(path) : null;
-            if (result === null || result.length >= MAX_PATH)
-            {
-                return 0;
-            }
-            write(destination, width, result);
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathCanonicalizeA(LPSTR pszBuf, LPCSTR pszPath)',
+            both('PathCanonicalize', 8, (width, [destination, source])=>{
+                const path = width.read(source);
+                if (path === null || (destination >>> 0) === 0)
+                {
+                    host.setLastError?.(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                const result = path.length < MAX_PATH ? canonical(path) : null;
+                if (result === null || result.length >= MAX_PATH)
+                {
+                    return 0;
+                }
+                write(destination, width, result);
+                return 1;
+            })),
 
         /**
-         * HRESULT PathCreateFromUrlA(LPCSTR pszUrl, LPSTR pszPath,
-         *                            LPDWORD pcchPath, DWORD dwFlags)
-         *
          * The path a `file:` URL names (`pathFromFileUrl`). Anything else, or
          * a missing argument, is E_INVALIDARG with the count left alone; a
          * buffer too small is E_POINTER and the room the path needs.
          */
-        ...both('PathCreateFromUrl', 16, (width, [url, buffer, count])=>{
-            const text = width.read(url);
-            const room = countAt(count);
-            const path = text === null ? null : pathFromFileUrl(text, width.char);
-            if (path === null || room === null || (buffer >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return answerCounted(width, path, buffer, count, room);
-        }),
+        ...signedAll(
+            'HRESULT PathCreateFromUrlA(LPCSTR pszUrl, LPSTR pszPath, '
+                + 'LPDWORD pcchPath, DWORD dwFlags)',
+            both('PathCreateFromUrl', 16, (width, [url, buffer, count])=>{
+                const text = width.read(url);
+                const room = countAt(count);
+                const path = text === null ? null : pathFromFileUrl(text, width.char);
+                if (path === null || room === null || (buffer >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return answerCounted(width, path, buffer, count, room);
+            })),
+
+        /** Whether the character is in any of the classes asked for. */
+        PathIsValidCharA: { sig: 'BOOL PathIsValidCharA(UCHAR ch, DWORD dwFlags)',
+            handler: (/** @type {number[]} */ [code, classes])=>
+                ((charClass(code & 0xff) & classes) !== 0 ? 1 : 0) },
+        PathIsValidCharW: { sig: 'BOOL PathIsValidCharW(WCHAR ch, DWORD dwFlags)',
+            handler: (/** @type {number[]} */ [code, classes])=>
+                ((charClass(code & 0xffff) & classes) !== 0 ? 1 : 0) },
 
         /**
-         * BOOL PathIsValidCharA(UCHAR ch, DWORD dwFlags)  (#455)
-         * BOOL PathIsValidCharW(WCHAR ch, DWORD dwFlags)  (#456)
-         *
-         * Whether the character is in any of the classes asked for.
-         */
-        PathIsValidCharA: { argBytes: 8, handler: (/** @type {number[]} */ [code, classes])=>
-            ((charClass(code & 0xff) & classes) !== 0 ? 1 : 0) },
-        PathIsValidCharW: { argBytes: 8, handler: (/** @type {number[]} */ [code, classes])=>
-            ((charClass(code & 0xffff) & classes) !== 0 ? 1 : 0) },
-
-        /**
-         * BOOL PathUnExpandEnvStringsA(LPCSTR pszPath, LPSTR pszBuf, UINT cchBuf)
-         *
          * The path with the longest of the variables' values that starts it
          * put back as the variable, read from the environment as it is now;
          * FALSE, the buffer as it was, when none does or the answer does not
          * fit.
          */
-        ...both('PathUnExpandEnvStrings', 12, (width, [pointer, buffer, room])=>{
-            const path = width.read(pointer);
-            const variables = environment();
-            if (path === null || (buffer >>> 0) === 0 || !variables)
-            {
-                return 0;
-            }
-            let best = null;
-            for (const name of UNEXPANDED)
-            {
-                const value = variables.get(name.toUpperCase());
-                const ends = (/** @type {string} */ text)=>/[\\:]$/.test(text)
-                    || path.length === text.length || path[text.length] === '\\';
-                if (value && path.toUpperCase().startsWith(value.toUpperCase()) && ends(value)
-                    && (best === null || value.length > best.value.length))
+        ...signedAll(
+            'BOOL PathUnExpandEnvStringsA(LPCSTR pszPath, LPSTR pszBuf, UINT cchBuf)',
+            both('PathUnExpandEnvStrings', 12, (width, [pointer, buffer, room])=>{
+                const path = width.read(pointer);
+                const variables = environment();
+                if (path === null || (buffer >>> 0) === 0 || !variables)
                 {
-                    best = { name, value };
+                    return 0;
                 }
-            }
-            if (best === null)
-            {
-                return 0;
-            }
-            const text = `%${best.name}%${path.slice(best.value.length)}`;
-            if (text.length + 1 > (room >>> 0))
-            {
-                return 0;
-            }
-            write(buffer, width, text);
-            return 1;
-        }),
+                let best = null;
+                for (const name of UNEXPANDED)
+                {
+                    const value = variables.get(name.toUpperCase());
+                    const ends = (/** @type {string} */ text)=>/[\\:]$/.test(text)
+                    || path.length === text.length || path[text.length] === '\\';
+                    if (value && path.toUpperCase().startsWith(value.toUpperCase()) && ends(value)
+                    && (best === null || value.length > best.value.length))
+                    {
+                        best = { name, value };
+                    }
+                }
+                if (best === null)
+                {
+                    return 0;
+                }
+                const text = `%${best.name}%${path.slice(best.value.length)}`;
+                if (text.length + 1 > (room >>> 0))
+                {
+                    return 0;
+                }
+                write(buffer, width, text);
+                return 1;
+            })),
+
+        /** PathCreateFromUrlW's path in a block the caller frees with LocalFree. */
+        PathCreateFromUrlAlloc: {
+            sig: 'HRESULT PathCreateFromUrlAlloc(PCWSTR pszIn, '
+                + 'PWSTR *ppszOut, DWORD dwFlags)',
+            handler: (/** @type {number[]} */ [url, out])=>{
+                const text = W.read(url);
+                const path = text === null ? null : pathFromFileUrl(text, W.char);
+                if (path === null || wholeAddress(out) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const bytes = W.sz(path);
+                const alloc = host.library?.('KERNEL32.dll')?.LocalAlloc;
+                const block = alloc ? /** @type {number} */ (alloc.handler([0,
+                    bytes.length])) >>> 0 : 0;
+                guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
+                    block >>> 16 & 0xff, block >>> 24 & 0xff));
+                if (!block)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                guest.setBytes(block, bytes);
+                return S_OK;
+            },
+        },
+
+        /** A file or a directory there. */
+        ...signedAll(
+            'BOOL PathFileExistsA(LPCSTR pszPath)',
+            both('PathFileExists', 4, (width, [pointer])=>
+                (stat(width.read(pointer))?.exists ? 1 : 0))),
+
+        ...signedAll(
+            'BOOL PathIsRootA(LPCSTR pszPath)',
+            both('PathIsRoot', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && isRoot(path) ? 1 : 0;
+            })),
 
         /**
-         * HRESULT PathCreateFromUrlAlloc(PCWSTR pszIn, PWSTR *ppszOut, DWORD dwFlags)
-         *
-         * PathCreateFromUrlW's path in a block the caller frees with LocalFree.
-         */
-        PathCreateFromUrlAlloc: { argBytes: 12, handler: (/** @type {number[]} */ [url, out])=>{
-            const text = W.read(url);
-            const path = text === null ? null : pathFromFileUrl(text, W.char);
-            if (path === null || wholeAddress(out) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const bytes = W.sz(path);
-            const alloc = host.library?.('KERNEL32.dll')?.LocalAlloc;
-            const block = alloc ? /** @type {number} */ (alloc.handler([0, bytes.length])) >>> 0 : 0;
-            guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                block >>> 16 & 0xff, block >>> 24 & 0xff));
-            if (!block)
-            {
-                return E_OUTOFMEMORY;
-            }
-            guest.setBytes(block, bytes);
-            return S_OK;
-        } },
-
-        /** BOOL PathFileExistsA(LPCSTR pszPath): a file or a directory there. */
-        ...both('PathFileExists', 4, (width, [pointer])=>
-            (stat(width.read(pointer))?.exists ? 1 : 0)),
-
-        /** BOOL PathIsRootA(LPCSTR pszPath) */
-        ...both('PathIsRoot', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && isRoot(path) ? 1 : 0;
-        }),
-
-        /**
-         * BOOL PathIsRelativeA(LPCSTR pszPath): neither rooted at a backslash
+         * Neither rooted at a backslash
          * nor at a drive; NULL and the empty string count as relative.
          */
-        ...both('PathIsRelative', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path === null || !(path.startsWith('\\') || path[1] === ':') ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL PathIsRelativeA(LPCSTR pszPath)',
+            both('PathIsRelative', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path === null || !(path.startsWith('\\') || path[1] === ':') ? 1 : 0;
+            })),
 
-        /** BOOL PathIsURLA(LPCSTR pszPath): a scheme of two characters or more. */
-        ...both('PathIsURL', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && hasScheme(path) ? 1 : 0;
-        }),
+        /** A scheme of two characters or more. */
+        ...signedAll(
+            'BOOL PathIsURLA(LPCSTR pszPath)',
+            both('PathIsURL', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && hasScheme(path) ? 1 : 0;
+            })),
 
         /**
-         * LPSTR PathGetArgsA(LPCSTR pszPath)
-         *
          * Where a command line's arguments start: just past its first space
          * outside quotes, or at its end when it has none.
          */
-        ...both('PathGetArgs', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path === null ? pointer >>> 0
-                : (pointer >>> 0) + argumentsAt(path) * width.unit;
-        }, { returns: 'pointer' }),
+        ...signedAll(
+            'LPSTR PathGetArgsA(LPCSTR pszPath)',
+            both('PathGetArgs', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path === null ? pointer >>> 0
+                    : (pointer >>> 0) + argumentsAt(path) * width.unit;
+            }, { returns: 'pointer' })),
 
         /**
-         * void PathRemoveArgsA(LPSTR pszPath)
-         *
          * Cuts a command line at the space before its arguments, in place; a
          * line with no arguments keeps a trailing space only when it has none.
          */
-        ...both('PathRemoveArgs', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null)
-            {
+        ...signedAll(
+            'void PathRemoveArgsA(LPSTR pszPath)',
+            both('PathRemoveArgs', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null)
+                {
+                    return 0;
+                }
+                const at = argumentsAt(path);
+                if (at > 0 && (at < path.length || path[at - 1] === ' '))
+                {
+                    guest.setBytes(pointer + (at - 1) * width.unit, width.sz(''));
+                }
                 return 0;
-            }
-            const at = argumentsAt(path);
-            if (at > 0 && (at < path.length || path[at - 1] === ' '))
-            {
-                guest.setBytes(pointer + (at - 1) * width.unit, width.sz(''));
-            }
-            return 0;
-        }),
+            })),
 
         /**
-         * BOOL PathIsSameRootA(LPCSTR pszPath1, LPCSTR pszPath2)
-         *
          * Whether the second path begins with the first one's root: a drive's
          * `X:\` or a UNC server and share, in any case. A first path with no
          * root is on no root at all.
          */
-        ...both('PathIsSameRoot', 8, (width, [first, second])=>{
-            const one = width.read(first);
-            const other = width.read(second);
-            if (one === null || other === null)
-            {
-                return 0;
-            }
-            const root = skipRoot(one);
-            return root !== null && commonPrefixLength(one, other) + 1 >= root ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL PathIsSameRootA(LPCSTR pszPath1, LPCSTR pszPath2)',
+            both('PathIsSameRoot', 8, (width, [first, second])=>{
+                const one = width.read(first);
+                const other = width.read(second);
+                if (one === null || other === null)
+                {
+                    return 0;
+                }
+                const root = skipRoot(one);
+                return root !== null && commonPrefixLength(one, other) + 1 >= root ? 1 : 0;
+            })),
 
-        /** void PathRemoveBlanksA(LPSTR pszPath): spaces off both ends, in place. */
-        ...both('PathRemoveBlanks', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path !== null)
-            {
-                write(pointer, width, path.replace(/^ +| +$/g, ''));
-            }
-            return 0;
-        }),
+        /** Spaces off both ends, in place. */
+        ...signedAll(
+            'void PathRemoveBlanksA(LPSTR pszPath)',
+            both('PathRemoveBlanks', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path !== null)
+                {
+                    write(pointer, width, path.replace(/^ +| +$/g, ''));
+                }
+                return 0;
+            })),
 
         /**
-         * BOOL PathMakePrettyA(LPSTR lpPath)
-         *
          * A path all in capitals put in small letters but its first
          * character; one with a small letter anywhere is left as it is, and
          * FALSE (Wine's test_PathMakePretty).
          */
-        ...both('PathMakePretty', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null || path !== path.toUpperCase())
-            {
-                return 0;
-            }
-            write(pointer, width, path.slice(0, 1) + path.slice(1).toLowerCase());
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathMakePrettyA(LPSTR lpPath)',
+            both('PathMakePretty', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null || path !== path.toUpperCase())
+                {
+                    return 0;
+                }
+                write(pointer, width, path.slice(0, 1) + path.slice(1).toLowerCase());
+                return 1;
+            })),
 
         /**
-         * void PathUnquoteSpacesA(LPSTR lpszPath)
-         *
          * One double quote taken off each end, when both ends have one; a
          * lone quote is the empty path.
          */
-        ...both('PathUnquoteSpaces', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path !== null && path.startsWith('"') && (path.length === 1 || path.endsWith('"')))
-            {
-                write(pointer, width, path.slice(1, Math.max(1, path.length - 1)));
-            }
-            return 0;
-        }),
+        ...signedAll(
+            'void PathUnquoteSpacesA(LPSTR lpszPath)',
+            both('PathUnquoteSpaces', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path !== null && path.startsWith('"')
+                    && (path.length === 1 || path.endsWith('"')))
+                {
+                    write(pointer, width, path.slice(1, Math.max(1, path.length - 1)));
+                }
+                return 0;
+            })),
 
         /**
-         * BOOL PathQuoteSpacesA(LPSTR lpsz)
-         *
          * A path with a space in it put in double quotes, in place, when the
          * quoted path still fits in MAX_PATH; TRUE when it was quoted.
          */
-        ...both('PathQuoteSpaces', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null || !path.includes(' ') || path.length + 2 >= MAX_PATH)
-            {
-                return 0;
-            }
-            write(pointer, width, `"${path}"`);
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathQuoteSpacesA(LPSTR lpsz)',
+            both('PathQuoteSpaces', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null || !path.includes(' ') || path.length + 2 >= MAX_PATH)
+                {
+                    return 0;
+                }
+                write(pointer, width, `"${path}"`);
+                return 1;
+            })),
 
         /**
-         * BOOL PathCompactPathExA(LPSTR pszOut, LPCSTR pszSrc, UINT cchMax, DWORD dwFlags)
-         *
          * PathCompactPath's cut, by characters: the path in cchMax characters
          * with its terminator, the directories before the name given up to
          * an ellipsis first. No flags are defined.
          */
-        ...both('PathCompactPathEx', 16, (width, [out, source, max, flags])=>{
-            const path = width.read(source);
-            if ((out >>> 0) === 0 || path === null || (max >>> 0) === 0 || flags !== 0)
-            {
-                return 0;
-            }
-            write(out, width, compactPath(path, (max >>> 0) - 1, text=>text.length));
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathCompactPathExA(LPSTR pszOut, LPCSTR pszSrc, UINT cchMax, '
+                + 'DWORD dwFlags)',
+            both('PathCompactPathEx', 16, (width, [out, source, max, flags])=>{
+                const path = width.read(source);
+                if ((out >>> 0) === 0 || path === null || (max >>> 0) === 0 || flags !== 0)
+                {
+                    return 0;
+                }
+                write(out, width, compactPath(path, (max >>> 0) - 1, text=>text.length));
+                return 1;
+            })),
 
         /**
-         * void PathUndecorateA(LPSTR pszPath)
-         *
          * The "[n]" a browser's cache puts before a file's extension taken
          * out: only ASCII digits, only right before the extension -- or the
          * end, for a name with none -- and never the whole name (Wine's
          * test_PathUndecorate).
          */
-        ...both('PathUndecorate', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null)
-            {
+        ...signedAll(
+            'void PathUndecorateA(LPSTR pszPath)',
+            both('PathUndecorate', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null)
+                {
+                    return 0;
+                }
+                const dot = extensionIndex(path);
+                const stem = path.slice(0, dot);
+                const decoration = /\[[0-9]*\]$/.exec(stem);
+                const start = decoration ? stem.length - decoration[0].length : -1;
+                if (decoration && start > 0 && !isSeparator(stem[start - 1]))
+                {
+                    write(pointer, width, stem.slice(0, start) + path.slice(dot));
+                }
                 return 0;
-            }
-            const dot = extensionIndex(path);
-            const stem = path.slice(0, dot);
-            const decoration = /\[[0-9]*\]$/.exec(stem);
-            const start = decoration ? stem.length - decoration[0].length : -1;
-            if (decoration && start > 0 && !isSeparator(stem[start - 1]))
-            {
-                write(pointer, width, stem.slice(0, start) + path.slice(dot));
-            }
-            return 0;
-        }),
+            })),
 
         /**
-         * int PathGetDriveNumberA(LPCSTR lpszPath)
-         *
          * The drive a path starts with, 0 for A; through a `\\?\` prefix in
          * the wide spelling, which alone has one; -1 for none, and for NULL
          * with the last error left alone (Wine's test_PathGetDriveNumber).
          */
-        ...both('PathGetDriveNumber', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            const drive = path === null ? null
-                : (width.wide ? /^(?:\\\\\?\\)?([A-Za-z]):/ : /^([A-Za-z]):/).exec(path);
-            return drive ? drive[1].toUpperCase().charCodeAt(0) - 0x41 : -1;
-        }),
+        ...signedAll(
+            'int PathGetDriveNumberA(LPCSTR lpszPath)',
+            both('PathGetDriveNumber', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                const drive = path === null ? null
+                    : (width.wide ? /^(?:\\\\\?\\)?([A-Za-z]):/ : /^([A-Za-z]):/).exec(path);
+                return drive ? drive[1].toUpperCase().charCodeAt(0) - 0x41 : -1;
+            })),
 
         /**
-         * LPSTR PathBuildRootA(LPSTR pszRoot, int iDrive)
-         *
          * "A:\" for drive 0 to "Z:\" for 25 into the buffer; another number
          * leaves it alone. The buffer either way.
          */
-        ...both('PathBuildRoot', 8, (width, [pointer, drive])=>{
-            if ((pointer >>> 0) !== 0 && (drive | 0) >= 0 && (drive | 0) < 26)
-            {
-                write(pointer, width, `${String.fromCharCode(0x41 + (drive | 0))}:\\`);
-            }
-            return wholeAddress(pointer);
-        }, { returns: 'pointer' }),
+        ...signedAll(
+            'LPSTR PathBuildRootA(LPSTR pszRoot, int iDrive)',
+            both('PathBuildRoot', 8, (width, [pointer, drive])=>{
+                if ((pointer >>> 0) !== 0 && (drive | 0) >= 0 && (drive | 0) < 26)
+                {
+                    write(pointer, width, `${String.fromCharCode(0x41 + (drive | 0))}:\\`);
+                }
+                return wholeAddress(pointer);
+            }, { returns: 'pointer' })),
 
         /**
-         * BOOL PathRemoveFileSpecA(LPSTR pszPath)
-         *
          * The last component and the backslash before it cut off, a root's
          * backslash kept (`fileSpecCut`); FALSE when there was nothing to cut.
          */
-        ...both('PathRemoveFileSpec', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            const cut = path === null ? null : fileSpecCut(path);
-            if (cut === null)
-            {
-                return 0;
-            }
-            guest.setBytes(pointer + cut * width.unit, width.sz(''));
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathRemoveFileSpecA(LPSTR pszPath)',
+            both('PathRemoveFileSpec', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                const cut = path === null ? null : fileSpecCut(path);
+                if (cut === null)
+                {
+                    return 0;
+                }
+                guest.setBytes(pointer + cut * width.unit, width.sz(''));
+                return 1;
+            })),
 
         /**
-         * int PathCommonPrefixA(LPCSTR pszFile1, LPCSTR pszFile2, LPSTR achPath)
-         *
          * The shared length (`commonPrefixLength`), and the prefix itself
          * into achPath when one is given; a missing path leaves it alone
          * (Wine's test_PathCommonPrefixA).
          */
-        ...both('PathCommonPrefix', 12, (width, [first, second, out])=>{
-            const one = width.read(first);
-            const two = width.read(second);
-            const length = one === null || two === null ? 0 : commonPrefixLength(one, two);
-            if ((out >>> 0) !== 0 && one !== null && two !== null)
-            {
-                write(out, width, one.slice(0, length));
-            }
-            return length;
-        }),
+        ...signedAll(
+            'int PathCommonPrefixA(LPCSTR pszFile1, LPCSTR pszFile2, LPSTR achPath)',
+            both('PathCommonPrefix', 12, (width, [first, second, out])=>{
+                const one = width.read(first);
+                const two = width.read(second);
+                const length = one === null || two === null ? 0 : commonPrefixLength(one, two);
+                if ((out >>> 0) !== 0 && one !== null && two !== null)
+                {
+                    write(out, width, one.slice(0, length));
+                }
+                return length;
+            })),
 
         /**
-         * BOOL PathRelativePathToA(LPSTR pszPath, LPCSTR pszFrom, DWORD dwAttrFrom,
-         *   LPCSTR pszTo, DWORD dwAttrTo)
-         *
          * `relativePath`, FILE_ATTRIBUTE_DIRECTORY saying which ends are
          * directories; pszPath is emptied when there is no answer.
          */
-        ...both('PathRelativePathTo', 20, (width, [out, from, fromAttributes, to, toAttributes])=>{
-            const start = width.read(from);
-            const end = width.read(to);
-            if ((out >>> 0) === 0 || start === null || end === null)
-            {
-                return 0;
-            }
-            const answer = relativePath(start, (fromAttributes & FILE_ATTRIBUTE_DIRECTORY) !== 0,
-                end, (toAttributes & FILE_ATTRIBUTE_DIRECTORY) !== 0);
-            write(out, width, answer ?? '');
-            return answer === null ? 0 : 1;
-        }),
+        ...signedAll(
+            'BOOL PathRelativePathToA(LPSTR pszPath, LPCSTR pszFrom, '
+                + 'DWORD dwAttrFrom, LPCSTR pszTo, DWORD dwAttrTo)',
+            both('PathRelativePathTo', 20, (width, [out, from, fromAttributes, to, toAttributes])=>{
+                const start = width.read(from);
+                const end = width.read(to);
+                if ((out >>> 0) === 0 || start === null || end === null)
+                {
+                    return 0;
+                }
+                const answer = relativePath(start,
+                    (fromAttributes & FILE_ATTRIBUTE_DIRECTORY) !== 0,
+                    end, (toAttributes & FILE_ATTRIBUTE_DIRECTORY) !== 0);
+                write(out, width, answer ?? '');
+                return answer === null ? 0 : 1;
+            })),
 
         /**
-         * BOOL PathRenameExtensionA(LPSTR pszPath, LPCSTR pszExt)
-         *
          * The extension replaced, or added where there was none; refused,
          * the path untouched, when the result would not fit MAX_PATH.
          */
-        ...both('PathRenameExtension', 8, (width, [pointer, extension])=>{
-            const path = width.read(pointer);
-            const added = width.read(extension);
-            if (path === null || added === null)
-            {
-                return 0;
-            }
-            const dot = extensionIndex(path);
-            if (dot + added.length >= MAX_PATH)
-            {
-                return 0;
-            }
-            guest.setBytes(pointer + dot * width.unit, width.sz(added));
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathRenameExtensionA(LPSTR pszPath, LPCSTR pszExt)',
+            both('PathRenameExtension', 8, (width, [pointer, extension])=>{
+                const path = width.read(pointer);
+                const added = width.read(extension);
+                if (path === null || added === null)
+                {
+                    return 0;
+                }
+                const dot = extensionIndex(path);
+                if (dot + added.length >= MAX_PATH)
+                {
+                    return 0;
+                }
+                guest.setBytes(pointer + dot * width.unit, width.sz(added));
+                return 1;
+            })),
 
         /**
-         * BOOL PathAddExtensionA(LPSTR pszPath, LPCSTR pszExt)
-         *
          * The extension added only where the path has none -- FALSE, the
          * path untouched, when it has one or the result would not fit
          * MAX_PATH; a null or empty extension adds ".exe", as documented.
          */
-        ...both('PathAddExtension', 8, (width, [pointer, extension])=>{
-            const path = width.read(pointer);
-            if (path === null || extensionIndex(path) !== path.length)
-            {
-                return 0;
-            }
-            const added = width.read(extension) || '.exe';
-            if (path.length + added.length >= MAX_PATH)
-            {
-                return 0;
-            }
-            guest.setBytes(pointer + path.length * width.unit, width.sz(added));
-            return 1;
-        }),
+        ...signedAll(
+            'BOOL PathAddExtensionA(LPSTR pszPath, LPCSTR pszExt)',
+            both('PathAddExtension', 8, (width, [pointer, extension])=>{
+                const path = width.read(pointer);
+                if (path === null || extensionIndex(path) !== path.length)
+                {
+                    return 0;
+                }
+                const added = width.read(extension) || '.exe';
+                if (path.length + added.length >= MAX_PATH)
+                {
+                    return 0;
+                }
+                guest.setBytes(pointer + path.length * width.unit, width.sz(added));
+                return 1;
+            })),
 
         /**
-         * BOOL PathSearchAndQualifyA(LPCSTR pszPath, LPSTR pszBuf, UINT cchBuf)
-         *
          * A name found where SearchPath finds one, and otherwise the path
          * made full against the current directory as GetFullPathName makes
          * it (Wine's test_PathSearchAndQualify): both are kernel32's own
          * calls, into the caller's buffer. TRUE when the answer fit.
          */
-        ...both('PathSearchAndQualify', 12, (width, [pointer, buffer, room])=>{
-            const suffix = width.wide ? 'W' : 'A';
-            if (width.read(pointer) === null || (buffer >>> 0) === 0)
-            {
-                return 0;
-            }
-            const found = kernel32(`SearchPath${suffix}`, [0, pointer, 0, room, buffer, 0]);
-            const written = found !== null && found !== 0 ? found
-                : kernel32(`GetFullPathName${suffix}`, [pointer, room, buffer, 0]);
-            return written !== null && written > 0 && written < (room >>> 0) ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL PathSearchAndQualifyA(LPCSTR pszPath, LPSTR pszBuf, UINT cchBuf)',
+            both('PathSearchAndQualify', 12, (width, [pointer, buffer, room])=>{
+                const suffix = width.wide ? 'W' : 'A';
+                if (width.read(pointer) === null || (buffer >>> 0) === 0)
+                {
+                    return 0;
+                }
+                const found = kernel32(`SearchPath${suffix}`, [0, pointer, 0, room, buffer, 0]);
+                const written = found !== null && found !== 0 ? found
+                    : kernel32(`GetFullPathName${suffix}`, [pointer, room, buffer, 0]);
+                return written !== null && written > 0 && written < (room >>> 0) ? 1 : 0;
+            })),
 
-        /** LPSTR PathSkipRootA(LPCSTR pszPath): just past its root, or NULL. */
-        ...both('PathSkipRoot', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            const past = path === null ? null : skipRoot(path);
-            return past === null ? 0 : (pointer >>> 0) + past * width.unit;
-        }, { returns: 'pointer' }),
+        /** Just past its root, or NULL. */
+        ...signedAll(
+            'LPSTR PathSkipRootA(LPCSTR pszPath)',
+            both('PathSkipRoot', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                const past = path === null ? null : skipRoot(path);
+                return past === null ? 0 : (pointer >>> 0) + past * width.unit;
+            }, { returns: 'pointer' })),
 
         /**
-         * BOOL PathFileExistsDefExtA(LPSTR lpszPath, DWORD dwWhich)
-         *
          * A path with an extension is there or not; one without is tried with
          * each extension dwWhich names, in Windows' order, and the first that
          * is there is added to the caller's buffer.
          */
-        ...both('PathFileExistsDefExt', 8, (width, [pointer, which])=>{
-            const path = width.read(pointer);
-            return path === null ? 0 : withDefaultExtension(width, pointer, path, which >>> 0)
-                ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL PathFileExistsDefExtA(LPSTR lpszPath, DWORD dwWhich)',
+            both('PathFileExistsDefExt', 8, (width, [pointer, which])=>{
+                const path = width.read(pointer);
+                return path === null ? 0 : withDefaultExtension(width, pointer, path, which >>> 0)
+                    ? 1 : 0;
+            })),
 
         /**
-         * BOOL PathFindOnPathExA(LPSTR lpszFile, LPCSTR *lppszOtherDirs, DWORD dwWhich)
-         * BOOL PathFindOnPathA(LPSTR lpszFile, LPCSTR *lppszOtherDirs)
-         *
          * The file looked for in the directories the caller lists, then the
          * system's own and those PATH names; the first full path that is
          * there, with the extension dwWhich found, is the caller's buffer.
          */
-        ...both('PathFindOnPathEx', 12, (width, [pointer, others, which])=>
-            findOnPath(width, pointer, others, which >>> 0)),
-        ...both('PathFindOnPath', 8, (width, [pointer, others])=>
-            findOnPath(width, pointer, others, 0)),
+        ...signedAll(
+            'BOOL PathFindOnPathExA(LPSTR lpszFile, LPCSTR *lppszOtherDirs, DWORD dwWhich)',
+            both('PathFindOnPathEx', 12, (width, [pointer, others, which])=>
+                findOnPath(width, pointer, others, which >>> 0))),
+        ...signedAll(
+            'BOOL PathFindOnPathA(LPSTR lpszFile, LPCSTR *lppszOtherDirs)',
+            both('PathFindOnPath', 8, (width, [pointer, others])=>
+                findOnPath(width, pointer, others, 0))),
 
         /**
-         * BOOL PathFileExistsAndAttributesA(LPCSTR lpszPath, DWORD *dwAttr)
-         *
          * Whether it is there, and its attributes as GetFileAttributes gives
          * them - INVALID_FILE_ATTRIBUTES for nothing there.
          */
-        ...both('PathFileExistsAndAttributes', 8, (width, [pointer, out])=>{
-            const attributes = width.read(pointer) === null ? null
-                : kernel32(`GetFileAttributes${width.wide ? 'W' : 'A'}`, [pointer]);
-            const answer = attributes ?? INVALID_FILE_ATTRIBUTES;
-            if ((out >>> 0) !== 0)
-            {
-                guest.set32(out, answer);
-            }
-            return answer === INVALID_FILE_ATTRIBUTES ? 0 : 1;
-        }),
+        ...signedAll(
+            'BOOL PathFileExistsAndAttributesA(LPCSTR lpszPath, DWORD *dwAttr)',
+            both('PathFileExistsAndAttributes', 8, (width, [pointer, out])=>{
+                const attributes = width.read(pointer) === null ? null
+                    : kernel32(`GetFileAttributes${width.wide ? 'W' : 'A'}`, [pointer]);
+                const answer = attributes ?? INVALID_FILE_ATTRIBUTES;
+                if ((out >>> 0) !== 0)
+                {
+                    guest.set32(out, answer);
+                }
+                return answer === INVALID_FILE_ATTRIBUTES ? 0 : 1;
+            })),
 
-        /** LPSTR PathSkipLeadingSlashesA(LPCSTR lpszSrc): past a URL's leading "//". */
+        /** Past a URL's leading "//". */
         PathSkipLeadingSlashesA: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPSTR PathSkipLeadingSlashesA(LPCSTR lpszSrc)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const path = A.read(pointer);
@@ -1184,13 +1201,11 @@ export function createPathFunctions(host, { A, W }){
         },
 
         /**
-         * VOID FixSlashesAndColonW(LPWSTR lpwstr)
-         *
          * A file URL's path made a Windows one in place: forward slashes
          * become backslashes and a colon the bar URLs spell a drive with.
          */
         FixSlashesAndColonW: {
-            argBytes: 4,
+            sig: 'VOID FixSlashesAndColonW(LPWSTR lpwstr)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const path = W.read(pointer);
@@ -1203,55 +1218,54 @@ export function createPathFunctions(host, { A, W }){
         },
 
         /**
-         * LPSTR PathFindNextComponentA(LPCSTR lpszPath)
-         *
          * Past the first backslash, or the terminator when there is none;
          * NULL for no path or an empty one.
          */
-        ...both('PathFindNextComponent', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null || path === '')
-            {
-                return 0;
-            }
-            const cut = path.indexOf('\\');
-            return (pointer >>> 0) + (cut < 0 ? path.length : cut + 1) * width.unit;
-        }, { returns: 'pointer' }),
+        ...signedAll(
+            'LPSTR PathFindNextComponentA(LPCSTR lpszPath)',
+            both('PathFindNextComponent', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null || path === '')
+                {
+                    return 0;
+                }
+                const cut = path.indexOf('\\');
+                return (pointer >>> 0) + (cut < 0 ? path.length : cut + 1) * width.unit;
+            }, { returns: 'pointer' })),
 
         /**
-         * LPCSTR PathFindSuffixArrayA(LPCSTR lpszSuffix, LPCSTR *lppszArray, int dwCount)
-         *
          * The first suffix of the caller's list the path ends with, case
          * ignored - the list's own string - or NULL.
          */
-        ...both('PathFindSuffixArray', 12, (width, [pointer, list, count])=>{
-            const path = width.read(pointer);
-            if (path === null || (list >>> 0) === 0)
-            {
-                return 0;
-            }
-            for (let at = 0; at < (count | 0); at++)
-            {
-                const entry = guest.ptr(list + at * guest.pointerSize);
-                const suffix = width.read(entry);
-                if (suffix !== null && path.length >= suffix.length
+        ...signedAll(
+            'LPCSTR PathFindSuffixArrayA(LPCSTR lpszSuffix, LPCSTR *lppszArray, '
+                + 'int dwCount)',
+            both('PathFindSuffixArray', 12, (width, [pointer, list, count])=>{
+                const path = width.read(pointer);
+                if (path === null || (list >>> 0) === 0)
+                {
+                    return 0;
+                }
+                for (let at = 0; at < (count | 0); at++)
+                {
+                    const entry = guest.ptr(list + at * guest.pointerSize);
+                    const suffix = width.read(entry);
+                    if (suffix !== null && path.length >= suffix.length
                     && path.slice(path.length - suffix.length).toLowerCase()
                         === suffix.toLowerCase())
-                {
-                    return entry;
+                    {
+                        return entry;
+                    }
                 }
-            }
-            return 0;
-        }, { returns: 'pointer' }),
+                return 0;
+            }, { returns: 'pointer' })),
 
         /**
-         * UINT PathGetCharTypeA(UCHAR ch)
-         *
          * GCT_INVALID, GCT_WILD, GCT_SEPARATOR, or GCT_LFNCHAR with
          * GCT_SHORTCHAR unless the character is one a short name has none of.
          */
         PathGetCharTypeA: {
-            argBytes: 4,
+            sig: 'UINT PathGetCharTypeA(UCHAR ch)',
             /** @param {number[]} args */
             handler: ([code])=>charType(A.char(code & 0xff)),
         },
@@ -1262,141 +1276,144 @@ export function createPathFunctions(host, { A, W }){
         },
 
         /**
-         * BOOL PathIsContentTypeA(LPCSTR lpszPath, LPCSTR lpszContentType)
-         *
          * The "Content Type" HKEY_CLASSES_ROOT gives the path's extension,
          * compared without regard to case.
          */
-        ...both('PathIsContentType', 8, (width, [pointer, wanted])=>{
-            const path = width.read(pointer);
-            const type = width.read(wanted);
-            if (path === null || type === null)
-            {
-                return 0;
-            }
-            const extension = path.slice(extensionIndex(path));
-            const found = extension ? classesValue(extension, 'Content Type') : null;
-            return found !== null && found.toLowerCase() === type.toLowerCase() ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL PathIsContentTypeA(LPCSTR lpszPath, LPCSTR lpszContentType)',
+            both('PathIsContentType', 8, (width, [pointer, wanted])=>{
+                const path = width.read(pointer);
+                const type = width.read(wanted);
+                if (path === null || type === null)
+                {
+                    return 0;
+                }
+                const extension = path.slice(extensionIndex(path));
+                const found = extension ? classesValue(extension, 'Content Type') : null;
+                return found !== null && found.toLowerCase() === type.toLowerCase() ? 1 : 0;
+            })),
 
-        /** BOOL PathIsFileSpecA(LPCSTR lpszPath): no backslash and no colon in it. */
-        ...both('PathIsFileSpec', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && !/[\\:]/.test(path) ? 1 : 0;
-        }),
+        /** No backslash and no colon in it. */
+        ...signedAll(
+            'BOOL PathIsFileSpecA(LPCSTR lpszPath)',
+            both('PathIsFileSpec', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && !/[\\:]/.test(path) ? 1 : 0;
+            })),
 
         /**
-         * BOOL PathIsLFNFileSpecA(LPCSTR lpszPath)
-         *
          * A name that is not 8.3: a space, a second dot, more than eight
          * characters before its dot or three after.
          */
-        ...both('PathIsLFNFileSpec', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null)
-            {
-                return 0;
-            }
-            if (path.includes(' '))
-            {
-                return 1;
-            }
-            const parts = path.split('.');
-            return parts.length > 2 || parts[0].length > 8 || (parts[1]?.length ?? 0) > 3
-                ? 1 : 0;
-        }),
+        ...signedAll(
+            'BOOL PathIsLFNFileSpecA(LPCSTR lpszPath)',
+            both('PathIsLFNFileSpec', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null)
+                {
+                    return 0;
+                }
+                if (path.includes(' '))
+                {
+                    return 1;
+                }
+                const parts = path.split('.');
+                return parts.length > 2 || parts[0].length > 8 || (parts[1]?.length ?? 0) > 3
+                    ? 1 : 0;
+            })),
 
-        /**
-         * BOOL PathIsNetworkPathA(LPCSTR lpszPath)
-         *
-         * A UNC path. A drive letter here is never a network drive.
-         */
-        ...both('PathIsNetworkPath', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && path.startsWith('\\\\') ? 1 : 0;
-        }),
+        /** A UNC path. A drive letter here is never a network drive. */
+        ...signedAll(
+            'BOOL PathIsNetworkPathA(LPCSTR lpszPath)',
+            both('PathIsNetworkPath', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && path.startsWith('\\\\') ? 1 : 0;
+            })),
 
-        /**
-         * BOOL PathIsPrefixA(LPCSTR lpszPrefix, LPCSTR lpszPath)
-         *
-         * The whole of the prefix is the components the two paths share.
-         */
-        ...both('PathIsPrefix', 8, (width, [prefix, pointer])=>{
-            const head = width.read(prefix);
-            const path = width.read(pointer);
-            return head !== null && path !== null
+        /** The whole of the prefix is the components the two paths share. */
+        ...signedAll(
+            'BOOL PathIsPrefixA(LPCSTR lpszPrefix, LPCSTR lpszPath)',
+            both('PathIsPrefix', 8, (width, [prefix, pointer])=>{
+                const head = width.read(prefix);
+                const path = width.read(pointer);
+                return head !== null && path !== null
                 && commonPrefixLength(head, path) === head.length ? 1 : 0;
-        }),
+            })),
 
         /**
-         * BOOL PathIsSystemFolderA(LPCSTR lpszPath, DWORD dwAttrib)
-         *
          * A directory that is read-only or system: the path's attributes, or
          * those the caller passes when it names no path.
          */
-        ...both('PathIsSystemFolder', 8, (width, [pointer, given])=>{
-            const path = width.read(pointer);
-            const attributes = path ? kernel32(`GetFileAttributes${width.wide ? 'W' : 'A'}`,
-                [pointer]) ?? INVALID_FILE_ATTRIBUTES : given >>> 0;
-            return attributes !== INVALID_FILE_ATTRIBUTES
+        ...signedAll(
+            'BOOL PathIsSystemFolderA(LPCSTR lpszPath, DWORD dwAttrib)',
+            both('PathIsSystemFolder', 8, (width, [pointer, given])=>{
+                const path = width.read(pointer);
+                const attributes = path ? kernel32(`GetFileAttributes${width.wide ? 'W' : 'A'}`,
+                    [pointer]) ?? INVALID_FILE_ATTRIBUTES : given >>> 0;
+                return attributes !== INVALID_FILE_ATTRIBUTES
                 && (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0
                 && (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)) !== 0 ? 1 : 0;
-        }),
+            })),
 
-        /** BOOL PathMakeSystemFolderA(LPCSTR lpszPath): a directory given the system attribute. */
-        ...both('PathMakeSystemFolder', 4, (width, [pointer])=>
-            systemFolder(width, pointer, attributes=>attributes | FILE_ATTRIBUTE_SYSTEM)),
+        /** A directory given the system attribute. */
+        ...signedAll(
+            'BOOL PathMakeSystemFolderA(LPCSTR lpszPath)',
+            both('PathMakeSystemFolder', 4, (width, [pointer])=>
+                systemFolder(width, pointer, attributes=>attributes | FILE_ATTRIBUTE_SYSTEM))),
+
+        /** The attributes that make a directory a system folder taken off. */
+        ...signedAll(
+            'BOOL PathUnmakeSystemFolderA(LPCSTR lpszPath)',
+            both('PathUnmakeSystemFolder', 4, (width, [pointer])=>systemFolder(width, pointer,
+                attributes=>attributes & ~(FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY)))),
+
+        /** "\\server" and nothing after. */
+        ...signedAll(
+            'BOOL PathIsUNCServerA(LPCSTR lpszPath)',
+            both('PathIsUNCServer', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && /^\\\\[^\\]*$/.test(path) ? 1 : 0;
+            })),
+
+        /** "\\server\share" and nothing after. */
+        ...signedAll(
+            'BOOL PathIsUNCServerShareA(LPCSTR lpszPath)',
+            both('PathIsUNCServerShare', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                return path !== null && /^\\\\[^\\]+\\[^\\]+$/.test(path) ? 1 : 0;
+            })),
 
         /**
-         * BOOL PathUnmakeSystemFolderA(LPCSTR lpszPath)
-         *
-         * The attributes that make a directory a system folder taken off.
-         */
-        ...both('PathUnmakeSystemFolder', 4, (width, [pointer])=>systemFolder(width, pointer,
-            attributes=>attributes & ~(FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY))),
-
-        /** BOOL PathIsUNCServerA(LPCSTR lpszPath): "\\server" and nothing after. */
-        ...both('PathIsUNCServer', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && /^\\\\[^\\]*$/.test(path) ? 1 : 0;
-        }),
-
-        /** BOOL PathIsUNCServerShareA(LPCSTR lpszPath): "\\server\share" and nothing after. */
-        ...both('PathIsUNCServerShare', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            return path !== null && /^\\\\[^\\]+\\[^\\]+$/.test(path) ? 1 : 0;
-        }),
-
-        /**
-         * int PathParseIconLocationA(LPSTR pszIconFile)
-         *
          * "file,index" split in place: the index answered, the file left with
          * its quotes and surrounding blanks taken off.
          */
-        ...both('PathParseIconLocation', 4, (width, [pointer])=>{
-            const path = width.read(pointer);
-            if (path === null)
-            {
-                return 0;
-            }
-            const comma = path.indexOf(',');
-            const file = comma < 0 ? path : path.slice(0, comma);
-            const index = comma < 0 ? 0 : Number.parseInt(path.slice(comma + 1).trim(), 10) || 0;
-            const unquoted = file.trim().replace(/^"(.*)"$/, '$1').trim();
-            write(pointer, width, unquoted);
-            return index | 0;
-        }),
+        ...signedAll(
+            'int PathParseIconLocationA(LPSTR pszIconFile)',
+            both('PathParseIconLocation', 4, (width, [pointer])=>{
+                const path = width.read(pointer);
+                if (path === null)
+                {
+                    return 0;
+                }
+                const comma = path.indexOf(',');
+                const file = comma < 0 ? path : path.slice(0, comma);
+                const index = comma < 0 ? 0 : Number.parseInt(path.slice(comma + 1).trim(),
+                    10) || 0;
+                const unquoted = file.trim().replace(/^"(.*)"$/, '$1').trim();
+                write(pointer, width, unquoted);
+                return index | 0;
+            })),
 
         /**
-         * void PathSetDlgItemPathA(HWND hDlg, int id, LPCSTR pszPath)
-         *
          * The dialog item's text set to the path, shortened with an ellipsis
          * to the item's width as PathCompactPath shortens one.
          */
-        ...both('PathSetDlgItemPath', 12, (width, [dialog, id, pointer])=>{
-            setItemPath(width, dialog, id, pointer);
-            return 0;
-        }),
+        ...signedAll(
+            'void PathSetDlgItemPathA(HWND hDlg, int id, LPCSTR pszPath)',
+            both('PathSetDlgItemPath', 12, (width, [dialog, id, pointer])=>{
+                setItemPath(width, dialog, id, pointer);
+                return 0;
+            })),
     };
 
     /**

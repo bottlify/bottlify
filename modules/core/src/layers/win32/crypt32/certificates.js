@@ -44,6 +44,7 @@ import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
+import { signed as signedSpec } from '../../../system/signature.js';
 
 /** @typedef {import('../crypto/x509.js').Certificate} Certificate */
 
@@ -1379,14 +1380,10 @@ export function createCertificateFunctions(host){
     };
 
     return {
-        /**
-         * HCERTSTORE CertOpenStore(LPCSTR lpszStoreProvider, DWORD dwEncodingType,
-         *     HCRYPTPROV_LEGACY hCryptProv, DWORD dwFlags, const void *pvPara)
-         *
-         * The provider is a number below 0x10000 or an ASCII name.
-         */
+        /** The provider is a number below 0x10000 or an ASCII name. */
         CertOpenStore: {
-            argBytes: 20,
+            sig: 'HCERTSTORE CertOpenStore(LPCSTR lpszStoreProvider, DWORD dwEncodingType, '
+                + 'HCRYPTPROV_LEGACY hCryptProv, DWORD dwFlags, const void *pvPara)',
             handler: (/** @type {number[]} */ [provider, , , flags, parameter])=>{
                 const which = provider < 0x10000 ? provider
                     : PROVIDER_NAMES.get(guest.cstr(provider,
@@ -1395,23 +1392,22 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /** HCERTSTORE CertOpenSystemStoreA(HCRYPTPROV_LEGACY hProv, LPCSTR szSubsystemProtocol) */
         CertOpenSystemStoreA: {
-            argBytes: 8,
+            sig: 'HCERTSTORE CertOpenSystemStoreA(HCRYPTPROV_LEGACY hProv, '
+                + 'LPCSTR szSubsystemProtocol)',
             handler: (/** @type {number[]} */ [, name])=>
                 openStore(PROVIDER.SYSTEM_A, 0, name),
         },
 
-        /** HCERTSTORE CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv, LPCWSTR szSubsystemProtocol) */
         CertOpenSystemStoreW: {
-            argBytes: 8,
+            sig: 'HCERTSTORE CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv, '
+                + 'LPCWSTR szSubsystemProtocol)',
             handler: (/** @type {number[]} */ [, name])=>
                 openStore(PROVIDER.SYSTEM_W, 0, name),
         },
 
-        /** HCERTSTORE CertDuplicateStore(HCERTSTORE hCertStore) */
         CertDuplicateStore: {
-            argBytes: 4,
+            sig: 'HCERTSTORE CertDuplicateStore(HCERTSTORE hCertStore)',
             handler: (/** @type {number[]} */ [handle])=>{
                 const store = storeOf(handle);
                 if (!store)
@@ -1423,20 +1419,16 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * BOOL CertCloseStore(HCERTSTORE hCertStore, DWORD dwFlags)
-         *
-         * A NULL store is TRUE, as Windows has it.
-         */
+        /** A NULL store is TRUE, as Windows has it. */
         CertCloseStore: {
-            argBytes: 8,
+            sig: 'BOOL CertCloseStore(HCERTSTORE hCertStore, DWORD dwFlags)',
             handler: (/** @type {number[]} */ [handle])=>
                 (!handle || closeStore(handle) ? 1 : fail(ERROR_INVALID_HANDLE)),
         },
 
-        /** BOOL CertAddStoreToCollection(HCERTSTORE hCollectionStore, HCERTSTORE hSiblingStore, DWORD, DWORD) */
         CertAddStoreToCollection: {
-            argBytes: 16,
+            sig: 'BOOL CertAddStoreToCollection(HCERTSTORE hCollectionStore, '
+                + 'HCERTSTORE hSiblingStore, DWORD, DWORD)',
             handler: (/** @type {number[]} */ [collection, sibling])=>{
                 const store = storeOf(collection);
                 const member = storeOf(sibling);
@@ -1450,13 +1442,9 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * PCCERT_CONTEXT CertCreateCertificateContext(DWORD dwCertEncodingType,
-         *     const BYTE *pbCertEncoded, DWORD cbCertEncoded)
-         */
         CertCreateCertificateContext: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'PCCERT_CONTEXT CertCreateCertificateContext(DWORD dwCertEncodingType, '
+                + 'const BYTE *pbCertEncoded, DWORD cbCertEncoded)',
             handler: (/** @type {number[]} */ [encodingType, pointer, length])=>{
                 if (!pointer)
                 {
@@ -1472,16 +1460,14 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /** PCCERT_CONTEXT CertDuplicateCertificateContext(PCCERT_CONTEXT pCertContext) */
         CertDuplicateCertificateContext: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PCCERT_CONTEXT CertDuplicateCertificateContext(PCCERT_CONTEXT pCertContext)',
             handler: (/** @type {number[]} */ [address])=>duplicate(address),
         },
 
         /** BOOL CertFreeCertificateContext(PCCERT_CONTEXT pCertContext); TRUE for NULL. */
         CertFreeCertificateContext: {
-            argBytes: 4,
+            sig: 'BOOL CertFreeCertificateContext(PCCERT_CONTEXT pCertContext)',
             handler: (/** @type {number[]} */ [address])=>{
                 if (address !== 0)
                 {
@@ -1491,15 +1477,11 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * BOOL CertAddCertificateContextToStore(HCERTSTORE hCertStore,
-         *     PCCERT_CONTEXT pCertContext, DWORD dwAddDisposition,
-         *     PCCERT_CONTEXT *ppStoreContext)
-         *
-         * The store keeps a context of its own; the one passed is the caller's still.
-         */
+        /** The store keeps a context of its own; the one passed is the caller's still. */
         CertAddCertificateContextToStore: {
-            argBytes: 16,
+            sig: 'BOOL CertAddCertificateContextToStore(HCERTSTORE hCertStore, '
+                + 'PCCERT_CONTEXT pCertContext, DWORD dwAddDisposition, '
+                + 'PCCERT_CONTEXT *ppStoreContext)',
             handler: (/** @type {number[]} */ [handle, address, disposition, out])=>{
                 const context = contexts.get(address);
                 if (!context)
@@ -1511,13 +1493,10 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * BOOL CertAddEncodedCertificateToStore(HCERTSTORE hCertStore,
-         *     DWORD dwCertEncodingType, const BYTE *pbCertEncoded, DWORD cbCertEncoded,
-         *     DWORD dwAddDisposition, PCCERT_CONTEXT *ppCertContext)
-         */
         CertAddEncodedCertificateToStore: {
-            argBytes: 24,
+            sig: 'BOOL CertAddEncodedCertificateToStore(HCERTSTORE hCertStore, '
+                + 'DWORD dwCertEncodingType, const BYTE *pbCertEncoded, DWORD cbCertEncoded, '
+                + 'DWORD dwAddDisposition, PCCERT_CONTEXT *ppCertContext)',
             handler: (/** @type {number[]} */ [handle, encodingType, pointer, length,
                 disposition, out])=>{
                 const certificate = !pointer ? null
@@ -1531,15 +1510,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * PCCERT_CONTEXT CertEnumCertificatesInStore(HCERTSTORE hCertStore,
-         *     PCCERT_CONTEXT pPrevCertContext)
-         *
          * The previous context is freed; the one returned is the caller's to
          * free, or to pass back.
          */
         CertEnumCertificatesInStore: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'PCCERT_CONTEXT CertEnumCertificatesInStore(HCERTSTORE hCertStore, '
+                + 'PCCERT_CONTEXT pPrevCertContext)',
             handler: (/** @type {number[]} */ [handle, previous])=>{
                 if (!storeOf(handle))
                 {
@@ -1558,16 +1534,14 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
-         *     PCCERT_CONTEXT pCertContext, LPFILETIME pTime, HCERTSTORE hAdditionalStore,
-         *     PCERT_CHAIN_PARA pChainPara, DWORD dwFlags, LPVOID pvReserved,
-         *     PCCERT_CHAIN_CONTEXT *ppChainContext)
-         *
          * One simple chain, its trust status in every element and summed into
          * the chain's: the call succeeds whatever the chain's faults are.
          */
         CertGetCertificateChain: {
-            argBytes: 32,
+            sig: 'BOOL CertGetCertificateChain(HCERTCHAINENGINE hChainEngine, '
+                + 'PCCERT_CONTEXT pCertContext, LPFILETIME pTime, HCERTSTORE hAdditionalStore, '
+                + 'PCERT_CHAIN_PARA pChainPara, DWORD dwFlags, LPVOID pvReserved, '
+                + 'PCCERT_CHAIN_CONTEXT *ppChainContext)',
             handler: (/** @type {number[]} */ [engineHandle, address, timePointer, additional,
                 parameters, flags, , out])=>{
                 const context = contexts.get(address);
@@ -1607,10 +1581,8 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /** PCCERT_CHAIN_CONTEXT CertDuplicateCertificateChain(PCCERT_CHAIN_CONTEXT) */
         CertDuplicateCertificateChain: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PCCERT_CHAIN_CONTEXT CertDuplicateCertificateChain(PCCERT_CHAIN_CONTEXT)',
             handler: (/** @type {number[]} */ [address])=>{
                 const chain = chains.get(address);
                 if (!chain)
@@ -1622,9 +1594,8 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /** VOID CertFreeCertificateChain(PCCERT_CHAIN_CONTEXT pChainContext) */
         CertFreeCertificateChain: {
-            argBytes: 4,
+            sig: 'VOID CertFreeCertificateChain(PCCERT_CHAIN_CONTEXT pChainContext)',
             handler: (/** @type {number[]} */ [address])=>{
                 freeChain(address);
                 return 0;
@@ -1632,16 +1603,14 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertVerifyCertificateChainPolicy(LPCSTR pszPolicyOID,
-         *     PCCERT_CHAIN_CONTEXT pChainContext, PCERT_CHAIN_POLICY_PARA pPolicyPara,
-         *     PCERT_CHAIN_POLICY_STATUS pPolicyStatus)
-         *
          * TRUE whenever the policy could be applied; its verdict is in the
          * status's dwError, with the chain and element it is about (-1 when
          * it is about neither).
          */
         CertVerifyCertificateChainPolicy: {
-            argBytes: 16,
+            sig: 'BOOL CertVerifyCertificateChainPolicy(LPCSTR pszPolicyOID, '
+                + 'PCCERT_CHAIN_CONTEXT pChainContext, PCERT_CHAIN_POLICY_PARA pPolicyPara, '
+                + 'PCERT_CHAIN_POLICY_STATUS pPolicyStatus)',
             handler: (/** @type {number[]} */ [policy, address, parameters, status])=>{
                 const chain = chains.get(address);
                 if (!chain || !status)
@@ -1731,16 +1700,11 @@ export function createCertificateFunctions(host){
                 return 1;
             },
         },
-        /**
-         * PCCERT_CONTEXT CertFindCertificateInStore(HCERTSTORE hCertStore,
-         *     DWORD dwCertEncodingType, DWORD dwFindFlags, DWORD dwFindType,
-         *     const void *pvFindPara, PCCERT_CONTEXT pPrevCertContext)
-         *
-         * The search goes on after the previous context, which is freed.
-         */
+        /** The search goes on after the previous context, which is freed. */
         CertFindCertificateInStore: {
-            returns: 'pointer',
-            argBytes: 24,
+            sig: 'PCCERT_CONTEXT CertFindCertificateInStore(HCERTSTORE hCertStore, '
+                + 'DWORD dwCertEncodingType, DWORD dwFindFlags, DWORD dwFindType, '
+                + 'const void *pvFindPara, PCCERT_CONTEXT pPrevCertContext)',
             handler: (/** @type {number[]} */ [handle, , flags, type, para, previous])=>{
                 if (!storeOf(handle))
                 {
@@ -1777,21 +1741,23 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * DWORD CertGetNameStringA(PCCERT_CONTEXT pCertContext, DWORD dwType,
-         *     DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, DWORD cchNameString)
-         *
          * The count of characters with the terminator; a name not there is
          * the empty string and 1.
          */
-        CertGetNameStringA: getNameString(false),
-        CertGetNameStringW: getNameString(true),
+        CertGetNameStringA: signedSpec(
+            'DWORD CertGetNameStringA(PCCERT_CONTEXT pCertContext, '
+                + 'DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, '
+                + 'DWORD cchNameString)',
+            getNameString(false)),
+        CertGetNameStringW: signedSpec(
+            'DWORD CertGetNameStringW(PCCERT_CONTEXT pCertContext, '
+                + 'DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, '
+                + 'DWORD cchNameString)',
+            getNameString(true)),
 
-        /**
-         * BOOL CertGetCertificateContextProperty(PCCERT_CONTEXT pCertContext,
-         *     DWORD dwPropId, void *pvData, DWORD *pcbData)
-         */
         CertGetCertificateContextProperty: {
-            argBytes: 16,
+            sig: 'BOOL CertGetCertificateContextProperty(PCCERT_CONTEXT pCertContext, '
+                + 'DWORD dwPropId, void *pvData, DWORD *pcbData)',
             handler: (/** @type {number[]} */ [address, id, out, size])=>{
                 if (!contexts.has(address) || !size)
                 {
@@ -1809,15 +1775,13 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertSetCertificateContextProperty(PCCERT_CONTEXT pCertContext,
-         *     DWORD dwPropId, DWORD dwFlags, const void *pvData)
-         *
          * A NULL pvData removes the property. Every property is a
          * CRYPT_DATA_BLOB but the key provider record, which is kept by its
          * fields so its pointers can be laid out again where it is read.
          */
         CertSetCertificateContextProperty: {
-            argBytes: 16,
+            sig: 'BOOL CertSetCertificateContextProperty(PCCERT_CONTEXT pCertContext, '
+                + 'DWORD dwPropId, DWORD dwFlags, const void *pvData)',
             handler: (/** @type {number[]} */ [address, id, , data])=>{
                 if (!contexts.has(address))
                 {
@@ -1844,24 +1808,17 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * BOOL CertCompareCertificateName(DWORD dwCertEncodingType,
-         *     PCERT_NAME_BLOB pCertName1, PCERT_NAME_BLOB pCertName2)
-         */
         CertCompareCertificateName: {
-            argBytes: 12,
+            sig: 'BOOL CertCompareCertificateName(DWORD dwCertEncodingType, '
+                + 'PCERT_NAME_BLOB pCertName1, PCERT_NAME_BLOB pCertName2)',
             handler: (/** @type {number[]} */ [, first, second])=>{
                 return sameBytes(blobBytes(guest, first), blobBytes(guest, second)) ? 1 : 0;
             },
         },
 
-        /**
-         * LONG CertVerifyTimeValidity(LPFILETIME pTimeToVerify, PCERT_INFO pCertInfo)
-         *
-         * -1 before the certificate's validity, 1 after it, 0 inside; NULL is now.
-         */
+        /** -1 before the certificate's validity, 1 after it, 0 inside; NULL is now. */
         CertVerifyTimeValidity: {
-            argBytes: 8,
+            sig: 'LONG CertVerifyTimeValidity(LPFILETIME pTimeToVerify, PCERT_INFO pCertInfo)',
             handler: (/** @type {number[]} */ [timePointer, info])=>{
                 const now = timePointer !== 0 ? guest.u64(timePointer)
                     : (BigInt(Math.round(host.now())) + 11644473600000n) * 10000n;
@@ -1874,14 +1831,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertGetEnhancedKeyUsage(PCCERT_CONTEXT pCertContext, DWORD dwFlags,
-         *     PCERT_ENHKEY_USAGE pUsage, DWORD *pcbUsage)
-         *
          * A certificate with no usage restriction answers an empty list and
          * CRYPT_E_NOT_FOUND in the last error: valid for every usage.
          */
         CertGetEnhancedKeyUsage: {
-            argBytes: 16,
+            sig: 'BOOL CertGetEnhancedKeyUsage(PCCERT_CONTEXT pCertContext, DWORD dwFlags, '
+                + 'PCERT_ENHKEY_USAGE pUsage, DWORD *pcbUsage)',
             handler: (/** @type {number[]} */ [address, flags, out, size])=>{
                 const certificate = certificateAt(address);
                 if (!certificate || !size)
@@ -1902,14 +1857,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertGetIntendedKeyUsage(DWORD dwCertEncodingType, PCERT_INFO pCertInfo,
-         *     BYTE *pbKeyUsage, DWORD cbKeyUsage)
-         *
          * The key usage extension's bits, from the CERT_INFO's extensions; FALSE
          * with no error when the certificate has none.
          */
         CertGetIntendedKeyUsage: {
-            argBytes: 16,
+            sig: 'BOOL CertGetIntendedKeyUsage(DWORD dwCertEncodingType, PCERT_INFO pCertInfo, '
+                + 'BYTE *pbKeyUsage, DWORD cbKeyUsage)',
             handler: (/** @type {number[]} */ [, info, out, length])=>{
                 const count = guest.u32(info + shape.info.extensionCount);
                 const list = guest.ptr(info + shape.info.extensions);
@@ -1948,13 +1901,9 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * PCERT_EXTENSION CertFindExtension(LPCSTR pszObjId, DWORD cExtensions,
-         *     CERT_EXTENSION rgExtensions[])
-         */
         CertFindExtension: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'PCERT_EXTENSION CertFindExtension(LPCSTR pszObjId, DWORD cExtensions, '
+                + 'CERT_EXTENSION rgExtensions[])',
             handler: (/** @type {number[]} */ [oid, count, list])=>{
                 if (!oid)
                 {
@@ -1974,14 +1923,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertControlStore(HCERTSTORE hCertStore, DWORD dwFlags, DWORD dwCtrlType,
-         *     void const *pvCtrlPara)
-         *
          * Nothing changes a store from outside here, so resynchronising has
          * nothing to do and a change notification is never signalled.
          */
         CertControlStore: {
-            argBytes: 16,
+            sig: 'BOOL CertControlStore(HCERTSTORE hCertStore, DWORD dwFlags, DWORD dwCtrlType, '
+                + 'void const *pvCtrlPara)',
             handler: (/** @type {number[]} */ [handle, , control])=>{
                 if (!storeOf(handle))
                 {
@@ -1993,14 +1940,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CertCreateCertificateChainEngine(PCERT_CHAIN_ENGINE_CONFIG pConfig,
-         *     HCERTCHAINENGINE *phChainEngine)
-         *
          * The engine's additional stores join every chain built with it; an
          * exclusive root store (Windows 7's field) stands in for ROOT.
          */
         CertCreateCertificateChainEngine: {
-            argBytes: 8,
+            sig: 'BOOL CertCreateCertificateChainEngine(PCERT_CHAIN_ENGINE_CONFIG pConfig, '
+                + 'HCERTCHAINENGINE *phChainEngine)',
             handler: (/** @type {number[]} */ [config, out])=>{
                 if (!config || !out)
                 {
@@ -2031,9 +1976,8 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /** VOID CertFreeCertificateChainEngine(HCERTCHAINENGINE hChainEngine) */
         CertFreeCertificateChainEngine: {
-            argBytes: 4,
+            sig: 'VOID CertFreeCertificateChainEngine(HCERTCHAINENGINE hChainEngine)',
             handler: (/** @type {number[]} */ [handle])=>{
                 const engine = engines.get(handle);
                 if (engine)
@@ -2047,16 +1991,13 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * PCCERT_CHAIN_CONTEXT CertFindChainInStore(HCERTSTORE hCertStore,
-         *     DWORD dwCertEncodingType, DWORD dwFindFlags, DWORD dwFindType,
-         *     const void *pvFindPara, PCCERT_CHAIN_CONTEXT pPrevChainContext)
-         *
          * The one find type is a client certificate with a private key, and no
          * certificate here has one.
          */
         CertFindChainInStore: {
-            returns: 'pointer',
-            argBytes: 24,
+            sig: 'PCCERT_CHAIN_CONTEXT CertFindChainInStore(HCERTSTORE hCertStore, '
+                + 'DWORD dwCertEncodingType, DWORD dwFindFlags, DWORD dwFindType, '
+                + 'const void *pvFindPara, PCCERT_CHAIN_CONTEXT pPrevChainContext)',
             handler: (/** @type {number[]} */ [, , , , , previous])=>{
                 if (previous !== 0)
                 {
@@ -2066,28 +2007,19 @@ export function createCertificateFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert, DWORD dwFlags,
-         *     void *pvParameters, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE *phCryptProvOrNCryptKey,
-         *     DWORD *pdwKeySpec, BOOL *pfCallerFreeProvOrNCryptKey)
-         *
-         * No key container holds a private key on this machine.
-         */
+        /** No key container holds a private key on this machine. */
         CryptAcquireCertificatePrivateKey: {
-            argBytes: 24,
+            sig: 'BOOL CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert, DWORD dwFlags, '
+                + 'void *pvParameters, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE *phCryptProvOrNCryptKey, '
+                + 'DWORD *pdwKeySpec, BOOL *pfCallerFreeProvOrNCryptKey)',
             handler: ()=>fail(CRYPT_E_NO_KEY_PROPERTY),
         },
 
-        /**
-         * PCCERT_CONTEXT CertCreateSelfSignCertificate(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE,
-         *     PCERT_NAME_BLOB, DWORD, PCRYPT_KEY_PROV_INFO, PCRYPT_ALGORITHM_IDENTIFIER,
-         *     PSYSTEMTIME, PSYSTEMTIME, PCERT_EXTENSIONS)
-         *
-         * Making one needs a key pair this machine cannot generate.
-         */
+        /** Making one needs a key pair this machine cannot generate. */
         CertCreateSelfSignCertificate: {
-            returns: 'pointer',
-            argBytes: 32,
+            sig: 'PCCERT_CONTEXT CertCreateSelfSignCertificate(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, '
+                + 'PCERT_NAME_BLOB, DWORD, PCRYPT_KEY_PROV_INFO, PCRYPT_ALGORITHM_IDENTIFIER, '
+                + 'PSYSTEMTIME, PSYSTEMTIME, PCERT_EXTENSIONS)',
             handler: ()=>{
                 host.divergence?.('CertCreateSelfSignCertificate',
                     'no key pair can be generated: refused as a provider without the algorithm');
@@ -2096,13 +2028,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * HCERTSTORE PFXImportCertStore(CRYPT_DATA_BLOB *pPFX, LPCWSTR szPassword, DWORD dwFlags)
-         *
          * A PFX's bags are sealed with password-based ciphers this build does
          * not carry, so none is opened.
          */
         PFXImportCertStore: {
-            argBytes: 12,
+            sig: 'HCERTSTORE PFXImportCertStore(CRYPT_DATA_BLOB *pPFX, LPCWSTR szPassword, '
+                + 'DWORD dwFlags)',
             handler: ()=>{
                 host.divergence?.('PFXImportCertStore', 'PKCS #12 files are not opened');
                 return fail(NTE_BAD_DATA);
@@ -2110,18 +2041,16 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CryptQueryObject(DWORD dwObjectType, const void *pvObject,
-         *     DWORD dwExpectedContentTypeFlags, DWORD dwExpectedFormatTypeFlags,
-         *     DWORD dwFlags, DWORD *pdwMsgAndCertEncodingType, DWORD *pdwContentType,
-         *     DWORD *pdwFormatType, HCERTSTORE *phCertStore, HCRYPTMSG *phMsg,
-         *     const void **ppvContext)
-         *
          * A certificate (DER or base64), a PKCS #7 SignedData, or the one a
          * signed PE image carries; the store holds the certificates found and
          * the message answers CryptMsgGetParam.
          */
         CryptQueryObject: {
-            argBytes: 44,
+            sig: 'BOOL CryptQueryObject(DWORD dwObjectType, const void *pvObject, '
+                + 'DWORD dwExpectedContentTypeFlags, DWORD dwExpectedFormatTypeFlags, '
+                + 'DWORD dwFlags, DWORD *pdwMsgAndCertEncodingType, DWORD *pdwContentType, '
+                + 'DWORD *pdwFormatType, HCERTSTORE *phCertStore, HCRYPTMSG *phMsg, '
+                + 'const void **ppvContext)',
             handler: (/** @type {number[]} */ [objectType, object, contentTypes, formatTypes, ,
                 encodingOut, contentOut, formatOut, storeOut, messageOut, contextOut])=>{
                 /** @type {Uint8Array | null} */
@@ -2209,14 +2138,12 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CryptMsgGetParam(HCRYPTMSG hCryptMsg, DWORD dwParamType, DWORD dwIndex,
-         *     void *pvData, DWORD *pcbData)
-         *
          * The message's type, content, counts, its certificates by index and a
          * signer's issuer and serial number (CERT_INFO with those two filled).
          */
         CryptMsgGetParam: {
-            argBytes: 20,
+            sig: 'BOOL CryptMsgGetParam(HCRYPTMSG hCryptMsg, DWORD dwParamType, DWORD dwIndex, '
+                + 'void *pvData, DWORD *pcbData)',
             handler: (/** @type {number[]} */ [handle, type, index, out, size])=>{
                 const message = messages.get(handle);
                 if (!message || !size)
@@ -2279,10 +2206,6 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CryptMsgGetAndVerifySigner(HCRYPTMSG hCryptMsg, DWORD cSignerStore,
-         *     HCERTSTORE *rghSignerStore, DWORD dwFlags, PCCERT_CONTEXT *ppSigner,
-         *     DWORD *pdwSignerIndex)
-         *
          * The first signer - or the one at *pdwSignerIndex with
          * CMSG_USE_SIGNER_INDEX_FLAG - whose certificate the message carries
          * and whose signature over the content verifies under its key; with
@@ -2292,7 +2215,9 @@ export function createCertificateFunctions(host){
          * here, CRYPT_E_NO_TRUSTED_SIGNER.
          */
         CryptMsgGetAndVerifySigner: {
-            argBytes: 24,
+            sig: 'BOOL CryptMsgGetAndVerifySigner(HCRYPTMSG hCryptMsg, DWORD cSignerStore, '
+                + 'HCERTSTORE *rghSignerStore, DWORD dwFlags, PCCERT_CONTEXT *ppSigner, '
+                + 'DWORD *pdwSignerIndex)',
             handler: (/** @type {number[]} */ [handle, , , flags, signerOut, indexAt])=>{
                 const message = messages.get(handle);
                 if (!message)
@@ -2337,7 +2262,7 @@ export function createCertificateFunctions(host){
 
         /** BOOL CryptMsgClose(HCRYPTMSG hCryptMsg); TRUE for NULL. */
         CryptMsgClose: {
-            argBytes: 4,
+            sig: 'BOOL CryptMsgClose(HCRYPTMSG hCryptMsg)',
             handler: (/** @type {number[]} */ [handle])=>{
                 messages.delete(handle);
                 return 1;
@@ -2345,16 +2270,14 @@ export function createCertificateFunctions(host){
         },
 
         /**
-         * BOOL CryptVerifyCertificateSignatureEx(HCRYPTPROV_LEGACY hCryptProv,
-         *     DWORD dwCertEncodingType, DWORD dwSubjectType, void *pvSubject,
-         *     DWORD dwIssuerType, void *pvIssuer, DWORD dwFlags, void *pvExtra)
-         *
          * The subject an encoded signed structure or a certificate context;
          * the issuer a public key, a certificate or a chain's next element.
          * RSA signatures only.
          */
         CryptVerifyCertificateSignatureEx: {
-            argBytes: 32,
+            sig: 'BOOL CryptVerifyCertificateSignatureEx(HCRYPTPROV_LEGACY hCryptProv, '
+                + 'DWORD dwCertEncodingType, DWORD dwSubjectType, void *pvSubject, '
+                + 'DWORD dwIssuerType, void *pvIssuer, DWORD dwFlags, void *pvExtra)',
             handler: (/** @type {number[]} */ [, , subjectType, subject, issuerType, issuer])=>{
                 /** @type {Uint8Array | null} */
                 let signed = null;

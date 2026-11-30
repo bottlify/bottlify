@@ -47,7 +47,7 @@ function library(withAddresses = true){
     });
     const hdc = 0x900d;
     // With no device behind it no call waits, so every handler answers a number.
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (opengl.table);
     assert.equal(table.wglSetPixelFormat.handler([hdc, 1, 0]), 1);
     const context = table.wglCreateContext.handler([hdc]);

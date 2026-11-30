@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { canonicalizeUrl, createWininetFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
@@ -190,7 +191,7 @@ test('the wide entry points open a URL in one call and answer its status in UTF-
     wide(0x200, 'http://example.com/');
     assert.equal(await offline.InternetOpenUrlW.handler([Number(alone), 0x200, 0, 0, 0, 0]), 0);
     assert.equal(errors.at(-1), 12029, 'ERROR_INTERNET_CANNOT_CONNECT, with no network');
-    assert.equal(fns.InternetOpenW.argBytes, 20);
-    assert.equal(fns.InternetOpenUrlW.argBytes, 24);
-    assert.equal(fns.HttpQueryInfoW.argBytes, 20);
+    assert.equal(argBytesOf(fns.InternetOpenW), 20);
+    assert.equal(argBytesOf(fns.InternetOpenUrlW), 24);
+    assert.equal(argBytesOf(fns.HttpQueryInfoW), 20);
 });

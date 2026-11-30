@@ -14,18 +14,14 @@
  */
 
 import { longAnswer, wholeAddresses, zeroExtendsOf } from '../../bridge/internal/arguments.js';
-import { declareAddresses } from './pointers.js';
-import { POINTER_ARGUMENTS } from './pointer-arguments.js';
+import { shapeOf } from '../../../system/signature.js';
 
 /**
- * The table's functions declared as the win32 layer declares a library's.
+ * The table's functions, which declare themselves by their signatures.
  *
  * @template {Record<string, any>} T @param {T} table @returns {T}
  */
-export const declaredTable = table=>{
-    declareAddresses({ library: table }, POINTER_ARGUMENTS);
-    return table;
-};
+export const declaredTable = table=>table;
 
 /**
  * @param {any} spec @param {number[]} values  one per dword of the 32-bit signature
@@ -34,7 +30,9 @@ export const declaredTable = table=>{
 export async function longCall(spec, values){
     const args = values.map(value=>value % 2 ** 32 | 0);
     const high = values.map(value=>Math.floor(value / 2 ** 32) >>> 0);
-    wholeAddresses(spec.addresses ?? null, args, high);
+    wholeAddresses(shapeOf(spec, { thiscall: spec.convention === 'thiscall' }).addresses ?? null,
+        args, high);
     const result = await spec.handler(Object.assign(args, { high }));
-    return longAnswer(result ?? 0, null, zeroExtendsOf(spec));
+    return longAnswer(result ?? 0, null, zeroExtendsOf(shapeOf(spec,
+        { thiscall: spec.convention === 'thiscall' })));
 }

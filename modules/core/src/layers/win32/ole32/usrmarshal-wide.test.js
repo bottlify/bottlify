@@ -18,8 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUserMarshalFunctions } from './usrmarshal.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
-import { declareAddresses } from '../common/pointers.js';
-import { POINTER_ARGUMENTS } from '../common/pointer-arguments.js';
+import { shapeOf } from '../../../system/signature.js';
 import { wholeAddresses } from '../../bridge/internal/arguments.js';
 
 const BASE = 0x140000000;
@@ -67,7 +66,6 @@ function setup(){
             throw new Error(`raised ${code}`);
         },
     }));
-    declareAddresses({ 'ole32.dll': table }, POINTER_ARGUMENTS);
     /**
      * The handler called with each argument as a 64-bit caller passes it,
      * whole where the export declares an address.
@@ -78,7 +76,7 @@ function setup(){
         const spec = /** @type {any} */ (table)[name];
         const args = words.map(word=>word % 2 ** 32);
         const high = words.map(word=>Math.floor(word / 2 ** 32));
-        wholeAddresses(spec.addresses ?? null, args, high);
+        wholeAddresses(shapeOf(spec).addresses ?? null, args, high);
         return spec.handler(Object.assign(args, { high }));
     };
     /** @param {number} at */
@@ -96,12 +94,12 @@ test('every routine of a type declares its address arguments, its buffer answere
     const spec = /** @type {Record<string, any>} */ (table);
     for (const type of ['HWND', 'HGLOBAL', 'STGMEDIUM', 'SNB', 'CLIPFORMAT'])
     {
-        assert.deepEqual(spec[`${type}_UserSize`].addresses, [0, 2]);
-        assert.deepEqual(spec[`${type}_UserMarshal`].addresses, [0, 1, 2]);
-        assert.deepEqual(spec[`${type}_UserUnmarshal`].addresses, [0, 1, 2]);
-        assert.deepEqual(spec[`${type}_UserFree`].addresses, [0, 1]);
-        assert.equal(spec[`${type}_UserMarshal`].returns, 'pointer');
-        assert.equal(spec[`${type}_UserUnmarshal`].returns, 'pointer');
+        assert.deepEqual(shapeOf(spec[`${type}_UserSize`]).addresses, [0, 2]);
+        assert.deepEqual(shapeOf(spec[`${type}_UserMarshal`]).addresses, [0, 1, 2]);
+        assert.deepEqual(shapeOf(spec[`${type}_UserUnmarshal`]).addresses, [0, 1, 2]);
+        assert.deepEqual(shapeOf(spec[`${type}_UserFree`]).addresses, [0, 1]);
+        assert.equal(shapeOf(spec[`${type}_UserMarshal`]).returns, 'pointer');
+        assert.equal(shapeOf(spec[`${type}_UserUnmarshal`]).returns, 'pointer');
     }
 });
 

@@ -390,15 +390,14 @@ export function createIoCompletionPorts(host){
 
     const table = {
         /**
-         * HANDLE CreateIoCompletionPort(HANDLE FileHandle, HANDLE ExistingCompletionPort,
-         *   ULONG_PTR CompletionKey, DWORD NumberOfConcurrentThreads)
-         *
          * Two functions in one entry point: with an existing port it binds a
          * handle to it, without one it makes a port -- optionally binding the
          * same handle on the way past.
          */
         CreateIoCompletionPort: {
-            argBytes: 16,
+            sig: 'HANDLE CreateIoCompletionPort(HANDLE FileHandle, '
+                + 'HANDLE ExistingCompletionPort, ULONG_PTR CompletionKey, '
+                + 'DWORD NumberOfConcurrentThreads)',
             /** @param {number[]} args */
             handler: args=>{
                 const [file, existing] = args;
@@ -436,16 +435,14 @@ export function createIoCompletionPorts(host){
         },
 
         /**
-         * BOOL PostQueuedCompletionStatus(HANDLE CompletionPort,
-         *   DWORD dwNumberOfBytesTransferred, ULONG_PTR dwCompletionKey,
-         *   LPOVERLAPPED lpOverlapped)
-         *
          * The three values are opaque to the system and come back exactly as
          * they went in, which is what makes this the way a pool is woken with a
          * private key that means "stop" rather than with a real completion.
          */
         PostQueuedCompletionStatus: {
-            argBytes: 16,
+            sig: 'BOOL PostQueuedCompletionStatus(HANDLE CompletionPort, '
+                + 'DWORD dwNumberOfBytesTransferred, ULONG_PTR dwCompletionKey, '
+                + 'LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, transferred, , overlapped] = args;
@@ -466,17 +463,14 @@ export function createIoCompletionPorts(host){
         },
 
         /**
-         * BOOL GetQueuedCompletionStatus(HANDLE CompletionPort,
-         *   LPDWORD lpNumberOfBytes, PULONG_PTR lpCompletionKey,
-         *   LPOVERLAPPED *lpOverlapped, DWORD dwMilliseconds)
-         *
          * The out-parameters are cleared and the timeout error is set *before*
          * the thread parks. A wait that expires is woken by the scheduler with
          * nobody to write an answer for it, so what it finds has to be true
          * already; a packet that arrives first overwrites both.
          */
         GetQueuedCompletionStatus: {
-            argBytes: 20,
+            sig: 'BOOL GetQueuedCompletionStatus(HANDLE CompletionPort, LPDWORD lpNumberOfBytes, '
+                + 'PULONG_PTR lpCompletionKey, LPOVERLAPPED *lpOverlapped, DWORD dwMilliseconds)',
             /** @param {number[]} args */
             handler: ([handle, bytes, key, overlapped, timeout])=>{
                 reportHangs();
@@ -517,15 +511,13 @@ export function createIoCompletionPorts(host){
         },
 
         /**
-         * BOOL GetQueuedCompletionStatusEx(HANDLE CompletionPort,
-         *   LPOVERLAPPED_ENTRY lpCompletionPortEntries, ULONG ulCount,
-         *   PULONG ulNumEntriesRemoved, DWORD dwMilliseconds, BOOL fAlertable)
-         *
          * As many queued packets as there are, up to the count; with none, a
          * wait for the next, which is handed over alone.
          */
         GetQueuedCompletionStatusEx: {
-            argBytes: 24,
+            sig: 'BOOL GetQueuedCompletionStatusEx(HANDLE CompletionPort, '
+                + 'LPOVERLAPPED_ENTRY lpCompletionPortEntries, ULONG ulCount, '
+                + 'PULONG ulNumEntriesRemoved, DWORD dwMilliseconds, BOOL fAlertable)',
             /** @param {number[]} args */
             handler: ([handle, entries, count, removed, timeout, alertable])=>{
                 reportHangs();
@@ -697,14 +689,12 @@ export function createIoCompletionPorts(host){
      */
     const natives = {
         /**
-         * NTSTATUS NtCreateIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *                               ULONG NumberOfConcurrentThreads)
-         *
          * A port made by name is found again by NtOpenIoCompletion, in the
          * namespace every named kernel object shares.
          */
         NtCreateIoCompletion: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtCreateIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'ULONG NumberOfConcurrentThreads)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
                 if (wholeAddress(out) === 0)
@@ -731,9 +721,8 @@ export function createIoCompletionPorts(host){
                 return STATUS.SUCCESS;
             },
         },
-        /** NTSTATUS NtOpenIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenIoCompletion: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
                 if (wholeAddress(out) === 0)
@@ -763,32 +752,23 @@ export function createIoCompletionPorts(host){
                 return STATUS.SUCCESS;
             },
         },
-        /**
-         * NTSTATUS NtSetIoCompletion(HANDLE, PVOID KeyContext, PVOID ApcContext,
-         *                            NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)
-         */
         NtSetIoCompletion: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtSetIoCompletion(HANDLE, PVOID KeyContext, PVOID ApcContext, '
+                + 'NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
             handler: ([handle, key, apc, status, information])=>
                 setCompletion(handle, key, apc, status, information),
         },
-        /**
-         * NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, PVOID KeyContext,
-         *   PVOID ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)
-         */
         NtSetIoCompletionEx: {
-            argBytes: 24,
+            sig: 'NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, PVOID KeyContext, '
+                + 'PVOID ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
             handler: ([handle, , key, apc, status, information])=>
                 setCompletion(handle, key, apc, status, information),
         },
-        /**
-         * NTSTATUS NtRemoveIoCompletion(HANDLE, PVOID *KeyContext, PVOID *ApcContext,
-         *                               PIO_STATUS_BLOCK, PLARGE_INTEGER Timeout)
-         */
         NtRemoveIoCompletion: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtRemoveIoCompletion(HANDLE, PVOID *KeyContext, PVOID *ApcContext, '
+                + 'PIO_STATUS_BLOCK, PLARGE_INTEGER Timeout)',
             /** @param {number[]} args */
             handler: ([handle, key, apc, iosb, timeout])=>{
                 const port = nativePort(handle);
@@ -813,13 +793,10 @@ export function createIoCompletionPorts(host){
                 return wait === 0 ? STATUS.TIMEOUT : parkOn(port, out, true, wait, STATUS.TIMEOUT);
             },
         },
-        /**
-         * NTSTATUS NtRemoveIoCompletionEx(HANDLE,
-         *   PFILE_IO_COMPLETION_INFORMATION Information, ULONG Count, PULONG Removed,
-         *   PLARGE_INTEGER Timeout, BOOLEAN Alertable)
-         */
         NtRemoveIoCompletionEx: {
-            argBytes: 24,
+            sig: 'NTSTATUS NtRemoveIoCompletionEx(HANDLE, '
+                + 'PFILE_IO_COMPLETION_INFORMATION Information, ULONG Count, PULONG Removed, '
+                + 'PLARGE_INTEGER Timeout, BOOLEAN Alertable)',
             /** @param {number[]} args */
             handler: ([handle, entries, count, removed, timeout, alertable])=>
                 // Packets queued are taken at once; a wait it would make is one an
@@ -830,14 +807,10 @@ export function createIoCompletionPorts(host){
                         timeout))
                     : removeEntries(handle, entries, count, removed, timeout)),
         },
-        /**
-         * NTSTATUS NtQueryIoCompletion(HANDLE, IO_COMPLETION_INFORMATION_CLASS,
-         *                              PVOID, ULONG, PULONG)
-         *
-         * IO_COMPLETION_BASIC_INFORMATION: Depth, the packets queued.
-         */
+        /** IO_COMPLETION_BASIC_INFORMATION: Depth, the packets queued. */
         NtQueryIoCompletion: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryIoCompletion(HANDLE, IO_COMPLETION_INFORMATION_CLASS, PVOID, '
+                + 'ULONG, PULONG)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, length, returned])=>{
                 const port = nativePort(handle);

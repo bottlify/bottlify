@@ -7,6 +7,7 @@
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
+import { shapeOf as declaredBy } from '../../../system/signature.js';
 
 /**
  * Putting an interface into guest memory.
@@ -62,7 +63,8 @@ const LONG_WORD = 8;
 /**
  * @typedef {Object} InterfaceMethod
  * @property {string} name
- * @property {number} argBytes            Counting the interface pointer.
+ * @property {number} [argBytes]            Counting the interface pointer.
+ * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
  * @property {Function} [invoke]          Called as (object, args) with `this` removed.
  * @property {((builder: GuestSlotBuilder) => number) & { wide?: boolean }} [guest]
  *           Guest code for the slot instead of a trap: given the method's own
@@ -310,12 +312,15 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      */
     const shapeOf = (interfaceId, table)=>(table.some(method=>runsInGuest(method))
         ? null
-        : `${interfaceId}|${table.map(method=>`${method.argBytes}:${method.builtin ?? ''}:${
-            method.floats ? JSON.stringify(method.floats) : ''}:${
-            method.quadwords ? method.quadwords.join('.') : ''}:${
-            method.structs ? JSON.stringify(method.structs) : ''}:${
-            method.returns ?? ''}:${
-            method.addresses ? method.addresses.join('.') : ''}`).join(',')}`);
+        : `${interfaceId}|${table.map(method=>{
+            const declared = declaredBy(method, { method: true });
+            return `${declared.argBytes}:${method.builtin ?? ''}:${
+                declared.floats ? JSON.stringify(declared.floats) : ''}:${
+                declared.quadwords ? declared.quadwords.join('.') : ''}:${
+                declared.structs ? JSON.stringify(declared.structs) : ''}:${
+                declared.returns ?? ''}:${
+                declared.addresses ? declared.addresses.join('.') : ''}`;
+        }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own
      * methods for it. A shared stub is called through many pointers, and the
@@ -396,24 +401,25 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         try
         {
             slots = table.map((method, index)=>{
+                // What the method's `sig` declares, a field it names beside it in its place.
+                const declared = declaredBy(method, { method: true });
                 // The arguments after the interface pointer, in an array the
                 // method keeps between calls: made once, not per call. An
                 // implementation that answers with a promise still holds it
                 // when the next call comes, so that call gets a new one.
                 /** @type {number[]} */
-                let rest = new Array((method.argBytes >>> 2) - 1);
+                let rest = new Array(((declared.argBytes ?? 0) >>> 2) - 1);
                 const fn = {
                     convention: Convention.STDCALL,
-                    argBytes: method.argBytes,
+                    argBytes: declared.argBytes,
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
                     lastError: false,
-                    ...method.floats ? { floats: method.floats } : {},
-                    ...method.quadwords ? { quadwords: method.quadwords } : {},
-
-                    ...method.structs ? { structs: method.structs } : {},
-                    ...method.returns ? { returns: method.returns } : {},
-                    ...method.addresses ? { addresses: method.addresses } : {},
+                    ...declared.floats ? { floats: declared.floats } : {},
+                    ...declared.quadwords ? { quadwords: declared.quadwords } : {},
+                    ...declared.structs ? { structs: declared.structs } : {},
+                    ...declared.returns ? { returns: declared.returns } : {},
+                    ...declared.addresses ? { addresses: declared.addresses } : {},
                     /** @param {number[]} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest

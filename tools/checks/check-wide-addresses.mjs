@@ -75,7 +75,7 @@ import { testPageFile } from '../../modules/core/src/process/page-file.fixture.j
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 import { standIn } from './check-guest-pointers.mjs';
 import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
-import { pointersOf } from '../../modules/core/src/system/signature.js';
+import { argBytesOf, partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
 import {
     longAnswer, wholeAddresses, zeroExtendsOf,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
@@ -279,7 +279,8 @@ export function cutHandlers(libraries, only = null){
         for (const [name, entry] of Object.entries(table ?? {}))
         {
             const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
-            const addresses = entry?.addresses ?? spec?.addresses;
+            const addresses = spec
+                ? shapeOf(spec, { thiscall: spec.convention === 'thiscall' }).addresses : undefined;
             if (typeof spec?.handler !== 'function' || !Array.isArray(addresses)
                 || seen.has(spec.handler) || (only && !only.test(`${library}!${name}`)))
             {
@@ -304,10 +305,10 @@ export function cutHandlers(libraries, only = null){
  * @param {unknown} answer @param {{ returns?: string }} [spec]
  * @returns {bigint | null}  null for no number (a promise left waiting, nothing)
  */
-export function raxOf(answer, spec = {}){
+export function raxOf(answer, spec = {}, name = undefined){
     if (typeof answer === 'bigint' || typeof answer === 'number')
     {
-        return longAnswer(answer, null, zeroExtendsOf(spec));
+        return longAnswer(answer, null, zeroExtendsOf(shapeOf(spec, { name })));
     }
     return null;
 }
@@ -721,18 +722,23 @@ export async function compare(low, high, only = null, rebuild = null){
             }
             seen.add(handler);
             handlers++;
-            const count = Math.max(1, (entry.argBytes ?? 16) >>> 2);
+            const count = Math.max(1, (argBytesOf(entry?.[ORIGINAL_EXPORT] ?? entry) ?? 16) >>> 2);
             // One argument a pointer at a time, every other a small count. Where
             // the signature says which are pointers only those are: a count or a
             // flag handed an address differs by the base as its own value, a
             // length of 0x90100000 is negative as an int - no width's doing.
-            const typed = (pointers.get(name) ?? mangledPointers(name))
+            const own = entry?.[ORIGINAL_EXPORT] ?? entry;
+            // The spec's own signature, else the comment the name is read from, else
+            // the decorated name's.
+            const typed = (own.sig !== undefined
+                ? shapeOf(own, { thiscall: own.convention === 'thiscall' }).addresses
+                : pointers.get(name) ?? mangledPointers(name))
                 ?.filter(place=>place < count);
             // Without one, a place the spec itself lays out as a float or a
             // quadword's dword holds no address of its own and is not tried.
-            const own = entry?.[ORIGINAL_EXPORT] ?? entry;
-            const valued = new Set([...(own.quadwords ?? []).flatMap((/** @type {number} */ at)=>
-                [at, at + 1]), ...Object.entries(own.floats ?? {}).flatMap(([at, kind])=>(
+            const declared = shapeOf(own, { thiscall: own.convention === 'thiscall' });
+            const valued = new Set([...(declared.quadwords ?? []).flatMap((/** @type {number} */ at)=>
+                [at, at + 1]), ...Object.entries(declared.floats ?? {}).flatMap(([at, kind])=>(
                 kind === 'f64' ? [Number(at), Number(at) + 1] : [Number(at)]))]);
             const places = typed ?? Array.from({ length: Math.min(count, MOST_PLACES) }, (_, i)=>i)
                 .filter(place=>!valued.has(place));
@@ -776,8 +782,10 @@ export async function compare(low, high, only = null, rebuild = null){
                     const theirs = hi.libraries[library]?.[name];
                     // The arguments as the bridge hands them: each the function
                     // declares an address (`addresses`) whole past 4 GiB.
-                    const whole = mine?.addresses ?? mine?.[ORIGINAL_EXPORT]?.addresses
-                        ?? null;
+                    const owned = mine?.[ORIGINAL_EXPORT] ?? mine;
+                    const whole = owned
+                        ? shapeOf(owned, { thiscall: owned.convention === 'thiscall',
+                            name }).addresses ?? null : null;
                     const bridged = (/** @type {any[]} */ args)=>{
                         wholeAddresses(whole, args, args.high);
                         return args;
@@ -814,10 +822,11 @@ export async function compare(low, high, only = null, rebuild = null){
                         break;
                     }
                     const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
-                    const lowRax = raxOf(a.answer, spec);
-                    const highRax = raxOf(b.answer, spec);
-                    const kind = zeroExtendsOf(spec) ? 'address'
-                        : values.has(name) ? 'value' : undefined;
+                    const lowRax = raxOf(a.answer, spec, name);
+                    const highRax = raxOf(b.answer, spec, name);
+                    const kind = zeroExtendsOf(shapeOf(spec, { name })) ? 'address'
+                        : (spec.sig !== undefined ? resultOf(partsOf(spec.sig).result) === 'value'
+                            : values.has(name)) ? 'value' : undefined;
                     if (!sameAnswer(lowRax, highRax, lo.base, hi.base, kind))
                     {
                         // Two values outside both windows - a handle, a count - that

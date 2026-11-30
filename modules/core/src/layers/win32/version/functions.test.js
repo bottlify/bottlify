@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createVersionFunctions, systemVersionResource } from './functions.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * Builds a VS_VERSIONINFO block by hand.
@@ -386,9 +387,9 @@ test('the W spellings name the file and the path in UTF-16 and answer in it', ()
     const at = m.get32(0x30);
     assert.equal(m.host.guest.wstr(at), '1.26');
     assert.ok(at < 0x400 + block().length, 'the block\'s own string, where it lies');
-    assert.equal(m.version.VerQueryValueW.argBytes, 16);
-    assert.equal(m.version.GetFileVersionInfoW.argBytes, 16);
-    assert.equal(m.version.GetFileVersionInfoSizeW.argBytes, 8);
+    assert.equal(argBytesOf(m.version.VerQueryValueW), 16);
+    assert.equal(argBytesOf(m.version.GetFileVersionInfoW), 16);
+    assert.equal(argBytesOf(m.version.GetFileVersionInfoSizeW), 8);
 });
 
 test('the translation is a binary value, counted in bytes', ()=>{
@@ -541,7 +542,7 @@ test('VerFindFileA recommends the program directory, and reports a copy that liv
     memory.set(new Uint8Array([0x04, 1, 0, 0]), CURLEN);
     assert.equal(searching.VerFindFileA.handler([0, 0xa0, 0, 0, CUR, CURLEN, DEST, DESTLEN]), 1);
     assert.equal(readAt(CUR), 'C:\\WINDOWS');
-    assert.equal(version.VerFindFileA.argBytes, 32);
+    assert.equal(argBytesOf(version.VerFindFileA), 32);
 });
 
 test('the ANSI answers are in the ANSI page: a string value, and a directory', ()=>{
@@ -757,8 +758,8 @@ test('the browser\'s and the player\'s files carry their versions, as the regist
 
 test('VerLanguageName names the language a translation is in, as kernel32\'s call does', ()=>{
     const { memory, version, readString } = machine();
-    assert.equal(version.VerLanguageNameA.argBytes, 12);
-    assert.equal(version.VerLanguageNameW.argBytes, 12);
+    assert.equal(argBytesOf(version.VerLanguageNameA), 12);
+    assert.equal(argBytesOf(version.VerLanguageNameW), 12);
     assert.equal(version.VerLanguageNameA.handler([0x0409, 0x100, 64]), 23);
     assert.equal(readString(0x100), 'English (United States)');
     assert.equal(version.VerLanguageNameA.handler([0x0411, 0x100, 4]), 8, 'Japanese, cut');

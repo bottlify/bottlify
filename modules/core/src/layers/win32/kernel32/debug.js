@@ -53,9 +53,8 @@ export function createDebugFunctions(host){
         : 0);
 
     return {
-        /** VOID OutputDebugStringA(LPCSTR lpOutputString) */
         OutputDebugStringA: {
-            argBytes: 4,
+            sig: 'VOID OutputDebugStringA(LPCSTR lpOutputString)',
             /** @param {number[]} args */
             handler: ([text])=>{
                 if (wholeAddress(text) === 0)
@@ -68,9 +67,8 @@ export function createDebugFunctions(host){
             },
         },
 
-        /** VOID OutputDebugStringW(LPCWSTR lpOutputString) */
         OutputDebugStringW: {
-            argBytes: 4,
+            sig: 'VOID OutputDebugStringW(LPCWSTR lpOutputString)',
             /** @param {number[]} args */
             handler: ([text])=>{
                 if (wholeAddress(text) === 0)
@@ -84,8 +82,6 @@ export function createDebugFunctions(host){
         },
 
         /**
-         * VOID DebugBreak()
-         *
          * On Windows this raises a breakpoint for an attached debugger, and
          * terminates the process when none is attached. Nothing is attached
          * here, so what a program means by calling it is "stop now" -- but it is
@@ -95,16 +91,15 @@ export function createDebugFunctions(host){
          * program tells us.
          */
         DebugBreak: {
-            argBytes: 0,
+            sig: 'VOID DebugBreak()',
             handler: ()=>{
                 host.say('DebugBreak');
                 return 0;
             },
         },
 
-        /** BOOL IsDebuggerPresent() */
         IsDebuggerPresent: {
-            argBytes: 0,
+            sig: 'BOOL IsDebuggerPresent()',
             // What the process block says, as on Windows: set when the
             // parent debugs this process, and the program may clear it. The
             // trace this file keeps is not a debugger a program should see.

@@ -10,6 +10,7 @@ import { soundMemory } from '../../audio/output/sound.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWinmmFunctions } from './functions.js';
 import { createWaveNotifier } from './notify.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const MM_WOM_OPEN = 0x3bb;
 const MM_WOM_CLOSE = 0x3bc;
@@ -355,10 +356,10 @@ test('the capabilities of a device there is none of are BADDEVICEID, in both spe
         'mixerGetDevCapsW', 'waveInGetDevCapsW'])
     {
         assert.equal(m.winmm[name].handler([0xffffffff, 0x400, 0x40]), 2, name);
-        assert.equal(m.winmm[name].argBytes, 12, name);
+        assert.equal(argBytesOf(m.winmm[name]), 12, name);
     }
     assert.equal(m.winmm.midiStreamOpen.handler([0x400, 0x404, 1, 0, 0, 0]), 2);
-    assert.equal(m.winmm.midiStreamOpen.argBytes, 24);
+    assert.equal(argBytesOf(m.winmm.midiStreamOpen), 24);
     assert.equal(m.winmm.midiStreamClose.handler([0x1234]), 5, 'INVALHANDLE');
 });
 
@@ -871,7 +872,8 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
     // A RIFF WAVE of eight stereo 16-bit frames at 44.1 kHz, with an odd-sized
     // chunk before the data so the pad byte is stepped over.
     const text = (/** @type {string} */ s)=>[...s].map(c=>c.charCodeAt(0));
-    const le32 = (/** @type {number} */ v)=>[v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, v >>> 24 & 0xff];
+    const le32 = (/** @type {number} */ v)=>[v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff,
+        v >>> 24 & 0xff];
     const fmt = [1, 0, 2, 0, ...le32(44100), ...le32(44100 * 4), 4, 0, 16, 0];
     const body = [...text('WAVE'), ...text('fmt '), ...le32(16), ...fmt,
         ...text('LIST'), ...le32(3), 1, 2, 3, 0,
@@ -895,22 +897,22 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
 
     assert.equal(winmm.PlaySoundA.handler([0x800, 0, 0x00020000]), 0);
     assert.equal(diverged.length, 1, 'a file is refused out loud, not silently');
-    assert.equal(winmm.PlaySoundA.argBytes, 12);
-    assert.equal(winmm.sndPlaySoundA.argBytes, 8);
+    assert.equal(argBytesOf(winmm.PlaySoundA), 12);
+    assert.equal(argBytesOf(winmm.sndPlaySoundA), 8);
 
     // The wide forms read no name, so they are the same calls.
     assert.equal(winmm.PlaySoundW.handler([0x800, 0, 0x0001 | 0x0004]), 1);
     assert.equal(mixer.diagnostics().tracks, 1);
     assert.equal(winmm.sndPlaySoundW.handler([0, 0]), 1);
     assert.equal(mixer.diagnostics().tracks, 0);
-    assert.deepEqual([winmm.PlaySoundW.argBytes, winmm.sndPlaySoundW.argBytes], [12, 8]);
+    assert.deepEqual([argBytesOf(winmm.PlaySoundW), argBytesOf(winmm.sndPlaySoundW)], [12, 8]);
 
     // PlaySound is PlaySoundA under the name it had first.
     assert.equal(winmm.PlaySound.handler([0x800, 0, 0x0001 | 0x0004]), 1);
     assert.equal(mixer.diagnostics().tracks, 1);
     assert.equal(winmm.PlaySound.handler([0, 0, 0]), 1);
     assert.equal(mixer.diagnostics().tracks, 0);
-    assert.equal(winmm.PlaySound.argBytes, 12);
+    assert.equal(argBytesOf(winmm.PlaySound), 12);
 });
 
 test('the timer reports the periods timeSetEvent accepts', ()=>{
@@ -923,7 +925,7 @@ test('the timer reports the periods timeSetEvent accepts', ()=>{
     assert.equal(m.winmm.timeGetDevCaps.handler([0x400, 8]), 0);
     assert.deepEqual([m.get32(0x400), m.get32(0x404)], [1, 1000000],
         'wPeriodMin and wPeriodMax, the delays timeSetEvent takes');
-    assert.equal(m.winmm.timeGetDevCaps.argBytes, 8);
+    assert.equal(argBytesOf(m.winmm.timeGetDevCaps), 8);
 });
 
 test('the wave-out volume is one level for the device, heard through every track', ()=>{
@@ -974,7 +976,8 @@ test('the wave-out volume is one level for the device, heard through every track
 
     assert.equal(winmm.waveOutSetVolume.handler([1, 0]), 2, 'MMSYSERR_BADDEVICEID');
     assert.equal(winmm.waveOutSetVolume.handler([0x7fff0000, 0]), 5, 'MMSYSERR_INVALHANDLE');
-    assert.deepEqual([winmm.waveOutGetVolume.argBytes, winmm.waveOutSetVolume.argBytes], [8, 8]);
+    assert.deepEqual([argBytesOf(winmm.waveOutGetVolume), argBytesOf(winmm.waveOutSetVolume)], [8,
+        8]);
 });
 
 test('an error code reads as text, cut to the buffer, and an unknown one is refused', ()=>{
@@ -1001,8 +1004,9 @@ test('an error code reads as text, cut to the buffer, and an unknown one is refu
         wide.push(m.memory[at] | m.memory[at + 1] << 8);
     }
     assert.equal(String.fromCharCode(...wide), text, 'the same text in UTF-16');
-    assert.deepEqual([m.winmm.waveOutGetErrorTextA.argBytes, m.winmm.waveOutGetErrorTextW.argBytes],
-        [12, 12]);
+    assert.deepEqual([argBytesOf(m.winmm.waveOutGetErrorTextA),
+        argBytesOf(m.winmm.waveOutGetErrorTextW)],
+    [12, 12]);
 });
 
 test('wave-in reads wave-out\'s error text, and MIDI in and out read the MIDI codes', ()=>{
@@ -1050,7 +1054,7 @@ test('wave-in reads wave-out\'s error text, and MIDI in and out read the MIDI co
         MMSYSERR_BADERRNUM, 'nor a MIDI code a wave one');
     assert.deepEqual(['waveInGetErrorTextA', 'waveInGetErrorTextW', 'midiInGetErrorTextA',
         'midiInGetErrorTextW', 'midiOutGetErrorTextA', 'midiOutGetErrorTextW']
-        .map(name=>m.winmm[name].argBytes), [12, 12, 12, 12, 12, 12]);
+        .map(name=>argBytesOf(m.winmm[name])), [12, 12, 12, 12, 12, 12]);
 });
 
 test('the wide MCI string calls answer as the ANSI ones do, in UTF-16', ()=>{
@@ -1080,7 +1084,8 @@ test('the wide MCI string calls answer as the ANSI ones do, in UTF-16', ()=>{
     assert.equal(m.winmm.mciGetDeviceIDW.handler([putWide('all', 0x400)]), MCI_ALL_DEVICE_ID);
     m.memory.set([...'all'].map(c=>c.charCodeAt(0)).concat([0]), 0x480);
     assert.equal(m.winmm.mciGetDeviceIDA.handler([0x480]), MCI_ALL_DEVICE_ID);
-    assert.deepEqual([m.winmm.mciSendStringW.argBytes, m.winmm.mciGetDeviceIDW.argBytes], [16, 4]);
+    assert.deepEqual([argBytesOf(m.winmm.mciSendStringW), argBytesOf(m.winmm.mciGetDeviceIDW)],
+        [16, 4]);
 });
 
 test('an MCI string ending just short of the end of its memory is read without reading past it',
@@ -1143,7 +1148,8 @@ test('MCI answers a command string as a machine with no MCI device does', ()=>{
 
     m.memory.set([...'cdaudio'].map(c=>c.charCodeAt(0)).concat([0]), 0x400);
     assert.equal(m.winmm.mciGetDeviceIDA.handler([0x400]), 0, 'no device of that name is open');
-    assert.deepEqual([m.winmm.mciSendStringA.argBytes, m.winmm.mciGetDeviceIDA.argBytes], [16, 4]);
+    assert.deepEqual([argBytesOf(m.winmm.mciSendStringA), argBytesOf(m.winmm.mciGetDeviceIDA)],
+        [16, 4]);
 
     // The command form's open agrees with the string form.
     const MCI_OPEN = 0x0803;
@@ -1225,7 +1231,7 @@ test('the wide MCI command, the element-id lookups and the error strings', ()=>{
     }
     assert.deepEqual(['mciSendCommandW', 'mciGetDeviceIDFromElementIDA',
         'mciGetDeviceIDFromElementIDW', 'mciGetErrorStringA', 'mciGetErrorStringW']
-        .map(name=>m.winmm[name].argBytes), [16, 8, 8, 12, 12]);
+        .map(name=>argBytesOf(m.winmm[name])), [16, 8, 8, 12, 12]);
 });
 
 test('a machine with no MIDI input and no joystick says so on every call', ()=>{
@@ -1251,13 +1257,13 @@ test('a machine with no MIDI input and no joystick says so on every call', ()=>{
     assert.deepEqual(['midiInGetNumDevs', 'midiInOpen', 'midiInGetDevCapsA', 'midiInGetDevCapsW',
         'midiInClose', 'midiInStart', 'midiInStop', 'midiInReset', 'midiInAddBuffer',
         'midiInPrepareHeader', 'midiInUnprepareHeader', 'midiInGetID', 'midiInMessage',
-        'joyGetPos'].map(name=>m.winmm[name].argBytes),
+        'joyGetPos'].map(name=>argBytesOf(m.winmm[name])),
     [0, 20, 12, 12, 4, 4, 4, 4, 12, 12, 12, 8, 16, 8]);
 });
 
 test('joyConfigChanged takes the notice: no joystick has settings to reread', ()=>{
     const m = machine();
-    assert.equal(m.winmm.joyConfigChanged.argBytes, 4);
+    assert.equal(argBytesOf(m.winmm.joyConfigChanged), 4);
     assert.equal(m.winmm.joyConfigChanged.handler([0]), 0, 'JOYERR_NOERROR');
 });
 

@@ -11,6 +11,7 @@ import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import {
     ADMINISTRATORS_SID, TOKEN_NATIVES, createTokenFunctions, selfRelativeDescriptor,
 } from './tokens.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NO_TOKEN = 1008;
@@ -94,7 +95,7 @@ test('DuplicateTokenEx makes the token kind asked for; SetTokenInformation moves
     const TokenType = 8;
     assert.equal(fns.OpenProcessToken.handler([CURRENT_PROCESS, TOKEN_QUERY, OUT]), 1);
     const token = dword(OUT);
-    assert.equal(fns.DuplicateTokenEx.argBytes, 24);
+    assert.equal(argBytesOf(fns.DuplicateTokenEx), 24);
     assert.equal(fns.DuplicateTokenEx.handler([token, 0x2000000, 0, 2, 1, NEEDED]), 1);
     const primary = dword(NEEDED);
     assert.notEqual(primary, token);
@@ -107,7 +108,7 @@ test('DuplicateTokenEx makes the token kind asked for; SetTokenInformation moves
 
     const SESSION = 0x300;
     new DataView(bytes.buffer).setUint32(SESSION, 1, true);
-    assert.equal(fns.SetTokenInformation.argBytes, 16);
+    assert.equal(argBytesOf(fns.SetTokenInformation), 16);
     assert.equal(fns.SetTokenInformation.handler([primary, TokenSessionId, SESSION, 4]), 1);
     assert.equal(fns.GetTokenInformation.handler([primary, TokenSessionId, BUFFER, 4, OUT]), 1);
     assert.equal(dword(BUFFER), 1, 'the session it was moved to');
@@ -231,7 +232,7 @@ test('the native token calls open and adjust the same tokens, with statuses', ()
     assert.equal(natives.NtAdjustPrivilegesToken.handler([0x1234, 0, BUFFER, 0, 0, 0]), 0xc0000008);
     assert.deepEqual(errors, [], 'the last error is left alone');
     assert.deepEqual(Object.fromEntries(Object.entries(natives)
-        .map(([name, entry])=>[name, entry.argBytes])),
+        .map(([name, entry])=>[name, argBytesOf(entry)])),
     { RtlAreAllAccessesGranted: 8, RtlAreAnyAccessesGranted: 8, RtlMapGenericMask: 8,
         NtOpenProcessToken: 12, NtOpenProcessTokenEx: 16, NtOpenThreadToken: 16,
         NtOpenThreadTokenEx: 20, NtAdjustPrivilegesToken: 24,
@@ -353,7 +354,7 @@ test('CopySid copies a SID that fits and refuses one that does not', ()=>{
     assert.equal(errors.at(-1), ERROR_INSUFFICIENT_BUFFER);
     assert.equal(bytes[BUFFER], 0xbb, 'and nothing was written');
     assert.equal(fns.CopySid.handler([length, 0, SID]), 0);
-    assert.equal(fns.CopySid.argBytes, 12);
+    assert.equal(argBytesOf(fns.CopySid), 12);
 });
 
 test('a privilege is looked up by its fixed number and granted on the process token', ()=>{
@@ -386,8 +387,8 @@ test('a privilege is looked up by its fixed number and granted on the process to
     assert.equal(dword(LENGTH), 4);
     assert.equal(fns.AdjustTokenPrivileges.handler([0x7777, 0, STATE, 0, 0, 0]), 0);
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
-    assert.equal(fns.AdjustTokenPrivileges.argBytes, 24);
-    assert.equal(fns.LookupPrivilegeValueA.argBytes, 12);
+    assert.equal(argBytesOf(fns.AdjustTokenPrivileges), 24);
+    assert.equal(argBytesOf(fns.LookupPrivilegeValueA), 12);
 });
 
 test('PrivilegeCheck finds every privilege held on the token it grants everything on', ()=>{
@@ -410,7 +411,7 @@ test('PrivilegeCheck finds every privilege held on the token it grants everythin
     assert.equal(dword(SET + 28), 0x80000000);
     assert.equal(fns.PrivilegeCheck.handler([0x7777, SET, RESULT]), 0);
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
-    assert.equal(fns.PrivilegeCheck.argBytes, 12);
+    assert.equal(argBytesOf(fns.PrivilegeCheck), 12);
 });
 
 test('a SID is laid out as Windows lays it out, and compared by its own length', ()=>{
@@ -443,7 +444,7 @@ test('a SID is valid by its revision and count, and membership is asked in one c
     assert.equal(dword(ANSWER), 0, 'and not a backup operator');
     assert.equal(fns.CheckTokenMembership.handler([0x7777, SID, ANSWER]), 0,
         'a handle nothing opened');
-    assert.equal(fns.CheckTokenMembership.argBytes, 12);
+    assert.equal(argBytesOf(fns.CheckTokenMembership), 12);
 });
 
 test('a DACL allowing only the administrators lets the one account in', ()=>{
@@ -508,7 +509,7 @@ test('a DACL allowing only the administrators lets the one account in', ()=>{
     assert.equal(bytes[WIDE + 8 + aceSize], 0, 'the allowed one moved behind it');
     assert.equal(fns.AddAce.handler([WIDE, 2, 0xffffffff, 0x900, aceSize]), 0, 'no room');
     assert.equal(errors.at(-1), 1344);
-    assert.equal(fns.AddAce.argBytes, 20);
+    assert.equal(argBytesOf(fns.AddAce), 20);
     assert.equal(fns.InitializeSecurityDescriptor.handler([DESCRIPTOR, 2]), 0);
     assert.equal(errors.at(-1), 1305, 'ERROR_UNKNOWN_REVISION');
 });
@@ -546,7 +547,7 @@ test('a denied ACE ahead of an allowed one keeps its rights from the account', (
 
     assert.equal(fns.AddAccessDeniedAce.handler([ACL_AT, 2, 1, SID]), 0);
     assert.equal(errors.at(-1), 1344, 'ERROR_ALLOTTED_SPACE_EXCEEDED');
-    assert.equal(fns.SetSecurityInfo.argBytes, 28);
+    assert.equal(argBytesOf(fns.SetSecurityInfo), 28);
     assert.equal(fns.SetKernelObjectSecurity.handler([0x7777, 4, 0]), 0, 'no such object');
     assert.equal(errors.at(-1), 6);
 });
@@ -616,7 +617,7 @@ test('ConvertSidToStringSid writes S-1-authority-subauthorities in a block, narr
     const { bytes, fns, dword } = setup();
     // S-1-5-32-544: the Administrators group.
     bytes.set([1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0], SID);
-    assert.equal(fns.ConvertSidToStringSidA.argBytes, 8);
+    assert.equal(argBytesOf(fns.ConvertSidToStringSidA), 8);
     assert.equal(fns.ConvertSidToStringSidA.handler([SID, OUT]), 1);
     const narrow = dword(OUT);
     assert.equal(String.fromCharCode(...bytes.subarray(narrow, narrow + 12)), 'S-1-5-32-544');
@@ -639,7 +640,7 @@ test('ConvertSidToStringSid refuses no SID and one that is not a SID', ()=>{
 test('ConvertStringSidToSid lays out the SID its text names, and the text ConvertSidToStringSid'
     + ' writes back is the same', ()=>{
     const { bytes, errors, fns, dword } = setup();
-    assert.equal(fns.ConvertStringSidToSidA.argBytes, 8);
+    assert.equal(argBytesOf(fns.ConvertStringSidToSidA), 8);
     const text = putNarrow(bytes, 0x300, 'S-1-5-21-1-2-3-1001');
     assert.equal(fns.ConvertStringSidToSidA.handler([text, OUT]), 1);
     assert.equal(fns.ConvertSidToStringSidA.handler([dword(OUT), OUT]), 1);
@@ -698,7 +699,7 @@ test('LookupPrivilegeValueW finds what the A form finds, whatever the case', ()=
     const NAME = 0x300;
     const MACHINE = 0x380;
     const LUID = 0x3f0;
-    assert.equal(fns.LookupPrivilegeValueW.argBytes, 12);
+    assert.equal(argBytesOf(fns.LookupPrivilegeValueW), 12);
 
     putWide(bytes, NAME, 'SeShutdownPrivilege');
     assert.equal(fns.LookupPrivilegeValueW.handler([0, NAME, LUID]), 1);
@@ -731,7 +732,7 @@ test('LookupPrivilegeValueW finds what the A form finds, whatever the case', ()=
 test('GetAce points into the ACL at the ACE asked for, and refuses one past the last', ()=>{
     const { bytes, errors, fns, dword } = setup();
     const ACL_AT = 0x400;
-    assert.equal(fns.GetAce.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetAce), 12);
     bytes.set(USERS, SID);
     assert.equal(fns.InitializeAcl.handler([ACL_AT, 0x80, 2]), 1);
     assert.equal(fns.AddAccessAllowedAce.handler([ACL_AT, 2, 0x20019, SID]), 1);
@@ -755,7 +756,7 @@ test('GetAce points into the ACL at the ACE asked for, and refuses one past the 
 test('DeleteAce takes one ACE out, moves the rest down, and refuses one past the last', ()=>{
     const { bytes, errors, fns, dword } = setup();
     const ACL_AT = 0x400;
-    assert.equal(fns.DeleteAce.argBytes, 8);
+    assert.equal(argBytesOf(fns.DeleteAce), 8);
     bytes.set(USERS, SID);
     assert.equal(fns.InitializeAcl.handler([ACL_AT, 0x80, 2]), 1);
     assert.equal(fns.AddAccessAllowedAce.handler([ACL_AT, 2, 0x20019, SID]), 1);
@@ -797,8 +798,8 @@ test('LookupAccountSid names the well-known SIDs as XP does, and sizes as Window
     };
     /** @param {number} at */
     const narrow = at=>String.fromCharCode(...bytes.subarray(at, bytes.indexOf(0, at)));
-    assert.equal(fns.LookupAccountSidA.argBytes, 28);
-    assert.equal(fns.LookupAccountSidW.argBytes, 28);
+    assert.equal(argBytesOf(fns.LookupAccountSidA), 28);
+    assert.equal(argBytesOf(fns.LookupAccountSidW), 28);
 
     for (const [sid, name, domain, use] of /** @type {[Uint8Array, string, string, number][]} */ ([
         [USERS, 'Users', 'BUILTIN', 4],
@@ -926,8 +927,8 @@ test('SetEntriesInAcl merges grants, sets, denies and revokes into a new ACL of 
     const KEY_READ = 0x20019;
     const KEY_WRITE = 0x20006;
     const view = new DataView(bytes.buffer);
-    assert.equal(fns.SetEntriesInAclW.argBytes, 16);
-    assert.equal(fns.SetEntriesInAclA.argBytes, 16);
+    assert.equal(argBytesOf(fns.SetEntriesInAclW), 16);
+    assert.equal(argBytesOf(fns.SetEntriesInAclA), 16);
 
     view.setUint32(NEW, 0xdeadbeef, true);
     assert.equal(fns.SetEntriesInAclW.handler([0, 0, 0, NEW]), 0);
@@ -1072,9 +1073,9 @@ test('the SID pointers point into the SID: the authority, a sub-authority, the c
     assert.equal(fns.GetSidSubAuthority.handler([SID, 0]), SID + 8);
     assert.equal(fns.GetSidSubAuthority.handler([SID, 1]), SID + 12);
     assert.deepEqual([...new Set(errors)], [0], 'success is said, as Windows says it');
-    assert.equal(fns.GetSidSubAuthority.argBytes, 8);
-    assert.equal(fns.GetSidIdentifierAuthority.argBytes, 4);
-    assert.equal(fns.GetSidSubAuthorityCount.argBytes, 4);
+    assert.equal(argBytesOf(fns.GetSidSubAuthority), 8);
+    assert.equal(argBytesOf(fns.GetSidIdentifierAuthority), 4);
+    assert.equal(argBytesOf(fns.GetSidSubAuthorityCount), 4);
 });
 
 test('SetThreadToken gives a thread the impersonation token OpenThreadToken then opens', ()=>{
@@ -1129,9 +1130,9 @@ test('ImpersonateSelf gives the calling thread a token, RevertToSelf takes it aw
     thread = main;
     assert.equal(fns.RevertToSelf.handler(), 1);
     assert.equal(fns.OpenThreadToken.handler([CURRENT_THREAD, TOKEN_QUERY, 0, OUT]), 0);
-    assert.equal(fns.ImpersonateSelf.argBytes, 4);
-    assert.equal(fns.RevertToSelf.argBytes, 0);
-    assert.equal(fns.SetThreadToken.argBytes, 8);
+    assert.equal(argBytesOf(fns.ImpersonateSelf), 4);
+    assert.equal(argBytesOf(fns.RevertToSelf), 0);
+    assert.equal(argBytesOf(fns.SetThreadToken), 8);
 });
 
 test('ImpersonateNamedPipeClient takes the client on once the server has read from it', ()=>{
@@ -1147,7 +1148,7 @@ test('ImpersonateNamedPipeClient takes the client on once the server has read fr
     assert.equal(fns.OpenThreadToken.handler([CURRENT_THREAD, TOKEN_QUERY, 0, OUT]), 1);
     assert.equal(table.get(dword(OUT))?.object.impersonationLevel, 2, 'SecurityImpersonation');
     assert.equal(fns.RevertToSelf.handler(), 1);
-    assert.equal(fns.ImpersonateNamedPipeClient.argBytes, 4);
+    assert.equal(argBytesOf(fns.ImpersonateNamedPipeClient), 4);
 });
 
 test('a descriptor is read back through its getters, absolute or self-relative', ()=>{

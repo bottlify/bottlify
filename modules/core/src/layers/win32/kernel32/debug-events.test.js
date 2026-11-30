@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, DEBUG_EVENT, attachEvents,
     createDebuggerFunctions, debuggeeFor, mergeContextGroups } from './debug-events.js';
 import { DEBUG_ATTACH, DEBUG_BREAK } from './cross-process.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const PARKED = 'parked';
 const ERROR_ACCESS_DENIED = 5;
@@ -236,8 +237,8 @@ test('DebugActiveProcessStop lets the debuggee go; DebugSetProcessKillOnExit nee
         assert.equal(none.fns.DebugSetProcessKillOnExit.handler([0]), 0, 'the thread has none');
         assert.equal(none.errors.at(-1), ERROR_INVALID_HANDLE);
         const { side, fns, errors } = debuggerOf([debuggee, plain]);
-        assert.deepEqual([fns.WaitForDebugEvent.argBytes, fns.ContinueDebugEvent.argBytes,
-            fns.DebugActiveProcessStop.argBytes, fns.DebugSetProcessKillOnExit.argBytes],
+        assert.deepEqual([argBytesOf(fns.WaitForDebugEvent), argBytesOf(fns.ContinueDebugEvent),
+            argBytesOf(fns.DebugActiveProcessStop), argBytesOf(fns.DebugSetProcessKillOnExit)],
         [8, 12, 4, 4]);
         const object = side.connect();
         assert.equal(fns.DebugSetProcessKillOnExit.handler([0]), 1);

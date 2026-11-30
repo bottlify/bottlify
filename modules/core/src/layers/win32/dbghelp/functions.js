@@ -82,7 +82,8 @@ const WALK_STARTED = 0x4b4c4157;
 
 /**
  * @param {DbghelpHost} host
- * @returns {Record<string, { argBytes: number, quadwords?: number[], returns?: string,
+ * @returns {Record<string, { argBytes?: number, sig?: string, quadwords?: number[], returns?:
+ *     string,
  *     handler: (args: number[]) => number }>}
  */
 export function createDbghelpFunctions(host){
@@ -284,12 +285,11 @@ export function createDbghelpFunctions(host){
     };
 
     return {
-        /** DWORD SymGetOptions(void) */
-        SymGetOptions: { argBytes: 0, handler: ()=>options },
+        SymGetOptions: { sig: 'DWORD SymGetOptions(void)', handler: ()=>options },
 
-        /** DWORD SymSetOptions(DWORD SymOptions): the options now in force. */
+        /** The options now in force. */
         SymSetOptions: {
-            argBytes: 4,
+            sig: 'DWORD SymSetOptions(DWORD SymOptions)',
             /** @param {number[]} args */
             handler: ([value])=>{
                 options = value >>> 0;
@@ -298,8 +298,6 @@ export function createDbghelpFunctions(host){
         },
 
         /**
-         * BOOL MakeSureDirectoryPathExists(PCSTR DirPath)
-         *
          * Every directory of the path, made where it is missing. The last
          * component is a directory only when the path ends in a backslash;
          * otherwise it is a file's name and is left alone. A directory that
@@ -307,7 +305,7 @@ export function createDbghelpFunctions(host){
          * or a directory that cannot be made, is.
          */
         MakeSureDirectoryPathExists: {
-            argBytes: 4,
+            sig: 'BOOL MakeSureDirectoryPathExists(PCSTR DirPath)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 if (!pointer || !host.files)
@@ -347,10 +345,16 @@ export function createDbghelpFunctions(host){
             },
         },
 
-        /** BOOL SymInitialize(HANDLE hProcess, PCSTR UserSearchPath, BOOL fInvadeProcess) */
-        SymInitialize: { argBytes: 12, handler: ()=>1 },
-        /** BOOL SymInitializeW(HANDLE hProcess, PCWSTR UserSearchPath, BOOL fInvadeProcess) */
-        SymInitializeW: { argBytes: 12, handler: ()=>1 },
+        SymInitialize: {
+            sig: 'BOOL SymInitialize(HANDLE hProcess, PCSTR UserSearchPath, '
+                + 'BOOL fInvadeProcess)',
+            handler: ()=>1,
+        },
+        SymInitializeW: {
+            sig: 'BOOL SymInitializeW(HANDLE hProcess, PCWSTR UserSearchPath, '
+                + 'BOOL fInvadeProcess)',
+            handler: ()=>1,
+        },
 
         /**
          * BOOL SymSetSearchPathW(HANDLE hProcess, PCWSTR SearchPath) and the getter:
@@ -358,16 +362,16 @@ export function createDbghelpFunctions(host){
          * kept for the getter, an empty one where none was set.
          */
         SymSetSearchPathW: {
-            argBytes: 8,
+            sig: 'BOOL SymSetSearchPathW(HANDLE hProcess, PCWSTR SearchPath)',
             /** @param {number[]} args */
             handler: ([, path])=>{
                 searchPath = path === 0 ? '' : guest.wstr(path, 260 * 2);
                 return 1;
             },
         },
-        /** BOOL SymGetSearchPathW(HANDLE hProcess, PWSTR SearchPath, DWORD SearchPathLength) */
         SymGetSearchPathW: {
-            argBytes: 12,
+            sig: 'BOOL SymGetSearchPathW(HANDLE hProcess, PWSTR SearchPath, '
+                + 'DWORD SearchPathLength)',
             /** @param {number[]} args */
             handler: ([, out, room])=>{
                 if (!out || (room >>> 0) < searchPath.length + 1)
@@ -387,8 +391,9 @@ export function createDbghelpFunctions(host){
          *     caller's RAX past 2 GiB.
          */
         SymLoadModuleExW: {
-            argBytes: 36,
-            quadwords: [4],
+            sig: 'DWORD64 SymLoadModuleExW(HANDLE hProcess, HANDLE hFile, PCWSTR ImageName, '
+                + 'PCWSTR ModuleName, DWORD64 BaseOfDll, DWORD DllSize, PMODLOAD_DATA Data, '
+                + 'DWORD Flags)',
             handler: loadedAt,
         },
         SymLoadModuleEx: {
@@ -401,53 +406,55 @@ export function createDbghelpFunctions(host){
             quadwords: [4],
             handler: loadedAt,
         },
-        /** BOOL SymUnloadModule64(HANDLE hProcess, DWORD64 BaseOfDll) */
-        SymUnloadModule64: { argBytes: 12, quadwords: [1], handler: ()=>1 },
-        /** BOOL SymRefreshModuleList(HANDLE hProcess) */
-        SymRefreshModuleList: { argBytes: 4, handler: ()=>1 },
+        SymUnloadModule64: {
+            sig: 'BOOL SymUnloadModule64(HANDLE hProcess, DWORD64 BaseOfDll)',
+            handler: ()=>1,
+        },
+        SymRefreshModuleList: { sig: 'BOOL SymRefreshModuleList(HANDLE hProcess)', handler: ()=>1 },
 
         /**
          * BOOL SymFromAddrW(HANDLE, DWORD64 Address, PDWORD64 Displacement,
          *     PSYMBOL_INFOW Symbol) and SymGetLineFromAddrW64: no symbol, no line.
          */
-        SymFromAddrW: { argBytes: 20, quadwords: [1],
-            handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
+        SymFromAddrW: { sig: 'BOOL SymFromAddr(HANDLE hProcess, DWORD64 Address, '
+                            + 'PDWORD64 Displacement, PSYMBOL_INFO Symbol)',
+        handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
         SymGetLineFromAddrW64: { argBytes: 20, quadwords: [1],
             handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
 
-        /** BOOL SymCleanup(HANDLE hProcess) */
-        SymCleanup: { argBytes: 4, handler: ()=>1 },
+        SymCleanup: { sig: 'BOOL SymCleanup(HANDLE hProcess)', handler: ()=>1 },
 
         /**
-         * BOOL MiniDumpWriteDump(HANDLE hProcess, DWORD ProcessId, HANDLE hFile,
-         *     MINIDUMP_TYPE DumpType, PMINIDUMP_EXCEPTION_INFORMATION,
-         *     PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION)
-         *
          * No minidump is written here: FALSE, as a dump that could not be
          * made answers, which a crash handler reports and goes on from. Called
          * only once a program has crashed, and the engine's own record of the
          * fault is the one that says what happened.
          */
-        MiniDumpWriteDump: { argBytes: 28, handler: ()=>fail(0, ERROR_NOT_SUPPORTED) },
+        MiniDumpWriteDump: {
+            sig: 'BOOL MiniDumpWriteDump(HANDLE hProcess, DWORD ProcessId, '
+                + 'HANDLE hFile, MINIDUMP_TYPE DumpType, '
+                + 'PMINIDUMP_EXCEPTION_INFORMATION, '
+                + 'PMINIDUMP_USER_STREAM_INFORMATION, '
+                + 'PMINIDUMP_CALLBACK_INFORMATION)',
+            handler: ()=>fail(0, ERROR_NOT_SUPPORTED),
+        },
 
         /**
-         * DWORD SymLoadModule(HANDLE hProcess, HANDLE hFile, PCSTR ImageName,
-         *     PCSTR ModuleName, DWORD BaseOfDll, DWORD SizeOfDll)
-         *
          * The base the module is known by, which is where it is mapped; with no
          * symbols to read there is nothing else to load.
          */
         SymLoadModule: {
-            argBytes: 24,
+            sig: 'DWORD SymLoadModule(HANDLE hProcess, HANDLE hFile, PCSTR ImageName, '
+                + 'PCSTR ModuleName, DWORD BaseOfDll, DWORD SizeOfDll)',
             /** @param {number[]} args */
             handler: ([, , , , base])=>{
                 return (base >>> 0) !== 0 ? base >>> 0 : fail(0, ERROR_MOD_NOT_FOUND);
             },
         },
 
-        /** DWORD SymGetModuleBase(HANDLE hProcess, DWORD dwAddr): 0 outside every module. */
+        /** 0 outside every module. */
         SymGetModuleBase: {
-            argBytes: 8,
+            sig: 'DWORD SymGetModuleBase(HANDLE hProcess, DWORD dwAddr)',
             /** @param {number[]} args */
             handler: ([, address])=>{
                 const base = moduleBase(address);
@@ -456,31 +463,30 @@ export function createDbghelpFunctions(host){
         },
 
         /**
-         * PVOID SymFunctionTableAccess(HANDLE hProcess, DWORD AddrBase): an x86
+         * An x86
          * image has no function tables, and no symbols means no frame data.
          */
-        SymFunctionTableAccess: { returns: 'pointer', argBytes: 8, handler: ()=>0 },
+        SymFunctionTableAccess: {
+            sig: 'PVOID SymFunctionTableAccess(HANDLE hProcess, '
+                + 'DWORD AddrBase)',
+            handler: ()=>0,
+        },
+
+        /** No symbol is known. */
+        SymGetSymFromAddr: {
+            sig: 'BOOL SymGetSymFromAddr(HANDLE hProcess, DWORD Address, '
+                + 'PDWORD Displacement, PIMAGEHLP_SYMBOL Symbol)',
+            handler: ()=>fail(0, ERROR_INVALID_ADDRESS),
+        },
+
+        /** No line is known. */
+        SymGetLineFromAddr: {
+            sig: 'BOOL SymGetLineFromAddr(HANDLE hProcess, DWORD dwAddr, '
+                + 'PDWORD pdwDisplacement, PIMAGEHLP_LINE Line)',
+            handler: ()=>fail(0, ERROR_INVALID_ADDRESS),
+        },
 
         /**
-         * BOOL SymGetSymFromAddr(HANDLE hProcess, DWORD Address,
-         *     PDWORD Displacement, PIMAGEHLP_SYMBOL Symbol): no symbol is known.
-         */
-        SymGetSymFromAddr: { argBytes: 16, handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
-
-        /**
-         * BOOL SymGetLineFromAddr(HANDLE hProcess, DWORD dwAddr,
-         *     PDWORD pdwDisplacement, PIMAGEHLP_LINE Line): no line is known.
-         */
-        SymGetLineFromAddr: { argBytes: 16, handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
-
-        /**
-         * BOOL StackWalk(DWORD MachineType, HANDLE hProcess, HANDLE hThread,
-         *     LPSTACKFRAME StackFrame, PVOID ContextRecord,
-         *     PREAD_PROCESS_MEMORY_ROUTINE ReadMemoryRoutine,
-         *     PFUNCTION_TABLE_ACCESS_ROUTINE FunctionTableAccessRoutine,
-         *     PGET_MODULE_BASE_ROUTINE GetModuleBaseRoutine,
-         *     PTRANSLATE_ADDRESS_ROUTINE TranslateAddress)
-         *
          * One frame a call along the EBP chain. The first call reports the
          * frame the caller filled in from the context; each later one steps to
          * the caller's frame. The walk ends, FALSE, where the chain leaves
@@ -488,15 +494,21 @@ export function createDbghelpFunctions(host){
          * read is this process's, which is what the default routines read; a
          * routine the caller passes would answer the same.
          */
-        StackWalk: { argBytes: 36, handler: walk(STACKFRAME) },
+        StackWalk: {
+            sig: 'BOOL StackWalk(DWORD MachineType, HANDLE hProcess, HANDLE hThread, '
+                + 'LPSTACKFRAME StackFrame, PVOID ContextRecord, '
+                + 'PREAD_PROCESS_MEMORY_ROUTINE ReadMemoryRoutine, '
+                + 'PFUNCTION_TABLE_ACCESS_ROUTINE FunctionTableAccessRoutine, '
+                + 'PGET_MODULE_BASE_ROUTINE GetModuleBaseRoutine, '
+                + 'PTRANSLATE_ADDRESS_ROUTINE TranslateAddress)',
+            handler: walk(STACKFRAME),
+        },
 
         /** BOOL StackWalk64(...), StackWalk's arguments with an LPSTACKFRAME64. */
         StackWalk64: { argBytes: 36, handler: walk(STACKFRAME64) },
 
-        /** DWORD64 SymGetModuleBase64(HANDLE hProcess, DWORD64 qwAddr) */
         SymGetModuleBase64: {
-            argBytes: 12,
-            quadwords: [1],
+            sig: 'DWORD64 SymGetModuleBase64(HANDLE hProcess, DWORD64 qwAddr)',
             /** @param {number[]} args */
             handler: ([, address, high])=>{
                 const base = (high >>> 0) === 0 ? moduleBase(address) : 0;
@@ -504,33 +516,30 @@ export function createDbghelpFunctions(host){
             },
         },
 
-        /** PVOID SymFunctionTableAccess64(HANDLE hProcess, DWORD64 AddrBase): none on x86. */
-        SymFunctionTableAccess64: { returns: 'pointer', argBytes: 12, quadwords: [1],
-            handler: ()=>0 },
+        /** None on x86. */
+        SymFunctionTableAccess64: { sig: 'PVOID SymFunctionTableAccess64(HANDLE hProcess, '
+                                        + 'DWORD64 AddrBase)',
+        handler: ()=>0 },
+
+        /** No symbol is known. */
+        SymFromAddr: {
+            sig: 'BOOL SymFromAddr(HANDLE hProcess, DWORD64 Address, '
+                + 'PDWORD64 Displacement, PSYMBOL_INFO Symbol)',
+            handler: ()=>fail(0, ERROR_INVALID_ADDRESS),
+        },
+
+        /** No line is known. */
+        SymGetLineFromAddr64: { sig: 'BOOL SymGetLineFromAddr64(HANDLE hProcess, DWORD64 qwAddr, '
+                                    + 'PDWORD pdwDisplacement, PIMAGEHLP_LINE64 Line)',
+        handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
 
         /**
-         * BOOL SymFromAddr(HANDLE hProcess, DWORD64 Address, PDWORD64 Displacement,
-         *     PSYMBOL_INFO Symbol): no symbol is known.
-         */
-        SymFromAddr: { argBytes: 20, quadwords: [1], handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
-
-        /**
-         * BOOL SymGetLineFromAddr64(HANDLE hProcess, DWORD64 qwAddr,
-         *     PDWORD pdwDisplacement, PIMAGEHLP_LINE64 Line): no line is known.
-         */
-        SymGetLineFromAddr64: { argBytes: 20, quadwords: [1],
-            handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
-
-        /**
-         * BOOL SymGetModuleInfo64(HANDLE hProcess, DWORD64 qwAddr,
-         *     PIMAGEHLP_MODULE64 ModuleInfo)
-         *
          * The module the address is in, by its base and size; SymType stays
          * SymNone (0), as no symbols were loaded for it.
          */
         SymGetModuleInfo64: {
-            argBytes: 16,
-            quadwords: [1],
+            sig: 'BOOL SymGetModuleInfo64(HANDLE hProcess, DWORD64 qwAddr, '
+                + 'PIMAGEHLP_MODULE64 ModuleInfo)',
             /** @param {number[]} args */
             handler: ([, address, high, info])=>{
                 const at = address;
@@ -549,60 +558,55 @@ export function createDbghelpFunctions(host){
         },
 
         /**
-         * BOOL SymEnumerateModules64(HANDLE hProcess,
-         *     PSYM_ENUMMODULES_CALLBACK64 EnumModulesCallback, PVOID UserContext)
-         *
          * The modules the session loaded symbols for: none, so the callback
          * is not called, and the enumeration succeeds.
          */
-        SymEnumerateModules64: { argBytes: 12, handler: ()=>1 },
+        SymEnumerateModules64: {
+            sig: 'BOOL SymEnumerateModules64(HANDLE hProcess, '
+                + 'PSYM_ENUMMODULES_CALLBACK64 EnumModulesCallback, '
+                + 'PVOID UserContext)',
+            handler: ()=>1,
+        },
 
         /**
-         * BOOL SearchTreeForFile(PCSTR RootPath, PCSTR InputPathName, PSTR OutputPathBuffer)
-         *
          * ponytail: not found without looking -- what it looks for is a symbol
          * file, and this machine has none; search the volume when a program
          * asks for anything else.
          */
-        SearchTreeForFile: { argBytes: 12, handler: ()=>fail(0, ERROR_FILE_NOT_FOUND) },
+        SearchTreeForFile: {
+            sig: 'BOOL SearchTreeForFile(PCSTR RootPath, PCSTR InputPathName, '
+                + 'PSTR OutputPathBuffer)',
+            handler: ()=>fail(0, ERROR_FILE_NOT_FOUND),
+        },
 
         /**
-         * PVOID ImageDirectoryEntryToData(PVOID Base, BOOLEAN MappedAsImage,
-         *     USHORT DirectoryEntry, PULONG Size)
-         *
          * What a crash reporter reads an image's import or export table
          * through.
          */
         ImageDirectoryEntryToData: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'PVOID ImageDirectoryEntryToData(PVOID Base, BOOLEAN MappedAsImage, '
+                + 'USHORT DirectoryEntry, PULONG Size)',
             /** @param {number[]} args */
             handler: ([base, mapped, entry, size])=>
                 directoryEntry(base, mapped, entry, size, 0),
         },
 
-        /**
-         * PVOID ImageDirectoryEntryToDataEx(PVOID Base, BOOLEAN MappedAsImage,
-         *     USHORT DirectoryEntry, PULONG Size, PIMAGE_SECTION_HEADER *FoundHeader)
-         */
         ImageDirectoryEntryToDataEx: {
-            returns: 'pointer',
-            argBytes: 20,
+            sig: 'PVOID ImageDirectoryEntryToDataEx(PVOID Base, BOOLEAN MappedAsImage, '
+                + 'USHORT DirectoryEntry, PULONG Size, PIMAGE_SECTION_HEADER *FoundHeader)',
             /** @param {number[]} args */
             handler: ([base, mapped, entry, size, found])=>
                 directoryEntry(base, mapped, entry, size, found),
         },
 
         /**
-         * DWORD UnDecorateSymbolName(PCSTR name, PSTR outputString, DWORD maxStringLength,
-         *     DWORD flags)
-         *
          * A name that is not decorated comes back as it is; a decorated one
          * is not undecorated here, and the answer is zero, as for one the
          * library cannot read.
          */
         UnDecorateSymbolName: {
-            argBytes: 16,
+            sig: 'DWORD UnDecorateSymbolName(PCSTR name, PSTR outputString, '
+                + 'DWORD maxStringLength, DWORD flags)',
             /** @param {number[]} args */
             handler: ([name, output, size])=>{
                 const text = name === 0 ? '' : guest.cstr(name, 260);

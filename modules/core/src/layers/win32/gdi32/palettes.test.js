@@ -14,6 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { painted } from './fixtures.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const LOGPALETTE = 0x1000;
 const ENTRIES = 0x1400;
@@ -51,7 +52,7 @@ test('GetNearestPaletteIndex answers the entry nearest a colour, the first of an
     assert.equal(fns.GetNearestPaletteIndex.handler([handle, 0x00ff00]), 2);
     assert.equal(fns.GetNearestPaletteIndex.handler([handle, 0x101010]), 0);
     assert.equal(fns.GetNearestPaletteIndex.handler([0x9999, 0]), CLR_INVALID, 'no palette');
-    assert.equal(fns.GetNearestPaletteIndex.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetNearestPaletteIndex), 8);
 });
 
 test('ResizePalette cuts and grows, with black, and never to nothing', ()=>{
@@ -69,7 +70,7 @@ test('ResizePalette cuts and grows, with black, and never to nothing', ()=>{
     assert.deepEqual(entriesOf(machine, handle), [[0, 0x20, 0x30, 0], [0x10, 0x20, 0x30, 0]]);
     assert.equal(fns.ResizePalette.handler([fns.GetStockObject.handler([15]), 4]), 0,
         'the stock palette is the system\'s');
-    assert.equal(fns.ResizePalette.argBytes, 8);
+    assert.equal(argBytesOf(fns.ResizePalette), 8);
 });
 
 test('AnimatePalette changes only the entries reserved for it', ()=>{
@@ -84,7 +85,7 @@ test('AnimatePalette changes only the entries reserved for it', ()=>{
     assert.equal(fns.AnimatePalette.handler([handle, 3, 1, ENTRIES]), 0, 'past the end');
     assert.equal(fns.AnimatePalette.handler([fns.GetStockObject.handler([15]), 0, 1, ENTRIES]),
         0, 'the stock palette');
-    assert.equal(fns.AnimatePalette.argBytes, 16);
+    assert.equal(argBytesOf(fns.AnimatePalette), 16);
 });
 
 test('a display of 32 bits has no system palette to give up or to update from', ()=>{
@@ -93,8 +94,8 @@ test('a display of 32 bits has no system palette to give up or to update from', 
     assert.equal(fns.GetSystemPaletteUse.handler([dc]), 1, 'still SYSPAL_STATIC');
     assert.equal(fns.UpdateColors.handler([dc]), 1);
     assert.equal(fns.UpdateColors.handler([0x7777]), 0);
-    assert.equal(fns.SetSystemPaletteUse.argBytes, 8);
-    assert.equal(fns.UpdateColors.argBytes, 4);
+    assert.equal(argBytesOf(fns.SetSystemPaletteUse), 8);
+    assert.equal(argBytesOf(fns.UpdateColors), 4);
 });
 
 test('the aspect filter is the device\'s once the mapper is asked to filter', ()=>{
@@ -106,7 +107,7 @@ test('the aspect filter is the device\'s once the mapper is asked to filter', ()
     fns.GetAspectRatioFilterEx.handler([dc, OUT]);
     assert.deepEqual([view.getInt32(OUT, true), view.getInt32(OUT + 4, true)], [96, 96]);
     assert.equal(fns.GetAspectRatioFilterEx.handler([dc, 0]), 0);
-    assert.equal(fns.GetAspectRatioFilterEx.argBytes, 8);
+    assert.equal(argBytesOf(fns.GetAspectRatioFilterEx), 8);
 });
 
 test('a bitmap keeps the size in millimetres a program gives it', ()=>{
@@ -121,8 +122,8 @@ test('a bitmap keeps the size in millimetres a program gives it', ()=>{
     assert.deepEqual([view.getInt32(OUT, true), view.getInt32(OUT + 4, true)], [1, 2]);
     assert.equal(fns.SetBitmapDimensionEx.handler([fns.CreateSolidBrush.handler([0]), 1, 1, 0]),
         0, 'not a bitmap');
-    assert.equal(fns.SetBitmapDimensionEx.argBytes, 16);
-    assert.equal(fns.GetBitmapDimensionEx.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetBitmapDimensionEx), 16);
+    assert.equal(argBytesOf(fns.GetBitmapDimensionEx), 8);
 });
 
 test('EnumObjects hands each pen and brush to the callback until it answers zero', async()=>{
@@ -152,7 +153,7 @@ test('EnumObjects hands each pen and brush to the callback until it answers zero
         'the last a black cross-hatch');
     assert.equal(fns.EnumObjects.handler([dc, 3, 0x401000, 0]), 0, 'no such kind');
     assert.equal(fns.EnumObjects.handler([dc, 1, 0, 0]), 0, 'no callback');
-    assert.equal(fns.EnumObjects.argBytes, 16);
+    assert.equal(argBytesOf(fns.EnumObjects), 16);
 });
 
 test('the comment, the escape and the owner call answer as a display does', ()=>{
@@ -164,9 +165,9 @@ test('the comment, the escape and the owner call answer as a display does', ()=>
     assert.equal(fns.DrawEscape.handler([0x7777, 0x1000, 0, 0]), 0xffffffff);
     assert.equal(fns.SetObjectOwner.handler([bitmap, 0x1234]), 1);
     assert.equal(fns.SetObjectOwner.handler([0x9999, 0]), 0);
-    assert.equal(fns.GdiComment.argBytes, 12);
-    assert.equal(fns.DrawEscape.argBytes, 16);
-    assert.equal(fns.SetObjectOwner.argBytes, 8);
+    assert.equal(argBytesOf(fns.GdiComment), 12);
+    assert.equal(argBytesOf(fns.DrawEscape), 16);
+    assert.equal(argBytesOf(fns.SetObjectOwner), 8);
 });
 
 test('PlgBlt carries the rectangle onto the parallelogram, under a mask', ()=>{
@@ -208,5 +209,5 @@ test('PlgBlt carries the rectangle onto the parallelogram, under a mask', ()=>{
     assert.equal(fns.PlgBlt.handler([dc, POINTS, source.dc, 0, 0, 2, 2, 0, 0, 0]), 0,
         'three points on a line');
     assert.equal(fns.PlgBlt.handler([dc, POINTS, 0x7777, 0, 0, 2, 2, 0, 0, 0]), 0);
-    assert.equal(fns.PlgBlt.argBytes, 40);
+    assert.equal(argBytesOf(fns.PlgBlt), 40);
 });

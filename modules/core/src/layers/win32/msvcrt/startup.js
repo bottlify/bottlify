@@ -417,17 +417,15 @@ export function createStartupFunctions(host){
 
     return {
         /**
-         * int __getmainargs(int *argc, char ***argv, char ***env,
-         *                   int doWildCard, _startupinfo *startInfo)
-         *
          * Zero for success. Windows does not expand wildcards for a program,
          * the runtime does, and only when the program asked -- `doWildCard`
          * -- since a program that did not ask and gets an expanded vector
          * sees files it never named.
          */
         __getmainargs: {
+            sig: 'int __getmainargs(int *argc, char ***argv, char ***env, int doWildCard, '
+                + '_startupinfo *startInfo)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: ([argc, argv, env, wildcards])=>{
                 const built = buildMainArgs(wildcards !== 0);
@@ -439,15 +437,13 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * int __wgetmainargs(int *argc, wchar_t ***argv, wchar_t ***env,
-         *                    int doWildCard, _startupinfo *startInfo)
-         *
          * __getmainargs in UTF-16: the same arguments, and the wide
          * environment, which this call makes if nothing has yet.
          */
         __wgetmainargs: {
+            sig: 'int __wgetmainargs(int *argc, wchar_t ***argv, wchar_t ***env, int doWildCard, '
+                + '_startupinfo *startInfo)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: ([argc, argv, env, wildcards])=>{
                 const built = buildWideMainArgs(wildcards !== 0);
@@ -459,8 +455,6 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * void _initterm(_PVFV *start, _PVFV *end)
-         *
          * Every static constructor the linker collected, in the order it
          * collected them. Null entries are skipped rather than called: the
          * linker leaves gaps where a section was padded, and calling one is a
@@ -470,8 +464,8 @@ export function createStartupFunctions(host){
          * parks the caller until the last constructor returns.
          */
         _initterm: {
+            sig: 'void _initterm(_PVFV *start, _PVFV *end)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([start, end])=>{
                 const first = wholeAddress(start);
@@ -493,15 +487,13 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * int _initterm_e(_PIFV *start, _PIFV *end)
-         *
          * The same walk, except that each initialiser returns a code and a
          * non-zero one stops the rest. A runtime that ignored the code would run
          * initialisers that depend on one that has already failed.
          */
         _initterm_e: {
+            sig: 'int _initterm_e(_PIFV *start, _PIFV *end)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([start, end])=>{
                 const first = wholeAddress(start);
@@ -520,27 +512,26 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * void __set_app_type(int type)
-         *
          * Console or windows, which the runtime uses to decide how to report a
          * fatal error. Accepted and not acted on: nothing here reports a fatal
          * error the way either kind of program would, and the call exists so
          * that a start-up which makes it can continue.
          */
-        __set_app_type: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        __set_app_type: {
+            sig: 'void __set_app_type(int type)',
+            convention: 'cdecl',
+            handler: ()=>0,
+        },
 
         /**
-         * int *__p__commode(void) / int *__p__fmode(void)
-         *
          * The runtime's own globals, reached through an accessor because they
          * live in the runtime's data segment and a program linked against the
          * DLL cannot name them. Each has to be an address the program can write
          * through, and the same address every time.
          */
         __p__commode: {
-            returns: 'pointer',
+            sig: 'int *__p__commode(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>cell('commode', 0),
         },
 
@@ -552,8 +543,6 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * int *_errno(void) / unsigned long *__doserrno(void)
-         *
          * The runtime's error cells, reached the same way: a library that
          * resolves them by name at load time (a packed one restoring its
          * import table) must get an address, or the call it later makes
@@ -561,9 +550,8 @@ export function createStartupFunctions(host){
          * the calling thread's own failing calls set.
          */
         _errno: {
-            returns: 'pointer',
+            sig: 'int *_errno(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>cell(host.errnoName?.() ?? 'errno', 0),
         },
 
@@ -574,22 +562,18 @@ export function createStartupFunctions(host){
             handler: ()=>cell('doserrno', 0),
         },
 
-        /** int *__p___argc(void) */
         __p___argc: {
-            returns: 'pointer',
+            sig: 'int *__p___argc(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>{
                 const built = buildMainArgs();
                 return cell('argc', built.argc);
             },
         },
 
-        /** char ***__p___argv(void) */
         __p___argv: {
-            returns: 'pointer',
+            sig: 'char ***__p___argv(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>{
                 const built = buildMainArgs();
                 return cell('argv', built.argv);
@@ -597,41 +581,38 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * wchar_t ***__p___wargv(void)
-         *
          * The wide vector `__wgetmainargs` hands out, made here if nothing
          * has made it yet: a library built for UTF-16 reads the arguments
          * this way whichever start-up the program ran.
          */
         __p___wargv: {
-            returns: 'pointer',
+            sig: 'wchar_t ***__p___wargv(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>cell('wargv', buildWideMainArgs().argv),
         },
 
         /**
-         * LONG _XcptFilter(ULONG code, PEXCEPTION_POINTERS pointers)
-         *
          * The runtime's own filter around `main`. It handles nothing here and
          * says so, which lets the exception reach whatever the program itself
          * installed rather than being swallowed by a filter that would then have
          * to decide how to end the process.
          */
         _XcptFilter: {
+            sig: 'LONG _XcptFilter(ULONG code, PEXCEPTION_POINTERS pointers)',
             convention: 'cdecl',
-            argBytes: 8,
             handler: ()=>EXCEPTION_CONTINUE_SEARCH,
         },
 
         /**
-         * void __setusermatherr(void (*handler)())
-         *
          * Where the runtime reports a domain error. Accepted and not called:
          * nothing here produces one, and a handler invoked for an error that did
          * not happen is worse than a handler that never runs.
          */
-        __setusermatherr: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        __setusermatherr: {
+            sig: 'void __setusermatherr(void (*handler)())',
+            convention: 'cdecl',
+            handler: ()=>0,
+        },
 
         /**
          * char *_acmdln
@@ -711,14 +692,12 @@ export function createStartupFunctions(host){
         __mb_cur_max: { data: ()=>new Uint8Array([1, 0, 0, 0]) },
 
         /**
-         * _onexit_t _onexit(_onexit_t func)
-         *
          * The function itself on success, null on failure; `atexit` is this
          * with the answer folded to zero or minus one.
          */
         _onexit: {
+            sig: '_onexit_t _onexit(_onexit_t func)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([fn])=>{
                 onExit.push(wholeAddress(fn));
@@ -726,10 +705,10 @@ export function createStartupFunctions(host){
             },
         },
 
-        /** int atexit(void (*func)(void)) -- zero once registered. */
+        /** Zero once registered. */
         atexit: {
+            sig: 'int atexit(void (*func)(void))',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([fn])=>{
                 onExit.push(wholeAddress(fn));
@@ -738,8 +717,6 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * _onexit_t __dllonexit(_onexit_t func, _PVFV **pbegin, _PVFV **pend)
-         *
          * A library's own table, kept in the library's variables rather than
          * ours: the runtime grows the array between `*pbegin` and `*pend` by
          * one entry and writes the function at the end, and the library walks
@@ -747,8 +724,8 @@ export function createStartupFunctions(host){
          * minus one, which is how a start-up marks one nothing has touched.
          */
         __dllonexit: {
+            sig: '_onexit_t __dllonexit(_onexit_t func, _PVFV **pbegin, _PVFV **pend)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([fn, pbegin, pend])=>{
                 const size = width.size;
@@ -774,15 +751,13 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * void exit(int code) / void _exit(int code)
-         *
          * `exit` runs what `_onexit` registered, last first, before it ends
          * the process; `_exit` ends it without. A handler is guest code, so a
          * process with any is ended once the last of them has returned.
          */
         exit: {
+            sig: 'void exit(int code)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([code])=>{
                 if (onExit.length === 0 || !host.exit)
@@ -804,8 +779,6 @@ export function createStartupFunctions(host){
         },
 
         /**
-         * void _cexit(void) / void _c_exit(void)
-         *
          * Run the runtime's own teardown and return, which is not the same as
          * ending the process: a program calls these when it means to keep going
          * afterwards, and ending here would take away the rest of its shutdown.
@@ -817,8 +790,8 @@ export function createStartupFunctions(host){
          * without the ending, so it runs and closes nothing.
          */
         _cexit: {
+            sig: 'void _cexit(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>{
                 const close = ()=>{
                     host.closeStreams?.();
@@ -830,15 +803,13 @@ export function createStartupFunctions(host){
         _c_exit: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
 
         /**
-         * void _amsg_exit(int code)
-         *
          * The runtime giving up before `main`, which it does only for a failure
          * it cannot describe any other way. Ending the process is the whole
          * behaviour, and the code is what the program's own start-up decided.
          */
         _amsg_exit: {
+            sig: 'void _amsg_exit(int code)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([code])=>host.exitProcess(code >>> 0),
         },

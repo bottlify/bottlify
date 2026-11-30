@@ -61,9 +61,8 @@ export function createRandomFunctions(host){
     };
 
     return {
-        /** ULONG RtlUniform(PULONG Seed) */
         RtlUniform: {
-            argBytes: 4,
+            sig: 'ULONG RtlUniform(PULONG Seed)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const next = uniformStep(guest.u32(wholeAddress(pointer)));
@@ -71,15 +70,14 @@ export function createRandomFunctions(host){
                 return next;
             },
         },
-        /** ULONG RtlRandom(PULONG Seed) */
         RtlRandom: {
-            argBytes: 4,
+            sig: 'ULONG RtlRandom(PULONG Seed)',
             /** @param {number[]} args */
             handler: ([pointer])=>shuffled(pointer),
         },
-        /** ULONG RtlRandomEx(PULONG Seed): RtlRandom's numbers, Vista on. */
+        /** RtlRandom's numbers, Vista on. */
         RtlRandomEx: {
-            argBytes: 4,
+            sig: 'ULONG RtlRandomEx(PULONG Seed)',
             /** @param {number[]} args */
             handler: ([pointer])=>shuffled(pointer),
         },

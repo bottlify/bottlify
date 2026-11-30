@@ -44,6 +44,7 @@ import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const DD_OK = 0;
 /** DDERR_INVALIDPARAMS. */
@@ -90,7 +91,8 @@ const DDCREATE_EMULATIONONLY = 2;
  * the object, then two fields from EAX. `mov dword [esi], imm32` (the table,
  * written once a device exists, `vtableDecoy`), `mov [esi+disp32], eax` twice.
  */
-const VTABLE_STORE = /** @type {number[]} */ ([0xc7, 0x06, 0, 0, 0, 0, 0x89, 0x86, 4, 0, 0, 0, 0x89, 0x86, 8, 0, 0, 0]);
+const VTABLE_STORE = /** @type {number[]} */ ([0xc7, 0x06, 0, 0, 0, 0, 0x89, 0x86, 4, 0, 0, 0,
+    0x89, 0x86, 8, 0, 0, 0]);
 /** IDirect3DDevice9's methods, IUnknown's three among them. */
 const DEVICE_VTABLE_WORDS = 119;
 /** The export the copy of a device's vtable is, which no program imports. */
@@ -594,7 +596,8 @@ export function createGraphicsLibraries(
                 unbroken: true,
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ convention: 'stdcall', argBytes: entry.argBytes,
+                    const trap = builder.register({ convention: 'stdcall',
+                        argBytes: argBytesOf(entry),
                         lastError: false, handler: entry.handler });
                     const code = commandCode(0, 0,
                         { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
@@ -658,15 +661,12 @@ export function createGraphicsLibraries(
 
         'D3D8.dll': ()=>({
             /**
-             * IDirect3D8* Direct3DCreate8(UINT SDKVersion)
-             *
              * The only entry point in the library, and the odd one out among
              * these: it returns the interface pointer rather than writing it
              * through an out-parameter, and reports failure as null.
              */
             Direct3DCreate8: {
-                returns: 'pointer',
-                argBytes: 4,
+                sig: 'IDirect3D8* Direct3DCreate8(UINT SDKVersion)',
                 handler: ()=>{
                     const root = graphics.create('d3d8');
                     if (!root)
@@ -679,15 +679,12 @@ export function createGraphicsLibraries(
             },
 
             /**
-             * HRESULT ValidateVertexShader(const DWORD *code, const DWORD *declaration,
-             *                              const D3DCAPS8 *caps, BOOL errorReturn,
-             *                              char **errors)
-             *
              * Judged as `shaderFault` says; an errors pointer is handed a
              * string of the process heap for the program to free.
              */
             ValidateVertexShader: {
-                argBytes: 20,
+                sig: 'HRESULT ValidateVertexShader(const DWORD *code, const DWORD *declaration, '
+                    + 'const D3DCAPS8 *caps, BOOL errorReturn, char **errors)',
                 /** @param {number[]} args */
                 handler: ([code, declaration, caps, errorReturn, errors])=>validated(
                     shaderFault(code, caps, declaration, {
@@ -698,15 +695,13 @@ export function createGraphicsLibraries(
             },
 
             /**
-             * HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps,
-             *                             BOOL errorReturn, char **errors)
-             *
              * No code at all is refused with no string: unlike the vertex
              * shader's, the errors pointer is left as it was (Wine's d3d8
              * test_validate_ps).
              */
             ValidatePixelShader: {
-                argBytes: 16,
+                sig: 'HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps, '
+                    + 'BOOL errorReturn, char **errors)',
                 /** @param {number[]} args */
                 handler: ([code, caps, errorReturn, errors])=>((code >>> 0) === 0
                     ? E_FAIL
@@ -718,19 +713,15 @@ export function createGraphicsLibraries(
             },
 
             /**
-             * void DebugSetMute(void)
-             *
              * Silences the debug runtime's output; the retail runtime exports
              * it as a call that does nothing, and nothing here prints.
              */
-            DebugSetMute: { argBytes: 0, handler: ()=>0 },
+            DebugSetMute: { sig: 'void DebugSetMute(void)', handler: ()=>0 },
         }),
 
         'D3D9.dll': ()=>({
-            /** IDirect3D9* Direct3DCreate9(UINT SDKVersion) */
             Direct3DCreate9: {
-                returns: 'pointer',
-                argBytes: 4,
+                sig: 'IDirect3D9* Direct3DCreate9(UINT SDKVersion)',
                 handler: d3d9Create,
                 // A jump to the handler, and after it, never run, the
                 // sequence d3d9's device constructor stores its vtable with,
@@ -749,15 +740,12 @@ export function createGraphicsLibraries(
             [DEVICE_VTABLE_COPY]: { data: ()=>new Uint8Array(DEVICE_VTABLE_WORDS * 4) },
 
             /**
-             * IDirect3DShaderValidator9 *Direct3DShaderValidatorCreate9(void)
-             *
              * The validator a shader assembler drives a token stream through
              * (`createShaderValidator`). Windows names no interface identifier
              * for it, so nothing can query its way to it.
              */
             Direct3DShaderValidatorCreate9: {
-                returns: 'pointer',
-                argBytes: 0,
+                sig: 'IDirect3DShaderValidator9 *Direct3DShaderValidatorCreate9(void)',
                 handler: ()=>{
                     const validator = createShaderValidator({ memory, callGuest, currentThread,
                         allocate: processHeapAllocate });
@@ -779,49 +767,44 @@ export function createGraphicsLibraries(
             },
 
             /**
-             * void DebugSetMute(void)
-             *
              * Silences the debug runtime's output, which this build does not
              * print: D3DX asks for it by name around its locks.
              */
-            DebugSetMute: { argBytes: 0, handler: ()=>0 },
+            DebugSetMute: { sig: 'void DebugSetMute(void)', handler: ()=>0 },
 
             /**
-             * int D3DPERF_BeginEvent(D3DCOLOR col, LPCWSTR wszName)
-             * int D3DPERF_EndEvent(void)
-             *
              * The profiler's nested events, which a program built with PIX
              * markers imports and calls whether a profiler is attached or not:
              * BeginEvent answers the zero-based level the event starts at,
              * EndEvent the level it ends, negative for one never begun.
              */
             D3DPERF_BeginEvent: {
-                argBytes: 8,
+                sig: 'int D3DPERF_BeginEvent(D3DCOLOR col, LPCWSTR wszName)',
                 handler: ()=>perfLevel++,
             },
             D3DPERF_EndEvent: {
-                argBytes: 0,
+                sig: 'int D3DPERF_EndEvent(void)',
                 handler: ()=>(perfLevel > 0 ? --perfLevel : -1),
             },
 
-            /**
-             * DWORD D3DPERF_GetStatus(void)
-             * BOOL D3DPERF_QueryRepeatFrame(void)
-             * void D3DPERF_SetMarker(D3DCOLOR col, LPCWSTR wszName)
-             * void D3DPERF_SetOptions(DWORD dwOptions)
-             * void D3DPERF_SetRegion(D3DCOLOR col, LPCWSTR wszName)
-             *
-             * No profiler is attached, and none asks for a frame again.
-             */
-            D3DPERF_GetStatus: { argBytes: 0, handler: ()=>0 },
-            D3DPERF_QueryRepeatFrame: { argBytes: 0, handler: ()=>0 },
-            D3DPERF_SetMarker: { argBytes: 8, handler: ()=>0 },
-            D3DPERF_SetOptions: { argBytes: 4, handler: ()=>0 },
-            D3DPERF_SetRegion: { argBytes: 8, handler: ()=>0 },
+            /** No profiler is attached, and none asks for a frame again. */
+            D3DPERF_GetStatus: { sig: 'DWORD D3DPERF_GetStatus(void)', handler: ()=>0 },
+            D3DPERF_QueryRepeatFrame: {
+                sig: 'BOOL D3DPERF_QueryRepeatFrame(void)',
+                handler: ()=>0,
+            },
+            D3DPERF_SetMarker: {
+                sig: 'void D3DPERF_SetMarker(D3DCOLOR col, LPCWSTR wszName)',
+                handler: ()=>0,
+            },
+            D3DPERF_SetOptions: { sig: 'void D3DPERF_SetOptions(DWORD dwOptions)', handler: ()=>0 },
+            D3DPERF_SetRegion: {
+                sig: 'void D3DPERF_SetRegion(D3DCOLOR col, LPCWSTR wszName)',
+                handler: ()=>0,
+            },
 
-            /** HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **out) */
             Direct3DCreate9Ex: {
-                argBytes: 8,
+                sig: 'HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **out)',
                 /** @param {number[]} args */
                 handler: ([, out])=>{
                     const root = graphics.create('d3d9');
@@ -841,14 +824,12 @@ export function createGraphicsLibraries(
 
         'DDRAW.dll': ()=>({
             /**
-             * HRESULT DirectDrawCreate(GUID*, LPDIRECTDRAW*, IUnknown*)
-             *
              * The original entry point hands back the original interface; a
              * program that wants a newer one queries for it, and the counts
              * of the two are then separate, as the object model says.
              */
             DirectDrawCreate: {
-                argBytes: 12,
+                sig: 'HRESULT DirectDrawCreate(GUID*, LPDIRECTDRAW*, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([guid, out, outer])=>((outer >>> 0) !== 0
                     ? CLASS_E_NOAGGREGATION
@@ -856,14 +837,12 @@ export function createGraphicsLibraries(
             },
 
             /**
-             * HRESULT DirectDrawCreateEx(GUID*, LPVOID*, REFIID, IUnknown*)
-             *
              * The identifier the caller passes is which interface it wants, and
              * DirectDraw refuses anything but IDirectDraw7 here -- the whole
              * point of the Ex form is that it is the modern one.
              */
             DirectDrawCreateEx: {
-                argBytes: 16,
+                sig: 'HRESULT DirectDrawCreateEx(GUID*, LPVOID*, REFIID, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([guid, out, riid, outer])=>{
                     if ((outer >>> 0) !== 0)
@@ -885,7 +864,7 @@ export function createGraphicsLibraries(
              * promise the bridge parks the caller on.
              */
             DirectDrawEnumerateA: {
-                argBytes: 8,
+                sig: 'HRESULT DirectDrawEnumerateA(LPDDENUMCALLBACKA, LPVOID)',
                 /** @param {number[]} args */
                 handler: ([callback, context])=>ddraw().enumerate.ansi(callback, context),
             },
@@ -896,15 +875,14 @@ export function createGraphicsLibraries(
                     ddraw().enumerate.ansiEx(callback, context, flags),
             },
             DirectDrawEnumerateW: {
-                argBytes: 8,
+                sig: 'HRESULT DirectDrawEnumerateW(LPDDENUMCALLBACKA, LPVOID)',
                 /** @param {number[]} args */
                 handler: ([callback])=>ddraw().enumerate.wide(callback),
             },
             DirectDrawEnumerateExW: { argBytes: 12, handler: ()=>ddraw().enumerate.wideEx() },
 
-            /** HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv) */
             DllGetClassObject: {
-                argBytes: 12,
+                sig: 'HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv)',
                 /** @param {number[]} args */
                 handler: ([clsid, riid, out])=>ddraw().classObject(clsid, riid, out,
                     version=>{
@@ -916,24 +894,21 @@ export function createGraphicsLibraries(
                         return root;
                     }),
             },
-            /** HRESULT GetSurfaceFromDC(HDC, IDirectDrawSurface **, HDC *) */
             GetSurfaceFromDC: {
-                argBytes: 12,
+                sig: 'HRESULT GetSurfaceFromDC(HDC, IDirectDrawSurface **, HDC *)',
                 /** @param {number[]} args */
                 handler: ([hdc, out, deviceOut])=>ddraw().surfaceFromDc(hdc, out, deviceOut),
             },
             /** HRESULT DllCanUnloadNow(void), which COM asks for. */
-            DllCanUnloadNow: { argBytes: 0, handler: ()=>S_OK },
+            DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>S_OK },
 
             /**
-             * HRESULT DirectDrawCreateClipper(DWORD, LPDIRECTDRAWCLIPPER*, IUnknown*)
-             *
              * A clipper with no ddraw object behind it, which the object model
              * allows: one is made on a ddraw object nothing else will see, and
              * takes no reference on it.
              */
             DirectDrawCreateClipper: {
-                argBytes: 12,
+                sig: 'HRESULT DirectDrawCreateClipper(DWORD, LPDIRECTDRAWCLIPPER*, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([flags, out, outer])=>{
                     if ((out >>> 0) === 0)

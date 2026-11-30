@@ -319,45 +319,45 @@ export function registerMmDevApiClasses(host){
     const propertyStore = {
         id: IID_IPROPERTY_STORE,
         methods: [
-            /** HRESULT GetCount(DWORD *cProps) */
-            { name: 'GetCount', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, Object.keys(KEYS).length);
-                return S_OK;
-            } },
-            /** HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey): the keys GetValue answers, in order. */
-            { name: 'GetAt', argBytes: 12, invoke: (_, [index, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                const key = Object.values(KEYS)[index >>> 0];
-                if (key === undefined)
-                {
-                    return E_INVALIDARG;
-                }
-                const [fmtid, pid] = key.split(' ');
-                const bytes = new Uint8Array(20);
-                bytes.set(/** @type {Uint8Array} */ (parseGuid(fmtid)), 0);
-                new DataView(bytes.buffer).setUint32(16, Number(pid), true);
-                guest.setBytes(out, bytes);
-                return S_OK;
-            } },
-            /** HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv) */
-            { name: 'GetValue', argBytes: 12, invoke: (_, [key, out])=>{
-                if ((key >>> 0) === 0 || (out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                return writeProperty(out, readKey(key));
-            } },
-            /** HRESULT SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar) */
-            { name: 'SetValue', argBytes: 12, invoke: ()=>STG_E_ACCESSDENIED },
-            /** HRESULT Commit(void) */
-            { name: 'Commit', argBytes: 4, invoke: ()=>STG_E_ACCESSDENIED },
+            { sig: 'HRESULT GetCount(DWORD *cProps)',
+                name: 'GetCount', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, Object.keys(KEYS).length);
+                    return S_OK;
+                } },
+            /** The keys GetValue answers, in order. */
+            { sig: 'HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey)',
+                name: 'GetAt', invoke: (_, [index, out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    const key = Object.values(KEYS)[index >>> 0];
+                    if (key === undefined)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    const [fmtid, pid] = key.split(' ');
+                    const bytes = new Uint8Array(20);
+                    bytes.set(/** @type {Uint8Array} */ (parseGuid(fmtid)), 0);
+                    new DataView(bytes.buffer).setUint32(16, Number(pid), true);
+                    guest.setBytes(out, bytes);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)',
+                name: 'GetValue', invoke: (_, [key, out])=>{
+                    if ((key >>> 0) === 0 || (out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    return writeProperty(out, readKey(key));
+                } },
+            { sig: 'HRESULT SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)',
+                name: 'SetValue', invoke: ()=>STG_E_ACCESSDENIED },
+            { sig: 'HRESULT Commit(void)', name: 'Commit', invoke: ()=>STG_E_ACCESSDENIED },
         ],
     };
 
@@ -365,11 +365,9 @@ export function registerMmDevApiClasses(host){
     const device = [{
         id: IID_IMMDEVICE,
         methods: [
-            /**
-             * HRESULT Activate(REFIID iid, DWORD dwClsCtx, PROPVARIANT *pActivationParams,
-             *     void **ppInterface)
-             */
-            { name: 'Activate', argBytes: 20, invoke: (_, [iid, , , out])=>{
+            { sig: 'HRESULT Activate(REFIID iid, DWORD dwClsCtx, PROPVARIANT *pActivationParams, '
+                  + 'void **ppInterface)',
+            name: 'Activate', invoke: (_, [iid, , , out])=>{
                 if ((iid >>> 0) === 0 || (out >>> 0) === 0)
                 {
                     return E_POINTER;
@@ -414,42 +412,43 @@ export function registerMmDevApiClasses(host){
                 }
                 return handOut([propertyStore], IID_IPROPERTY_STORE, null, out);
             } },
-            /** HRESULT GetId(LPWSTR *ppstrId): in task memory, the caller's to free. */
-            { name: 'GetId', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                const at = taskString(SPEAKERS.id);
-                if (at === 0)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                guest.setPtr(out, at);
-                return S_OK;
-            } },
-            /** HRESULT GetState(DWORD *pdwState) */
-            { name: 'GetState', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, DEVICE_STATE_ACTIVE);
-                return S_OK;
-            } },
+            /** In task memory, the caller's to free. */
+            { sig: 'HRESULT GetId(LPWSTR *ppstrId)',
+                name: 'GetId', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    const at = taskString(SPEAKERS.id);
+                    if (at === 0)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    guest.setPtr(out, at);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetState(DWORD *pdwState)',
+                name: 'GetState', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, DEVICE_STATE_ACTIVE);
+                    return S_OK;
+                } },
         ],
     }, {
         id: IID_IMMENDPOINT,
         methods: [
-            /** HRESULT GetDataFlow(EDataFlow *pDataFlow) */
-            { name: 'GetDataFlow', argBytes: 8, invoke: (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, E_RENDER);
-                return S_OK;
-            } },
+            { sig: 'HRESULT GetDataFlow(EDataFlow *pDataFlow)',
+                name: 'GetDataFlow', invoke: (_, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, E_RENDER);
+                    return S_OK;
+                } },
         ],
     }];
 
@@ -497,28 +496,28 @@ export function registerMmDevApiClasses(host){
         // Its IUnknown is the collection itself (Wine's mmdevenum test).
         also: [IID_IUNKNOWN],
         methods: [
-            /** HRESULT GetCount(UINT *pcDevices) */
-            { name: 'GetCount', argBytes: 8, invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                guest.set32(out, object.state.length);
-                return S_OK;
-            } },
-            /** HRESULT Item(UINT nDevice, IMMDevice **ppDevice) */
-            { name: 'Item', argBytes: 12, invoke: (object, [index, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                if ((index >>> 0) >= object.state.length)
-                {
-                    guest.setPtr(out, 0);
-                    return E_INVALIDARG;
-                }
-                return handOutDevice(out);
-            } },
+            { sig: 'HRESULT GetCount(UINT *pcDevices)',
+                name: 'GetCount', invoke: (object, [out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    guest.set32(out, object.state.length);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT Item(UINT nDevice, IMMDevice **ppDevice)',
+                name: 'Item', invoke: (object, [index, out])=>{
+                    if ((out >>> 0) === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    if ((index >>> 0) >= object.state.length)
+                    {
+                        guest.setPtr(out, 0);
+                        return E_INVALIDARG;
+                    }
+                    return handOutDevice(out);
+                } },
         ],
     };
 
@@ -535,11 +534,9 @@ export function registerMmDevApiClasses(host){
                 id: IID_IMMDEVICE_ENUMERATOR,
                 also: [IID_IUNKNOWN],
                 methods: [
-                    /**
-                     * HRESULT EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask,
-                     *     IMMDeviceCollection **ppDevices)
-                     */
-                    { name: 'EnumAudioEndpoints', argBytes: 16, invoke: (_, [flow, mask, out])=>{
+                    { sig: 'HRESULT EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, '
+                          + 'IMMDeviceCollection **ppDevices)',
+                    name: 'EnumAudioEndpoints', invoke: (_, [flow, mask, out])=>{
                         if ((out >>> 0) === 0)
                         {
                             return E_POINTER;
@@ -553,42 +550,38 @@ export function registerMmDevApiClasses(host){
                             && ((mask >>> 0) & DEVICE_STATE_ACTIVE) !== 0 ? [SPEAKERS] : [];
                         return handOut([collection], IID_IMMDEVICE_COLLECTION, listed, out);
                     } },
-                    /**
-                     * HRESULT GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role,
-                     *     IMMDevice **ppEndpoint)
-                     */
-                    { name: 'GetDefaultAudioEndpoint', argBytes: 16,
-                        invoke: (_, [flow, role, out])=>{
-                            if ((out >>> 0) === 0)
-                            {
-                                return E_POINTER;
-                            }
-                            guest.setPtr(out, 0);
-                            if ((flow >>> 0) >= E_ALL || (role >>> 0) >= ROLES)
-                            {
-                                return E_INVALIDARG;
-                            }
-                            return (flow >>> 0) === E_RENDER ? handOutDevice(out) : E_NOTFOUND;
-                        } },
-                    /** HRESULT GetDevice(LPCWSTR pwstrId, IMMDevice **ppDevice) */
-                    { name: 'GetDevice', argBytes: 12, invoke: (_, [id, out])=>{
-                        if ((id >>> 0) === 0 || (out >>> 0) === 0)
+                    { sig: 'HRESULT GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, '
+                          + 'IMMDevice **ppEndpoint)',
+                    name: 'GetDefaultAudioEndpoint', invoke: (_, [flow, role, out])=>{
+                        if ((out >>> 0) === 0)
                         {
                             return E_POINTER;
                         }
                         guest.setPtr(out, 0);
-                        // An id not of an endpoint's form is an invalid argument;
-                        // one of the form that names no endpoint here is not found.
-                        const asked = guest.wstr(id, 128 * 2);
-                        if (asked === SPEAKERS.id)
+                        if ((flow >>> 0) >= E_ALL || (role >>> 0) >= ROLES)
                         {
-                            return handOutDevice(out);
+                            return E_INVALIDARG;
                         }
-                        return ENDPOINT_ID.test(asked) ? E_NOTFOUND : E_INVALIDARG;
+                        return (flow >>> 0) === E_RENDER ? handOutDevice(out) : E_NOTFOUND;
                     } },
-                    /** HRESULT RegisterEndpointNotificationCallback(IMMNotificationClient *) */
-                    { name: 'RegisterEndpointNotificationCallback', argBytes: 8,
-                        invoke: (_, [client])=>{
+                    { sig: 'HRESULT GetDevice(LPCWSTR pwstrId, IMMDevice **ppDevice)',
+                        name: 'GetDevice', invoke: (_, [id, out])=>{
+                            if ((id >>> 0) === 0 || (out >>> 0) === 0)
+                            {
+                                return E_POINTER;
+                            }
+                            guest.setPtr(out, 0);
+                            // An id not of an endpoint's form is an invalid argument;
+                            // one of the form that names no endpoint here is not found.
+                            const asked = guest.wstr(id, 128 * 2);
+                            if (asked === SPEAKERS.id)
+                            {
+                                return handOutDevice(out);
+                            }
+                            return ENDPOINT_ID.test(asked) ? E_NOTFOUND : E_INVALIDARG;
+                        } },
+                    { sig: 'HRESULT RegisterEndpointNotificationCallback(IMMNotificationClient *)',
+                        name: 'RegisterEndpointNotificationCallback', invoke: (_, [client])=>{
                             if ((client >>> 0) === 0)
                             {
                                 return E_POINTER;
@@ -597,21 +590,21 @@ export function registerMmDevApiClasses(host){
                             clients.push(client >>> 0);
                             return S_OK;
                         } },
-                    /** HRESULT UnregisterEndpointNotificationCallback(IMMNotificationClient *) */
-                    { name: 'UnregisterEndpointNotificationCallback', argBytes: 8,
-                        invoke: (_, [client])=>{
-                            if ((client >>> 0) === 0)
-                            {
-                                return E_POINTER;
-                            }
-                            const at = clients.indexOf(client >>> 0);
-                            if (at < 0)
-                            {
-                                return E_NOTFOUND;
-                            }
-                            clients.splice(at, 1);
-                            return S_OK;
-                        } },
+                    { sig: 'HRESULT Unregis'
+                        + 'terEndpointNotificationCallback(IMMNotificationClient *)',
+                    name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
+                        if ((client >>> 0) === 0)
+                        {
+                            return E_POINTER;
+                        }
+                        const at = clients.indexOf(client >>> 0);
+                        if (at < 0)
+                        {
+                            return E_NOTFOUND;
+                        }
+                        clients.splice(at, 1);
+                        return S_OK;
+                    } },
                 ],
             }],
         };

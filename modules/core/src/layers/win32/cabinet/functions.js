@@ -169,8 +169,6 @@ export function createCabinetFunctions(host){
         ...createFciFunctions(host),
 
         /**
-         * HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)
-         *
          * The library is the system's, at the machine's own version and build,
          * on the NT platform. The caller says which structure it passed by its
          * first field - DLLVERSIONINFO, 20 bytes, or DLLVERSIONINFO2, 32, which
@@ -179,7 +177,7 @@ export function createCabinetFunctions(host){
          * loads, for its log.
          */
         DllGetVersion: {
-            argBytes: 4,
+            sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>{
                 if (!info)
@@ -211,14 +209,11 @@ export function createCabinetFunctions(host){
             },
         },
 
-        /**
-         * HFDI FDICreate(PFNALLOC pfnalloc, PFNFREE pfnfree, PFNOPEN pfnopen,
-         *   PFNREAD pfnread, PFNWRITE pfnwrite, PFNCLOSE pfnclose, PFNSEEK pfnseek,
-         *   int cpuType, PERF perf)
-         */
         FDICreate: {
+            sig: 'HFDI FDICreate(PFNALLOC pfnalloc, PFNFREE pfnfree, PFNOPEN pfnopen, '
+                + 'PFNREAD pfnread, PFNWRITE pfnwrite, PFNCLOSE pfnclose, PFNSEEK pfnseek, '
+                + 'int cpuType, PERF perf)',
             convention: 'cdecl',
-            argBytes: 36,
             /** @param {number[]} args */
             handler: ([alloc, free, open, read, write, close, seek, , erf])=>{
                 const context = { alloc, free, open, read, write, close, seek, erf };
@@ -235,20 +230,16 @@ export function createCabinetFunctions(host){
             },
         },
 
-        /** BOOL FDIDestroy(HFDI hfdi) */
         FDIDestroy: {
+            sig: 'BOOL FDIDestroy(HFDI hfdi)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([hfdi])=>(contexts.delete(hfdi >>> 0) ? 1 : 0),
         },
 
-        /**
-         * BOOL FDIIsCabinet(HFDI hfdi, INT_PTR hf, PFDICABINETINFO pfdici)
-         */
         FDIIsCabinet: {
+            sig: 'BOOL FDIIsCabinet(HFDI hfdi, INT_PTR hf, PFDICABINETINFO pfdici)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: async([hfdi, file, info])=>{
                 const context = contexts.get(hfdi >>> 0);
@@ -294,13 +285,10 @@ export function createCabinetFunctions(host){
             },
         },
 
-        /**
-         * BOOL FDICopy(HFDI hfdi, char *pszCabinet, char *pszCabPath, int flags,
-         *   PFNFDINOTIFY pfnfdin, PFNFDIDECRYPT pfnfdid, void *pvUser)
-         */
         FDICopy: {
+            sig: 'BOOL FDICopy(HFDI hfdi, char *pszCabinet, char *pszCabPath, int flags, '
+                + 'PFNFDINOTIFY pfnfdin, PFNFDIDECRYPT pfnfdid, void *pvUser)',
             convention: 'cdecl',
-            argBytes: 28,
             /** @param {number[]} args */
             handler: async([hfdi, cabinetName, cabinetPath, , notify, , user])=>{
                 const context = contexts.get(hfdi >>> 0);
@@ -464,10 +452,9 @@ export function createCabinetFunctions(host){
             },
         },
 
-        /** BOOL FDITruncateCabinet(HFDI hfdi, char *pszCabinetName, USHORT iFolderToDelete) */
         FDITruncateCabinet: {
+            sig: 'BOOL FDITruncateCabinet(HFDI hfdi, char *pszCabinetName, USHORT iFolderToDelete)',
             convention: 'cdecl',
-            argBytes: 12,
             handler: ()=>{
                 host.divergence?.('FDITruncateCabinet', 'a cabinet is not rewritten');
                 return 0;

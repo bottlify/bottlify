@@ -23,6 +23,7 @@ import { GL, PFD, WGL } from './constants.js';
 import { registryArguments } from './extensions.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -63,7 +64,8 @@ function machine(){
  * The export table as these tests call it: with no device behind it no call
  * waits, a swap included, so every handler answers a number.
  *
- * @typedef {Record<string, { argBytes: number, handler: (args: number[]) => number }>} Table
+ * @typedef {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number
+ *     }>} Table
  */
 
 /**
@@ -120,7 +122,7 @@ test('no export is declared twice, and every one takes a whole number of words',
     const { table } = library();
     for (const [name, entry] of Object.entries(table))
     {
-        assert.equal(entry.argBytes % 4, 0, `${name} takes a fraction of a word`);
+        assert.equal(argBytesOf(entry) % 4, 0, `${name} takes a fraction of a word`);
         assert.equal(typeof entry.handler, 'function', `${name} has no handler`);
     }
 });
@@ -131,27 +133,27 @@ test('a double-precision entry point takes twice the stack of its float twin', (
     // list says one.
     const { table } = library();
 
-    assert.equal(table.glVertex3f.argBytes, 12);
-    assert.equal(table.glVertex3d.argBytes, 24);
-    assert.equal(table.glTranslatef.argBytes, 12);
-    assert.equal(table.glTranslated.argBytes, 24);
-    assert.equal(table.glClearDepth.argBytes, 8, 'its one argument is a GLclampd');
-    assert.equal(table.glDepthRange.argBytes, 16, 'and its two are as well, so four words');
-    assert.equal(table.glOrtho.argBytes, 48);
-    assert.equal(table.glMap2d.argBytes, 56, 'the largest of them');
+    assert.equal(argBytesOf(table.glVertex3f), 12);
+    assert.equal(argBytesOf(table.glVertex3d), 24);
+    assert.equal(argBytesOf(table.glTranslatef), 12);
+    assert.equal(argBytesOf(table.glTranslated), 24);
+    assert.equal(argBytesOf(table.glClearDepth), 8, 'its one argument is a GLclampd');
+    assert.equal(argBytesOf(table.glDepthRange), 16, 'and its two are as well, so four words');
+    assert.equal(argBytesOf(table.glOrtho), 48);
+    assert.equal(argBytesOf(table.glMap2d), 56, 'the largest of them');
 });
 
 test('an argument list is the C one, not the implementation\'s', ()=>{
     const { table } = library();
 
     // glGenTextures answers with an array here and takes an out-pointer there.
-    assert.equal(table.glGenTextures.argBytes, 8);
+    assert.equal(argBytesOf(table.glGenTextures), 8);
     // The descriptor SetPixelFormat never reads is still on the stack.
-    assert.equal(table.wglSetPixelFormat.argBytes, 12);
+    assert.equal(argBytesOf(table.wglSetPixelFormat), 12);
     // Nine arguments, the last of them the pixels.
-    assert.equal(table.glTexImage2D.argBytes, 36);
-    assert.equal(table.glReadPixels.argBytes, 28);
-    assert.equal(table.wglUseFontOutlinesA.argBytes, 32);
+    assert.equal(argBytesOf(table.glTexImage2D), 36);
+    assert.equal(argBytesOf(table.glReadPixels), 28);
+    assert.equal(argBytesOf(table.wglUseFontOutlinesA), 32);
 });
 
 test('a float argument is the bits of one, not the word', ()=>{
@@ -246,7 +248,7 @@ test('an unimplemented export cleans its stack, answers zero, and is a loss each
     startDrawing(table);
 
     // Selection is a part of GL 1.1 nothing here implements.
-    assert.equal(table.glPushName.argBytes, 4);
+    assert.equal(argBytesOf(table.glPushName), 4);
     assert.equal(table.glPushName.handler([7]), 0);
     table.glPushName.handler([7]);
     table.glLoadName.handler([8]);

@@ -12,6 +12,7 @@ import {
 import { fakeMemory, fakeFpu } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** 2003-07-03T12:34:56Z, a Thursday. */
 const WALL = Date.UTC(2003, 6, 3, 12, 34, 56);
@@ -113,7 +114,7 @@ test('_wctime writes the same text wide, into a buffer of its own', ()=>{
     assert.equal(String.fromCharCode(...units), 'Thu Jul 03 12:34:56 2003\n\0');
     assert.equal(memory.text(narrow), 'Thu Jul 03 12:34:56 2003\n', 'the narrow text kept');
     assert.equal(table._wctime.handler([0]), 0);
-    assert.equal(table._wctime64.argBytes, 4);
+    assert.equal(argBytesOf(table._wctime64), 4);
 });
 
 /** WALL's fields. */
@@ -373,7 +374,7 @@ test('wcsftime writes strftime\'s text in UTF-16, counted in characters', ()=>{
     const { memory, table } = build();
     const block = putTm(memory, [9, 8, 7, 4, 2, 105, 5, 62, 0]);
     const buffer = memory.allocate(64);
-    assert.equal(table.wcsftime.argBytes, 16);
+    assert.equal(argBytesOf(table.wcsftime), 16);
     assert.equal(table.wcsftime.handler([buffer, 32, memory.putWide('%A \u3042 %H:%M'), block]),
         'Friday \u3042 07:08'.length);
     assert.equal(memory.wide(buffer), 'Friday \u3042 07:08');
@@ -406,7 +407,7 @@ test('_Gettnames copies __lc_time_data whole, and _Strftime formats with what it
 
     const block = putTm(memory, [9, 8, 15, 4, 2, 105, 5, 62, 0]);
     const buffer = memory.allocate(64);
-    assert.equal(table._Strftime.argBytes, 20);
+    assert.equal(argBytesOf(table._Strftime), 20);
     // A locale's names, written where the copy's first pointer points.
     memory.setU32(names, memory.put('Vr'));
     memory.setU32(names + 38 * 4, memory.put('vm'));

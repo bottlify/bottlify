@@ -15,6 +15,7 @@ import { buildImage, buildResources } from '../../loader/internal/resources.test
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const RT_ICON = 3;
 const RT_GROUP_ICON = 14;
@@ -200,7 +201,8 @@ test('ExtractIcon counts a library\'s icon groups and hands out the one at an in
 
     assert.equal(m.shell.ExtractIconW.handler([0, name, 1]), 0x4002);
     assert.deepEqual([...m.made[1].bgra.subarray(0, 4)], [0xff, 0, 0, 0xff]);
-    assert.deepEqual([m.shell.ExtractIconA.argBytes, m.shell.ExtractIconW.argBytes], [12, 12]);
+    assert.deepEqual([argBytesOf(m.shell.ExtractIconA), argBytesOf(m.shell.ExtractIconW)], [12,
+        12]);
 });
 
 test('an index below -1 is a resource id, and an index past the last is no icon', async()=>{
@@ -315,7 +317,7 @@ test('ExtractIconEx hands out each icon at both sizes, and counts what it handed
             'a resource id names one icon');
         assert.equal(await call.handler([m.put('C:\\work\\gone.dll', wide), 0, 0x800, 0, 1]),
             0);
-        assert.equal(call.argBytes, 20);
+        assert.equal(argBytesOf(call), 20);
     }
     assert.equal(m.shell.ExtractIconEx, m.shell.ExtractIconExA, 'the bare name is the ANSI one');
 });
@@ -334,7 +336,7 @@ test('ExtractAssociatedIconEx gives the file\'s own icon and its id, or NULL', a
     assert.equal(await m.shell.ExtractAssociatedIconExA.handler([0,
         m.put('C:\\work\\readme.txt', false), 0x900, 0x902]), 0, 'no icon of its own');
     assert.equal(m.diverged.length, 1);
-    assert.equal(m.shell.ExtractAssociatedIconExW.argBytes, 16);
+    assert.equal(argBytesOf(m.shell.ExtractAssociatedIconExW), 16);
 });
 
 test('a program\'s icon for a page is its first group\'s largest image, in RGBA', ()=>{

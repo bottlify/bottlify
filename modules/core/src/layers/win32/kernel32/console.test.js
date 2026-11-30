@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConsoleFunctions } from './console.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('FatalAppExitA shows its message, then ends the process as ExitProcess(0) does', async()=>{
     // The order is the point: a program that dies this way says why first,
@@ -26,7 +27,7 @@ test('FatalAppExitA shows its message, then ends the process as ExitProcess(0) d
             return 1;
         }),
     });
-    assert.equal(fns.FatalAppExitA.argBytes, 8);
+    assert.equal(argBytesOf(fns.FatalAppExitA), 8);
     assert.equal(await fns.FatalAppExitA.handler([0, 0x4000]), 'ended');
     assert.deepEqual(steps, ['box 0x4000', 'end 0']);
 

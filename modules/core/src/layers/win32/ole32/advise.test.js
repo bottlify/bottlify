@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdviseFunctions } from './advise.js';
 import { E_INVALIDARG, S_FALSE, S_OK, oleProcess } from './ole2.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const OLE_E_NOCONNECTION = 0x80040004 | 0;
 const ADVF_NODATA = 1;
@@ -64,7 +65,7 @@ function setup(pointerSize = 4){
 
 test('a data advise holder tells each sink of a change, with the data it asked for', async()=>{
     const { p, fns, told, sink, data, format } = setup();
-    assert.equal(fns.CreateDataAdviseHolder.argBytes, 4);
+    assert.equal(argBytesOf(fns.CreateDataAdviseHolder), 4);
     assert.equal(fns.CreateDataAdviseHolder.handler([0]), E_INVALIDARG);
     const out = p.out();
     assert.equal(fns.CreateDataAdviseHolder.handler([out]), S_OK);
@@ -143,7 +144,7 @@ test('EnumAdvise lists the connections, each sink handed out with a reference', 
 
 test('an OLE advise holder sends renames, saves and closes to every sink', async()=>{
     const { p, fns, told, sink } = setup();
-    assert.equal(fns.CreateOleAdviseHolder.argBytes, 4);
+    assert.equal(argBytesOf(fns.CreateOleAdviseHolder), 4);
     const out = p.out();
     assert.equal(fns.CreateOleAdviseHolder.handler([out]), S_OK);
     const holder = p.u32(out);

@@ -1840,15 +1840,13 @@ export function createStorageFunctions(host){
 
     const table = {
         /**
-         * HRESULT StgCreateDocfile(const OLECHAR *pwcsName, DWORD grfMode,
-         *                          DWORD reserved, IStorage **ppstgOpen)
-         *
          * A new docfile, written empty at once so the file is there the
          * moment the call returns, as it is on Windows. No name means a
          * temporary one that goes with the last release.
          */
         StgCreateDocfile: {
-            argBytes: 16,
+            sig: 'HRESULT StgCreateDocfile(const OLECHAR *pwcsName, DWORD grfMode, '
+                + 'DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, grfMode, reserved, ppstgOpen])=>{
                 const out = wholeAddress(ppstgOpen);
@@ -1908,12 +1906,9 @@ export function createStorageFunctions(host){
             },
         },
 
-        /**
-         * HRESULT StgOpenStorage(const OLECHAR *pwcsName, IStorage *pstgPriority,
-         *     DWORD grfMode, SNB snbExclude, DWORD reserved, IStorage **ppstgOpen)
-         */
         StgOpenStorage: {
-            argBytes: 24,
+            sig: 'HRESULT StgOpenStorage(const OLECHAR *pwcsName, IStorage *pstgPriority, '
+                + 'DWORD grfMode, SNB snbExclude, DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, , grfMode, , , ppstgOpen])=>{
                 const out = wholeAddress(ppstgOpen);
@@ -1963,9 +1958,8 @@ export function createStorageFunctions(host){
             },
         },
 
-        /** HRESULT StgIsStorageFile(const OLECHAR *pwcsName) */
         StgIsStorageFile: {
-            argBytes: 4,
+            sig: 'HRESULT StgIsStorageFile(const OLECHAR *pwcsName)',
             /** @param {number[]} args */
             handler: ([pwcsName])=>{
                 const path = oleName(wholeAddress(pwcsName), MAX_PATH);
@@ -1985,17 +1979,13 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT StgCreateDocfileOnILockBytes(ILockBytes *plkbyt, DWORD grfMode,
-         *                                      DWORD reserved, IStorage **ppstgOpen)
-         * HRESULT StgOpenStorageOnILockBytes(ILockBytes *plkbyt, IStorage *pstgPriority,
-         *     DWORD grfMode, SNB snbExclude, DWORD reserved, IStorage **ppstgOpen)
-         *
          * A docfile over a byte array a program implements. The array lives
          * on the program's side of the bridge, and reading it whole through
          * its vtable has not been needed by anything yet.
          */
         StgCreateDocfileOnILockBytes: {
-            argBytes: 16,
+            sig: 'HRESULT StgCreateDocfileOnILockBytes(ILockBytes *plkbyt, DWORD grfMode, '
+                + 'DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([plkbyt, grfMode, , out])=>{
                 const lockBytes = lockBytesAt(wholeAddress(plkbyt));
@@ -2019,7 +2009,8 @@ export function createStorageFunctions(host){
             },
         },
         StgOpenStorageOnILockBytes: {
-            argBytes: 24,
+            sig: 'HRESULT StgOpenStorageOnILockBytes(ILockBytes *plkbyt, IStorage *pstgPriority, '
+                + 'DWORD grfMode, SNB snbExclude, DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([plkbyt, , grfMode, , , out])=>{
                 const lockBytes = lockBytesAt(wholeAddress(plkbyt));
@@ -2048,9 +2039,8 @@ export function createStorageFunctions(host){
             },
         },
 
-        /** HRESULT StgIsStorageILockBytes(ILockBytes *plkbyt) */
         StgIsStorageILockBytes: {
-            argBytes: 4,
+            sig: 'HRESULT StgIsStorageILockBytes(ILockBytes *plkbyt)',
             /** @param {number[]} args */
             handler: ([plkbyt])=>{
                 const lockBytes = lockBytesAt(wholeAddress(plkbyt));
@@ -2065,15 +2055,13 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT CreateILockBytesOnHGlobal(HGLOBAL hGlobal, BOOL fDeleteOnRelease,
-         *                                   ILockBytes **pplkbyt)
-         *
          * A byte array over a block of the process heap, as a memory stream
          * is: the program's block, grown as written past, freed with the last
          * holder when asked.
          */
         CreateILockBytesOnHGlobal: {
-            argBytes: 12,
+            sig: 'HRESULT CreateILockBytesOnHGlobal(HGLOBAL hGlobal, BOOL fDeleteOnRelease, '
+                + 'ILockBytes **pplkbyt)',
             /** @param {number[]} args */
             handler: ([hGlobal, fDeleteOnRelease, pplkbyt])=>{
                 const out = wholeAddress(pplkbyt);
@@ -2097,9 +2085,8 @@ export function createStorageFunctions(host){
             },
         },
 
-        /** HRESULT GetHGlobalFromILockBytes(ILockBytes *plkbyt, HGLOBAL *phglobal) */
         GetHGlobalFromILockBytes: {
-            argBytes: 8,
+            sig: 'HRESULT GetHGlobalFromILockBytes(ILockBytes *plkbyt, HGLOBAL *phglobal)',
             /** @param {number[]} args */
             handler: ([plkbyt, phglobal])=>{
                 const lockBytes = lockBytesAt(wholeAddress(plkbyt));
@@ -2113,16 +2100,14 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT CreateStreamOnHGlobal(HGLOBAL hGlobal, BOOL fDeleteOnRelease, LPSTREAM *ppstm)
-         *
          * A stream over a block of the process heap. The block is the
          * program's -- GlobalLock on the handle sees what the stream wrote --
          * so a write past its end moves it the way GlobalReAlloc would, and
          * GetHGlobalFromStream hands back wherever it is now.
          */
-        /** HRESULT CreateStreamOnHGlobal(HGLOBAL hGlobal, BOOL fDeleteOnRelease, LPSTREAM *ppstm) */
         CreateStreamOnHGlobal: {
-            argBytes: 12,
+            sig: 'HRESULT CreateStreamOnHGlobal(HGLOBAL hGlobal, BOOL fDeleteOnRelease, '
+                + 'LPSTREAM *ppstm)',
             /** @param {number[]} args */
             handler: ([hGlobal, fDeleteOnRelease, ppstm])=>{
                 const out = wholeAddress(ppstm);
@@ -2136,9 +2121,8 @@ export function createStorageFunctions(host){
             },
         },
 
-        /** HRESULT GetHGlobalFromStream(IStream *pstm, HGLOBAL *phglobal) */
         GetHGlobalFromStream: {
-            argBytes: 8,
+            sig: 'HRESULT GetHGlobalFromStream(IStream *pstm, HGLOBAL *phglobal)',
             /** @param {number[]} args */
             handler: ([pstm, phglobal])=>{
                 const out = wholeAddress(phglobal);
@@ -2159,14 +2143,11 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT WriteClassStm(IStream *pStm, REFCLSID rclsid)
-         * HRESULT ReadClassStm(IStream *pStm, CLSID *pclsid)
-         *
          * A CLSID at the stream's position, which is how an object's class
          * precedes its data in a stream OleSaveToStream wrote.
          */
         WriteClassStm: {
-            argBytes: 8,
+            sig: 'HRESULT WriteClassStm(IStream *pStm, REFCLSID rclsid)',
             /** @param {number[]} args */
             handler: ([pStm, rclsid])=>{
                 if (wholeAddress(pStm) === 0 || rclsid === 0)
@@ -2182,7 +2163,7 @@ export function createStorageFunctions(host){
             },
         },
         ReadClassStm: {
-            argBytes: 8,
+            sig: 'HRESULT ReadClassStm(IStream *pStm, CLSID *pclsid)',
             /** @param {number[]} args */
             handler: ([pStm, pclsid])=>{
                 if (wholeAddress(pStm) === 0 || wholeAddress(pclsid) === 0)
@@ -2203,14 +2184,9 @@ export function createStorageFunctions(host){
             },
         },
 
-        /**
-         * HRESULT WriteClassStg(IStorage *pStg, REFCLSID rclsid)
-         * HRESULT ReadClassStg(IStorage *pStg, CLSID *pclsid)
-         *
-         * The storage's class, which is SetClass and Stat under other names.
-         */
+        /** The storage's class, which is SetClass and Stat under other names. */
         WriteClassStg: {
-            argBytes: 8,
+            sig: 'HRESULT WriteClassStg(IStorage *pStg, REFCLSID rclsid)',
             /** @param {number[]} args */
             handler: ([pStg, rclsid])=>{
                 /** @type {StorageState | null} */
@@ -2228,7 +2204,7 @@ export function createStorageFunctions(host){
             },
         },
         ReadClassStg: {
-            argBytes: 8,
+            sig: 'HRESULT ReadClassStg(IStorage *pStg, CLSID *pclsid)',
             /** @param {number[]} args */
             handler: ([pStg, pclsid])=>{
                 /** @type {StorageState | null} */
@@ -2243,14 +2219,12 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT OleSaveToStream(IPersistStream *pPStm, IStream *pStm)
-         *
          * The object's class, then whatever the object writes: GetClassID,
          * WriteClassStm, Save with fClearDirty. Both calls into the object go
          * back across the bridge, because the object is the program's.
          */
         OleSaveToStream: {
-            argBytes: 8,
+            sig: 'HRESULT OleSaveToStream(IPersistStream *pPStm, IStream *pStm)',
             /** @param {number[]} args */
             handler: ([pPStm, pStm])=>{
                 const object = wholeAddress(pPStm);
@@ -2287,15 +2261,13 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT OleLoadFromStream(IStream *pStm, REFIID iidInterface, void **ppvObj)
-         *
          * ReadClassStm, then the class's object, then its Load. Only a class
          * this build registers can be made, and none of those persists
          * itself, so the honest answers are "not registered" for a program's
          * own class and "no such interface" for one of ours.
          */
         OleLoadFromStream: {
-            argBytes: 12,
+            sig: 'HRESULT OleLoadFromStream(IStream *pStm, REFIID iidInterface, void **ppvObj)',
             /** @param {number[]} args */
             handler: ([pStm, iidInterface, ppvObj])=>{
                 const out = wholeAddress(ppvObj);
@@ -2340,16 +2312,14 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT StgCreateStorageEx(const WCHAR *pwcsName, DWORD grfMode, DWORD stgfmt,
-         *     DWORD grfAttrs, STGOPTIONS *pStgOptions, PSECURITY_DESCRIPTOR,
-         *     REFIID riid, void **ppObjectOpen)
-         *
          * StgCreateDocfile's docfile, in its two formats' names, as an
          * IStorage. Asked for 4096-byte sectors it is written in 512 all the
          * same, which a program reading it back through ole32 cannot tell.
          */
         StgCreateStorageEx: {
-            argBytes: 32,
+            sig: 'HRESULT StgCreateStorageEx(const WCHAR *pwcsName, DWORD grfMode, DWORD stgfmt, '
+                + 'DWORD grfAttrs, STGOPTIONS *pStgOptions, PSECURITY_DESCRIPTOR, REFIID riid, '
+                + 'void **ppObjectOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, grfMode, stgfmt, , options, , riid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -2376,10 +2346,6 @@ export function createStorageFunctions(host){
         },
 
         /**
-         * HRESULT StgOpenStorageEx(const WCHAR *pwcsName, DWORD grfMode, DWORD stgfmt,
-         *     DWORD grfAttrs, STGOPTIONS *pStgOptions, PSECURITY_DESCRIPTOR,
-         *     REFIID riid, void **ppObjectOpen)
-         *
          * StgOpenStorage's docfile as an IStorage, asked for as a compound
          * file or as whatever the file is -- and a file here is a compound
          * file or nothing a storage opens, so STGFMT_ANY is the same. A
@@ -2387,7 +2353,9 @@ export function createStorageFunctions(host){
          * is a format this layer does not have.
          */
         StgOpenStorageEx: {
-            argBytes: 32,
+            sig: 'HRESULT StgOpenStorageEx(const WCHAR *pwcsName, DWORD grfMode, DWORD stgfmt, '
+                + 'DWORD grfAttrs, STGOPTIONS *pStgOptions, PSECURITY_DESCRIPTOR, REFIID riid, '
+                + 'void **ppObjectOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, grfMode, stgfmt, , , , riid, out])=>{
                 if (wholeAddress(out) === 0)

@@ -227,7 +227,8 @@ export function planSiteHook(entry, image, reads){
  * @param {HookEntry} entry
  * @param {LoadedImage} image
  * @param {number} slotValue  What is currently at `slot.rva + base`.
- * @returns {{ ok: true, slotAddress: number, targetAddress: number, argBytes: number }
+ * @returns {{ ok: true, slotAddress: number, targetAddress: number, argBytes?: number, sig?:
+ *     string }
  *         | { ok: false, reason: string }}
  */
 export function planHook(entry, image, slotValue){

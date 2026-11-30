@@ -730,9 +730,6 @@ export function createProcessPolicyFunctions(host){
      */
     const jobNatives = {
         /**
-         * NTSTATUS NtCancelSynchronousIoFile(HANDLE ThreadHandle,
-         *   PIO_STATUS_BLOCK IoRequestToCancel, PIO_STATUS_BLOCK IoStatusBlock)
-         *
          * CancelSynchronousIo's, native: the thread's synchronous I/O - the one
          * whose block is named, or any - ends cancelled; STATUS_NOT_FOUND when
          * there was none. The answer is written in the block, which is probed
@@ -740,7 +737,8 @@ export function createProcessPolicyFunctions(host){
          * STATUS_ACCESS_VIOLATION (ntdll's wrapper answers the fault so).
          */
         NtCancelSynchronousIoFile: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtCancelSynchronousIoFile(HANDLE ThreadHandle, '
+                + 'PIO_STATUS_BLOCK IoRequestToCancel, PIO_STATUS_BLOCK IoStatusBlock)',
             /** @param {number[]} args */
             handler: ([handle, request, block])=>{
                 const thread = host.threadOf(handle);
@@ -768,13 +766,11 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * NTSTATUS NtCreateJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)
-         *
          * CreateJobObject's job, named by a path in the object namespace: a
          * name held already collides, or with OBJ_OPENIF is opened.
          */
         NtCreateJobObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtCreateJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
                 if (wholeAddress(out) === 0)
@@ -811,9 +807,8 @@ export function createProcessPolicyFunctions(host){
                 return made.reused ? STATUS.OBJECT_NAME_EXISTS : STATUS.SUCCESS;
             },
         },
-        /** NTSTATUS NtOpenJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES) */
         NtOpenJobObject: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtOpenJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
                 if (wholeAddress(out) === 0)
@@ -875,7 +870,7 @@ export function createProcessPolicyFunctions(host){
      * registers become the thread's (`debug-registers.js`).
      */
     const ntContinue = {
-        argBytes: 8,
+        sig: 'NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)',
         /** @param {number[]} args */
         handler: ([context])=>{
             const at = wholeAddress(context);
@@ -922,10 +917,10 @@ export function createProcessPolicyFunctions(host){
     const processInformation = new Map();
 
     return {
-        /** VOID RtlCaptureContext(PCONTEXT ContextRecord) -- a 64-bit process has its own. */
+        /** A 64-bit process has its own. */
         ...wide ? {} : {
             RtlCaptureContext: {
-                argBytes: 4,
+                sig: 'VOID RtlCaptureContext(PCONTEXT ContextRecord)',
                 /** @param {number[]} args */
                 handler: ([out])=>{
                     captureContext(wholeAddress(out));
@@ -936,14 +931,12 @@ export function createProcessPolicyFunctions(host){
             },
 
             /**
-             * WORD RtlCaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture,
-             *     PVOID *BackTrace, PDWORD BackTraceHash)
-             *
              * The count captured; the hash, where asked, is the sum of the
              * addresses, which is what makes two equal traces hash alike.
              */
             RtlCaptureStackBackTrace: {
-                argBytes: 16,
+                sig: 'WORD RtlCaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture, '
+                    + 'PVOID *BackTrace, PDWORD BackTraceHash)',
                 /** @param {number[]} args */
                 handler: ([skip, wanted, out, hash])=>{
                     if (wholeAddress(out) === 0)
@@ -965,39 +958,37 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /** HANDLE CreateJobObjectA/W(LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR lpName) */
         CreateJobObjectA: {
-            argBytes: 8,
+            sig: 'HANDLE CreateJobObjectA/W(LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR lpName)',
             /** @param {number[]} args */
             handler: ([, name])=>createJob(name, false),
         },
         CreateJobObjectW: {
-            argBytes: 8,
+            sig: 'HANDLE CreateJobObjectA/W(LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR lpName)',
             /** @param {number[]} args */
             handler: ([, name])=>createJob(name, true),
             natives: jobNatives,
         },
 
-        /** HANDLE OpenJobObjectA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR/LPCWSTR) */
         OpenJobObjectA: {
-            argBytes: 12,
+            sig: 'HANDLE OpenJobObjectA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'LPCSTR/LPCWSTR)',
             /** @param {number[]} args */
             handler: ([, , name])=>openJob(name, false),
         },
         OpenJobObjectW: {
-            argBytes: 12,
+            sig: 'HANDLE OpenJobObjectA/W(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'LPCSTR/LPCWSTR)',
             /** @param {number[]} args */
             handler: ([, , name])=>openJob(name, true),
         },
 
         /**
-         * BOOL AssignProcessToJobObject(HANDLE hJob, HANDLE hProcess)
-         *
          * A process may be in several jobs, as from Windows 8. A job that
          * was terminated takes no more (ERROR_ACCESS_DENIED).
          */
         AssignProcessToJobObject: {
-            argBytes: 8,
+            sig: 'BOOL AssignProcessToJobObject(HANDLE hJob, HANDLE hProcess)',
             /** @param {number[]} args */
             handler: ([handle, processHandle])=>{
                 const job = jobOf(handle);
@@ -1018,13 +1009,9 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /**
-         * BOOL IsProcessInJob(HANDLE ProcessHandle, HANDLE JobHandle, PBOOL Result)
-         *
-         * No job asks whether the process is in any.
-         */
+        /** No job asks whether the process is in any. */
         IsProcessInJob: {
-            argBytes: 12,
+            sig: 'BOOL IsProcessInJob(HANDLE ProcessHandle, HANDLE JobHandle, PBOOL Result)',
             /** @param {number[]} args */
             handler: ([processHandle, handle, out])=>{
                 const process = processOf(processHandle);
@@ -1052,16 +1039,14 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL SetInformationJobObject(HANDLE hJob, JOBOBJECTINFOCLASS,
-         *     LPVOID lpJobObjectInformation, DWORD cbJobObjectInformationLength)
-         *
          * The limits are kept and read back; of them only
          * JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE is kept to, there being one
          * address space and no processor time to ration. A completion port
          * associated hears the job's messages (`associatePort`).
          */
         SetInformationJobObject: {
-            argBytes: 16,
+            sig: 'BOOL SetInformationJobObject(HANDLE hJob, JOBOBJECTINFOCLASS, '
+                + 'LPVOID lpJobObjectInformation, DWORD cbJobObjectInformationLength)',
             /** @param {number[]} args */
             handler: ([handle, type, from, length])=>{
                 const job = jobOf(handle);
@@ -1088,15 +1073,13 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL QueryInformationJobObject(HANDLE hJob, JOBOBJECTINFOCLASS,
-         *     LPVOID, DWORD cbLength, LPDWORD lpReturnLength)
-         *
          * NULL is the job of the calling process. The accounting classes
          * count the processes the job holds and nothing they spent; the id
          * list fills what fits and says ERROR_MORE_DATA past that.
          */
         QueryInformationJobObject: {
-            argBytes: 20,
+            sig: 'BOOL QueryInformationJobObject(HANDLE hJob, JOBOBJECTINFOCLASS, LPVOID, '
+                + 'DWORD cbLength, LPDWORD lpReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, type, to, length, returned])=>{
                 const job = (handle >>> 0) === 0 ? jobsHolding(SELF)[0] ?? null : jobOf(handle);
@@ -1158,15 +1141,13 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL TerminateJobObject(HANDLE hJob, UINT uExitCode)
-         *
          * Every process the job holds that still runs is ended with the code,
          * as TerminateProcess ends it, and the job is signalled for good. This
          * process, if the job holds it, is ended last: the call does not
          * return to it.
          */
         TerminateJobObject: {
-            argBytes: 8,
+            sig: 'BOOL TerminateJobObject(HANDLE hJob, UINT uExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
                 const job = jobOf(handle);
@@ -1190,16 +1171,13 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL GetProcessMitigationPolicy(HANDLE hProcess,
-         *     PROCESS_MITIGATION_POLICY MitigationPolicy, PVOID lpBuffer, SIZE_T dwLength)
-         *
          * What this process set, zero where it set nothing; DEP is on, as
          * on a Windows 10 that opts every process in. The buffer must be the
          * policy's size exactly.
          */
         GetProcessMitigationPolicy: {
-            argBytes: 16,
-            sizes: [3],
+            sig: 'BOOL GetProcessMitigationPolicy(HANDLE hProcess, '
+                + 'PROCESS_MITIGATION_POLICY MitigationPolicy, PVOID lpBuffer, SIZE_T dwLength)',
             /** @param {number[]} args */
             handler: ([process, policy, to, length])=>{
                 if (!processOf(process))
@@ -1225,15 +1203,12 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL SetProcessMitigationPolicy(PROCESS_MITIGATION_POLICY, PVOID, SIZE_T)
-         *
          * Kept, for this process, and read back; a policy turned on stays on,
          * as Windows will not lift one, and ASLR's flags are Windows' to set
          * at load time, not the process's (ERROR_INVALID_PARAMETER).
          */
         SetProcessMitigationPolicy: {
-            argBytes: 12,
-            sizes: [2],
+            sig: 'BOOL SetProcessMitigationPolicy(PROCESS_MITIGATION_POLICY, PVOID, SIZE_T)',
             /** @param {number[]} args */
             handler: ([policy, from, length])=>{
                 const which = wholeAddress(policy);
@@ -1256,13 +1231,11 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL SetProcessDEPPolicy(DWORD dwFlags)
-         *
          * DEP once set is permanent: turning it off after is refused, as is a
          * flag beyond the two (ERROR_INVALID_PARAMETER).
          */
         SetProcessDEPPolicy: {
-            argBytes: 4,
+            sig: 'BOOL SetProcessDEPPolicy(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 const asked = flags >>> 0;
@@ -1283,19 +1256,16 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * DEP_SYSTEM_POLICY_TYPE GetSystemDEPPolicy(void)
-         *
          * OptOut: every process starts with DEP on (its flags above) and may
          * turn it off for itself, which is what SetProcessDEPPolicy allows.
          */
         GetSystemDEPPolicy: {
-            argBytes: 0,
+            sig: 'DEP_SYSTEM_POLICY_TYPE GetSystemDEPPolicy(void)',
             handler: ()=>DEP_POLICY_OPT_OUT,
         },
 
-        /** BOOL GetProcessDEPPolicy(HANDLE hProcess, LPDWORD lpFlags, PBOOL lpPermanent) */
         GetProcessDEPPolicy: {
-            argBytes: 12,
+            sig: 'BOOL GetProcessDEPPolicy(HANDLE hProcess, LPDWORD lpFlags, PBOOL lpPermanent)',
             /** @param {number[]} args */
             handler: ([process, flags, permanent])=>{
                 if (!processOf(process))
@@ -1315,15 +1285,13 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL SetProcessInformation(HANDLE hProcess, PROCESS_INFORMATION_CLASS,
-         *     LPVOID, DWORD)
-         *
          * Accepted for the classes Windows sets, at their sizes: a memory
          * priority or a power throttling state changes nothing that can be
          * seen here.
          */
         SetProcessInformation: {
-            argBytes: 16,
+            sig: 'BOOL SetProcessInformation(HANDLE hProcess, PROCESS_INFORMATION_CLASS, LPVOID, '
+                + 'DWORD)',
             /** @param {number[]} args */
             handler: ([process, type, from, length])=>{
                 if (!processOf(process))
@@ -1342,16 +1310,14 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL GetProcessInformation(HANDLE hProcess, PROCESS_INFORMATION_CLASS,
-         *     LPVOID, DWORD)
-         *
          * What SetProcessInformation was given for the class, or Windows'
          * default: a normal memory priority (MEMORY_PRIORITY_NORMAL, 5), and
          * version 1 of a power throttling state that controls nothing; zeroes
          * for the rest. The size must be the class's.
          */
         GetProcessInformation: {
-            argBytes: 16,
+            sig: 'BOOL GetProcessInformation(HANDLE hProcess, PROCESS_INFORMATION_CLASS, LPVOID, '
+                + 'DWORD)',
             /** @param {number[]} args */
             handler: ([process, type, into, length])=>{
                 if (!processOf(process))
@@ -1381,9 +1347,9 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /** BOOL SetThreadInformation(HANDLE hThread, THREAD_INFORMATION_CLASS, LPVOID, DWORD) */
         SetThreadInformation: {
-            argBytes: 16,
+            sig: 'BOOL SetThreadInformation(HANDLE hThread, THREAD_INFORMATION_CLASS, LPVOID, '
+                + 'DWORD)',
             /** @param {number[]} args */
             handler: ([thread, type, from, length])=>{
                 if (!host.threadOf(thread))
@@ -1397,13 +1363,11 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL QueryThreadCycleTime(HANDLE ThreadHandle, PULONG64 CycleTime)
-         *
          * The thread's processor time at the processor's rate: the cycles a
          * time-stamp counter read across its turns would have counted.
          */
         QueryThreadCycleTime: {
-            argBytes: 8,
+            sig: 'BOOL QueryThreadCycleTime(HANDLE ThreadHandle, PULONG64 CycleTime)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const thread = host.threadOf(handle);
@@ -1417,13 +1381,11 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL QueryProcessCycleTime(HANDLE ProcessHandle, PULONG64 CycleTime)
-         *
          * This process's, its threads' together; a child's is its own
          * scheduler's and not known here, so zero.
          */
         QueryProcessCycleTime: {
-            argBytes: 8,
+            sig: 'BOOL QueryProcessCycleTime(HANDLE ProcessHandle, PULONG64 CycleTime)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const process = processOf(handle);
@@ -1437,9 +1399,9 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /** BOOL GetProcessHandleCount(HANDLE hProcess, PDWORD pdwHandleCount): this process's. */
+        /** This process's. */
         GetProcessHandleCount: {
-            argBytes: 8,
+            sig: 'BOOL GetProcessHandleCount(HANDLE hProcess, PDWORD pdwHandleCount)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 if ((handle >>> 0) !== CURRENT_PROCESS)
@@ -1456,8 +1418,6 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL CancelSynchronousIo(HANDLE hThread)
-         *
          * The synchronous I/O the thread waits in ends cancelled, its call
          * failing ERROR_OPERATION_ABORTED, and the last error is left alone.
          * A file's reads and writes have finished by the time their calls
@@ -1466,7 +1426,7 @@ export function createProcessPolicyFunctions(host){
          * (ERROR_NOT_FOUND).
          */
         CancelSynchronousIo: {
-            argBytes: 4,
+            sig: 'BOOL CancelSynchronousIo(HANDLE hThread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const thread = host.threadOf(handle);
@@ -1479,8 +1439,6 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL CheckRemoteDebuggerPresent(HANDLE hProcess, PBOOL pbDebuggerPresent)
-         *
          * Whether a debugger debugs the process: a child this process started
          * with DEBUG_PROCESS or DEBUG_ONLY_THIS_PROCESS is debugged by it, and
          * this process is when its parent started it so (`debug-events.js`).
@@ -1489,7 +1447,7 @@ export function createProcessPolicyFunctions(host){
          * handle. The last error is left alone on success.
          */
         CheckRemoteDebuggerPresent: {
-            argBytes: 8,
+            sig: 'BOOL CheckRemoteDebuggerPresent(HANDLE hProcess, PBOOL pbDebuggerPresent)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 if ((handle >>> 0) === 0 || wholeAddress(out) === 0)
@@ -1507,9 +1465,8 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /** HANDLE PowerCreateRequest(PREASON_CONTEXT Context) */
         PowerCreateRequest: {
-            argBytes: 4,
+            sig: 'HANDLE PowerCreateRequest(PREASON_CONTEXT Context)',
             /** @param {number[]} args */
             handler: ([context])=>(wholeAddress(context) === 0 ? fail(ERROR_INVALID_PARAMETER)
                 : kernel.handles.open('power-request', { kind: 'power-request', types: 0 })),
@@ -1517,12 +1474,10 @@ export function createProcessPolicyFunctions(host){
 
         /**
          * BOOL PowerSetRequest(HANDLE PowerRequest, POWER_REQUEST_TYPE RequestType) and
-         * BOOL PowerClearRequest(HANDLE, POWER_REQUEST_TYPE)
-         *
          * Kept on the request; nothing here sleeps or blanks a display.
          */
         PowerSetRequest: {
-            argBytes: 8,
+            sig: 'BOOL PowerSetRequest(HANDLE PowerRequest, POWER_REQUEST_TYPE RequestType)',
             /** @param {number[]} args */
             handler: ([handle, type])=>{
                 const request = host.objectOf(handle >>> 0, 'power-request');
@@ -1539,7 +1494,7 @@ export function createProcessPolicyFunctions(host){
             },
         },
         PowerClearRequest: {
-            argBytes: 8,
+            sig: 'BOOL PowerClearRequest(HANDLE, POWER_REQUEST_TYPE)',
             /** @param {number[]} args */
             handler: ([handle, type])=>{
                 const request = host.objectOf(handle >>> 0, 'power-request');
@@ -1557,15 +1512,13 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * HANDLE CreateMemoryResourceNotification(
-         *     MEMORY_RESOURCE_NOTIFICATION_TYPE NotificationType)
-         *
          * An event a wait can name: the low-memory one never signalled, the
          * high-memory one signalled -- the tab's memory is held within its
          * zones, so the system is never short of it on the program's behalf.
          */
         CreateMemoryResourceNotification: {
-            argBytes: 4,
+            sig: 'HANDLE CreateMemoryRes'
+                + 'ourceNotification( MEMORY_RESOURCE_NOTIFICATION_TYPE NotificationType)',
             /** @param {number[]} args */
             handler: ([type])=>{
                 const kind = type >>> 0;
@@ -1580,9 +1533,8 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /** BOOL QueryMemoryResourceNotification(HANDLE, PBOOL ResourceState) */
         QueryMemoryResourceNotification: {
-            argBytes: 8,
+            sig: 'BOOL QueryMemoryResourceNotification(HANDLE, PBOOL ResourceState)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const event = host.objectOf(handle >>> 0, 'event');
@@ -1605,7 +1557,7 @@ export function createProcessPolicyFunctions(host){
          * machine's, ERROR_INVALID_PARAMETER.
          */
         GetNumaNodeProcessorMask: {
-            argBytes: 8,
+            sig: 'BOOL GetNumaNodeProcessorMask(UCHAR Node, PULONGLONG ProcessorMask)',
             /** @param {number[]} args */
             handler: ([node, out])=>{
                 if ((node & 0xff) !== 0 || wholeAddress(out) === 0)
@@ -1622,7 +1574,7 @@ export function createProcessPolicyFunctions(host){
          * the same mask in group 0, the GROUP_AFFINITY's mask a pointer wide.
          */
         GetNumaNodeProcessorMaskEx: {
-            argBytes: 8,
+            sig: 'BOOL GetNumaNodeProcessorMaskEx(USHORT Node, PGROUP_AFFINITY ProcessorMask)',
             /** @param {number[]} args */
             handler: ([node, out])=>{
                 if ((node & 0xffff) !== 0 || wholeAddress(out) === 0)
@@ -1637,12 +1589,12 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL GetNumaProcessorNode(UCHAR Processor, PUCHAR NodeNumber): node 0
+         * Node 0
          * for a processor the machine has; for another, 0xff and
          * ERROR_INVALID_PARAMETER.
          */
         GetNumaProcessorNode: {
-            argBytes: 8,
+            sig: 'BOOL GetNumaProcessorNode(UCHAR Processor, PUCHAR NodeNumber)',
             /** @param {number[]} args */
             handler: ([processor, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1661,7 +1613,7 @@ export function createProcessPolicyFunctions(host){
          * of them in group 0; 0xffff for one the machine does not have.
          */
         GetNumaProcessorNodeEx: {
-            argBytes: 8,
+            sig: 'BOOL GetNumaProcessorNodeEx(PPROCESSOR_NUMBER Processor, PUSHORT NodeNumber)',
             /** @param {number[]} args */
             handler: ([processor, out])=>{
                 if (wholeAddress(processor) === 0 || wholeAddress(out) === 0)
@@ -1678,11 +1630,11 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL GetNumaHighestNodeNumber(PULONG HighestNodeNumber): one node, the
+         * One node, the
          * processors' (`GetLogicalProcessorInformation` reports the same).
          */
         GetNumaHighestNodeNumber: {
-            argBytes: 4,
+            sig: 'BOOL GetNumaHighestNodeNumber(PULONG HighestNodeNumber)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -1694,9 +1646,9 @@ export function createProcessPolicyFunctions(host){
             },
         },
 
-        /** BOOL GetFirmwareType(PFIRMWARE_TYPE FirmwareType): a Windows 10 machine's UEFI. */
+        /** A Windows 10 machine's UEFI. */
         GetFirmwareType: {
-            argBytes: 4,
+            sig: 'BOOL GetFirmwareType(PFIRMWARE_TYPE FirmwareType)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -1709,15 +1661,13 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * VOID FlushProcessWriteBuffers(void)
-         *
          * Returns once every other processor has passed a barrier: each
          * executor running guest code when it is called has since ended a
          * run of it, so its stores before are seen here and its loads after
          * see the caller's (`kernel.flushProcessWrites`).
          */
         FlushProcessWriteBuffers: {
-            argBytes: 0,
+            sig: 'VOID FlushProcessWriteBuffers(void)',
             handler: ()=>{
                 const flushed = kernel.flushProcessWrites();
                 return flushed === true ? 0 : flushed.then(()=>0);
@@ -1725,43 +1675,37 @@ export function createProcessPolicyFunctions(host){
         },
 
         /**
-         * BOOL SetSystemPowerState(BOOL fSuspend, BOOL fForce)
-         *
          * The caller does not hold SeShutdownPrivilege enabled, which a
          * process has to enable before it may suspend the machine.
          */
         SetSystemPowerState: {
-            argBytes: 8,
+            sig: 'BOOL SetSystemPowerState(BOOL fSuspend, BOOL fForce)',
             handler: ()=>fail(ERROR_PRIVILEGE_NOT_HELD),
         },
 
         /**
          * HRESULT WerRegisterRuntimeExceptionModule(PCWSTR, PVOID) and
-         * HRESULT WerUnregisterRuntimeExceptionModule(PCWSTR, PVOID)
-         *
          * S_OK: there is no error reporting service to hand a crash to, and
          * a module registered with it is never asked anything.
          */
         WerRegisterRuntimeExceptionModule: {
-            argBytes: 8,
+            sig: 'HRESULT WerRegisterRuntimeExceptionModule(PCWSTR, PVOID)',
             handler: ()=>0,
         },
         WerUnregisterRuntimeExceptionModule: {
-            argBytes: 8,
+            sig: 'HRESULT WerUnregisterRuntimeExceptionModule(PCWSTR, PVOID)',
             handler: ()=>0,
         },
 
         /**
          * HRESULT WerSetFlags(DWORD dwFlags) and
-         * HRESULT WerGetFlags(HANDLE hProcess, PDWORD pdwFlags)
-         *
          * The process's error reporting flags (WER_FAULT_REPORTING_*), kept and
          * answered back; nothing reads them, as no reporting service runs. Another
          * process's are not this one's to read: E_INVALIDARG, as for a handle that
          * names no process.
          */
         WerSetFlags: {
-            argBytes: 4,
+            sig: 'HRESULT WerSetFlags(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
                 werFlags = flags >>> 0;
@@ -1769,7 +1713,7 @@ export function createProcessPolicyFunctions(host){
             },
         },
         WerGetFlags: {
-            argBytes: 8,
+            sig: 'HRESULT WerGetFlags(HANDLE hProcess, PDWORD pdwFlags)',
             /** @param {number[]} args */
             handler: ([process, out])=>{
                 if (processOf(process) !== SELF || wholeAddress(out) === 0)
@@ -1785,13 +1729,20 @@ export function createProcessPolicyFunctions(host){
          * HRESULT WerRegisterFile(PCWSTR, WER_REGISTER_FILE_TYPE, DWORD),
          * HRESULT WerUnregisterFile(PCWSTR),
          * HRESULT WerRegisterMemoryBlock(PVOID, DWORD) and
-         * HRESULT WerUnregisterMemoryBlock(PVOID)
-         *
          * S_OK: what a report would carry is accepted, and no report is ever made.
          */
-        WerRegisterFile: { argBytes: 12, handler: ()=>0 },
-        WerUnregisterFile: { argBytes: 4, handler: ()=>0 },
-        WerRegisterMemoryBlock: { argBytes: 8, handler: ()=>0 },
-        WerUnregisterMemoryBlock: { argBytes: 4, handler: ()=>0 },
+        WerRegisterFile: {
+            sig: 'HRESULT WerRegisterFile(PCWSTR, WER_REGISTER_FILE_TYPE, DWORD)',
+            handler: ()=>0,
+        },
+        WerUnregisterFile: { sig: 'HRESULT WerUnregisterFile(PCWSTR)', handler: ()=>0 },
+        WerRegisterMemoryBlock: {
+            sig: 'HRESULT WerRegisterMemoryBlock(PVOID, DWORD)',
+            handler: ()=>0,
+        },
+        WerUnregisterMemoryBlock: {
+            sig: 'HRESULT WerUnregisterMemoryBlock(PVOID)',
+            handler: ()=>0,
+        },
     };
 }

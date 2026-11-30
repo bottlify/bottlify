@@ -4048,7 +4048,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         readDwords: dwordList,
         readFloats: floatList,
         pointerSize,
-        writePointer: (/** @type {number} */ address, /** @type {number} */ value)=>guest.setPtr(address, value),
+        writePointer: (/** @type {number} */ address,
+            /** @type {number} */ value)=>guest.setPtr(address, value),
         privateDataMethods, readInitialData, readTexture2DDesc,
         readStreamOutput,
         readTexture1DDesc: address=>fields.readStruct(address, D3D10_TEXTURE1D_DESC),
@@ -4923,28 +4924,21 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
     /** d3d10.dll's exports, which d3d10_1.dll forwards but for its own two creates. */
     const d3d10Exports = {
-        /**
-         * HRESULT D3D10CreateDevice(IDXGIAdapter*, D3D10_DRIVER_TYPE, HMODULE, UINT,
-         *                           UINT SDKVersion, ID3D10Device**)
-         */
         D3D10CreateDevice: {
-            argBytes: 24,
+            sig: 'HRESULT D3D10CreateDevice(IDXGIAdapter*, D3D10_DRIVER_TYPE, HMODULE, UINT, '
+                + 'UINT SDKVersion, ID3D10Device**)',
             /** @param {number[]} args */
             handler: args=>createDeviceEntry(args, false),
         },
-        /**
-         * HRESULT D3D10CreateDeviceAndSwapChain(IDXGIAdapter*, D3D10_DRIVER_TYPE,
-         *     HMODULE, UINT, UINT SDKVersion, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
-         *     ID3D10Device**)
-         */
         D3D10CreateDeviceAndSwapChain: {
-            argBytes: 32,
+            sig: 'HRESULT D3D10CreateDeviceAndSwapChain(IDXGIAdapter*, D3D10_DRIVER_TYPE, '
+                + 'HMODULE, UINT, UINT SDKVersion, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**, '
+                + 'ID3D10Device**)',
             /** @param {number[]} args */
             handler: args=>createDeviceEntry(args, true),
         },
-        /** HRESULT D3D10CreateBlob(SIZE_T, ID3D10Blob**) */
         D3D10CreateBlob: {
-            argBytes: 8,
+            sig: 'HRESULT D3D10CreateBlob(SIZE_T, ID3D10Blob**)',
             /** @param {number[]} args */
             handler: ([size, out])=>{
                 if ((out >>> 0) === 0)
@@ -4956,18 +4950,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     : blobInto(out, new Uint8Array(size >>> 0), E_OUTOFMEMORY);
             },
         },
-        /** HRESULT D3D10GetInputSignatureBlob(const void*, SIZE_T, ID3D10Blob**) */
         D3D10GetInputSignatureBlob: signatureEntry(['ISGN']),
-        /** HRESULT D3D10GetOutputSignatureBlob(const void*, SIZE_T, ID3D10Blob**) */
         D3D10GetOutputSignatureBlob: signatureEntry(['OSGN']),
-        /**
-         * HRESULT D3D10GetInputAndOutputSignatureBlob(const void*, SIZE_T,
-         *     ID3D10Blob**)
-         */
         D3D10GetInputAndOutputSignatureBlob: signatureEntry(['ISGN', 'OSGN']),
-        /** HRESULT D3D10GetShaderDebugInfo(const void*, SIZE_T, ID3D10Blob**) */
         D3D10GetShaderDebugInfo: {
-            argBytes: 12,
+            sig: 'HRESULT D3D10GetShaderDebugInfo(const void*, SIZE_T, ID3D10Blob**)',
             /** @param {number[]} args */
             handler: ([data, size, out])=>{
                 const bytes = shaderBytes(data, size);
@@ -4978,9 +4965,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 return blobInto(out, debugInfoOf(bytes), E_FAIL);
             },
         },
-        /** HRESULT D3D10ReflectShader(const void*, SIZE_T, ID3D10ShaderReflection**) */
         D3D10ReflectShader: {
-            argBytes: 12,
+            sig: 'HRESULT D3D10ReflectShader(const void*, SIZE_T, ID3D10ShaderReflection**)',
             /** @param {number[]} args */
             handler: ([data, size, out])=>{
                 if ((out >>> 0) === 0)
@@ -5026,31 +5012,25 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     IID.ID3D10ShaderReflection, out);
             },
         },
-        /**
-         * HRESULT D3D10CreateEffectFromMemory(void*, SIZE_T, UINT, ID3D10Device*,
-         *     ID3D10EffectPool*, ID3D10Effect**)
-         */
-        D3D10CreateEffectFromMemory: { argBytes: 24, handler: effects.fromMemory },
-        /**
-         * HRESULT D3D10CreateEffectPoolFromMemory(void*, SIZE_T, UINT, ID3D10Device*,
-         *     ID3D10EffectPool**)
-         */
-        D3D10CreateEffectPoolFromMemory: { argBytes: 20, handler: effects.poolFromMemory },
-        /** HRESULT D3D10DisassembleEffect(ID3D10Effect*, BOOL, ID3D10Blob**) */
+        D3D10CreateEffectFromMemory: {
+            sig: 'HRESULT D3D10CreateEffectFromMemory(void*, SIZE_T, '
+                + 'UINT, ID3D10Device*, ID3D10EffectPool*, '
+                + 'ID3D10Effect**)',
+            handler: effects.fromMemory,
+        },
+        D3D10CreateEffectPoolFromMemory: {
+            sig: 'HRESULT D3D10CreateEffectPoolFromMemory(void*, '
+                + 'SIZE_T, UINT, ID3D10Device*, '
+                + 'ID3D10EffectPool**)',
+            handler: effects.poolFromMemory,
+        },
         D3D10DisassembleEffect: refusal(12, 2, 'D3D10DisassembleEffect: no disassembler is'
             + ' kept here'),
-        /**
-         * HRESULT D3D10PreprocessShader(const char*, SIZE_T, const char*,
-         *     const D3D10_SHADER_MACRO*, ID3D10Include*, ID3D10Blob**, ID3D10Blob**)
-         */
         D3D10PreprocessShader: refusal(28, 5, 'D3D10PreprocessShader: this runtime has no'
             + ' HLSL preprocessor'),
-        /**
-         * HRESULT D3D10CreateStateBlock(ID3D10Device*, D3D10_STATE_BLOCK_MASK*,
-         *     ID3D10StateBlock**)
-         */
         D3D10CreateStateBlock: {
-            argBytes: 12,
+            sig: 'HRESULT D3D10CreateStateBlock(ID3D10Device*, D3D10_STATE_BLOCK_MASK*, '
+                + 'ID3D10StateBlock**)',
             /** @param {number[]} args */
             handler: ([devicePointer, maskAt, out])=>{
                 const device = publisher.objectAt(devicePointer);
@@ -5067,60 +5047,34 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     IID.ID3D10StateBlock, out);
             },
         },
-        /** HRESULT D3D10StateBlockMaskEnableAll(D3D10_STATE_BLOCK_MASK*) */
         D3D10StateBlockMaskEnableAll: maskEntry(stateBlockMask.EnableAll, 4),
-        /** HRESULT D3D10StateBlockMaskDisableAll(D3D10_STATE_BLOCK_MASK*) */
         D3D10StateBlockMaskDisableAll: maskEntry(stateBlockMask.DisableAll, 4),
-        /**
-         * HRESULT D3D10StateBlockMaskEnableCapture(D3D10_STATE_BLOCK_MASK*,
-         *     D3D10_DEVICE_STATE_TYPES, UINT, UINT)
-         */
         D3D10StateBlockMaskEnableCapture: maskEntry(stateBlockMask.EnableCapture, 16),
-        /**
-         * HRESULT D3D10StateBlockMaskDisableCapture(D3D10_STATE_BLOCK_MASK*,
-         *     D3D10_DEVICE_STATE_TYPES, UINT, UINT)
-         */
         D3D10StateBlockMaskDisableCapture: maskEntry(stateBlockMask.DisableCapture, 16),
-        /**
-         * BOOL D3D10StateBlockMaskGetSetting(D3D10_STATE_BLOCK_MASK*,
-         *     D3D10_DEVICE_STATE_TYPES, UINT)
-         */
         D3D10StateBlockMaskGetSetting: {
-            argBytes: 12,
+            sig: 'BOOL D3D10StateBlockMaskGetSetting(D3D10_STATE_BLOCK_MASK*, '
+                + 'D3D10_DEVICE_STATE_TYPES, UINT)',
             /** @param {number[]} args */
             handler: ([maskAt, type, entry])=>stateBlockMask.GetSetting(readMask(maskAt),
                 type >>> 0, entry >>> 0),
         },
-        /** HRESULT D3D10StateBlockMaskDifference(mask*, mask*, mask*) */
         D3D10StateBlockMaskDifference: combineEntry(stateBlockMask.Difference),
-        /** HRESULT D3D10StateBlockMaskIntersect(mask*, mask*, mask*) */
         D3D10StateBlockMaskIntersect: combineEntry(stateBlockMask.Intersect),
-        /** HRESULT D3D10StateBlockMaskUnion(mask*, mask*, mask*) */
         D3D10StateBlockMaskUnion: combineEntry(stateBlockMask.Union),
-        /** const char* D3D10GetVertexShaderProfile(ID3D10Device*) */
-        D3D10GetVertexShaderProfile: { ...profileEntry(SHADER_PROFILE.VERTEX), returns: 'pointer' },
-        /** const char* D3D10GetPixelShaderProfile(ID3D10Device*) */
-        D3D10GetPixelShaderProfile: { ...profileEntry(SHADER_PROFILE.PIXEL), returns: 'pointer' },
-        /** const char* D3D10GetGeometryShaderProfile(ID3D10Device*) */
-        D3D10GetGeometryShaderProfile: {
-            ...profileEntry(SHADER_PROFILE.GEOMETRY), returns: 'pointer',
+        D3D10GetVertexShaderProfile: {
+            sig: 'const char* D3D10GetVertexShaderProfile(ID3D10Device*)',
+            ...profileEntry(SHADER_PROFILE.VERTEX),
         },
-        /**
-         * HRESULT D3D10CompileShader(const char*, SIZE_T, const char*,
-         *     const D3D10_SHADER_MACRO*, ID3D10Include*, const char*, const char*,
-         *     UINT, ID3D10Blob**, ID3D10Blob**)
-         */
+        D3D10GetPixelShaderProfile: {
+            sig: 'const char* D3D10GetPixelShaderProfile(ID3D10Device*)',
+            ...profileEntry(SHADER_PROFILE.PIXEL),
+        },
+        D3D10GetGeometryShaderProfile: {
+            sig: 'const char* D3D10GetGeometryShaderProfile(ID3D10Device*)',
+            ...profileEntry(SHADER_PROFILE.GEOMETRY),
+        },
         D3D10CompileShader: compiler.D3D10CompileShader,
-        /**
-         * HRESULT D3D10CompileEffectFromMemory(void*, SIZE_T, const char*,
-         *     const D3D10_SHADER_MACRO*, ID3D10Include*, UINT, UINT, ID3D10Blob**,
-         *     ID3D10Blob**)
-         */
         D3D10CompileEffectFromMemory: compiler.D3D10CompileEffectFromMemory,
-        /**
-         * HRESULT D3D10DisassembleShader(const void*, SIZE_T, BOOL, const char*,
-         *     ID3D10Blob**)
-         */
         D3D10DisassembleShader: refusal(20, 4, 'D3D10DisassembleShader: no disassembler is'
             + ' kept here'),
     };
@@ -5140,22 +5094,17 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
         libraries: {
             'D3D10_1.dll': {
-                /**
-                 * HRESULT D3D10CreateDevice1(IDXGIAdapter*, D3D10_DRIVER_TYPE, HMODULE, UINT,
-                 *     D3D10_FEATURE_LEVEL1, UINT SDKVersion, ID3D10Device1**)
-                 */
                 D3D10CreateDevice1: {
-                    argBytes: 28,
+                    sig: 'HRESULT D3D10CreateDevice1(IDXGIAdapter*, D3D10_DRIVER_TYPE, HMODULE, '
+                        + 'UINT, D3D10_FEATURE_LEVEL1, UINT SDKVersion, ID3D10Device1**)',
                     /** @param {number[]} args */
                     handler: args=>createDevice1Entry(args, false),
                 },
-                /**
-                 * HRESULT D3D10CreateDeviceAndSwapChain1(IDXGIAdapter*, D3D10_DRIVER_TYPE,
-                 *     HMODULE, UINT, D3D10_FEATURE_LEVEL1, UINT SDKVersion,
-                 *     DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**, ID3D10Device1**)
-                 */
                 D3D10CreateDeviceAndSwapChain1: {
-                    argBytes: 36,
+                    sig: 'HRESULT D3D10CreateDeviceAndSwapChain1(IDXGIAdapter*, '
+                        + 'D3D10_DRIVER_TYPE, HMODULE, UINT, D3D10_FEATURE_LEVEL1, '
+                        + 'UINT SDKVersion, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**, '
+                        + 'ID3D10Device1**)',
                     /** @param {number[]} args */
                     handler: args=>createDevice1Entry(args, true),
                 },
@@ -5170,9 +5119,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             'D3DCompiler_43.dll': compiler.exports,
             'D3DCOMPILER_47.dll': compiler.exports,
             'DXGI.dll': {
-                /** HRESULT CreateDXGIFactory(REFIID, void**) */
                 CreateDXGIFactory: {
-                    argBytes: 8,
+                    sig: 'HRESULT CreateDXGIFactory(REFIID, void**)',
                     /** @param {number[]} args */
                     handler: ([guid, out])=>{
                         const id = readGuid(memory, guid);
@@ -5187,9 +5135,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                         return handBack(held.object, factoryInterfaces, factoryFace(id), out);
                     },
                 },
-                /** HRESULT CreateDXGIFactory2(UINT, REFIID, void**) */
                 CreateDXGIFactory2: {
-                    argBytes: 12,
+                    sig: 'HRESULT CreateDXGIFactory2(UINT, REFIID, void**)',
                     /** @param {number[]} args */
                     handler: ([flags, guid, out])=>{
                         const id = readGuid(memory, guid);
@@ -5204,9 +5151,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                         return handBack(held.object, factoryInterfaces, factoryFace(id), out);
                     },
                 },
-                /** HRESULT CreateDXGIFactory1(REFIID, void**) */
                 CreateDXGIFactory1: {
-                    argBytes: 8,
+                    sig: 'HRESULT CreateDXGIFactory1(REFIID, void**)',
                     /** @param {number[]} args */
                     handler: ([guid, out])=>{
                         const id = readGuid(memory, guid);

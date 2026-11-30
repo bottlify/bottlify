@@ -29,6 +29,7 @@ import {
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 /** Error codes this file can produce. */
 const ERROR_ENVVAR_NOT_FOUND = 203;
@@ -429,8 +430,6 @@ export function createEnvironmentFunctions(host){
     };
 
     /**
-     * VOID GetStartupInfoA/W(LPSTARTUPINFO lpStartupInfo)
-     *
      * What the parent handed CreateProcess, its strings in the call's width
      * and written once, since a caller keeps the pointers. A process no
      * parent started has every field but the size zero, and that is a real
@@ -492,10 +491,8 @@ export function createEnvironmentFunctions(host){
         /** @param {string} text */
         [EXPAND_ENVIRONMENT]: text=>expand(text),
 
-        /** LPSTR GetCommandLineA(VOID) */
         GetCommandLineA: {
-            returns: 'pointer',
-            argBytes: 0,
+            sig: 'LPSTR GetCommandLineA(VOID)',
             handler: ()=>{
                 commandLineAddress ??= place(host.commandLine(), false);
                 return commandLineAddress;
@@ -503,15 +500,12 @@ export function createEnvironmentFunctions(host){
         },
 
         /**
-         * LPWSTR GetCommandLineW(VOID)
-         *
          * The same text as the ANSI form, in the other encoding, and cached
          * separately -- a caller keeps whichever pointer it was given, so the
          * two must each stay put once handed out.
          */
         GetCommandLineW: {
-            returns: 'pointer',
-            argBytes: 0,
+            sig: 'LPWSTR GetCommandLineW(VOID)',
             handler: ()=>{
                 commandLineWideAddress ??= place(host.commandLine(), true);
                 return commandLineWideAddress;
@@ -522,40 +516,33 @@ export function createEnvironmentFunctions(host){
          * LPCH GetEnvironmentStrings(VOID), exported under both of its
          * names, as kernel32 exports it.
          */
-        GetEnvironmentStrings: { returns: 'pointer', argBytes: 0,
+        GetEnvironmentStrings: { sig: 'LPCH GetEnvironmentStrings(VOID)',
             handler: ()=>environmentBlock(false) },
         GetEnvironmentStringsA: { returns: 'pointer', argBytes: 0,
             handler: ()=>environmentBlock(false) },
 
-        /** LPWCH GetEnvironmentStringsW(VOID) */
-        GetEnvironmentStringsW: { returns: 'pointer', argBytes: 0,
+        GetEnvironmentStringsW: { sig: 'LPWCH GetEnvironmentStringsW(VOID)',
             handler: ()=>environmentBlock(true) },
 
         /**
-         * BOOL FreeEnvironmentStringsA(LPCH penv)
-         *
          * The block is cached rather than copied per call, so there is nothing
          * to release -- but the pointer is still checked, because answering TRUE
          * to a pointer we never handed out would hide a caller's mistake.
          */
         FreeEnvironmentStringsA: {
-            argBytes: 4,
+            sig: 'BOOL FreeEnvironmentStringsA(LPCH penv)',
             /** @param {number[]} args */
             handler: ([block])=>blocks.get('ansi') === wholeAddress(block) ? 1 : 0,
         },
 
-        /** BOOL FreeEnvironmentStringsW(LPWCH penv) */
         FreeEnvironmentStringsW: {
-            argBytes: 4,
+            sig: 'BOOL FreeEnvironmentStringsW(LPWCH penv)',
             /** @param {number[]} args */
             handler: ([block])=>blocks.get('wide') === wholeAddress(block) ? 1 : 0,
         },
 
-        /**
-         * DWORD GetEnvironmentVariableA(LPCSTR lpName, LPSTR lpBuffer, DWORD nSize)
-         */
         GetEnvironmentVariableA: {
-            argBytes: 12,
+            sig: 'DWORD GetEnvironmentVariableA(LPCSTR lpName, LPSTR lpBuffer, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([name, buffer, size])=>{
                 // A NULL name names no variable.
@@ -570,9 +557,8 @@ export function createEnvironmentFunctions(host){
             },
         },
 
-        /** DWORD GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize) */
         GetEnvironmentVariableW: {
-            argBytes: 12,
+            sig: 'DWORD GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([name, buffer, size])=>{
                 const value = wholeAddress(name) === 0 ? undefined
@@ -586,9 +572,8 @@ export function createEnvironmentFunctions(host){
             },
         },
 
-        /** BOOL SetEnvironmentVariableA(LPCSTR lpName, LPCSTR lpValue) */
         SetEnvironmentVariableA: {
-            argBytes: 8,
+            sig: 'BOOL SetEnvironmentVariableA(LPCSTR lpName, LPCSTR lpValue)',
             /** @param {number[]} args */
             handler: ([name, value])=>{
                 if (wholeAddress(name) === 0)
@@ -615,8 +600,6 @@ export function createEnvironmentFunctions(host){
         },
 
         /**
-         * DWORD ExpandEnvironmentStringsA(LPCSTR lpSrc, LPSTR lpDst, DWORD nSize)
-         *
          * A `%NAME%` whose variable does not exist is left as it was, percent
          * signs included; an unpaired `%` is ordinary text. The expansion fits
          * only with a byte to spare beyond its terminator: then it is written
@@ -626,7 +609,7 @@ export function createEnvironmentFunctions(host){
          * The last error is left as it was.
          */
         ExpandEnvironmentStringsA: {
-            argBytes: 12,
+            sig: 'DWORD ExpandEnvironmentStringsA(LPCSTR lpSrc, LPSTR lpDst, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([source, destination, size])=>{
                 const expanded = encodeAnsi(wholeAddress(source) === 0 ? ''
@@ -647,8 +630,6 @@ export function createEnvironmentFunctions(host){
         },
 
         /**
-         * DWORD ExpandEnvironmentStringsW(LPCWSTR lpSrc, LPWSTR lpDst, DWORD nSize)
-         *
          * The A form's expansion, from the same variables, in UTF-16; nSize and
          * the count are in characters. The count is the whole expansion with
          * its terminator, fitted or not; a buffer too small holds as much as
@@ -656,7 +637,7 @@ export function createEnvironmentFunctions(host){
          * as it was.
          */
         ExpandEnvironmentStringsW: {
-            argBytes: 12,
+            sig: 'DWORD ExpandEnvironmentStringsW(LPCWSTR lpSrc, LPWSTR lpDst, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([source, destination, size])=>{
                 const pieces = wholeAddress(source) === 0 ? []
@@ -674,22 +655,24 @@ export function createEnvironmentFunctions(host){
         },
 
         /** VOID GetStartupInfoA(LPSTARTUPINFOA lpStartupInfo) */
-        GetStartupInfoA: startupInfo(false),
+        GetStartupInfoA: signed(
+            'VOID GetStartupInfoA(LPSTARTUPINFO lpStartupInfo)',
+            startupInfo(false)),
 
         /**
-         * VOID GetStartupInfoW(LPSTARTUPINFOW lpStartupInfo): the same answer,
+         * The same answer,
          * STARTUPINFOW being STARTUPINFOA's size with its strings wide.
          */
-        GetStartupInfoW: startupInfo(true),
+        GetStartupInfoW: signed(
+            'VOID GetStartupInfoW(LPSTARTUPINFOW lpStartupInfo)',
+            startupInfo(true)),
 
         /**
-         * BOOL SetEnvironmentVariableW(LPCWSTR lpName, LPCWSTR lpValue)
-         *
          * The same store as the ANSI form. Two stores would let a program set a
          * variable one way and fail to read it back the other.
          */
         SetEnvironmentVariableW: {
-            argBytes: 8,
+            sig: 'BOOL SetEnvironmentVariableW(LPCWSTR lpName, LPCWSTR lpValue)',
             /** @param {number[]} args */
             handler: ([name, value])=>{
                 if (wholeAddress(name) === 0)
@@ -711,47 +694,41 @@ export function createEnvironmentFunctions(host){
             },
         },
 
-        /** UINT GetSystemDirectoryW(LPWSTR lpBuffer, UINT uSize) */
         GetSystemDirectoryW: {
-            argBytes: 8,
+            sig: 'UINT GetSystemDirectoryW(LPWSTR lpBuffer, UINT uSize)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>reportWidePath(SYSTEM_DIRECTORY, buffer, size),
         },
 
-        /** UINT GetSystemDirectoryA(LPSTR lpBuffer, UINT uSize) */
         GetSystemDirectoryA: {
-            argBytes: 8,
+            sig: 'UINT GetSystemDirectoryA(LPSTR lpBuffer, UINT uSize)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>reportPath(SYSTEM_DIRECTORY, buffer, size),
         },
 
-        /** UINT GetWindowsDirectoryA(LPSTR lpBuffer, UINT uSize) */
         GetWindowsDirectoryA: {
-            argBytes: 8,
+            sig: 'UINT GetWindowsDirectoryA(LPSTR lpBuffer, UINT uSize)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>reportPath(WINDOWS_DIRECTORY, buffer, size),
         },
 
-        /** UINT GetWindowsDirectoryW(LPWSTR lpBuffer, UINT uSize) */
         GetWindowsDirectoryW: {
-            argBytes: 8,
+            sig: 'UINT GetWindowsDirectoryW(LPWSTR lpBuffer, UINT uSize)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>reportWidePath(WINDOWS_DIRECTORY, buffer, size),
         },
 
         /**
-         * UINT GetSystemWindowsDirectoryA/W(LPSTR/LPWSTR lpBuffer, UINT uSize)
-         *
          * The shared Windows directory, which differs from the one above only
          * for a user of a terminal server, which this is not.
          */
         GetSystemWindowsDirectoryA: {
-            argBytes: 8,
+            sig: 'UINT GetSystemWindowsDirectoryA/W(LPSTR/LPWSTR lpBuffer, UINT uSize)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>reportPath(WINDOWS_DIRECTORY, buffer, size),
         },
         GetSystemWindowsDirectoryW: {
-            argBytes: 8,
+            sig: 'UINT GetSystemWindowsDirectoryA/W(LPSTR/LPWSTR lpBuffer, UINT uSize)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>reportWidePath(WINDOWS_DIRECTORY, buffer, size),
         },
@@ -775,13 +752,11 @@ export function createUserenvFunctions(host){
     const { guest } = host;
     return {
         /**
-         * BOOL CreateEnvironmentBlock(LPVOID *lpEnvironment, HANDLE hToken, BOOL bInherit)
-         *
          * A Unicode block, each variable NAME=value and terminated, the whole
          * ending in an empty one, for DestroyEnvironmentBlock to free.
          */
         CreateEnvironmentBlock: {
-            argBytes: 12,
+            sig: 'BOOL CreateEnvironmentBlock(LPVOID *lpEnvironment, HANDLE hToken, BOOL bInherit)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
@@ -797,22 +772,19 @@ export function createUserenvFunctions(host){
             },
         },
 
-        /** BOOL DestroyEnvironmentBlock(LPVOID lpEnvironment) */
         DestroyEnvironmentBlock: {
-            argBytes: 4,
+            sig: 'BOOL DestroyEnvironmentBlock(LPVOID lpEnvironment)',
             /** @param {number[]} args */
             handler: ([block])=>host.free(block),
         },
 
         /**
-         * BOOL ExpandEnvironmentStringsForUserW(HANDLE hToken, LPCWSTR lpSrc,
-         *     LPWSTR lpDest, DWORD dwSize)
-         *
          * As ExpandEnvironmentStringsW, the user's variables being the
          * process's here; a buffer too small is ERROR_INSUFFICIENT_BUFFER.
          */
         ExpandEnvironmentStringsForUserW: {
-            argBytes: 16,
+            sig: 'BOOL ExpandEnvironmentStringsForUserW(HANDLE hToken, LPCWSTR lpSrc, '
+                + 'LPWSTR lpDest, DWORD dwSize)',
             /** @param {number[]} args */
             handler: ([, source, target, size])=>{
                 if (wholeAddress(source) === 0 || wholeAddress(target) === 0 || !host.expand)
@@ -830,11 +802,10 @@ export function createUserenvFunctions(host){
             },
         },
 
-        /**
-         * BOOL UnloadUserProfile(HANDLE hToken, HANDLE hProfile)
-         *
-         * Nothing was loaded for another user: the one user's profile stays.
-         */
-        UnloadUserProfile: { argBytes: 8, handler: ()=>1 },
+        /** Nothing was loaded for another user: the one user's profile stays. */
+        UnloadUserProfile: {
+            sig: 'BOOL UnloadUserProfile(HANDLE hToken, HANDLE hProfile)',
+            handler: ()=>1,
+        },
     };
 }

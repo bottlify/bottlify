@@ -867,13 +867,10 @@ export function createTextureTools(host){
         D3DXGetVertexShaderProfile: profileOf('vs'),
         D3DXGetPixelShaderProfile: profileOf('ps'),
 
-        /**
-         * HRESULT D3DXCheckTextureRequirements(LPDIRECT3DDEVICE9 pDevice, UINT *pWidth,
-         *     UINT *pHeight, UINT *pNumMipLevels, DWORD Usage, D3DFORMAT *pFormat,
-         *     D3DPOOL Pool)
-         */
         D3DXCheckTextureRequirements: {
-            argBytes: 28,
+            sig: 'HRESULT D3DXCheckTextureRequirements(LPDIRECT3DDEVICE9 pDevice, UINT *pWidth, '
+                + 'UINT *pHeight, UINT *pNumMipLevels, DWORD Usage, D3DFORMAT *pFormat, '
+                + 'D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, widthAt, heightAt, levelsAt, usage, formatAt])=>{
                 if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
@@ -889,12 +886,10 @@ export function createTextureTools(host){
             },
         },
 
-        /**
-         * HRESULT D3DXCheckCubeTextureRequirements(LPDIRECT3DDEVICE9 pDevice, UINT *pSize,
-         *     UINT *pNumMipLevels, DWORD Usage, D3DFORMAT *pFormat, D3DPOOL Pool)
-         */
         D3DXCheckCubeTextureRequirements: {
-            argBytes: 24,
+            sig: 'HRESULT D3DXCheckCubeTextureRequirements(LPDIRECT3DDEVICE9 pDevice, '
+                + 'UINT *pSize, UINT *pNumMipLevels, DWORD Usage, D3DFORMAT *pFormat, '
+                + 'D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, sizeAt, levelsAt, usage, formatAt])=>{
                 if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
@@ -908,13 +903,10 @@ export function createTextureTools(host){
             },
         },
 
-        /**
-         * HRESULT D3DXCheckVolumeTextureRequirements(LPDIRECT3DDEVICE9 pDevice, UINT *pWidth,
-         *     UINT *pHeight, UINT *pDepth, UINT *pNumMipLevels, DWORD Usage,
-         *     D3DFORMAT *pFormat, D3DPOOL Pool)
-         */
         D3DXCheckVolumeTextureRequirements: {
-            argBytes: 32,
+            sig: 'HRESULT D3DXCheckVolumeTextureRequirements(LPDIRECT3DDEVICE9 pDevice, '
+                + 'UINT *pWidth, UINT *pHeight, UINT *pDepth, UINT *pNumMipLevels, DWORD Usage, '
+                + 'D3DFORMAT *pFormat, D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, widthAt, heightAt, depthAt, levelsAt, usage, formatAt])=>{
                 if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
@@ -930,15 +922,13 @@ export function createTextureTools(host){
         },
 
         /**
-         * HRESULT D3DXCreateTexture(LPDIRECT3DDEVICE9 pDevice, UINT Width, UINT Height,
-         *     UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool,
-         *     LPDIRECT3DTEXTURE9 *ppTexture)
-         *
          * The requirements' answer made with the device's CreateTexture, whose
          * answer this is.
          */
         D3DXCreateTexture: {
-            argBytes: 32,
+            sig: 'HRESULT D3DXCreateTexture(LPDIRECT3DDEVICE9 pDevice, UINT Width, UINT Height, '
+                + 'UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, '
+                + 'LPDIRECT3DTEXTURE9 *ppTexture)',
             /** @param {number[]} args */
             handler: ([device, width, height, levels, usage, format, pool, out])=>{
                 if (wholeAddress(out) !== 0)
@@ -961,15 +951,11 @@ export function createTextureTools(host){
             },
         },
 
-        /**
-         * HRESULT D3DXCreateCubeTexture(LPDIRECT3DDEVICE9 pDevice, UINT Size,
-         *     UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool,
-         *     LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
-         *
-         * The cube's requirements made with the device's CreateCubeTexture.
-         */
+        /** The cube's requirements made with the device's CreateCubeTexture. */
         D3DXCreateCubeTexture: {
-            argBytes: 28,
+            sig: 'HRESULT D3DXCreateCubeTexture(LPDIRECT3DDEVICE9 pDevice, UINT Size, '
+                + 'UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, '
+                + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
             /** @param {number[]} args */
             handler: ([device, size, levels, usage, format, pool, out])=>{
                 if (wholeAddress(out) !== 0)
@@ -990,15 +976,11 @@ export function createTextureTools(host){
             },
         },
 
-        /**
-         * HRESULT D3DXCreateVolumeTexture(LPDIRECT3DDEVICE9 pDevice, UINT Width,
-         *     UINT Height, UINT Depth, UINT MipLevels, DWORD Usage, D3DFORMAT Format,
-         *     D3DPOOL Pool, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)
-         *
-         * The volume's requirements made with the device's CreateVolumeTexture.
-         */
+        /** The volume's requirements made with the device's CreateVolumeTexture. */
         D3DXCreateVolumeTexture: {
-            argBytes: 36,
+            sig: 'HRESULT D3DXCreateVolumeTexture(LPDIRECT3DDEVICE9 pDevice, UINT Width, '
+                + 'UINT Height, UINT Depth, UINT MipLevels, DWORD Usage, D3DFORMAT Format, '
+                + 'D3DPOOL Pool, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             /** @param {number[]} args */
             handler: ([device, width, height, depth, levels, usage, format, pool, out])=>{
                 if (wholeAddress(out) !== 0)
@@ -1022,15 +1004,13 @@ export function createTextureTools(host){
         },
 
         /**
-         * HRESULT D3DXFillVolumeTexture(LPDIRECT3DVOLUMETEXTURE9 pTexture,
-         *     LPD3DXFILL3D pFunction, LPVOID pData)
-         *
          * The function is VOID WINAPI (D3DXVECTOR4 *pOut, const D3DXVECTOR3 *pTexCoord,
          * const D3DXVECTOR3 *pTexelSize, LPVOID pData), called once a texel,
          * the levels in order, each slice by slice and row by row.
          */
         D3DXFillVolumeTexture: {
-            argBytes: 12,
+            sig: 'HRESULT D3DXFillVolumeTexture(LPDIRECT3DVOLUMETEXTURE9 pTexture, '
+                + 'LPD3DXFILL3D pFunction, LPVOID pData)',
             /** @param {number[]} args */
             handler: ([texture, fill, data])=>{
                 if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
@@ -1044,15 +1024,13 @@ export function createTextureTools(host){
         },
 
         /**
-         * HRESULT D3DXFillTexture(LPDIRECT3DTEXTURE9 pTexture, LPD3DXFILL2D pFunction,
-         *     LPVOID pData)
-         *
          * The function is VOID WINAPI (D3DXVECTOR4 *pOut, const D3DXVECTOR2 *pTexCoord,
          * const D3DXVECTOR2 *pTexelSize, LPVOID pData), called once a texel, the
          * levels in order and each level row by row.
          */
         D3DXFillTexture: {
-            argBytes: 12,
+            sig: 'HRESULT D3DXFillTexture(LPDIRECT3DTEXTURE9 pTexture, LPD3DXFILL2D pFunction, '
+                + 'LPVOID pData)',
             /** @param {number[]} args */
             handler: ([texture, fill, data])=>{
                 if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
@@ -1066,15 +1044,13 @@ export function createTextureTools(host){
         },
 
         /**
-         * HRESULT D3DXFilterTexture(LPDIRECT3DBASETEXTURE9 pBaseTexture,
-         *     const PALETTEENTRY *pPalette, UINT SrcLevel, DWORD MipFilter)
-         *
          * SrcLevel D3DX_DEFAULT is the first level; a level the texture does
          * not have, or a filter that is none of D3DX_DEFAULT and NONE to BOX,
          * is refused.
          */
         D3DXFilterTexture: {
-            argBytes: 16,
+            sig: 'HRESULT D3DXFilterTexture(LPDIRECT3DBASETEXTURE9 pBaseTexture, '
+                + 'const PALETTEENTRY *pPalette, UINT SrcLevel, DWORD MipFilter)',
             /** @param {number[]} args */
             handler: ([texture, , source, filter])=>{
                 const kind = filter & 0xff;

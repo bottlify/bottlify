@@ -58,6 +58,7 @@
 import { EXCEPTION_NONCONTINUABLE } from '../kernel32/seh.js';
 import { Disposition } from '../kernel32/seh64.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** The exception code every C++ throw raises: 0xE0 followed by "msc". */
 const EH_EXCEPTION_NUMBER = 0xe06d7363;
@@ -951,30 +952,28 @@ export function createCxxExceptions64(host){
 
         table: {
             /**
-             * EXCEPTION_DISPOSITION __CxxFrameHandler3(record, frame, context,
-             *     dispatcher)
-             *
              * Named in a frame's unwind data, the dispatcher reads its tables
              * itself rather than calling it; a program's own handler that
              * hands the frame on calls it with the dispatcher context, and
              * that finds the walk. `__CxxFrameHandler` and `2` read the same
              * tables.
              */
-            __CxxFrameHandler: handedOn(3, '__CxxFrameHandler'),
+            __CxxFrameHandler: signed(
+                'EXCEPTION_DISPOSITION __CxxFrameHandler3(record, '
+                    + 'frame, context, dispatcher)',
+                handedOn(3, '__CxxFrameHandler')),
             __CxxFrameHandler2: handedOn(3, '__CxxFrameHandler2'),
             __CxxFrameHandler3: handedOn(3, '__CxxFrameHandler3'),
             /** The compressed tables' handler, vcruntime140_1's. */
             __CxxFrameHandler4: handedOn(4, '__CxxFrameHandler4'),
 
             /**
-             * void _CxxThrowException(void *pExceptionObject, _ThrowInfo *pThrowInfo)
-             *
              * A `throw`; with neither argument `throw;`, which throws the
              * object of the innermost catch the thread is inside -- and with
              * none, there is nothing to rethrow and the program terminates.
              */
             _CxxThrowException: {
-                argBytes: 8,
+                sig: 'void _CxxThrowException(void *pExceptionObject, _ThrowInfo *pThrowInfo)',
                 /** @param {number[]} args */
                 handler: ([object, throwInfo])=>{
                     const thread = host.currentThread();
@@ -999,17 +998,15 @@ export function createCxxExceptions64(host){
                 },
             },
 
-            /** bool __uncaught_exception(void) */
             __uncaught_exception: {
+                sig: 'bool __uncaught_exception(void)',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>((inFlight.get(host.currentThread()) ?? 0) > 0 ? 1 : 0),
             },
 
-            /** terminate_function set_terminate(terminate_function) */
             '?set_terminate@@YAP6AXXZP6AXXZ@Z': {
+                sig: 'terminate_function set_terminate(terminate_function)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
@@ -1018,10 +1015,9 @@ export function createCxxExceptions64(host){
                 },
             },
 
-            /** unexpected_function set_unexpected(unexpected_function) */
             '?set_unexpected@@YAP6AXXZP6AXXZ@Z': {
+                sig: 'unexpected_function set_unexpected(unexpected_function)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
@@ -1030,14 +1026,10 @@ export function createCxxExceptions64(host){
                 },
             },
 
-            /**
-             * _se_translator_function _set_se_translator(_se_translator_function)
-             *
-             * Kept and answered; a 64-bit frame does not call it (see `search`).
-             */
+            /** Kept and answered; a 64-bit frame does not call it (see `search`). */
             '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z': {
+                sig: '_se_translator_function _set_se_translator(_se_translator_function)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = translator;
@@ -1046,10 +1038,9 @@ export function createCxxExceptions64(host){
                 },
             },
 
-            /** void terminate(void) */
             '?terminate@@YAXXZ': {
+                sig: 'void terminate(void)',
                 convention: 'cdecl',
-                argBytes: 0,
                 handler: ()=>terminate('terminate'),
             },
         },

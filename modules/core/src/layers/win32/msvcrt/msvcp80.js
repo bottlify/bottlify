@@ -25,6 +25,7 @@ import { COMPILED } from './inguest-string.x86.js';
 import * as inGuest from './inguest-string.js';
 import { STRING_BUFFER, STRING_INLINE, STRING_RESERVED, STRING_SIZE } from './inguest-string.js';
 import { wholeAddress } from '../common/pointers.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** basic_string<char>::max_size(): the allocator's count less one. */
 const MAX_SIZE = 0xfffffffe;
@@ -272,7 +273,7 @@ export function createMsvcp80Functions(crt, host){
          * the dword it was handed, and whose address arguments (`places`)
          * it is handed whole past 4 GiB.
          *
-         * @param {{ convention: string, argBytes: number,
+         * @param {{ convention: string, argBytes?: number, sig?: string,
          *     handler: (args: number[]) => number }} spec @param {number[]} places
          */
         const answering = (spec, places)=>({ ...spec, addresses: places, returns: 'pointer',
@@ -280,7 +281,7 @@ export function createMsvcp80Functions(crt, host){
         /**
          * One answering a value, its address arguments whole.
          *
-         * @param {{ convention: string, argBytes: number,
+         * @param {{ convention: string, argBytes?: number, sig?: string,
          *     handler: (args: number[]) => number }} spec @param {number[]} places
          */
         const taking = (spec, places)=>({ ...spec, addresses: places });
@@ -315,11 +316,11 @@ export function createMsvcp80Functions(crt, host){
          * a 64-bit process runs, its handler here what that code hands over.
          *
          * @param {keyof typeof COMPILED} name
-         * @param {{ convention: string, argBytes: number,
+         * @param {{ convention: string, argBytes?: number, sig?: string,
          *     handler: (args: number[]) => number }} own
          */
         const inGuestLong = (name, own)=>guestEntry(/** @type {Function} */ (inGuest[name]),
-            COMPILED[name], host, { argBytes: own.argBytes, handler: own.handler });
+            COMPILED[name], host, { argBytes: argBytesOf(own), handler: own.handler });
         /** @type {import('./float.js').FloatHost | undefined} */
         const fpu = host.fpu;
         return {

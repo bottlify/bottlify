@@ -48,7 +48,7 @@ const LOADER_ID = 'ID3DXDataLoader';
  * processors are such objects, each kind one table.
  *
  * @param {Pick<LoaderHost, 'vtables'>} host @param {string} id  the table's name
- * @param {{ name: string, argBytes: number,
+ * @param {{ name: string, argBytes?: number, sig?: string,
  *     invoke: (self: any, args: number[]) => number | Promise<number> }[]} methods
  *     every method but Destroy, in the table's order
  * @param {() => void} end  what Destroy lets go
@@ -60,12 +60,12 @@ export function publishBare(host, id, methods, end){
         interfaceFor: (/** @type {string} */ asked)=>(asked === id ? record : null),
     };
     const record = Object.freeze({ object, id, methods: [...methods,
-        /** HRESULT Destroy() */
-        { name: 'Destroy', argBytes: 4, invoke: ()=>{
-            end();
-            host.vtables?.unpublish?.(object, id);
-            return S_OK;
-        } }] });
+        { sig: 'HRESULT Destroy()',
+            name: 'Destroy', invoke: ()=>{
+                end();
+                host.vtables?.unpublish?.(object, id);
+                return S_OK;
+            } }] });
     return host.vtables?.publish(object, id) ?? 0;
 }
 
@@ -110,10 +110,9 @@ export function createDataLoaders(host, how){
             return S_OK;
         };
         const pointer = publishBare(host, LOADER_ID, [
-            /** HRESULT Load() */
-            { name: 'Load', argBytes: 4, invoke: ()=>state.load() },
-            /** HRESULT Decompress(void **ppData, SIZE_T *pcBytes) */
-            { name: 'Decompress', argBytes: 12, invoke: decompress },
+            { sig: 'HRESULT Load()', name: 'Load', invoke: ()=>state.load() },
+            { sig: 'HRESULT Decompress(void **ppData, SIZE_T *pcBytes)', name: 'Decompress',
+                invoke: decompress },
         ], ()=>state.end?.());
         if (!pointer)
         {
@@ -217,14 +216,10 @@ export function createDataLoaders(host, how){
     });
 
     return {
-        /**
-         * HRESULT CreateAsyncMemoryLoader(LPCVOID pData, SIZE_T cbData,
-         *     ID3DX11DataLoader **ppDataLoader)
-         *
-         * The program's own bytes, handed back as they are; Load does nothing.
-         */
+        /** The program's own bytes, handed back as they are; Load does nothing. */
         [`${prefix}CreateAsyncMemoryLoader`]: {
-            argBytes: 12,
+            sig: 'HRESULT CreateAsyncMemoryLoader(LPCVOID pData, SIZE_T cbData, '
+                + 'ID3DX11DataLoader **ppDataLoader)',
             handler: (/** @type {number[]} */ [data, size, out])=>{
                 if (data === 0 || out === 0)
                 {

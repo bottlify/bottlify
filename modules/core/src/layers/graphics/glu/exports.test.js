@@ -21,6 +21,7 @@ import * as inGuest from './inguest.js';
 import { guestMemory } from '../../win32/msvcrt/guest-code.js';
 import { doubleWords } from '../../../../scripts/guest-code/equivalence.mjs';
 import { GL } from '../opengl/constants.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** A context that records every call made on it, and answers the pixel store. */
 function recordingContext(){
@@ -91,7 +92,7 @@ test('every export is bound at its stack size, and the routines are code only wh
     const { table } = world();
     for (const [name, bytes] of Object.entries(GLU_ARGUMENT_BYTES))
     {
-        assert.equal(table[name].argBytes, bytes, name);
+        assert.equal(argBytesOf(table[name]), bytes, name);
         assert.equal(table[name].lastError, false, `${name} leaves the last error alone`);
     }
     /** @type {{ at: number, target: number }[]} */

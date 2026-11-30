@@ -18,8 +18,8 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createSeh64 } from './seh64.js';
 import { createUnwinder } from './unwind.js';
 import { wholeAddresses } from '../../bridge/internal/arguments.js';
-import { declareAddresses } from '../common/pointers.js';
-import { POINTER_ARGUMENTS } from '../common/pointer-arguments.js';
+import { shapeOf } from '../../../system/signature.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** Where a 64-bit game's image lies at its own base; the stack here lies past it too. */
 const WIDE = 0x140000000;
@@ -147,7 +147,6 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
     + ' hands them', async()=>{
     const { seh, read, view } = wideMachine();
     // What each declares, or its signature does where it declares nothing.
-    declareAddresses({ 'ntdll.dll': seh.table }, POINTER_ARGUMENTS);
     /**
      * A call as the bridge's `readLongCall` makes it from a 64-bit caller's
      * slots, one value each: a slot its dword with its high half beside it in
@@ -167,14 +166,14 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
             const upper = Math.floor(value / 2 ** 32);
             high[args.length] = upper;
             args.push(low);
-            if (spec.quadwords?.includes(args.length - 1))
+            if (shapeOf(spec).quadwords?.includes(args.length - 1))
             {
                 high[args.length] = 0;
                 args.push(upper | 0);
             }
         }
-        assert.equal(args.length, spec.argBytes / 4, 'the slots fill the signature\'s dwords');
-        wholeAddresses(spec.addresses ?? null, args, high);
+        assert.equal(args.length, argBytesOf(spec) / 4, 'the slots fill the signature\'s dwords');
+        wholeAddresses(shapeOf(spec).addresses ?? null, args, high);
         return spec.handler(Object.assign(args, { high }));
     };
     const out = WIDE + 0xe000;

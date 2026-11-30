@@ -20,6 +20,7 @@
 import { FACES, FF_MODERN, FF_ROMAN, designCell, faceNamed, fontFamilies }
     from '../gdi32/faces.js';
 import { bitsFloat } from '../../../system/floats.js';
+import { signed } from '../../../system/signature.js';
 
 /** GpStatus (gdiplustypes.h). */
 const Ok = 0;
@@ -252,14 +253,12 @@ export function createFontFunctions({ host, handle, isGraphics }){
 
     const functions = {
         /**
-         * Status GdipCreateFontFamilyFromName(const WCHAR *name,
-         *   GpFontCollection *collection, GpFontFamily **family)
-         *
          * An outline face by name, substitutes followed; any other name, a
          * bitmap face's among them, is FontFamilyNotFound.
          */
         GdipCreateFontFamilyFromName: {
-            argBytes: 12,
+            sig: 'Status GdipCreateFontFamilyFromName(const WCHAR *name, '
+                + 'GpFontCollection *collection, GpFontFamily **family)',
             /** @param {number[]} args */
             handler: ([name, collection, out])=>{
                 if (!name || !out)
@@ -280,16 +279,18 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetGenericFontFamilySansSerif(GpFontFamily **family) */
-        GdipGetGenericFontFamilySansSerif: generic(SANS_SERIF),
-        /** Status GdipGetGenericFontFamilySerif(GpFontFamily **family) */
-        GdipGetGenericFontFamilySerif: generic(SERIF),
-        /** Status GdipGetGenericFontFamilyMonospace(GpFontFamily **family) */
-        GdipGetGenericFontFamilyMonospace: generic(MONOSPACE),
+        GdipGetGenericFontFamilySansSerif: signed(
+            'Status GdipGetGenericFontFamilySansSerif(GpFontFamily **family)',
+            generic(SANS_SERIF)),
+        GdipGetGenericFontFamilySerif: signed(
+            'Status GdipGetGenericFontFamilySerif(GpFontFamily **family)',
+            generic(SERIF)),
+        GdipGetGenericFontFamilyMonospace: signed(
+            'Status GdipGetGenericFontFamilyMonospace(GpFontFamily **family)',
+            generic(MONOSPACE)),
 
-        /** Status GdipCloneFontFamily(GpFontFamily *family, GpFontFamily **clone) */
         GdipCloneFontFamily: {
-            argBytes: 8,
+            sig: 'Status GdipCloneFontFamily(GpFontFamily *family, GpFontFamily **clone)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
                 const face = families.get(family);
@@ -298,18 +299,15 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipDeleteFontFamily(GpFontFamily *family) */
         GdipDeleteFontFamily: {
-            argBytes: 4,
+            sig: 'Status GdipDeleteFontFamily(GpFontFamily *family)',
             /** @param {number[]} args */
             handler: ([family])=>(families.delete(family) ? Ok : InvalidParameter),
         },
 
-        /**
-         * Status GdipGetFamilyName(GpFontFamily *family, WCHAR name[LF_FACESIZE], LANGID language)
-         */
         GdipGetFamilyName: {
-            argBytes: 12,
+            sig: 'Status GdipGetFamilyName(GpFontFamily *family, WCHAR name[LF_FACESIZE], '
+                + 'LANGID language)',
             /** @param {number[]} args */
             handler: ([family, out])=>{
                 const face = families.get(family);
@@ -323,13 +321,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /**
-         * Status GdipIsStyleAvailable(GpFontFamily *family, INT style, BOOL *available)
-         *
-         * Every style: GDI draws a face bold or italic it has no face of.
-         */
+        /** Every style: GDI draws a face bold or italic it has no face of. */
         GdipIsStyleAvailable: {
-            argBytes: 12,
+            sig: 'Status GdipIsStyleAvailable(GpFontFamily *family, INT style, BOOL *available)',
             /** @param {number[]} args */
             handler: ([family, , out])=>{
                 if (!families.has(family) || !out)
@@ -341,24 +335,27 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetEmHeight(GpFontFamily *family, INT style, UINT16 *em) */
-        GdipGetEmHeight: familyMetric('unitsPerEm'),
-        /** Status GdipGetCellAscent(GpFontFamily *family, INT style, UINT16 *ascent) */
-        GdipGetCellAscent: familyMetric('ascent'),
-        /** Status GdipGetCellDescent(GpFontFamily *family, INT style, UINT16 *descent) */
-        GdipGetCellDescent: familyMetric('descent'),
-        /**
-         * Status GdipGetLineSpacing(GpFontFamily *family, INT style, UINT16 *spacing): the cell.
-         */
-        GdipGetLineSpacing: familyMetric('spacing'),
+        GdipGetEmHeight: signed(
+            'Status GdipGetEmHeight(GpFontFamily *family, INT style, '
+                + 'UINT16 *em)',
+            familyMetric('unitsPerEm')),
+        GdipGetCellAscent: signed(
+            'Status GdipGetCellAscent(GpFontFamily *family, '
+                + 'INT style, UINT16 *ascent)',
+            familyMetric('ascent')),
+        GdipGetCellDescent: signed(
+            'Status GdipGetCellDescent(GpFontFamily *family, '
+                + 'INT style, UINT16 *descent)',
+            familyMetric('descent')),
+        /** The cell. */
+        GdipGetLineSpacing: signed(
+            'Status GdipGetLineSpacing(GpFontFamily *family, '
+                + 'INT style, UINT16 *spacing)',
+            familyMetric('spacing')),
 
-        /**
-         * Status GdipCreateFont(const GpFontFamily *family, REAL size, INT style,
-         *   Unit unit, GpFont **font)
-         */
         GdipCreateFont: {
-            argBytes: 20,
-            floats: { 1: 'f32' },
+            sig: 'Status GdipCreateFont(const GpFontFamily *family, REAL size, INT style, '
+                + 'Unit unit, GpFont **font)',
             /** @param {number[]} args */
             handler: ([family, size, style, unit, out])=>{
                 const face = families.get(family);
@@ -372,9 +369,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipCreateFontFromLogfontW(HDC hdc, const LOGFONTW *logfont, GpFont **font) */
         GdipCreateFontFromLogfontW: {
-            argBytes: 12,
+            sig: 'Status GdipCreateFontFromLogfontW(HDC hdc, const LOGFONTW *logfont, '
+                + 'GpFont **font)',
             /** @param {number[]} args */
             handler: ([hdc, logfont, out])=>{
                 if (!hdc || !logfont || !out)
@@ -385,9 +382,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipCreateFontFromLogfontA(HDC hdc, const LOGFONTA *logfont, GpFont **font) */
         GdipCreateFontFromLogfontA: {
-            argBytes: 12,
+            sig: 'Status GdipCreateFontFromLogfontA(HDC hdc, const LOGFONTA *logfont, '
+                + 'GpFont **font)',
             /** @param {number[]} args */
             handler: ([hdc, logfont, out])=>{
                 if (!hdc || !logfont || !out)
@@ -399,11 +396,11 @@ export function createFontFunctions({ host, handle, isGraphics }){
         },
 
         /**
-         * Status GdipCreateFontFromDC(HDC hdc, GpFont **font): the font the DC
+         * The font the DC
          * has selected, as its LOGFONT describes it.
          */
         GdipCreateFontFromDC: {
-            argBytes: 8,
+            sig: 'Status GdipCreateFontFromDC(HDC hdc, GpFont **font)',
             /** @param {number[]} args */
             handler: ([hdc, out])=>{
                 if (!hdc || !out || !host.gdi32)
@@ -433,9 +430,8 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipCloneFont(GpFont *font, GpFont **clone) */
         GdipCloneFont: {
-            argBytes: 8,
+            sig: 'Status GdipCloneFont(GpFont *font, GpFont **clone)',
             /** @param {number[]} args */
             handler: ([font, out])=>{
                 const held = fonts.get(font);
@@ -443,16 +439,15 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipDeleteFont(GpFont *font) */
         GdipDeleteFont: {
-            argBytes: 4,
+            sig: 'Status GdipDeleteFont(GpFont *font)',
             /** @param {number[]} args */
             handler: ([font])=>(fonts.delete(font) ? Ok : InvalidParameter),
         },
 
-        /** Status GdipGetFamily(GpFont *font, GpFontFamily **family): a family of its own. */
+        /** A family of its own. */
         GdipGetFamily: {
-            argBytes: 8,
+            sig: 'Status GdipGetFamily(GpFont *font, GpFontFamily **family)',
             /** @param {number[]} args */
             handler: ([font, out])=>{
                 const held = fonts.get(font);
@@ -461,9 +456,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetFontSize(GpFont *font, REAL *size): the em, in the font's unit. */
+        /** The em, in the font's unit. */
         GdipGetFontSize: {
-            argBytes: 8,
+            sig: 'Status GdipGetFontSize(GpFont *font, REAL *size)',
             /** @param {number[]} args */
             handler: ([font, out])=>{
                 const held = fonts.get(font);
@@ -476,9 +471,8 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetFontStyle(GpFont *font, INT *style) */
         GdipGetFontStyle: {
-            argBytes: 8,
+            sig: 'Status GdipGetFontStyle(GpFont *font, INT *style)',
             /** @param {number[]} args */
             handler: ([font, out])=>{
                 const held = fonts.get(font);
@@ -491,9 +485,8 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetFontUnit(GpFont *font, Unit *unit) */
         GdipGetFontUnit: {
-            argBytes: 8,
+            sig: 'Status GdipGetFontUnit(GpFont *font, Unit *unit)',
             /** @param {number[]} args */
             handler: ([font, out])=>{
                 const held = fonts.get(font);
@@ -511,8 +504,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
          * the line spacing, in pixels at that resolution.
          */
         GdipGetFontHeightGivenDPI: {
-            argBytes: 12,
-            floats: { 1: 'f32' },
+            sig: 'Status GdipGetFontHeightGivenDPI(const GpFont *font, REAL dpi, REAL *height)',
             /** @param {number[]} args */
             handler: ([font, dpi, out])=>{
                 const held = fonts.get(font);
@@ -526,15 +518,13 @@ export function createFontFunctions({ host, handle, isGraphics }){
         },
 
         /**
-         * Status GdipGetFontHeight(const GpFont *font, const GpGraphics *graphics,
-         *   REAL *height)
-         *
          * The line spacing in the graphics' unit - pixels, a graphics here
          * drawing at the display's resolution in its own; without one, in the
          * font's own unit.
          */
         GdipGetFontHeight: {
-            argBytes: 12,
+            sig: 'Status GdipGetFontHeight(const GpFont *font, const GpGraphics *graphics, '
+                + 'REAL *height)',
             /** @param {number[]} args */
             handler: ([font, target, out])=>{
                 const held = fonts.get(font);
@@ -551,27 +541,21 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetLogFontW(GpFont *font, GpGraphics *graphics, LOGFONTW *logfont) */
         GdipGetLogFontW: {
-            argBytes: 12,
+            sig: 'Status GdipGetLogFontW(GpFont *font, GpGraphics *graphics, LOGFONTW *logfont)',
             /** @param {number[]} args */
             handler: ([font, , out])=>toLogfont(font, out, true),
         },
 
-        /** Status GdipGetLogFontA(GpFont *font, GpGraphics *graphics, LOGFONTA *logfont) */
         GdipGetLogFontA: {
-            argBytes: 12,
+            sig: 'Status GdipGetLogFontA(GpFont *font, GpGraphics *graphics, LOGFONTA *logfont)',
             /** @param {number[]} args */
             handler: ([font, , out])=>toLogfont(font, out, false),
         },
 
-        /**
-         * Status GdipNewInstalledFontCollection(GpFontCollection **collection)
-         *
-         * The one installed collection, the same each time.
-         */
+        /** The one installed collection, the same each time. */
         GdipNewInstalledFontCollection: {
-            argBytes: 4,
+            sig: 'Status GdipNewInstalledFontCollection(GpFontCollection **collection)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (!out)
@@ -588,9 +572,8 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipNewPrivateFontCollection(GpFontCollection **collection) */
         GdipNewPrivateFontCollection: {
-            argBytes: 4,
+            sig: 'Status GdipNewPrivateFontCollection(GpFontCollection **collection)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (!out)
@@ -604,9 +587,8 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipDeletePrivateFontCollection(GpFontCollection **collection) */
         GdipDeletePrivateFontCollection: {
-            argBytes: 4,
+            sig: 'Status GdipDeletePrivateFontCollection(GpFontCollection **collection)',
             /** @param {number[]} args */
             handler: ([at])=>{
                 if (!at)
@@ -625,9 +607,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /** Status GdipGetFontCollectionFamilyCount(GpFontCollection *collection, INT *count) */
         GdipGetFontCollectionFamilyCount: {
-            argBytes: 8,
+            sig: 'Status GdipGetFontCollectionFamilyCount(GpFontCollection *collection, '
+                + 'INT *count)',
             /** @param {number[]} args */
             handler: ([collection, out])=>{
                 const held = collections.get(collection);
@@ -640,14 +622,10 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /**
-         * Status GdipGetFontCollectionFamilyList(GpFontCollection *collection, INT sought,
-         *   GpFontFamily *families[], INT *found)
-         *
-         * A family of each, up to the number sought.
-         */
+        /** A family of each, up to the number sought. */
         GdipGetFontCollectionFamilyList: {
-            argBytes: 16,
+            sig: 'Status GdipGetFontCollectionFamilyList(GpFontCollection *collection, '
+                + 'INT sought, GpFontFamily *families[], INT *found)',
             /** @param {number[]} args */
             handler: ([collection, sought, out, found])=>{
                 const held = collections.get(collection);
@@ -667,13 +645,10 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /**
-         * Status GdipPrivateAddFontFile(GpFontCollection *collection, const WCHAR *filename)
-         *
-         * The families the file holds; a file that is not a font is FileNotFound.
-         */
+        /** The families the file holds; a file that is not a font is FileNotFound. */
         GdipPrivateAddFontFile: {
-            argBytes: 8,
+            sig: 'Status GdipPrivateAddFontFile(GpFontCollection *collection, '
+                + 'const WCHAR *filename)',
             /** @param {number[]} args */
             handler: async([collection, name])=>{
                 const held = collections.get(collection);
@@ -698,12 +673,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        /**
-         * Status GdipPrivateAddMemoryFont(GpFontCollection *collection, const void *memory,
-         *   INT length)
-         */
         GdipPrivateAddMemoryFont: {
-            argBytes: 12,
+            sig: 'Status GdipPrivateAddMemoryFont(GpFontCollection *collection, '
+                + 'const void *memory, INT length)',
             /** @param {number[]} args */
             handler: ([collection, memory, length])=>{
                 const held = collections.get(collection);

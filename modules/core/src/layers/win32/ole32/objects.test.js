@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IID_IUNKNOWN, IUNKNOWN_METHODS, createComObject, createComRegistry } from './objects.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const CLSID_TEST = '{11111111-2222-3333-4444-555555555555}';
 const IID_FIRST = '{AAAAAAAA-0001-0000-C000-000000000046}';
@@ -193,7 +194,7 @@ test('a vtable begins with IUnknown and continues in declaration order', ()=>{
     const record = object.interfaceFor(IID_FIRST);
     assert.deepEqual(record.methods.map(/** @param {any} m */ m=>m.name),
         ['QueryInterface', 'AddRef', 'Release', 'Draw', 'Flush']);
-    assert.deepEqual(record.methods.map(/** @param {any} m */ m=>m.argBytes),
+    assert.deepEqual(record.methods.map(/** @param {any} m */ m=>argBytesOf(m, { method: true })),
         [12, 4, 4, 8, 4]);
     assert.deepEqual(record.methods.slice(0, 3).map(/** @param {any} m */ m=>m.builtin),
         ['queryInterface', 'addRef', 'release']);

@@ -32,6 +32,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -330,78 +331,66 @@ export function createCommonDialogFunctions(host){
 
     return {
         /**
-         * short GetFileTitleA(LPCSTR lpszFile, LPSTR lpszTitle, WORD cbBuf)
-         *
          * The file's name out of its path. Zero on success, the room needed
          * (terminator included) when the buffer is too small, and negative
          * for a name that is not a file's -- empty, or ending in a separator.
          */
         GetFileTitleA: {
-            argBytes: 12,
+            sig: 'short GetFileTitleA(LPCSTR lpszFile, LPSTR lpszTitle, WORD cbBuf)',
             /** @param {number[]} args */
             handler: ([file, title, size])=>getFileTitle(
                 guest.optionalText(file, false, WHOLE_NAME), title, size, false),
         },
 
-        /** short GetFileTitleW(LPCWSTR lpszFile, LPWSTR lpszTitle, WORD cchSize): the same, wide. */
+        /** The same, wide. */
         GetFileTitleW: {
-            argBytes: 12,
+            sig: 'short GetFileTitleW(LPCWSTR lpszFile, LPWSTR lpszTitle, WORD cchSize)',
             /** @param {number[]} args */
             handler: ([file, title, size])=>getFileTitle(
                 guest.optionalText(file, true, WHOLE_NAME * 2), title, size, true),
         },
 
         /**
-         * BOOL ChooseColorA(LPCHOOSECOLORA), ChooseColorW(LPCHOOSECOLORW)
-         * BOOL ChooseFontA(LPCHOOSEFONTA), ChooseFontW(LPCHOOSEFONTW)
-         *
          * Cancelled: FALSE, an extended error of zero, the colour and the
          * font the program had left as they were.
          */
-        ChooseColorA: picker(CHOOSECOLOR_SIZE),
-        ChooseColorW: picker(CHOOSECOLOR_SIZE),
-        ChooseFontA: picker(CHOOSEFONT_SIZE),
-        ChooseFontW: picker(CHOOSEFONT_SIZE),
+        ChooseColorA: signed('BOOL ChooseColorA(LPCHOOSECOLORA)', picker(CHOOSECOLOR_SIZE)),
+        ChooseColorW: signed('BOOL ChooseColorW(LPCHOOSECOLORA)', picker(CHOOSECOLOR_SIZE)),
+        ChooseFontA: signed('BOOL ChooseFontA(LPCHOOSEFONTA)', picker(CHOOSEFONT_SIZE)),
+        ChooseFontW: signed('BOOL ChooseFontW(LPCHOOSEFONTA)', picker(CHOOSEFONT_SIZE)),
+
+        PrintDlgA: signed(
+            'BOOL PrintDlgA(LPPRINTDLGA)',
+            noPrinter('PrintDlgA', PRINTDLG_SIZE, PRINTDLG)),
+        PrintDlgW: signed(
+            'BOOL PrintDlgW(LPPRINTDLGA)',
+            noPrinter('PrintDlgW', PRINTDLG_SIZE, PRINTDLG)),
+        PageSetupDlgA: signed(
+            'BOOL PageSetupDlgA(LPPAGESETUPDLGA)',
+            noPrinter('PageSetupDlgA', PAGESETUPDLG_SIZE, PAGESETUPDLG)),
+        PageSetupDlgW: signed(
+            'BOOL PageSetupDlgW(LPPAGESETUPDLGA)',
+            noPrinter('PageSetupDlgW', PAGESETUPDLG_SIZE, PAGESETUPDLG)),
+
+        PrintDlgExA: signed('HRESULT PrintDlgExA(LPPRINTDLGEXA)', printDlgEx('PrintDlgExA')),
+        PrintDlgExW: signed('HRESULT PrintDlgExW(LPPRINTDLGEXA)', printDlgEx('PrintDlgExW')),
+
+        FindTextA: signed('HWND FindTextA(LPFINDREPLACEA)', findDialog('FindTextA', false)),
+        FindTextW: signed('HWND FindTextW(LPFINDREPLACEA)', findDialog('FindTextW', false)),
+        ReplaceTextA: signed('HWND ReplaceTextA(LPFINDREPLACEA)', findDialog('ReplaceTextA', true)),
+        ReplaceTextW: signed('HWND ReplaceTextW(LPFINDREPLACEA)', findDialog('ReplaceTextW', true)),
+
+        GetOpenFileNameA: signed('BOOL GetOpenFileNameA(LPOPENFILENAMEA)', fileDialog),
+        GetOpenFileNameW: signed('BOOL GetOpenFileNameW(LPOPENFILENAMEA)', fileDialog),
+        GetSaveFileNameA: signed('BOOL GetSaveFileNameA(LPOPENFILENAMEA)', fileDialog),
+        GetSaveFileNameW: signed('BOOL GetSaveFileNameW(LPOPENFILENAMEA)', fileDialog),
 
         /**
-         * BOOL PrintDlgA(LPPRINTDLGA), PrintDlgW(LPPRINTDLGW)
-         * BOOL PageSetupDlgA(LPPAGESETUPDLGA), PageSetupDlgW(LPPAGESETUPDLGW)
-         */
-        PrintDlgA: noPrinter('PrintDlgA', PRINTDLG_SIZE, PRINTDLG),
-        PrintDlgW: noPrinter('PrintDlgW', PRINTDLG_SIZE, PRINTDLG),
-        PageSetupDlgA: noPrinter('PageSetupDlgA', PAGESETUPDLG_SIZE, PAGESETUPDLG),
-        PageSetupDlgW: noPrinter('PageSetupDlgW', PAGESETUPDLG_SIZE, PAGESETUPDLG),
-
-        /** HRESULT PrintDlgExA(LPPRINTDLGEXA), PrintDlgExW(LPPRINTDLGEXW) */
-        PrintDlgExA: printDlgEx('PrintDlgExA'),
-        PrintDlgExW: printDlgEx('PrintDlgExW'),
-
-        /**
-         * HWND FindTextA(LPFINDREPLACEA), FindTextW(LPFINDREPLACEW)
-         * HWND ReplaceTextA(LPFINDREPLACEA), ReplaceTextW(LPFINDREPLACEW)
-         */
-        FindTextA: findDialog('FindTextA', false),
-        FindTextW: findDialog('FindTextW', false),
-        ReplaceTextA: findDialog('ReplaceTextA', true),
-        ReplaceTextW: findDialog('ReplaceTextW', true),
-
-        /**
-         * BOOL GetOpenFileNameA(LPOPENFILENAMEA), GetOpenFileNameW(LPOPENFILENAMEW)
-         * BOOL GetSaveFileNameA(LPOPENFILENAMEA), GetSaveFileNameW(LPOPENFILENAMEW)
-         */
-        GetOpenFileNameA: fileDialog,
-        GetOpenFileNameW: fileDialog,
-        GetSaveFileNameA: fileDialog,
-        GetSaveFileNameW: fileDialog,
-
-        /**
-         * DWORD CommDlgExtendedError(void)
-         *
          * Zero after a cancelled dialog, which is what tells the caller apart
          * from a dialog that could not be shown at all.
          */
         CommDlgExtendedError: {
-            argBytes: 0,
+            sig: 'DWORD CommDlgExtendedError(void)',
             handler: ()=>extendedError,
         },
     };

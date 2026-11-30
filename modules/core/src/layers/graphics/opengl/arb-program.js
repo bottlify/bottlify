@@ -184,6 +184,7 @@
  * @typedef {{ error: ProgramError } | ParsedProgram} ParseResult
  */
 
+
 /** The generic attribute number each conventional binding arrives through. */
 const VERTEX_ATTRIB_OF = Object.freeze({
     position: 0,

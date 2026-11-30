@@ -23,6 +23,8 @@
  * directories, is answered for real.
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** ERROR_INVALID_PRINTER_NAME: what opening a printer that is not there says. */
 const ERROR_INVALID_PRINTER_NAME = 1801;
 const ERROR_SUCCESS = 0;
@@ -285,253 +287,311 @@ export function createSpoolerFunctions(host){
 
     return {
         /**
-         * BOOL GetDefaultPrinterW(LPWSTR pszBuffer, LPDWORD pcchBuffer)
-         *
          * There is no default printer: FALSE, ERROR_FILE_NOT_FOUND as the
          * documentation says, and no characters needed. A missing count is
          * ERROR_INVALID_PARAMETER first.
          */
-        GetDefaultPrinterW: noDefaultPrinter,
-        /** BOOL GetDefaultPrinterA(LPSTR, LPDWORD): GetDefaultPrinterW */
-        GetDefaultPrinterA: noDefaultPrinter,
+        GetDefaultPrinterW: signed(
+            'BOOL GetDefaultPrinterW(LPWSTR pszBuffer, '
+                + 'LPDWORD pcchBuffer)',
+            noDefaultPrinter),
+        /** GetDefaultPrinterW */
+        GetDefaultPrinterA: signed('BOOL GetDefaultPrinterA(LPSTR, LPDWORD)', noDefaultPrinter),
         /**
-         * BOOL SetDefaultPrinterW(LPCWSTR pszPrinter)
-         *
          * No printer by any name to make the default, and NULL (the first
          * printer there is) finds none either.
          */
-        SetDefaultPrinterW: noPrinter(4),
-        /** BOOL SetDefaultPrinterA(LPCSTR): SetDefaultPrinterW */
-        SetDefaultPrinterA: noPrinter(4),
+        SetDefaultPrinterW: signed('BOOL SetDefaultPrinterW(LPCWSTR pszPrinter)', noPrinter(4)),
+        /** SetDefaultPrinterW */
+        SetDefaultPrinterA: signed('BOOL SetDefaultPrinterA(LPCSTR)', noPrinter(4)),
 
-        /** BOOL OpenPrinterA(LPSTR pPrinterName, LPHANDLE phPrinter, LPPRINTER_DEFAULTSA) */
-        OpenPrinterA: noPrinter(12),
-        /** BOOL OpenPrinterW(LPWSTR, LPHANDLE, LPPRINTER_DEFAULTSW): OpenPrinterA */
-        OpenPrinterW: noPrinter(12),
+        OpenPrinterA: signed(
+            'BOOL OpenPrinterA(LPSTR pPrinterName, LPHANDLE phPrinter, '
+                + 'LPPRINTER_DEFAULTSA)',
+            noPrinter(12)),
+        /** OpenPrinterA */
+        OpenPrinterW: signed(
+            'BOOL OpenPrinterW(LPWSTR, LPHANDLE, LPPRINTER_DEFAULTSW)',
+            noPrinter(12)),
 
-        /** BOOL ClosePrinter(HANDLE hPrinter): no printer was opened to close */
-        ClosePrinter: onHandle(4),
+        /** No printer was opened to close */
+        ClosePrinter: signed('BOOL ClosePrinter(HANDLE hPrinter)', onHandle(4)),
 
-        /**
-         * LONG DocumentPropertiesA(HWND, HANDLE hPrinter, LPSTR pDeviceName,
-         *                          PDEVMODEA out, PDEVMODEA in, DWORD fMode)
-         *
-         * Negative is the documented failure, since zero and above are sizes.
-         */
-        DocumentPropertiesA: { argBytes: 24, handler: ()=>-1 },
-        DocumentPropertiesW: { argBytes: 24, handler: ()=>-1 },
+        /** Negative is the documented failure, since zero and above are sizes. */
+        DocumentPropertiesA: {
+            sig: 'LONG DocumentPropertiesA(HWND, HANDLE hPrinter, '
+                + 'LPSTR pDeviceName, PDEVMODEA out, PDEVMODEA in, '
+                + 'DWORD fMode)',
+            handler: ()=>-1,
+        },
+        DocumentPropertiesW: {
+            sig: 'LONG DocumentPropertiesW(HWND, HANDLE hPrinter, '
+                + 'LPSTR pDeviceName, PDEVMODEA out, PDEVMODEA in, '
+                + 'DWORD fMode)',
+            handler: ()=>-1,
+        },
 
-        /**
-         * LONG AdvancedDocumentPropertiesW(HWND, HANDLE hPrinter, LPWSTR pDeviceName,
-         *   PDEVMODEW pDevModeOutput, PDEVMODEW pDevModeInput)
-         *
-         * DocumentProperties with its dialog, and the same negative failure.
-         */
+        /** DocumentProperties with its dialog, and the same negative failure. */
         AdvancedDocumentPropertiesW: {
-            argBytes: 20,
+            sig: 'LONG AdvancedDocumentPropertiesW(HWND, HANDLE hPrinter, LPWSTR pDeviceName, '
+                + 'PDEVMODEW pDevModeOutput, PDEVMODEW pDevModeInput)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return -1;
             },
         },
 
-        /**
-         * BOOL EnumPrinters(DWORD Flags, LPTSTR Name, DWORD Level, LPBYTE,
-         *   DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned)
-         */
-        EnumPrintersA: listing(28, [1, 2, 4, 5], 2, 5),
-        EnumPrintersW: listing(28, [1, 2, 4, 5], 2, 5),
+        EnumPrintersA: signed(
+            'BOOL EnumPrinters(DWORD Flags, LPTSTR Name, DWORD Level, '
+                + 'LPBYTE, DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned)',
+            listing(28, [1, 2, 4, 5], 2, 5)),
+        EnumPrintersW: signed(
+            'BOOL EnumPrintersW(DWORD Flags, LPTSTR Name, DWORD Level, '
+                + 'LPBYTE, DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned)',
+            listing(28, [1, 2, 4, 5], 2, 5)),
 
-        /**
-         * BOOL EnumPorts(LPTSTR pName, DWORD Level, LPBYTE pPort, DWORD cbBuf,
-         *                LPDWORD pcbNeeded, LPDWORD pcReturned)
-         *
-         * Nothing to print to, so no port to list: none needed, none returned.
-         */
-        EnumPortsA: listing(24, [1, 2], 1, 4),
-        EnumPortsW: listing(24, [1, 2], 1, 4),
+        /** Nothing to print to, so no port to list: none needed, none returned. */
+        EnumPortsA: signed(
+            'BOOL EnumPorts(LPTSTR pName, DWORD Level, LPBYTE pPort, '
+                + 'DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned)',
+            listing(24, [1, 2], 1, 4)),
+        EnumPortsW: signed(
+            'BOOL EnumPortsW(LPTSTR pName, DWORD Level, LPBYTE pPort, '
+                + 'DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned)',
+            listing(24, [1, 2], 1, 4)),
 
-        /** BOOL EnumMonitorsW(LPWSTR pName, DWORD Level, LPBYTE, DWORD, LPDWORD, LPDWORD) */
-        EnumMonitorsW: listing(24, [1, 2], 1, 4),
+        EnumMonitorsW: signed(
+            'BOOL EnumMonitorsW(LPWSTR pName, DWORD Level, LPBYTE, DWORD, '
+                + 'LPDWORD, LPDWORD)',
+            listing(24, [1, 2], 1, 4)),
 
-        /**
-         * BOOL EnumPrintProcessorsW(LPWSTR pName, LPWSTR pEnvironment, DWORD Level,
-         *   LPBYTE, DWORD, LPDWORD pcbNeeded, LPDWORD pcReturned)
-         */
-        EnumPrintProcessorsW: listing(28, [1], 2, 5, 1, true),
+        EnumPrintProcessorsW: signed(
+            'BOOL EnumPrintProcessorsW(LPWSTR pName, '
+                + 'LPWSTR pEnvironment, DWORD Level, LPBYTE, DWORD, LPDWORD pcbNeeded, '
+                + 'LPDWORD pcReturned)',
+            listing(28, [1], 2, 5, 1, true)),
 
-        /**
-         * BOOL EnumPrinterDriversW(LPWSTR pName, LPWSTR pEnvironment, DWORD Level,
-         *   LPBYTE, DWORD, LPDWORD pcbNeeded, LPDWORD pcReturned)
-         */
-        EnumPrinterDriversW: listing(28, [1, 2, 3, 4, 5, 6, 8], 2, 5, 1, true),
+        EnumPrinterDriversW: signed(
+            'BOOL EnumPrinterDriversW(LPWSTR pName, '
+                + 'LPWSTR pEnvironment, DWORD Level, LPBYTE, DWORD, LPDWORD pcbNeeded, '
+                + 'LPDWORD pcReturned)',
+            listing(28, [1, 2, 3, 4, 5, 6, 8], 2, 5, 1, true)),
 
-        /**
-         * BOOL EnumPrintProcessorDatatypesW(LPWSTR pName, LPWSTR pPrintProcessorName,
-         *   DWORD Level, LPBYTE, DWORD, LPDWORD, LPDWORD)
-         *
-         * Of a print processor, and there is none to name.
-         */
+        /** Of a print processor, and there is none to name. */
         EnumPrintProcessorDatatypesW: {
-            argBytes: 28,
+            sig: 'BOOL EnumPrintProcessorDatatypesW(LPWSTR pName, LPWSTR pPrintProcessorName, '
+                + 'DWORD Level, LPBYTE, DWORD, LPDWORD, LPDWORD)',
             /** @param {number[]} args */
             handler: ([, , level])=>fail((level >>> 0) !== 1 ? ERROR_INVALID_LEVEL
                 : ERROR_UNKNOWN_PRINTPROCESSOR),
         },
 
-        /** BOOL GetPrinterW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD, LPDWORD) */
-        GetPrinterW: onHandle(20),
-        /** BOOL SetPrinterW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD Command) */
-        SetPrinterW: onHandle(16),
-        /** BOOL DeletePrinter(HANDLE hPrinter) */
-        DeletePrinter: onHandle(4),
-        /** BOOL ResetPrinterW(HANDLE hPrinter, LPPRINTER_DEFAULTSW) */
-        ResetPrinterW: onHandle(8),
-        /** BOOL AbortPrinter(HANDLE hPrinter) */
-        AbortPrinter: onHandle(4),
-        /** DWORD StartDocPrinterW(HANDLE hPrinter, DWORD Level, LPBYTE pDocInfo): 0 is failure */
-        StartDocPrinterW: onHandle(12),
-        /** BOOL EndDocPrinter(HANDLE hPrinter) */
-        EndDocPrinter: onHandle(4),
-        /** BOOL StartPagePrinter(HANDLE hPrinter) */
-        StartPagePrinter: onHandle(4),
-        /** BOOL EndPagePrinter(HANDLE hPrinter) */
-        EndPagePrinter: onHandle(4),
-        /** BOOL WritePrinter(HANDLE hPrinter, LPVOID pBuf, DWORD cbBuf, LPDWORD pcWritten) */
-        WritePrinter: onHandle(16),
-        /** BOOL ReadPrinter(HANDLE hPrinter, LPVOID pBuf, DWORD cbBuf, LPDWORD pNoBytesRead) */
-        ReadPrinter: onHandle(16),
-        /** BOOL GetPrinterDriverW(HANDLE hPrinter, LPWSTR pEnvironment, DWORD Level, ...) */
-        GetPrinterDriverW: onHandle(24),
-        /** BOOL FindClosePrinterChangeNotification(HANDLE hChange) */
-        FindClosePrinterChangeNotification: onHandle(4),
+        GetPrinterW: signed(
+            'BOOL GetPrinterW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD, '
+                + 'LPDWORD)',
+            onHandle(20)),
+        SetPrinterW: signed(
+            'BOOL SetPrinterW(HANDLE hPrinter, DWORD Level, LPBYTE, '
+                + 'DWORD Command)',
+            onHandle(16)),
+        DeletePrinter: signed('BOOL DeletePrinter(HANDLE hPrinter)', onHandle(4)),
+        ResetPrinterW: signed(
+            'BOOL ResetPrinterW(HANDLE hPrinter, LPPRINTER_DEFAULTSW)',
+            onHandle(8)),
+        AbortPrinter: signed('BOOL AbortPrinter(HANDLE hPrinter)', onHandle(4)),
+        /** 0 is failure */
+        StartDocPrinterW: signed(
+            'DWORD StartDocPrinterW(HANDLE hPrinter, DWORD Level, '
+                + 'LPBYTE pDocInfo)',
+            onHandle(12)),
+        EndDocPrinter: signed('BOOL EndDocPrinter(HANDLE hPrinter)', onHandle(4)),
+        StartPagePrinter: signed('BOOL StartPagePrinter(HANDLE hPrinter)', onHandle(4)),
+        EndPagePrinter: signed('BOOL EndPagePrinter(HANDLE hPrinter)', onHandle(4)),
+        WritePrinter: signed(
+            'BOOL WritePrinter(HANDLE hPrinter, LPVOID pBuf, DWORD cbBuf, '
+                + 'LPDWORD pcWritten)',
+            onHandle(16)),
+        ReadPrinter: signed(
+            'BOOL ReadPrinter(HANDLE hPrinter, LPVOID pBuf, DWORD cbBuf, '
+                + 'LPDWORD pNoBytesRead)',
+            onHandle(16)),
+        GetPrinterDriverW: signed(
+            'BOOL GetPrinterDriverW(HANDLE hPrinter, '
+                + 'LPWSTR pEnvironment, DWORD Level, ...)',
+            onHandle(24)),
+        FindClosePrinterChangeNotification: signed(
+            'BOOL FindClosePrinterChangeNotification(HANDLE hChange)',
+            onHandle(4)),
 
-        /** BOOL AddJobW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD, LPDWORD) */
-        AddJobW: onHandle(20),
-        /** BOOL ScheduleJob(HANDLE hPrinter, DWORD dwJobID) */
-        ScheduleJob: onHandle(8),
-        /** BOOL GetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, LPBYTE, DWORD, LPDWORD) */
-        GetJobA: onHandle(24),
-        GetJobW: onHandle(24),
-        /** BOOL SetJobW(HANDLE hPrinter, DWORD JobId, DWORD Level, LPBYTE, DWORD Command) */
-        SetJobW: onHandle(20),
-        /** BOOL EnumJobsW(HANDLE hPrinter, DWORD FirstJob, DWORD NoJobs, DWORD Level, ...) */
-        EnumJobsW: onHandle(32),
+        AddJobW: signed(
+            'BOOL AddJobW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD, LPDWORD)',
+            onHandle(20)),
+        ScheduleJob: signed('BOOL ScheduleJob(HANDLE hPrinter, DWORD dwJobID)', onHandle(8)),
+        GetJobA: signed(
+            'BOOL GetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, LPBYTE, '
+                + 'DWORD, LPDWORD)',
+            onHandle(24)),
+        GetJobW: signed(
+            'BOOL GetJobW(HANDLE hPrinter, DWORD JobId, DWORD Level, LPBYTE, '
+                + 'DWORD, LPDWORD)',
+            onHandle(24)),
+        SetJobW: signed(
+            'BOOL SetJobW(HANDLE hPrinter, DWORD JobId, DWORD Level, LPBYTE, '
+                + 'DWORD Command)',
+            onHandle(20)),
+        EnumJobsW: signed(
+            'BOOL EnumJobsW(HANDLE hPrinter, DWORD FirstJob, DWORD NoJobs, '
+                + 'DWORD Level, ...)',
+            onHandle(32)),
 
-        /** BOOL AddFormW(HANDLE hPrinter, DWORD Level, LPBYTE pForm) */
-        AddFormW: onHandle(12),
-        /** BOOL DeleteFormW(HANDLE hPrinter, LPWSTR pFormName) */
-        DeleteFormW: onHandle(8),
-        /** BOOL GetFormW(HANDLE hPrinter, LPWSTR pFormName, DWORD Level, LPBYTE, DWORD, LPDWORD) */
-        GetFormW: onHandle(24),
-        /** BOOL SetFormW(HANDLE hPrinter, LPWSTR pFormName, DWORD Level, LPBYTE pForm) */
-        SetFormW: onHandle(16),
-        /** BOOL EnumFormsW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD, LPDWORD, LPDWORD) */
-        EnumFormsW: onHandle(24),
+        AddFormW: signed('BOOL AddFormW(HANDLE hPrinter, DWORD Level, LPBYTE pForm)', onHandle(12)),
+        DeleteFormW: signed('BOOL DeleteFormW(HANDLE hPrinter, LPWSTR pFormName)', onHandle(8)),
+        GetFormW: signed(
+            'BOOL GetFormW(HANDLE hPrinter, LPWSTR pFormName, DWORD Level, '
+                + 'LPBYTE, DWORD, LPDWORD)',
+            onHandle(24)),
+        SetFormW: signed(
+            'BOOL SetFormW(HANDLE hPrinter, LPWSTR pFormName, DWORD Level, '
+                + 'LPBYTE pForm)',
+            onHandle(16)),
+        EnumFormsW: signed(
+            'BOOL EnumFormsW(HANDLE hPrinter, DWORD Level, LPBYTE, DWORD, '
+                + 'LPDWORD, LPDWORD)',
+            onHandle(24)),
 
-        /**
-         * The printer-data calls answer with their error, not with a BOOL.
-         *
-         * DWORD GetPrinterDataW(HANDLE, LPWSTR pValueName, LPDWORD pType, LPBYTE,
-         *   DWORD nSize, LPDWORD pcbNeeded)
-         */
-        GetPrinterDataW: onHandle(24, true),
-        /** DWORD GetPrinterDataExW(HANDLE, LPCWSTR pKeyName, LPCWSTR pValueName, ...) */
-        GetPrinterDataExW: onHandle(28, true),
-        /** DWORD SetPrinterDataW(HANDLE, LPWSTR pValueName, DWORD Type, LPBYTE, DWORD) */
-        SetPrinterDataW: onHandle(20, true),
-        /** DWORD SetPrinterDataExW(HANDLE, LPCWSTR, LPCWSTR, DWORD Type, LPBYTE, DWORD) */
-        SetPrinterDataExW: onHandle(24, true),
-        /** DWORD DeletePrinterDataExW(HANDLE, LPCWSTR pKeyName, LPCWSTR pValueName) */
-        DeletePrinterDataExW: onHandle(12, true),
-        /** DWORD EnumPrinterDataW(HANDLE, DWORD dwIndex, LPWSTR, DWORD, LPDWORD, ...) */
-        EnumPrinterDataW: onHandle(36, true),
-        /** DWORD EnumPrinterDataExW(HANDLE, LPCWSTR pKeyName, LPBYTE, DWORD, LPDWORD, LPDWORD) */
-        EnumPrinterDataExW: onHandle(24, true),
-        /** DWORD EnumPrinterKeyW(HANDLE, LPCWSTR pKeyName, LPWSTR, DWORD, LPDWORD) */
-        EnumPrinterKeyW: onHandle(20, true),
+        /** The printer-data calls answer with their error, not with a BOOL. */
+        GetPrinterDataW: signed(
+            'DWORD GetPrinterDataW(HANDLE, LPWSTR pValueName, '
+                + 'LPDWORD pType, LPBYTE, DWORD nSize, LPDWORD pcbNeeded)',
+            onHandle(24, true)),
+        GetPrinterDataExW: signed(
+            'DWORD GetPrinterDataExW(HANDLE, LPCWSTR pKeyName, '
+                + 'LPCWSTR pValueName, ...)',
+            onHandle(28, true)),
+        SetPrinterDataW: signed(
+            'DWORD SetPrinterDataW(HANDLE, LPWSTR pValueName, '
+                + 'DWORD Type, LPBYTE, DWORD)',
+            onHandle(20, true)),
+        SetPrinterDataExW: signed(
+            'DWORD SetPrinterDataExW(HANDLE, LPCWSTR, LPCWSTR, '
+                + 'DWORD Type, LPBYTE, DWORD)',
+            onHandle(24, true)),
+        DeletePrinterDataExW: signed(
+            'DWORD DeletePrinterDataExW(HANDLE, LPCWSTR pKeyName, '
+                + 'LPCWSTR pValueName)',
+            onHandle(12, true)),
+        EnumPrinterDataW: signed(
+            'DWORD EnumPrinterDataW(HANDLE, DWORD dwIndex, LPWSTR, '
+                + 'DWORD, LPDWORD, ...)',
+            onHandle(36, true)),
+        EnumPrinterDataExW: signed(
+            'DWORD EnumPrinterDataExW(HANDLE, LPCWSTR pKeyName, '
+                + 'LPBYTE, DWORD, LPDWORD, LPDWORD)',
+            onHandle(24, true)),
+        EnumPrinterKeyW: signed(
+            'DWORD EnumPrinterKeyW(HANDLE, LPCWSTR pKeyName, LPWSTR, '
+                + 'DWORD, LPDWORD)',
+            onHandle(20, true)),
 
-        /** BOOL AddPrinterConnectionW(LPWSTR pName): no printer, here or shared */
-        AddPrinterConnectionW: noPrinter(4),
-        /** BOOL DeletePrinterConnectionW(LPWSTR pName) */
-        DeletePrinterConnectionW: noPrinter(4),
+        /** No printer, here or shared */
+        AddPrinterConnectionW: signed('BOOL AddPrinterConnectionW(LPWSTR pName)', noPrinter(4)),
+        DeletePrinterConnectionW: signed(
+            'BOOL DeletePrinterConnectionW(LPWSTR pName)',
+            noPrinter(4)),
 
         DeviceCapabilities: deviceCapabilities,
         DeviceCapabilitiesA: deviceCapabilities,
         DeviceCapabilitiesW: deviceCapabilities,
 
         /**
-         * LONG ExtDeviceMode(HWND, HANDLE hInst, LPDEVMODEA pDevModeOutput,
-         *   LPSTR pDeviceName, LPSTR pPort, LPDEVMODEA pDevModeInput,
-         *   LPSTR pProfile, DWORD fMode): the old driver entry, failing as
+         * The old driver entry, failing as
          *   DocumentProperties does.
          */
-        ExtDeviceMode: noPrinter(32, -1),
+        ExtDeviceMode: signed(
+            'LONG ExtDeviceMode(HWND, HANDLE hInst, '
+                + 'LPDEVMODEA pDevModeOutput, LPSTR pDeviceName, LPSTR pPort, '
+                + 'LPDEVMODEA pDevModeInput, LPSTR pProfile, DWORD fMode)',
+            noPrinter(32, -1)),
 
         /**
-         * HANDLE ConnectToPrinterDlg(HWND hwnd, DWORD Flags)
-         *
          * The browse dialog has no one to choose in it and no network to
          * browse: closed without a printer.
          */
         ConnectToPrinterDlg: {
-            argBytes: 8,
+            sig: 'HANDLE ConnectToPrinterDlg(HWND hwnd, DWORD Flags)',
             handler: ()=>{
                 host.setLastError?.(ERROR_CANCELLED);
                 return 0;
             },
         },
 
-        /** BOOL SpoolerInit(void): the spooler is as ready as it will be */
-        SpoolerInit: { argBytes: 0, handler: ()=>TRUE },
+        /** The spooler is as ready as it will be */
+        SpoolerInit: { sig: 'BOOL SpoolerInit(void)', handler: ()=>TRUE },
 
-        /** HANDLE AddPrinterW(LPWSTR pName, DWORD Level, LPBYTE pPrinter): a null handle */
-        AddPrinterW: install(12, [2]),
-        /** BOOL AddPrinterDriverW(LPWSTR pName, DWORD Level, LPBYTE pDriverInfo) */
-        AddPrinterDriverW: install(12, [2, 3, 4, 6]),
-        /** BOOL AddPrinterDriverExW(LPWSTR, DWORD Level, LPBYTE, DWORD dwFileCopyFlags) */
-        AddPrinterDriverExW: install(16, [2, 3, 4, 6]),
-        /** BOOL AddMonitorW(LPWSTR pName, DWORD Level, LPBYTE pMonitors) */
-        AddMonitorW: install(12, [2]),
-        /** BOOL AddPrintProvidorW(LPWSTR pName, DWORD Level, LPBYTE pProvidorInfo) */
-        AddPrintProvidorW: install(12, [1, 2]),
-        /**
-         * BOOL AddPrintProcessorW(LPWSTR pName, LPWSTR pEnvironment,
-         *   LPWSTR pPathName, LPWSTR pPrintProcessorName)
-         */
+        /** A null handle */
+        AddPrinterW: signed(
+            'HANDLE AddPrinterW(LPWSTR pName, DWORD Level, LPBYTE pPrinter)',
+            install(12, [2])),
+        AddPrinterDriverW: signed(
+            'BOOL AddPrinterDriverW(LPWSTR pName, DWORD Level, '
+                + 'LPBYTE pDriverInfo)',
+            install(12, [2, 3, 4, 6])),
+        AddPrinterDriverExW: signed(
+            'BOOL AddPrinterDriverExW(LPWSTR, DWORD Level, LPBYTE, '
+                + 'DWORD dwFileCopyFlags)',
+            install(16, [2, 3, 4, 6])),
+        AddMonitorW: signed(
+            'BOOL AddMonitorW(LPWSTR pName, DWORD Level, LPBYTE pMonitors)',
+            install(12, [2])),
+        AddPrintProvidorW: signed(
+            'BOOL AddPrintProvidorW(LPWSTR pName, DWORD Level, '
+                + 'LPBYTE pProvidorInfo)',
+            install(12, [1, 2])),
         AddPrintProcessorW: {
-            argBytes: 16,
+            sig: 'BOOL AddPrintProcessorW(LPWSTR pName, LPWSTR pEnvironment, LPWSTR pPathName, '
+                + 'LPWSTR pPrintProcessorName)',
             /** @param {number[]} args */
             handler: ([, environment])=>fail(environmentOf(environment, true) === null
                 ? ERROR_INVALID_ENVIRONMENT : ERROR_ACCESS_DENIED),
         },
-        /** BOOL DeletePrintProvidorW(LPWSTR pName, LPWSTR pEnvironment, LPWSTR pPrintProvidorName) */
-        DeletePrintProvidorW: removal(12, ERROR_ACCESS_DENIED),
+        DeletePrintProvidorW: signed(
+            'BOOL DeletePrintProvidorW(LPWSTR pName, '
+                + 'LPWSTR pEnvironment, LPWSTR pPrintProvidorName)',
+            removal(12, ERROR_ACCESS_DENIED)),
 
-        /** BOOL AddPortW(LPWSTR pName, HWND hWnd, LPWSTR pMonitorName) */
-        AddPortW: portCall,
-        /** BOOL ConfigurePortW(LPWSTR pName, HWND hWnd, LPWSTR pPortName) */
-        ConfigurePortW: portCall,
-        /** BOOL DeletePortW(LPWSTR pName, HWND hWnd, LPWSTR pPortName) */
-        DeletePortW: portCall,
+        AddPortW: signed('BOOL AddPortW(LPWSTR pName, HWND hWnd, LPWSTR pMonitorName)', portCall),
+        ConfigurePortW: signed(
+            'BOOL ConfigurePortW(LPWSTR pName, HWND hWnd, '
+                + 'LPWSTR pPortName)',
+            portCall),
+        DeletePortW: signed(
+            'BOOL DeletePortW(LPWSTR pName, HWND hWnd, LPWSTR pPortName)',
+            portCall),
 
         DeleteMonitorW: deleteMonitor,
-        /** BOOL DeletePrinterDriverW(LPWSTR pName, LPWSTR pEnvironment, LPWSTR pDriverName) */
-        DeletePrinterDriverW: removal(12, ERROR_UNKNOWN_PRINTER_DRIVER),
-        /**
-         * BOOL DeletePrinterDriverExW(LPWSTR pName, LPWSTR pEnvironment,
-         *   LPWSTR pDriverName, DWORD dwDeleteFlag, DWORD dwVersionFlag)
-         */
-        DeletePrinterDriverExW: removal(20, ERROR_UNKNOWN_PRINTER_DRIVER),
-        /** BOOL DeletePrintProcessorW(LPWSTR pName, LPWSTR pEnvironment, LPWSTR pPrintProcessorName) */
-        DeletePrintProcessorW: removal(12, ERROR_UNKNOWN_PRINTPROCESSOR),
+        DeletePrinterDriverW: signed(
+            'BOOL DeletePrinterDriverW(LPWSTR pName, '
+                + 'LPWSTR pEnvironment, LPWSTR pDriverName)',
+            removal(12, ERROR_UNKNOWN_PRINTER_DRIVER)),
+        DeletePrinterDriverExW: signed(
+            'BOOL DeletePrinterDriverExW(LPWSTR pName, LPWSTR pEnvironment, LPWSTR pDriverName, '
+                + 'DWORD dwDeleteFlag, DWORD dwVersionFlag)',
+            removal(20, ERROR_UNKNOWN_PRINTER_DRIVER)),
+        DeletePrintProcessorW: signed(
+            'BOOL DeletePrintProcessorW(LPWSTR pName, '
+                + 'LPWSTR pEnvironment, LPWSTR pPrintProcessorName)',
+            removal(12, ERROR_UNKNOWN_PRINTPROCESSOR)),
 
-        /**
-         * BOOL GetPrinterDriverDirectory(LPTSTR pName, LPTSTR pEnvironment,
-         *   DWORD Level, LPBYTE pDriverDirectory, DWORD cbBuf, LPDWORD pcbNeeded)
-         */
-        GetPrinterDriverDirectoryA: directory(DRIVER_ROOT, false),
-        GetPrinterDriverDirectoryW: directory(DRIVER_ROOT, true),
+        GetPrinterDriverDirectoryA: signed(
+            'BOOL GetPrinterDriverDirectory(LPTSTR pName, '
+                + 'LPTSTR pEnvironment, DWORD Level, LPBYTE pDriverDirectory, DWORD cbBuf, '
+                + 'LPDWORD pcbNeeded)',
+            directory(DRIVER_ROOT, false)),
+        GetPrinterDriverDirectoryW: signed(
+            'BOOL GetPrinterDriverDirectoryW(LPTSTR pName, '
+                + 'LPTSTR pEnvironment, DWORD Level, LPBYTE pDriverDirectory, DWORD cbBuf, '
+                + 'LPDWORD pcbNeeded)',
+            directory(DRIVER_ROOT, true)),
         /** BOOL GetPrintProcessorDirectory(...): the same shape */
         GetPrintProcessorDirectoryA: directory(PROCESSOR_ROOT, false),
         GetPrintProcessorDirectoryW: directory(PROCESSOR_ROOT, true),

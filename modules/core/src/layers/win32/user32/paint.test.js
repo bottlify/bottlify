@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPaintFunctions, layoutText, tabbedWidth } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const DT_CENTER = 0x0001;
 const DT_RIGHT = 0x0002;
@@ -96,7 +97,7 @@ test('DrawIcon puts the icon\'s picture down at its size, DrawIconEx at the size
     const DI_NORMAL = 3;
     const DI_DEFAULTSIZE = 8;
     const BRUSH = 0x88;
-    assert.equal(table.DrawIconEx.argBytes, 36);
+    assert.equal(argBytesOf(table.DrawIconEx), 36);
     assert.equal(table.DrawIconEx.handler([HDC, 1, 2, ICON, 16, 0, 0, BRUSH, DI_NORMAL]), 1);
     assert.deepEqual(drawn.splice(0), [
         ['fill', HDC, { left: 1, top: 2, right: 17, bottom: 34 }, BRUSH],
@@ -169,7 +170,7 @@ test('DrawFrameControl draws a check box as a sunken square, centred, with its m
     const WINDOW = 0x100 + 5;
     const WINDOW_TEXT = 0x100 + 8;
     setRect(RECT, [10, 20, 30, 33]);
-    assert.equal(table.DrawFrameControl.argBytes, 16);
+    assert.equal(argBytesOf(table.DrawFrameControl), 16);
     assert.equal(table.DrawFrameControl.handler([HDC, RECT, DFC_BUTTON, DFCS_CHECKED]), 1);
     // Thirteen pixels square, three in from the left of a rectangle twenty
     // wide; the face is inside two rings of edge.
@@ -221,7 +222,7 @@ test('DrawState embosses disabled text and takes the mnemonic out of prefix text
     const DST_PREFIXTEXT = 2;
     const DSS_DISABLED = 0x20;
     memory.set(new TextEncoder().encode('&Run'), TEXT);
-    assert.equal(table.DrawStateA.argBytes, 40);
+    assert.equal(argBytesOf(table.DrawStateA), 40);
     assert.equal(table.DrawStateA.handler([HDC, 0, 0, TEXT, 0, 5, 6, 0, 0,
         DST_PREFIXTEXT | DSS_DISABLED]), 1);
     assert.deepEqual(texts.splice(0), [[6, 7, 'Run', 0x100 + 20], [5, 6, 'Run', 0x100 + 16]],

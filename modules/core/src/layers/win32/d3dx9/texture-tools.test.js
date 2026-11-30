@@ -11,6 +11,7 @@ import { createTextureTools, formatCandidates, shaderProfile, textureRequirement
 import { deviceRig } from './device.fixture.js';
 import { D3DX_DEFAULT } from './texture.js';
 import { FMT } from './pixels.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const POW2 = 0x2;
@@ -180,7 +181,7 @@ test('D3DXFilterTexture makes each level below the source from the one above, a 
     r.memory.set([0, 0, 0, 0, 4, 8, 12, 16, 100, 100, 100, 100, 50, 50, 50, 50,
         8, 8, 8, 8, 4, 0, 4, 0, 0, 0, 0, 0, 10, 10, 10, 10], r.objects.get(top).data);
     r.memory.fill(0xee, r.objects.get(third).data, r.objects.get(third).data + 4);
-    assert.equal(tools.D3DXFilterTexture.argBytes, 16);
+    assert.equal(argBytesOf(tools.D3DXFilterTexture), 16);
     assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, D3DX_DEFAULT,
         D3DX_DEFAULT]), 0);
     assert.deepEqual(texelsOf(r, second), [4, 4, 6, 6, 40, 40, 40, 40], 'each the mean, rounded');

@@ -23,7 +23,7 @@
  */
 
 /**
- * LONG InterlockedIncrement(LONG volatile *Addend): the value after.
+ * The value after.
  *
  *     mov ecx, [esp+4]
  *     mov eax, 1
@@ -40,7 +40,7 @@ export const INCREMENT_CODE = Uint8Array.of(
 );
 
 /**
- * LONG InterlockedDecrement(LONG volatile *Addend): the value after.
+ * The value after.
  *
  *     mov ecx, [esp+4]
  *     mov eax, -1
@@ -57,7 +57,7 @@ export const DECREMENT_CODE = Uint8Array.of(
 );
 
 /**
- * LONG InterlockedExchange(LONG volatile *Target, LONG Value): the value
+ * The value
  * before. `xchg` with memory is locked without the prefix.
  *
  *     mov ecx, [esp+4]
@@ -73,7 +73,7 @@ export const EXCHANGE_CODE = Uint8Array.of(
 );
 
 /**
- * LONG InterlockedExchangeAdd(LONG volatile *Addend, LONG Value): the value
+ * The value
  * before.
  *
  *     mov ecx, [esp+4]
@@ -89,8 +89,7 @@ export const EXCHANGE_ADD_CODE = Uint8Array.of(
 );
 
 /**
- * LONG InterlockedCompareExchange(LONG volatile *Destination, LONG Exchange,
- * LONG Comparand): the value before, whether or not it was exchanged.
+ * The value before, whether or not it was exchanged.
  *
  *     mov ecx, [esp+4]
  *     mov edx, [esp+8]
@@ -128,18 +127,34 @@ export const LONG_COMPARE_EXCHANGE_CODE = Uint8Array.of(
 
 /** Each export, the stack it pops and its code, at 32 bits and at 64 (`long`). */
 export const INTERLOCKED = Object.freeze({
-    InterlockedIncrement: { argBytes: 4, code: INCREMENT_CODE, long: LONG_INCREMENT_CODE },
-    InterlockedDecrement: { argBytes: 4, code: DECREMENT_CODE, long: LONG_DECREMENT_CODE },
-    InterlockedExchange: { argBytes: 8, code: EXCHANGE_CODE, long: LONG_EXCHANGE_CODE },
-    InterlockedExchangeAdd: { argBytes: 8, code: EXCHANGE_ADD_CODE,
+    InterlockedIncrement: {
+        sig: 'LONG InterlockedIncrement(LONG volatile *Addend)',
+        code: INCREMENT_CODE,
+        long: LONG_INCREMENT_CODE,
+    },
+    InterlockedDecrement: {
+        sig: 'LONG InterlockedDecrement(LONG volatile *Addend)',
+        code: DECREMENT_CODE,
+        long: LONG_DECREMENT_CODE,
+    },
+    InterlockedExchange: {
+        sig: 'LONG InterlockedExchange(LONG volatile *Target, LONG Value)',
+        code: EXCHANGE_CODE,
+        long: LONG_EXCHANGE_CODE,
+    },
+    InterlockedExchangeAdd: { sig: 'LONG InterlockedExchangeAdd(LONG volatile *Addend, LONG Value)',
+        code: EXCHANGE_ADD_CODE,
         long: LONG_EXCHANGE_ADD_CODE },
-    InterlockedCompareExchange: { argBytes: 12, code: COMPARE_EXCHANGE_CODE,
-        long: LONG_COMPARE_EXCHANGE_CODE },
+    InterlockedCompareExchange: {
+        sig: 'LONG InterlockedCompareExchange(LONG volatile *Destination, '
+        + 'LONG Exchange, LONG Comparand)',
+        code: COMPARE_EXCHANGE_CODE,
+        long: LONG_COMPARE_EXCHANGE_CODE,
+    },
 });
 
 /**
- * LONGLONG InterlockedCompareExchange64(LONGLONG volatile *Destination,
- * LONGLONG Exchange, LONGLONG Comparand): the value before, in EDX:EAX,
+ * The value before, in EDX:EAX,
  * whether or not it was exchanged. The exchange goes in ECX:EBX, so EBX is
  * kept around it, and ESI with it for the pointer.
  *     push ebx
@@ -174,6 +189,10 @@ const LONG_COMPARE_EXCHANGE64_CODE = Uint8Array.of(
  * for it imports (ASP.NET's webengine4.dll).
  */
 export const INTERLOCKED_64 = Object.freeze({
-    InterlockedCompareExchange64: { argBytes: 20, code: COMPARE_EXCHANGE64_CODE,
-        long: LONG_COMPARE_EXCHANGE64_CODE },
+    InterlockedCompareExchange64: {
+        sig: 'LONGLONG InterlockedCompareExchange64(LONGLONG volatile *Destination, '
+        + 'LONGLONG Exchange, LONGLONG Comparand)',
+        code: COMPARE_EXCHANGE64_CODE,
+        long: LONG_COMPARE_EXCHANGE64_CODE,
+    },
 });

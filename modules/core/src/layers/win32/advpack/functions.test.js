@@ -12,6 +12,7 @@ import { guestOver } from '../common/guest.fixture.js';
 const none = guestOver(new Uint8Array(16));
 import { HKEY_CLASSES_ROOT, REG_EXPAND_SZ, REG_SZ, createHive } from '../advapi32/registry.js';
 import { decodeAnsi } from '../kernel32/locale.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('IsNTAdmin says whether the account is in BUILTIN\\Administrators', ()=>{
     /** @param {boolean} administrator */
@@ -19,7 +20,7 @@ test('IsNTAdmin says whether the account is in BUILTIN\\Administrators', ()=>{
         guest: none }).IsNTAdmin;
     assert.equal(admin(true).handler(), 1);
     assert.equal(admin(false).handler(), 0);
-    assert.equal(admin(true).argBytes, 8, 'two reserved arguments, popped by the callee');
+    assert.equal(argBytesOf(admin(true)), 8, 'two reserved arguments, popped by the callee');
 });
 
 /**
@@ -103,7 +104,7 @@ for (const wide of [false, true])
         const { BASE, functions, hive, said, table, section } = library(SERVER_INF,
             [['MODEL', 'Both'], ['NAME', 'From the table']], wide);
         const call = wide ? functions.RegInstallW : functions.RegInstall;
-        assert.equal(call.argBytes, 12);
+        assert.equal(argBytesOf(call), 12);
         assert.equal(call.handler([BASE, section, table]), 0, 'S_OK');
         const clsid = 'CLSID\\{11111111-2222-3333-4444-555555555555}';
         assert.deepEqual(valueAt(hive, clsid, ''), { type: REG_SZ, text: 'From the table\0' });

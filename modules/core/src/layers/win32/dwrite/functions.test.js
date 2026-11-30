@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IID, bitsOf, createDwriteFunctions, floatOf } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057;
@@ -113,7 +114,8 @@ function harness(options = {}){
         const { object, iid } = /** @type {{ object: any, iid: string }} */ (pointers.get(pointer));
         const method = object.interfaceFor(iid).methods.find((/** @type {any} */ m)=>m.name === name);
         assert.ok(method, `${name} on ${iid}`);
-        assert.equal(method.argBytes, 4 + args.length * 4, `${name}: ${args.length} arguments`);
+        assert.equal(argBytesOf(method, { method: true }), 4 + args.length * 4,
+            `${name}: ${args.length} arguments`);
         return (await method.invoke(object, args)) >>> 0;
     };
     /** A program's COM object: a vtable of functions, IUnknown's first. @param {Function[]} methods */
@@ -374,7 +376,9 @@ for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8,
             /** @type {number[]} */
             let breaks = [];
             const source = h.guestObject([
-                (/** @type {number} */ position, /** @type {number} */ to, /** @type {number} */ length)=>{
+                (/** @type {number} */ position, /** @type {number} */ to,
+                    /** @type {number} */ length)=>
+                {
                     g.setPtr(to, position < text.length ? textAt + position * 2 : 0);
                     g.set32(length, Math.max(0, text.length - position));
                     return S_OK;
@@ -384,9 +388,11 @@ for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8,
             const sink = h.guestObject([
                 (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ sa)=>
                     (runs.push([at, length, g.u16(sa), h.u32(sa + 4)]), S_OK),
-                (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ points)=>
+                (/** @type {number} */ at, /** @type {number} */ length,
+                    /** @type {number} */ points)=>
                     (breaks = [...g.snapshot(points, length)], S_OK),
-                (/** @type {number} */ at, /** @type {number} */ length, /** @type {number} */ explicit,
+                (/** @type {number} */ at, /** @type {number} */ length,
+                    /** @type {number} */ explicit,
                     /** @type {number} */ resolved)=>(levels.push([at, length, explicit, resolved]), S_OK),
                 ()=>S_OK,
             ]);

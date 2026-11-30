@@ -51,6 +51,7 @@ import { pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
+import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports through the last-error slot. */
 const ERROR_SUCCESS = 0;
@@ -3244,11 +3245,6 @@ export function createFileFunctions(host){
     };
 
     /**
-     * NTSTATUS NtCreateFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-     *   PIO_STATUS_BLOCK, PLARGE_INTEGER AllocationSize, ULONG FileAttributes,
-     *   ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions,
-     *   PVOID EaBuffer, ULONG EaLength)
-     *
      * The same open as CreateFile's, reached by the native name and answered
      * with a status. What the native call adds is its options: a directory
      * may be asked for or ruled out, and a file asked to delete itself when
@@ -3924,11 +3920,6 @@ export function createFileFunctions(host){
     };
 
     /**
-     * BOOL ReadDirectoryChangesW(HANDLE hDirectory, LPVOID lpBuffer,
-     *     DWORD nBufferLength, BOOL bWatchSubtree, DWORD dwNotifyFilter,
-     *     LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped,
-     *     LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-     *
      * Changes kept since the last call answer at once; otherwise a
      * synchronous call waits for the next, and an overlapped one returns
      * pending (Internal STATUS_PENDING, its event cleared) and completes
@@ -4001,13 +3992,13 @@ export function createFileFunctions(host){
                 const status = fits ? 0 : STATUS_NOTIFY_ENUM_DIR;
                 if (pointer === 0)
                 {
-                    writeDwordIf(returned >>> 0, count);
+                    writeDwordIf(wholeAddress(returned), count);
                     return 1;
                 }
-                if ((routine >>> 0) !== 0)
+                if (wholeAddress(routine) !== 0)
                 {
                     overlappedResult(guest.set32, layout, pointer, status, count);
-                    host.queueApc?.(thread, routine >>> 0,
+                    host.queueApc?.(thread, wholeAddress(routine),
                         [status === 0 ? ERROR_SUCCESS : ERROR_NOTIFY_ENUM_DIR, count, pointer]);
                     return 1;
                 }
@@ -4227,34 +4218,28 @@ export function createFileFunctions(host){
     });
 
     const natives = {
-        /** NTSTATUS NtClose(HANDLE): every kind of handle, as CloseHandle closes it. */
+        /** Every kind of handle, as CloseHandle closes it. */
         NtClose: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtClose(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>release(handle >>> 0),
         },
 
-        /**
-         * NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
-         *   PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset,
-         *   PULONG Key)
-         */
-        NtReadFile: ntTransfer(false),
-        /**
-         * NTSTATUS NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
-         *   PIO_STATUS_BLOCK, const void *Buffer, ULONG Length, PLARGE_INTEGER ByteOffset,
-         *   PULONG Key)
-         */
-        NtWriteFile: ntTransfer(true),
-        /**
-         * NTSTATUS NtLockFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
-         *   PIO_STATUS_BLOCK, PLARGE_INTEGER ByteOffset, PLARGE_INTEGER Length,
-         *   ULONG Key, BOOLEAN FailImmediately, BOOLEAN ExclusiveLock)
-         *
-         * LockFileEx's lock; one that would wait is not granted, as there.
-         */
+        NtReadFile: signed(
+            'NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+                + 'PVOID ApcContext, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, '
+                + 'PLARGE_INTEGER ByteOffset, PULONG Key)',
+            ntTransfer(false)),
+        NtWriteFile: signed(
+            'NTSTATUS NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+                + 'PVOID ApcContext, PIO_STATUS_BLOCK, const void *Buffer, ULONG Length, '
+                + 'PLARGE_INTEGER ByteOffset, PULONG Key)',
+            ntTransfer(true)),
+        /** LockFileEx's lock; one that would wait is not granted, as there. */
         NtLockFile: {
-            argBytes: 40,
+            sig: 'NTSTATUS NtLockFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext, '
+                + 'PIO_STATUS_BLOCK, PLARGE_INTEGER ByteOffset, PLARGE_INTEGER Length, '
+                + 'ULONG Key, BOOLEAN FailImmediately, BOOLEAN ExclusiveLock)',
             /** @param {number[]} args */
             handler: ([handle, , , , block, offset, length, , , exclusive])=>{
                 if (wholeAddress(block) === 0 || wholeAddress(offset) === 0
@@ -4274,14 +4259,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtUnlockFile(HANDLE, PIO_STATUS_BLOCK, PLARGE_INTEGER ByteOffset,
-         *                       PLARGE_INTEGER Length, ULONG Key)
-         *
          * The status block is written whatever the answer, and a NULL one is
          * the access violation writing it would be.
          */
         NtUnlockFile: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtUnlockFile(HANDLE, PIO_STATUS_BLOCK, PLARGE_INTEGER ByteOffset, '
+                + 'PLARGE_INTEGER Length, ULONG Key)',
             /** @param {number[]} args */
             handler: ([handle, block, offset, length])=>{
                 if (wholeAddress(block) === 0 || wholeAddress(offset) === 0
@@ -4298,18 +4281,22 @@ export function createFileFunctions(host){
             },
         },
 
-        NtCreateFile: { argBytes: 44, handler: ntCreateFile },
+        NtCreateFile: {
+            sig: 'NTSTATUS NtCreateFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'PIO_STATUS_BLOCK, PLARGE_INTEGER AllocationSize, '
+                + 'ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, '
+                + 'ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength)',
+            handler: ntCreateFile,
+        },
 
         /**
-         * NTSTATUS NtCancelIoFile(HANDLE, PIO_STATUS_BLOCK)
-         *
          * What the calling thread waits for on the handle ends cancelled - a
          * pipe's reads, writes and connects; a file's I/O has finished by the
          * time its call answers. Success, written in the block, whether or
          * not there was any; a handle that is no file object is refused.
          */
         NtCancelIoFile: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtCancelIoFile(HANDLE, PIO_STATUS_BLOCK)',
             /** @param {number[]} args */
             handler: ([handle, block])=>{
                 if (host.pipes?.cancel(handle, { thread: host.currentThread?.() }) == null
@@ -4322,15 +4309,13 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtCancelIoFileEx(HANDLE, PIO_STATUS_BLOCK IoRequestToCancel,
-         *   PIO_STATUS_BLOCK)
-         *
          * The one request whose IO_STATUS_BLOCK is named, or every one on the
          * handle of any thread: STATUS_NOT_FOUND, written in the block, when
          * there was none (CancelIoEx's ERROR_NOT_FOUND).
          */
         NtCancelIoFileEx: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtCancelIoFileEx(HANDLE, PIO_STATUS_BLOCK IoRequestToCancel, '
+                + 'PIO_STATUS_BLOCK)',
             /** @param {number[]} args */
             handler: ([handle, request, block])=>{
                 const count = host.pipes?.cancel(handle,
@@ -4345,15 +4330,13 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtFsControlFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID,
-         *   PIO_STATUS_BLOCK, ULONG FsControlCode, PVOID, ULONG, PVOID, ULONG)
-         *
          * A pipe end answers its own (`pipes.control`: FSCTL_PIPE_PEEK). The
          * volume answers no file-system control: reparse points, compression
          * and the rest are the requests of a volume it is not.
          */
         NtFsControlFile: {
-            argBytes: 40,
+            sig: 'NTSTATUS NtFsControlFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID, '
+                + 'PIO_STATUS_BLOCK, ULONG FsControlCode, PVOID, ULONG, PVOID, ULONG)',
             /** @param {number[]} args */
             handler: ([handle, event, apc, context, block, code, input, inLength, output, room])=>{
                 // The request's event is cleared as it is made, whether it
@@ -4411,16 +4394,14 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtDeviceIoControlFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE,
-         *   PVOID, PIO_STATUS_BLOCK, ULONG IoControlCode, PVOID InputBuffer,
-         *   ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength)
-         *
          * Every request finishes before the call answers. The block is
          * written for an answer the device gave, success or a warning, and
          * left alone for a request refused before it reached one.
          */
         NtDeviceIoControlFile: {
-            argBytes: 40,
+            sig: 'NTSTATUS NtDeviceIoControlFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID, '
+                + 'PIO_STATUS_BLOCK, ULONG IoControlCode, PVOID InputBuffer, '
+                + 'ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength)',
             /** @param {number[]} args */
             handler: ([handle, , , , block, code, input, inLength, output, outLength])=>{
                 const { status, information } = deviceControl(handle, code, input, inLength,
@@ -4432,14 +4413,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQueryInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID,
-         *                                 ULONG Length, FILE_INFORMATION_CLASS)
-         *
          * The name, the size and the position of an open file; a class
          * this surface keeps nothing for is refused, and the refusal said.
          */
         NtQueryInformationFile: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtQueryInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG Length, '
+                + 'FILE_INFORMATION_CLASS)',
             /** @param {number[]} args */
             handler: ([handle, block, out, length, kind])=>{
                 if ((kind >>> 0) === FILE_IO_COMPLETION_NOTIFICATION_INFORMATION && host.pipes
@@ -4507,25 +4486,18 @@ export function createFileFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS NtQueryAttributesFile(POBJECT_ATTRIBUTES, PFILE_BASIC_INFORMATION)
-         *
-         * FileBasicInformation of a file named rather than opened.
-         */
+        /** FileBasicInformation of a file named rather than opened. */
         NtQueryAttributesFile: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtQueryAttributesFile(POBJECT_ATTRIBUTES, PFILE_BASIC_INFORMATION)',
             /** @param {number[]} args */
             handler: ([attributes, out])=>attributesOfName(wholeAddress(attributes),
                 wholeAddress(out),
                 FILE_BASIC_INFORMATION),
         },
 
-        /**
-         * NTSTATUS NtQueryFullAttributesFile(POBJECT_ATTRIBUTES,
-         *                                    PFILE_NETWORK_OPEN_INFORMATION)
-         */
         NtQueryFullAttributesFile: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtQueryFullAttributesFile(POBJECT_ATTRIBUTES, '
+                + 'PFILE_NETWORK_OPEN_INFORMATION)',
             /** @param {number[]} args */
             handler: ([attributes, out])=>attributesOfName(wholeAddress(attributes),
                 wholeAddress(out),
@@ -4533,14 +4505,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtDeleteFile(POBJECT_ATTRIBUTES)
-         *
          * A file, or a folder with nothing in it, deleted by name: a read-only
          * file cannot be (STATUS_CANNOT_DELETE), an open that does not share
          * deletion keeps it, and a folder with anything in it stays.
          */
         NtDeleteFile: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtDeleteFile(POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([attributes])=>{
                 if (wholeAddress(attributes) === 0)
@@ -4579,14 +4549,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtFlushBuffersFile(HANDLE, PIO_STATUS_BLOCK)
-         *
          * Every write here is in the volume when the call that made it
          * returns, so there is nothing to flush; a handle that cannot write
          * is refused as Windows refuses it.
          */
         NtFlushBuffersFile: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtFlushBuffersFile(HANDLE, PIO_STATUS_BLOCK)',
             /** @param {number[]} args */
             handler: ([handle, block])=>{
                 // A pipe end waits until its reader has taken what it wrote.
@@ -4605,13 +4573,9 @@ export function createFileFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS NtSetEaFile(HANDLE, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length)
-         *
-         * The volume keeps no extended attributes, and says so as FAT does.
-         */
+        /** The volume keeps no extended attributes, and says so as FAT does. */
         NtSetEaFile: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtSetEaFile(HANDLE, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length)',
             /** @param {number[]} args */
             handler: ([handle, block])=>{
                 if (!fileOrDirectory(handle))
@@ -4624,17 +4588,15 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQueryEaFile(HANDLE, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length,
-         *   BOOLEAN ReturnSingleEntry, PVOID EaList, ULONG EaListLength,
-         *   PULONG EaIndex, BOOLEAN RestartScan)
-         *
          * No file has any (FileEaInformation says a size of 0 for every one):
          * STATUS_NO_EAS_ON_FILE, the buffer cleared to its length and the
          * status block untouched, as the file system answers a file without
          * them. A handle of another kind of object is a type mismatch.
          */
         NtQueryEaFile: {
-            argBytes: 36,
+            sig: 'NTSTATUS NtQueryEaFile(HANDLE, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, '
+                + 'BOOLEAN ReturnSingleEntry, PVOID EaList, ULONG EaListLength, PULONG EaIndex, '
+                + 'BOOLEAN RestartScan)',
             /** @param {number[]} args */
             handler: ([handle, , buffer, length])=>{
                 if (!fileOrDirectory(handle))
@@ -4652,18 +4614,16 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtQueryDirectoryFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE,
-         *   PVOID ApcContext, PIO_STATUS_BLOCK, PVOID FileInformation, ULONG Length,
-         *   FILE_INFORMATION_CLASS, BOOLEAN ReturnSingleEntry,
-         *   PUNICODE_STRING FileName, BOOLEAN RestartScan)
-         *
          * A folder's entries a call at a time, from where the last call left
          * off. The mask is the first call's (none is `*`); a restart begins
          * the listing again, under a new mask if it names one. The call
          * finishes before it answers: the event, if any, is signalled.
          */
         NtQueryDirectoryFile: {
-            argBytes: 44,
+            sig: 'NTSTATUS NtQueryDirectoryFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+                + 'PVOID ApcContext, PIO_STATUS_BLOCK, PVOID FileInformation, ULONG Length, '
+                + 'FILE_INFORMATION_CLASS, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, '
+                + 'BOOLEAN RestartScan)',
             /** @param {number[]} args */
             handler: ([handle, event, , , block, out, length, kind, single, mask, restart])=>{
                 const listed = directoryRecords(handle >>> 0, wholeAddress(block),
@@ -4678,9 +4638,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * NTSTATUS NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID,
-         *                               ULONG Length, FILE_INFORMATION_CLASS)
-         *
          * The classes SetFileInformationByHandle has, through the same code;
          * the position, the mode, the completion port a handle reports to and a
          * mailslot's read timeout, which are this call's own. A rename's name
@@ -4691,7 +4648,8 @@ export function createFileFunctions(host){
          * (`linkError`), its record laid out as a rename's.
          */
         NtSetInformationFile: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG Length, '
+                + 'FILE_INFORMATION_CLASS)',
             /** @param {number[]} args */
             handler: ([handle, block, from, length, kind])=>{
                 const slot = host.pipes?.setInformation?.(handle >>> 0, kind >>> 0,
@@ -4843,14 +4801,10 @@ export function createFileFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS NtOpenFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-         *                     PIO_STATUS_BLOCK, ULONG ShareAccess, ULONG OpenOptions)
-         *
-         * NtCreateFile's FILE_OPEN, with no attributes and no extended ones.
-         */
+        /** NtCreateFile's FILE_OPEN, with no attributes and no extended ones. */
         NtOpenFile: {
-            argBytes: 24,
+            sig: 'NTSTATUS NtOpenFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, '
+                + 'PIO_STATUS_BLOCK, ULONG ShareAccess, ULONG OpenOptions)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, status, share, options])=>
                 ntCreateFile([out, access, attributes, status, 0, 0, share, FILE_OPEN,
@@ -5484,7 +5438,7 @@ export function createFileFunctions(host){
      * started with bInheritHandles, as an installer hands its child a log as
      * its output. A pipe end the pipes open so themselves.
      *
-     * @param {{ argBytes: number, handler: (args: number[]) => any }} open
+     * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => any }} open
      */
     const inheritable = open=>({ ...open, handler: (/** @type {number[]} */ args)=>{
         const handle = open.handler(args) >>> 0;
@@ -5498,35 +5452,34 @@ export function createFileFunctions(host){
     } });
 
     const table = {
-        /**
-         * HANDLE CreateFile(LPCSTR, DWORD dwDesiredAccess, DWORD dwShareMode,
-         *   LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition,
-         *   DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
-         *
-         * One body, both spellings.
-         */
-        CreateFileA: inheritable(createFile.ansi),
-        CreateFileW: { ...inheritable(createFile.wide), natives },
+        /** One body, both spellings. */
+        CreateFileA: signed(
+            'HANDLE CreateFile(LPCSTR, DWORD dwDesiredAccess, '
+                + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
+                + 'DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)',
+            inheritable(createFile.ansi)),
+        CreateFileW: {
+            sig: 'HANDLE CreateFileW(LPCSTR, DWORD dwDesiredAccess, '
+                + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, '
+                + 'DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, '
+                + 'HANDLE hTemplateFile)',
+            ...inheritable(createFile.wide), natives,
+        },
 
         /**
-         * HANDLE CreateFile2(LPCWSTR, DWORD dwDesiredAccess, DWORD dwShareMode,
-         *   DWORD dwCreationDisposition, LPCREATEFILE2_EXTENDED_PARAMETERS)
-         *
          * CreateFileW with its attributes, flags and quality-of-service flags
          * in a structure: dwSize, dwFileAttributes, dwFileFlags,
          * dwSecurityQosFlags, then the security attributes and the template,
          * which CreateFileW does not look at either.
          */
         /**
-         * HANDLE ReOpenFile(HANDLE hOriginalFile, DWORD dwDesiredAccess,
-         *     DWORD dwShareMode, DWORD dwFlagsAndAttributes)
-         *
          * A handle of its own to the file another names, opened again as it stands
          * (OPEN_EXISTING) with this access, sharing and flags -- an engine reopens
          * a file it opened for synchronous reads to read it overlapped.
          */
         ReOpenFile: {
-            argBytes: 16,
+            sig: 'HANDLE ReOpenFile(HANDLE hOriginalFile, DWORD dwDesiredAccess, '
+                + 'DWORD dwShareMode, DWORD dwFlagsAndAttributes)',
             /** @param {number[]} args */
             handler: ([original, access, share, flags])=>{
                 const path = handlePath(original);
@@ -5557,7 +5510,8 @@ export function createFileFunctions(host){
         },
 
         CreateFile2: {
-            argBytes: 20,
+            sig: 'HANDLE CreateFile2(LPCWSTR, DWORD dwDesiredAccess, DWORD dwShareMode, '
+                + 'DWORD dwCreationDisposition, LPCREATEFILE2_EXTENDED_PARAMETERS)',
             /** @param {number[]} args */
             handler: ([name, access, share, disposition, parameters])=>{
                 let flags = 0;
@@ -5573,9 +5527,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL ReadFile(HANDLE, LPVOID, DWORD, LPDWORD lpNumberOfBytesRead,
-         *               LPOVERLAPPED)
-         *
          * Every read here finishes before the call answers, so an overlapped
          * read is a synchronous one that also completes: the position comes out
          * of the OVERLAPPED rather than the file pointer, and when it is done
@@ -5589,7 +5540,7 @@ export function createFileFunctions(host){
          * as one.
          */
         ReadFile: {
-            argBytes: 20,
+            sig: 'BOOL ReadFile(HANDLE, LPVOID, DWORD, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, read, overlapped])=>{
                 // Zeroed before anything is checked, as Windows documents: a
@@ -5668,15 +5619,13 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL WriteFile(HANDLE, LPCVOID, DWORD, LPDWORD lpNumberOfBytesWritten,
-         *                LPOVERLAPPED)
-         *
          * The standard handles are not files and never become them: a console
          * program writes to the same function as one writing a save file, and
          * this is where the two part company.
          */
         WriteFile: {
-            argBytes: 20,
+            sig: 'BOOL WriteFile(HANDLE, LPCVOID, DWORD, LPDWORD lpNumberOfBytesWritten, '
+                + 'LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, written, overlapped])=>{
                 const count = length >>> 0;
@@ -5754,14 +5703,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL WriteFileGather(HANDLE, FILE_SEGMENT_ELEMENT aSegmentArray[],
-         *   DWORD nNumberOfBytesToWrite, LPDWORD lpReserved, LPOVERLAPPED)
-         *
          * One transfer at the OVERLAPPED's offset from a page per segment,
          * completed at once and reported once, as an overlapped WriteFile is.
          */
         WriteFileGather: {
-            argBytes: 20,
+            sig: 'BOOL WriteFileGather(HANDLE, FILE_SEGMENT_ELEMENT aSegmentArray[], '
+                + 'DWORD nNumberOfBytesToWrite, LPDWORD lpReserved, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, segments, length, , overlapped])=>{
                 const file = object(handle, 'file');
@@ -5786,14 +5733,10 @@ export function createFileFunctions(host){
             },
         },
 
-        /**
-         * BOOL ReadFileScatter(HANDLE, FILE_SEGMENT_ELEMENT aSegmentArray[],
-         *   DWORD nNumberOfBytesToRead, LPDWORD lpReserved, LPOVERLAPPED)
-         *
-         * The read WriteFileGather's write is the mirror of: a page per segment.
-         */
+        /** The read WriteFileGather's write is the mirror of: a page per segment. */
         ReadFileScatter: {
-            argBytes: 20,
+            sig: 'BOOL ReadFileScatter(HANDLE, FILE_SEGMENT_ELEMENT aSegmentArray[], '
+                + 'DWORD nNumberOfBytesToRead, LPDWORD lpReserved, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, segments, length, , overlapped])=>{
                 const file = object(handle, 'file');
@@ -5825,9 +5768,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL ReadFileEx(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
-         *   LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)
-         *
          * Overlapped I/O that reports through a completion routine instead of
          * an event or a port: the transfer is done at the OVERLAPPED's offset,
          * its status and count are written for GetOverlappedResult, and the
@@ -5838,7 +5778,8 @@ export function createFileFunctions(host){
          * nothing.
          */
         ReadFileEx: {
-            argBytes: 20,
+            sig: 'BOOL ReadFileEx(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, '
+                + 'LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
                 const pointer = wholeAddress(overlapped);
@@ -5901,14 +5842,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL WriteFileEx(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite,
-         *   LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)
-         *
          * ReadFileEx's counterpart: written at the OVERLAPPED's offset, and the
          * routine queued the same way.
          */
         WriteFileEx: {
-            argBytes: 20,
+            sig: 'BOOL WriteFileEx(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, '
+                + 'LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
                 const pointer = wholeAddress(overlapped);
@@ -5946,9 +5885,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * DWORD SetFilePointer(HANDLE, LONG lDistanceToMove,
-         *                      PLONG lpDistanceToMoveHigh, DWORD dwMoveMethod)
-         *
          * Its return value is ambiguous by design and cannot be fixed here:
          * 0xffffffff is both the failure value and the low half of a legal
          * position. The documented way out is that a failure also sets the last
@@ -5957,7 +5893,8 @@ export function createFileFunctions(host){
          * so below.
          */
         SetFilePointer: {
-            argBytes: 16,
+            sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
+                + 'DWORD dwMoveMethod)',
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -5989,17 +5926,14 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL SetFilePointerEx(HANDLE, LARGE_INTEGER liDistanceToMove,
-         *                       PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)
-         *
          * The same seek without the ambiguity: the distance arrives whole (by
          * value, so it occupies two of the argument slots) and the answer comes
          * back through a pointer, leaving the return value free to mean what it
          * says.
          */
         SetFilePointerEx: {
-            argBytes: 20,
-            quadwords: [1],
+            sig: 'BOOL SetFilePointerEx(HANDLE, LARGE_INTEGER liDistanceToMove, '
+                + 'PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)',
             /** @param {number[]} args */
             handler: ([handle, distanceLow, distanceHigh, newPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6023,9 +5957,8 @@ export function createFileFunctions(host){
             },
         },
 
-        /** BOOL SetEndOfFile(HANDLE) */
         SetEndOfFile: {
-            argBytes: 4,
+            sig: 'BOOL SetEndOfFile(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const file = object(handle, 'file');
@@ -6057,29 +5990,25 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL FlushFileBuffers(HANDLE)
-         *
          * Nothing between the guest and the filesystem is buffered, so a file
          * has nothing to push; a pipe end waits for its reader to take what it
          * wrote (`pipes.flush`). Validating the handle is the rest, and a
          * program that flushes an invalid one wants to hear about it.
          */
         FlushFileBuffers: {
-            argBytes: 4,
+            sig: 'BOOL FlushFileBuffers(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>host.pipes?.flush(handle)
                 ?? (object(handle, 'file') ? 1 : fail(ERROR_INVALID_HANDLE)),
         },
 
         /**
-         * DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)
-         *
          * Ambiguous in the same way as SetFilePointer, and answered the same
          * way: a file whose low size DWORD is 0xffffffff is indistinguishable
          * from a failure except by the last error, so success clears it.
          */
         GetFileSize: {
-            argBytes: 8,
+            sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');
@@ -6088,15 +6017,14 @@ export function createFileFunctions(host){
                     return fail(ERROR_INVALID_HANDLE, INVALID_FILE_SIZE);
                 }
                 const size = sizeOf(file);
-                writeDwordIf(highPointer >>> 0, high(size));
+                writeDwordIf(wholeAddress(highPointer), high(size));
                 host.setLastError(ERROR_SUCCESS);
                 return low(size);
             },
         },
 
-        /** BOOL GetFileSizeEx(HANDLE, PLARGE_INTEGER lpFileSize) */
         GetFileSizeEx: {
-            argBytes: 8,
+            sig: 'BOOL GetFileSizeEx(HANDLE, PLARGE_INTEGER lpFileSize)',
             /** @param {number[]} args */
             handler: ([handle, pointer])=>{
                 const file = object(handle, 'file');
@@ -6114,14 +6042,12 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL CloseHandle(HANDLE)
-         *
          * Every kind of object goes through this one function, so it closes the
          * handle whatever it names and only tells the filesystem when what it
          * named was a file or a search of one.
          */
         CloseHandle: {
-            argBytes: 4,
+            sig: 'BOOL CloseHandle(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const status = release(handle >>> 0);
@@ -6129,47 +6055,59 @@ export function createFileFunctions(host){
             },
         },
 
-        /** BOOL DeleteFile(LPCSTR) -- one body, both spellings. */
-        DeleteFileA: deleteFile.ansi,
-        DeleteFileW: deleteFile.wide,
+        /** One body, both spellings. */
+        DeleteFileA: signed('BOOL DeleteFile(LPCSTR)', deleteFile.ansi),
+        DeleteFileW: signed('BOOL DeleteFileW(LPCSTR)', deleteFile.wide),
 
-        /** BOOL MoveFile(LPCSTR lpExistingFileName, LPCSTR lpNewFileName) -- one body, both spellings. */
-        MoveFileA: moveFile.ansi,
-        MoveFileW: moveFile.wide,
+        /** One body, both spellings. */
+        MoveFileA: signed(
+            'BOOL MoveFile(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)',
+            moveFile.ansi),
+        MoveFileW: signed(
+            'BOOL MoveFileW(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)',
+            moveFile.wide),
 
-        /** BOOL CopyFile(LPCSTR, LPCSTR, BOOL bFailIfExists) -- one body, both spellings. */
-        CopyFileA: copyFile.ansi,
-        CopyFileW: copyFile.wide,
+        /** One body, both spellings. */
+        CopyFileA: signed('BOOL CopyFile(LPCSTR, LPCSTR, BOOL bFailIfExists)', copyFile.ansi),
+        CopyFileW: signed('BOOL CopyFileW(LPCSTR, LPCSTR, BOOL bFailIfExists)', copyFile.wide),
 
-        /**
-         * BOOL CopyFileEx(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, LPVOID lpData,
-         *                 LPBOOL pbCancel, DWORD dwCopyFlags) -- both spellings.
-         */
-        CopyFileExA: copyFileEx.ansi,
-        CopyFileExW: copyFileEx.wide,
+        /** Both spellings. */
+        CopyFileExA: signed(
+            'BOOL CopyFileEx(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
+                + 'LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags)',
+            copyFileEx.ansi),
+        CopyFileExW: signed(
+            'BOOL CopyFileExW(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
+                + 'LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags)',
+            copyFileEx.wide),
 
-        /** BOOL CreateDirectory(LPCSTR, LPSECURITY_ATTRIBUTES) -- one body, both spellings. */
-        CreateDirectoryA: createDirectory.ansi,
-        CreateDirectoryW: createDirectory.wide,
+        /** One body, both spellings. */
+        CreateDirectoryA: signed(
+            'BOOL CreateDirectory(LPCSTR, LPSECURITY_ATTRIBUTES)',
+            createDirectory.ansi),
+        CreateDirectoryW: signed(
+            'BOOL CreateDirectoryW(LPCSTR, LPSECURITY_ATTRIBUTES)',
+            createDirectory.wide),
 
-        /** BOOL RemoveDirectory(LPCSTR) -- one body, both spellings. */
-        RemoveDirectoryA: removeDirectory.ansi,
-        RemoveDirectoryW: removeDirectory.wide,
+        /** One body, both spellings. */
+        RemoveDirectoryA: signed('BOOL RemoveDirectory(LPCSTR)', removeDirectory.ansi),
+        RemoveDirectoryW: signed('BOOL RemoveDirectoryW(LPCSTR)', removeDirectory.wide),
 
-        /** DWORD GetFileAttributes(LPCSTR) -- one body, both spellings. */
-        GetFileAttributesA: getFileAttributes.ansi,
-        GetFileAttributesW: getFileAttributes.wide,
+        /** One body, both spellings. */
+        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi),
+        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide),
         GetFileAttributesExA: getFileAttributesEx.ansi,
         GetFileAttributesExW: getFileAttributesEx.wide,
 
-        /** BOOL SetFileAttributes(LPCSTR, DWORD dwFileAttributes) -- one body, both spellings. */
-        SetFileAttributesA: setFileAttributes.ansi,
-        SetFileAttributesW: setFileAttributes.wide,
+        /** One body, both spellings. */
+        SetFileAttributesA: signed(
+            'BOOL SetFileAttributes(LPCSTR, DWORD dwFileAttributes)',
+            setFileAttributes.ansi),
+        SetFileAttributesW: signed(
+            'BOOL SetFileAttributesW(LPCSTR, DWORD dwFileAttributes)',
+            setFileAttributes.wide),
 
         /**
-         * DWORD SearchPathA(LPCSTR lpPath, LPCSTR lpFileName, LPCSTR lpExtension,
-         *                   DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)
-         *
          * A path list given is searched, separated by semicolons; none given
          * is the documented order -- the program's directory, the current
          * one, the system and Windows directories. The extension is added
@@ -6179,38 +6117,53 @@ export function createFileFunctions(host){
          * needed when the buffer is short, zero and ERROR_FILE_NOT_FOUND when
          * nothing is there.
          */
-        SearchPathA: searchPath.ansi,
-        SearchPathW: searchPath.wide,
+        SearchPathA: signed(
+            'DWORD SearchPathA(LPCSTR lpPath, LPCSTR lpFileName, '
+                + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)',
+            searchPath.ansi),
+        SearchPathW: signed(
+            'DWORD SearchPathW(LPCSTR lpPath, LPCSTR lpFileName, '
+                + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)',
+            searchPath.wide),
 
-        /** DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, LPSTR *lpFilePart) -- one body, both spellings. */
-        GetFullPathNameA: getFullPathName.ansi,
-        GetFullPathNameW: getFullPathName.wide,
+        /** One body, both spellings. */
+        GetFullPathNameA: signed(
+            'DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
+                + 'LPSTR *lpFilePart)',
+            getFullPathName.ansi),
+        GetFullPathNameW: signed(
+            'DWORD GetFullPathNameW(LPCSTR, DWORD, LPSTR, '
+                + 'LPSTR *lpFilePart)',
+            getFullPathName.wide),
 
-        /** DWORD GetCurrentDirectory(DWORD nBufferLength, LPSTR lpBuffer) -- one body, both spellings. */
-        GetCurrentDirectoryA: getCurrentDirectory.ansi,
-        GetCurrentDirectoryW: getCurrentDirectory.wide,
+        /** One body, both spellings. */
+        GetCurrentDirectoryA: signed(
+            'DWORD GetCurrentDirectory(DWORD nBufferLength, '
+                + 'LPSTR lpBuffer)',
+            getCurrentDirectory.ansi),
+        GetCurrentDirectoryW: signed(
+            'DWORD GetCurrentDirectoryW(DWORD nBufferLength, '
+                + 'LPSTR lpBuffer)',
+            getCurrentDirectory.wide),
 
-        /** BOOL SetCurrentDirectory(LPCSTR) -- one body, both spellings. */
-        SetCurrentDirectoryA: setCurrentDirectory.ansi,
-        SetCurrentDirectoryW: setCurrentDirectory.wide,
+        /** One body, both spellings. */
+        SetCurrentDirectoryA: signed('BOOL SetCurrentDirectory(LPCSTR)', setCurrentDirectory.ansi),
+        SetCurrentDirectoryW: signed('BOOL SetCurrentDirectoryW(LPCSTR)', setCurrentDirectory.wide),
 
-        /** DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer) */
         GetTempPathA: {
-            argBytes: 8,
+            sig: 'DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer)',
             /** @param {number[]} args */
             handler: ([size, buffer])=>writeStringTo(wholeAddress(buffer), size, tempPath()),
         },
 
         /**
-         * DWORD GetTempPathW(DWORD nBufferLength, LPWSTR lpBuffer)
-         *
          * The same answer, written differently from its ANSI twin, as
          * kernel32's path tests pin: what the path does not fill is zeroed --
          * the whole buffer when it is too short, the rest after the path when
          * it is not -- as far as the longest wide path, and no further.
          */
         GetTempPathW: {
-            argBytes: 8,
+            sig: 'DWORD GetTempPathW(DWORD nBufferLength, LPWSTR lpBuffer)',
             /** @param {number[]} args */
             handler: ([size, buffer])=>{
                 const count = Math.min(size >>> 0, MAX_WIDE_PATH);
@@ -6223,9 +6176,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * UINT GetTempFileName(LPCSTR lpPathName, LPCSTR lpPrefixString,
-         *                      UINT uUnique, LPSTR lpTempFileName)
-         *
          * The name a self-extractor unpacks itself into. Two behaviours here
          * are the program's contract rather than detail, and both are silent
          * when wrong:
@@ -6243,80 +6193,96 @@ export function createFileFunctions(host){
          * kernel32's file tests compare byte for byte. One body, both
          * spellings.
          */
-        GetTempFileNameA: getTempFileName.ansi,
-        GetTempFileNameW: getTempFileName.wide,
+        GetTempFileNameA: signed(
+            'UINT GetTempFileName(LPCSTR lpPathName, '
+                + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
+            getTempFileName.ansi),
+        GetTempFileNameW: signed(
+            'UINT GetTempFileNameW(LPCSTR lpPathName, '
+                + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
+            getTempFileName.wide),
 
         CreateSymbolicLinkA: createSymbolicLink.ansi,
         CreateSymbolicLinkW: createSymbolicLink.wide,
-        CreateHardLinkA: createHardLink.ansi,
-        CreateHardLinkW: createHardLink.wide,
+        CreateHardLinkA: signed(
+            'BOOL CreateHardLinkA(LPCTSTR lpFileName, '
+                + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
+            createHardLink.ansi),
+        CreateHardLinkW: signed(
+            'BOOL CreateHardLinkW(LPCTSTR lpFileName, '
+                + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
+            createHardLink.wide),
         ReplaceFileA: replaceFile.ansi,
         ReplaceFileW: replaceFile.wide,
         // kernel32's export of the name with neither suffix, which is the
         // wide call: the name a program written before the A and W forms
         // looks up.
         ReplaceFile: replaceFile.wide,
-        /**
-         * BOOL MoveFileEx(LPCSTR lpExistingFileName, LPCSTR lpNewFileName,
-         *                 DWORD dwFlags) -- one body, both spellings.
-         */
-        MoveFileExA: moveFileEx.ansi,
-        MoveFileExW: moveFileEx.wide,
+        /** One body, both spellings. */
+        MoveFileExA: signed(
+            'BOOL MoveFileEx(LPCSTR lpExistingFileName, '
+                + 'LPCSTR lpNewFileName, DWORD dwFlags)',
+            moveFileEx.ansi),
+        MoveFileExW: signed(
+            'BOOL MoveFileExW(LPCSTR lpExistingFileName, '
+                + 'LPCSTR lpNewFileName, DWORD dwFlags)',
+            moveFileEx.wide),
         MoveFileWithProgressA: moveFileWithProgress.ansi,
         MoveFileWithProgressW: moveFileWithProgress.wide,
 
         /**
-         * void SetFileApisToOEM(void)
-         *
          * The ANSI spellings of the file functions take and give names in the
          * OEM page from here on (`fileApisOem`).
          */
         SetFileApisToOEM: {
-            argBytes: 0,
+            sig: 'void SetFileApisToOEM(void)',
             handler: ()=>{
                 fileApisOem = true;
                 return 0;
             },
         },
 
-        /** void SetFileApisToANSI(void): back to the ANSI page, the default. */
+        /** Back to the ANSI page, the default. */
         SetFileApisToANSI: {
-            argBytes: 0,
+            sig: 'void SetFileApisToANSI(void)',
             handler: ()=>{
                 fileApisOem = false;
                 return 0;
             },
         },
 
-        /** BOOL AreFileApisANSI(void) */
         AreFileApisANSI: {
-            argBytes: 0,
+            sig: 'BOOL AreFileApisANSI(void)',
             handler: ()=>(fileApisOem ? 0 : 1),
         },
 
-        /** HANDLE FindFirstFile(LPCSTR, LPWIN32_FIND_DATA) -- one body, both spellings. */
-        FindFirstFileA: findFirstFile.ansi,
-        FindFirstFileW: findFirstFile.wide,
+        /** One body, both spellings. */
+        FindFirstFileA: signed(
+            'HANDLE FindFirstFile(LPCSTR, LPWIN32_FIND_DATA)',
+            findFirstFile.ansi),
+        FindFirstFileW: signed(
+            'HANDLE FindFirstFileW(LPCSTR, LPWIN32_FIND_DATA)',
+            findFirstFile.wide),
+
+        FindFirstFileExA: signed(
+            'HANDLE FindFirstFileEx(LPCSTR, FINDEX_INFO_LEVELS, '
+                + 'LPVOID, FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)',
+            findFirstFileEx.ansi),
+        FindFirstFileExW: signed(
+            'HANDLE FindFirstFileExW(LPCSTR, FINDEX_INFO_LEVELS, '
+                + 'LPVOID, FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)',
+            findFirstFileEx.wide),
+
+        /** One body, both spellings. */
+        FindNextFileA: signed('BOOL FindNextFile(HANDLE, LPWIN32_FIND_DATA)', findNextFile.ansi),
+        FindNextFileW: signed('BOOL FindNextFileW(HANDLE, LPWIN32_FIND_DATA)', findNextFile.wide),
 
         /**
-         * HANDLE FindFirstFileEx(LPCSTR, FINDEX_INFO_LEVELS, LPVOID,
-         *   FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)
-         */
-        FindFirstFileExA: findFirstFileEx.ansi,
-        FindFirstFileExW: findFirstFileEx.wide,
-
-        /** BOOL FindNextFile(HANDLE, LPWIN32_FIND_DATA) -- one body, both spellings. */
-        FindNextFileA: findNextFile.ansi,
-        FindNextFileW: findNextFile.wide,
-
-        /**
-         * BOOL FindClose(HANDLE)
-         *
          * A search handle is not a file handle: it names no open file, and
          * CloseHandle is not what closes it.
          */
         FindClose: {
-            argBytes: 4,
+            sig: 'BOOL FindClose(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!object(handle, 'find'))
@@ -6328,9 +6294,13 @@ export function createFileFunctions(host){
             },
         },
 
-        /** DWORD GetLongPathName(LPCSTR, LPSTR, DWORD) -- one body, both spellings. */
-        GetLongPathNameA: getLongPathName.ansi,
-        GetLongPathNameW: getLongPathName.wide,
+        /** One body, both spellings. */
+        GetLongPathNameA: signed(
+            'DWORD GetLongPathName(LPCSTR, LPSTR, DWORD)',
+            getLongPathName.ansi),
+        GetLongPathNameW: signed(
+            'DWORD GetLongPathNameW(LPCSTR, LPSTR, DWORD)',
+            getLongPathName.wide),
 
         /**
          * DWORD GetShortPathNameA(LPCSTR, LPSTR, DWORD), and GetShortPathNameW
@@ -6340,12 +6310,14 @@ export function createFileFunctions(host){
          * it, and only one that counts on the dotted-eight shape sees a
          * difference.
          */
-        GetShortPathNameA: getShortPathName.ansi,
-        GetShortPathNameW: getShortPathName.wide,
+        GetShortPathNameA: signed(
+            'DWORD GetShortPathNameA(LPCSTR, LPSTR, DWORD)',
+            getShortPathName.ansi),
+        GetShortPathNameW: signed(
+            'DWORD GetShortPathNameW(LPCSTR, LPSTR, DWORD)',
+            getShortPathName.wide),
 
         /**
-         * HFILE OpenFile(LPCSTR lpFileName, LPOFSTRUCT lpReOpenBuff, UINT uStyle)
-         *
          * The 16-bit call that predates CreateFile, still linked against by
          * runtimes of this era. It is expressed in terms of CreateFile rather
          * than reimplemented, because the two differing about whether a file
@@ -6356,7 +6328,7 @@ export function createFileFunctions(host){
          * result rather than a handle it would have to close.
          */
         OpenFile: {
-            argBytes: 12,
+            sig: 'HFILE OpenFile(LPCSTR lpFileName, LPOFSTRUCT lpReOpenBuff, UINT uStyle)',
             /** @param {number[]} args */
             handler: ([name, reopen, style])=>{
                 const path = pathArgument(name);
@@ -6409,11 +6381,9 @@ export function createFileFunctions(host){
          * other is expected. Keeping two kinds would mean a program that opens
          * with `_lopen` and closes with `CloseHandle` leaks, and programs do
          * exactly that.
-         *
-         * HFILE _lopen(LPCSTR lpPathName, int iReadWrite)
          */
         _lopen: {
-            argBytes: 8,
+            sig: 'HFILE _lopen(LPCSTR lpPathName, int iReadWrite)',
             /** @param {number[]} args */
             handler: ([name, mode])=>{
                 const path = pathArgument(name);
@@ -6440,8 +6410,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * HFILE _lcreat(LPCSTR lpPathName, int iAttribute)
-         *
          * Always creates and always truncates, which is the difference from
          * `_lopen`: a self-extractor calls this for every file it unpacks and
          * relies on a second pass finding an empty one rather than the tail of
@@ -6450,7 +6418,7 @@ export function createFileFunctions(host){
          * that made it still writes.
          */
         _lcreat: {
-            argBytes: 8,
+            sig: 'HFILE _lcreat(LPCSTR lpPathName, int iAttribute)',
             /** @param {number[]} args */
             handler: ([name, attribute])=>{
                 const path = pathArgument(name);
@@ -6476,9 +6444,8 @@ export function createFileFunctions(host){
             },
         },
 
-        /** UINT _lread(HFILE hFile, LPVOID lpBuffer, UINT uBytes) */
         _lread: {
-            argBytes: 12,
+            sig: 'UINT _lread(HFILE hFile, LPVOID lpBuffer, UINT uBytes)',
             /** @param {number[]} args */
             handler: ([handle, buffer, count])=>{
                 const file = object(handle, 'file');
@@ -6506,9 +6473,8 @@ export function createFileFunctions(host){
             },
         },
 
-        /** UINT _lwrite(HFILE hFile, LPCSTR lpBuffer, UINT uBytes) */
         _lwrite: {
-            argBytes: 12,
+            sig: 'UINT _lwrite(HFILE hFile, LPCSTR lpBuffer, UINT uBytes)',
             /** @param {number[]} args */
             handler: ([handle, buffer, count])=>{
                 const file = object(handle, 'file');
@@ -6533,9 +6499,8 @@ export function createFileFunctions(host){
             },
         },
 
-        /** LONG _llseek(HFILE hFile, LONG lOffset, int iOrigin) */
         _llseek: {
-            argBytes: 12,
+            sig: 'LONG _llseek(HFILE hFile, LONG lOffset, int iOrigin)',
             /** @param {number[]} args */
             handler: ([handle, offset, origin])=>{
                 const file = object(handle, 'file');
@@ -6558,8 +6523,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * HFILE _lclose(HFILE hFile)
-         *
          * Zero for success, which is the opposite of CloseHandle's convention
          * and the kind of difference that is silent when got wrong: a caller
          * that checks for zero would see every close as a failure.
@@ -6570,7 +6533,7 @@ export function createFileFunctions(host){
          * create-and-close -- is refused as shared with nobody.
          */
         _lclose: {
-            argBytes: 4,
+            sig: 'HFILE _lclose(HFILE hFile)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const status = release(handle >>> 0);
@@ -6583,14 +6546,10 @@ export function createFileFunctions(host){
             },
         },
 
-        /**
-         * BOOL LockFile(HANDLE, DWORD dwFileOffsetLow, DWORD dwFileOffsetHigh,
-         *               DWORD nNumberOfBytesToLockLow, DWORD nNumberOfBytesToLockHigh)
-         *
-         * An exclusive lock that does not wait.
-         */
+        /** An exclusive lock that does not wait. */
         LockFile: {
-            argBytes: 20,
+            sig: 'BOOL LockFile(HANDLE, DWORD dwFileOffsetLow, DWORD dwFileOffsetHigh, '
+                + 'DWORD nNumberOfBytesToLockLow, DWORD nNumberOfBytesToLockHigh)',
             /** @param {number[]} args */
             handler: ([handle, offsetLow, offsetHigh, lengthLow, lengthHigh])=>{
                 const answer = lockRange(handle >>> 0, pack64(offsetLow, offsetHigh),
@@ -6599,9 +6558,8 @@ export function createFileFunctions(host){
             },
         },
 
-        /** BOOL UnlockFile(HANDLE, DWORD, DWORD, DWORD, DWORD) */
         UnlockFile: {
-            argBytes: 20,
+            sig: 'BOOL UnlockFile(HANDLE, DWORD, DWORD, DWORD, DWORD)',
             /** @param {number[]} args */
             handler: ([handle, offsetLow, offsetHigh, lengthLow, lengthHigh])=>{
                 const answer = unlockRange(handle >>> 0, pack64(offsetLow, offsetHigh),
@@ -6611,10 +6569,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL LockFileEx(HANDLE, DWORD dwFlags, DWORD dwReserved,
-         *   DWORD nNumberOfBytesToLockLow, DWORD nNumberOfBytesToLockHigh,
-         *   LPOVERLAPPED)
-         *
          * LockFile's lock at the OVERLAPPED's offset, shared unless
          * LOCKFILE_EXCLUSIVE_LOCK says otherwise. A lock that would have to
          * wait for another handle's is refused rather than waited for: the
@@ -6622,7 +6576,8 @@ export function createFileFunctions(host){
          * and a caller told no can retry where one parked for ever cannot.
          */
         LockFileEx: {
-            argBytes: 24,
+            sig: 'BOOL LockFileEx(HANDLE, DWORD dwFlags, DWORD dwReserved, '
+                + 'DWORD nNumberOfBytesToLockLow, DWORD nNumberOfBytesToLockHigh, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, flags, reserved, lengthLow, lengthHigh, overlapped])=>{
                 if (!object(handle, 'file'))
@@ -6641,12 +6596,9 @@ export function createFileFunctions(host){
             },
         },
 
-        /**
-         * BOOL UnlockFileEx(HANDLE, DWORD dwReserved, DWORD nNumberOfBytesToUnlockLow,
-         *   DWORD nNumberOfBytesToUnlockHigh, LPOVERLAPPED)
-         */
         UnlockFileEx: {
-            argBytes: 20,
+            sig: 'BOOL UnlockFileEx(HANDLE, DWORD dwReserved, DWORD nNumberOfBytesToUnlockLow, '
+                + 'DWORD nNumberOfBytesToUnlockHigh, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, reserved, lengthLow, lengthHigh, overlapped])=>{
                 if (!object(handle, 'file'))
@@ -6676,10 +6628,17 @@ export function createFileFunctions(host){
          * not handle, so a program asking a disk or a VxD for something
          * takes the documented no.
          */
-        ReadDirectoryChangesW: readDirectoryChanges,
+        ReadDirectoryChangesW: signed(
+            'BOOL ReadDirectoryChangesW(HANDLE hDirectory, '
+                + 'LPVOID lpBuffer, DWORD nBufferLength, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
+                + 'LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped, '
+                + 'LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
+            readDirectoryChanges),
 
         DeviceIoControl: {
-            argBytes: 32,
+            sig: 'BOOL DeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer, '
+                + 'DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize, '
+                + 'LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: ([handle, code, input, inLength, output, outLength, returned])=>{
                 const opened = object(handle, 'file');
@@ -6717,8 +6676,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL CancelIo(HANDLE hFile)
-         *
          * A file's reads and writes have finished by the time their calls
          * answer -- a parked one answers before its thread runs again -- so
          * on a file the calling thread has nothing outstanding and there is
@@ -6727,7 +6684,7 @@ export function createFileFunctions(host){
          * refuses one.
          */
         CancelIo: {
-            argBytes: 4,
+            sig: 'BOOL CancelIo(HANDLE hFile)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 // A pipe's waiting reads and connects are the only I/O here
@@ -6743,8 +6700,6 @@ export function createFileFunctions(host){
         },
 
         /**
-         * BOOL CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped)
-         *
          * A file's reads and writes have finished by the time their calls
          * return, so there is nothing of a file's left to cancel
          * (ERROR_NOT_FOUND), as Windows answers when the request has already
@@ -6752,7 +6707,7 @@ export function createFileFunctions(host){
          * of the handle's, end cancelled.
          */
         CancelIoEx: {
-            argBytes: 8,
+            sig: 'BOOL CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: ([handle, overlapped])=>{
                 const cancelled = host.pipes?.cancel(handle, wholeAddress(overlapped) === 0 ? {}
@@ -6769,34 +6724,33 @@ export function createFileFunctions(host){
         },
 
         /**
-         * DWORD GetFinalPathNameByHandleA/W(HANDLE hFile, LPTSTR lpszFilePath,
-         *     DWORD cchFilePath, DWORD dwFlags)
-         *
          * The length written, its terminator not counted; with too little
          * room, the room it needs, its terminator counted.
          */
-        GetFinalPathNameByHandleA: finalPathName(ANSI),
-        GetFinalPathNameByHandleW: finalPathName(WIDE),
+        GetFinalPathNameByHandleA: signed(
+            'DWORD GetFinalPathNameByHandleA(HANDLE hFile, '
+                + 'LPTSTR lpszFilePath, DWORD cchFilePath, DWORD dwFlags)',
+            finalPathName(ANSI)),
+        GetFinalPathNameByHandleW: signed(
+            'DWORD GetFinalPathNameByHandleW(HANDLE hFile, '
+                + 'LPTSTR lpszFilePath, DWORD cchFilePath, DWORD dwFlags)',
+            finalPathName(WIDE)),
 
-        /**
-         * BOOL SetFileInformationByHandle(HANDLE hFile,
-         *     FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID, DWORD dwBufferSize)
-         */
         SetFileInformationByHandle: {
-            argBytes: 16,
+            sig: 'BOOL SetFileInformationByHandle(HANDLE hFile, '
+                + 'FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID, DWORD dwBufferSize)',
             /** @param {number[]} args */
             handler: ([handle, type, from, length])=>
                 setInformationByHandle(handle >>> 0, type >>> 0, wholeAddress(from), length >>> 0),
         },
 
-        /** BOOL GetBinaryTypeA/W(LPCTSTR lpApplicationName, LPDWORD lpBinaryType) */
         GetBinaryTypeA: {
-            argBytes: 8,
+            sig: 'BOOL GetBinaryTypeA/W(LPCTSTR lpApplicationName, LPDWORD lpBinaryType)',
             /** @param {number[]} args */
             handler: ([name, out])=>binaryType(name, out, ANSI),
         },
         GetBinaryTypeW: {
-            argBytes: 8,
+            sig: 'BOOL GetBinaryTypeA/W(LPCTSTR lpApplicationName, LPDWORD lpBinaryType)',
             /** @param {number[]} args */
             handler: ([name, out])=>binaryType(name, out, WIDE),
         },

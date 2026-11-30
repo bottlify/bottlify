@@ -1283,22 +1283,20 @@ export function createSeh64(host){
          */
         crt: {
             /**
-             * int _setjmp(_JUMP_BUFFER *env, void *frame)
-             *
              * What the compiler makes of `setjmp(env)`: the frame is the
              * caller's establisher frame, which a longjmp unwinds to.
              */
             _setjmp: {
-                convention: 'cdecl', argBytes: 8, addresses: [0, 1],
-                long: ()=>SETJMP64_CODE,
+                sig: 'int _setjmp(_JUMP_BUFFER *env, void *frame)',
+                convention: 'cdecl', long: ()=>SETJMP64_CODE,
                 /** @param {number[]} args */
                 handler: ([buffer, frame])=>setJump(buffer, frame),
             },
 
-            /** int _setjmpex(_JUMP_BUFFER *env, void *frame) - the same mark. */
+            /** The same mark. */
             _setjmpex: {
-                convention: 'cdecl', argBytes: 8, addresses: [0, 1],
-                long: ()=>SETJMP64_CODE,
+                sig: 'int _setjmpex(_JUMP_BUFFER *env, void *frame)',
+                convention: 'cdecl', long: ()=>SETJMP64_CODE,
                 /** @param {number[]} args */
                 handler: ([buffer, frame])=>setJump(buffer, frame),
             },
@@ -1317,25 +1315,21 @@ export function createSeh64(host){
                 handler: ([buffer, frame])=>setJump(buffer, frame),
             },
 
-            /** void longjmp(_JUMP_BUFFER *env, int value) */
             longjmp: {
-                convention: 'cdecl', argBytes: 8, addresses: [0],
-                /** @param {number[]} args */
-                handler: ([buffer, value])=>longJump(buffer, value),
+                sig: 'void longjmp(_JUMP_BUFFER *env, int value)',
+                convention: 'cdecl', handler: (/** @type {number[]} */ [buffer, value])=>longJump(buffer, value),
             },
         },
 
         /** The host half a 64-bit process binds. */
         table: {
             /**
-             * VOID RtlCaptureContext(PCONTEXT ContextRecord)
-             *
              * The caller's registers, as they are at the call: the context is
              * what the caller would see on return, so RIP is the return
              * address and RSP is past it.
              */
             RtlCaptureContext: {
-                argBytes: 4,
+                sig: 'VOID RtlCaptureContext(PCONTEXT ContextRecord)',
                 /** @param {number[]} args */
                 handler: ([out])=>{
                     // The stub has not moved the non-volatiles the unwinder reads.
@@ -1345,16 +1339,14 @@ export function createSeh64(host){
             },
 
             /**
-             * WORD RtlCaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture,
-             *     PVOID *BackTrace, PDWORD BackTraceHash)
-             *
              * The return addresses from the caller's up, each frame undone as the
              * exception dispatch undoes it (its .pdata, or a leaf's return address);
              * the walk stops where no frame can be undone. Each address a quadword;
              * the hash, where asked, the sum of their low halves.
              */
             RtlCaptureStackBackTrace: {
-                argBytes: 16,
+                sig: 'WORD RtlCaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture, '
+                    + 'PVOID *BackTrace, PDWORD BackTraceHash)',
                 /** @param {number[]} args */
                 handler: async([skip, wanted, out, hash])=>{
                     if (wholeAddress(out) === 0)
@@ -1404,15 +1396,12 @@ export function createSeh64(host){
             },
 
             /**
-             * PVOID RtlPcToFileHeader(PVOID PcValue, PVOID *BaseOfImage)
-             *
              * The base of the image holding an address, written and answered;
              * NULL for one in no image. A 64-bit C++ runtime asks it when it
              * throws, to read its throw information's image-relative fields.
              */
             RtlPcToFileHeader: {
-                returns: 'pointer',
-                argBytes: 8,
+                sig: 'PVOID RtlPcToFileHeader(PVOID PcValue, PVOID *BaseOfImage)',
                 /** @param {number[]} args */
                 handler: ([pc, baseOut])=>{
                     const base = unwinder.imageBase(wholeAddress(pc));
@@ -1424,14 +1413,9 @@ export function createSeh64(host){
                 },
             },
 
-            /**
-             * PRUNTIME_FUNCTION RtlLookupFunctionEntry(DWORD64 ControlPc,
-             *     PDWORD64 ImageBase, PUNWIND_HISTORY_TABLE HistoryTable)
-             */
             RtlLookupFunctionEntry: {
-                returns: 'pointer',
-                argBytes: 16,
-                quadwords: [0],
+                sig: 'PRUNTIME_FUNCTION RtlLookupFunctionEntry(DWORD64 ControlPc, '
+                    + 'PDWORD64 ImageBase, PUNWIND_HISTORY_TABLE HistoryTable)',
                 /** @param {number[]} args */
                 handler: ([pc, pcHigh, imageBaseOut])=>{
                     /** @param {FunctionEntry | null} fn */
@@ -1452,16 +1436,11 @@ export function createSeh64(host){
                 },
             },
 
-            /**
-             * PEXCEPTION_ROUTINE RtlVirtualUnwind(DWORD HandlerType,
-             *     DWORD64 ImageBase, DWORD64 ControlPc, PRUNTIME_FUNCTION FunctionEntry,
-             *     PCONTEXT ContextRecord, PVOID *HandlerData, PDWORD64 EstablisherFrame,
-             *     PKNONVOLATILE_CONTEXT_POINTERS ContextPointers)
-             */
             RtlVirtualUnwind: {
-                returns: 'pointer',
-                argBytes: 40,
-                quadwords: [1, 3],
+                sig: 'PEXCEPTION_ROUTINE RtlVirtualUnwind(DWORD HandlerType, DWORD64 ImageBase, '
+                    + 'DWORD64 ControlPc, PRUNTIME_FUNCTION FunctionEntry, '
+                    + 'PCONTEXT ContextRecord, PVOID *HandlerData, PDWORD64 EstablisherFrame, '
+                    + 'PKNONVOLATILE_CONTEXT_POINTERS ContextPointers)',
                 /** @param {number[]} args */
                 handler: ([type, imageBase, imageBaseHigh, controlPc, controlPcHigh,
                     functionEntry, contextRecord, handlerDataOut, establisherOut])=>{
@@ -1484,10 +1463,6 @@ export function createSeh64(host){
             },
 
             /**
-             * VOID RtlUnwindEx(PVOID TargetFrame, PVOID TargetIp,
-             *     PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue,
-             *     PCONTEXT ContextRecord, PUNWIND_HISTORY_TABLE HistoryTable)
-             *
              * Unwinds from the caller to the target, running every termination
              * handler, then continues at the target. It does not return.
              * ContextRecord is where the system keeps the registers while it
@@ -1497,23 +1472,23 @@ export function createSeh64(host){
              * return nothing reads that buffer after it.
              */
             RtlUnwindEx: {
-                argBytes: 24,
+                sig: 'VOID RtlUnwindEx(PVOID TargetFrame, PVOID TargetIp, '
+                    + 'PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue, '
+                    + 'PCONTEXT ContextRecord, PUNWIND_HISTORY_TABLE HistoryTable)',
                 /** @param {number[]} args */
                 handler: ([targetFrame, targetIp, recordPtr, returnValue])=>unwindCalled(
                     callerContext(), targetFrame, targetIp, recordPtr, returnValue),
             },
 
             /**
-             * VOID RtlUnwind(PVOID TargetFrame, PVOID TargetIp,
-             *     PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)
-             *
              * At 64 bits, RtlUnwindEx from the caller's own context: it does not
              * return. The x64 CRT's longjmp calls it with STATUS_LONGJUMP and
              * loops on it should it come back -- as the chain-based one of a
              * 32-bit process does, which stood here before.
              */
             RtlUnwind: {
-                argBytes: 16,
+                sig: 'VOID RtlUnwind(PVOID TargetFrame, PVOID TargetIp, '
+                    + 'PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)',
                 /** @param {number[]} args */
                 handler: ([targetFrame, targetIp, recordPtr, returnValue])=>{
                     return unwindCalled(callerContext(), targetFrame, targetIp, recordPtr,
@@ -1522,10 +1497,6 @@ export function createSeh64(host){
             },
 
             /**
-             * EXCEPTION_DISPOSITION __C_specific_handler(
-             *     struct _EXCEPTION_RECORD *ExceptionRecord, void *EstablisherFrame,
-             *     struct _CONTEXT *ContextRecord, struct _DISPATCHER_CONTEXT *DispatcherContext)
-             *
              * The C language handler named in a function's unwind data. The
              * dispatcher interprets a frame's scope table itself where the
              * frame names this handler. A frame compiled with a stack cookie
@@ -1536,7 +1507,11 @@ export function createSeh64(host){
              * Called with any other context, the search goes on.
              */
             __C_specific_handler: {
-                argBytes: 16, lastError: false,
+                sig: 'EXCEPTION_DISPOSITION __C_specific_handler( s'
+                    + 'truct _EXCEPTION_RECORD *ExceptionRecord, void *EstablisherFrame, s'
+                    + 'truct _CONTEXT *ContextRecord, struct _DISPATCHER_CONTEXT *Dis'
+                    + 'patcherContext)',
+                lastError: false,
                 /** @param {number[]} args */
                 handler: ([, , , dispatcher])=>{
                     const found = dispatcherContextAt(dispatcher);
@@ -1556,35 +1531,25 @@ export function createSeh64(host){
                 },
             },
 
-            /**
-             * BOOLEAN RtlAddFunctionTable(PRUNTIME_FUNCTION FunctionTable,
-             *     DWORD EntryCount, DWORD64 BaseAddress)
-             */
             RtlAddFunctionTable: {
-                argBytes: 16,
-                quadwords: [2],
+                sig: 'BOOLEAN RtlAddFunctionTable(PRUNTIME_FUNCTION FunctionTable, '
+                    + 'DWORD EntryCount, DWORD64 BaseAddress)',
                 /** @param {number[]} args */
                 handler: ([table, count, base, baseHigh])=>(unwinder.add(wholeAddress(table),
                     count >>> 0, joined(base, baseHigh)) ? 1 : 0),
             },
 
             /**
-             * BOOLEAN RtlDeleteFunctionTable(PRUNTIME_FUNCTION FunctionTable)
-             *
              * A table RtlAddFunctionTable added, or a callback range by the
              * identifier it was installed with.
              */
             RtlDeleteFunctionTable: {
-                argBytes: 4,
+                sig: 'BOOLEAN RtlDeleteFunctionTable(PRUNTIME_FUNCTION FunctionTable)',
                 /** @param {number[]} args */
                 handler: ([table])=>(unwinder.remove(wholeAddress(table)) ? 1 : 0),
             },
 
             /**
-             * BOOLEAN RtlInstallFunctionTableCallback(DWORD64 TableIdentifier,
-             *     DWORD64 BaseAddress, DWORD Length, PGET_RUNTIME_FUNCTION_CALLBACK
-             *     Callback, PVOID Context, PCWSTR OutOfProcessCallbackDll)
-             *
              * How a JIT - .NET's, Mono's - describes the code it makes: the
              * callback is asked for a function's entry whenever an address in
              * the range is looked up. The out-of-process DLL is a debugger's.
@@ -1592,23 +1557,22 @@ export function createSeh64(host){
             RtlInstallFunctionTableCallback: {
                 // The identifier and the base are DWORD64s: two dwords each in
                 // the layout every handler reads.
+                sig: 'BOOLEAN RtlInstallFunctionTableCallback(DWORD64 TableIdentifier, '
+                    + 'DWORD64 BaseAddress, DWORD Length, '
+                    + 'PGET_RUNTIME_FUNCTION_CALLBACK Callback, PVOID Context, '
+                    + 'PCWSTR OutOfProcessCallbackDll)',
                 argBytes: 32,
-                quadwords: [0, 2],
                 /** @param {number[]} args */
                 handler: ([id, idHigh, base, baseHigh, length, callback, context])=>(
                     unwinder.install(joined(id, idHigh), joined(base, baseHigh), length >>> 0,
                         wholeAddress(callback), wholeAddress(context)) ? 1 : 0),
             },
 
-            /**
-             * DWORD RtlAddGrowableFunctionTable(PVOID *DynamicTable,
-             *     PRUNTIME_FUNCTION FunctionTable, DWORD EntryCount,
-             *     DWORD MaximumEntryCount, ULONG_PTR RangeBase, ULONG_PTR RangeEnd)
-             *
-             * A table the program grows in place: Windows 8 and later.
-             */
+            /** A table the program grows in place: Windows 8 and later. */
             RtlAddGrowableFunctionTable: {
-                argBytes: 24,
+                sig: 'DWORD RtlAddGrowableFunctionTable(PVOID *DynamicTable, '
+                    + 'PRUNTIME_FUNCTION FunctionTable, DWORD EntryCount, '
+                    + 'DWORD MaximumEntryCount, ULONG_PTR RangeBase, ULONG_PTR RangeEnd)',
                 // The range's ULONG_PTRs are numbers to the signature, not
                 // addresses the bridge joins: read whole from their high halves.
                 /** @param {number[] & { high?: number[] }} args */
@@ -1625,9 +1589,8 @@ export function createSeh64(host){
                 },
             },
 
-            /** VOID RtlGrowFunctionTable(PVOID DynamicTable, DWORD NewEntryCount) */
             RtlGrowFunctionTable: {
-                argBytes: 8,
+                sig: 'VOID RtlGrowFunctionTable(PVOID DynamicTable, DWORD NewEntryCount)',
                 /** @param {number[]} args */
                 handler: ([handle, count])=>{
                     unwinder.grow(wholeAddress(handle), count >>> 0);
@@ -1635,9 +1598,8 @@ export function createSeh64(host){
                 },
             },
 
-            /** VOID RtlDeleteGrowableFunctionTable(PVOID DynamicTable) */
             RtlDeleteGrowableFunctionTable: {
-                argBytes: 4,
+                sig: 'VOID RtlDeleteGrowableFunctionTable(PVOID DynamicTable)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
                     unwinder.deleteGrowable(wholeAddress(handle));
@@ -1645,13 +1607,9 @@ export function createSeh64(host){
                 },
             },
 
-            /**
-             * LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(
-             *     LPTOP_LEVEL_EXCEPTION_FILTER)
-             */
             SetUnhandledExceptionFilter: {
-                returns: 'pointer',
-                argBytes: 4,
+                sig: 'LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter( '
+                    + 'LPTOP_LEVEL_EXCEPTION_FILTER)',
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
@@ -1661,15 +1619,13 @@ export function createSeh64(host){
             },
 
             /**
-             * VOID RaiseException(DWORD Code, DWORD Flags, DWORD Count,
-             *     const ULONG_PTR *Arguments)
-             *
              * The exception is dispatched from the caller's context; a handler
              * that takes it sends the thread elsewhere and this never returns,
              * and nothing taking it ends the process.
              */
             RaiseException: {
-                argBytes: 16,
+                sig: 'VOID RaiseException(DWORD Code, DWORD Flags, DWORD Count, '
+                    + 'const ULONG_PTR *Arguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, argsPtr])=>{
                     const from = wholeAddress(argsPtr);

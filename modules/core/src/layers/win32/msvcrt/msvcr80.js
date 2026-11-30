@@ -26,6 +26,7 @@ import { COMPILED } from './inguest.x86.js';
 import * as inGuestPrint from './inguest-print.js';
 import { COMPILED as PRINT_CODE } from './inguest-print.x86.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 const EINVAL = 22;
 const ERANGE = 34;
@@ -175,20 +176,18 @@ export function createMsvcr80Functions(crt, host){
                 IOINFO_LAYOUTS.msvcr80.at(guest.pointerSize)) }
             : {}),
 
-        _encode_pointer: encode,
+        _encode_pointer: signed('void * _encode_pointer(void *pointer)', encode),
         _decode_pointer: encode,
         _encoded_null: guestEntry(inGuest.encodedNull, COMPILED.encodedNull, host),
 
         /**
-         * int _configthreadlocale(int type)
-         *
          * The previous setting: _ENABLE_PER_THREAD_LOCALE (1) or
          * _DISABLE_PER_THREAD_LOCALE (2); 0 only asks; -1 is the old global
          * behaviour, taken as disabling it. Anything else is refused with -1.
          */
         _configthreadlocale: {
+            sig: 'int _configthreadlocale(int type)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([type])=>{
                 const before = threadLocale;
@@ -209,11 +208,10 @@ export function createMsvcr80Functions(crt, host){
             },
         },
 
-        /** _purecall_handler _set_purecall_handler(_purecall_handler): the one before. */
+        /** The one before. */
         _set_purecall_handler: {
-            returns: 'pointer',
+            sig: '_purecall_handler _set_purecall_handler(_purecall_handler)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([handler])=>{
                 const before = purecallHandler;
@@ -222,67 +220,61 @@ export function createMsvcr80Functions(crt, host){
             },
         },
 
-        /**
-         * int _vswprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format,
-         *     _locale_t locale, va_list args)
-         *
-         * `_vsnwprintf` under a locale this runtime has one of.
-         */
+        /** `_vsnwprintf` under a locale this runtime has one of. */
         _vswprintf_c_l: {
+            sig: 'int _vswprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, '
+                + '_locale_t locale, va_list args)',
             convention: 'cdecl',
-            argBytes: 20,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([buffer, count, format, , list])=>
                 crt._vsnwprintf.handler([buffer, count, format, list]),
         },
 
         /**
-         * int _vsnprintf_s(char *buffer, size_t size, size_t count,
-         *     const char *format, va_list args)
-         *
          * At most `count` characters and a terminator, in a buffer of `size`.
          * Output cut short is -1: under _TRUNCATE with what fit kept; under a
          * count the buffer could not hold, with the buffer emptied and
          * ERANGE, as the invalid-parameter handler that returns leaves it.
          */
-        _vsnprintf_s: guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
-            argBytes: 20,
-            /** @param {number[]} args */
-            handler: ([buffer, size, count, format, list])=>{
-                if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || wholeAddress(format) === 0)
-                {
-                    fail(EINVAL);
+        _vsnprintf_s: signed(
+            'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
+                + 'const char *format, va_list args)',
+            guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
+                argBytes: 20,
+                /** @param {number[]} args */
+                handler: ([buffer, size, count, format, list])=>{
+                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
+                        || wholeAddress(format) === 0)
+                    {
+                        fail(EINVAL);
+                        return -1;
+                    }
+                    const room = (size >>> 0) - 1;
+                    const limit = (count >>> 0) === TRUNCATE ? room : Math.min(count >>> 0, room);
+                    const written = crt._vsnprintf.handler([buffer, limit, format, list]) | 0;
+                    if (written >= 0)
+                    {
+                        guest.set8(wholeAddress(buffer) + written, 0);
+                        return written;
+                    }
+                    if ((count >>> 0) === TRUNCATE || (count >>> 0) <= room)
+                    {
+                        guest.set8(wholeAddress(buffer) + limit, 0);
+                        return -1;
+                    }
+                    guest.set8(buffer, 0);
+                    fail(ERANGE);
                     return -1;
-                }
-                const room = (size >>> 0) - 1;
-                const limit = (count >>> 0) === TRUNCATE ? room : Math.min(count >>> 0, room);
-                const written = crt._vsnprintf.handler([buffer, limit, format, list]) | 0;
-                if (written >= 0)
-                {
-                    guest.set8(wholeAddress(buffer) + written, 0);
-                    return written;
-                }
-                if ((count >>> 0) === TRUNCATE || (count >>> 0) <= room)
-                {
-                    guest.set8(wholeAddress(buffer) + limit, 0);
-                    return -1;
-                }
-                guest.set8(buffer, 0);
-                fail(ERANGE);
-                return -1;
-            },
-        }),
+                },
+            })),
 
         /**
-         * errno_t fopen_s(FILE **file, const char *name, const char *mode)
-         *
          * fopen, the stream written through `file` (NULL on a failure) and
          * errno answered.
          */
         fopen_s: {
+            sig: 'errno_t fopen_s(FILE **file, const char *name, const char *mode)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([file, name, mode])=>{
                 if (wholeAddress(file) === 0)
@@ -299,77 +291,60 @@ export function createMsvcr80Functions(crt, host){
             },
         },
 
-        /**
-         * void _wassert(const wchar_t *message, const wchar_t *file, unsigned line)
-         *
-         * A failed assert() with wide text: the process ends, as abort ends it.
-         */
+        /** A failed assert() with wide text: the process ends, as abort ends it. */
         _wassert: {
+            sig: 'void _wassert(const wchar_t *message, const wchar_t *file, unsigned line)',
             convention: 'cdecl',
-            argBytes: 12,
             handler: ()=>assertFailed(),
         },
 
         /**
-         * _invalid_parameter_handler _set_invalid_parameter_handler(
-         *     _invalid_parameter_handler handler)
-         *
          * The one installed before. This runtime calls it for every argument
          * one of its functions refuses, and the function then answers its
          * documented failure (decisions.md A255).
          */
         _set_invalid_parameter_handler: {
-            returns: 'pointer',
+            sig: '_invalid_parameter_handler _set_invalid_parameter_handler('
+                + ' _invalid_parameter_handler handler)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([handler])=>invalid.set(handler),
         },
 
-        /** _invalid_parameter_handler _get_invalid_parameter_handler(void) */
         _get_invalid_parameter_handler: {
-            returns: 'pointer',
+            sig: '_invalid_parameter_handler _get_invalid_parameter_handler(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>invalid.get(),
         },
 
         /**
-         * void _invalid_parameter_noinfo(void)
-         *
          * A secure function's argument it cannot live with, in a release
          * build: the handler with nothing known, and the caller goes on; with
          * none installed, the process ends as `_invoke_watson` ends it.
          */
         _invalid_parameter_noinfo: {
+            sig: 'void _invalid_parameter_noinfo(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>invalid.raise('_invalid_parameter_noinfo', [], 0),
         },
 
-        /**
-         * void _invalid_parameter(const wchar_t *expression, const wchar_t *function,
-         *     const wchar_t *file, unsigned int line, uintptr_t reserved)
-         *
-         * A debug build's report: the handler hears the details it was given.
-         */
+        /** A debug build's report: the handler hears the details it was given. */
         _invalid_parameter: {
+            sig: 'void _invalid_parameter(const wchar_t *expression, const wchar_t *function, '
+                + 'const wchar_t *file, unsigned int line, uintptr_t reserved)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: args=>invalid.raise('_invalid_parameter', args, 0, args.slice(0, 5)),
         },
 
         /**
-         * void _invoke_watson(const wchar_t *expression, const wchar_t *function,
-         *     const wchar_t *file, unsigned int line, uintptr_t reserved)
-         *
          * The secure library's end: the process goes with
          * STATUS_INVALID_CRUNTIME_PARAMETER, whatever handler is installed.
          */
         _invoke_watson: {
+            sig: 'void _invoke_watson(const wchar_t *expression, const wchar_t *function, '
+                + 'const wchar_t *file, unsigned int line, uintptr_t reserved)',
             convention: 'cdecl',
-            argBytes: 20,
             /** @param {number[]} args */
             handler: args=>{
                 seam?.report?.(host.library ?? 'MSVCR80.dll', `_invoke_watson(${args.map(value=>
@@ -379,55 +354,67 @@ export function createMsvcr80Functions(crt, host){
             },
         },
 
-        /** void _crt_debugger_hook(int reserved): a debugger's breakpoint; none is attached. */
-        _crt_debugger_hook: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        /** A debugger's breakpoint; none is attached. */
+        _crt_debugger_hook: {
+            sig: 'void _crt_debugger_hook(int reserved)',
+            convention: 'cdecl',
+            handler: ()=>0,
+        },
         /** The same under the name Visual C++ 2005's own objects import. */
         __crt_debugger_hook: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
 
-        /** void *_malloc_crt(size_t size): the runtime's own blocks, from its own heap. */
+        /** The runtime's own blocks, from its own heap. */
         _malloc_crt: crt.malloc,
 
         /**
-         * int _set_sbh_threshold(size_t size)
-         *
          * The small-block heap is the system heap's on every Windows this
          * runtime runs on: zero, nothing set.
          */
-        _set_sbh_threshold: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        _set_sbh_threshold: {
+            sig: 'int _set_sbh_threshold(size_t size)',
+            convention: 'cdecl',
+            handler: ()=>0,
+        },
 
         /**
-         * void __clean_type_info_names_internal(__type_info_node *list)
-         *
          * A module's undecorated type names, freed at its unload. This
          * runtime frees each with its type_info, so there is nothing left.
          */
-        __clean_type_info_names_internal: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        __clean_type_info_names_internal: {
+            sig: 'void __clean_type_info_names_internal(__type_info_node *list)',
+            convention: 'cdecl', handler: ()=>0,
+        },
 
         /** void type_info::_type_info_dtor_internal_method(void) -- the destructor's body. */
         '?_type_info_dtor_internal_method@type_info@@QAEXXZ': crt['??1type_info@@UAE@XZ'],
         '?_type_info_dtor_internal_method@type_info@@QEAAXXZ': crt['??1type_info@@UAE@XZ'],
 
-        /**
-         * int __CppXcptFilter(unsigned long code, struct _EXCEPTION_POINTERS *pointers)
-         *
-         * The filter a DLL's start-up wraps its initialisers in: msvcrt's.
-         */
+        /** The filter a DLL's start-up wraps its initialisers in: msvcrt's. */
         __CppXcptFilter: crt._XcptFilter,
 
-        /** char *strtok_s(char *text, const char *delimiters, char **context) */
-        strtok_s: { ...tokenize(1), returns: 'pointer' },
-        /** wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **context) */
-        wcstok_s: { ...tokenize(2), returns: 'pointer' },
+        strtok_s: {
+            sig: 'char * strtok_s(char *text, const char *delimiters, char **context)',
+            ...tokenize(1),
+        },
+        wcstok_s: {
+            sig: 'wchar_t * wcstok_s(wchar_t *text, const wchar_t *delimiters, '
+                + 'wchar_t **context)',
+            ...tokenize(2),
+        },
 
-        /** errno_t _sopen_s(int *fd, const char *path, int flags, int share, int mode) */
-        _sopen_s: openSecure('_sopen'),
-        /** errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int mode) */
-        _wsopen_s: openSecure('_wsopen'),
+        _sopen_s: signed(
+            'errno_t _sopen_s(int *fd, const char *path, int flags, int share, '
+                + 'int mode)',
+            openSecure('_sopen')),
+        _wsopen_s: signed(
+            'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, '
+                + 'int share, int mode)',
+            openSecure('_wsopen')),
 
-        /** int vfprintf_s(FILE *stream, const char *format, va_list args): no format is EINVAL. */
+        /** No format is EINVAL. */
         vfprintf_s: {
+            sig: 'int vfprintf_s(FILE *stream, const char *format, va_list args)',
             convention: 'cdecl',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([stream, format, list])=>{
                 if (wholeAddress(format) === 0)
@@ -440,32 +427,34 @@ export function createMsvcr80Functions(crt, host){
         },
 
         /**
-         * int vswprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, va_list args)
-         *
          * The text whole and its length; when it does not fit, the buffer
          * emptied, -1 and ERANGE. No buffer, size or format is EINVAL.
          */
-        vswprintf_s: guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
-            argBytes: 16,
-            /** @param {number[]} args */
-            handler: ([buffer, size, format, list])=>{
-                if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || wholeAddress(format) === 0)
-                {
-                    fail(EINVAL);
-                    return -1;
-                }
-                const length = crt._vsnwprintf.handler([0, 0, format, list]) | 0;
-                if (length < 0 || length + 1 > (size >>> 0))
-                {
-                    guest.set16(buffer, 0);
-                    fail(length < 0 ? EINVAL : ERANGE);
-                    return -1;
-                }
-                crt._vsnwprintf.handler([buffer, size, format, list]);
-                guest.set16(wholeAddress(buffer) + length * 2, 0);
-                return length;
-            },
-        }),
+        vswprintf_s: signed(
+            'int vswprintf_s(wchar_t *buffer, size_t size, '
+                + 'const wchar_t *format, va_list args)',
+            guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
+                argBytes: 16,
+                /** @param {number[]} args */
+                handler: ([buffer, size, format, list])=>{
+                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
+                        || wholeAddress(format) === 0)
+                    {
+                        fail(EINVAL);
+                        return -1;
+                    }
+                    const length = crt._vsnwprintf.handler([0, 0, format, list]) | 0;
+                    if (length < 0 || length + 1 > (size >>> 0))
+                    {
+                        guest.set16(buffer, 0);
+                        fail(length < 0 ? EINVAL : ERANGE);
+                        return -1;
+                    }
+                    crt._vsnwprintf.handler([buffer, size, format, list]);
+                    guest.set16(wholeAddress(buffer) + length * 2, 0);
+                    return length;
+                },
+            })),
 
         // std::exception: msvcrt's exception class, which Visual C++ 2005
         // moved into the namespace without changing it.

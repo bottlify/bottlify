@@ -46,6 +46,7 @@ import { dropUnclaimed } from './pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -949,11 +950,6 @@ export function createSpawnFunctions(host){
 
     return {
         /**
-         * BOOL CreateProcessA(LPCSTR lpApplicationName, LPSTR lpCommandLine,
-         *   LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL bInheritHandles,
-         *   DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory,
-         *   LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)
-         *
          * The handles are real and the ids are the child's; what does not exist
          * yet is the child itself. A STARTUPINFO's output and error files are the
          * child's own; other inherited handles and a chosen environment are
@@ -963,7 +959,10 @@ export function createSpawnFunctions(host){
          * (`createSpawner`); any other child starts in its own directory.
          */
         CreateProcessA: {
-            argBytes: 40,
+            sig: 'BOOL CreateProcessA(LPCSTR lpApplicationName, LPSTR lpCommandLine, '
+                + 'LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL bInheritHandles, '
+                + 'DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, '
+                + 'LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)',
             /** @param {number[]} args */
             handler: ([application, commandLine, , , inherit, flags, environment, directory,
                 startup, information])=>create(
@@ -978,8 +977,12 @@ export function createSpawnFunctions(host){
                 false, environment, inherit !== 0),
         },
 
-        /** BOOL CreateProcessW(...) — the same call, read as wide strings. */
+        /** The same call, read as wide strings. */
         CreateProcessW: {
+            sig: 'BOOL CreateProcessW(LPCSTR lpApplicationName, LPSTR lpCommandLine, '
+                + 'LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL bInheritHandles, '
+                + 'DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, '
+                + 'LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)',
             argBytes: 40,
             /** @param {number[]} args */
             handler: ([application, commandLine, , , inherit, flags, environment, directory,
@@ -996,8 +999,6 @@ export function createSpawnFunctions(host){
         },
 
         /**
-         * HANDLE OpenProcess(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwProcessId)
-         *
          * The processes there are: the running program, and the children it
          * asked for. The handle is granted the rights asked for -- there is one
          * user, so nothing asked for is refused -- and an identifier that names
@@ -1006,7 +1007,8 @@ export function createSpawnFunctions(host){
          * other call here already understands as "this process".
          */
         OpenProcess: {
-            argBytes: 12,
+            sig: 'HANDLE OpenProcess(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+                + 'DWORD dwProcessId)',
             /** @param {number[]} args */
             handler: ([desired, inherit, id])=>{
                 const wanted = id >>> 0;
@@ -1047,16 +1049,14 @@ export function createSpawnFunctions(host){
         },
 
         /**
-         * BOOL InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST,
-         *     DWORD dwAttributeCount, DWORD dwFlags, PSIZE_T lpSize)
-         *
          * The list's header -- mask, room, count, a word of padding never
          * written, a word kept zero -- then twelve bytes an attribute: its
          * number, its size and where its value is. With too little room, or
          * no list, the size it needs.
          */
         InitializeProcThreadAttributeList: {
-            argBytes: 16,
+            sig: 'BOOL InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST, '
+                + 'DWORD dwAttributeCount, DWORD dwFlags, PSIZE_T lpSize)',
             /** @param {number[]} args */
             handler: ([list, count, flags, size])=>{
                 if ((flags >>> 0) !== 0 || wholeAddress(size) === 0)
@@ -1081,15 +1081,13 @@ export function createSpawnFunctions(host){
         },
 
         /**
-         * BOOL UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD dwFlags,
-         *     DWORD_PTR Attribute, PVOID lpValue, SIZE_T cbSize, PVOID, PSIZE_T)
-         *
          * An attribute of a kind Windows takes, of the size that kind has,
          * added once to a list with room left; CreateProcess reads none of
          * them here.
          */
         UpdateProcThreadAttribute: {
-            argBytes: 28,
+            sig: 'BOOL UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD dwFlags, '
+                + 'DWORD_PTR Attribute, PVOID lpValue, SIZE_T cbSize, PVOID, PSIZE_T)',
             /** @param {number[]} args */
             handler: ([list, , attribute, value, size])=>{
                 const wanted = wholeAddress(attribute);
@@ -1129,18 +1127,19 @@ export function createSpawnFunctions(host){
             },
         },
 
-        /** VOID DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST): nothing is held. */
-        DeleteProcThreadAttributeList: { argBytes: 4, handler: ()=>0 },
+        /** Nothing is held. */
+        DeleteProcThreadAttributeList: {
+            sig: 'VOID DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST)',
+            handler: ()=>0,
+        },
 
         /**
-         * BOOL ProcessIdToSessionId(DWORD dwProcessId, DWORD *pSessionId)
-         *
          * Every process here is the interactive user's, in session one -- the
          * one WTSGetActiveConsoleSessionId names -- and an id that is no
          * process is refused.
          */
         ProcessIdToSessionId: {
-            argBytes: 8,
+            sig: 'BOOL ProcessIdToSessionId(DWORD dwProcessId, DWORD *pSessionId)',
             /** @param {number[]} args */
             handler: ([id, out])=>{
                 const wanted = id >>> 0;
@@ -1156,12 +1155,13 @@ export function createSpawnFunctions(host){
             },
         },
 
-        /** DWORD WTSGetActiveConsoleSessionId(void): the interactive session. */
-        WTSGetActiveConsoleSessionId: { argBytes: 0, handler: ()=>INTERACTIVE_SESSION },
+        /** The interactive session. */
+        WTSGetActiveConsoleSessionId: {
+            sig: 'DWORD WTSGetActiveConsoleSessionId(void)',
+            handler: ()=>INTERACTIVE_SESSION,
+        },
 
         /**
-         * UINT WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
-         *
          * The 16-bit spelling, and still what a self-extracting installer stub
          * uses to start the installer it just unpacked. It hands back no handle
          * and does not wait, so there is nothing for the caller to do afterwards
@@ -1171,7 +1171,7 @@ export function createSpawnFunctions(host){
          * business once it creates one.
          */
         WinExec: {
-            argBytes: 8,
+            sig: 'UINT WinExec(LPCSTR lpCmdLine, UINT uCmdShow)',
             /** @param {number[]} args */
             handler: ([commandLine])=>{
                 const line = wholeAddress(commandLine) === 0
@@ -1189,23 +1189,28 @@ export function createSpawnFunctions(host){
 
         ...processMemory,
 
-        /**
-         * BOOL QueryFullProcessImageNameA/W(HANDLE hProcess, DWORD dwFlags,
-         *                                   LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)
-         */
-        QueryFullProcessImageNameA: queryImageName(false),
-        QueryFullProcessImageNameW: queryImageName(true),
+        QueryFullProcessImageNameA: signed(
+            'BOOL QueryFullProcessImageNameA(HANDLE hProcess, '
+                + 'DWORD dwFlags, LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
+            queryImageName(false)),
+        QueryFullProcessImageNameW: signed(
+            'BOOL QueryFullProcessImageNameW(HANDLE hProcess, '
+                + 'DWORD dwFlags, LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
+            queryImageName(true)),
 
         /**
-         * DWORD K32GetProcessImageFileNameA/W(HANDLE hProcess,
-         *     LPSTR/LPWSTR lpImageFileName, DWORD nSize)
-         *
          * psapi's: the image's path in the object manager's terms
          * (`\Device\HarddiskVolumeN\...`), the characters written without the
          * terminator; a buffer too small for both is refused with
          * ERROR_INSUFFICIENT_BUFFER (Wine's psapi test_GetProcessImageFileName).
          */
-        K32GetProcessImageFileNameA: imageFileName(false),
-        K32GetProcessImageFileNameW: imageFileName(true),
+        K32GetProcessImageFileNameA: signed(
+            'DWORD K32GetProcessImageFileNameA(HANDLE hProcess, '
+                + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
+            imageFileName(false)),
+        K32GetProcessImageFileNameW: signed(
+            'DWORD K32GetProcessImageFileNameW(HANDLE hProcess, '
+                + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
+            imageFileName(true)),
     };
 }

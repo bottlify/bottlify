@@ -87,12 +87,10 @@ export function createRenderTargets(t){
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const descriptor = { id: IID_BITMAP_RENDER_TARGET, methods: [
-        /**
-         * HRESULT DrawGlyphRun(FLOAT baselineOriginX, FLOAT baselineOriginY,
-         *     DWRITE_MEASURING_MODE, DWRITE_GLYPH_RUN const*, IDWriteRenderingParams*,
-         *     COLORREF textColor, RECT *blackBoxRect)
-         */
-        { name: 'DrawGlyphRun', argBytes: 32, floats: { 1: 'f32', 2: 'f32' }, invoke: (o, args)=>{
+        { sig: 'HRESULT DrawGlyphRun(FLOAT baselineOriginX, FLOAT baselineOriginY, '
+              + 'DWRITE_MEASURING_MODE, DWRITE_GLYPH_RUN const*, IDWriteRenderingParams*, '
+              + 'COLORREF textColor, RECT *blackBoxRect)',
+        name: 'DrawGlyphRun', invoke: (o, args)=>{
             const [x, y, measuring, run, params, color, boxOut] = args;
             const state = o.state;
             // An empty target draws nothing and checks nothing.
@@ -135,53 +133,53 @@ export function createRenderTargets(t){
                 host.heap.free(transform);
             }
         } },
-        /** HDC GetMemoryDC() */
-        { name: 'GetMemoryDC', argBytes: 4, invoke: o=>o.state.hdc },
-        /** FLOAT GetPixelsPerDip() */
-        { name: 'GetPixelsPerDip', argBytes: 4, invoke: o=>t.floatAnswer(
-            'IDWriteBitmapRenderTarget::GetPixelsPerDip', o.state.ppd) },
-        /** HRESULT SetPixelsPerDip(FLOAT) */
-        { name: 'SetPixelsPerDip', argBytes: 8, floats: { 1: 'f32' }, invoke: (o, [value])=>{
-            const ppd = floatOf(value);
-            if (!(ppd > 0))
-            {
-                return E_INVALIDARG;
-            }
-            o.state.ppd = ppd;
-            return S_OK;
-        } },
-        /** HRESULT GetCurrentTransform(DWRITE_MATRIX*) */
-        { name: 'GetCurrentTransform', argBytes: 8, invoke: (o, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.set32s(out, o.state.transform.map(bitsOf));
-            return S_OK;
-        } },
-        /** HRESULT SetCurrentTransform(DWRITE_MATRIX const*): null for identity */
-        { name: 'SetCurrentTransform', argBytes: 8, invoke: (o, [at])=>{
-            o.state.transform = (at >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
-                : Array.from({ length: 6 }, (_, i)=>guest.f32(at + i * 4));
-            return S_OK;
-        } },
-        /** HRESULT GetSize(SIZE*) */
-        { name: 'GetSize', argBytes: 8, invoke: (o, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.set32s(out, [o.state.width, o.state.height]);
-            return S_OK;
-        } },
-        /** HRESULT Resize(UINT32 width, UINT32 height) */
-        { name: 'Resize', argBytes: 12, invoke: (o, [width, height])=>{
-            if ((width >>> 0) === o.state.width && (height >>> 0) === o.state.height)
-            {
+        { sig: 'HDC GetMemoryDC()', name: 'GetMemoryDC', invoke: o=>o.state.hdc },
+        { sig: 'FLOAT GetPixelsPerDip()',
+            name: 'GetPixelsPerDip', invoke: o=>t.floatAnswer(
+                'IDWriteBitmapRenderTarget::GetPixelsPerDip', o.state.ppd) },
+        { sig: 'HRESULT SetPixelsPerDip(FLOAT)',
+            name: 'SetPixelsPerDip', invoke: (o, [value])=>{
+                const ppd = floatOf(value);
+                if (!(ppd > 0))
+                {
+                    return E_INVALIDARG;
+                }
+                o.state.ppd = ppd;
                 return S_OK;
-            }
-            return resize(o.state, width >>> 0, height >>> 0);
-        } },
+            } },
+        { sig: 'HRESULT GetCurrentTransform(DWRITE_MATRIX*)',
+            name: 'GetCurrentTransform', invoke: (o, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.set32s(out, o.state.transform.map(bitsOf));
+                return S_OK;
+            } },
+        /** Null for identity */
+        { sig: 'HRESULT SetCurrentTransform(DWRITE_MATRIX const*)',
+            name: 'SetCurrentTransform', invoke: (o, [at])=>{
+                o.state.transform = (at >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
+                    : Array.from({ length: 6 }, (_, i)=>guest.f32(at + i * 4));
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetSize(SIZE*)',
+            name: 'GetSize', invoke: (o, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.set32s(out, [o.state.width, o.state.height]);
+                return S_OK;
+            } },
+        { sig: 'HRESULT Resize(UINT32 width, UINT32 height)',
+            name: 'Resize', invoke: (o, [width, height])=>{
+                if ((width >>> 0) === o.state.width && (height >>> 0) === o.state.height)
+                {
+                    return S_OK;
+                }
+                return resize(o.state, width >>> 0, height >>> 0);
+            } },
     ] };
 
     /**

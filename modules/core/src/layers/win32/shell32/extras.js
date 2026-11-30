@@ -12,6 +12,7 @@
  * helpers of a shell view this build has none of.
  */
 
+import { signed } from '../../../system/signature.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -277,14 +278,14 @@ export function createShellExtras(host, parts){
     };
 
     /** An image list's methods: only its size answers, nothing is drawn into it. */
+    /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const imageListMethods = Object.freeze([
         ...IUNKNOWN_METHODS,
         ...['Add', 'ReplaceIcon', 'SetOverlayImage', 'Replace', 'AddMasked', 'Draw', 'Remove',
             'GetIcon', 'GetImageInfo', 'Copy', 'Merge', 'Clone', 'GetImageRect']
             .map(name=>({ name, argBytes: 4, invoke: ()=>E_NOTIMPL })),
-        /** HRESULT GetIconSize(int *cx, int *cy) */
-        { name: 'GetIconSize', argBytes: 12,
-            invoke: (/** @type {any} */ object, /** @type {number[]} */ [cx, cy])=>{
+        { sig: 'HRESULT GetIconSize(int *cx, int *cy)',
+            name: 'GetIconSize', invoke: (/** @type {any} */ object, /** @type {number[]} */ [cx, cy])=>{
                 answerOut(cx, object.state.size);
                 answerOut(cy, object.state.size);
                 return S_OK;
@@ -346,12 +347,11 @@ export function createShellExtras(host, parts){
      * A property store's methods over the values it was given, by key: a
      * scalar as it was, a string copied, any other type refused.
      */
+    /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const propertyStoreMethods = Object.freeze([
         ...IUNKNOWN_METHODS,
-        /** HRESULT GetCount(DWORD *cProps) */
-        { name: 'GetCount', argBytes: 8,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [out])=>{
+        { sig: 'HRESULT GetCount(DWORD *cProps)',
+            name: 'GetCount', invoke: (object, [out])=>{
                 if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -359,10 +359,8 @@ export function createShellExtras(host, parts){
                 answerOut(out, object.state.values.size);
                 return S_OK;
             } },
-        /** HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey) */
-        { name: 'GetAt', argBytes: 12,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [index, key])=>{
+        { sig: 'HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey)',
+            name: 'GetAt', invoke: (object, [index, key])=>{
                 const found = [...object.state.values.values()][index >>> 0];
                 if (!found || (key >>> 0) === 0)
                 {
@@ -371,10 +369,8 @@ export function createShellExtras(host, parts){
                 guest.setBytes(key, found.key);
                 return S_OK;
             } },
-        /** HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv) */
-        { name: 'GetValue', argBytes: 12,
-            /** @param {any} object @param {number[]} args */
-            invoke: async(object, [key, value])=>{
+        { sig: 'HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)',
+            name: 'GetValue', invoke: async(object, [key, value])=>{
                 if ((key >>> 0) === 0 || (value >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -393,10 +389,8 @@ export function createShellExtras(host, parts){
                 guest.setBytes(value, bytes);
                 return S_OK;
             } },
-        /** HRESULT SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar) */
-        { name: 'SetValue', argBytes: 12,
-            /** @param {any} object @param {number[]} args */
-            invoke: (object, [key, value])=>{
+        { sig: 'HRESULT SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)',
+            name: 'SetValue', invoke: (object, [key, value])=>{
                 if ((key >>> 0) === 0 || (value >>> 0) === 0)
                 {
                     return E_INVALIDARG;
@@ -418,8 +412,8 @@ export function createShellExtras(host, parts){
                 object.state.values.set(keyOf(key), stored);
                 return S_OK;
             } },
-        /** HRESULT Commit(void): the values are kept as they are set. */
-        { name: 'Commit', argBytes: 4, invoke: ()=>S_OK },
+        /** The values are kept as they are set. */
+        { sig: 'HRESULT Commit(void)', name: 'Commit', invoke: ()=>S_OK },
     ]);
     /** @param {number} key  A PROPERTYKEY: its GUID and property id, as the store's own key. */
     const keyOf = key=>`${guest.guid(key)}/${guest.u32(key + 16)}`;
@@ -480,44 +474,40 @@ export function createShellExtras(host, parts){
         DoEnvironmentSubstA: doEnvironmentSubst(false),
         DoEnvironmentSubstW: doEnvironmentSubst(true),
 
-        /**
-         * HRESULT SHGetFolderPathAndSubDirA(HWND hwnd, int csidl, HANDLE hToken,
-         *     DWORD dwFlags, LPCSTR pszSubDir, LPSTR pszPath)
-         */
-        SHGetFolderPathAndSubDirA: folderPathAndSubDir(false),
-        SHGetFolderPathAndSubDirW: folderPathAndSubDir(true),
+        SHGetFolderPathAndSubDirA: signed(
+            'HRESULT SHGetFolderPathAndSubDirA(HWND hwnd, int csidl, HANDLE hToken, '
+            + 'DWORD dwFlags, LPCSTR pszSubDir, LPSTR pszPath)',
+            folderPathAndSubDir(false)),
+        SHGetFolderPathAndSubDirW: signed(
+            'HRESULT SHGetFolderPathAndSubDirW(HWND hwnd, int csidl, HANDLE hToken, '
+            + 'DWORD dwFlags, LPCSTR pszSubDir, LPSTR pszPath)',
+            folderPathAndSubDir(true)),
 
-        /** PIDLIST_ABSOLUTE ILCreateFromPathA(PCSTR pszPath): NULL for a path not there. */
+        /** NULL for a path not there. */
         ILCreateFromPathA: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PIDLIST_ABSOLUTE ILCreateFromPathA(PCSTR pszPath)',
             /** @param {number[]} args */
             handler: ([path])=>listForPath(guest.optionalText(path, false, 0x8000)),
         },
         ILCreateFromPathW: {
-            argBytes: 4,
+            sig: 'PIDLIST_ABSOLUTE ILCreateFromPathW(PCSTR pszPath)',
             /** @param {number[]} args */
             handler: ([path])=>listForPath(guest.optionalText(path, true, 0x8000)),
         },
 
         /**
-         * PIDLIST_ABSOLUTE SHSimpleIDListFromPath(PCWSTR pszPath)
-         *
          * The wide spelling, as on every NT: the list of the path, NULL for
          * one not there.
          */
         SHSimpleIDListFromPath: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'PIDLIST_ABSOLUTE SHSimpleIDListFromPath(PCWSTR pszPath)',
             /** @param {number[]} args */
             handler: ([path])=>listForPath(guest.optionalText(path, true, 0x8000)),
         },
 
-        /**
-         * HRESULT SHILCreateFromPath(PCWSTR pszPath, PIDLIST_ABSOLUTE *ppidl, DWORD *rgfInOut)
-         */
         SHILCreateFromPath: {
-            argBytes: 12,
+            sig: 'HRESULT SHILCreateFromPath(PCWSTR pszPath, PIDLIST_ABSOLUTE *ppidl, '
+                + 'DWORD *rgfInOut)',
             /** @param {number[]} args */
             handler: ([path, out, attributes])=>{
                 if (wholeAddress(out) === 0)
@@ -541,14 +531,12 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT SHParseDisplayName(PCWSTR pszName, IBindCtx *pbc,
-         *     PIDLIST_ABSOLUTE *ppidl, SFGAOF sfgaoIn, SFGAOF *psfgaoOut)
-         *
          * The desktop folder's ParseDisplayName, the list in ppidl and the
          * attributes asked for in psfgaoOut.
          */
         SHParseDisplayName: {
-            argBytes: 20,
+            sig: 'HRESULT SHParseDisplayName(PCWSTR pszName, IBindCtx *pbc, '
+                + 'PIDLIST_ABSOLUTE *ppidl, SFGAOF sfgaoIn, SFGAOF *psfgaoOut)',
             /** @param {number[]} args */
             handler: ([name, , out, wanted, attributesOut])=>{
                 if (wholeAddress(out) === 0)
@@ -575,14 +563,12 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT SHGetKnownFolderIDList(REFKNOWNFOLDERID rfid, DWORD dwFlags,
-         *                                HANDLE hToken, PIDLIST_ABSOLUTE *ppidl)
-         *
          * The CSIDL's list for a known folder this build has; E_INVALIDARG
          * for one it has not.
          */
         SHGetKnownFolderIDList: {
-            argBytes: 16,
+            sig: 'HRESULT SHGetKnownFolderIDList(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
+                + 'HANDLE hToken, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([id, , token, out])=>{
                 if (wholeAddress(out) === 0 || (id >>> 0) === 0)
@@ -601,14 +587,12 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken,
-         *                              PWSTR *ppszPath)
-         *
          * The folder's path in task memory, the caller's to CoTaskMemFree;
          * KF_FLAG_CREATE makes it. A null where it would go on any failure.
          */
         SHGetKnownFolderPath: {
-            argBytes: 16,
+            sig: 'HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
+                + 'HANDLE hToken, PWSTR *ppszPath)',
             /** @param {number[]} args */
             handler: async([id, flags, token, out])=>{
                 if (wholeAddress(out) === 0)
@@ -641,13 +625,11 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * BOOL ReadCabinetState(CABINETSTATE *pcs, int cLength)
-         *
          * The defaults Explorer starts with, no setting having been saved:
          * FALSE, which says so, with the structure filled.
          */
         ReadCabinetState: {
-            argBytes: 8,
+            sig: 'BOOL ReadCabinetState(CABINETSTATE *pcs, int cLength)',
             /** @param {number[]} args */
             handler: ([state, length])=>{
                 if (wholeAddress(state) === 0 || (length | 0) < CABINETSTATE_SIZE)
@@ -669,21 +651,17 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT SHGetImageList(int iImageList, REFIID riid, void **ppvObj)
-         *
          * The process's system image list of that size, the same object
          * each time. It answers its size; holding no icons, it draws
          * nothing, and a HIMAGELIST call on it is not comctl32's list.
          */
         /**
-         * HRESULT SetCurrentProcessExplicitAppUserModelID(PCWSTR AppID)
-         *
          * The name the taskbar would group the process's windows under, kept
          * for the getter; one of 128 characters or more, which leaves no room
          * for its terminator in the 128 an ID may take, is E_INVALIDARG.
          */
         SetCurrentProcessExplicitAppUserModelID: {
-            argBytes: 4,
+            sig: 'HRESULT SetCurrentProcessExplicitAppUserModelID(PCWSTR AppID)',
             /** @param {number[]} args */
             handler: ([id])=>{
                 const APP_USER_MODEL_ID_MAX = 128;
@@ -698,13 +676,11 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT GetCurrentProcessExplicitAppUserModelID(PWSTR *AppID)
-         *
          * The name the setter gave, in task memory; E_FAIL with a null until
          * one was (Wine's test_GetCurrentProcessExplicitAppUserModelID).
          */
         GetCurrentProcessExplicitAppUserModelID: {
-            argBytes: 4,
+            sig: 'HRESULT GetCurrentProcessExplicitAppUserModelID(PWSTR *AppID)',
             /** @param {number[]} args */
             handler: async([out])=>{
                 answerOut(out, 0);
@@ -719,15 +695,13 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT SHGetPropertyStoreForWindow(HWND hwnd, REFIID riid, void **ppv)
-         *
          * A property store for the window, through IUnknown or
          * IPropertyStore; any other interface is E_NOINTERFACE with a null
          * (Wine's test_SHGetPropertyStoreForWindow). Nothing reads what is
          * set in it: there is no taskbar to group or label the window by it.
          */
         SHGetPropertyStoreForWindow: {
-            argBytes: 12,
+            sig: 'HRESULT SHGetPropertyStoreForWindow(HWND hwnd, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([, riid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -753,8 +727,6 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * HRESULT SHGetStockIconInfo(SHSTOCKICONID siid, UINT uFlags, SHSTOCKICONINFO *psii)
-         *
          * Where a stock icon is: in the shell's library, at the id's own
          * number, that library holding no icons here to number otherwise. No
          * handle and no system image index -- -1 -- for there is no picture;
@@ -762,7 +734,8 @@ export function createShellExtras(host, parts){
          * structure of any other size (Wine's test_SHGetStockIconInfo).
          */
         SHGetStockIconInfo: {
-            argBytes: 12,
+            sig: 'HRESULT SHGetStockIconInfo(SHSTOCKICONID siid, UINT uFlags, '
+                + 'SHSTOCKICONINFO *psii)',
             /** @param {number[]} args */
             handler: async([id, flags, info])=>{
                 if (wholeAddress(info) === 0 || guest.u32(info) !== SHSTOCKICONINFO_SIZE)
@@ -798,7 +771,7 @@ export function createShellExtras(host, parts){
         },
 
         SHGetImageList: {
-            argBytes: 12,
+            sig: 'HRESULT SHGetImageList(int iImageList, REFIID riid, void **ppvObj)',
             /** @param {number[]} args */
             handler: ([index, riid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -830,9 +803,8 @@ export function createShellExtras(host, parts){
             },
         },
 
-        /** BOOL Shell_GetImageLists(HIMAGELIST *phiml, HIMAGELIST *phimlSmall) */
         Shell_GetImageLists: {
-            argBytes: 8,
+            sig: 'BOOL Shell_GetImageLists(HIMAGELIST *phiml, HIMAGELIST *phimlSmall)',
             /** @param {number[]} args */
             handler: ([large, small])=>{
                 answerOut(large, imageList(0));
@@ -842,14 +814,12 @@ export function createShellExtras(host, parts){
         },
 
         /**
-         * ULONG SHChangeNotifyRegister(HWND hwnd, int fSources, LONG fEvents, UINT wMsg,
-         *                              int cEntries, const SHChangeNotifyEntry *pshcne)
-         *
          * A registration, numbered; nothing on this machine changes the shell
          * behind a program's back, so no message ever comes of it.
          */
         SHChangeNotifyRegister: {
-            argBytes: 24,
+            sig: 'ULONG SHChangeNotifyRegister(HWND hwnd, int fSources, LONG fEvents, UINT wMsg, '
+                + 'int cEntries, const SHChangeNotifyEntry *pshcne)',
             /** @param {number[]} args */
             handler: ([window, , , , count, entries])=>{
                 if ((count | 0) <= 0 || wholeAddress(entries) === 0 || (window >>> 0) === 0)
@@ -862,21 +832,16 @@ export function createShellExtras(host, parts){
             },
         },
 
-        /** BOOL SHChangeNotifyDeregister(ULONG ulID) */
         SHChangeNotifyDeregister: {
-            argBytes: 4,
+            sig: 'BOOL SHChangeNotifyDeregister(ULONG ulID)',
             /** @param {number[]} args */
             handler: ([id])=>(notifications.delete(id >>> 0) ? 1 : 0),
         },
 
-        /**
-         * HANDLE SHChangeNotification_Lock(HANDLE hChange, DWORD dwProcId,
-         *                                  PIDLIST_ABSOLUTE **pppidl, LONG *plEvent)
-         *
-         * There being no notification, there is nothing to lock: NULL.
-         */
+        /** There being no notification, there is nothing to lock: NULL. */
         SHChangeNotification_Lock: {
-            argBytes: 16,
+            sig: 'HANDLE SHChangeNotification_Lock(HANDLE hChange, DWORD dwProcId, '
+                + 'PIDLIST_ABSOLUTE **pppidl, LONG *plEvent)',
             /** @param {number[]} args */
             handler: ([, , lists, event])=>{
                 answerOut(lists, 0);
@@ -885,44 +850,35 @@ export function createShellExtras(host, parts){
             },
         },
 
-        /** BOOL SHChangeNotification_Unlock(HANDLE hLock) */
         SHChangeNotification_Unlock: {
-            argBytes: 4,
+            sig: 'BOOL SHChangeNotification_Unlock(HANDLE hLock)',
             /** @param {number[]} args */
             handler: ([lock])=>((lock >>> 0) === 0 ? 0 : 1),
         },
 
         /**
-         * HRESULT SHOpenFolderAndSelectItems(PCIDLIST_ABSOLUTE pidlFolder, UINT cidl,
-         *                                    PCUITEMID_CHILD_ARRAY apidl, DWORD dwFlags)
-         *
          * There is no Explorer window to open; a folder is required, as it is
          * on Windows, and the call is taken as done.
          */
         SHOpenFolderAndSelectItems: {
-            argBytes: 16,
+            sig: 'HRESULT SHOpenFolderAndSelectItems(PCIDLIST_ABSOLUTE pidlFolder, UINT cidl, '
+                + 'PCUITEMID_CHILD_ARRAY apidl, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([folder])=>(wholeAddress(folder) === 0 ? E_INVALIDARG : S_OK),
         },
 
         /**
-         * HRESULT SHLimitInputEdit(HWND hwndEdit, IShellFolder *psf)
-         *
          * Limits an edit control to the characters a name in the folder may
          * have. The edit control keeps whatever is typed in it here: E_NOTIMPL.
          */
         SHLimitInputEdit: {
-            argBytes: 8,
+            sig: 'HRESULT SHLimitInputEdit(HWND hwndEdit, IShellFolder *psf)',
             handler: ()=>E_NOTIMPL,
         },
 
-        /**
-         * HRESULT SHCreateShellFolderView(const SFV_CREATE *pcsfv, IShellView **ppsv)
-         *
-         * There is no shell view to make: E_NOTIMPL, a null where it would go.
-         */
+        /** There is no shell view to make: E_NOTIMPL, a null where it would go. */
         SHCreateShellFolderView: {
-            argBytes: 8,
+            sig: 'HRESULT SHCreateShellFolderView(const SFV_CREATE *pcsfv, IShellView **ppsv)',
             /** @param {number[]} args */
             handler: ([create, out])=>{
                 answerOut(out, 0);
@@ -931,22 +887,22 @@ export function createShellExtras(host, parts){
             },
         },
 
-        /**
-         * BOOL SHGetNewLinkInfoA(LPCSTR pszLinkTo, LPCSTR pszDir, LPSTR pszName,
-         *                        BOOL *pfMustCopy, UINT uFlags)
-         */
-        SHGetNewLinkInfoA: newLinkInfo(false),
-        SHGetNewLinkInfoW: newLinkInfo(true),
+        SHGetNewLinkInfoA: signed(
+            'BOOL SHGetNewLinkInfoA(LPCSTR pszLinkTo, LPCSTR pszDir, LPSTR pszName, '
+            + 'BOOL *pfMustCopy, UINT uFlags)',
+            newLinkInfo(false)),
+        SHGetNewLinkInfoW: signed(
+            'BOOL SHGetNewLinkInfoW(LPCSTR pszLinkTo, LPCSTR pszDir, LPSTR pszName, '
+            + 'BOOL *pfMustCopy, UINT uFlags)',
+            newLinkInfo(true)),
 
         /**
-         * UINT Shell_MergeMenus(HMENU hmDst, HMENU hmSrc, UINT uInsert, UINT uIDAdjust,
-         *                       UINT uIDAdjustMax, ULONG uFlags)
-         *
          * Nothing merged: the highest id is the adjustment, as for an empty
          * source menu.
          */
         Shell_MergeMenus: {
-            argBytes: 24,
+            sig: 'UINT Shell_MergeMenus(HMENU hmDst, HMENU hmSrc, UINT uInsert, UINT uIDAdjust, '
+                + 'UINT uIDAdjustMax, ULONG uFlags)',
             /** @param {number[]} args */
             handler: ([, , , adjust])=>adjust >>> 0,
         },

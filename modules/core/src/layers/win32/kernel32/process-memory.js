@@ -337,16 +337,13 @@ export function createProcessMemory(host){
 
     return {
         /**
-         * BOOL ReadProcessMemory(HANDLE hProcess, LPCVOID lpBaseAddress,
-         *   LPVOID lpBuffer, SIZE_T nSize, SIZE_T *lpNumberOfBytesRead)
-         *
          * The native read; the count it got is written whether or not all of
          * it came (ERROR_PARTIAL_COPY), as a crash handler walking a stack
          * through here needs.
          */
         ReadProcessMemory: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'BOOL ReadProcessMemory(HANDLE hProcess, LPCVOID lpBaseAddress, '
+                + 'LPVOID lpBuffer, SIZE_T nSize, SIZE_T *lpNumberOfBytesRead)',
             /** @param {number[]} args */
             handler: args=>{
                 // Told 0 before anything is tried: a refused handle leaves it
@@ -356,13 +353,9 @@ export function createProcessMemory(host){
             },
         },
 
-        /**
-         * BOOL WriteProcessMemory(HANDLE hProcess, LPVOID lpBaseAddress,
-         *   LPCVOID lpBuffer, SIZE_T nSize, SIZE_T *lpNumberOfBytesWritten)
-         */
         WriteProcessMemory: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'BOOL WriteProcessMemory(HANDLE hProcess, LPVOID lpBaseAddress, '
+                + 'LPCVOID lpBuffer, SIZE_T nSize, SIZE_T *lpNumberOfBytesWritten)',
             /** @param {number[]} args */
             handler: args=>asBool(write(args, 1)),
         },

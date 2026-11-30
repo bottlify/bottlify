@@ -19,7 +19,7 @@ const PARKED = Object.freeze({ parked: true });
 function machine({ clock = false } = {}){
     const memory = new Uint8Array(0x2000);
     let free = 0x1100;
-    /** @type {Record<string, { argBytes: number, handler: () => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: () => any }>} */
     const traps = {};
     /** @type {any[]} */
     const created = [];

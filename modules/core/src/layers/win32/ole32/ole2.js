@@ -1091,35 +1091,30 @@ export function createOle2Functions(env){
 
     const table = {
         /**
-         * HRESULT OleRun(LPUNKNOWN pUnknown)
-         *
          * IRunnableObject::Run with no bind context; an object without one
          * is running already (ole2.c test_OleRun).
          */
         OleRun: {
-            argBytes: 4,
+            sig: 'HRESULT OleRun(LPUNKNOWN pUnknown)',
             /** @param {number[]} args */
             handler: ([unknown])=>(wholeAddress(unknown) === 0 ? E_INVALIDARG
                 : throughRunnable(wholeAddress(unknown), RUNNABLE.RUN, [0], S_OK)),
         },
 
         /**
-         * BOOL OleIsRunning(LPOLEOBJECT pObject)
-         *
          * NULL is not running; an object without IRunnableObject is (ole2.c
          * test_runnable).
          */
         OleIsRunning: {
-            argBytes: 4,
+            sig: 'BOOL OleIsRunning(LPOLEOBJECT pObject)',
             /** @param {number[]} args */
             handler: async([object])=>(wholeAddress(object) === 0 ? 0
                 : ((await throughRunnable(wholeAddress(object), RUNNABLE.IS_RUNNING, [], 1)) !== 0
                     ? 1 : 0)),
         },
 
-        /** HRESULT OleLockRunning(LPUNKNOWN pUnknown, BOOL fLock, BOOL fLastUnlockCloses) */
         OleLockRunning: {
-            argBytes: 12,
+            sig: 'HRESULT OleLockRunning(LPUNKNOWN pUnknown, BOOL fLock, BOOL fLastUnlockCloses)',
             /** @param {number[]} args */
             handler: ([unknown, lock, closes])=>(wholeAddress(unknown) === 0 ? E_INVALIDARG
                 : throughRunnable(wholeAddress(unknown), RUNNABLE.LOCK_RUNNING, [lock, closes],
@@ -1127,13 +1122,11 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleSetContainedObject(LPUNKNOWN pUnknown, BOOL fContained)
-         *
          * IRunnableObject::SetContainedObject, as documented; nothing to tell
          * an object without one.
          */
         OleSetContainedObject: {
-            argBytes: 8,
+            sig: 'HRESULT OleSetContainedObject(LPUNKNOWN pUnknown, BOOL fContained)',
             /** @param {number[]} args */
             handler: ([unknown, contained])=>(wholeAddress(unknown) === 0 ? E_INVALIDARG
                 : throughRunnable(wholeAddress(unknown), RUNNABLE.SET_CONTAINED, [contained],
@@ -1141,13 +1134,11 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleDraw(LPUNKNOWN pUnk, DWORD dwAspect, HDC hdcDraw, LPCRECT lprcBounds)
-         *
          * IViewObject::Draw of the whole object, no target device; a RECT is
          * a RECTL here, so the bounds go as they came (ole2.c test_OleDraw).
          */
         OleDraw: {
-            argBytes: 16,
+            sig: 'HRESULT OleDraw(LPUNKNOWN pUnk, DWORD dwAspect, HDC hdcDraw, LPCRECT lprcBounds)',
             /** @param {number[]} args */
             handler: async([unknown, aspect, hdc, bounds])=>{
                 if (wholeAddress(unknown) === 0)
@@ -1168,13 +1159,11 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleSave(LPPERSISTSTORAGE pPS, LPSTORAGE pStg, BOOL fSameAsLoad)
-         *
          * The object's class into the storage, then its own Save, then the
          * storage committed; SaveCompleted is the caller's.
          */
         OleSave: {
-            argBytes: 12,
+            sig: 'HRESULT OleSave(LPPERSISTSTORAGE pPS, LPSTORAGE pStg, BOOL fSameAsLoad)',
             /** @param {number[]} args */
             handler: async([persist, storage, same])=>{
                 if (wholeAddress(persist) === 0 || wholeAddress(storage) === 0)
@@ -1206,10 +1195,6 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleCreate(REFCLSID rclsid, REFIID riid, DWORD renderopt,
-         *   LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite, LPSTORAGE pStg,
-         *   LPVOID *ppvObj)
-         *
          * The object made in process, its storage made the class's and
          * initialised new, the site
          * given, and -- to draw or for a format -- run and its cache asked
@@ -1218,7 +1203,9 @@ export function createOle2Functions(env){
          * stand in for it here, and is refused as unregistered.
          */
         OleCreate: {
-            argBytes: 28,
+            sig: 'HRESULT OleCreate(REFCLSID rclsid, REFIID riid, DWORD renderopt, '
+                + 'LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite, LPSTORAGE pStg, '
+                + 'LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([rclsid, riid, renderopt, formatEtc, site, storage, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1269,16 +1256,14 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleLoad(LPSTORAGE pStg, REFIID riid, LPOLECLIENTSITE pClientSite,
-         *   LPVOID *ppvObj)
-         *
          * The storage's class made in process, then loaded from it with the
          * site given around the load as OleCreate gives it (ole2.c
          * test_OleLoad). Windows would put an object of a class with no
          * server in its default handler; here that is the unregistered class.
          */
         OleLoad: {
-            argBytes: 16,
+            sig: 'HRESULT OleLoad(LPSTORAGE pStg, REFIID riid, LPOLECLIENTSITE pClientSite, '
+                + 'LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([storage, riid, site, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1320,14 +1305,13 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleRegGetUserType(REFCLSID clsid, DWORD dwFormOfType, LPOLESTR *pszUserType)
-         *
          * The class's name in the form asked for, in task memory; a class
          * with no key is not registered, whatever the form (compobj.c
          * test_OleRegGetUserType).
          */
         OleRegGetUserType: {
-            argBytes: 12,
+            sig: 'HRESULT OleRegGetUserType(REFCLSID clsid, DWORD dwFormOfType, '
+                + 'LPOLESTR *pszUserType)',
             /** @param {number[]} args */
             handler: ([rclsid, form, out])=>{
                 if (wholeAddress(out) === 0 || rclsid === 0)
@@ -1351,13 +1335,11 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleRegGetMiscStatus(REFCLSID clsid, DWORD dwAspect, DWORD *pdwStatus)
-         *
          * MiscStatus\<aspect> under the class's key, or MiscStatus itself, a
          * decimal number; none is zero.
          */
         OleRegGetMiscStatus: {
-            argBytes: 12,
+            sig: 'HRESULT OleRegGetMiscStatus(REFCLSID clsid, DWORD dwAspect, DWORD *pdwStatus)',
             /** @param {number[]} args */
             handler: ([rclsid, aspect, out])=>{
                 if (wholeAddress(out) === 0 || rclsid === 0)
@@ -1378,14 +1360,12 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleRegEnumVerbs(REFCLSID clsid, LPENUMOLEVERB *ppenum)
-         *
          * The class's Verb\<n> keys, each "name,menu flags,verb attributes",
          * in the order the registry enumerates them; each name is handed out
          * in task memory for the caller to free.
          */
         OleRegEnumVerbs: {
-            argBytes: 8,
+            sig: 'HRESULT OleRegEnumVerbs(REFCLSID clsid, LPENUMOLEVERB *ppenum)',
             /** @param {number[]} args */
             handler: ([rclsid, out])=>{
                 if (wholeAddress(out) === 0 || rclsid === 0)
@@ -1434,13 +1414,11 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleGetAutoConvert(REFCLSID clsidOld, LPCLSID pClsidNew)
-         *
          * AutoConvertTo under the old class's key: REGDB_E_KEYMISSING when it
          * has none, and CLSID_NULL written on any failure.
          */
         OleGetAutoConvert: {
-            argBytes: 8,
+            sig: 'HRESULT OleGetAutoConvert(REFCLSID clsidOld, LPCLSID pClsidNew)',
             /** @param {number[]} args */
             handler: ([old, out])=>{
                 if (wholeAddress(out) === 0 || (old >>> 0) === 0)
@@ -1454,14 +1432,12 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleSetAutoConvert(REFCLSID clsidOld, REFCLSID clsidNew)
-         *
          * The old class's AutoConvertTo value names the new one, which
          * OleGetAutoConvert and OleDoAutoConvert read; a class with no key
          * of its own is not registered.
          */
         OleSetAutoConvert: {
-            argBytes: 8,
+            sig: 'HRESULT OleSetAutoConvert(REFCLSID clsidOld, REFCLSID clsidNew)',
             /** @param {number[]} args */
             handler: ([old, replacement])=>{
                 if ((old >>> 0) === 0 || (replacement >>> 0) === 0)
@@ -1484,17 +1460,14 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HGLOBAL OleMetafilePictFromIconAndLabel(HICON hIcon, LPOLESTR lpszLabel,
-         *     LPOLESTR lpszSourceFile, UINT iIconIndex)
-         *
          * A METAFILEPICT in movable global memory, anisotropic, over a
          * metafile of the icon. NULL for no icon. The metafile is gdi32's,
          * and the extent is the icon's own size in HIMETRIC at 96 DPI: the
          * label is neither drawn nor measured here, which is said once.
          */
         OleMetafilePictFromIconAndLabel: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'HGLOBAL OleMetafilePictFromIconAndLabel(HICON hIcon, LPOLESTR lpszLabel, '
+                + 'LPOLESTR lpszSourceFile, UINT iIconIndex)',
             /** @param {number[]} args */
             handler: async([icon])=>{
                 if ((icon >>> 0) === 0)
@@ -1542,8 +1515,6 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleDoAutoConvert(LPSTORAGE pStg, LPCLSID pClsidNew)
-         *
          * The storage's class converted to the one the registry names for it:
          * the class set, \1CompObj written again with the new class's user
          * type and the old format, and the convert flag set in \1Ole. The
@@ -1551,7 +1522,7 @@ export function createOle2Functions(env){
          * (ole2.c test_OleDoAutoConvert).
          */
         OleDoAutoConvert: {
-            argBytes: 8,
+            sig: 'HRESULT OleDoAutoConvert(LPSTORAGE pStg, LPCLSID pClsidNew)',
             /** @param {number[]} args */
             handler: async([storage, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1604,14 +1575,13 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT WriteFmtUserTypeStg(LPSTORAGE pstg, CLIPFORMAT cf, LPOLESTR lpszUserType)
-         *
          * \1CompObj, made anew each time (storage32.c test_fmtusertypestg):
          * the storage's class, the user type, the format -- a registered one
          * by its name -- and the class's ProgID.
          */
         WriteFmtUserTypeStg: {
-            argBytes: 12,
+            sig: 'HRESULT WriteFmtUserTypeStg(LPSTORAGE pstg, CLIPFORMAT cf, '
+                + 'LPOLESTR lpszUserType)',
             /** @param {number[]} args */
             handler: async([storage, cf, userType])=>{
                 if (wholeAddress(storage) === 0)
@@ -1630,14 +1600,13 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT ReadFmtUserTypeStg(LPSTORAGE pstg, CLIPFORMAT *pcf, LPOLESTR *lplpszUserType)
-         *
          * What WriteFmtUserTypeStg wrote: a registered format registered
          * again by its name, the user type in task memory, NULL for none.
          * A storage without \1CompObj answers what OpenStream answered.
          */
         ReadFmtUserTypeStg: {
-            argBytes: 12,
+            sig: 'HRESULT ReadFmtUserTypeStg(LPSTORAGE pstg, CLIPFORMAT *pcf, '
+                + 'LPOLESTR *lplpszUserType)',
             /** @param {number[]} args */
             handler: async([storage, pcf, out])=>{
                 if (wholeAddress(pcf) !== 0)
@@ -1678,26 +1647,22 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT SetConvertStg(LPSTORAGE pStg, BOOL fConvert)
-         *
          * The convert flag in \1Ole, the stream made with its header when the
          * storage has none (storage32.c test_convert).
          */
         SetConvertStg: {
-            argBytes: 8,
+            sig: 'HRESULT SetConvertStg(LPSTORAGE pStg, BOOL fConvert)',
             /** @param {number[]} args */
             handler: ([storage, convert])=>(wholeAddress(storage) === 0 ? E_INVALIDARG
                 : setConvert(wholeAddress(storage), convert !== 0, env.callerThread())),
         },
 
         /**
-         * HRESULT GetConvertStg(LPSTORAGE pStg)
-         *
          * S_OK with the convert flag set, S_FALSE without it, and what
          * OpenStream answered for a storage with no \1Ole.
          */
         GetConvertStg: {
-            argBytes: 4,
+            sig: 'HRESULT GetConvertStg(LPSTORAGE pStg)',
             /** @param {number[]} args */
             handler: async([storage])=>{
                 if (wholeAddress(storage) === 0)
@@ -1723,14 +1688,12 @@ export function createOle2Functions(env){
         },
 
         /**
-         * BOOL IsAccelerator(HACCEL hAccel, int cAccelEntries, LPMSG lpMsg, WORD *lpwCmd)
-         *
          * Whether the message is one of the table's accelerators, its command
          * written where asked; the table read through user32's
          * CopyAcceleratorTableW, the modifiers through GetKeyState.
          */
         IsAccelerator: {
-            argBytes: 16,
+            sig: 'BOOL IsAccelerator(HACCEL hAccel, int cAccelEntries, LPMSG lpMsg, WORD *lpwCmd)',
             /** @param {number[]} args */
             handler: async([accel, count, message, out])=>{
                 const command = await acceleratorFor(accel >>> 0, count | 0, wholeAddress(message),
@@ -1748,14 +1711,12 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleTranslateAccelerator(LPOLEINPLACEFRAME lpFrame,
-         *   LPOLEINPLACEFRAMEINFO lpFrameInfo, LPMSG lpmsg)
-         *
          * An accelerator of the frame's table goes to the frame's own
          * TranslateAccelerator, whose answer this is; anything else is S_FALSE.
          */
         OleTranslateAccelerator: {
-            argBytes: 12,
+            sig: 'HRESULT OleTranslateAccelerator(LPOLEINPLACEFRAME lpFrame, '
+                + 'LPOLEINPLACEFRAMEINFO lpFrameInfo, LPMSG lpmsg)',
             /** @param {number[]} args */
             handler: async([frame, info, message])=>{
                 if (wholeAddress(info) === 0 || wholeAddress(message) === 0)
@@ -1776,14 +1737,12 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HOLEMENU OleCreateMenuDescriptor(HMENU hmenuCombined,
-         *   LPOLEMENUGROUPWIDTHS lpMenuWidths)
-         *
          * A global block holding the composite menu and its six group widths,
          * which OleSetMenuDescriptor is handed; NULL for no menu.
          */
         OleCreateMenuDescriptor: {
-            argBytes: 8,
+            sig: 'HOLEMENU OleCreateMenuDescriptor(HMENU hmenuCombined, '
+                + 'LPOLEMENUGROUPWIDTHS lpMenuWidths)',
             /** @param {number[]} args */
             handler: ([menu, widths])=>{
                 if ((menu >>> 0) === 0)
@@ -1800,9 +1759,8 @@ export function createOle2Functions(env){
             },
         },
 
-        /** HRESULT OleDestroyMenuDescriptor(HOLEMENU holemenu) */
         OleDestroyMenuDescriptor: {
-            argBytes: 4,
+            sig: 'HRESULT OleDestroyMenuDescriptor(HOLEMENU holemenu)',
             /** @param {number[]} args */
             handler: ([descriptor])=>{
                 if ((descriptor >>> 0) !== 0 && env.heap.block(descriptor >>> 0))
@@ -1814,9 +1772,6 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT DoDragDrop(LPDATAOBJECT pDataObj, LPDROPSOURCE pDropSource,
-         *   DWORD dwOKEffects, LPDWORD pdwEffect)
-         *
          * A modal loop on the calling thread, over a hidden window holding
          * the capture: the source says each time round whether the drag
          * goes on, is dropped or is cancelled; the target is the
@@ -1833,7 +1788,8 @@ export function createOle2Functions(env){
          * targets: no other process takes a drop here, so they are not read.
          */
         DoDragDrop: {
-            argBytes: 16,
+            sig: 'HRESULT DoDragDrop(LPDATAOBJECT pDataObj, LPDROPSOURCE pDropSource, '
+                + 'DWORD dwOKEffects, LPDWORD pdwEffect)',
             /** @param {number[]} args */
             handler: async([data, source, allowed, effect])=>{
                 if (!env.oleInitialized(env.currentThread()))
@@ -1854,37 +1810,32 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleQueryCreateFromData(LPDATAOBJECT pSrcDataObject)
-         * HRESULT OleQueryLinkFromData(LPDATAOBJECT pSrcDataObject)
-         *
          * What the data object's formats allow: an embedding ("Embedded
          * Object", "Embed Source", "FileName"), only a static picture, a link
          * ("Link Source"), or nothing.
          */
         OleQueryCreateFromData: {
-            argBytes: 4,
+            sig: 'HRESULT OleQueryCreateFromData(LPDATAOBJECT pSrcDataObject)',
             /** @param {number[]} args */
             handler: ([data])=>(wholeAddress(data) === 0 ? E_INVALIDARG
                 : creatableFrom(wholeAddress(data), env.callerThread())),
         },
         OleQueryLinkFromData: {
-            argBytes: 4,
+            sig: 'HRESULT OleQueryLinkFromData(LPDATAOBJECT pSrcDataObject)',
             /** @param {number[]} args */
             handler: ([data])=>(wholeAddress(data) === 0 ? E_INVALIDARG
                 : linkableFrom(wholeAddress(data), env.callerThread())),
         },
 
         /**
-         * HRESULT OleCreateFromData(LPDATAOBJECT pSrcDataObj, REFIID riid,
-         *   DWORD renderopt, LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite,
-         *   LPSTORAGE pStg, LPVOID *ppvObj)
-         *
          * Data with nothing to embed is refused for its formats (DV_E_FORMATETC),
          * a picture as only static (OLE_E_STATIC); an embedding names another
          * application's server, which is not run here.
          */
         OleCreateFromData: {
-            argBytes: 28,
+            sig: 'HRESULT OleCreateFromData(LPDATAOBJECT pSrcDataObj, REFIID riid, '
+                + 'DWORD renderopt, LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite, '
+                + 'LPSTORAGE pStg, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([data, , , , , storage, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1911,15 +1862,13 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleCreateLinkFromData(LPDATAOBJECT pSrcDataObj, REFIID riid,
-         *   DWORD renderopt, LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite,
-         *   LPSTORAGE pStg, LPVOID *ppvObj)
-         *
          * Without "Link Source" there is no moniker to link through; with it,
          * the link's server is another application's.
          */
         OleCreateLinkFromData: {
-            argBytes: 28,
+            sig: 'HRESULT OleCreateLinkFromData(LPDATAOBJECT pSrcDataObj, REFIID riid, '
+                + 'DWORD renderopt, LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite, '
+                + 'LPSTORAGE pStg, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([data, , , , , storage, out])=>{
                 if (wholeAddress(out) === 0)
@@ -1941,17 +1890,15 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleCreateStaticFromData(LPDATAOBJECT pSrcDataObj, REFIID iid,
-         *   DWORD renderopt, LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite,
-         *   LPSTORAGE pStg, LPVOID *ppvObj)
-         *
          * The arguments and the format checked as ole2.c
          * test_OleCreateStaticFromData checks them; the static picture
          * objects themselves (a DIB, a metafile) are OLE's data cache, which
          * this layer does not have.
          */
         OleCreateStaticFromData: {
-            argBytes: 28,
+            sig: 'HRESULT OleCreateStaticFromData(LPDATAOBJECT pSrcDataObj, REFIID iid, '
+                + 'DWORD renderopt, LPFORMATETC pFormatEtc, LPOLECLIENTSITE pClientSite, '
+                + 'LPSTORAGE pStg, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([data, riid, renderopt, formatEtc, , storage, out])=>{
                 if (wholeAddress(out) !== 0)
@@ -1983,14 +1930,11 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HGLOBAL OleDuplicateData(HANDLE hSrc, CLIPFORMAT cfFormat, UINT uiFlags)
-         *
          * A copy of a clipboard handle in its format: the bytes of a global
          * block, a metafile picture with its metafile, an enhanced metafile.
          */
         OleDuplicateData: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'HGLOBAL OleDuplicateData(HANDLE hSrc, CLIPFORMAT cfFormat, UINT uiFlags)',
             /** @param {number[]} args */
             handler: ([handle, format])=>util.duplicate(handle >>> 0, format & 0xffff,
                 env.callerThread()),
@@ -2009,13 +1953,12 @@ export function createOle2Functions(env){
         OleCreateLink: refuseWithOut('OleCreateLink', 28, 6, REGDB_E_CLASSNOTREG,
             'a linked object needs its source\'s server'),
         /**
-         * HRESULT CreateDataCache(LPUNKNOWN pUnkOuter, REFCLSID rclsid, REFIID iid, LPVOID *ppv)
-         *
          * An aggregated cache is handed out as its inner IUnknown and nothing
          * else (ole2.c test_data_cache).
          */
         CreateDataCache: {
-            argBytes: 16,
+            sig: 'HRESULT CreateDataCache(LPUNKNOWN pUnkOuter, REFCLSID rclsid, REFIID iid, '
+                + 'LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([outer, rclsid, riid, out])=>{
                 if (wholeAddress(out) === 0 || riid === 0)
@@ -2045,12 +1988,9 @@ export function createOle2Functions(env){
             },
         },
 
-        /**
-         * HRESULT OleCreateDefaultHandler(REFCLSID clsid, LPUNKNOWN pUnkOuter, REFIID riid,
-         *                                 LPVOID *lplpObj)
-         */
         OleCreateDefaultHandler: {
-            argBytes: 16,
+            sig: 'HRESULT OleCreateDefaultHandler(REFCLSID clsid, LPUNKNOWN pUnkOuter, '
+                + 'REFIID riid, LPVOID *lplpObj)',
             /** @param {number[]} args */
             handler: async([rclsid, outer, riid, out])=>{
                 if (wholeAddress(out) === 0)
@@ -2069,14 +2009,12 @@ export function createOle2Functions(env){
         },
 
         /**
-         * HRESULT OleCreateEmbeddingHelper(REFCLSID clsid, LPUNKNOWN pUnkOuter, DWORD flags,
-         *                                  LPCLASSFACTORY pCF, REFIID riid, LPVOID *ppvObj)
-         *
          * The default handler over a server's own class factory: an
          * in-process server made at once unless the flags put it off.
          */
         OleCreateEmbeddingHelper: {
-            argBytes: 24,
+            sig: 'HRESULT OleCreateEmbeddingHelper(REFCLSID clsid, LPUNKNOWN pUnkOuter, '
+                + 'DWORD flags, LPCLASSFACTORY pCF, REFIID riid, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([rclsid, outer, flags, factory, riid, out])=>{
                 if (wholeAddress(out) === 0)

@@ -18,6 +18,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
+import { signed } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -126,92 +127,118 @@ export function createCacheFunctions(host){
     const deleteEntry = lookup('DeleteUrlCacheEntry', 4);
 
     return {
-        /** BOOL GetUrlCacheEntryInfoA(LPCSTR, LPINTERNET_CACHE_ENTRY_INFOA, LPDWORD) */
-        GetUrlCacheEntryInfoA: lookup('GetUrlCacheEntryInfoA', 12),
-        GetUrlCacheEntryInfoW: lookup('GetUrlCacheEntryInfoW', 12),
+        GetUrlCacheEntryInfoA: signed(
+            'BOOL GetUrlCacheEntryInfoA(LPCSTR, '
+                + 'LPINTERNET_CACHE_ENTRY_INFOA, LPDWORD)',
+            lookup('GetUrlCacheEntryInfoA', 12)),
+        GetUrlCacheEntryInfoW: signed(
+            'BOOL GetUrlCacheEntryInfoW(LPCSTR, '
+                + 'LPINTERNET_CACHE_ENTRY_INFOA, LPDWORD)',
+            lookup('GetUrlCacheEntryInfoW', 12)),
         GetUrlCacheEntryInfoExA: lookupEx('GetUrlCacheEntryInfoExA'),
         GetUrlCacheEntryInfoExW: lookupEx('GetUrlCacheEntryInfoExW'),
 
-        /** BOOL DeleteUrlCacheEntry(LPCTSTR lpszUrlName): exported under both names */
-        DeleteUrlCacheEntry: deleteEntry,
-        DeleteUrlCacheEntryA: deleteEntry,
-        DeleteUrlCacheEntryW: lookup('DeleteUrlCacheEntryW', 4),
+        /** Exported under both names */
+        DeleteUrlCacheEntry: signed('BOOL DeleteUrlCacheEntry(LPCTSTR lpszUrlName)', deleteEntry),
+        DeleteUrlCacheEntryA: signed('BOOL DeleteUrlCacheEntryA(LPCTSTR lpszUrlName)', deleteEntry),
+        DeleteUrlCacheEntryW: signed(
+            'BOOL DeleteUrlCacheEntryW(LPCTSTR lpszUrlName)',
+            lookup('DeleteUrlCacheEntryW', 4)),
+
+        RetrieveUrlCacheEntryStreamW: signed(
+            'HANDLE RetrieveUrlCacheEntryStreamW(LPCWSTR lpszUrlName, '
+                + 'LPINTERNET_CACHE_ENTRY_INFOW, LPDWORD, BOOL fRandomRead, DWORD)',
+            lookup('RetrieveUrlCacheEntryStreamW', 20)),
+
+        SetUrlCacheEntryInfoW: signed(
+            'BOOL SetUrlCacheEntryInfoW(LPCWSTR, '
+                + 'LPINTERNET_CACHE_ENTRY_INFOW, DWORD)',
+            lookup('SetUrlCacheEntryInfoW', 12)),
 
         /**
-         * HANDLE RetrieveUrlCacheEntryStreamW(LPCWSTR lpszUrlName,
-         *   LPINTERNET_CACHE_ENTRY_INFOW, LPDWORD, BOOL fRandomRead, DWORD)
-         */
-        RetrieveUrlCacheEntryStreamW: lookup('RetrieveUrlCacheEntryStreamW', 20),
-
-        /** BOOL SetUrlCacheEntryInfoW(LPCWSTR, LPINTERNET_CACHE_ENTRY_INFOW, DWORD) */
-        SetUrlCacheEntryInfoW: lookup('SetUrlCacheEntryInfoW', 12),
-
-        /**
-         * BOOL SetUrlCacheEntryGroupW(LPCWSTR lpszUrlName, DWORD dwFlags,
-         *   GROUPID GroupId, LPBYTE, DWORD, LPVOID): the GROUPID is a LONGLONG,
+         * The GROUPID is a LONGLONG,
          *   eight bytes on the stack.
          */
-        SetUrlCacheEntryGroupW: lookup('SetUrlCacheEntryGroupW', 28),
+        SetUrlCacheEntryGroupW: signed(
+            'BOOL SetUrlCacheEntryGroupW(LPCWSTR lpszUrlName, '
+                + 'DWORD dwFlags, GROUPID GroupId, LPBYTE, DWORD, LPVOID)',
+            lookup('SetUrlCacheEntryGroupW', 28)),
 
-        /**
-         * HANDLE FindFirstUrlCacheEntry(LPCTSTR lpszUrlSearchPattern,
-         *   LPINTERNET_CACHE_ENTRY_INFO, LPDWORD): nothing to find.
-         */
-        FindFirstUrlCacheEntryA: findFirst('FindFirstUrlCacheEntryA'),
-        FindFirstUrlCacheEntryW: findFirst('FindFirstUrlCacheEntryW'),
+        /** Nothing to find. */
+        FindFirstUrlCacheEntryA: signed(
+            'HANDLE FindFirstUrlCacheEntry(LPCTSTR lpszUrlSearchPattern, '
+                + 'LPINTERNET_CACHE_ENTRY_INFO, LPDWORD)',
+            findFirst('FindFirstUrlCacheEntryA')),
+        FindFirstUrlCacheEntryW: signed(
+            'HANDLE FindFirstUrlCacheEntryW(LPCTSTR lpszUrlSearchPattern, '
+                + 'LPINTERNET_CACHE_ENTRY_INFO, LPDWORD)',
+            findFirst('FindFirstUrlCacheEntryW')),
 
-        /** BOOL FindNextUrlCacheEntry(HANDLE hEnumHandle, ...): no find was opened */
-        FindNextUrlCacheEntryA: noHandle('FindNextUrlCacheEntryA', 12),
+        /** No find was opened */
+        FindNextUrlCacheEntryA: signed(
+            'BOOL FindNextUrlCacheEntry(HANDLE hEnumHandle, ...)',
+            noHandle('FindNextUrlCacheEntryA', 12)),
         FindNextUrlCacheEntryW: noHandle('FindNextUrlCacheEntryW', 12),
-        /** BOOL FindCloseUrlCache(HANDLE hEnumHandle) */
-        FindCloseUrlCache: noHandle('FindCloseUrlCache', 4),
+        FindCloseUrlCache: signed(
+            'BOOL FindCloseUrlCache(HANDLE hEnumHandle)',
+            noHandle('FindCloseUrlCache', 4)),
 
-        /**
-         * BOOL ReadUrlCacheEntryStream(HANDLE hUrlCacheStream, DWORD dwLocation,
-         *   LPVOID lpBuffer, LPDWORD lpdwLen, DWORD Reserved)
-         */
-        ReadUrlCacheEntryStream: noHandle('ReadUrlCacheEntryStream', 20),
-        /** BOOL UnlockUrlCacheEntryStream(HANDLE hUrlCacheStream, DWORD Reserved) */
-        UnlockUrlCacheEntryStream: noHandle('UnlockUrlCacheEntryStream', 8),
+        ReadUrlCacheEntryStream: signed(
+            'BOOL ReadUrlCacheEntryStream(HANDLE hUrlCacheStream, '
+                + 'DWORD dwLocation, LPVOID lpBuffer, LPDWORD lpdwLen, DWORD Reserved)',
+            noHandle('ReadUrlCacheEntryStream', 20)),
+        UnlockUrlCacheEntryStream: signed(
+            'BOOL UnlockUrlCacheEntryStream(HANDLE hUrlCacheStream, '
+                + 'DWORD Reserved)',
+            noHandle('UnlockUrlCacheEntryStream', 8)),
 
-        /**
-         * BOOL CreateUrlCacheEntryW(LPCWSTR lpszUrlName, DWORD dwExpectedFileSize,
-         *   LPCWSTR lpszFileExtension, LPWSTR lpszFileName, DWORD dwReserved)
-         */
-        CreateUrlCacheEntryW: refuse('CreateUrlCacheEntryW', { argBytes: 20, answer: 0,
-            lastError: ERROR_DISK_FULL, why: NO_ROOM }),
+        CreateUrlCacheEntryW: signed(
+            'BOOL CreateUrlCacheEntryW(LPCWSTR lpszUrlName, '
+                + 'DWORD dwExpectedFileSize, LPCWSTR lpszFileExtension, LPWSTR lpszFileName, '
+                + 'DWORD dwReserved)',
+            refuse('CreateUrlCacheEntryW', { argBytes: 20, answer: 0,
+                lastError: ERROR_DISK_FULL, why: NO_ROOM })),
 
         CommitUrlCacheEntryA: commit('CommitUrlCacheEntryA'),
         CommitUrlCacheEntryW: commit('CommitUrlCacheEntryW'),
 
         /**
-         * BOOL CreateUrlCacheContainerA(LPCSTR Name, LPCSTR lpCachePrefix,
-         *   LPCSTR lpszCachePath, DWORD KBCacheLimit, DWORD dwContainerType,
-         *   DWORD dwOptions, LPVOID, LPDWORD)
-         *
          * A container is a machine-wide registration, which is an
          * administrator's to make.
          */
-        CreateUrlCacheContainerA: refuse('CreateUrlCacheContainerA', { argBytes: 32, answer: 0,
-            lastError: ERROR_ACCESS_DENIED, why: NO_ROOM }),
+        CreateUrlCacheContainerA: signed(
+            'BOOL CreateUrlCacheContainerA(LPCSTR Name, '
+                + 'LPCSTR lpCachePrefix, LPCSTR lpszCachePath, DWORD KBCacheLimit, '
+                + 'DWORD dwContainerType, DWORD dwOptions, LPVOID, LPDWORD)',
+            refuse('CreateUrlCacheContainerA', { argBytes: 32, answer: 0,
+                lastError: ERROR_ACCESS_DENIED, why: NO_ROOM })),
 
-        /** BOOL DeleteUrlCacheContainerA(LPCSTR Name, DWORD dwOptions): there is none by any name */
-        DeleteUrlCacheContainerA: refuse('DeleteUrlCacheContainerA', { argBytes: 8, answer: 0,
-            lastError: ERROR_FILE_NOT_FOUND, why: EMPTY }),
+        /** There is none by any name */
+        DeleteUrlCacheContainerA: signed(
+            'BOOL DeleteUrlCacheContainerA(LPCSTR Name, '
+                + 'DWORD dwOptions)',
+            refuse('DeleteUrlCacheContainerA', { argBytes: 8, answer: 0,
+                lastError: ERROR_FILE_NOT_FOUND, why: EMPTY })),
 
         /**
-         * BOOL FreeUrlCacheSpaceW(LPCWSTR lpszCachePath, DWORD dwSize, DWORD dwFilter)
-         *
          * Asked to make room in a cache that holds nothing, it has made all
          * the room there is.
          */
-        FreeUrlCacheSpaceW: { argBytes: 12, handler: ()=>1 },
+        FreeUrlCacheSpaceW: {
+            sig: 'BOOL FreeUrlCacheSpaceW(LPCWSTR lpszCachePath, DWORD dwSize, '
+                + 'DWORD dwFilter)',
+            handler: ()=>1,
+        },
 
         /**
          * DWORD RegisterUrlCacheNotification(HWND, UINT, GROUPID, DWORD, DWORD):
          * GROUPID is eight bytes. Registered, and never sent: the cache never
          * changes.
          */
-        RegisterUrlCacheNotification: { argBytes: 24, handler: ()=>0 },
+        RegisterUrlCacheNotification: {
+            sig: 'DWORD RegisterUrlCacheNotification(HWND, UINT, '
+                + 'GROUPID, DWORD, DWORD)',
+            argBytes: 24, handler: ()=>0,
+        },
     };
 }

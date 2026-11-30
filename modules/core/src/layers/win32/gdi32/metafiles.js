@@ -1804,15 +1804,13 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
 
     const functions = {
         /**
-         * BOOL EnumEnhMetaFile(HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *)
-         *
          * Handing each record to the program's procedure needs the records
          * in its memory and PlayEnhMetaFileRecord behind them; neither is
          * here, so the enumeration is refused and says so rather than
          * reporting records it never offered.
          */
         EnumEnhMetaFile: {
-            argBytes: 20,
+            sig: 'BOOL EnumEnhMetaFile(HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *)',
             /** @param {number[]} args */
             handler: ([, metafile])=>{
                 if (!enhanced(metafile))
@@ -1825,13 +1823,11 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * BOOL PlayEnhMetaFile(HDC hdc, HENHMETAFILE hmf, const RECT *lprect)
-         *
          * The picture drawn into the rectangle: see the header. No rectangle
          * is ERROR_INVALID_PARAMETER.
          */
         PlayEnhMetaFile: {
-            argBytes: 12,
+            sig: 'BOOL PlayEnhMetaFile(HDC hdc, HENHMETAFILE hmf, const RECT *lprect)',
             /** @param {number[]} args */
             handler: ([hdc, metafile, rect])=>{
                 const bits = enhanced(metafile);
@@ -1847,28 +1843,24 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             },
         },
 
-        /** HENHMETAFILE CopyEnhMetaFileA(HENHMETAFILE hEnh, LPCSTR lpFileName) */
         CopyEnhMetaFileA: {
-            argBytes: 8,
+            sig: 'HENHMETAFILE CopyEnhMetaFileA(HENHMETAFILE hEnh, LPCSTR lpFileName)',
             /** @param {number[]} args */
             handler: args=>copyEnhMetaFile(args, 'CopyEnhMetaFileA'),
         },
-        /** HENHMETAFILE CopyEnhMetaFileW(HENHMETAFILE hEnh, LPCWSTR lpFileName) */
         CopyEnhMetaFileW: {
-            argBytes: 8,
+            sig: 'HENHMETAFILE CopyEnhMetaFileW(HENHMETAFILE hEnh, LPCWSTR lpFileName)',
             /** @param {number[]} args */
             handler: args=>copyEnhMetaFile(args, 'CopyEnhMetaFileW'),
         },
 
         /**
-         * UINT GetEnhMetaFileBits(HENHMETAFILE hEMF, UINT nSize, LPBYTE lpData)
-         *
          * The EMF's bytes; a null buffer asks how many there are, and a short
          * one takes as many as fit. Zero for a handle that is no EMF (Wine's
          * test_enhmetafile_file).
          */
         GetEnhMetaFileBits: {
-            argBytes: 12,
+            sig: 'UINT GetEnhMetaFileBits(HENHMETAFILE hEMF, UINT nSize, LPBYTE lpData)',
             /** @param {number[]} args */
             handler: ([metafile, size, out])=>{
                 const bits = enhanced(metafile);
@@ -1877,13 +1869,11 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * HENHMETAFILE SetEnhMetaFileBits(UINT nSize, const BYTE *pb)
-         *
          * An EMF of the bytes given, nBytes of them, once `emfRefusal` takes
          * them.
          */
         SetEnhMetaFileBits: {
-            argBytes: 8,
+            sig: 'HENHMETAFILE SetEnhMetaFileBits(UINT nSize, const BYTE *pb)',
             /** @param {number[]} args */
             handler: ([size, data])=>{
                 if (wholeAddress(data) === 0 || (size >>> 0) === 0)
@@ -1902,14 +1892,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * UINT GetEnhMetaFileHeader(HENHMETAFILE hemf, UINT nSize,
-         *                           LPENHMETAHEADER lpEnhMetaHeader)
-         *
          * The header record as the EMF holds it; a null buffer asks its size,
          * and a short one takes as much as fits.
          */
         GetEnhMetaFileHeader: {
-            argBytes: 12,
+            sig: 'UINT GetEnhMetaFileHeader(HENHMETAFILE hemf, UINT nSize, '
+                + 'LPENHMETAHEADER lpEnhMetaHeader)',
             /** @param {number[]} args */
             handler: ([metafile, size, out])=>{
                 const bits = enhanced(metafile);
@@ -1922,15 +1910,13 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * UINT GetEnhMetaFilePaletteEntries(HENHMETAFILE hemf, UINT nNumEntries,
-         *                                   LPPALETTEENTRY lpPaletteEntries)
-         *
          * The palette the EMF carries in its last record: how many entries,
          * for a null buffer, and otherwise as many as were asked for. An EMF
          * with none answers zero; a handle that is no EMF, GDI_ERROR.
          */
         GetEnhMetaFilePaletteEntries: {
-            argBytes: 12,
+            sig: 'UINT GetEnhMetaFilePaletteEntries(HENHMETAFILE hemf, UINT nNumEntries, '
+                + 'LPPALETTEENTRY lpPaletteEntries)',
             /** @param {number[]} args */
             handler: ([metafile, count, out])=>{
                 const bits = enhanced(metafile);
@@ -1951,15 +1937,13 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * UINT GetWinMetaFileBits(HENHMETAFILE hemf, UINT cbData16, LPBYTE pData16,
-         *                         INT iMapMode, HDC hdcRef)
-         *
          * The EMF as a WMF in the mapping mode asked for: see `emfToWmf`. A
          * null buffer asks the size; one too small for the whole gets
          * nothing, since half a WMF is no WMF.
          */
         GetWinMetaFileBits: {
-            argBytes: 20,
+            sig: 'UINT GetWinMetaFileBits(HENHMETAFILE hemf, UINT cbData16, LPBYTE pData16, '
+                + 'INT iMapMode, HDC hdcRef)',
             /** @param {number[]} args */
             handler: ([metafile, size, out, mapMode])=>{
                 const bits = enhanced(metafile);
@@ -1983,16 +1967,14 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * HENHMETAFILE SetWinMetaFileBits(UINT nSize, const BYTE *lpMeta16Data,
-         *                                 HDC hdcRef, const METAFILEPICT *lpMFP)
-         *
          * A WMF as an EMF: the EMF it carries when GetWinMetaFileBits made it
          * -- exactly that one, whatever the METAFILEPICT says (Wine's
          * getwinmetafilebits) -- and otherwise a new one recorded from it
          * (`recordWmf`). Bytes that are no WMF are ERROR_INVALID_DATA.
          */
         SetWinMetaFileBits: {
-            argBytes: 16,
+            sig: 'HENHMETAFILE SetWinMetaFileBits(UINT nSize, const BYTE *lpMeta16Data, '
+                + 'HDC hdcRef, const METAFILEPICT *lpMFP)',
             /** @param {number[]} args */
             handler: ([size, data, referenceDc, picture])=>{
                 if (wholeAddress(data) === 0 || (size >>> 0) === 0)
@@ -2019,14 +2001,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * UINT GetMetaFileBitsEx(HMETAFILE hMF, UINT cbBuffer, LPVOID lpData)
-         *
          * The WMF's bytes; a null buffer asks the size, a short one takes
          * what fits. Zero for a handle that is no WMF (Wine's
          * test_metafile_file).
          */
         GetMetaFileBitsEx: {
-            argBytes: 12,
+            sig: 'UINT GetMetaFileBitsEx(HMETAFILE hMF, UINT cbBuffer, LPVOID lpData)',
             /** @param {number[]} args */
             handler: ([metafile, size, out])=>{
                 const record = objects.get(metafile);
@@ -2039,15 +2019,13 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         },
 
         /**
-         * HMETAFILE SetMetaFileBitsEx(UINT cbBuffer, const BYTE *lpData)
-         *
          * A memory WMF from its bytes, kept as they are but for the size its
          * header gives, which is the buffer's. Anything but a version 3
          * memory metafile's header is ERROR_INVALID_DATA (Wine's
          * test_SetMetaFileBits).
          */
         SetMetaFileBitsEx: {
-            argBytes: 8,
+            sig: 'HMETAFILE SetMetaFileBitsEx(UINT cbBuffer, const BYTE *lpData)',
             /** @param {number[]} args */
             handler: ([size, data])=>{
                 const MEMORY_METAFILE = 1;
@@ -2069,13 +2047,9 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             },
         },
 
-        /**
-         * BOOL PlayMetaFile(HDC hdc, HMETAFILE hmf)
-         *
-         * The WMF's records played on the DC: see `playWmf`.
-         */
+        /** The WMF's records played on the DC: see `playWmf`. */
         PlayMetaFile: {
-            argBytes: 8,
+            sig: 'BOOL PlayMetaFile(HDC hdc, HMETAFILE hmf)',
             /** @param {number[]} args */
             handler: ([hdc, metafile])=>{
                 const record = objects.get(metafile);

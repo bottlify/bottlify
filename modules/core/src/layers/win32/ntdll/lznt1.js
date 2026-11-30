@@ -329,12 +329,9 @@ export function createCompressionFunctions(host){
     };
 
     return {
-        /**
-         * NTSTATUS RtlGetCompressionWorkSpaceSize(USHORT CompressionFormatAndEngine,
-         *   PULONG CompressBufferWorkSpaceSize, PULONG CompressFragmentWorkSpaceSize)
-         */
         RtlGetCompressionWorkSpaceSize: {
-            argBytes: 12,
+            sig: 'NTSTATUS RtlGetCompressionWorkSpaceSize(USHORT CompressionFormatAndEngine, '
+                + 'PULONG CompressBufferWorkSpaceSize, PULONG CompressFragmentWorkSpaceSize)',
             /** @param {number[]} args */
             handler: ([format, buffer, fragment])=>{
                 const refusal = refused(format & 0xffff);
@@ -348,16 +345,12 @@ export function createCompressionFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS RtlCompressBuffer(USHORT CompressionFormatAndEngine,
-         *   PUCHAR UncompressedBuffer, ULONG UncompressedBufferSize,
-         *   PUCHAR CompressedBuffer, ULONG CompressedBufferSize,
-         *   ULONG UncompressedChunkSize, PULONG FinalCompressedSize, PVOID WorkSpace)
-         *
-         * The whole buffer or nothing: what does not fit is STATUS_BUFFER_TOO_SMALL.
-         */
+        /** The whole buffer or nothing: what does not fit is STATUS_BUFFER_TOO_SMALL. */
         RtlCompressBuffer: {
-            argBytes: 32,
+            sig: 'NTSTATUS RtlCompressBuffer(USHORT CompressionFormatAndEngine, '
+                + 'PUCHAR UncompressedBuffer, ULONG UncompressedBufferSize, '
+                + 'PUCHAR CompressedBuffer, ULONG CompressedBufferSize, '
+                + 'ULONG UncompressedChunkSize, PULONG FinalCompressedSize, PVOID WorkSpace)',
             /** @param {number[]} args */
             handler: ([format, input, length, out, room, , final])=>{
                 const refusal = refused(format & 0xffff);
@@ -380,16 +373,14 @@ export function createCompressionFunctions(host){
         },
 
         /**
-         * NTSTATUS RtlDecompressBuffer(USHORT CompressionFormat,
-         *   PUCHAR UncompressedBuffer, ULONG UncompressedBufferSize,
-         *   PUCHAR CompressedBuffer, ULONG CompressedBufferSize,
-         *   PULONG FinalUncompressedSize)
-         *
          * As much as the buffer holds; a chunk that cannot be read is
          * STATUS_BAD_COMPRESSION_BUFFER.
          */
         RtlDecompressBuffer: {
-            argBytes: 24,
+            sig: 'NTSTATUS RtlDecompressBuffer(USHORT CompressionFormat, '
+                + 'PUCHAR UncompressedBuffer, ULONG UncompressedBufferSize, '
+                + 'PUCHAR CompressedBuffer, ULONG CompressedBufferSize, '
+                + 'PULONG FinalUncompressedSize)',
             /** @param {number[]} args */
             handler: args=>decompressInto(args, 0, false, args[5]),
         },
@@ -401,16 +392,12 @@ export function createCompressionFunctions(host){
             handler: args=>decompressInto(args, 0, false, args[5]),
         },
 
-        /**
-         * NTSTATUS RtlDecompressFragment(USHORT CompressionFormat,
-         *   PUCHAR UncompressedFragment, ULONG UncompressedFragmentSize,
-         *   PUCHAR CompressedBuffer, ULONG CompressedBufferSize,
-         *   ULONG FragmentOffset, PULONG FinalUncompressedSize, PVOID WorkSpace)
-         *
-         * The decompressed bytes from FragmentOffset on.
-         */
+        /** The decompressed bytes from FragmentOffset on. */
         RtlDecompressFragment: {
-            argBytes: 32,
+            sig: 'NTSTATUS RtlDecompressFragment(USHORT CompressionFormat, '
+                + 'PUCHAR UncompressedFragment, ULONG UncompressedFragmentSize, '
+                + 'PUCHAR CompressedBuffer, ULONG CompressedBufferSize, ULONG FragmentOffset, '
+                + 'PULONG FinalUncompressedSize, PVOID WorkSpace)',
             /** @param {number[]} args */
             handler: args=>decompressInto(args, args[5] >>> 0, true, args[6]),
         },

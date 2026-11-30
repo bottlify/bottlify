@@ -31,6 +31,7 @@ import * as inGuestFloat from './inguest-float.js';
 import { COMPILED as FLOAT_CODE } from './inguest-float.x86.js';
 import * as inGuest64 from './inguest-int64.js';
 import { COMPILED as INT64_CODE } from './inguest-int64.x86.js';
+import { signed as signedSpec } from '../../../system/signature.js';
 
 /** A double as the first argument, which a 64-bit caller passes in XMM0. */
 const DOUBLE_FIRST = Object.freeze({ 0: /** @type {'f64'} */ ('f64') });
@@ -620,7 +621,6 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         },
     });
 
-    /** long strtol(const char *str, char **end, int base) */
     /** @param {bigint} magnitude @param {boolean} negative */
     const toLong = (magnitude, negative)=>{
         const value = negative ? -magnitude : magnitude;
@@ -631,8 +631,6 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
     const strtol = strtoInteger(12, toLong, longLimit);
 
     /**
-     * unsigned long strtoul(const char *str, char **end, int base)
-     *
      * A minus sign is accepted and the magnitude is negated within 32 bits,
      * which C requires: strtoul("-1") is ULONG_MAX, not a failure. A
      * magnitude out of range is clamped before the sign is applied, so a
@@ -802,8 +800,6 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         },
 
         /**
-         * int __STRINGTOLD(_LDOUBLE *value, char **end, const char *text, int flags)
-         *
          * strtod's reading of `text` into the x87's ten-byte extended, rounded
          * once (ldouble.js): 0, 1 for an underflow, 2 for an overflow (the
          * value an infinity), 4 when there is no number -- the value zero and
@@ -811,8 +807,8 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
          * nothing msvcrt is known to read.
          */
         __STRINGTOLD: {
+            sig: 'int __STRINGTOLD(_LDOUBLE *value, char **end, const char *text, int flags)',
             convention: 'cdecl',
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([value, end, text])=>{
                 const { bytes, end: read, status } = decimalToExtended(
@@ -833,21 +829,27 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
          * high half in EDX; out of range clamped with ERANGE.
          */
         // An i64 answered in the JavaScript sets EDX through `setRegisters`.
-        _strtoi64: guestCode && host.setRegisters
-            ? guestEntry(inGuest64._strtoi64, INT64_CODE._strtoi64, entryHost,
-                strtoInteger(12, toInt64, int64Limit, false, true))
-            : strtoInteger(12, toInt64, int64Limit, false, true),
+        _strtoi64: signedSpec(
+            '__int64 _strtoi64(const char *str, char **end, int base)',
+            guestCode && host.setRegisters
+                ? guestEntry(inGuest64._strtoi64, INT64_CODE._strtoi64, entryHost,
+                    strtoInteger(12, toInt64, int64Limit, false, true))
+                : strtoInteger(12, toInt64, int64Limit, false, true)),
         _strtoui64: guestCode && host.setRegisters
             ? guestEntry(inGuest64._strtoui64, INT64_CODE._strtoui64, entryHost,
                 strtoInteger(12, toUint64, uint64Limit, false, true))
             : strtoInteger(12, toUint64, uint64Limit, false, true),
 
-        strtol: guestCode
-            ? guestEntry(inGuest.strtol, COMPILED.strtol, entryHost, strtol)
-            : strtol,
-        strtoul: guestCode
-            ? guestEntry(inGuest.strtoul, COMPILED.strtoul, entryHost, strtoul)
-            : strtoul,
+        strtol: signedSpec(
+            'long strtol(const char *str, char **end, int base)',
+            guestCode
+                ? guestEntry(inGuest.strtol, COMPILED.strtol, entryHost, strtol)
+                : strtol),
+        strtoul: signedSpec(
+            'unsigned long strtoul(const char *str, char **end, int base)',
+            guestCode
+                ? guestEntry(inGuest.strtoul, COMPILED.strtoul, entryHost, strtoul)
+                : strtoul),
 
         ...guestCode ? {
             /**
@@ -857,29 +859,39 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
              * separators Unicode has as white space -- in the guest, which
              * hands this handler a unit past ASCII where its reading stops.
              */
-            wcstol: guestEntry(inGuest.wcstol, COMPILED.wcstol, entryHost,
-                strtoInteger(12, toLong, longLimit, true)),
-            wcstoul: guestEntry(inGuest.wcstoul, COMPILED.wcstoul, entryHost,
-                strtoInteger(12, toUnsignedLong, unsignedLongLimit, true)),
+            wcstol: signedSpec(
+                'long wcstol(const wchar_t *str, wchar_t **end, int base)',
+                guestEntry(inGuest.wcstol, COMPILED.wcstol, entryHost,
+                    strtoInteger(12, toLong, longLimit, true))),
+            wcstoul: signedSpec(
+                'unsigned long wcstoul(const wchar_t *text, wchar_t **end, '
+                    + 'int base)',
+                guestEntry(inGuest.wcstoul, COMPILED.wcstoul, entryHost,
+                    strtoInteger(12, toUnsignedLong, unsignedLongLimit, true))),
 
             /**
-             * __int64 _wcstoi64(const wchar_t *str, wchar_t **end, int base)
              * and unsigned __int64 _wcstoui64: the wide readings in 64 bits,
              * the high half in EDX.
              */
-            _wcstoi64: wideInt64,
+            _wcstoi64: signedSpec(
+                '__int64 _wcstoi64(const wchar_t *str, wchar_t **end, int base)',
+                wideInt64),
             _wcstoui64: strtoInteger(12, toUint64, uint64Limit, true, true),
 
-            /** __int64 _wtoi64(const wchar_t *str): `_wcstoi64` in base ten, no end. */
+            /** `_wcstoi64` in base ten, no end. */
             _wtoi64: {
+                sig: '__int64 _wtoi64(const wchar_t *str)',
                 convention: 'cdecl',
-                argBytes: 4,
                 /** @param {number[]} args */
                 handler: ([string])=>wideInt64.handler([string, 0, 10]),
             },
 
-            _wtoi: guestEntry(inGuest._wtoi, COMPILED._wtoi, entryHost),
-            _wtol: guestEntry(inGuest._wtoi, COMPILED._wtoi, entryHost),
+            _wtoi: signedSpec(
+                'int _wtoi(const wchar_t *text)',
+                guestEntry(inGuest._wtoi, COMPILED._wtoi, entryHost)),
+            _wtol: signedSpec(
+                'long _wtol(const wchar_t *text)',
+                guestEntry(inGuest._wtoi, COMPILED._wtoi, entryHost)),
 
             /**
              * The same readings with another runtime's white space, read by
@@ -895,100 +907,110 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
                     handler: (/** @type {number[]} */ [string])=>wideAtoi(
                         guest.wstr(string, MAX_WIDE), isSpace) };
                 return {
-                    _wtoi: atoi,
-                    _wtol: atoi,
-                    _wtoi64: { convention: 'cdecl', argBytes: 4,
-                        handler: (/** @type {number[]} */ [string])=>
+                    _wtoi: signedSpec('int _wtoi(const wchar_t *text)', atoi),
+                    _wtol: signedSpec('long _wtol(const wchar_t *text)', atoi),
+                    _wtoi64: { sig: '__int64 _wtoi64(const wchar_t *str)',
+                        convention: 'cdecl', handler: (/** @type {number[]} */ [string])=>
                             int64.handler([string, 0, 10]) },
-                    wcstol: strtoInteger(12, toLong, longLimit, true, false, isSpace),
-                    wcstoul: strtoInteger(12, toUnsignedLong, unsignedLongLimit, true, false,
-                        isSpace),
+                    wcstol: signedSpec(
+                        'long wcstol(const wchar_t *text, wchar_t **end, int base)',
+                        strtoInteger(12, toLong, longLimit, true, false, isSpace)),
+                    wcstoul: signedSpec(
+                        'unsigned long wcstoul(const wchar_t *text, '
+                            + 'wchar_t **end, int base)',
+                        strtoInteger(12, toUnsignedLong, unsignedLongLimit, true, false,
+                            isSpace)),
                 };
             },
         } : {},
 
-        /** wchar_t *_itow(int value, wchar_t *buffer, int radix) -- _ltoa's text, wide */
-        _itow: guestCode ? guestEntry(inGuest._itow, COMPILED._itow, entryHost,
-            toText(1, true, true)) : toText(1, true, true),
+        /** _ltoa's text, wide */
+        _itow: signedSpec(
+            'wchar_t * _itow(int value, wchar_t *buffer, int radix)',
+            guestCode ? guestEntry(inGuest._itow, COMPILED._itow, entryHost,
+                toText(1, true, true)) : toText(1, true, true)),
 
-        /** wchar_t *_ltow(long value, wchar_t *buffer, int radix) */
-        _ltow: guestCode ? guestEntry(inGuest._itow, COMPILED._itow, entryHost,
-            toText(1, true, true)) : toText(1, true, true),
+        _ltow: signedSpec(
+            'wchar_t * _ltow(long value, wchar_t *buffer, int radix)',
+            guestCode ? guestEntry(inGuest._itow, COMPILED._itow, entryHost,
+                toText(1, true, true)) : toText(1, true, true)),
 
-        /** wchar_t *_ultow(unsigned long value, wchar_t *buffer, int radix) */
-        _ultow: guestCode ? guestEntry(inGuest._ultow, COMPILED._ultow, entryHost,
-            toText(1, false, true)) : toText(1, false, true),
+        _ultow: signedSpec(
+            'wchar_t * _ultow(unsigned long value, wchar_t *buffer, int radix)',
+            guestCode ? guestEntry(inGuest._ultow, COMPILED._ultow, entryHost,
+                toText(1, false, true)) : toText(1, false, true)),
 
-        /** char *_ltoa(long value, char *buffer, int radix) */
-        _ltoa: guestCode ? guestEntry(inGuest._itoa, COMPILED._itoa, entryHost,
-            toText(1, true)) : toText(1, true),
+        _ltoa: signedSpec(
+            'char * _ltoa(long value, char *buffer, int radix)',
+            guestCode ? guestEntry(inGuest._itoa, COMPILED._itoa, entryHost,
+                toText(1, true)) : toText(1, true)),
 
-        /** char *ltoa(long, char *, int) -- the name without the underscore */
-        ltoa: { ...toText(1, true), returns: 'pointer' },
+        /** The name without the underscore */
+        ltoa: { sig: 'char * ltoa(long, char *, int)', ...toText(1, true) },
 
-        /** char *_ultoa(unsigned long value, char *buffer, int radix) */
-        _ultoa: guestCode ? guestEntry(inGuest._ultoa, COMPILED._ultoa, entryHost,
-            toText(1, false)) : toText(1, false),
+        _ultoa: signedSpec(
+            'char * _ultoa(unsigned long value, char *buffer, int radix)',
+            guestCode ? guestEntry(inGuest._ultoa, COMPILED._ultoa, entryHost,
+                toText(1, false)) : toText(1, false)),
 
-        /** char *_ui64toa(unsigned __int64 value, char *buffer, int radix) */
-        _ui64toa: guestCode ? guestEntry(inGuest64._ui64toa, INT64_CODE._ui64toa, entryHost,
-            toText(2, false)) : toText(2, false),
+        _ui64toa: signedSpec(
+            'char * _ui64toa(unsigned __int64 value, char *buffer, int radix)',
+            guestCode ? guestEntry(inGuest64._ui64toa, INT64_CODE._ui64toa, entryHost,
+                toText(2, false)) : toText(2, false)),
 
-        /** char *_i64toa(__int64 value, char *buffer, int radix) */
-        _i64toa: guestCode ? guestEntry(inGuest64._i64toa, INT64_CODE._i64toa, entryHost,
-            toText(2, true)) : toText(2, true),
+        _i64toa: signedSpec(
+            'char * _i64toa(__int64 value, char *buffer, int radix)',
+            guestCode ? guestEntry(inGuest64._i64toa, INT64_CODE._i64toa, entryHost,
+                toText(2, true)) : toText(2, true)),
 
-        /** wchar_t *_ui64tow(unsigned __int64 value, wchar_t *buffer, int radix) */
-        _ui64tow: guestCode ? guestEntry(inGuest64._ui64tow, INT64_CODE._ui64tow, entryHost,
-            toText(2, false, true)) : toText(2, false, true),
+        _ui64tow: signedSpec(
+            'wchar_t * _ui64tow(unsigned __int64 value, wchar_t *buffer, '
+                + 'int radix)',
+            guestCode ? guestEntry(inGuest64._ui64tow, INT64_CODE._ui64tow, entryHost,
+                toText(2, false, true)) : toText(2, false, true)),
 
-        /** wchar_t *_i64tow(__int64 value, wchar_t *buffer, int radix) */
-        _i64tow: guestCode ? guestEntry(inGuest64._i64tow, INT64_CODE._i64tow, entryHost,
-            toText(2, true, true)) : toText(2, true, true),
+        _i64tow: signedSpec(
+            'wchar_t * _i64tow(__int64 value, wchar_t *buffer, int radix)',
+            guestCode ? guestEntry(inGuest64._i64tow, INT64_CODE._i64tow, entryHost,
+                toText(2, true, true)) : toText(2, true, true)),
 
-        /** int abs(int value) -- in the guest */
-        abs: guestEntry(inGuest.abs, COMPILED.abs, {}),
+        /** In the guest */
+        abs: signedSpec('int abs(int value)', guestEntry(inGuest.abs, COMPILED.abs, {})),
 
-        /** long labs(long value) -- the same function on a 32-bit target */
-        labs: guestEntry(inGuest.abs, COMPILED.abs, {}),
+        /** The same function on a 32-bit target */
+        labs: signedSpec('long labs(long value)', guestEntry(inGuest.abs, COMPILED.abs, {})),
 
         /**
-         * char *_ecvt(double value, int count, int *dec, int *sign)
-         *
          * Digits only: no sign, no point. Where the point belongs and whether
          * the value was negative come back through the two pointers, and a
          * caller that ignores them prints the magnitude of the wrong number by
          * a power of ten. `count` significant digits, of the seventeen msvcrt
          * converts a double to (`cvtDigits`).
          */
-        _ecvt: { ...cvt(false), returns: 'pointer' },
+        _ecvt: { sig: 'char * _ecvt(double value, int count, int *dec, int *sign)', ...cvt(false) },
 
         /**
-         * char *_fcvt(double value, int count, int *dec, int *sign)
-         *
          * The count is digits after the point here, not significant digits, and
          * a value below one loses its leading zeros to a negative *dec.
          */
-        _fcvt: { ...cvt(true), returns: 'pointer' },
+        _fcvt: { sig: 'char * _fcvt(double value, int count, int *dec, int *sign)', ...cvt(true) },
 
         /**
-         * int _atodbl(_CRT_DOUBLE *value, char *str)
-         *
          * strtod's reading into the caller's double: 0, or _UNDERFLOW (4) or
          * _OVERFLOW (3) for a value out of range -- the value written as
          * strtod has it, a denormal kept -- and errno untouched.
          */
-        _atodbl: { convention: 'cdecl', argBytes: 8, handler: (/** @type {number[]} */ args)=>
-            toDouble(args[0], args[1]) },
+        _atodbl: { sig: 'int _atodbl(_CRT_DOUBLE *value, char *str)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ args)=>
+                toDouble(args[0], args[1]) },
 
         /**
-         * int _atodbl_l(_CRT_DOUBLE *value, char *str, _locale_t locale)
-         *
          * _atodbl in the locale given, which is the C locale's: the only one
          * carried.
          */
-        _atodbl_l: { convention: 'cdecl', argBytes: 12, handler: (/** @type {number[]} */ args)=>
-            toDouble(args[0], args[1]) },
+        _atodbl_l: { sig: 'int _atodbl_l(_CRT_DOUBLE *value, char *str, _locale_t locale)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ args)=>
+                toDouble(args[0], args[1]) },
 
         /**
          * errno_t _ecvt_s(char *buffer, size_t size, double value, int count,
@@ -998,20 +1020,20 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
          * buffer, no room or no pointer for the point or the sign, ERANGE
          * and an empty buffer when the digits do not fit with a terminator.
          */
-        _ecvt_s: secureCvt(false),
+        _ecvt_s: signedSpec(
+            'errno_t _ecvt_s(char *buffer, size_t size, double value, '
+                + 'int count, int *dec, int *sign)',
+            secureCvt(false)),
         _fcvt_s: secureCvt(true),
 
         /**
-         * char *_gcvt(double value, int digits, char *buffer)
-         *
          * This one writes into the caller's buffer and prints a complete
          * number, point and sign included (`gcvtText`). No buffer is null
          * and EINVAL, a negative count null and ERANGE.
          */
         _gcvt: {
-            returns: 'pointer',
+            sig: 'char *_gcvt(double value, int digits, char *buffer)',
             convention: 'cdecl',
-            argBytes: 16,
             floats: DOUBLE_FIRST,
             /** @param {number[]} args */
             handler: args=>{
@@ -1032,16 +1054,12 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         },
 
         /**
-         * errno_t _gcvt_s(char *buffer, size_t size, double value, int digits)
-         *
          * _gcvt into a buffer of `size`: EINVAL for none, ERANGE and an empty
          * buffer when it cannot hold `digits` or the text.
          */
         _gcvt_s: {
+            sig: 'errno_t _gcvt_s(char *buffer, size_t size, double value, int digits)',
             convention: 'cdecl',
-            argBytes: 20,
-            sizes: [1],
-            floats: { 2: 'f64' },
             /** @param {number[]} args */
             handler: ([buffer, size, low, high, digits])=>{
                 if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || (digits | 0) < 0)
@@ -1164,10 +1182,19 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         const fpu = /** @type {import('./float.js').FloatHost} */ (host.fpu);
         const narrow = standardReading(pointer=>guest.cstr(pointer, MAX_STRING), 1);
         const entries = {
-            strtod: returningDouble(fpu, 8, narrow),
-            atof: returningDouble(fpu, 4, args=>narrow([args[0], 0])),
-            _strtod_l: returningDouble(fpu, 12, narrow),
-            _atof_l: returningDouble(fpu, 8, args=>narrow([args[0], 0])),
+            strtod: signedSpec(
+                'double strtod(const char *str, char **end)',
+                returningDouble(fpu, 8, narrow)),
+            atof: signedSpec(
+                'double atof(const char *str)',
+                returningDouble(fpu, 4, args=>narrow([args[0], 0]))),
+            _strtod_l: signedSpec(
+                'double _strtod_l(const char *str, char **end, '
+                    + '_locale_t locale)',
+                returningDouble(fpu, 12, narrow)),
+            _atof_l: signedSpec(
+                'double _atof_l(const char *str, _locale_t locale)',
+                returningDouble(fpu, 8, args=>narrow([args[0], 0]))),
         };
         if (!guestCode)
         {
@@ -1176,13 +1203,21 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         const wide = standardReading(pointer=>guest.wstr(pointer, MAX_WIDE), 2);
         return {
             ...entries,
-            strtod: guestEntry(inGuestFloat.strtod, FLOAT_CODE.strtod, floatHost,
-                entries.strtod),
-            atof: guestEntry(inGuestFloat.atof, FLOAT_CODE.atof, floatHost, entries.atof),
-            wcstod: guestEntry(inGuestFloat.wcstod, FLOAT_CODE.wcstod, floatHost,
-                returningDouble(fpu, 8, wide)),
-            _wtof: guestEntry(inGuestFloat._wtof, FLOAT_CODE._wtof, floatHost,
-                returningDouble(fpu, 4, args=>wide([args[0], 0]))),
+            strtod: signedSpec(
+                'double strtod(const char *str, char **end)',
+                guestEntry(inGuestFloat.strtod, FLOAT_CODE.strtod, floatHost,
+                    entries.strtod)),
+            atof: signedSpec(
+                'double atof(const char *str)',
+                guestEntry(inGuestFloat.atof, FLOAT_CODE.atof, floatHost, entries.atof)),
+            wcstod: signedSpec(
+                'double wcstod(const wchar_t *str, wchar_t **end)',
+                guestEntry(inGuestFloat.wcstod, FLOAT_CODE.wcstod, floatHost,
+                    returningDouble(fpu, 8, wide))),
+            _wtof: signedSpec(
+                'double _wtof(const wchar_t *str)',
+                guestEntry(inGuestFloat._wtof, FLOAT_CODE._wtof, floatHost,
+                    returningDouble(fpu, 4, args=>wide([args[0], 0])))),
             _wcstod_l: returningDouble(fpu, 12, wide),
             _wtof_l: returningDouble(fpu, 8, args=>wide([args[0], 0])),
         };
@@ -1190,10 +1225,14 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
 
     const handlers = {
         /** double atof(const char *str) */
-        atof: returningDouble(host.fpu, 4, args=>strtod([args[0], 0])),
+        atof: signedSpec(
+            'double atof(const char *str)',
+            returningDouble(host.fpu, 4, args=>strtod([args[0], 0]))),
 
         /** double strtod(const char *str, char **end) */
-        strtod: returningDouble(host.fpu, 8, strtod),
+        strtod: signedSpec(
+            'double strtod(const char *str, char **end)',
+            returningDouble(host.fpu, 8, strtod)),
     };
 
     // Code in the guest (`inguest-float.js`), which reads the number and
@@ -1203,11 +1242,15 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
     return {
         ...table,
         ...guestCode ? {
-            wcstod: guestEntry(inGuestFloat.wcstod, FLOAT_CODE.wcstod, floatHost,
-                returningDouble(host.fpu, 8, wcstod)),
+            wcstod: signedSpec(
+                'double wcstod(const wchar_t *str, wchar_t **end)',
+                guestEntry(inGuestFloat.wcstod, FLOAT_CODE.wcstod, floatHost,
+                    returningDouble(host.fpu, 8, wcstod))),
             /** double _wtof(const wchar_t *str): `wcstod`, no end. */
-            _wtof: guestEntry(inGuestFloat._wtof, FLOAT_CODE._wtof, floatHost,
-                returningDouble(host.fpu, 4, args=>wcstod([args[0], 0]))),
+            _wtof: signedSpec(
+                'double _wtof(const wchar_t *str)',
+                guestEntry(inGuestFloat._wtof, FLOAT_CODE._wtof, floatHost,
+                    returningDouble(host.fpu, 4, args=>wcstod([args[0], 0])))),
         } : {},
         atof: guestCode
             ? guestEntry(inGuestFloat.atof, FLOAT_CODE.atof, floatHost, handlers.atof)
@@ -1218,9 +1261,13 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
 
         // The `_l` forms' locale is the C one, the only one carried.
         /** double _atof_l(const char *str, _locale_t locale) */
-        _atof_l: returningDouble(host.fpu, 8, args=>strtod([args[0], 0])),
+        _atof_l: signedSpec(
+            'double _atof_l(const char *str, _locale_t locale)',
+            returningDouble(host.fpu, 8, args=>strtod([args[0], 0]))),
         /** double _strtod_l(const char *str, char **end, _locale_t locale) */
-        _strtod_l: returningDouble(host.fpu, 12, strtod),
+        _strtod_l: signedSpec(
+            'double _strtod_l(const char *str, char **end, _locale_t locale)',
+            returningDouble(host.fpu, 12, strtod)),
 
         // The universal runtime's, which read C99's infinities, NaNs and
         // hexadecimal numbers too; the code in the guest is the same, and

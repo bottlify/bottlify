@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createImageFunctions } from './image.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const BASE = 0x1000;
 const SIZE_OUT = 0x10;
@@ -63,7 +64,7 @@ test('LdrProcessRelocationBlock moves a dword, a word\'s high and low halves; th
 test('RtlImageDirectoryEntryToData finds a directory in a mapped image and in a file', ()=>{
     const host = fakeImage();
     const { RtlImageDirectoryEntryToData: entry } = createImageFunctions(host);
-    assert.equal(entry.argBytes, 16);
+    assert.equal(argBytesOf(entry), 16);
 
     assert.equal(entry.handler([BASE, 1, RESOURCE, SIZE_OUT]), BASE + 0x1010,
         'mapped, the RVA is an offset from the base');

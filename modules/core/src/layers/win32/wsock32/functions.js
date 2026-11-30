@@ -54,6 +54,7 @@ import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { formatGuid } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
+import { signed } from '../../../system/signature.js';
 
 /** The name this host answers to, and the only one it can resolve to itself. */
 export const HOSTNAME = 'bottlify';
@@ -1465,14 +1466,14 @@ export function createWinsockFunctions(host){
         // describe -- a blocking call parks its thread, which other threads
         // and the message loop run beside -- so there is no hook to run and
         // nothing to cancel, and each answers as Wine's tests see Windows do.
-        /** FARPROC WSASetBlockingHook(FARPROC lpBlockFunc): the hook before it, none. */
-        WSASetBlockingHook: { returns: 'pointer', argBytes: 4, handler: ()=>0 },
-        /** int WSAUnhookBlockingHook(void) */
-        WSAUnhookBlockingHook: { argBytes: 0, handler: ()=>0 },
-        /** int WSACancelBlockingCall(void) */
-        WSACancelBlockingCall: { argBytes: 0, handler: ()=>0 },
-        /** BOOL WSAIsBlocking(void) */
-        WSAIsBlocking: { argBytes: 0, handler: ()=>0 },
+        /** The hook before it, none. */
+        WSASetBlockingHook: {
+            sig: 'FARPROC WSASetBlockingHook(FARPROC lpBlockFunc)',
+            handler: ()=>0,
+        },
+        WSAUnhookBlockingHook: { sig: 'int WSAUnhookBlockingHook(void)', handler: ()=>0 },
+        WSACancelBlockingCall: { sig: 'int WSACancelBlockingCall(void)', handler: ()=>0 },
+        WSAIsBlocking: { sig: 'BOOL WSAIsBlocking(void)', handler: ()=>0 },
 
         WSASetLastError: {
             argBytes: 4,
@@ -1658,13 +1659,9 @@ export function createWinsockFunctions(host){
             },
         },
 
-        /**
-         * int WSASendDisconnect(SOCKET s, LPWSABUF lpOutboundDisconnectData)
-         *
-         * shutdown(s, SD_SEND); TCP carries no disconnect data, so the buffer is not read.
-         */
+        /** shutdown(s, SD_SEND); TCP carries no disconnect data, so the buffer is not read. */
         WSASendDisconnect: {
-            argBytes: 8,
+            sig: 'int WSASendDisconnect(SOCKET s, LPWSABUF lpOutboundDisconnectData)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const socket = socketOf(handle);
@@ -1778,11 +1775,6 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSAIoctl(SOCKET s, DWORD dwIoControlCode, LPVOID lpvInBuffer,
-         *              DWORD cbInBuffer, LPVOID lpvOutBuffer, DWORD cbOutBuffer,
-         *              LPDWORD lpcbBytesReturned, LPWSAOVERLAPPED lpOverlapped,
-         *              LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-         *
          * The two commands ioctlsocket takes, in the buffered form: FIONBIO
          * reads its flag from the input buffer, FIONREAD writes its count to
          * the output one. SIO_GET_EXTENSION_FUNCTION_POINTER answers a GUID
@@ -1792,7 +1784,10 @@ export function createWinsockFunctions(host){
          * as a stack without the extensions refuses it.
          */
         WSAIoctl: {
-            argBytes: 36,
+            sig: 'int WSAIoctl(SOCKET s, DWORD dwIoControlCode, LPVOID lpvInBuffer, '
+                + 'DWORD cbInBuffer, LPVOID lpvOutBuffer, DWORD cbOutBuffer, '
+                + 'LPDWORD lpcbBytesReturned, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
             /** @param {number[]} args */
             handler: ([handle, command, input, inputSize, output, outputSize, returned])=>{
                 if (!socketOf(handle))
@@ -2004,8 +1999,6 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSAAsyncSelect(SOCKET s, HWND hWnd, u_int wMsg, long lEvent)
-         *
          * Puts the socket in non-blocking mode and arms it to post `wMsg` to
          * `hWnd` for each event in `lEvent`; a fresh registration replaces
          * whatever was armed before, and reports at once whatever in the new
@@ -2013,7 +2006,7 @@ export function createWinsockFunctions(host){
          * would otherwise be noticed. `lEvent = 0` cancels.
          */
         WSAAsyncSelect: {
-            argBytes: 16,
+            sig: 'int WSAAsyncSelect(SOCKET s, HWND hWnd, u_int wMsg, long lEvent)',
             /** @param {number[]} args */
             handler: ([handle, hwnd, msg, mask])=>{
                 const socket = socketOf(handle);
@@ -2040,8 +2033,6 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSAEventSelect(SOCKET s, WSAEVENT hEventObject, long lNetworkEvents)
-         *
          * The same arming, over a kernel event instead of a window message:
          * every event in the mask sets a bit in an accumulator that
          * WSAEnumNetworkEvents reads and clears, and signals `hEventObject`
@@ -2050,7 +2041,7 @@ export function createWinsockFunctions(host){
          * mechanism with two ways of collecting it, never both at once.
          */
         WSAEventSelect: {
-            argBytes: 12,
+            sig: 'int WSAEventSelect(SOCKET s, WSAEVENT hEventObject, long lNetworkEvents)',
             /** @param {number[]} args */
             handler: ([handle, hEvent, mask])=>{
                 const socket = socketOf(handle);
@@ -2078,9 +2069,6 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSAEnumNetworkEvents(SOCKET s, WSAEVENT hEventObject,
-         *                           LPWSANETWORKEVENTS lpNetworkEvents)
-         *
          * Reports lNetworkEvents and iErrorCode[FD_MAX_EVENTS] as they stand
          * and clears both -- the accumulator exists so nothing is lost
          * between one enum call and the next, never so the same bit is read
@@ -2089,7 +2077,8 @@ export function createWinsockFunctions(host){
          * waiting on it spins.
          */
         WSAEnumNetworkEvents: {
-            argBytes: 12,
+            sig: 'int WSAEnumNetworkEvents(SOCKET s, WSAEVENT hEventObject, '
+                + 'LPWSANETWORKEVENTS lpNetworkEvents)',
             /** @param {number[]} args */
             handler: ([handle, hEvent, eventsPointer])=>{
                 const socket = socketOf(handle);
@@ -2201,15 +2190,12 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * struct hostent* gethostbyaddr(const char *addr, int len, int type)
-         *
          * The reverse of gethostbyname for the one address this host answers
          * for without a resolver: the loopback, which Windows names with the
          * machine's own name. Any other address is not found.
          */
         gethostbyaddr: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'struct hostent* gethostbyaddr(const char *addr, int len, int type)',
             /** @param {number[]} args */
             handler: ([pointer, length, type])=>{
                 if (pointer === 0 || (length | 0) < 4)
@@ -2227,15 +2213,12 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * struct servent* getservbyname(const char *name, const char *proto)
-         *
          * A service `SERVICES` lists, its port in network order, in the one
          * buffer this library keeps for it, valid until the next call. A name
          * it does not list, or a protocol it is not listed for, is not found.
          */
         getservbyname: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'struct servent* getservbyname(const char *name, const char *proto)',
             /** @param {number[]} args */
             handler: ([namePointer, protoPointer])=>{
                 if (namePointer === 0)
@@ -2251,15 +2234,12 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * struct servent* getservbyport(int port, const char *proto)
-         *
          * getservbyname's lookup the other way: the port comes in network
          * order, in the low half of the int, and the answer shares the same
          * buffer -- one call overwrites what the other returned.
          */
         getservbyport: {
-            returns: 'pointer',
-            argBytes: 8,
+            sig: 'struct servent* getservbyport(int port, const char *proto)',
             /** @param {number[]} args */
             handler: ([port, protoPointer])=>{
                 const wanted = (port & 0xff) << 8 | port >>> 8 & 0xff;
@@ -2271,9 +2251,6 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * HANDLE WSAAsyncGetHostByName(HWND hWnd, u_int wMsg, const char *name,
-         *                               char *buf, int buflen)
-         *
          * Returns a task handle at once and answers later, always -- even a
          * name this host can resolve without a round trip is still reported
          * through the posted message, because that is the only place a
@@ -2283,7 +2260,8 @@ export function createWinsockFunctions(host){
          * one gethostbyname reuses across calls.
          */
         WSAAsyncGetHostByName: {
-            argBytes: 20,
+            sig: 'HANDLE WSAAsyncGetHostByName(HWND hWnd, u_int wMsg, const char *name, '
+                + 'char *buf, int buflen)',
             /** @param {number[]} args */
             handler: ([hwnd, msg, namePointer, buf, buflen])=>{
                 const missing = needStarted();
@@ -2346,15 +2324,13 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * BOOL WSACancelAsyncRequest(HANDLE hAsyncTaskHandle)
-         *
          * Only WSAAsyncGetHostByName ever hands out a task handle here, so
          * this is only ever cancelling that -- a request already answered or
          * never issued is WSAEINVAL, matching what a stale handle means
          * everywhere else on this surface.
          */
         WSACancelAsyncRequest: {
-            argBytes: 4,
+            sig: 'BOOL WSACancelAsyncRequest(HANDLE hAsyncTaskHandle)',
             /** @param {number[]} args */
             handler: ([task])=>{
                 const record = asyncTasks.get(task >>> 0);
@@ -2380,13 +2356,10 @@ export function createWinsockFunctions(host){
          * completion port: there is no CreateIoCompletionPort to post to.
          */
 
-        /**
-         * int WSARecv(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount,
-         *   LPDWORD lpNumberOfBytesRecvd, LPDWORD lpFlags,
-         *   LPWSAOVERLAPPED lpOverlapped, LPWSAOVERLAPPED_COMPLETION_ROUTINE)
-         */
         WSARecv: {
-            argBytes: 28,
+            sig: 'int WSARecv(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, '
+                + 'LPDWORD lpNumberOfBytesRecvd, LPDWORD lpFlags, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPWSAOVERLAPPED_COMPLETION_ROUTINE)',
             /** @param {number[]} args */
             handler: ([handle, buffers, count, received, flags, overlapped, routine])=>
                 receiveCall({ handle, buffers, count, received, flags, from: 0, fromLength: 0,
@@ -2394,17 +2367,15 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSARecvFrom(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount,
-         *   LPDWORD lpNumberOfBytesRecvd, LPDWORD lpFlags, struct sockaddr *lpFrom,
-         *   LPINT lpFromlen, LPWSAOVERLAPPED lpOverlapped,
-         *   LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-         *
          * WSARecv with the sender's address, written with the bytes: a
          * length that cannot hold a sockaddr_in is WSAEFAULT before anything
          * is read.
          */
         WSARecvFrom: {
-            argBytes: 36,
+            sig: 'int WSARecvFrom(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, '
+                + 'LPDWORD lpNumberOfBytesRecvd, LPDWORD lpFlags, struct sockaddr *lpFrom, '
+                + 'LPINT lpFromlen, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
             /** @param {number[]} args */
             handler: ([handle, buffers, count, received, flags, from, fromLength, overlapped,
                 routine])=>receiveCall({
@@ -2412,13 +2383,10 @@ export function createWinsockFunctions(host){
             }, 'WSARecvFrom'),
         },
 
-        /**
-         * int WSASend(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount,
-         *   LPDWORD lpNumberOfBytesSent, DWORD dwFlags, LPWSAOVERLAPPED lpOverlapped,
-         *   LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-         */
         WSASend: {
-            argBytes: 28,
+            sig: 'int WSASend(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, '
+                + 'LPDWORD lpNumberOfBytesSent, DWORD dwFlags, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
             /** @param {number[]} args */
             handler: ([handle, buffers, count, sent, , overlapped, routine])=>sendCall({
                 handle, buffers, count, sent, to: 0, toLength: 0, overlapped, routine,
@@ -2426,16 +2394,14 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSASendTo(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount,
-         *   LPDWORD lpNumberOfBytesSent, DWORD dwFlags, const struct sockaddr *lpTo,
-         *   int iTolen, LPWSAOVERLAPPED lpOverlapped,
-         *   LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-         *
          * sendto over a WSABUF array. A stream socket goes to its peer
          * whatever address it is given, as sendto's does.
          */
         WSASendTo: {
-            argBytes: 36,
+            sig: 'int WSASendTo(SOCKET s, LPWSABUF lpBuffers, DWORD dwBufferCount, '
+                + 'LPDWORD lpNumberOfBytesSent, DWORD dwFlags, const struct sockaddr *lpTo, '
+                + 'int iTolen, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
             /** @param {number[]} args */
             handler: ([handle, buffers, count, sent, , to, toLength, overlapped, routine])=>
                 sendCall({ handle, buffers, count, sent, to, toLength, overlapped, routine },
@@ -2443,15 +2409,13 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * BOOL WSAGetOverlappedResult(SOCKET s, LPWSAOVERLAPPED lpOverlapped,
-         *   LPDWORD lpcbTransfer, BOOL fWait, LPDWORD lpdwFlags)
-         *
          * What an overlapped operation came to: its byte count and TRUE, or
          * FALSE with the reason it failed. Still pending, it is
          * WSA_IO_INCOMPLETE -- or, with fWait, the answer once it completes.
          */
         WSAGetOverlappedResult: {
-            argBytes: 20,
+            sig: 'BOOL WSAGetOverlappedResult(SOCKET s, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPDWORD lpcbTransfer, BOOL fWait, LPDWORD lpdwFlags)',
             /** @param {number[]} args */
             handler: ([handle, overlapped, transferred, wait, flags])=>{
                 if (!socketOf(handle))
@@ -2495,65 +2459,68 @@ export function createWinsockFunctions(host){
          * slot.
          */
 
-        /** WSAEVENT WSACreateEvent(void): manual reset, not signalled, unnamed. */
-        WSACreateEvent: overKernel('WSACreateEvent', 0,
-            { answer: 0, lastError: WSA_NOT_ENOUGH_MEMORY }, ()=>{
-                const event = kernel('CreateEventA')([0, 1, 0, 0]) >>> 0;
-                return event === 0 ? kernelFailure(0, WSA_NOT_ENOUGH_MEMORY) : event;
-            }),
+        /** Manual reset, not signalled, unnamed. */
+        WSACreateEvent: signed(
+            'WSAEVENT WSACreateEvent(void)',
+            overKernel('WSACreateEvent', 0,
+                { answer: 0, lastError: WSA_NOT_ENOUGH_MEMORY }, ()=>{
+                    const event = kernel('CreateEventA')([0, 1, 0, 0]) >>> 0;
+                    return event === 0 ? kernelFailure(0, WSA_NOT_ENOUGH_MEMORY) : event;
+                })),
 
-        /** BOOL WSACloseEvent(WSAEVENT hEvent) */
-        WSACloseEvent: overKernel('WSACloseEvent', 4,
-            { answer: 0, lastError: WSA_INVALID_HANDLE },
-            ([event])=>(kernel('CloseHandle')([event]) !== 0
-                ? 1 : kernelFailure(0, WSA_INVALID_HANDLE))),
+        WSACloseEvent: signed(
+            'BOOL WSACloseEvent(WSAEVENT hEvent)',
+            overKernel('WSACloseEvent', 4,
+                { answer: 0, lastError: WSA_INVALID_HANDLE },
+                ([event])=>(kernel('CloseHandle')([event]) !== 0
+                    ? 1 : kernelFailure(0, WSA_INVALID_HANDLE)))),
 
-        /** BOOL WSASetEvent(WSAEVENT hEvent) */
-        WSASetEvent: overKernel('WSASetEvent', 4,
-            { answer: 0, lastError: WSA_INVALID_HANDLE },
-            ([event])=>(kernel('SetEvent')([event]) !== 0
-                ? 1 : kernelFailure(0, WSA_INVALID_HANDLE))),
+        WSASetEvent: signed(
+            'BOOL WSASetEvent(WSAEVENT hEvent)',
+            overKernel('WSASetEvent', 4,
+                { answer: 0, lastError: WSA_INVALID_HANDLE },
+                ([event])=>(kernel('SetEvent')([event]) !== 0
+                    ? 1 : kernelFailure(0, WSA_INVALID_HANDLE)))),
 
-        /** BOOL WSAResetEvent(WSAEVENT hEvent) */
-        WSAResetEvent: overKernel('WSAResetEvent', 4,
-            { answer: 0, lastError: WSA_INVALID_HANDLE },
-            ([event])=>(kernel('ResetEvent')([event]) !== 0
-                ? 1 : kernelFailure(0, WSA_INVALID_HANDLE))),
+        WSAResetEvent: signed(
+            'BOOL WSAResetEvent(WSAEVENT hEvent)',
+            overKernel('WSAResetEvent', 4,
+                { answer: 0, lastError: WSA_INVALID_HANDLE },
+                ([event])=>(kernel('ResetEvent')([event]) !== 0
+                    ? 1 : kernelFailure(0, WSA_INVALID_HANDLE)))),
 
         /**
-         * DWORD WSAWaitForMultipleEvents(DWORD cEvents, const WSAEVENT *lphEvents,
-         *   BOOL fWaitAll, DWORD dwTimeout, BOOL fAlertable)
-         *
          * WaitForMultipleObjectsEx with the same five arguments: the answers
          * -- WSA_WAIT_EVENT_0 + n, WSA_WAIT_TIMEOUT, WSA_WAIT_IO_COMPLETION --
          * are the kernel's under other names. No events, or more than
          * WSA_MAXIMUM_WAIT_EVENTS, is WSA_INVALID_PARAMETER.
          */
-        WSAWaitForMultipleEvents: overKernel('WSAWaitForMultipleEvents', 20,
-            { answer: WSA_WAIT_FAILED, lastError: WSA_INVALID_PARAMETER },
-            ([count, events, waitAll, timeout, alertable])=>{
-                const total = count >>> 0;
-                if (total === 0 || total > WSA_MAXIMUM_WAIT_EVENTS || !events)
-                {
-                    return fail(WSA_INVALID_PARAMETER, WSA_WAIT_FAILED);
-                }
-                const settle = (/** @type {number} */ result)=>((result >>> 0) === WSA_WAIT_FAILED
-                    ? kernelFailure(WSA_WAIT_FAILED, WSA_INVALID_HANDLE) : result >>> 0);
-                const result = kernel('WaitForMultipleObjectsEx')(
-                    [total, events, waitAll, timeout, alertable]);
-                return result instanceof Promise ? result.then(settle) : settle(result);
-            }),
+        WSAWaitForMultipleEvents: signed(
+            'DWORD WSAWaitForMultipleEvents(DWORD cEvents, '
+                + 'const WSAEVENT *lphEvents, BOOL fWaitAll, DWORD dwTimeout, BOOL fAlertable)',
+            overKernel('WSAWaitForMultipleEvents', 20,
+                { answer: WSA_WAIT_FAILED, lastError: WSA_INVALID_PARAMETER },
+                ([count, events, waitAll, timeout, alertable])=>{
+                    const total = count >>> 0;
+                    if (total === 0 || total > WSA_MAXIMUM_WAIT_EVENTS || !events)
+                    {
+                        return fail(WSA_INVALID_PARAMETER, WSA_WAIT_FAILED);
+                    }
+                    const settle = (/** @type {number} */ result)=>((result >>> 0) === WSA_WAIT_FAILED
+                        ? kernelFailure(WSA_WAIT_FAILED, WSA_INVALID_HANDLE) : result >>> 0);
+                    const result = kernel('WaitForMultipleObjectsEx')(
+                        [total, events, waitAll, timeout, alertable]);
+                    return result instanceof Promise ? result.then(settle) : settle(result);
+                })),
 
         /**
-         * int WSAConnect(SOCKET s, const struct sockaddr *name, int namelen,
-         *   LPWSABUF lpCallerData, LPWSABUF lpCalleeData, LPQOS lpSQOS, LPQOS lpGQOS)
-         *
          * connect: TCP/IP carries no connect data and grants no quality of
          * service, so the caller's data is not sent and the callee's comes
          * back empty.
          */
         WSAConnect: {
-            argBytes: 28,
+            sig: 'int WSAConnect(SOCKET s, const struct sockaddr *name, int namelen, '
+                + 'LPWSABUF lpCallerData, LPWSABUF lpCalleeData, LPQOS lpSQOS, LPQOS lpGQOS)',
             /** @param {number[]} args */
             handler: ([handle, name, length, , calleeData])=>{
                 if (calleeData !== 0 && socketOf(handle))
@@ -2565,14 +2532,12 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * SOCKET WSAAccept(SOCKET s, struct sockaddr *addr, LPINT addrlen,
-         *   LPCONDITIONPROC lpfnCondition, DWORD_PTR dwCallbackData)
-         *
          * accept. A condition function is not called: every connection is
          * accepted as if it answered CF_ACCEPT, and that is said.
          */
         WSAAccept: {
-            argBytes: 20,
+            sig: 'SOCKET WSAAccept(SOCKET s, struct sockaddr *addr, LPINT addrlen, '
+                + 'LPCONDITIONPROC lpfnCondition, DWORD_PTR dwCallbackData)',
             /** @param {number[]} args */
             handler: ([handle, name, lengthPointer, condition])=>{
                 if (condition !== 0)
@@ -2590,22 +2555,23 @@ export function createWinsockFunctions(host){
          * TCP/IP is network order. The socket must be one, and the out pointer
          * there.
          */
-        WSAHtonl: { argBytes: 12, handler: (/** @type {number[]} */ args)=>orderFor(args, 4) },
+        WSAHtonl: {
+            sig: 'int WSAHtonl(SOCKET s, u_long hostlong, u_long *lpnetlong)',
+            handler: (/** @type {number[]} */ args)=>orderFor(args, 4),
+        },
         WSANtohl: { argBytes: 12, handler: (/** @type {number[]} */ args)=>orderFor(args, 4) },
         WSAHtons: { argBytes: 12, handler: (/** @type {number[]} */ args)=>orderFor(args, 2) },
         WSANtohs: { argBytes: 12, handler: (/** @type {number[]} */ args)=>orderFor(args, 2) },
 
         /**
-         * SOCKET WSASocketA(int af, int type, int protocol,
-         *   LPWSAPROTOCOL_INFOA lpProtocolInfo, GROUP g, DWORD dwFlags)
-         *
          * socket, with FROM_PROTOCOL_INFO taken from the description the
          * caller passed. Every socket here takes overlapped calls, so
          * WSA_FLAG_OVERLAPPED changes nothing; a socket group is not one
          * this stack forms.
          */
         WSASocketA: {
-            argBytes: 24,
+            sig: 'SOCKET WSASocketA(int af, int type, int protocol, '
+                + 'LPWSAPROTOCOL_INFOA lpProtocolInfo, GROUP g, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([family, type, protocol, info, group])=>{
                 void protocol;
@@ -2623,23 +2589,22 @@ export function createWinsockFunctions(host){
 
         /** SOCKET WSASocketW: WSASocketA, the description read the same up to its name. */
         WSASocketW: {
-            argBytes: 24,
+            sig: 'SOCKET WSASocketW(int af, int type, int protocol, '
+                + 'LPWSAPROTOCOL_INFOA lpProtocolInfo, GROUP g, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: args=>table.WSASocketA.handler(args),
         },
 
         /**
-         * int WSASendMsg(SOCKET Handle, LPWSAMSG lpMsg, DWORD dwFlags,
-         *   LPDWORD lpNumberOfBytesSent, LPWSAOVERLAPPED lpOverlapped,
-         *   LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-         *
          * WSASendTo with its arguments in a WSAMSG: name, namelen, the
          * WSABUF array and its count, the control data and the flags. The
          * control data is ancillary information TCP/IP has no use for here
          * (no option it would set is carried by the relay), so it is not sent.
          */
         WSASendMsg: {
-            argBytes: 24,
+            sig: 'int WSASendMsg(SOCKET Handle, LPWSAMSG lpMsg, DWORD dwFlags, '
+                + 'LPDWORD lpNumberOfBytesSent, LPWSAOVERLAPPED lpOverlapped, '
+                + 'LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
             /** @param {number[]} args */
             handler: ([handle, message, , sent, overlapped, routine])=>{
                 if (!message)
@@ -2654,13 +2619,11 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * INT inet_pton(INT Family, PCSTR pszAddrString, PVOID pAddrBuf)
-         *
          * 1 with the address written in network order, 0 for text that is
          * not one, -1 with WSAEAFNOSUPPORT for a family other than the two.
          */
         inet_pton: {
-            argBytes: 12,
+            sig: 'INT inet_pton(INT Family, PCSTR pszAddrString, PVOID pAddrBuf)',
             /** @param {number[]} args */
             handler: ([family, text, out])=>{
                 if (!text || !out)
@@ -2683,17 +2646,13 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * PCSTR inet_ntop(INT Family, const VOID *pAddr, PSTR pStringBuf,
-         *   size_t StringBufSize)
-         *
          * The buffer, or NULL: WSAEAFNOSUPPORT for another family,
          * ERROR_INVALID_PARAMETER for no buffer or one too short for the text
          * and its terminator.
          */
         inet_ntop: {
-            returns: 'pointer',
-            argBytes: 16,
-            sizes: [3],
+            sig: 'PCSTR inet_ntop(INT Family, const VOID *pAddr, PSTR pStringBuf, '
+                + 'size_t StringBufSize)',
             /** @param {number[]} args */
             handler: ([family, address, buffer, size])=>{
                 if (family !== AF_INET && family !== AF_INET6)
@@ -2716,15 +2675,13 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSADuplicateSocketW(SOCKET s, DWORD dwProcessId,
-         *   LPWSAPROTOCOL_INFOW lpProtocolInfo)
-         *
          * A socket is this process's registry's alone; no other process can
          * be handed it, so the duplicate is refused as for a process it
          * cannot go to.
          */
         WSADuplicateSocketW: {
-            argBytes: 12,
+            sig: 'int WSADuplicateSocketW(SOCKET s, DWORD dwProcessId, '
+                + 'LPWSAPROTOCOL_INFOW lpProtocolInfo)',
             /** @param {number[]} args */
             handler: ([handle, , info])=>{
                 if (!socketOf(handle))
@@ -2742,14 +2699,12 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSCEnumProtocols(LPINT lpiProtocols, LPWSAPROTOCOL_INFOW lpProtocolBuffer,
-         *   LPDWORD lpdwBufferLength, LPINT lpErrno)
-         *
          * The catalogue: MSAFD's TCP and UDP, or those of them the protocol
          * list names. Too little room is WSAENOBUFS with the length needed.
          */
         WSCEnumProtocols: {
-            argBytes: 16,
+            sig: 'int WSCEnumProtocols(LPINT lpiProtocols, LPWSAPROTOCOL_INFOW lpProtocolBuffer, '
+                + 'LPDWORD lpdwBufferLength, LPINT lpErrno)',
             /** @param {number[]} args */
             handler: ([protocols, buffer, length, errno])=>enumProtocols(protocols, buffer,
                 length, true, code=>{
@@ -2761,18 +2716,18 @@ export function createWinsockFunctions(host){
                 }),
         },
 
-        /** int WSAEnumProtocolsA(LPINT, LPWSAPROTOCOL_INFOA, LPDWORD): the catalogue, narrow. */
+        /** The catalogue, narrow. */
         WSAEnumProtocolsA: {
-            argBytes: 12,
+            sig: 'int WSAEnumProtocolsA(LPINT, LPWSAPROTOCOL_INFOA, LPDWORD)',
             /** @param {number[]} args */
             handler: ([protocols, buffer, length])=>(needStarted()
                 ? fail(WSANOTINITIALISED)
                 : enumProtocols(protocols, buffer, length, false, code=>fail(code))),
         },
 
-        /** int WSAEnumProtocolsW(LPINT, LPWSAPROTOCOL_INFOW, LPDWORD): the catalogue, wide. */
+        /** The catalogue, wide. */
         WSAEnumProtocolsW: {
-            argBytes: 12,
+            sig: 'int WSAEnumProtocolsW(LPINT, LPWSAPROTOCOL_INFOW, LPDWORD)',
             /** @param {number[]} args */
             handler: ([protocols, buffer, length])=>(needStarted()
                 ? fail(WSANOTINITIALISED)
@@ -2780,15 +2735,13 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int WSCGetProviderPath(LPGUID lpProviderId, WCHAR *lpszProviderDllPath,
-         *   LPINT lpProviderDllPathLen, LPINT lpErrno)
-         *
          * MSAFD's library, as the catalogue keeps it -- unexpanded. Its
          * length counts the terminator; short of it, WSAEFAULT with the
          * length needed. Another provider is WSAEINVAL.
          */
         WSCGetProviderPath: {
-            argBytes: 16,
+            sig: 'int WSCGetProviderPath(LPGUID lpProviderId, WCHAR *lpszProviderDllPath, '
+                + 'LPINT lpProviderDllPathLen, LPINT lpErrno)',
             /** @param {number[]} args */
             handler: ([guid, path, length, errno])=>{
                 const refuseWith = (/** @type {number} */ code)=>{
@@ -2825,9 +2778,8 @@ export function createWinsockFunctions(host){
          * no service.
          */
 
-        /** INT WSAEnumNameSpaceProvidersW(LPDWORD lpdwBufferLength, LPWSANAMESPACE_INFOW) */
         WSAEnumNameSpaceProvidersW: {
-            argBytes: 8,
+            sig: 'INT WSAEnumNameSpaceProvidersW(LPDWORD lpdwBufferLength, LPWSANAMESPACE_INFOW)',
             /** @param {number[]} args */
             handler: ([length])=>{
                 if (needStarted())
@@ -2842,9 +2794,8 @@ export function createWinsockFunctions(host){
             },
         },
 
-        /** INT WSALookupServiceBeginW(LPWSAQUERYSETW, DWORD dwControlFlags, LPHANDLE) */
         WSALookupServiceBeginW: {
-            argBytes: 12,
+            sig: 'INT WSALookupServiceBeginW(LPWSAQUERYSETW, DWORD dwControlFlags, LPHANDLE)',
             /** @param {number[]} args */
             handler: ([query, , out])=>{
                 if (needStarted())
@@ -2859,15 +2810,22 @@ export function createWinsockFunctions(host){
             },
         },
 
-        /** INT WSALookupServiceNextW(HANDLE, DWORD, LPDWORD, LPWSAQUERYSETW): no lookup was begun. */
-        WSALookupServiceNextW: { argBytes: 16, handler: ()=>fail(WSA_INVALID_HANDLE) },
+        /** No lookup was begun. */
+        WSALookupServiceNextW: {
+            sig: 'INT WSALookupServiceNextW(HANDLE, DWORD, LPDWORD, '
+                + 'LPWSAQUERYSETW)',
+            handler: ()=>fail(WSA_INVALID_HANDLE),
+        },
 
-        /** INT WSALookupServiceEnd(HANDLE hLookup): no lookup was begun. */
-        WSALookupServiceEnd: { argBytes: 4, handler: ()=>fail(WSA_INVALID_HANDLE) },
+        /** No lookup was begun. */
+        WSALookupServiceEnd: {
+            sig: 'INT WSALookupServiceEnd(HANDLE hLookup)',
+            handler: ()=>fail(WSA_INVALID_HANDLE),
+        },
 
-        /** INT WSASetServiceW(LPWSAQUERYSETW, WSAESETSERVICEOP, DWORD): no provider takes it. */
+        /** No provider takes it. */
         WSASetServiceW: {
-            argBytes: 12,
+            sig: 'INT WSASetServiceW(LPWSAQUERYSETW, WSAESETSERVICEOP, DWORD)',
             /** @param {number[]} args */
             handler: ([query])=>{
                 if (needStarted())
@@ -2879,9 +2837,6 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int getaddrinfo(PCSTR pNodeName, PCSTR pServiceName,
-         *   const ADDRINFOA *pHints, PADDRINFOA *ppResult)
-         *
          * gethostbyname's resolution, as a list of ADDRINFOA in guest memory
          * -- IPv4 alone, as on a Windows XP without the IPv6 stack installed.
          * No node is the loopback, or "any" with AI_PASSIVE; a service is a
@@ -2890,7 +2845,8 @@ export function createWinsockFunctions(host){
          * too; a failure leaves the result NULL.
          */
         getaddrinfo: {
-            argBytes: 16,
+            sig: 'int getaddrinfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA *pHints, '
+                + 'PADDRINFOA *ppResult)',
             /** @param {number[]} args */
             handler: ([nodePointer, servicePointer, hintsPointer, result])=>{
                 if (result !== 0)
@@ -2969,7 +2925,9 @@ export function createWinsockFunctions(host){
                 }
 
                 const shape = { socktype, protocol };
-                const reply = (/** @type {number[]} */ addresses, /** @type {string | null} */ name)=>{
+                const reply = (/** @type {number[]} */ addresses,
+                    /** @type {string | null} */ name)=>
+                {
                     const list = writeAddrinfo(addresses, port, shape,
                         (flags & AI_CANONNAME) !== 0 ? name : null);
                     if (list === 0)
@@ -3006,13 +2964,11 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * void freeaddrinfo(PADDRINFOA pAddrInfo)
-         *
          * Frees the chain from the node given to its end, a node at a time,
          * as getaddrinfo made them. A pointer it did not make is left alone.
          */
         freeaddrinfo: {
-            argBytes: 4,
+            sig: 'void freeaddrinfo(PADDRINFOA pAddrInfo)',
             /** @param {number[]} args */
             handler: ([list])=>{
                 let node = list;
@@ -3028,16 +2984,14 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host,
-         *   DWORD hostlen, char *serv, DWORD servlen, int flags)
-         *
          * gethostbyaddr's reverse lookup and getservbyname's table, the other
          * way round: the loopback is this machine's name and any other
          * address is its own dotted form -- or, with NI_NAMEREQD, not found.
          * A port the services file names is that name, any other its number.
          */
         getnameinfo: {
-            argBytes: 28,
+            sig: 'int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, '
+                + 'DWORD hostlen, char *serv, DWORD servlen, int flags)',
             /** @param {number[]} args */
             handler: ([pointer, length, hostOut, hostLength, servOut, servLength, flags])=>{
                 if (!started)
@@ -3105,16 +3059,12 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * struct protoent* getprotobyname(const char *name)
-         * struct protoent* getprotobynumber(int number)
-         *
          * A protocol the protocol file lists, by its name or its alias in any
          * case, or by its number, in the one buffer this library keeps for
          * it. One it does not list is WSANO_DATA and NULL.
          */
         getprotobyname: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'struct protoent* getprotobyname(const char *name)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 if (!pointer)
@@ -3129,8 +3079,7 @@ export function createWinsockFunctions(host){
         },
 
         getprotobynumber: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'struct protoent* getprotobynumber(int number)',
             /** @param {number[]} args */
             handler: ([number])=>{
                 const found = PROTOCOLS.find(([, own])=>own === (number | 0));
@@ -3139,149 +3088,149 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * BOOL TransmitFile(SOCKET hSocket, HANDLE hFile, DWORD nNumberOfBytesToWrite,
-         *   DWORD nNumberOfBytesPerSend, LPOVERLAPPED lpOverlapped,
-         *   LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers, DWORD dwReserved)
-         *
          * The head, the file from where its position stands -- all of it, or
          * the count asked for -- and the tail, sent as one; read through
          * ReadFile, so a file is whatever kernel32 opened. TF_DISCONNECT shuts
          * the connection down after. An overlapped call completes at once,
          * as every send here does.
          */
-        TransmitFile: overKernel('TransmitFile', 28, { answer: 0, lastError: WSAEOPNOTSUPP },
-            ([handle, file, total, , overlapped, buffers, flags])=>{
-                const socket = socketOf(handle);
-                if (!socket)
-                {
-                    return fail(WSAENOTSOCK, 0);
-                }
-                const how = flags >>> 0;
-                if ((how & TF_REUSE_SOCKET) !== 0 && (how & TF_DISCONNECT) === 0)
-                {
-                    return fail(WSAEINVAL, 0);
-                }
-                /** @param {number} at @param {number} bytes */
-                const taken = (at, bytes)=>(at === 0 || bytes === 0
-                    ? new Uint8Array(0) : guest.snapshot(at, bytes));
-                const extra = !buffers ? null : {
-                    head: taken(guest.u32(buffers), guest.u32(buffers + 4)),
-                    tail: taken(guest.u32(buffers + 8),
-                        guest.u32(buffers + 12)),
-                };
-                const event = !overlapped ? 0 : eventOf(overlapped);
-                const wanted = total >>> 0;
-                const scratch = !file ? 0
-                    : host.heap.allocate(TRANSMIT_CHUNK + 4);
-                if (file !== 0 && scratch === 0)
-                {
-                    return fail(WSA_NOT_ENOUGH_MEMORY, 0);
-                }
-                /** @type {Uint8Array[]} */
-                const parts = extra ? [extra.head] : [];
-                let read = 0;
+        TransmitFile: signed(
+            'BOOL TransmitFile(SOCKET hSocket, HANDLE hFile, '
+                + 'DWORD nNumberOfBytesToWrite, DWORD nNumberOfBytesPerSend, '
+                + 'LPOVERLAPPED lpOverlapped, LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers, '
+                + 'DWORD dwReserved)',
+            overKernel('TransmitFile', 28, { answer: 0, lastError: WSAEOPNOTSUPP },
+                ([handle, file, total, , overlapped, buffers, flags])=>{
+                    const socket = socketOf(handle);
+                    if (!socket)
+                    {
+                        return fail(WSAENOTSOCK, 0);
+                    }
+                    const how = flags >>> 0;
+                    if ((how & TF_REUSE_SOCKET) !== 0 && (how & TF_DISCONNECT) === 0)
+                    {
+                        return fail(WSAEINVAL, 0);
+                    }
+                    /** @param {number} at @param {number} bytes */
+                    const taken = (at, bytes)=>(at === 0 || bytes === 0
+                        ? new Uint8Array(0) : guest.snapshot(at, bytes));
+                    const extra = !buffers ? null : {
+                        head: taken(guest.u32(buffers), guest.u32(buffers + 4)),
+                        tail: taken(guest.u32(buffers + 8),
+                            guest.u32(buffers + 12)),
+                    };
+                    const event = !overlapped ? 0 : eventOf(overlapped);
+                    const wanted = total >>> 0;
+                    const scratch = !file ? 0
+                        : host.heap.allocate(TRANSMIT_CHUNK + 4);
+                    if (file !== 0 && scratch === 0)
+                    {
+                        return fail(WSA_NOT_ENOUGH_MEMORY, 0);
+                    }
+                    /** @type {Uint8Array[]} */
+                    const parts = extra ? [extra.head] : [];
+                    let read = 0;
 
-                /** @param {boolean} failed  Whether the file could not be read. */
-                const finish = failed=>{
-                    if (scratch !== 0)
-                    {
-                        host.heap.free?.(scratch);
-                    }
-                    if (failed)
-                    {
-                        return kernelFailure(0, WSA_INVALID_HANDLE);
-                    }
-                    if (extra)
-                    {
-                        parts.push(extra.tail);
-                    }
-                    const body = new Uint8Array(parts.reduce((sum, part)=>sum + part.length, 0));
-                    let at = 0;
-                    for (const part of parts)
-                    {
-                        body.set(part, at);
-                        at += part.length;
-                    }
-                    return sendAll(socket, body, null, outcome=>settleTransmit(outcome));
-                };
+                    /** @param {boolean} failed  Whether the file could not be read. */
+                    const finish = failed=>{
+                        if (scratch !== 0)
+                        {
+                            host.heap.free?.(scratch);
+                        }
+                        if (failed)
+                        {
+                            return kernelFailure(0, WSA_INVALID_HANDLE);
+                        }
+                        if (extra)
+                        {
+                            parts.push(extra.tail);
+                        }
+                        const body = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
+                            0));
+                        let at = 0;
+                        for (const part of parts)
+                        {
+                            body.set(part, at);
+                            at += part.length;
+                        }
+                        return sendAll(socket, body, null, outcome=>settleTransmit(outcome));
+                    };
 
-                /** What the send of the whole came to. @param {any} outcome */
-                const settleTransmit = outcome=>{
-                    if (outcome.error)
-                    {
-                        return fail(outcome.error, 0);
-                    }
-                    if ((how & TF_DISCONNECT) !== 0)
-                    {
-                        registry.shutdown(socket, SD_BOTH);
-                    }
-                    if (overlapped !== 0)
-                    {
-                        complete(overlapped, event,
-                            { error: 0, bytes: outcome.value }, socket, !file);
-                    }
-                    return 1;
-                };
+                    /** What the send of the whole came to. @param {any} outcome */
+                    const settleTransmit = outcome=>{
+                        if (outcome.error)
+                        {
+                            return fail(outcome.error, 0);
+                        }
+                        if ((how & TF_DISCONNECT) !== 0)
+                        {
+                            registry.shutdown(socket, SD_BOTH);
+                        }
+                        if (overlapped !== 0)
+                        {
+                            complete(overlapped, event,
+                                { error: 0, bytes: outcome.value }, socket, !file);
+                        }
+                        return 1;
+                    };
 
-                /**
+                    /**
                  * What one ReadFile came to: the call's answer once the file
                  * is done with, or null to read on.
                  *
                  * @param {number} succeeded
                  */
-                const took = succeeded=>{
-                    if (succeeded === 0)
-                    {
-                        return finish(true);
-                    }
-                    const got = guest.u32(scratch + TRANSMIT_CHUNK);
-                    if (got === 0)
-                    {
-                        return finish(false);
-                    }
-                    parts.push(guest.snapshot(scratch, got));
-                    read += got;
-                    return wanted !== 0 && read >= wanted ? finish(false) : null;
-                };
+                    const took = succeeded=>{
+                        if (succeeded === 0)
+                        {
+                            return finish(true);
+                        }
+                        const got = guest.u32(scratch + TRANSMIT_CHUNK);
+                        if (got === 0)
+                        {
+                            return finish(false);
+                        }
+                        parts.push(guest.snapshot(scratch, got));
+                        read += got;
+                        return wanted !== 0 && read >= wanted ? finish(false) : null;
+                    };
 
-                /** @returns {number | Promise<number>} */
-                const pump = ()=>{
-                    for (;;)
-                    {
-                        const ask = wanted === 0 ? TRANSMIT_CHUNK
-                            : Math.min(TRANSMIT_CHUNK, wanted - read);
-                        const result = kernel('ReadFile')(
-                            [file, scratch, ask, scratch + TRANSMIT_CHUNK, 0]);
-                        if (result instanceof Promise)
+                    /** @returns {number | Promise<number>} */
+                    const pump = ()=>{
+                        for (;;)
                         {
-                            return result.then(value=>took(value) ?? pump());
+                            const ask = wanted === 0 ? TRANSMIT_CHUNK
+                                : Math.min(TRANSMIT_CHUNK, wanted - read);
+                            const result = kernel('ReadFile')(
+                                [file, scratch, ask, scratch + TRANSMIT_CHUNK, 0]);
+                            if (result instanceof Promise)
+                            {
+                                return result.then(value=>took(value) ?? pump());
+                            }
+                            const verdict = took(result);
+                            if (verdict !== null)
+                            {
+                                return verdict;
+                            }
                         }
-                        const verdict = took(result);
-                        if (verdict !== null)
-                        {
-                            return verdict;
-                        }
-                    }
-                };
-                return !file ? finish(false) : pump();
-            }),
+                    };
+                    return !file ? finish(false) : pump();
+                })),
     };
 
     /** The extensions, which a program reaches by name through GetProcAddress. */
     const extensions = {
         /**
-         * BOOL AcceptEx(SOCKET sListenSocket, SOCKET sAcceptSocket,
-         *   PVOID lpOutputBuffer, DWORD dwReceiveDataLength,
-         *   DWORD dwLocalAddressLength, DWORD dwRemoteAddressLength,
-         *   LPDWORD lpdwBytesReceived, LPOVERLAPPED lpOverlapped)
-         *
          * A connection waiting is taken at once; otherwise the call is pending
          * and completes when one arrives, on the listening socket's port. The
          * two addresses go into the buffer after the receive area, where
          * GetAcceptExSockaddrs finds them.
          */
         AcceptEx: {
-            argBytes: 32,
+            sig: 'BOOL AcceptEx(SOCKET sListenSocket, SOCKET sAcceptSocket, '
+                + 'PVOID lpOutputBuffer, DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, '
+                + 'DWORD dwRemoteAddressLength, LPDWORD lpdwBytesReceived, '
+                + 'LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: ([listenHandle, acceptHandle, buffer, receiveLength, localLength, , received,
                 overlapped])=>{
@@ -3364,16 +3313,12 @@ export function createWinsockFunctions(host){
             },
         },
 
-        /**
-         * void GetAcceptExSockaddrs(PVOID lpOutputBuffer, DWORD dwReceiveDataLength,
-         *   DWORD dwLocalAddressLength, DWORD dwRemoteAddressLength,
-         *   LPSOCKADDR *LocalSockaddr, LPINT LocalSockaddrLength,
-         *   LPSOCKADDR *RemoteSockaddr, LPINT RemoteSockaddrLength)
-         *
-         * Where AcceptEx put the two addresses in the buffer.
-         */
+        /** Where AcceptEx put the two addresses in the buffer. */
         GetAcceptExSockaddrs: {
-            argBytes: 32,
+            sig: 'void GetAcceptExSockaddrs(PVOID lpOutputBuffer, DWORD dwReceiveDataLength, '
+                + 'DWORD dwLocalAddressLength, DWORD dwRemoteAddressLength, '
+                + 'LPSOCKADDR *LocalSockaddr, LPINT LocalSockaddrLength, '
+                + 'LPSOCKADDR *RemoteSockaddr, LPINT RemoteSockaddrLength)',
             /** @param {number[]} args */
             handler: ([buffer, receiveLength, localLength, , localOut, localLengthOut, remoteOut,
                 remoteLengthOut])=>{
@@ -3395,17 +3340,15 @@ export function createWinsockFunctions(host){
         },
 
         /**
-         * BOOL ConnectEx(SOCKET s, const sockaddr *name, int namelen,
-         *   PVOID lpSendBuffer, DWORD dwSendDataLength, LPDWORD lpdwBytesSent,
-         *   LPOVERLAPPED lpOverlapped)
-         *
          * Overlapped, the call is pending while the connection is made and
          * completes in its OVERLAPPED, its event and the socket's port, the
          * bytes to send sent first; a connection made in the call completes at
          * once, the port told all the same.
          */
         ConnectEx: {
-            argBytes: 28,
+            sig: 'BOOL ConnectEx(SOCKET s, const sockaddr *name, int namelen, '
+                + 'PVOID lpSendBuffer, DWORD dwSendDataLength, LPDWORD lpdwBytesSent, '
+                + 'LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: ([handle, name, length, data, dataLength, sent, overlapped])=>{
                 const socket = socketOf(handle);

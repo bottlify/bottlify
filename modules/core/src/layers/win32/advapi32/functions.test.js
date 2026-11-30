@@ -22,6 +22,7 @@ import {
     REG_SZ,
 } from './registry.js';
 import { IN_PLACE, externalGrowth, guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -157,7 +158,7 @@ test('a key made and a value set through the wide calls read back through the na
     assert.equal(fns.RegQueryValueExA.handler([key, NAME, 0, OUT_TYPE, OUT_DATA, OUT_SIZE]),
         ERROR_SUCCESS);
     assert.equal(memory.dword(OUT_DATA), 0x01020304);
-    assert.deepEqual([fns.RegCreateKeyExW.argBytes, fns.RegSetValueExW.argBytes], [36, 24]);
+    assert.deepEqual([argBytesOf(fns.RegCreateKeyExW), argBytesOf(fns.RegSetValueExW)], [36, 24]);
 
     // And the W reads: the key opened by a wide name, the string answered wide,
     // its byte count doubled -- the terminator too, as it was stored.
@@ -762,17 +763,17 @@ test('every function declares the stack it pops', ()=>{
     const { fns } = setup();
     // stdcall: the callee cleans up, so a wrong count corrupts the guest stack
     // silently. These are the documented signatures, four bytes per argument.
-    assert.equal(fns.RegOpenKeyExA.argBytes, 20);
-    assert.equal(fns.RegOpenKeyA.argBytes, 12);
-    assert.equal(fns.RegCreateKeyExA.argBytes, 36);
-    assert.equal(fns.RegCloseKey.argBytes, 4);
-    assert.equal(fns.RegQueryValueExA.argBytes, 24);
-    assert.equal(fns.RegSetValueExA.argBytes, 24);
-    assert.equal(fns.RegDeleteValueA.argBytes, 8);
-    assert.equal(fns.RegDeleteKeyA.argBytes, 8);
-    assert.equal(fns.RegEnumKeyExA.argBytes, 32);
-    assert.equal(fns.RegEnumValueA.argBytes, 32);
-    assert.equal(fns.RegQueryInfoKeyA.argBytes, 48);
+    assert.equal(argBytesOf(fns.RegOpenKeyExA), 20);
+    assert.equal(argBytesOf(fns.RegOpenKeyA), 12);
+    assert.equal(argBytesOf(fns.RegCreateKeyExA), 36);
+    assert.equal(argBytesOf(fns.RegCloseKey), 4);
+    assert.equal(argBytesOf(fns.RegQueryValueExA), 24);
+    assert.equal(argBytesOf(fns.RegSetValueExA), 24);
+    assert.equal(argBytesOf(fns.RegDeleteValueA), 8);
+    assert.equal(argBytesOf(fns.RegDeleteKeyA), 8);
+    assert.equal(argBytesOf(fns.RegEnumKeyExA), 32);
+    assert.equal(argBytesOf(fns.RegEnumValueA), 32);
+    assert.equal(argBytesOf(fns.RegQueryInfoKeyA), 48);
 });
 
 test('flushing a key that was closed is refused, not quietly accepted', ()=>{
@@ -871,7 +872,7 @@ test('a SID is built in guest memory in the layout a program compares byte by by
     assert.deepEqual([...memory.bytes.slice(sid, sid + 16)],
         [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0]);
     assert.equal(fns.FreeSid.handler(), 0, 'NULL is success');
-    assert.equal(fns.FreeSid.argBytes, 4, 'it still pops the SID it was given');
+    assert.equal(argBytesOf(fns.FreeSid), 4, 'it still pops the SID it was given');
 
     assert.equal(fns.AllocateAndInitializeSid.handler(
         [0x100, 9, 0, 0, 0, 0, 0, 0, 0, 0, OUT_HANDLE]), 0, 'nine sub-authorities do not fit');
@@ -891,9 +892,9 @@ test('GetFileSecurity and SetFileSecurity are the file-security calls, stdcall-s
         hive: createRegistryService(createHive()), setLastError: ()=>{},
         security: new Map(),
     });
-    assert.equal(fns.SetFileSecurityW.argBytes, 12);
-    assert.equal(fns.GetFileSecurityW.argBytes, 20);
-    assert.equal(fns.GetFileSecurityA.argBytes, 20);
+    assert.equal(argBytesOf(fns.SetFileSecurityW), 12);
+    assert.equal(argBytesOf(fns.GetFileSecurityW), 20);
+    assert.equal(argBytesOf(fns.GetFileSecurityA), 20);
 });
 
 test('the file security calls are named-security\'s, wired into the table', ()=>{
@@ -912,11 +913,11 @@ test('the file security calls are named-security\'s, wired into the table', ()=>
     });
     const expected = { GetFileSecurityA: 20, GetFileSecurityW: 20,
         SetFileSecurityA: 12, SetFileSecurityW: 12 };
-    const table = /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */ (
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */ (
         /** @type {unknown} */ (fns));
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.equal(table[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(table[name]), argBytes, name);
         assert.equal(table[name].handler([]), 0, `${name} with no name fails`);
     }
     assert.ok(errors.length > 0 && errors.every(code=>code !== 0),
@@ -940,7 +941,7 @@ test('a restart is not implemented, as the consumer line answered, and says so',
         InitiateSystemShutdownExA: 24, InitiateSystemShutdownExW: 24 };
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.equal(fns[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
         assert.equal(fns[name].handler([0, 0, 0, 1, 1]), 0, name);
     }
     assert.deepEqual(errors, [120, 120, 120, 120], 'ERROR_CALL_NOT_IMPLEMENTED');
@@ -962,7 +963,7 @@ test('RegEnumKeyA is the enumeration with a buffer and a size and nothing else',
     assert.equal(fns.RegEnumKeyA.handler([key, 2, OUT_NAME, 64]), ERROR_NO_MORE_ITEMS);
     assert.equal(fns.RegEnumKeyA.handler([key, 0, OUT_NAME, 1]), ERROR_MORE_DATA,
         'no room for the terminator');
-    assert.equal(fns.RegEnumKeyA.argBytes, 16);
+    assert.equal(argBytesOf(fns.RegEnumKeyA), 16);
 });
 
 /**
@@ -1202,7 +1203,7 @@ test('RegGetValue holds the value to the types it is asked for', ()=>{
     memory.putDword(OUT_SIZE, 0x40);
     assert.equal(fns.RegGetValueA.handler(
         [key, 0, NAME + 0x20, RRF_RT_QWORD, OUT_TYPE, OUT_DATA, OUT_SIZE]), ERROR_SUCCESS);
-    assert.equal(fns.RegGetValueA.argBytes, 28);
+    assert.equal(argBytesOf(fns.RegGetValueA), 28);
 
     // RRF_ZEROONFAILURE clears the buffer to the size the caller says it has:
     // cleared where it lies, a size the buffer does not have refused where
@@ -1655,7 +1656,7 @@ test('IsTextUnicode reads the buffer, the tests asked for, and writes back which
         'asked only for a signature, which it has not');
     assert.deepEqual([...memory.guest.snapshot(RESULT, 4)], [0, 0, 0, 0]);
     assert.equal(fns.IsTextUnicode.handler([BUFFER, 1, 0]), 0, 'less than a character');
-    assert.equal(fns.IsTextUnicode.argBytes, 12);
+    assert.equal(argBytesOf(fns.IsTextUnicode), 12);
 });
 
 test('a handle the program holds names the hive\'s key, for a library installing under it', ()=>{

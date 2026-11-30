@@ -461,6 +461,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/checks/diff-declarations.mjs",
+   "category": "checks",
+   "browser": false,
+   "question": "Does a change of how win32 exports are declared leave every export, and what the bridge reads of its call, as it was?",
+   "command": "node tools/checks/diff-declarations.mjs snapshot <file.json>  (in each tree), then  diff <old.json> <new.json> [--limit N]",
+   "tests": [],
+   "sample": "declarations: 0 exports missing, 0 added, 1682 fields differ\n  KERNEL32.dll!CreateRemoteThread sizes: undefined -> [2]\n  KERNEL32.dll!CreateRemoteThreadEx addresses: undefined -> [1,3,4,6,7]\n  KERNEL32.dll!CreateRemoteThreadEx sizes: undefined -> [2]",
+   "source": "diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)",
+   "read": "The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; \"undefined -> [..]\" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/checks/unused-code.mjs",
    "category": "checks",
    "browser": false,
@@ -825,17 +837,6 @@
    ]
   },
   {
-   "path": "tools/checks/check-pointer-arguments.mjs",
-   "category": "checks",
-   "kind": "check",
-   "browser": false,
-   "question": "The table of each function's address arguments the win32 layer declares to the bridge is what the signature comments say (--write rewrites it)",
-   "command": "npm run check:boundaries",
-   "tests": [
-    "tools/checks/check-pointer-arguments.test.js"
-   ]
-  },
-  {
    "path": "tools/checks/check-pointer-writes.mjs",
    "category": "checks",
    "kind": "check",
@@ -925,6 +926,17 @@
    "tests": [],
    "parts": [
     "tools/generators/x64-edges.s"
+   ]
+  },
+  {
+   "path": "tools/generators/sign-specs.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Move each signature comment over a host function into its spec as sig, and take out the fields the signature derives (--table <module> gives the specs an old table of address arguments knew by name theirs)",
+   "command": "node tools/generators/sign-specs.mjs [--write] [--table <module>] [path...]",
+   "tests": [
+    "tools/generators/sign-specs.test.js"
    ]
   },
   {

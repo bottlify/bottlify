@@ -627,14 +627,12 @@ export function createFileTimeFunctions(host){
 
     return {
         /**
-         * BOOL FileTimeToLocalFileTime(const FILETIME *lpFileTime,
-         *                              LPFILETIME lpLocalFileTime)
-         *
          * The identity, because this machine is in UTC. Still a real function:
          * a caller checks the return value, and the two pointers may differ.
          */
         FileTimeToLocalFileTime: {
-            argBytes: 8,
+            sig: 'BOOL FileTimeToLocalFileTime(const FILETIME *lpFileTime, '
+                + 'LPFILETIME lpLocalFileTime)',
             /** @param {number[]} args */
             handler: ([from, to])=>{
                 if (from === 0 || to === 0)
@@ -647,15 +645,13 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL DosDateTimeToFileTime(WORD wFatDate, WORD wFatTime, LPFILETIME)
-         *
          * What an installer calls for every file it unpacks: the archive
          * carries DOS words, the file it writes wants a FILETIME, and the
          * file's recorded time is what its next pass compares against to
          * decide whether the copy is done.
          */
         DosDateTimeToFileTime: {
-            argBytes: 12,
+            sig: 'BOOL DosDateTimeToFileTime(WORD wFatDate, WORD wFatTime, LPFILETIME)',
             /** @param {number[]} args */
             handler: ([date, time, out])=>{
                 const ms = dosDateTimeToMs(date & 0xffff, time & 0xffff);
@@ -668,9 +664,8 @@ export function createFileTimeFunctions(host){
             },
         },
 
-        /** BOOL FileTimeToDosDateTime(const FILETIME *, LPWORD lpFatDate, LPWORD lpFatTime) */
         FileTimeToDosDateTime: {
-            argBytes: 12,
+            sig: 'BOOL FileTimeToDosDateTime(const FILETIME *, LPWORD lpFatDate, LPWORD lpFatTime)',
             /** @param {number[]} args */
             handler: ([from, outDate, outTime])=>{
                 if (from === 0 || outDate === 0 || outTime === 0)
@@ -691,9 +686,8 @@ export function createFileTimeFunctions(host){
             },
         },
 
-        /** BOOL LocalFileTimeToFileTime(const FILETIME *, LPFILETIME) */
         LocalFileTimeToFileTime: {
-            argBytes: 8,
+            sig: 'BOOL LocalFileTimeToFileTime(const FILETIME *, LPFILETIME)',
             /** @param {number[]} args */
             handler: ([from, to])=>{
                 if (from === 0 || to === 0)
@@ -706,14 +700,12 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL GetFileTime(HANDLE hFile, LPFILETIME lpCreationTime,
-         *   LPFILETIME lpLastAccessTime, LPFILETIME lpLastWriteTime)
-         *
          * All three pointers are optional and a NULL one is not an error, which
          * is how a program asks for only the write time -- the usual case.
          */
         GetFileTime: {
-            argBytes: 16,
+            sig: 'BOOL GetFileTime(HANDLE hFile, LPFILETIME lpCreationTime, '
+                + 'LPFILETIME lpLastAccessTime, LPFILETIME lpLastWriteTime)',
             /** @param {number[]} args */
             handler: ([handle, created, accessed, written])=>{
                 const file = object(handle, 'file');
@@ -738,9 +730,6 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL SetFileTime(HANDLE hFile, const FILETIME *, const FILETIME *,
-         *                  const FILETIME *)
-         *
          * The write time is kept; the other two are accepted, since the
          * volume records one time per file and the write time is the one a
          * program compares. An installer stamps every file it unpacks with
@@ -749,7 +738,8 @@ export function createFileTimeFunctions(host){
          * file that is installed forever.
          */
         SetFileTime: {
-            argBytes: 16,
+            sig: 'BOOL SetFileTime(HANDLE hFile, const FILETIME *, const FILETIME *, '
+                + 'const FILETIME *)',
             /** @param {number[]} args */
             handler: ([handle, , , written])=>{
                 const file = object(handle, 'file');
@@ -776,9 +766,6 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL GetFileInformationByHandle(HANDLE hFile,
-         *   LPBY_HANDLE_FILE_INFORMATION lpFileInformation)
-         *
          * Written in one piece so no field is left holding whatever the caller's
          * buffer had in it. The file index is derived from the path rather than
          * invented per call: a program compares two indices to decide whether
@@ -786,7 +773,8 @@ export function createFileTimeFunctions(host){
          * comparison say no.
          */
         GetFileInformationByHandle: {
-            argBytes: 8,
+            sig: 'BOOL GetFileInformationByHandle(HANDLE hFile, '
+                + 'LPBY_HANDLE_FILE_INFORMATION lpFileInformation)',
             /** @param {number[]} args */
             handler: ([handle, information])=>{
                 const file = object(handle, 'file');
@@ -834,10 +822,6 @@ export function createFileTimeFunctions(host){
          * @param {any} end @param {number} kind @param {number} at @param {number} room
          */
         /**
-         * BOOL GetFileInformationByHandleEx(HANDLE hFile,
-         *   FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID lpFileInformation,
-         *   DWORD dwBufferSize)
-         *
          * The four classes a program reads about an open file: its times and
          * attributes, its sizes and kind, its name below the drive, and its
          * attributes with no reparse tag. A name too long for the buffer gives
@@ -845,7 +829,9 @@ export function createFileTimeFunctions(host){
          * refused.
          */
         GetFileInformationByHandleEx: {
-            argBytes: 16,
+            sig: 'BOOL GetFileInformationByHandleEx(HANDLE hFile, '
+                + 'FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID lpFileInformation, '
+                + 'DWORD dwBufferSize)',
             /** @param {number[]} args */
             handler: ([handle, kind, buffer, size])=>{
                 const file = object(handle, 'file');
@@ -919,31 +905,27 @@ export function createFileTimeFunctions(host){
 
         /**
          * BOOL SetLocalTime(const SYSTEMTIME *lpSystemTime) and
-         * BOOL SetSystemTime(const SYSTEMTIME *lpSystemTime)
-         *
          * Refused as Windows refuses a process without SE_SYSTEMTIME_NAME
          * enabled, which no program here has: ERROR_PRIVILEGE_NOT_HELD. The
          * clock is what every timestamp and elapsed time in the run is taken
          * against, and there is no user whose wall clock this would be.
          */
         SetLocalTime: {
-            argBytes: 4,
+            sig: 'BOOL SetLocalTime(const SYSTEMTIME *lpSystemTime)',
             handler: ()=>fail(ERROR_PRIVILEGE_NOT_HELD),
         },
         SetSystemTime: {
-            argBytes: 4,
+            sig: 'BOOL SetSystemTime(const SYSTEMTIME *lpSystemTime)',
             handler: ()=>fail(ERROR_PRIVILEGE_NOT_HELD),
         },
 
         /**
-         * DWORD GetTimeZoneInformation(LPTIME_ZONE_INFORMATION lpTimeZoneInformation)
-         *
          * TIME_ZONE_ID_UNKNOWN with a zero bias: this machine is in UTC and
          * observes no daylight saving. Reporting a transition would make the
          * conversions above wrong twice a year.
          */
         GetTimeZoneInformation: {
-            argBytes: 4,
+            sig: 'DWORD GetTimeZoneInformation(LPTIME_ZONE_INFORMATION lpTimeZoneInformation)',
             /** @param {number[]} args */
             handler: ([information])=>{
                 if (information === 0)
@@ -955,13 +937,9 @@ export function createFileTimeFunctions(host){
             },
         },
 
-        /**
-         * DWORD GetDynamicTimeZoneInformation(PDYNAMIC_TIME_ZONE_INFORMATION)
-         *
-         * GetTimeZoneInformation's answer, and the key of the zone it is.
-         */
+        /** GetTimeZoneInformation's answer, and the key of the zone it is. */
         GetDynamicTimeZoneInformation: {
-            argBytes: 4,
+            sig: 'DWORD GetDynamicTimeZoneInformation(PDYNAMIC_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
             handler: ([information])=>{
                 if (information === 0)
@@ -974,15 +952,13 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL GetTimeZoneInformationForYear(USHORT wYear,
-         *   PDYNAMIC_TIME_ZONE_INFORMATION pdtzi, LPTIME_ZONE_INFORMATION ptzi)
-         *
          * A zone's rules as they stood that year (`timezones.js`); a NULL zone
          * is the machine's. A key Windows has no zone for is
          * ERROR_FILE_NOT_FOUND, the missing registry key it is there.
          */
         GetTimeZoneInformationForYear: {
-            argBytes: 12,
+            sig: 'BOOL GetTimeZoneInformationForYear(USHORT wYear, '
+                + 'PDYNAMIC_TIME_ZONE_INFORMATION pdtzi, LPTIME_ZONE_INFORMATION ptzi)',
             /** @param {number[]} args */
             handler: ([year, dynamic, information])=>{
                 if (information === 0)
@@ -1000,14 +976,10 @@ export function createFileTimeFunctions(host){
             },
         },
 
-        /**
-         * DWORD EnumDynamicTimeZoneInformation(DWORD dwIndex,
-         *                                      PDYNAMIC_TIME_ZONE_INFORMATION)
-         *
-         * The zones in their keys' order, each with this year's rules.
-         */
+        /** The zones in their keys' order, each with this year's rules. */
         EnumDynamicTimeZoneInformation: {
-            argBytes: 8,
+            sig: 'DWORD EnumDynamicTimeZoneInformation(DWORD dwIndex, '
+                + 'PDYNAMIC_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
             handler: ([index, information])=>{
                 if (information === 0)
@@ -1027,14 +999,12 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL SystemTimeToTzSpecificLocalTimeEx(
-         *   const DYNAMIC_TIME_ZONE_INFORMATION *, const SYSTEMTIME *, LPSYSTEMTIME)
-         *
          * As SystemTimeToTzSpecificLocalTime, by the zone's rules for the
          * year of the time.
          */
         SystemTimeToTzSpecificLocalTimeEx: {
-            argBytes: 12,
+            sig: 'BOOL SystemTimeToTzSpecificLocalTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *, '
+                + 'const SYSTEMTIME *, LPSYSTEMTIME)',
             /** @param {number[]} args */
             handler: ([zone, universal, local])=>{
                 if (universal === 0 || local === 0)
@@ -1069,12 +1039,9 @@ export function createFileTimeFunctions(host){
             },
         },
 
-        /**
-         * BOOL TzSpecificLocalTimeToSystemTimeEx(
-         *   const DYNAMIC_TIME_ZONE_INFORMATION *, const SYSTEMTIME *, LPSYSTEMTIME)
-         */
         TzSpecificLocalTimeToSystemTimeEx: {
-            argBytes: 12,
+            sig: 'BOOL TzSpecificLocalTimeToSystemTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *, '
+                + 'const SYSTEMTIME *, LPSYSTEMTIME)',
             /** @param {number[]} args */
             handler: ([zone, local, universal])=>{
                 if (local === 0 || universal === 0)
@@ -1095,17 +1062,15 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL SystemTimeToTzSpecificLocalTime(
-         *   const TIME_ZONE_INFORMATION *lpTimeZoneInformation,
-         *   const SYSTEMTIME *lpUniversalTime, LPSYSTEMTIME lpLocalTime)
-         *
          * A NULL zone is this machine's, the one GetTimeZoneInformation
          * reports -- UTC, so the time comes back as it went in. A zone the caller
          * describes is applied with its own daylight rules. The day of the
          * week is computed afresh, as the conversion through a FILETIME does.
          */
         SystemTimeToTzSpecificLocalTime: {
-            argBytes: 12,
+            sig: 'BOOL SystemTimeToTzSpecificLocalTime( cons'
+                + 't TIME_ZONE_INFORMATION *lpTimeZoneInformation, const SYSTEMTIME *lpUnivers'
+                + 'alTime, LPSYSTEMTIME lpLocalTime)',
             /** @param {number[]} args */
             handler: ([zone, universal, local])=>{
                 if (universal === 0 || local === 0)
@@ -1128,10 +1093,6 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL TzSpecificLocalTimeToSystemTime(
-         *   const TIME_ZONE_INFORMATION *lpTimeZoneInformation,
-         *   const SYSTEMTIME *lpLocalTime, LPSYSTEMTIME lpUniversalTime)
-         *
          * The way back. Which bias applies is read off the local clock, as
          * the zone's rules are written: daylight from the daylight date's hour
          * on the standard clock until the standard date's hour on the daylight
@@ -1140,7 +1101,9 @@ export function createFileTimeFunctions(host){
          * Windows takes them (kernel32's time tests pin both).
          */
         TzSpecificLocalTimeToSystemTime: {
-            argBytes: 12,
+            sig: 'BOOL TzSpecificLocalTimeToSystemTime( cons'
+                + 't TIME_ZONE_INFORMATION *lpTimeZoneInformation, cons'
+                + 't SYSTEMTIME *lpLocalTime, LPSYSTEMTIME lpUniversalTime)',
             /** @param {number[]} args */
             handler: ([zone, local, universal])=>{
                 if (local === 0 || universal === 0)

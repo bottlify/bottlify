@@ -17,6 +17,7 @@ import {
 } from './session.js';
 import { guidBytes } from '../../../system/guid.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const make = ()=>{
     const memory = new Uint8Array(64).fill(0xcc);
@@ -48,7 +49,7 @@ test('no service provider: enumeration calls nothing, a session cannot be made',
     assert.equal(DPERR_NOTLOBBIED, 0x8877042e, 'MAKE_DPHRESULT(1070)');
     assert.equal(fns.DirectPlayCreate.handler([0x20, 8, 0]), DPERR_UNAVAILABLE);
     assert.equal(u32(8), 0, 'the out pointer is cleared');
-    assert.equal(fns.DirectPlayCreate.argBytes, 12);
+    assert.equal(argBytesOf(fns.DirectPlayCreate), 12);
 });
 
 test('the lobby is made and says the program was not launched by one', ()=>{
@@ -82,7 +83,7 @@ test('GUID_NULL makes an unbound session object with every revision of IDirectPl
     assert.deepEqual(counts, [22, 29, 29, 39, 39, 50, 50]);
     const play4 = object.interfaceFor(PLAY_INTERFACES[6].id).methods;
     assert.equal(play4[49].name, 'SendEx');
-    assert.equal(play4[49].argBytes, 40);
+    assert.equal(argBytesOf(play4[49]), 40);
     assert.equal(play4[49].invoke(object, []), DPERR_UNINITIALIZED);
     assert.equal(play4.find((/** @type {any} */ m)=>m.name === 'EnumConnections')
         .invoke(object, [0, 0, 0, 0]), DPERR_INVALIDPARAMS);

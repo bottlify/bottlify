@@ -276,12 +276,6 @@ export function createLsaFunctions(host){
         : count < of ? STATUS_SOME_NOT_MAPPED : STATUS_SUCCESS);
 
     /**
-     * NTSTATUS LsaLookupNames2(LSA_HANDLE, ULONG Flags, ULONG Count,
-     *   PLSA_UNICODE_STRING Names, PLSA_REFERENCED_DOMAIN_LIST *ReferencedDomains,
-     *   PLSA_TRANSLATED_SID2 *Sids)
-     * NTSTATUS LsaLookupNames(LSA_HANDLE, ULONG Count, PLSA_UNICODE_STRING Names,
-     *   PLSA_REFERENCED_DOMAIN_LIST *ReferencedDomains, PLSA_TRANSLATED_SID *Sids)
-     *
      * Each name's SID and use, and the domains they are in; a name that maps
      * to nothing is SidTypeUnknown with no domain. The old form gives each
      * account its RID rather than its SID.
@@ -335,14 +329,12 @@ export function createLsaFunctions(host){
 
     return {
         /**
-         * NTSTATUS LsaOpenPolicy(PLSA_UNICODE_STRING SystemName,
-         *   PLSA_OBJECT_ATTRIBUTES, ACCESS_MASK, PLSA_HANDLE PolicyHandle)
-         *
          * A handle onto this machine's policy; any other machine is one there
          * is no network to reach.
          */
         LsaOpenPolicy: {
-            argBytes: 16,
+            sig: 'NTSTATUS LsaOpenPolicy(PLSA_UNICODE_STRING SystemName, PLSA_OBJECT_ATTRIBUTES, '
+                + 'ACCESS_MASK, PLSA_HANDLE PolicyHandle)',
             /** @param {number[]} args */
             handler: ([system, attributes, , out])=>{
                 if (!isThisMachine(unicodeAt(system)))
@@ -360,9 +352,8 @@ export function createLsaFunctions(host){
             },
         },
 
-        /** NTSTATUS LsaClose(LSA_HANDLE ObjectHandle) */
         LsaClose: {
-            argBytes: 4,
+            sig: 'NTSTATUS LsaClose(LSA_HANDLE ObjectHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!policies.delete(handle >>> 0))
@@ -375,15 +366,13 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * NTSTATUS LsaStorePrivateData(LSA_HANDLE PolicyHandle,
-         *   PLSA_UNICODE_STRING KeyName, PLSA_UNICODE_STRING PrivateData)
-         *
          * Keeps a secret under its name, its bytes as given; NULL data deletes
          * it, and deleting one there is not is not found. Kept where Windows
          * keeps them, HKLM\\SECURITY\\Policy\\Secrets, so every process reaches them.
          */
         LsaStorePrivateData: {
-            argBytes: 12,
+            sig: 'NTSTATUS LsaStorePrivateData(LSA_HANDLE PolicyHandle, '
+                + 'PLSA_UNICODE_STRING KeyName, PLSA_UNICODE_STRING PrivateData)',
             /** @param {number[]} args */
             handler: ([policy, key, data])=>{
                 if (!policies.has(policy >>> 0))
@@ -409,14 +398,12 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * NTSTATUS LsaRetrievePrivateData(LSA_HANDLE PolicyHandle,
-         *   PLSA_UNICODE_STRING KeyName, PLSA_UNICODE_STRING *PrivateData)
-         *
          * A secret's bytes, in one block -- the LSA_UNICODE_STRING and its
          * buffer after it -- that LsaFreeMemory gives back.
          */
         LsaRetrievePrivateData: {
-            argBytes: 12,
+            sig: 'NTSTATUS LsaRetrievePrivateData(LSA_HANDLE PolicyHandle, '
+                + 'PLSA_UNICODE_STRING KeyName, PLSA_UNICODE_STRING *PrivateData)',
             /** @param {number[]} args */
             handler: ([policy, key, out])=>{
                 if (!policies.has(policy >>> 0))
@@ -447,20 +434,18 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * ULONG LsaNtStatusToWinError(NTSTATUS Status)
-         *
          * The Win32 error an LSA call's status is, as RtlNtStatusToDosError
          * maps it.
          */
         LsaNtStatusToWinError: {
-            argBytes: 4,
+            sig: 'ULONG LsaNtStatusToWinError(NTSTATUS Status)',
             /** @param {number[]} args */
             handler: ([status])=>toDosError(status >>> 0),
         },
 
-        /** NTSTATUS LsaFreeMemory(PVOID Buffer): a block an LSA call handed out. */
+        /** A block an LSA call handed out. */
         LsaFreeMemory: {
-            argBytes: 4,
+            sig: 'NTSTATUS LsaFreeMemory(PVOID Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 if (wholeAddress(buffer) !== 0)
@@ -472,15 +457,13 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * NTSTATUS LsaQueryInformationPolicy(LSA_HANDLE, POLICY_INFORMATION_CLASS,
-         *   PVOID *Buffer)
-         *
          * Auditing off; the workgroup as the primary domain, with no SID; the
          * machine as the account domain; and DNS names a workgroup machine
          * does not have.
          */
         LsaQueryInformationPolicy: {
-            argBytes: 12,
+            sig: 'NTSTATUS LsaQueryInformationPolicy(LSA_HANDLE, POLICY_INFORMATION_CLASS, '
+                + 'PVOID *Buffer)',
             /** @param {number[]} args */
             handler: ([policy, kind, out])=>{
                 if (!isPolicy(policy))
@@ -529,14 +512,12 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * NTSTATUS LsaEnumerateAccountRights(LSA_HANDLE, PSID AccountSid,
-         *   PLSA_UNICODE_STRING *UserRights, PULONG CountOfRights)
-         *
          * No account here was granted a right by name: the account has its
          * rights through its groups, so its own entry is not found.
          */
         LsaEnumerateAccountRights: {
-            argBytes: 16,
+            sig: 'NTSTATUS LsaEnumerateAccountRights(LSA_HANDLE, PSID AccountSid, '
+                + 'PLSA_UNICODE_STRING *UserRights, PULONG CountOfRights)',
             /** @param {number[]} args */
             handler: ([policy, sid, rights, count])=>{
                 if (!isPolicy(policy))
@@ -553,18 +534,28 @@ export function createLsaFunctions(host){
             },
         },
 
-        LsaLookupNames: { argBytes: 20, handler: lookupNames(false) },
-        LsaLookupNames2: { argBytes: 24, handler: lookupNames(true) },
+        LsaLookupNames: {
+            sig: 'NTSTATUS LsaLookupNames(LSA_HANDLE, ULONG Count, '
+                + 'PLSA_UNICODE_STRING Names, '
+                + 'PLSA_REFERENCED_DOMAIN_LIST *ReferencedDomains, '
+                + 'PLSA_TRANSLATED_SID *Sids)',
+            handler: lookupNames(false),
+        },
+        LsaLookupNames2: {
+            sig: 'NTSTATUS LsaLookupNames2(LSA_HANDLE, ULONG Flags, ULONG Count, '
+                + 'PLSA_UNICODE_STRING Names, '
+                + 'PLSA_REFERENCED_DOMAIN_LIST *ReferencedDomains, '
+                + 'PLSA_TRANSLATED_SID2 *Sids)',
+            handler: lookupNames(true),
+        },
 
         /**
-         * NTSTATUS LsaLookupSids(LSA_HANDLE, ULONG Count, PSID *Sids,
-         *   PLSA_REFERENCED_DOMAIN_LIST *ReferencedDomains, PLSA_TRANSLATED_NAME *Names)
-         *
          * Each SID's account name and use; a SID nobody is named by is written
          * as its text, SidTypeUnknown, in no domain.
          */
         LsaLookupSids: {
-            argBytes: 20,
+            sig: 'NTSTATUS LsaLookupSids(LSA_HANDLE, ULONG Count, PSID *Sids, '
+                + 'PLSA_REFERENCED_DOMAIN_LIST *ReferencedDomains, PLSA_TRANSLATED_NAME *Names)',
             /** @param {number[]} args */
             handler: ([policy, count, sids, domainsOut, namesOut])=>{
                 if (!isPolicy(policy))
@@ -603,12 +594,9 @@ export function createLsaFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS LsaLookupPrivilegeName(LSA_HANDLE, PLUID Value,
-         *   PLSA_UNICODE_STRING *Name)
-         */
         LsaLookupPrivilegeName: {
-            argBytes: 12,
+            sig: 'NTSTATUS LsaLookupPrivilegeName(LSA_HANDLE, PLUID Value, '
+                + 'PLSA_UNICODE_STRING *Name)',
             /** @param {number[]} args */
             handler: ([policy, luid, out])=>{
                 if (!isPolicy(policy))
@@ -635,13 +623,11 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * NTSTATUS LsaGetUserName(PUNICODE_STRING *UserName, PUNICODE_STRING *DomainName)
-         *
          * The account and the machine whose account it is, each a block of
          * its own.
          */
         LsaGetUserName: {
-            argBytes: 8,
+            sig: 'NTSTATUS LsaGetUserName(PUNICODE_STRING *UserName, PUNICODE_STRING *DomainName)',
             /** @param {number[]} args */
             handler: ([user, domain])=>{
                 if (wholeAddress(user) === 0)

@@ -16,6 +16,7 @@ import {
     IID_IENUMSTATSTG, IID_ISEQUENTIALSTREAM, IID_ISTORAGE, IID_ISTREAM, STGM,
     createStorageFunctions,
 } from './storage.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -262,7 +263,7 @@ function setup(width = {}){
         },
         /** @param {number} pointer */
         methodNames(pointer){
-            return records.get(pointer).methods.map((/** @type {any} */ m)=>[m.name, m.argBytes]);
+            return records.get(pointer).methods.map((/** @type {any} */ m)=>[m.name, argBytesOf(m, { method: true })]);
         },
         /** @param {number} pointer */
         objectAt(pointer){
@@ -1222,7 +1223,7 @@ test('StgOpenStorageEx opens a docfile as StgOpenStorage does, in the formats th
     host.putGuid(IID_AT, IID_ISTORAGE);
     host.putWide(NAME, PATH);
     const open = fns.StgOpenStorageEx;
-    assert.equal(open.argBytes, 32);
+    assert.equal(argBytesOf(open), 32);
     for (const format of [0, 4, 5])
     {
         host.putU32(OUT, 0xdeadbeef);

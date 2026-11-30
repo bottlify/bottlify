@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createMeshFunctions, indexBufferOf, singleStrip, vertexNormals } from './mesh.js';
 import { deviceRig } from './device.fixture.js';
 import { guestOver, recordingGuest } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const VERTICES = 0x100;
@@ -50,7 +51,7 @@ const POSITIONS = [[1, -2, 3], [-4, 5, 0.5], [2, 2, -6], [0, 0, 0]];
 test('D3DXComputeBoundingBox takes the extremes of each axis over the strided run', ()=>{
     const m = flat();
     place(m, POSITIONS, 24);
-    assert.equal(m.api.D3DXComputeBoundingBox.argBytes, 20);
+    assert.equal(argBytesOf(m.api.D3DXComputeBoundingBox), 20);
     assert.equal(m.api.D3DXComputeBoundingBox.handler([VERTICES, 4, 24, OUT, OUT2]), 0);
     assert.deepEqual(m.floats(OUT, 3), [-4, -2, -6]);
     assert.deepEqual(m.floats(OUT2, 3), [2, 5, 3]);
@@ -62,7 +63,7 @@ test('D3DXComputeBoundingBox takes the extremes of each axis over the strided ru
 test('D3DXComputeBoundingSphere is centred on the mean, out to the farthest position', ()=>{
     const m = flat();
     place(m, [[0, 0, 0], [2, 0, 0], [0, 4, 0], [2, 4, 0]], 12);
-    assert.equal(m.api.D3DXComputeBoundingSphere.argBytes, 20);
+    assert.equal(argBytesOf(m.api.D3DXComputeBoundingSphere), 20);
     assert.equal(m.api.D3DXComputeBoundingSphere.handler([VERTICES, 4, 12, OUT, OUT2]), 0);
     assert.deepEqual(m.floats(OUT, 3), [1, 2, 0]);
     assert.deepEqual(m.floats(OUT2, 1), [Math.fround(Math.sqrt(5))]);
@@ -122,7 +123,7 @@ test('D3DXComputeNormals writes each vertex\'s normal through the mesh\'s own lo
     const api = /** @type {any} */ (createMeshFunctions(r.host));
     const mesh = r.mesh(QUAD);
     const data = placeQuad(r, mesh);
-    assert.equal(api.D3DXComputeNormals.argBytes, 8);
+    assert.equal(argBytesOf(api.D3DXComputeNormals), 8);
     assert.equal(await r.call(api.D3DXComputeNormals, [mesh, 0]), 0);
     for (let i = 0; i < 4; i++)
     {
@@ -212,7 +213,7 @@ test('D3DXConvertMeshSubsetToSingleStrip strips the faces of one attribute', asy
     const mesh = r.mesh({ ...QUAD, vertices: 6, indices: [0, 1, 2, 0, 2, 3, 3, 4, 5],
         ranges: [[0, 0, 1, 0, 3], [1, 1, 2, 0, 6]] });
     const out = r.heap.allocate(8);
-    assert.equal(api.D3DXConvertMeshSubsetToSingleStrip.argBytes, 20);
+    assert.equal(argBytesOf(api.D3DXConvertMeshSubsetToSingleStrip), 20);
     assert.equal(await r.call(api.D3DXConvertMeshSubsetToSingleStrip, [mesh, 1, 0x200, out,
         out + 4]), 0);
     const buffer = r.objects.get(r.view.getUint32(out, true));
@@ -254,7 +255,7 @@ test('D3DXValidMesh finds fault with indices past the vertices and an adjacency 
     r.view.setUint32(out, 0xdead, true);
     assert.equal(await r.call(api.D3DXValidMesh, [mesh, adjacency, out]), 0);
     assert.equal(r.view.getUint32(out, true), 0, 'nothing to say');
-    assert.equal(api.D3DXValidMesh.argBytes, 12);
+    assert.equal(argBytesOf(api.D3DXValidMesh), 12);
 
     put([NO, 1, NO, NO, NO, 7]);
     assert.equal(await r.call(api.D3DXValidMesh, [mesh, adjacency, out]), 0x88760b55);
@@ -266,7 +267,7 @@ test('D3DXValidMesh finds fault with indices past the vertices and an adjacency 
     put([NO, 1, NO, 0, NO, NO]);
     const adjacencyOut = r.heap.allocate(24);
     const refs = r.objects.get(mesh).refs;
-    assert.equal(api.D3DXCleanMesh.argBytes, 24);
+    assert.equal(argBytesOf(api.D3DXCleanMesh), 24);
     assert.equal(await r.call(api.D3DXCleanMesh, [1, mesh, adjacency, out, adjacencyOut, out + 4]),
         0);
     assert.equal(r.view.getUint32(out, true), mesh, 'the same mesh');

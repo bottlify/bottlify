@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createHttpapiFunctions } from './functions.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const URL_ACL = 2;
 const SSL_CERT = 1;
@@ -45,7 +46,7 @@ function setup(pointerSize = 4){
 
 test('HttpInitialize takes version 1.0 or 2.0 and the server and config flags', ()=>{
     const { fns } = setup();
-    assert.equal(fns.HttpInitialize.argBytes, 12);
+    assert.equal(argBytesOf(fns.HttpInitialize), 12);
     assert.equal(fns.HttpInitialize.handler([1, 2, 0]), 0, 'config, version 1.0');
     assert.equal(fns.HttpInitialize.handler([2, 3, 0]), 0, 'both, version 2.0');
     assert.equal(fns.HttpInitialize.handler([3, 2, 0]), 87, 'no version 3');
@@ -71,7 +72,7 @@ test('a URL reservation is set, found, listed and deleted, and kept in the regis
     const query = 0x600;
     view.setUint32(query, 0, true);
     view.setUint32(query + 4, putWide(0x700, url.toUpperCase()), true);
-    assert.equal(fns.HttpQueryServiceConfiguration.argBytes, 32);
+    assert.equal(argBytesOf(fns.HttpQueryServiceConfiguration), 32);
     assert.equal(fns.HttpQueryServiceConfiguration.handler([0, URL_ACL, query, 12, 0, 0, 0x900, 0]),
         122, 'ERROR_INSUFFICIENT_BUFFER');
     const size = view.getUint32(0x900, true);

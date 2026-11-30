@@ -64,7 +64,7 @@ const FROM_LAST_ERROR = new Map([
 const ERROR_INVALID_ADDRESS = 487;
 
 /**
- * @typedef {{ argBytes: number, handler: Function }} Entry
+ * @typedef {{ argBytes?: number, sig?: string, handler: Function }} Entry
  */
 
 /**
@@ -258,13 +258,9 @@ export function createMemoryFunctions(host){
     };
 
     return {
-        /**
-         * NTSTATUS NtAllocateVirtualMemory(HANDLE ProcessHandle, PVOID *BaseAddress,
-         *     ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType,
-         *     ULONG Protect)
-         */
         NtAllocateVirtualMemory: {
-            argBytes: 24,
+            sig: 'NTSTATUS NtAllocateVirtualMemory(HANDLE ProcessHandle, PVOID *BaseAddress, '
+                + 'ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect)',
             /** @param {number[]} args */
             handler: ([process, baseOut, , sizeOut, type, protect])=>{
                 const asked = guest.u32(baseOut);
@@ -282,15 +278,13 @@ export function createMemoryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtAllocateVirtualMemoryEx(HANDLE ProcessHandle, PVOID *BaseAddress,
-         *     PSIZE_T RegionSize, ULONG AllocationType, ULONG PageProtection,
-         *     MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)
-         *
          * VirtualAlloc2 in the native shape, as NtAllocateVirtualMemory is
          * VirtualAllocEx in it.
          */
         NtAllocateVirtualMemoryEx: {
-            argBytes: 28,
+            sig: 'NTSTATUS NtAllocateVirtualMemoryEx(HANDLE ProcessHandle, PVOID *BaseAddress, '
+                + 'PSIZE_T RegionSize, ULONG AllocationType, ULONG PageProtection, '
+                + 'MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)',
             /** @param {number[]} args */
             handler: ([process, baseOut, sizeOut, type, protect, list, count])=>{
                 // VirtualAlloc2 takes NULL for this process; the native call
@@ -313,12 +307,9 @@ export function createMemoryFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS NtFreeVirtualMemory(HANDLE ProcessHandle, PVOID *BaseAddress,
-         *     PSIZE_T RegionSize, ULONG FreeType)
-         */
         NtFreeVirtualMemory: {
-            argBytes: 16,
+            sig: 'NTSTATUS NtFreeVirtualMemory(HANDLE ProcessHandle, PVOID *BaseAddress, '
+                + 'PSIZE_T RegionSize, ULONG FreeType)',
             /** @param {number[]} args */
             handler: ([process, baseOut, sizeOut, type])=>{
                 // No handle is none, before the allocation is looked for: the
@@ -394,15 +385,13 @@ export function createMemoryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtProtectVirtualMemory(HANDLE ProcessHandle, PVOID *BaseAddress,
-         *     PSIZE_T NumberOfBytesToProtect, ULONG NewAccessProtection,
-         *     PULONG OldAccessProtection)
-         *
          * No old protection to write to is an access violation, as it is on
          * Windows, where the call writes it before it changes anything.
          */
         NtProtectVirtualMemory: {
-            argBytes: 20,
+            sig: 'NTSTATUS NtProtectVirtualMemory(HANDLE ProcessHandle, PVOID *BaseAddress, '
+                + 'PSIZE_T NumberOfBytesToProtect, ULONG NewAccessProtection, '
+                + 'PULONG OldAccessProtection)',
             /** @param {number[]} args */
             handler: ([process, baseOut, sizeOut, protect, old])=>{
                 const base = guest.u32(baseOut);
@@ -419,15 +408,10 @@ export function createMemoryFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS NtQueryVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress,
-         *     MEMORY_INFORMATION_CLASS MemoryInformationClass,
-         *     PVOID MemoryInformation, SIZE_T MemoryInformationLength,
-         *     PSIZE_T ReturnLength)
-         */
         NtQueryVirtualMemory: {
-            argBytes: 24,
-            sizes: [4],
+            sig: 'NTSTATUS NtQueryVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
+                + 'MEMORY_INFORMATION_CLASS MemoryInformationClass, PVOID MemoryInformation, '
+                + 'SIZE_T MemoryInformationLength, PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([process, base, infoClass, buffer, length, returned])=>{
                 if (infoClass === MEMORY_MAPPED_FILENAME_INFORMATION && pointer === 4
@@ -459,54 +443,48 @@ export function createMemoryFunctions(host){
         },
 
         /**
-         * NTSTATUS NtReadVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress,
-         *     PVOID Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesRead)
-         *
          * kernel32's copy (`process-memory.js`), whose status this is: as
          * far as both sides' pages allow, STATUS_PARTIAL_COPY short of all.
          */
         NtReadVirtualMemory: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'NTSTATUS NtReadVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
+                + 'PVOID Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesRead)',
             /** @param {number[]} args */
             handler: args=>/** @type {any} */ (kernel32)[VIRTUAL_MEMORY].read(args),
         },
 
         /**
-         * NTSTATUS NtWriteVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress,
-         *     const void *Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesWritten)
-         *
          * Through the target pages' protection as they are: unlike
          * WriteProcessMemory nothing is made writable for it.
          */
         NtWriteVirtualMemory: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'NTSTATUS NtWriteVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
+                + 'const void *Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesWritten)',
             /** @param {number[]} args */
             handler: args=>/** @type {any} */ (kernel32)[VIRTUAL_MEMORY].write(args),
         },
 
         /**
-         * NTSTATUS NtFlushInstructionCache(HANDLE ProcessHandle, PVOID BaseAddress,
-         *     SIZE_T Length): FlushInstructionCache's work - code written over is
+         * FlushInstructionCache's work - code written over is
          *     translated again - answered as a status. A JIT or a patcher calls
          *     either name.
          */
         ...(kernel32.FlushInstructionCache ? { NtFlushInstructionCache: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtFlushInstructionCache(HANDLE ProcessHandle, PVOID BaseAddress, '
+                + 'SIZE_T Length)',
             /** @param {number[]} args */
             handler: args=>settled(kernel32.FlushInstructionCache.handler(args),
                 (flushed, error)=>(flushed ? STATUS.SUCCESS : failure(error))),
         } } : {}),
 
         /**
-         * NTSTATUS NtGetWriteWatch(HANDLE ProcessHandle, ULONG Flags, PVOID BaseAddress,
-         *     SIZE_T RegionSize, PVOID *UserAddressArray, PULONG_PTR EntriesInUserAddressArray,
-         *     PULONG Granularity): GetWriteWatch for this process, a status
+         * GetWriteWatch for this process, a status
          *     rather than its (UINT)-1.
          */
         ...(kernel32.GetWriteWatch ? { NtGetWriteWatch: {
-            argBytes: 28,
+            sig: 'NTSTATUS NtGetWriteWatch(HANDLE ProcessHandle, ULONG Flags, PVOID BaseAddress, '
+                + 'SIZE_T RegionSize, PVOID *UserAddressArray, '
+                + 'PULONG_PTR EntriesInUserAddressArray, PULONG Granularity)',
             /** @param {number[]} args */
             handler: ([process, flags, base, size, addresses, count, granularity])=>{
                 if ((process >>> 0) !== CURRENT_PROCESS)
@@ -519,12 +497,9 @@ export function createMemoryFunctions(host){
             },
         } } : {}),
 
-        /**
-         * NTSTATUS NtResetWriteWatch(HANDLE ProcessHandle, PVOID BaseAddress,
-         *     SIZE_T RegionSize)
-         */
         ...(kernel32.ResetWriteWatch ? { NtResetWriteWatch: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtResetWriteWatch(HANDLE ProcessHandle, PVOID BaseAddress, '
+                + 'SIZE_T RegionSize)',
             /** @param {number[]} args */
             handler: ([process, base, size])=>{
                 if ((process >>> 0) !== CURRENT_PROCESS)

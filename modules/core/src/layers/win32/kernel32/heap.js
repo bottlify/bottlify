@@ -38,6 +38,7 @@ import {
 import { createPageRuns } from './page-runs.js';
 import { createFarSpace } from './far-space.js';
 import { copyOnWrite, imageWriteCopy, protectionWithin, writtenCopy } from './view-rights.js';
+import { argBytesOf, shapeOf, signed } from '../../../system/signature.js';
 
 /** Flags the guest passes; the rest of HeapAlloc's flags do not change behaviour here. */
 const HEAP_ZERO_MEMORY = 0x00000008;
@@ -1466,9 +1467,8 @@ export function createHeapFunctions(host){
      * @returns {{ sizes?: number[] }}
      */
     const sizesOf = name=>{
-        const { sizes } = /** @type {{ sizes?: number[] }} */ (
-            /** @type {Record<string, any>} */ (table)[name]);
-        return sizes ? { sizes } : {};
+        const { sizes } = shapeOf(/** @type {Record<string, any>} */ (table)[name]);
+        return sizes && sizes.length > 0 ? { sizes } : {};
     };
 
     /**
@@ -2276,7 +2276,7 @@ export function createHeapFunctions(host){
          */
         const place = (label, name, code)=>{
             const trap = builder.register(label, {
-                argBytes: table[name].argBytes,
+                argBytes: argBytesOf(table[name]),
                 ...sizesOf(name),
                 /** @param {number[]} args */
                 handler: args=>table[name].handler(args),
@@ -2341,7 +2341,7 @@ export function createHeapFunctions(host){
                 // The trap is the export's as the bridge must read it: its
                 // answer an address widened with zeros where the export's is.
                 return bindLong(builder, placement === null ? null : make(placement), {
-                    argBytes: table[name].argBytes,
+                    argBytes: argBytesOf(table[name]),
                     returns: /** @type {{ returns?: string }} */ (table[name]).returns,
                     ...sizesOf(name),
                     /** @param {number[]} args */
@@ -3223,10 +3223,9 @@ export function createHeapFunctions(host){
     };
 
     const table = {
-        /** HANDLE GetProcessHeap(VOID) */
         GetProcessHeap: {
+            sig: 'HANDLE GetProcessHeap(VOID)',
             returns: 'pointer',
-            argBytes: 0,
             handler: ()=>processHeap,
             // mov eax, fs:[0x30]; mov eax, [eax + 0x18]; ret -- PEB->ProcessHeap,
             // which the process block is written with from this handler
@@ -3236,11 +3235,9 @@ export function createHeapFunctions(host){
                 0x48, 0x8b, 0x40, 0x30, 0xc3]),
         },
 
-        /** HANDLE HeapCreate(DWORD flOptions, SIZE_T dwInitialSize, SIZE_T dwMaximumSize) */
         HeapCreate: {
+            sig: 'HANDLE HeapCreate(DWORD flOptions, SIZE_T dwInitialSize, SIZE_T dwMaximumSize)',
             returns: 'pointer',
-            argBytes: 12,
-            sizes: [1, 2],
             /** @param {number[]} [args] */
             handler: ([options, initial, maximum] = [0, 0, 0])=>{
                 // A heap with a maximum is fixed: it is a handle of its own,
@@ -3272,8 +3269,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL HeapSetInformation(HANDLE, HEAP_INFORMATION_CLASS, PVOID, SIZE_T)
-         *
          * The low-fragmentation heap is a promise about how the heap lays out
          * small blocks, which this allocator keeps whatever it is told; what
          * is kept is the answer, since a program turns it on and later asks.
@@ -3282,8 +3277,7 @@ export function createHeapFunctions(host){
          * in particular and accepted.
          */
         HeapSetInformation: {
-            argBytes: 16,
-            sizes: [3],
+            sig: 'BOOL HeapSetInformation(HANDLE, HEAP_INFORMATION_CLASS, PVOID, SIZE_T)',
             /** @param {number[]} args */
             handler: ([handle, kind, information, length])=>{
                 const heap = wholeAddress(handle);
@@ -3326,13 +3320,9 @@ export function createHeapFunctions(host){
             },
         },
 
-        /**
-         * BOOL HeapQueryInformation(HANDLE, HEAP_INFORMATION_CLASS, PVOID,
-         *                           SIZE_T, PSIZE_T ReturnLength)
-         */
         HeapQueryInformation: {
-            argBytes: 20,
-            sizes: [3],
+            sig: 'BOOL HeapQueryInformation(HANDLE, HEAP_INFORMATION_CLASS, PVOID, SIZE_T, '
+                + 'PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, kind, information, length, returned])=>{
                 const heap = wholeAddress(handle);
@@ -3361,9 +3351,8 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** BOOL HeapDestroy(HANDLE hHeap) */
         HeapDestroy: {
-            argBytes: 4,
+            sig: 'BOOL HeapDestroy(HANDLE hHeap)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const heap = wholeAddress(handle);
@@ -3391,10 +3380,8 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** LPVOID HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes) */
         HeapAlloc: {
-            returns: 'pointer',
-            argBytes: 12,
+            sig: 'LPVOID HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes)',
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, flags] = args;
@@ -3428,10 +3415,8 @@ export function createHeapFunctions(host){
             ...routine('alloc'),
         },
 
-        /** LPVOID HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBytes) */
         HeapReAlloc: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'LPVOID HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBytes)',
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, flags, pointer, bytes] = args;
@@ -3466,9 +3451,8 @@ export function createHeapFunctions(host){
             ...routine('reAlloc'),
         },
 
-        /** BOOL HeapFree(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem) */
         HeapFree: {
-            argBytes: 12,
+            sig: 'BOOL HeapFree(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem)',
             /** @param {number[]} args */
             handler: ([handle, , pointer])=>{
                 const address = wholeAddress(pointer);
@@ -3488,9 +3472,8 @@ export function createHeapFunctions(host){
             ...routine('free'),
         },
 
-        /** SIZE_T HeapSize(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem) */
         HeapSize: {
-            argBytes: 12,
+            sig: 'SIZE_T HeapSize(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem)',
             /** @param {number[]} args */
             handler: ([handle, , pointer])=>{
                 const block = blockOf(handle >>> 0, wholeAddress(pointer));
@@ -3503,9 +3486,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType,
-         *                     DWORD flProtect)
-         *
          * What the call does is the allocation type's to say, and the address
          * only says where: MEM_RESERVE at an address places a reservation
          * there, MEM_COMMIT alone commits pages of one already made, and
@@ -3514,17 +3494,13 @@ export function createHeapFunctions(host){
          * is refused, as Windows refuses it.
          */
         VirtualAlloc: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, '
+                + 'DWORD flProtect)',
             /** @param {number[]} args */
             handler: args=>virtualAlloc(args[0], wholeSize(args, 1), args[2], args[3], null),
         },
 
         /**
-         * PVOID VirtualAlloc2(HANDLE Process, PVOID BaseAddress, SIZE_T Size,
-         *     ULONG AllocationType, ULONG PageProtection,
-         *     MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)
-         *
          * VirtualAlloc with its parameters in a list: a new reservation's
          * alignment and the span it must lie in
          * (MemExtendedParameterAddressRequirements), and a NUMA node, which a
@@ -3534,8 +3510,9 @@ export function createHeapFunctions(host){
          * restores them (`placeholderFree`).
          */
         VirtualAlloc2: {
-            returns: 'pointer',
-            argBytes: 28,
+            sig: 'PVOID VirtualAlloc2(HANDLE Process, PVOID BaseAddress, SIZE_T Size, '
+                + 'ULONG AllocationType, ULONG PageProtection, '
+                + 'MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)',
             /** @param {number[]} args */
             handler: args=>{
                 const [process, pointer, , type, protect, list, count] = args;
@@ -3559,8 +3536,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)
-         *
          * Exactly one of MEM_DECOMMIT and MEM_RELEASE, the release perhaps with
          * a placeholder flag (`placeholderFree`). A release names the
          * reservation by its base and frees all of it, so it takes no size; a
@@ -3569,7 +3544,7 @@ export function createHeapFunctions(host){
          * ERROR_INVALID_ADDRESS, a malformed request ERROR_INVALID_PARAMETER.
          */
         VirtualFree: {
-            argBytes: 12,
+            sig: 'BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)',
             /** @param {number[]} args */
             handler: args=>{
                 const [pointer, bytes, type] = args;
@@ -3653,9 +3628,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * UINT GetWriteWatch(DWORD dwFlags, PVOID lpBaseAddress, SIZE_T dwRegionSize,
-         *   PVOID *lpAddresses, ULONG_PTR *lpdwCount, LPDWORD lpdwGranularity)
-         *
          * The committed pages of a MEM_WRITE_WATCH reservation written since
          * the watch began or was last reset, the program's stores on any
          * executor and the engine's own (`watchWrites`); with
@@ -3665,8 +3637,8 @@ export function createHeapFunctions(host){
          * reservation, or no room for an answer, fails with (UINT)-1.
          */
         GetWriteWatch: {
-            argBytes: 24,
-            sizes: [2],
+            sig: 'UINT GetWriteWatch(DWORD dwFlags, PVOID lpBaseAddress, SIZE_T dwRegionSize, '
+                + 'PVOID *lpAddresses, ULONG_PTR *lpdwCount, LPDWORD lpdwGranularity)',
             /** @param {number[]} args */
             handler: ([flags, base, bytes, addresses, count, granularity])=>{
                 const address = wholeAddress(base);
@@ -3726,14 +3698,9 @@ export function createHeapFunctions(host){
             },
         },
 
-        /**
-         * UINT ResetWriteWatch(LPVOID lpBaseAddress, SIZE_T dwRegionSize)
-         *
-         * Starts the watch over the range: its pages count as not written.
-         */
+        /** Starts the watch over the range: its pages count as not written. */
         ResetWriteWatch: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'UINT ResetWriteWatch(LPVOID lpBaseAddress, SIZE_T dwRegionSize)',
             /** @param {number[]} args */
             handler: ([base, bytes])=>{
                 const address = wholeAddress(base);
@@ -3755,58 +3722,47 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * HGLOBAL GlobalAlloc(UINT uFlags, SIZE_T dwBytes)
-         *
          * The global family (`moveable.js`): a fixed block is its own handle,
          * a moveable one an entry of the process's handle table that GlobalLock
          * turns into a pointer.
          */
         GlobalAlloc: {
-            returns: 'pointer',
-            argBytes: 8,
-            sizes: [1],
+            sig: 'HGLOBAL GlobalAlloc(UINT uFlags, SIZE_T dwBytes)',
             /** @param {number[]} args */
             handler: ([flags, bytes])=>globals.global.allocate(flags >>> 0, bytes >>> 0),
             ...routine('globalAlloc'),
         },
 
-        /** HGLOBAL GlobalReAlloc(HGLOBAL hMem, SIZE_T dwBytes, UINT uFlags) */
         GlobalReAlloc: {
-            returns: 'pointer',
-            argBytes: 12,
-            sizes: [1],
+            sig: 'HGLOBAL GlobalReAlloc(HGLOBAL hMem, SIZE_T dwBytes, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([handle, bytes, flags])=>
                 globals.global.reallocate(wholeAddress(handle), bytes >>> 0, flags >>> 0),
         },
 
-        /** UINT GlobalFlags(HGLOBAL hMem) */
         GlobalFlags: {
-            argBytes: 4,
+            sig: 'UINT GlobalFlags(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.flags(wholeAddress(handle)),
         },
 
-        /** HGLOBAL GlobalFree(HGLOBAL hMem): NULL on success, the handle back on failure. */
+        /** NULL on success, the handle back on failure. */
         GlobalFree: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HGLOBAL GlobalFree(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.free(wholeAddress(handle)),
             ...routine('globalFree'),
         },
 
-        /** LPVOID GlobalLock(HGLOBAL hMem) */
         GlobalLock: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPVOID GlobalLock(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.lock(wholeAddress(handle)),
         },
 
-        /** BOOL GlobalUnlock(HGLOBAL hMem): TRUE while the block stays locked. */
+        /** TRUE while the block stays locked. */
         GlobalUnlock: {
-            argBytes: 4,
+            sig: 'BOOL GlobalUnlock(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.unlock(wholeAddress(handle)),
         },
@@ -3817,11 +3773,9 @@ export function createHeapFunctions(host){
          * unlock it.
          *
          * LPVOID GlobalWire(HGLOBAL), VOID GlobalFix(HGLOBAL),
-         * BOOL GlobalUnWire(HGLOBAL), VOID GlobalUnfix(HGLOBAL)
          */
         GlobalWire: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'LPVOID GlobalWire(HGLOBAL)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.lock(wholeAddress(handle)),
         },
@@ -3834,7 +3788,7 @@ export function createHeapFunctions(host){
             },
         },
         GlobalUnWire: {
-            argBytes: 4,
+            sig: 'BOOL GlobalUnWire(HGLOBAL)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.unlock(wholeAddress(handle)),
         },
@@ -3847,51 +3801,42 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** SIZE_T GlobalSize(HGLOBAL hMem) */
         GlobalSize: {
-            argBytes: 4,
+            sig: 'SIZE_T GlobalSize(HGLOBAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.global.size(wholeAddress(handle)),
         },
 
-        /** HGLOBAL GlobalHandle(LPCVOID pMem) */
         GlobalHandle: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HGLOBAL GlobalHandle(LPCVOID pMem)',
             /** @param {number[]} args */
             handler: ([address])=>globals.global.handleOf(wholeAddress(address)),
         },
 
         /**
-         * HLOCAL LocalAlloc(UINT uFlags, SIZE_T uBytes): the global family in
+         * The global family in
          * the local spelling, whose LMEM_DISCARDABLE is 0x0f00 and which has
          * no DDE sharing; a handle one spelling makes the other takes.
          */
         LocalAlloc: {
-            returns: 'pointer',
-            argBytes: 8,
-            sizes: [1],
+            sig: 'HLOCAL LocalAlloc(UINT uFlags, SIZE_T uBytes)',
             /** @param {number[]} args */
             handler: ([flags, bytes])=>globals.local.allocate(flags >>> 0, bytes >>> 0),
         },
 
-        /** HLOCAL LocalFree(HLOCAL hMem) */
         LocalFree: {
-            returns: 'pointer',
-            argBytes: 4,
+            sig: 'HLOCAL LocalFree(HLOCAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.local.free(wholeAddress(handle)),
         },
 
         /**
-         * DWORD GetProcessHeaps(DWORD NumberOfHeaps, PHANDLE ProcessHeaps)
-         *
          * Reports how many there are whatever room the caller offered, which is
          * the two-call protocol: asked with room for none, it answers with the
          * count so the caller can allocate and ask again.
          */
         GetProcessHeaps: {
-            argBytes: 8,
+            sig: 'DWORD GetProcessHeaps(DWORD NumberOfHeaps, PHANDLE ProcessHeaps)',
             /** @param {number[]} args */
             handler: ([count, buffer])=>{
                 const all = [...heaps];
@@ -3907,8 +3852,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL HeapLock(HANDLE hHeap)
-         *
          * A heap is serialised against other threads on Windows and a caller
          * takes the lock to walk it without anything changing underneath. Guest
          * threads here are switched by the scheduler and never inside a host
@@ -3917,21 +3860,18 @@ export function createHeapFunctions(host){
          * wrong heap wants to know.
          */
         HeapLock: {
-            argBytes: 4,
+            sig: 'BOOL HeapLock(HANDLE hHeap)',
             /** @param {number[]} args */
             handler: ([handle])=>heaps.has(handle >>> 0) ? 1 : 0,
         },
 
-        /** BOOL HeapUnlock(HANDLE hHeap) */
         HeapUnlock: {
-            argBytes: 4,
+            sig: 'BOOL HeapUnlock(HANDLE hHeap)',
             /** @param {number[]} args */
             handler: ([handle])=>heaps.has(handle >>> 0) ? 1 : 0,
         },
 
         /**
-         * BOOL HeapValidate(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem)
-         *
          * With a pointer, whether that block belongs to that heap; without one,
          * whether the heap exists. Both are real answers rather than a constant
          * yes -- a debug runtime calls this after every allocation and treats a
@@ -3939,7 +3879,7 @@ export function createHeapFunctions(host){
          * hide exactly what it is looking for.
          */
         HeapValidate: {
-            argBytes: 12,
+            sig: 'BOOL HeapValidate(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem)',
             /** @param {number[]} args */
             handler: ([handle, , address])=>{
                 const heap = wholeAddress(handle);
@@ -3952,14 +3892,12 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * SIZE_T HeapCompact(HANDLE hHeap, DWORD dwFlags)
-         *
          * Returns the largest free span. The allocator coalesces on free, so
          * there is never anything to compact and the number is simply measured.
          * Zero would mean the heap is full, which it is not.
          */
         HeapCompact: {
-            argBytes: 8,
+            sig: 'SIZE_T HeapCompact(HANDLE hHeap, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!heaps.has(wholeAddress(handle)))
@@ -3971,8 +3909,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL HeapWalk(HANDLE hHeap, LPPROCESS_HEAP_ENTRY lpEntry)
-         *
          * The heap as one region, its control block, and then each of its
          * busy blocks by address: the heaps share the process's arena rather
          * than each holding reservations of its own (decisions.md A272), so
@@ -3982,7 +3918,7 @@ export function createHeapFunctions(host){
          * that is none of the heap's is ERROR_INVALID_PARAMETER.
          */
         HeapWalk: {
-            argBytes: 8,
+            sig: 'BOOL HeapWalk(HANDLE hHeap, LPPROCESS_HEAP_ENTRY lpEntry)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>{
                 const heap = wholeAddress(handle);
@@ -4073,15 +4009,13 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL HeapSummary(HANDLE hHeap, DWORD dwFlags, LPHEAP_SUMMARY lpSummary)
-         *
          * What the heap's live blocks add up to, as asked for, with the
          * structure's own size in its first field or ERROR_INVALID_PARAMETER.
          * The blocks sit in pages the arena already holds, so what is
          * committed and what is reserved are both the allocated figure.
          */
         HeapSummary: {
-            argBytes: 12,
+            sig: 'BOOL HeapSummary(HANDLE hHeap, DWORD dwFlags, LPHEAP_SUMMARY lpSummary)',
             /** @param {number[]} args */
             handler: ([handle, , summary])=>{
                 const heap = wholeAddress(handle);
@@ -4109,9 +4043,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect,
-         *                     PDWORD lpflOldProtect)
-         *
          * PAGE_NOACCESS and PAGE_GUARD are the protections enforced, on a
          * reservation's pages and where the processor faults a closed page: a
          * program that closes pages to catch the touch of them gets its fault
@@ -4128,8 +4059,8 @@ export function createHeapFunctions(host){
          * reads it from there.
          */
         VirtualProtect: {
-            argBytes: 16,
-            sizes: [1],
+            sig: 'BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, '
+                + 'PDWORD lpflOldProtect)',
             /** @param {number[]} args */
             handler: ([address, size, protect, oldProtect])=>{
                 if (address === 0 || (size >>> 0) === 0)
@@ -4241,22 +4172,19 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL FlushInstructionCache(HANDLE hProcess, LPCVOID lpBaseAddress,
-         *                            SIZE_T dwSize)
-         *
          * Nothing to do and it must still succeed. A program that has just
          * written code -- a runtime, a patched import, a copy-protection
          * trampoline -- calls this before jumping into it, and treats failure as
          * a reason not to jump. The processor here notices a written code page
          * on its own, so the request is already satisfied by the time it arrives.
          */
-        FlushInstructionCache: guestEntry(inGuest.FlushInstructionCache,
-            COMPILED.FlushInstructionCache, {}, flushInstructionCache),
+        FlushInstructionCache: signed(
+            'BOOL FlushInstructionCache(HANDLE hProcess, '
+                + 'LPCVOID lpBaseAddress, SIZE_T dwSize)',
+            guestEntry(inGuest.FlushInstructionCache,
+                COMPILED.FlushInstructionCache, {}, flushInstructionCache)),
 
         /**
-         * SIZE_T VirtualQuery(LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION lpBuffer,
-         *                     SIZE_T dwLength)
-         *
          * The arena is answered from the allocator, which knows what is in it:
          * a VirtualAlloc reservation as its own allocation, committed and
          * reserved page by page; free arena as free; and the heap's blocks as
@@ -4274,7 +4202,8 @@ export function createHeapFunctions(host){
          * reserve it there.
          */
         VirtualQuery: {
-            argBytes: 12,
+            sig: 'SIZE_T VirtualQuery(LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION lpBuffer, '
+                + 'SIZE_T dwLength)',
             /** @param {number[]} args */
             handler: args=>{
                 const [, buffer, length] = args;
@@ -4320,15 +4249,13 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL K32QueryWorkingSetEx(HANDLE hProcess, PVOID pv, DWORD cb)
-         *
          * Each PSAPI_WORKING_SET_EX_INFORMATION's page, as VirtualQuery sees
          * it: a committed page is resident -- there is no paging, guest
          * memory is one buffer always present -- with its protection, an
          * image's shared once; any other is not valid. Only this process's.
          */
         K32QueryWorkingSetEx: {
-            argBytes: 12,
+            sig: 'BOOL K32QueryWorkingSetEx(HANDLE hProcess, PVOID pv, DWORD cb)',
             /** @param {number[]} args */
             handler: ([process, entries, length])=>{
                 if ((process >>> 0) !== CURRENT_PROCESS)
@@ -4361,15 +4288,12 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * DWORD DiscardVirtualMemory(PVOID VirtualAddress, SIZE_T Size)
-         *
          * A promise not to need the contents again, kept by keeping them: a
          * committed range answers ERROR_SUCCESS, anything else
          * ERROR_INVALID_PARAMETER.
          */
         DiscardVirtualMemory: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'DWORD DiscardVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
             /** @param {number[]} args */
             handler: ([address, size])=>{
                 const at = wholeAddress(address);
@@ -4383,8 +4307,6 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * BOOL VirtualLock(LPVOID lpAddress, SIZE_T dwSize)
-         *
          * Locking pages into the working set is a promise about paging, and
          * there is no paging here -- guest memory is one buffer that is always
          * present. The promise therefore already holds, except over a guard
@@ -4393,8 +4315,7 @@ export function createHeapFunctions(host){
          * call succeeds.
          */
         VirtualLock: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'BOOL VirtualLock(LPVOID lpAddress, SIZE_T dwSize)',
             /** @param {number[]} args */
             handler: ([address, size])=>{
                 if (address === 0 || (size >>> 0) === 0)
@@ -4417,17 +4338,13 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** BOOL VirtualUnlock(LPVOID lpAddress, SIZE_T dwSize) */
         VirtualUnlock: {
-            argBytes: 8,
-            sizes: [1],
+            sig: 'BOOL VirtualUnlock(LPVOID lpAddress, SIZE_T dwSize)',
             /** @param {number[]} args */
             handler: ([address, size])=>address !== 0 && (size >>> 0) !== 0 ? 1 : 0,
         },
 
         /**
-         * VOID GlobalMemoryStatus(LPMEMORYSTATUS lpBuffer)
-         *
          * What the arena actually holds, not a number chosen to look generous. A
          * program sizes a cache from this, and one told about memory that is not
          * there allocates until it fails.
@@ -4436,7 +4353,7 @@ export function createHeapFunctions(host){
          * size and a caller checks it.
          */
         GlobalMemoryStatus: {
-            argBytes: 4,
+            sig: 'VOID GlobalMemoryStatus(LPMEMORYSTATUS lpBuffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 if (buffer === 0)
@@ -4480,7 +4397,8 @@ export function createHeapFunctions(host){
          * which form was written. The only address space is the running one.
          */
         K32GetProcessMemoryInfo: {
-            argBytes: 12,
+            sig: 'BOOL K32GetProcessMemoryInfo(HANDLE Process, '
+                + 'PPROCESS_MEMORY_COUNTERS ppsmemCounters, DWORD cb)',
             /** @param {number[]} args */
             handler: ([, buffer, cb])=>{
                 if ((cb >>> 0) < PROCESS_MEMORY_COUNTERS.SIZE)
@@ -4527,7 +4445,8 @@ export function createHeapFunctions(host){
          * them, the one running process and thread otherwise.
          */
         K32GetPerformanceInfo: {
-            argBytes: 8,
+            sig: 'BOOL K32GetPerformanceInfo(PPERFORMANCE_INFORMATION pPerformanceInformation, '
+                + 'DWORD cb)',
             /** @param {number[]} args */
             handler: ([buffer, cb])=>{
                 if ((cb >>> 0) !== PERFORMANCE_INFORMATION.SIZE)
@@ -4564,9 +4483,8 @@ export function createHeapFunctions(host){
             },
         },
 
-        /** BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer) */
         GlobalMemoryStatusEx: {
-            argBytes: 4,
+            sig: 'BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
                 const header = buffer === 0 ? null : guest.snapshot(wholeAddress(buffer), 4);
@@ -4704,25 +4622,30 @@ export function createHeapFunctions(host){
             const answer = regionAnswer(address);
             return { state: answer[4], protect: answer[5], end: answer[0] + answer[3] };
         },
-        /** LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD) */
-        VirtualAllocEx: { ...inProcess('VirtualAlloc', 20), returns: 'pointer', sizes: [2] },
+        VirtualAllocEx: {
+            sig: 'LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD)',
+            ...inProcess('VirtualAlloc', 20),
+        },
         /**
          * PVOID VirtualAlloc2FromApp(...): VirtualAlloc2 under the name a
          * packaged app may call, whose limits -- no executable pages without
          * the capability -- a desktop process has none of.
          */
         VirtualAlloc2FromApp: table.VirtualAlloc2,
-        /** BOOL VirtualFreeEx(HANDLE, LPVOID, SIZE_T, DWORD) */
-        VirtualFreeEx: inProcess('VirtualFree', 16),
-        /** BOOL VirtualProtectEx(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD) */
-        VirtualProtectEx: inProcess('VirtualProtect', 20),
-        /** SIZE_T VirtualQueryEx(HANDLE, LPCVOID, PMEMORY_BASIC_INFORMATION, SIZE_T) */
-        VirtualQueryEx: { ...inProcess('VirtualQuery', 16) },
-        /** HLOCAL LocalReAlloc(HLOCAL hMem, SIZE_T uBytes, UINT uFlags) */
+        VirtualFreeEx: signed(
+            'BOOL VirtualFreeEx(HANDLE, LPVOID, SIZE_T, DWORD)',
+            inProcess('VirtualFree', 16)),
+        VirtualProtectEx: signed(
+            'BOOL VirtualProtectEx(HANDLE, LPVOID, SIZE_T, DWORD, '
+                + 'PDWORD)',
+            inProcess('VirtualProtect', 20)),
+        VirtualQueryEx: {
+            sig: 'SIZE_T VirtualQueryEx(HANDLE, LPCVOID, '
+                + 'PMEMORY_BASIC_INFORMATION, SIZE_T)',
+            ...inProcess('VirtualQuery', 16),
+        },
         LocalReAlloc: {
-            returns: 'pointer',
-            argBytes: 12,
-            sizes: [1],
+            sig: 'HLOCAL LocalReAlloc(HLOCAL hMem, SIZE_T uBytes, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([handle, bytes, flags])=>
                 globals.local.reallocate(wholeAddress(handle), bytes >>> 0, flags >>> 0),
@@ -4731,24 +4654,21 @@ export function createHeapFunctions(host){
         LocalUnlock: table.GlobalUnlock,
         LocalSize: table.GlobalSize,
         LocalHandle: table.GlobalHandle,
-        /** UINT LocalFlags(HLOCAL hMem): LMEM_DISCARDABLE in the local spelling. */
+        /** LMEM_DISCARDABLE in the local spelling. */
         LocalFlags: {
-            argBytes: 4,
+            sig: 'UINT LocalFlags(HLOCAL hMem)',
             /** @param {number[]} args */
             handler: ([handle])=>globals.local.flags(wholeAddress(handle)),
         },
 
         /**
-         * SIZE_T GlobalCompact(DWORD dwMinFree), SIZE_T LocalCompact(UINT uMinFree)
-         * and SIZE_T LocalShrink(HLOCAL hMem, UINT cbNewSize)
-         *
          * The 16-bit heap calls, which on Win32 compact the process heap and
          * answer its largest free block -- HeapCompact's answer for it. The
          * allocator coalesces as it frees, so there is nothing to move and
          * the number is only measured.
          */
         GlobalCompact: {
-            argBytes: 4,
+            sig: 'SIZE_T GlobalCompact(DWORD dwMinFree)',
             handler: ()=>table.HeapCompact.handler([processHeap, 0]),
         },
         LocalCompact: {
@@ -4756,7 +4676,7 @@ export function createHeapFunctions(host){
             handler: ()=>table.HeapCompact.handler([processHeap, 0]),
         },
         LocalShrink: {
-            argBytes: 8,
+            sig: 'SIZE_T LocalShrink(HLOCAL hMem, UINT cbNewSize)',
             handler: ()=>table.HeapCompact.handler([processHeap, 0]),
         },
 
@@ -4772,8 +4692,8 @@ export function createHeapFunctions(host){
          * comes last, where memset takes it second.
          */
         RtlMoveMemory: {
-            argBytes: 12,
-            sizes: [2],
+            sig: 'VOID RtlMoveMemory(VOID UNALIGNED *Destination, const VOID UNALIGNED *Source, '
+                + 'SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([destination, source, length])=>{
                 if ((length >>> 0) !== 0)
@@ -4787,7 +4707,7 @@ export function createHeapFunctions(host){
             },
         },
         RtlZeroMemory: {
-            argBytes: 8,
+            sig: 'VOID RtlZeroMemory(VOID UNALIGNED *Destination, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([destination, length])=>{
                 if ((length >>> 0) !== 0)
@@ -4798,7 +4718,7 @@ export function createHeapFunctions(host){
             },
         },
         RtlFillMemory: {
-            argBytes: 12,
+            sig: 'VOID RtlFillMemory(VOID UNALIGNED *Destination, SIZE_T Length, UCHAR Fill)',
             /** @param {number[]} args */
             handler: ([destination, length, fill])=>{
                 if ((length >>> 0) !== 0)

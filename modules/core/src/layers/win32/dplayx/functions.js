@@ -23,6 +23,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { sessionDefinition } from './session.js';
+import { signed } from '../../../system/signature.js';
 
 /** dplay.h: MAKE_HRESULT(1, _FACDP = 0x877, code). */
 const dpError = (/** @type {number} */ code)=>(0x88770000 | code) >>> 0;
@@ -166,9 +167,6 @@ export function createDplayFunctions(host){
     const setOut = host.guest.setPtr;
 
     /**
-     * HRESULT DirectPlayLobbyCreateA(LPGUID lpGUIDDSP, LPDIRECTPLAYLOBBYA *lplpDPL,
-     *                                IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)
-     *
      * The out pointer gets IDirectPlayLobby(A); the later revisions are
      * reached through QueryInterface. lpUnk is for aggregation, which
      * DirectPlay does not support.
@@ -193,27 +191,21 @@ export function createDplayFunctions(host){
         },
     });
 
-    /**
-     * HRESULT DirectPlayEnumerateA(LPDPENUMDPCALLBACKA lpEnumCallback, LPVOID lpContext)
-     *
-     * One callback per installed service provider: there are none.
-     */
+    /** One callback per installed service provider: there are none. */
     const enumerate = {
-        argBytes: 8,
+        sig: 'HRESULT DirectPlayEnumerateA(LPDPENUMDPCALLBACKA lpEnumCallback, LPVOID lpContext)',
         /** @param {number[]} args */
         handler: ([callback])=>(!callback ? DPERR_INVALIDPARAMS : DP_OK),
     };
 
     return {
         /**
-         * HRESULT DirectPlayCreate(LPGUID lpGUIDSP, LPDIRECTPLAY *lplpDP, IUnknown *pUnk)
-         *
          * GUID_NULL makes the object unbound; any other provider is not
          * installed, and the out pointer is left cleared so a caller that
          * checks it rather than the HRESULT sees nothing made.
          */
         DirectPlayCreate: {
-            argBytes: 12,
+            sig: 'HRESULT DirectPlayCreate(LPGUID lpGUIDSP, LPDIRECTPLAY *lplpDP, IUnknown *pUnk)',
             /** @param {number[]} args */
             handler: ([guid, out])=>{
                 if (out)
@@ -238,7 +230,13 @@ export function createDplayFunctions(host){
         DirectPlayEnumerateA: enumerate,
         DirectPlayEnumerateW: enumerate,
         DirectPlayEnumerate: enumerate,
-        DirectPlayLobbyCreateA: lobbyCreate(false),
-        DirectPlayLobbyCreateW: lobbyCreate(true),
+        DirectPlayLobbyCreateA: signed(
+            'HRESULT DirectPlayLobbyCreateA(LPGUID lpGUIDDSP, '
+                + 'LPDIRECTPLAYLOBBYA *lplpDPL, IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)',
+            lobbyCreate(false)),
+        DirectPlayLobbyCreateW: signed(
+            'HRESULT DirectPlayLobbyCreateW(LPGUID lpGUIDDSP, '
+                + 'LPDIRECTPLAYLOBBYA *lplpDPL, IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)',
+            lobbyCreate(true)),
     };
 }

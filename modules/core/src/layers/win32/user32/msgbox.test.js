@@ -11,6 +11,7 @@ import { createWindowFunctions } from './windows.js';
 import { messageBoxButtons, messageBoxDefault } from './msgbox.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 // Above 0xffff: a name pointer below that is an atom or a resource number.
 const TEXT = 0x11000;
@@ -49,7 +50,7 @@ function setup({ unattended, answer, loadString, faultReported, fatal } = {}){
     /** @type {Map<number, any>} */
     const handles = new Map();
     let nextHandle = 4;
-    /** @type {Record<string, { argBytes: number, handler: (args: number[]) => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const fns = /** @type {any} */ (
         /** @type {unknown} */ (createWindowFunctions({
             guest: guestOver(bytes),
@@ -300,7 +301,7 @@ test('MessageBoxIndirect puts up the box its MSGBOXPARAMS describes, strings by 
         assert.equal(await fns.MessageBoxIndirectW.handler([PARAMS]), IDNO);
         assert.equal(asked[1].text, 'Wide text');
         assert.equal(asked[1].title, 'Error', 'no caption is "Error", as for MessageBox');
-        assert.equal(fns.MessageBoxIndirectA.argBytes, 4);
+        assert.equal(argBytesOf(fns.MessageBoxIndirectA), 4);
     });
 
 test('a system-modal box is topmost without the modal frame; MB_TASKMODAL overrides it', async()=>{

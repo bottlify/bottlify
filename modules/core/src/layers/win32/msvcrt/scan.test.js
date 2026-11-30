@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScanFunctions, SCAN_EOF, STANDARD_SCAN } from './scan.js';
 import { fakeMemory } from './harness.test.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
@@ -135,8 +136,8 @@ test('the scanners declare the variadic tail their pointers arrive in', ()=>{
     // The bridge reads exactly argBytes off the stack; declared with the
     // fixed part alone, every conversion is stored through a null pointer.
     const { table } = build();
-    assert.ok(table.sscanf.argBytes >= 8 + 4 * 4);
-    assert.ok(table._snscanf.argBytes >= 12 + 4 * 4);
+    assert.ok(argBytesOf(table.sscanf) >= 8 + 4 * 4);
+    assert.ok(argBytesOf(table._snscanf) >= 12 + 4 * 4);
     assert.equal(table.sscanf.convention, 'cdecl');
 });
 

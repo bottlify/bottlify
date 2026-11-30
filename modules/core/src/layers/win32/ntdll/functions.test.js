@@ -13,6 +13,7 @@ import { UNLOAD_KEY } from '../advapi32/functions.js';
 import { TOKEN_NATIVES } from '../advapi32/tokens.js';
 import { IN_PLACE, externalGrowth, guestOver } from '../common/guest.fixture.js';
 import { testProcessors } from '../kernel.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const PROCESS_HEAP = 0x8;
 
@@ -162,12 +163,12 @@ test('the aliases carry the argument sizes the guest compiled against', ()=>{
     assert.ok(Object.keys(fns).filter(name=>name.startsWith('Nt'))
         .every(name=>fns[`Zw${name.slice(2)}`] !== undefined), 'every Nt has its Zw');
 
-    assert.equal(fns.RtlAllocateHeap.argBytes, 12);
-    assert.equal(fns.RtlFreeHeap.argBytes, 12);
-    assert.equal(fns.RtlReAllocateHeap.argBytes, 16);
-    assert.equal(fns.RtlSizeHeap.argBytes, 12);
-    assert.equal(fns.RtlEnterCriticalSection.argBytes, 4);
-    assert.equal(fns.RtlUnwind.argBytes, 16);
+    assert.equal(argBytesOf(fns.RtlAllocateHeap), 12);
+    assert.equal(argBytesOf(fns.RtlFreeHeap), 12);
+    assert.equal(argBytesOf(fns.RtlReAllocateHeap), 16);
+    assert.equal(argBytesOf(fns.RtlSizeHeap), 12);
+    assert.equal(argBytesOf(fns.RtlEnterCriticalSection), 4);
+    assert.equal(argBytesOf(fns.RtlUnwind), 16);
 });
 
 test('a native call answers a pointer it cannot reach with STATUS_ACCESS_VIOLATION', ()=>{
@@ -297,7 +298,7 @@ test('LdrUnloadDll is FreeLibrary as a status', ()=>{
     /** @type {any} */ (host.kernel32).FreeLibrary = { argBytes: 4,
         handler: (/** @type {number[]} */ [module])=>(freed.push(module), module === 0x10000000 ? 1 : 0) };
     const { LdrUnloadDll } = createNtdllFunctions(host);
-    assert.equal(LdrUnloadDll.argBytes, 4);
+    assert.equal(argBytesOf(LdrUnloadDll), 4);
     assert.equal(LdrUnloadDll.handler([0x10000000]), STATUS.SUCCESS);
     assert.equal(LdrUnloadDll.handler([0x20000000]) >>> 0, STATUS.DLL_NOT_FOUND);
     assert.deepEqual(freed, [0x10000000, 0x20000000]);
@@ -362,7 +363,7 @@ test('RtlCompareMemory counts matching bytes and does not order them', ()=>{
 test('a status translation is exported and reads its argument unsigned', ()=>{
     const fns = createNtdllFunctions(fakeHost());
 
-    assert.equal(fns.RtlNtStatusToDosError.argBytes, 4);
+    assert.equal(argBytesOf(fns.RtlNtStatusToDosError), 4);
     assert.equal(fns.RtlNtStatusToDosError.handler([0xc0000022 | 0]), 5);
 });
 
@@ -403,7 +404,7 @@ test('a kernel32 entry\'s native calls are published under their own names', ()=
         QueueUserAPC: { argBytes: 12, handler: ()=>1, natives: { NtQueueApcThread: native } },
     });
     const fns = createNtdllFunctions(host);
-    assert.equal(fns.NtQueueApcThread.argBytes, 20);
+    assert.equal(argBytesOf(fns.NtQueueApcThread), 20);
     assert.equal(fns.NtQueueApcThread.handler([]), 0, 'the call is kernel32\'s');
     assert.ok(!('QueueUserAPC' in fns), 'the entry itself stays kernel32\'s');
     // Probed as every native call is: a pointer it cannot reach is a status.
@@ -420,7 +421,7 @@ test('RtlWalkHeap is HeapWalk answered as a status, its end STATUS_NO_MORE_ENTRI
     assert.equal(fns.RtlWalkHeap.handler([PROCESS_HEAP, 0x100]) >>> 0, 0x8000001a);
     host.kernel32.HeapWalk.handler = ()=>1;
     assert.equal(fns.RtlWalkHeap.handler([PROCESS_HEAP, 0x100]), 0, 'an entry is success');
-    assert.equal(fns.RtlWalkHeap.argBytes, 8);
+    assert.equal(argBytesOf(fns.RtlWalkHeap), 8);
     assert.equal(fns.RtlNtStatusToDosError.handler([0x8000001a]), 259,
         'and it reads as ERROR_NO_MORE_ITEMS');
 });
@@ -448,7 +449,7 @@ test('RtlImageNtHeader finds the PE headers an image points at, and nothing in a
     assert.equal(fns.RtlImageNtHeader.handler([image]), 0, 'no PE signature');
     assert.equal(fns.RtlImageNtHeader.handler([image + 4]), 0, 'no DOS stub');
     assert.equal(fns.RtlImageNtHeader.handler([0]), 0);
-    assert.equal(fns.RtlImageNtHeader.argBytes, 4);
+    assert.equal(argBytesOf(fns.RtlImageNtHeader), 4);
 });
 
 test('the token calls are advapi32\'s own entries; a shutdown is not implemented', ()=>{
@@ -459,7 +460,7 @@ test('the token calls are advapi32\'s own entries; a shutdown is not implemented
         [TOKEN_NATIVES]: { NtOpenProcessToken: entry },
     }, divergence: api=>diverged.push(api) });
     assert.equal(fns.NtOpenProcessToken, entry, 'one table of tokens, not a second');
-    assert.equal(fns.NtShutdownSystem.argBytes, 4);
+    assert.equal(argBytesOf(fns.NtShutdownSystem), 4);
     assert.equal(fns.NtShutdownSystem.handler([1]), 0xc0000002, 'STATUS_NOT_IMPLEMENTED');
     assert.deepEqual(diverged, ['NtShutdownSystem']);
 });
@@ -491,7 +492,7 @@ test('NtUnloadKey names a hive the native way and unloads it through the registr
         return 0x100;
     };
     const unload = fns.NtUnloadKey;
-    assert.equal(unload.argBytes, 4);
+    assert.equal(argBytesOf(unload), 4);
     assert.equal(unload.handler([attributes('\\REGISTRY\\Machine\\Test')]), 0xc0000121);
     assert.equal(unload.handler([attributes('\\REGISTRY\\User\\.Default')]), 0xc0000121);
     assert.deepEqual(asked, [[0x80000002, 'Test'], [0x80000003, '.Default']]);
@@ -617,7 +618,7 @@ test('ntdll\'s wide conversions and character classes are the runtime\'s own', (
 test('the status an error was made from is the thread\'s to read back', ()=>{
     const host = { ...fakeHost(), teb: ()=>0x400 };
     const fns = createNtdllFunctions(host);
-    assert.equal(fns.RtlGetLastNtStatus.argBytes, 0);
+    assert.equal(argBytesOf(fns.RtlGetLastNtStatus), 0);
     assert.equal(fns.RtlNtStatusToDosError.handler([0xc0000034 | 0]), 2);
     assert.equal(fns.RtlGetLastNtStatus.handler([]) >>> 0, 0xc0000034,
         'kept in TEB.LastStatusValue');
@@ -648,7 +649,7 @@ test('NtOpenKeyEx is NtOpenKey with the open options it knows', async()=>{
         } },
     } } } };
     const fns = createNtdllFunctions(host);
-    assert.equal(fns.NtOpenKeyEx.argBytes, 16);
+    assert.equal(argBytesOf(fns.NtOpenKeyEx), 16);
     assert.equal(fns.NtOpenKeyEx.handler([0x10, 0x20019, 0x30, 0x8]), 0);
     assert.deepEqual(opened, [[0x10, 0x20019, 0x30]]);
     assert.equal(fns.NtOpenKeyEx.handler([0x10, 0x20019, 0x30, 0x1]) >>> 0,

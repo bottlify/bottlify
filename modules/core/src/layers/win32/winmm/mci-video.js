@@ -27,6 +27,7 @@
  *     status <a> mode | ready | length | position
  */
 
+
 /** The MCI errors these devices answer with. */
 export const MCIERR_INVALID_DEVICE_NAME = 263;
 export const MCIERR_UNSUPPORTED_FUNCTION = 274;

@@ -21,6 +21,7 @@ import { Status, fn } from './kit.js';
 import { IDENTITY, MatrixOrderAppend, combine, invert, rotation } from './matrix.js';
 import { BrushTypeSolidColor } from './brush.js';
 import { clonePath } from './path.js';
+import { signed } from '../../../system/signature.js';
 
 /** GpUnit: a pen's width is in any but Display. */
 const UnitDisplay = 1;
@@ -175,439 +176,541 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
     };
 
     const functions = {
-        /** Status GdipCreatePen1(ARGB color, REAL width, GpUnit unit, GpPen **pen) */
-        GdipCreatePen1: fn(16, ([color, width, unit, result])=>
-            makePen({ type: BrushTypeSolidColor, color: color >>> 0 }, kit.real(width), unit >>> 0,
-                result), { floats: { 1: 'f32' } }),
-        /** Status GdipCreatePen2(GpBrush *brush, REAL width, GpUnit unit, GpPen **pen) */
-        GdipCreatePen2: fn(16, ([brush, width, unit, result])=>{
-            const copy = brushes.copy(brush);
-            return copy ? makePen(copy, kit.real(width), unit >>> 0, result) : InvalidParameter;
-        }, { floats: { 1: 'f32' } }),
-        /** Status GdipClonePen(GpPen *pen, GpPen **clone) */
-        GdipClonePen: fn(8, onPen((pen, [result])=>{
-            if (!result)
-            {
-                return InvalidParameter;
-            }
-            kit.add('pen', { ...structuredClone(pen) }, result);
-            return Ok;
-        })),
-        /** Status GdipDeletePen(GpPen *pen) */
-        GdipDeletePen: fn(4, ([at])=>(kit.remove(at, 'pen') ? Ok : InvalidParameter)),
-        /** Status GdipGetPenWidth(GpPen *pen, REAL *width) */
-        GdipGetPenWidth: fn(8, onPen((pen, [at])=>out(at, ()=>guest.setF32(at, pen.width)))),
-        /** Status GdipSetPenWidth(GpPen *pen, REAL width) */
-        GdipSetPenWidth: fn(8, onPen((pen, [width])=>{
-            pen.width = kit.real(width);
-            return Ok;
-        }), { floats: { 1: 'f32' } }),
-        /** Status GdipGetPenUnit(GpPen *pen, GpUnit *unit) */
-        GdipGetPenUnit: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.unit)))),
-        /** Status GdipGetPenColor(GpPen *pen, ARGB *color): a solid pen's alone. */
-        GdipGetPenColor: fn(8, onPen((pen, [at])=>{
-            if (!at || pen.brush.type !== BrushTypeSolidColor)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(at, /** @type {number} */ (pen.brush.color));
-            return Ok;
-        })),
-        /** Status GdipSetPenColor(GpPen *pen, ARGB color): the pen becomes solid. */
-        GdipSetPenColor: fn(8, onPen((pen, [color])=>{
-            pen.brush = { type: BrushTypeSolidColor, color: color >>> 0 };
-            return Ok;
-        })),
-        /** Status GdipGetPenBrushFill(GpPen *pen, GpBrush **brush): a copy of its brush. */
-        GdipGetPenBrushFill: fn(8, onPen((pen, [at])=>out(at, ()=>
-            guest.setPtr(at, brushes.add(structuredClone(pen.brush)))))),
-        /** Status GdipSetPenBrushFill(GpPen *pen, GpBrush *brush): a copy of the brush. */
-        GdipSetPenBrushFill: fn(8, onPen((pen, [brush])=>{
-            const copy = brushes.copy(brush);
-            if (!copy)
-            {
-                return InvalidParameter;
-            }
-            pen.brush = copy;
-            return Ok;
-        })),
-        /** Status GdipGetPenFillType(GpPen *pen, GpPenType *type): its brush's type. */
-        GdipGetPenFillType: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.brush.type)))),
-        /** Status GdipGetPenDashStyle(GpPen *pen, GpDashStyle *style) */
-        GdipGetPenDashStyle: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.dashStyle)))),
-        /** Status GdipSetPenDashStyle(GpPen *pen, GpDashStyle style) */
-        GdipSetPenDashStyle: fn(8, onPen((pen, [style])=>{
-            if ((style >>> 0) > DashStyleCustom)
-            {
-                return InvalidParameter;
-            }
-            pen.dashStyle = style >>> 0;
-            return Ok;
-        })),
-        /** Status GdipGetPenDashCount(GpPen *pen, INT *count) */
-        GdipGetPenDashCount: fn(8, onPen((pen, [at])=>
-            out(at, ()=>guest.set32(at, pen.dashes.length)))),
-        /**
-         * Status GdipGetPenDashArray(GpPen *pen, REAL *dashes, INT count)
-         *
-         * A custom pen's dashes, as many as asked and no more than it has;
-         * another pen has none to hand out but answers for nothing asked.
-         */
-        GdipGetPenDashArray: fn(12, onPen((pen, [at, count])=>{
-            if (!at || (count | 0) < 0 || (count | 0) > pen.dashes.length)
-            {
-                return InvalidParameter;
-            }
-            if ((count | 0) === 0)
-            {
-                return Ok;
-            }
-            if (pen.dashStyle !== DashStyleCustom)
-            {
-                return InvalidParameter;
-            }
-            kit.putF32s(at, pen.dashes.slice(0, count | 0));
-            return Ok;
-        })),
-        /** Status GdipSetPenDashArray(GpPen *pen, const REAL *dashes, INT count): all positive. */
-        GdipSetPenDashArray: fn(12, onPen((pen, [at, count])=>{
-            if (!at || (count | 0) <= 0)
-            {
-                return InvalidParameter;
-            }
-            const dashes = kit.f32s(at, count | 0);
-            if (dashes.some(value=>!(value > 0)))
-            {
-                return InvalidParameter;
-            }
-            pen.dashes = dashes;
-            pen.dashStyle = DashStyleCustom;
-            return Ok;
-        })),
-        /** Status GdipGetPenDashOffset(GpPen *pen, REAL *offset) */
-        GdipGetPenDashOffset: fn(8, onPen((pen, [at])=>
-            out(at, ()=>guest.setF32(at, pen.dashOffset)))),
-        /** Status GdipSetPenDashOffset(GpPen *pen, REAL offset) */
-        GdipSetPenDashOffset: fn(8, onPen((pen, [offset])=>{
-            pen.dashOffset = kit.real(offset);
-            return Ok;
-        }), { floats: { 1: 'f32' } }),
-        /** Status GdipGetPenDashCap197819(GpPen *pen, GpDashCap *cap) */
-        GdipGetPenDashCap197819: fn(8, onPen((pen, [at])=>
-            out(at, ()=>guest.set32(at, pen.dashCap)))),
-        /** Status GdipSetPenDashCap197819(GpPen *pen, GpDashCap cap) */
-        GdipSetPenDashCap197819: fn(8, onPen((pen, [cap])=>{
-            pen.dashCap = cap >>> 0;
-            return Ok;
-        })),
-        /** Status GdipGetPenStartCap(GpPen *pen, GpLineCap *cap) */
-        GdipGetPenStartCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.startCap)))),
-        /** Status GdipSetPenStartCap(GpPen *pen, GpLineCap cap) */
-        GdipSetPenStartCap: fn(8, onPen((pen, [cap])=>{
-            pen.startCap = cap >>> 0;
-            pen.customStart = null;
-            return Ok;
-        })),
-        /** Status GdipGetPenEndCap(GpPen *pen, GpLineCap *cap) */
-        GdipGetPenEndCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.endCap)))),
-        /** Status GdipSetPenEndCap(GpPen *pen, GpLineCap cap) */
-        GdipSetPenEndCap: fn(8, onPen((pen, [cap])=>{
-            pen.endCap = cap >>> 0;
-            pen.customEnd = null;
-            return Ok;
-        })),
-        /**
-         * Status GdipSetPenLineCap197819(GpPen *pen, GpLineCap start, GpLineCap end,
-         *     GpDashCap dash)
-         */
-        GdipSetPenLineCap197819: fn(16, onPen((pen, [start, end, dash])=>{
-            [pen.startCap, pen.endCap, pen.dashCap] = [start >>> 0, end >>> 0, dash >>> 0];
-            pen.customStart = null;
-            pen.customEnd = null;
-            return Ok;
-        })),
-        /** Status GdipGetPenLineJoin(GpPen *pen, GpLineJoin *join) */
-        GdipGetPenLineJoin: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.join)))),
-        /** Status GdipSetPenLineJoin(GpPen *pen, GpLineJoin join) */
-        GdipSetPenLineJoin: fn(8, onPen((pen, [join])=>{
-            pen.join = join >>> 0;
-            return Ok;
-        })),
-        /** Status GdipGetPenMiterLimit(GpPen *pen, REAL *limit) */
-        GdipGetPenMiterLimit: fn(8, onPen((pen, [at])=>
-            out(at, ()=>guest.setF32(at, pen.miterLimit)))),
-        /** Status GdipSetPenMiterLimit(GpPen *pen, REAL limit) */
-        GdipSetPenMiterLimit: fn(8, onPen((pen, [limit])=>{
-            pen.miterLimit = kit.real(limit);
-            return Ok;
-        }), { floats: { 1: 'f32' } }),
-        /** Status GdipGetPenMode(GpPen *pen, GpPenAlignment *mode) */
-        GdipGetPenMode: fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.alignment)))),
-        /** Status GdipSetPenMode(GpPen *pen, GpPenAlignment mode) */
-        GdipSetPenMode: fn(8, onPen((pen, [mode])=>{
-            pen.alignment = mode >>> 0;
-            return Ok;
-        })),
-        /** Status GdipGetPenCompoundCount(GpPen *pen, INT *count) */
-        GdipGetPenCompoundCount: fn(8, onPen((pen, [at])=>
-            out(at, ()=>guest.set32(at, pen.compound.length)))),
-        /** Status GdipGetPenCompoundArray(GpPen *pen, REAL *values, INT count) */
-        GdipGetPenCompoundArray: fn(12, onPen((pen, [at, count])=>{
-            if (!at || (count | 0) > pen.compound.length)
-            {
-                return InvalidParameter;
-            }
-            if ((count | 0) > 0)
-            {
-                kit.putF32s(at, pen.compound.slice(0, count | 0));
-            }
-            else if ((count | 0) < 0)
-            {
-                kit.putF32s(at, pen.compound);
-            }
-            return Ok;
-        })),
-        /**
-         * Status GdipSetPenCompoundArray(GpPen *pen, const REAL *values, INT count)
-         *
-         * Pairs of edges across the pen's width, from 0 to 1, each no less
-         * than the one before.
-         */
-        GdipSetPenCompoundArray: fn(12, onPen((pen, [at, count])=>{
-            if (!at || (count | 0) < 2 || (count | 0) % 2 !== 0)
-            {
-                return InvalidParameter;
-            }
-            const values = kit.f32s(at, count | 0);
-            if (values.some((value, i)=>value < 0 || value > 1 || (i > 0 && value < values[i - 1])))
-            {
-                return InvalidParameter;
-            }
-            pen.compound = values;
-            return Ok;
-        })),
-        /** Status GdipGetPenTransform(GpPen *pen, GpMatrix *matrix) */
-        GdipGetPenTransform: fn(8, onPen((pen, [matrix])=>
-            (matrices.set(matrix, pen.transform) ? Ok : InvalidParameter))),
-        /** Status GdipSetPenTransform(GpPen *pen, GpMatrix *matrix): one with an inverse. */
-        GdipSetPenTransform: fn(8, onPen((pen, [matrix])=>{
-            const m = matrices.elements(matrix);
-            if (!m || !invert(m))
-            {
-                return InvalidParameter;
-            }
-            pen.transform = [...m];
-            return Ok;
-        })),
-        /** Status GdipResetPenTransform(GpPen *pen) */
-        GdipResetPenTransform: fn(4, onPen(pen=>{
-            pen.transform = [...IDENTITY];
-            return Ok;
-        })),
-        /**
-         * Status GdipMultiplyPenTransform(GpPen *pen, const GpMatrix *matrix, GpMatrixOrder order)
-         */
-        GdipMultiplyPenTransform: fn(12, onPen((pen, [matrix, order])=>{
-            if (!matrix)
-            {
-                return Ok;
-            }
-            const m = matrices.elements(matrix);
-            return m ? applyTransform(pen, m, order) : InvalidParameter;
-        })),
-        /** Status GdipTranslatePenTransform(GpPen *pen, REAL dx, REAL dy, GpMatrixOrder order) */
-        GdipTranslatePenTransform: fn(16, onPen((pen, [dx, dy, order])=>
-            applyTransform(pen, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order)),
-        { floats: { 1: 'f32', 2: 'f32' } }),
-        /** Status GdipScalePenTransform(GpPen *pen, REAL sx, REAL sy, GpMatrixOrder order) */
-        GdipScalePenTransform: fn(16, onPen((pen, [sx, sy, order])=>
-            applyTransform(pen, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order)),
-        { floats: { 1: 'f32', 2: 'f32' } }),
-        /** Status GdipRotatePenTransform(GpPen *pen, REAL angle, GpMatrixOrder order) */
-        GdipRotatePenTransform: fn(12, onPen((pen, [angle, order])=>
-            applyTransform(pen, rotation(kit.real(angle)), order)), { floats: { 1: 'f32' } }),
-        /** Status GdipGetPenCustomStartCap(GpPen *pen, GpCustomLineCap **cap): a copy, or none. */
-        GdipGetPenCustomStartCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.setPtr(at,
-            pen.customStart ? kit.add('cap', copyCap(pen.customStart)) : 0)))),
-        /** Status GdipGetPenCustomEndCap(GpPen *pen, GpCustomLineCap **cap) */
-        GdipGetPenCustomEndCap: fn(8, onPen((pen, [at])=>out(at, ()=>guest.setPtr(at,
-            pen.customEnd ? kit.add('cap', copyCap(pen.customEnd)) : 0)))),
-        /** Status GdipSetPenCustomStartCap(GpPen *pen, GpCustomLineCap *cap) */
-        GdipSetPenCustomStartCap: fn(8, onPen((pen, [at])=>{
-            const cap = getCap(at);
-            if (!cap)
-            {
-                return InvalidParameter;
-            }
-            pen.customStart = copyCap(cap);
-            pen.startCap = LineCapCustom;
-            return Ok;
-        })),
-        /** Status GdipSetPenCustomEndCap(GpPen *pen, GpCustomLineCap *cap) */
-        GdipSetPenCustomEndCap: fn(8, onPen((pen, [at])=>{
-            const cap = getCap(at);
-            if (!cap)
-            {
-                return InvalidParameter;
-            }
-            pen.customEnd = copyCap(cap);
-            pen.endCap = LineCapCustom;
-            return Ok;
-        })),
-
-        /**
-         * Status GdipCreateCustomLineCap(GpPath *fillPath, GpPath *strokePath, GpLineCap baseCap,
-         *   REAL baseInset, GpCustomLineCap **cap)
-         *
-         * A stroke path, when there is one, is the cap and the fill path is
-         * not used.
-         */
-        GdipCreateCustomLineCap: { floats: { 3: 'f32' },
-            ...fn(20, ([fillAt, strokeAt, base, inset, result])=>{
-                const fill = !fillAt ? null : paths.get(fillAt);
-                const stroke = !strokeAt ? null : paths.get(strokeAt);
-                if (!result || (!fill && !stroke) || fill === undefined
-                || stroke === undefined)
-                {
-                    return InvalidParameter;
-                }
-                kit.add('cap', /** @type {Cap} */ ({ type: CustomLineCapTypeDefault,
-                    fill: stroke ? null : fill && clonePath(fill),
-                    stroke: stroke && clonePath(stroke),
-                    base: BASE_CAPS.has(base >>> 0) ? base >>> 0 : LineCapFlat,
-                    inset: kit.real(inset),
-                    startCap: LineCapFlat, endCap: LineCapFlat, join: LineJoinMiter, scale: 1 }),
-                result);
-                return Ok;
-            }) },
-        /** Status GdipCloneCustomLineCap(GpCustomLineCap *cap, GpCustomLineCap **clone) */
-        GdipCloneCustomLineCap: fn(8, onCap((cap, [result])=>out(result, ()=>
-            kit.add('cap', copyCap(cap), result)))),
-        /** Status GdipDeleteCustomLineCap(GpCustomLineCap *cap) */
-        GdipDeleteCustomLineCap: fn(4, ([at])=>(kit.remove(at, 'cap') ? Ok : InvalidParameter)),
-        /** Status GdipGetCustomLineCapType(GpCustomLineCap *cap, CustomLineCapType *type) */
-        GdipGetCustomLineCapType: fn(8, onCap((cap, [at])=>out(at, ()=>guest.set32(at, cap.type)))),
-        /** Status GdipGetCustomLineCapBaseCap(GpCustomLineCap *cap, GpLineCap *base) */
-        GdipGetCustomLineCapBaseCap: fn(8, onCap((cap, [at])=>
-            out(at, ()=>guest.set32(at, cap.base)))),
-        /**
-         * Status GdipSetCustomLineCapBaseCap(GpCustomLineCap *cap, GpLineCap base): a plain cap.
-         */
-        GdipSetCustomLineCapBaseCap: fn(8, onCap((cap, [base])=>{
-            if (!BASE_CAPS.has(base >>> 0))
-            {
-                return InvalidParameter;
-            }
-            cap.base = base >>> 0;
-            return Ok;
-        })),
-        /** Status GdipGetCustomLineCapBaseInset(GpCustomLineCap *cap, REAL *inset) */
-        GdipGetCustomLineCapBaseInset: fn(8, onCap((cap, [at])=>
-            out(at, ()=>guest.setF32(at, cap.inset)))),
-        /** Status GdipSetCustomLineCapBaseInset(GpCustomLineCap *cap, REAL inset) */
-        GdipSetCustomLineCapBaseInset: fn(8, onCap((cap, [inset])=>{
-            cap.inset = kit.real(inset);
-            return Ok;
-        }), { floats: { 1: 'f32' } }),
-        /** Status GdipGetCustomLineCapStrokeJoin(GpCustomLineCap *cap, GpLineJoin *join) */
-        GdipGetCustomLineCapStrokeJoin: fn(8, onCap((cap, [at])=>
-            out(at, ()=>guest.set32(at, cap.join)))),
-        /** Status GdipSetCustomLineCapStrokeJoin(GpCustomLineCap *cap, GpLineJoin join) */
-        GdipSetCustomLineCapStrokeJoin: fn(8, onCap((cap, [join])=>{
-            if ((join >>> 0) > LineJoinMiterClipped)
-            {
-                return InvalidParameter;
-            }
-            cap.join = join >>> 0;
-            return Ok;
-        })),
-        /**
-         * Status GdipGetCustomLineCapStrokeCaps(GpCustomLineCap*, GpLineCap *start, GpLineCap *end)
-         */
-        GdipGetCustomLineCapStrokeCaps: fn(12, onCap((cap, [start, end])=>{
-            if (!start || !end)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(start, cap.startCap);
-            guest.set32(end, cap.endCap);
-            return Ok;
-        })),
-        /**
-         * Status GdipSetCustomLineCapStrokeCaps(GpCustomLineCap*, GpLineCap start, GpLineCap end)
-         */
-        GdipSetCustomLineCapStrokeCaps: fn(12, onCap((cap, [start, end])=>{
-            if (!BASE_CAPS.has(start >>> 0) || !BASE_CAPS.has(end >>> 0))
-            {
-                return InvalidParameter;
-            }
-            [cap.startCap, cap.endCap] = [start >>> 0, end >>> 0];
-            return Ok;
-        })),
-        /** Status GdipGetCustomLineCapWidthScale(GpCustomLineCap *cap, REAL *scale) */
-        GdipGetCustomLineCapWidthScale: fn(8, onCap((cap, [at])=>
-            out(at, ()=>guest.setF32(at, cap.scale)))),
-        /** Status GdipSetCustomLineCapWidthScale(GpCustomLineCap *cap, REAL scale) */
-        GdipSetCustomLineCapWidthScale: fn(8, onCap((cap, [scale])=>{
-            cap.scale = kit.real(scale);
-            return Ok;
-        }), { floats: { 1: 'f32' } }),
-
-        /**
-         * Status GdipCreateAdjustableArrowCap(REAL height, REAL width, BOOL isFilled,
-         *     GpAdjustableArrowCap **cap)
-         */
-        GdipCreateAdjustableArrowCap: { floats: { 0: 'f32', 1: 'f32' },
-            ...fn(16, ([height, width, filled, result])=>{
+        GdipCreatePen1: signed(
+            'Status GdipCreatePen1(ARGB color, REAL width, GpUnit unit, '
+                + 'GpPen **pen)',
+            fn(16, ([color, width, unit, result])=>
+                makePen({ type: BrushTypeSolidColor, color: color >>> 0 }, kit.real(width),
+                    unit >>> 0,
+                    result), { floats: { 1: 'f32' } })),
+        GdipCreatePen2: signed(
+            'Status GdipCreatePen2(GpBrush *brush, REAL width, '
+                + 'GpUnit unit, GpPen **pen)',
+            fn(16, ([brush, width, unit, result])=>{
+                const copy = brushes.copy(brush);
+                return copy ? makePen(copy, kit.real(width), unit >>> 0, result) : InvalidParameter;
+            }, { floats: { 1: 'f32' } })),
+        GdipClonePen: signed(
+            'Status GdipClonePen(GpPen *pen, GpPen **clone)',
+            fn(8, onPen((pen, [result])=>{
                 if (!result)
                 {
                     return InvalidParameter;
                 }
-                /** @type {Cap} */
-                const cap = { type: CustomLineCapTypeAdjustableArrow, fill: null, stroke: null,
-                    base: LineCapTriangle, inset: 0, startCap: LineCapFlat, endCap: LineCapFlat,
-                    join: LineJoinMiter, scale: 1, height: kit.real(height), width: kit.real(width),
-                    middle: 0, filled: filled !== 0 };
-                shapeArrow(cap);
-                kit.add('cap', cap, result);
+                kit.add('pen', { ...structuredClone(pen) }, result);
                 return Ok;
-            }) },
-        /** Status GdipGetAdjustableArrowCapHeight(GpAdjustableArrowCap *cap, REAL *height) */
-        GdipGetAdjustableArrowCapHeight: fn(8, onCap((cap, [at])=>out(at, ()=>
-            guest.setF32(at, /** @type {number} */ (cap.height))), true)),
-        /** Status GdipSetAdjustableArrowCapHeight(GpAdjustableArrowCap *cap, REAL height) */
-        GdipSetAdjustableArrowCapHeight: fn(8, onCap((cap, [height])=>{
-            cap.height = kit.real(height);
-            shapeArrow(cap);
+            }))),
+        GdipDeletePen: signed(
+            'Status GdipDeletePen(GpPen *pen)',
+            fn(4, ([at])=>(kit.remove(at, 'pen') ? Ok : InvalidParameter))),
+        GdipGetPenWidth: signed(
+            'Status GdipGetPenWidth(GpPen *pen, REAL *width)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.setF32(at, pen.width))))),
+        GdipSetPenWidth: signed(
+            'Status GdipSetPenWidth(GpPen *pen, REAL width)',
+            fn(8, onPen((pen, [width])=>{
+                pen.width = kit.real(width);
+                return Ok;
+            }), { floats: { 1: 'f32' } })),
+        GdipGetPenUnit: signed(
+            'Status GdipGetPenUnit(GpPen *pen, GpUnit *unit)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.unit))))),
+        /** A solid pen's alone. */
+        GdipGetPenColor: signed(
+            'Status GdipGetPenColor(GpPen *pen, ARGB *color)',
+            fn(8, onPen((pen, [at])=>{
+                if (!at || pen.brush.type !== BrushTypeSolidColor)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(at, /** @type {number} */ (pen.brush.color));
+                return Ok;
+            }))),
+        /** The pen becomes solid. */
+        GdipSetPenColor: signed(
+            'Status GdipSetPenColor(GpPen *pen, ARGB color)',
+            fn(8, onPen((pen, [color])=>{
+                pen.brush = { type: BrushTypeSolidColor, color: color >>> 0 };
+                return Ok;
+            }))),
+        /** A copy of its brush. */
+        GdipGetPenBrushFill: signed(
+            'Status GdipGetPenBrushFill(GpPen *pen, GpBrush **brush)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>
+                guest.setPtr(at, brushes.add(structuredClone(pen.brush))))))),
+        /** A copy of the brush. */
+        GdipSetPenBrushFill: signed(
+            'Status GdipSetPenBrushFill(GpPen *pen, GpBrush *brush)',
+            fn(8, onPen((pen, [brush])=>{
+                const copy = brushes.copy(brush);
+                if (!copy)
+                {
+                    return InvalidParameter;
+                }
+                pen.brush = copy;
+                return Ok;
+            }))),
+        /** Its brush's type. */
+        GdipGetPenFillType: signed(
+            'Status GdipGetPenFillType(GpPen *pen, GpPenType *type)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.brush.type))))),
+        GdipGetPenDashStyle: signed(
+            'Status GdipGetPenDashStyle(GpPen *pen, '
+                + 'GpDashStyle *style)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.dashStyle))))),
+        GdipSetPenDashStyle: signed(
+            'Status GdipSetPenDashStyle(GpPen *pen, '
+                + 'GpDashStyle style)',
+            fn(8, onPen((pen, [style])=>{
+                if ((style >>> 0) > DashStyleCustom)
+                {
+                    return InvalidParameter;
+                }
+                pen.dashStyle = style >>> 0;
+                return Ok;
+            }))),
+        GdipGetPenDashCount: signed(
+            'Status GdipGetPenDashCount(GpPen *pen, INT *count)',
+            fn(8, onPen((pen, [at])=>
+                out(at, ()=>guest.set32(at, pen.dashes.length))))),
+        /**
+         * A custom pen's dashes, as many as asked and no more than it has;
+         * another pen has none to hand out but answers for nothing asked.
+         */
+        GdipGetPenDashArray: signed(
+            'Status GdipGetPenDashArray(GpPen *pen, REAL *dashes, '
+                + 'INT count)',
+            fn(12, onPen((pen, [at, count])=>{
+                if (!at || (count | 0) < 0 || (count | 0) > pen.dashes.length)
+                {
+                    return InvalidParameter;
+                }
+                if ((count | 0) === 0)
+                {
+                    return Ok;
+                }
+                if (pen.dashStyle !== DashStyleCustom)
+                {
+                    return InvalidParameter;
+                }
+                kit.putF32s(at, pen.dashes.slice(0, count | 0));
+                return Ok;
+            }))),
+        /** All positive. */
+        GdipSetPenDashArray: signed(
+            'Status GdipSetPenDashArray(GpPen *pen, '
+                + 'const REAL *dashes, INT count)',
+            fn(12, onPen((pen, [at, count])=>{
+                if (!at || (count | 0) <= 0)
+                {
+                    return InvalidParameter;
+                }
+                const dashes = kit.f32s(at, count | 0);
+                if (dashes.some(value=>!(value > 0)))
+                {
+                    return InvalidParameter;
+                }
+                pen.dashes = dashes;
+                pen.dashStyle = DashStyleCustom;
+                return Ok;
+            }))),
+        GdipGetPenDashOffset: signed(
+            'Status GdipGetPenDashOffset(GpPen *pen, REAL *offset)',
+            fn(8, onPen((pen, [at])=>
+                out(at, ()=>guest.setF32(at, pen.dashOffset))))),
+        GdipSetPenDashOffset: signed(
+            'Status GdipSetPenDashOffset(GpPen *pen, REAL offset)',
+            fn(8, onPen((pen, [offset])=>{
+                pen.dashOffset = kit.real(offset);
+                return Ok;
+            }), { floats: { 1: 'f32' } })),
+        GdipGetPenDashCap197819: signed(
+            'Status GdipGetPenDashCap197819(GpPen *pen, '
+                + 'GpDashCap *cap)',
+            fn(8, onPen((pen, [at])=>
+                out(at, ()=>guest.set32(at, pen.dashCap))))),
+        GdipSetPenDashCap197819: signed(
+            'Status GdipSetPenDashCap197819(GpPen *pen, '
+                + 'GpDashCap cap)',
+            fn(8, onPen((pen, [cap])=>{
+                pen.dashCap = cap >>> 0;
+                return Ok;
+            }))),
+        GdipGetPenStartCap: signed(
+            'Status GdipGetPenStartCap(GpPen *pen, GpLineCap *cap)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.startCap))))),
+        GdipSetPenStartCap: signed(
+            'Status GdipSetPenStartCap(GpPen *pen, GpLineCap cap)',
+            fn(8, onPen((pen, [cap])=>{
+                pen.startCap = cap >>> 0;
+                pen.customStart = null;
+                return Ok;
+            }))),
+        GdipGetPenEndCap: signed(
+            'Status GdipGetPenEndCap(GpPen *pen, GpLineCap *cap)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.endCap))))),
+        GdipSetPenEndCap: signed(
+            'Status GdipSetPenEndCap(GpPen *pen, GpLineCap cap)',
+            fn(8, onPen((pen, [cap])=>{
+                pen.endCap = cap >>> 0;
+                pen.customEnd = null;
+                return Ok;
+            }))),
+        GdipSetPenLineCap197819: signed(
+            'Status GdipSetPenLineCap197819(GpPen *pen, '
+                + 'GpLineCap start, GpLineCap end, GpDashCap dash)',
+            fn(16, onPen((pen, [start, end, dash])=>{
+                [pen.startCap, pen.endCap, pen.dashCap] = [start >>> 0, end >>> 0, dash >>> 0];
+                pen.customStart = null;
+                pen.customEnd = null;
+                return Ok;
+            }))),
+        GdipGetPenLineJoin: signed(
+            'Status GdipGetPenLineJoin(GpPen *pen, GpLineJoin *join)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.join))))),
+        GdipSetPenLineJoin: signed(
+            'Status GdipSetPenLineJoin(GpPen *pen, GpLineJoin join)',
+            fn(8, onPen((pen, [join])=>{
+                pen.join = join >>> 0;
+                return Ok;
+            }))),
+        GdipGetPenMiterLimit: signed(
+            'Status GdipGetPenMiterLimit(GpPen *pen, REAL *limit)',
+            fn(8, onPen((pen, [at])=>
+                out(at, ()=>guest.setF32(at, pen.miterLimit))))),
+        GdipSetPenMiterLimit: signed(
+            'Status GdipSetPenMiterLimit(GpPen *pen, REAL limit)',
+            fn(8, onPen((pen, [limit])=>{
+                pen.miterLimit = kit.real(limit);
+                return Ok;
+            }), { floats: { 1: 'f32' } })),
+        GdipGetPenMode: signed(
+            'Status GdipGetPenMode(GpPen *pen, GpPenAlignment *mode)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.set32(at, pen.alignment))))),
+        GdipSetPenMode: signed(
+            'Status GdipSetPenMode(GpPen *pen, GpPenAlignment mode)',
+            fn(8, onPen((pen, [mode])=>{
+                pen.alignment = mode >>> 0;
+                return Ok;
+            }))),
+        GdipGetPenCompoundCount: signed(
+            'Status GdipGetPenCompoundCount(GpPen *pen, '
+                + 'INT *count)',
+            fn(8, onPen((pen, [at])=>
+                out(at, ()=>guest.set32(at, pen.compound.length))))),
+        GdipGetPenCompoundArray: signed(
+            'Status GdipGetPenCompoundArray(GpPen *pen, '
+                + 'REAL *values, INT count)',
+            fn(12, onPen((pen, [at, count])=>{
+                if (!at || (count | 0) > pen.compound.length)
+                {
+                    return InvalidParameter;
+                }
+                if ((count | 0) > 0)
+                {
+                    kit.putF32s(at, pen.compound.slice(0, count | 0));
+                }
+                else if ((count | 0) < 0)
+                {
+                    kit.putF32s(at, pen.compound);
+                }
+                return Ok;
+            }))),
+        /**
+         * Pairs of edges across the pen's width, from 0 to 1, each no less
+         * than the one before.
+         */
+        GdipSetPenCompoundArray: signed(
+            'Status GdipSetPenCompoundArray(GpPen *pen, '
+                + 'const REAL *values, INT count)',
+            fn(12, onPen((pen, [at, count])=>{
+                if (!at || (count | 0) < 2 || (count | 0) % 2 !== 0)
+                {
+                    return InvalidParameter;
+                }
+                const values = kit.f32s(at, count | 0);
+                if (values.some((value,
+                    i)=>value < 0 || value > 1 || (i > 0 && value < values[i - 1])))
+                {
+                    return InvalidParameter;
+                }
+                pen.compound = values;
+                return Ok;
+            }))),
+        GdipGetPenTransform: signed(
+            'Status GdipGetPenTransform(GpPen *pen, GpMatrix *matrix)',
+            fn(8, onPen((pen, [matrix])=>
+                (matrices.set(matrix, pen.transform) ? Ok : InvalidParameter)))),
+        /** One with an inverse. */
+        GdipSetPenTransform: signed(
+            'Status GdipSetPenTransform(GpPen *pen, GpMatrix *matrix)',
+            fn(8, onPen((pen, [matrix])=>{
+                const m = matrices.elements(matrix);
+                if (!m || !invert(m))
+                {
+                    return InvalidParameter;
+                }
+                pen.transform = [...m];
+                return Ok;
+            }))),
+        GdipResetPenTransform: signed(
+            'Status GdipResetPenTransform(GpPen *pen)',
+            fn(4, onPen(pen=>{
+                pen.transform = [...IDENTITY];
+                return Ok;
+            }))),
+        GdipMultiplyPenTransform: signed(
+            'Status GdipMultiplyPenTransform(GpPen *pen, '
+                + 'const GpMatrix *matrix, GpMatrixOrder order)',
+            fn(12, onPen((pen, [matrix, order])=>{
+                if (!matrix)
+                {
+                    return Ok;
+                }
+                const m = matrices.elements(matrix);
+                return m ? applyTransform(pen, m, order) : InvalidParameter;
+            }))),
+        GdipTranslatePenTransform: signed(
+            'Status GdipTranslatePenTransform(GpPen *pen, '
+                + 'REAL dx, REAL dy, GpMatrixOrder order)',
+            fn(16, onPen((pen, [dx, dy, order])=>
+                applyTransform(pen, [1, 0, 0, 1, kit.real(dx), kit.real(dy)], order)),
+            { floats: { 1: 'f32', 2: 'f32' } })),
+        GdipScalePenTransform: signed(
+            'Status GdipScalePenTransform(GpPen *pen, REAL sx, '
+                + 'REAL sy, GpMatrixOrder order)',
+            fn(16, onPen((pen, [sx, sy, order])=>
+                applyTransform(pen, [kit.real(sx), 0, 0, kit.real(sy), 0, 0], order)),
+            { floats: { 1: 'f32', 2: 'f32' } })),
+        GdipRotatePenTransform: signed(
+            'Status GdipRotatePenTransform(GpPen *pen, '
+                + 'REAL angle, GpMatrixOrder order)',
+            fn(12, onPen((pen, [angle, order])=>
+                applyTransform(pen, rotation(kit.real(angle)), order)), { floats: { 1: 'f32' } })),
+        /** A copy, or none. */
+        GdipGetPenCustomStartCap: signed(
+            'Status GdipGetPenCustomStartCap(GpPen *pen, '
+                + 'GpCustomLineCap **cap)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.setPtr(at,
+                pen.customStart ? kit.add('cap', copyCap(pen.customStart)) : 0))))),
+        GdipGetPenCustomEndCap: signed(
+            'Status GdipGetPenCustomEndCap(GpPen *pen, '
+                + 'GpCustomLineCap **cap)',
+            fn(8, onPen((pen, [at])=>out(at, ()=>guest.setPtr(at,
+                pen.customEnd ? kit.add('cap', copyCap(pen.customEnd)) : 0))))),
+        GdipSetPenCustomStartCap: signed(
+            'Status GdipSetPenCustomStartCap(GpPen *pen, '
+                + 'GpCustomLineCap *cap)',
+            fn(8, onPen((pen, [at])=>{
+                const cap = getCap(at);
+                if (!cap)
+                {
+                    return InvalidParameter;
+                }
+                pen.customStart = copyCap(cap);
+                pen.startCap = LineCapCustom;
+                return Ok;
+            }))),
+        GdipSetPenCustomEndCap: signed(
+            'Status GdipSetPenCustomEndCap(GpPen *pen, '
+                + 'GpCustomLineCap *cap)',
+            fn(8, onPen((pen, [at])=>{
+                const cap = getCap(at);
+                if (!cap)
+                {
+                    return InvalidParameter;
+                }
+                pen.customEnd = copyCap(cap);
+                pen.endCap = LineCapCustom;
+                return Ok;
+            }))),
+
+        /**
+         * A stroke path, when there is one, is the cap and the fill path is
+         * not used.
+         */
+        GdipCreateCustomLineCap: { sig: 'Status GdipCreateCustomLineCap(GpPath *fillPath, '
+                                       + 'GpPath *strokePath, GpLineCap baseCap, REAL baseInset, '
+                                       + 'GpCustomLineCap **cap)',
+        ...fn(20, ([fillAt, strokeAt, base, inset, result])=>{
+            const fill = !fillAt ? null : paths.get(fillAt);
+            const stroke = !strokeAt ? null : paths.get(strokeAt);
+            if (!result || (!fill && !stroke) || fill === undefined
+                || stroke === undefined)
+            {
+                return InvalidParameter;
+            }
+            kit.add('cap', /** @type {Cap} */ ({ type: CustomLineCapTypeDefault,
+                fill: stroke ? null : fill && clonePath(fill),
+                stroke: stroke && clonePath(stroke),
+                base: BASE_CAPS.has(base >>> 0) ? base >>> 0 : LineCapFlat,
+                inset: kit.real(inset),
+                startCap: LineCapFlat, endCap: LineCapFlat, join: LineJoinMiter, scale: 1 }),
+            result);
             return Ok;
-        }, true), { floats: { 1: 'f32' } }),
-        /** Status GdipGetAdjustableArrowCapWidth(GpAdjustableArrowCap *cap, REAL *width) */
-        GdipGetAdjustableArrowCapWidth: fn(8, onCap((cap, [at])=>out(at, ()=>
-            guest.setF32(at, /** @type {number} */ (cap.width))), true)),
-        /** Status GdipSetAdjustableArrowCapWidth(GpAdjustableArrowCap *cap, REAL width) */
-        GdipSetAdjustableArrowCapWidth: fn(8, onCap((cap, [width])=>{
-            cap.width = kit.real(width);
+        }) },
+        GdipCloneCustomLineCap: signed(
+            'Status GdipCloneCustomLineCap(GpCustomLineCap *cap, '
+                + 'GpCustomLineCap **clone)',
+            fn(8, onCap((cap, [result])=>out(result, ()=>
+                kit.add('cap', copyCap(cap), result))))),
+        GdipDeleteCustomLineCap: signed(
+            'Status GdipDeleteCustomLineCap(GpCustomLineCap *cap)',
+            fn(4, ([at])=>(kit.remove(at, 'cap') ? Ok : InvalidParameter))),
+        GdipGetCustomLineCapType: signed(
+            'Status GdipGetCustomLineCapType(GpCustomLineCap *cap, '
+                + 'CustomLineCapType *type)',
+            fn(8, onCap((cap, [at])=>out(at, ()=>guest.set32(at, cap.type))))),
+        GdipGetCustomLineCapBaseCap: signed(
+            'Status GdipGetCustomLineCapBaseCap(GpCustomLineCap *cap, '
+                + 'GpLineCap *base)',
+            fn(8, onCap((cap, [at])=>
+                out(at, ()=>guest.set32(at, cap.base))))),
+        /** A plain cap. */
+        GdipSetCustomLineCapBaseCap: signed(
+            'Status GdipSetCustomLineCapBaseCap(GpCustomLineCap *cap, '
+                + 'GpLineCap base)',
+            fn(8, onCap((cap, [base])=>{
+                if (!BASE_CAPS.has(base >>> 0))
+                {
+                    return InvalidParameter;
+                }
+                cap.base = base >>> 0;
+                return Ok;
+            }))),
+        GdipGetCustomLineCapBaseInset: signed(
+            'Status GdipGetCustomLineCapBaseInset(GpCustomLineCap *cap, '
+                + 'REAL *inset)',
+            fn(8, onCap((cap, [at])=>
+                out(at, ()=>guest.setF32(at, cap.inset))))),
+        GdipSetCustomLineCapBaseInset: signed(
+            'Status GdipSetCustomLineCapBaseInset(GpCustomLineCap *cap, '
+                + 'REAL inset)',
+            fn(8, onCap((cap, [inset])=>{
+                cap.inset = kit.real(inset);
+                return Ok;
+            }), { floats: { 1: 'f32' } })),
+        GdipGetCustomLineCapStrokeJoin: signed(
+            'Status GdipGetCustomLineCapStrokeJoin(GpCustomLineCap *cap, '
+                + 'GpLineJoin *join)',
+            fn(8, onCap((cap, [at])=>
+                out(at, ()=>guest.set32(at, cap.join))))),
+        GdipSetCustomLineCapStrokeJoin: signed(
+            'Status GdipSetCustomLineCapStrokeJoin(GpCustomLineCap *cap, '
+                + 'GpLineJoin join)',
+            fn(8, onCap((cap, [join])=>{
+                if ((join >>> 0) > LineJoinMiterClipped)
+                {
+                    return InvalidParameter;
+                }
+                cap.join = join >>> 0;
+                return Ok;
+            }))),
+        GdipGetCustomLineCapStrokeCaps: signed(
+            'Status GdipGetCustomLineCapStrokeCaps(GpCustomLineCap*, '
+                + 'GpLineCap *start, GpLineCap *end)',
+            fn(12, onCap((cap, [start, end])=>{
+                if (!start || !end)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(start, cap.startCap);
+                guest.set32(end, cap.endCap);
+                return Ok;
+            }))),
+        GdipSetCustomLineCapStrokeCaps: signed(
+            'Status GdipSetCustomLineCapStrokeCaps(GpCustomLineCap*, '
+                + 'GpLineCap start, GpLineCap end)',
+            fn(12, onCap((cap, [start, end])=>{
+                if (!BASE_CAPS.has(start >>> 0) || !BASE_CAPS.has(end >>> 0))
+                {
+                    return InvalidParameter;
+                }
+                [cap.startCap, cap.endCap] = [start >>> 0, end >>> 0];
+                return Ok;
+            }))),
+        GdipGetCustomLineCapWidthScale: signed(
+            'Status GdipGetCustomLineCapWidthScale(GpCustomLineCap *cap, '
+                + 'REAL *scale)',
+            fn(8, onCap((cap, [at])=>
+                out(at, ()=>guest.setF32(at, cap.scale))))),
+        GdipSetCustomLineCapWidthScale: signed(
+            'Status GdipSetCustomLineCapWidthScale(GpCustomLineCap *cap, '
+                + 'REAL scale)',
+            fn(8, onCap((cap, [scale])=>{
+                cap.scale = kit.real(scale);
+                return Ok;
+            }), { floats: { 1: 'f32' } })),
+
+        GdipCreateAdjustableArrowCap: { sig: 'Status GdipCreateAdjustableArrowCap(REAL height, '
+                                            + 'REAL width, BOOL isFilled, '
+                                            + 'GpAdjustableArrowCap **cap)',
+        ...fn(16, ([height, width, filled, result])=>{
+            if (!result)
+            {
+                return InvalidParameter;
+            }
+            /** @type {Cap} */
+            const cap = { type: CustomLineCapTypeAdjustableArrow, fill: null, stroke: null,
+                base: LineCapTriangle, inset: 0, startCap: LineCapFlat, endCap: LineCapFlat,
+                join: LineJoinMiter, scale: 1, height: kit.real(height), width: kit.real(width),
+                middle: 0, filled: filled !== 0 };
             shapeArrow(cap);
+            kit.add('cap', cap, result);
             return Ok;
-        }, true), { floats: { 1: 'f32' } }),
-        /** Status GdipGetAdjustableArrowCapMiddleInset(GpAdjustableArrowCap *cap, REAL *inset) */
-        GdipGetAdjustableArrowCapMiddleInset: fn(8, onCap((cap, [at])=>out(at, ()=>
-            guest.setF32(at, /** @type {number} */ (cap.middle))), true)),
-        /** Status GdipSetAdjustableArrowCapMiddleInset(GpAdjustableArrowCap *cap, REAL inset) */
-        GdipSetAdjustableArrowCapMiddleInset: fn(8, onCap((cap, [inset])=>{
-            cap.middle = kit.real(inset);
-            shapeArrow(cap);
-            return Ok;
-        }, true), { floats: { 1: 'f32' } }),
-        /** Status GdipGetAdjustableArrowCapFillState(GpAdjustableArrowCap *cap, BOOL *filled) */
-        GdipGetAdjustableArrowCapFillState: fn(8, onCap((cap, [at])=>out(at, ()=>
-            guest.set32(at, Number(cap.filled === true))), true)),
-        /** Status GdipSetAdjustableArrowCapFillState(GpAdjustableArrowCap *cap, BOOL filled) */
-        GdipSetAdjustableArrowCapFillState: fn(8, onCap((cap, [filled])=>{
-            cap.filled = filled !== 0;
-            shapeArrow(cap);
-            return Ok;
-        }, true)),
+        }) },
+        GdipGetAdjustableArrowCapHeight: signed(
+            'Status GdipGetAdjustableArrowCapHeight(GpAdjustableArrowCap *cap, '
+                + 'REAL *height)',
+            fn(8, onCap((cap, [at])=>out(at, ()=>
+                guest.setF32(at, /** @type {number} */ (cap.height))), true))),
+        GdipSetAdjustableArrowCapHeight: signed(
+            'Status GdipSetAdjustableArrowCapHeight(GpAdjustableArrowCap *cap, '
+                + 'REAL height)',
+            fn(8, onCap((cap, [height])=>{
+                cap.height = kit.real(height);
+                shapeArrow(cap);
+                return Ok;
+            }, true), { floats: { 1: 'f32' } })),
+        GdipGetAdjustableArrowCapWidth: signed(
+            'Status GdipGetAdjustableArrowCapWidth(GpAdjustableArrowCap *cap, '
+                + 'REAL *width)',
+            fn(8, onCap((cap, [at])=>out(at, ()=>
+                guest.setF32(at, /** @type {number} */ (cap.width))), true))),
+        GdipSetAdjustableArrowCapWidth: signed(
+            'Status GdipSetAdjustableArrowCapWidth(GpAdjustableArrowCap *cap, '
+                + 'REAL width)',
+            fn(8, onCap((cap, [width])=>{
+                cap.width = kit.real(width);
+                shapeArrow(cap);
+                return Ok;
+            }, true), { floats: { 1: 'f32' } })),
+        GdipGetAdjustableArrowCapMiddleInset: signed(
+            'Status GdipGetAdjustableArrowCapMiddleInset(GpAdjustableArrowCap *cap, '
+                + 'REAL *inset)',
+            fn(8, onCap((cap, [at])=>out(at, ()=>
+                guest.setF32(at, /** @type {number} */ (cap.middle))), true))),
+        GdipSetAdjustableArrowCapMiddleInset: signed(
+            'Status GdipSetAdjustableArrowCapMiddleInset(GpAdjustableArrowCap *cap, '
+                + 'REAL inset)',
+            fn(8, onCap((cap, [inset])=>{
+                cap.middle = kit.real(inset);
+                shapeArrow(cap);
+                return Ok;
+            }, true), { floats: { 1: 'f32' } })),
+        GdipGetAdjustableArrowCapFillState: signed(
+            'Status GdipGetAdjustableArrowCapFillState(GpAdjustableArrowCap *cap, '
+                + 'BOOL *filled)',
+            fn(8, onCap((cap, [at])=>out(at, ()=>
+                guest.set32(at, Number(cap.filled === true))), true))),
+        GdipSetAdjustableArrowCapFillState: signed(
+            'Status GdipSetAdjustableArrowCapFillState(GpAdjustableArrowCap *cap, '
+                + 'BOOL filled)',
+            fn(8, onCap((cap, [filled])=>{
+                cap.filled = filled !== 0;
+                shapeArrow(cap);
+                return Ok;
+            }, true))),
     };
     return { functions, get };
 }

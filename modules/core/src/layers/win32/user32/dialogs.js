@@ -1251,28 +1251,23 @@ export function createDialogFunctions(options){
     };
 
     return {
-        /**
-         * HWND CreateDialogIndirectParamA(HINSTANCE hInstance,
-         *   LPCDLGTEMPLATEA lpTemplate, HWND hWndParent, DLGPROC lpDialogFunc,
-         *   LPARAM dwInitParam)
-         */
         CreateDialogIndirectParamA: {
-            argBytes: 20,
+            sig: 'HWND CreateDialogIndirectParamA(HINSTANCE hInstance, '
+                + 'LPCDLGTEMPLATEA lpTemplate, HWND hWndParent, DLGPROC lpDialogFunc, '
+                + 'LPARAM dwInitParam)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam])=>
                 createDialog(instance, template, parent, dialogFunc, initParam),
         },
 
         /**
-         * HWND CreateDialogParamA(HINSTANCE hInstance, LPCSTR lpTemplateName,
-         *   HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam)
-         *
          * The same dialog, named in the module's resources rather than
          * pointed at: the template is found where the image was mapped and
          * read in place.
          */
         CreateDialogParamA: {
-            argBytes: 20,
+            sig: 'HWND CreateDialogParamA(HINSTANCE hInstance, LPCSTR lpTemplateName, '
+                + 'HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam)',
             /** @param {number[]} args */
             handler: ([instance, name, parent, dialogFunc, initParam])=>
                 createDialog(instance, templateAddress(instance, name), parent, dialogFunc,
@@ -1280,26 +1275,21 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * INT_PTR DialogBoxIndirectParamA(HINSTANCE hInstance,
-         *   LPCDLGTEMPLATEA hDialogTemplate, HWND hWndParent, DLGPROC lpDialogFunc,
-         *   LPARAM dwInitParam)
-         *
          * The modal form: the same dialog, and this call does not return until
          * the dialog has ended.
          */
         DialogBoxIndirectParamA: {
-            argBytes: 20,
+            sig: 'INT_PTR DialogBoxIndirectParamA(HINSTANCE hInstance, '
+                + 'LPCDLGTEMPLATEA hDialogTemplate, HWND hWndParent, DLGPROC lpDialogFunc, '
+                + 'LPARAM dwInitParam)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam])=>
                 dialogBox(instance, template, parent, dialogFunc, initParam),
         },
 
-        /**
-         * INT_PTR DialogBoxParamA(HINSTANCE hInstance, LPCSTR lpTemplateName,
-         *   HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam)
-         */
         DialogBoxParamA: {
-            argBytes: 20,
+            sig: 'INT_PTR DialogBoxParamA(HINSTANCE hInstance, LPCSTR lpTemplateName, '
+                + 'HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam)',
             /** @param {number[]} args */
             handler: ([instance, name, parent, dialogFunc, initParam])=>
                 dialogBox(instance, templateAddress(instance, name), parent, dialogFunc,
@@ -1307,23 +1297,22 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * HWND CreateDialogIndirectParamAorW(HINSTANCE hInstance, LPCVOID lpTemplate,
-         *   HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam, DWORD flags)
-         * INT_PTR DialogBoxIndirectParamAorW(..., DWORD flags)
-         *
          * The two calls the A and W forms are made of: a flags of zero is
          * the Unicode dialog, any other (DLG_ISANSI) the ANSI one -- which
          * decides what its procedure is handed, not how the template reads.
          */
         CreateDialogIndirectParamAorW: {
-            argBytes: 24,
+            sig: 'HWND CreateDialogIndirectParamAorW(HINSTANCE hInstance, LPCVOID lpTemplate, '
+                + 'HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam, DWORD flags)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam, flags])=>
                 createDialog(instance, template, parent, dialogFunc, initParam,
                     (flags >>> 0) === 0),
         },
         DialogBoxIndirectParamAorW: {
-            argBytes: 24,
+            sig: 'INT_PTR DialogBoxIndirectParamAorW(HINSTANCE hInstance, '
+                + 'LPCDLGTEMPLATE hDialogTemplate, HWND hWndParent, DLGPROC lpDialogFunc, '
+                + 'LPARAM lParamInit, DWORD flags)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam, flags])=>
                 dialogBox(instance, template, parent, dialogFunc, initParam, (flags >>> 0) === 0),
@@ -1337,9 +1326,9 @@ export function createDialogFunctions(options){
                 createDialog(instance, template, parent, dialogFunc, initParam, true),
         },
 
-        /** HWND CreateDialogParamW(HINSTANCE, LPCWSTR lpTemplateName, HWND, DLGPROC, LPARAM) */
         CreateDialogParamW: {
-            argBytes: 20,
+            sig: 'HWND CreateDialogParamW(HINSTANCE, LPCWSTR lpTemplateName, HWND, DLGPROC, '
+                + 'LPARAM)',
             /** @param {number[]} args */
             handler: ([instance, name, parent, dialogFunc, initParam])=>
                 createDialog(instance, templateAddress(instance, name, true), parent, dialogFunc,
@@ -1354,9 +1343,9 @@ export function createDialogFunctions(options){
                 dialogBox(instance, template, parent, dialogFunc, initParam, true),
         },
 
-        /** INT_PTR DialogBoxParamW(HINSTANCE, LPCWSTR lpTemplateName, HWND, DLGPROC, LPARAM) */
         DialogBoxParamW: {
-            argBytes: 20,
+            sig: 'INT_PTR DialogBoxParamW(HINSTANCE, LPCWSTR lpTemplateName, HWND, DLGPROC, '
+                + 'LPARAM)',
             /** @param {number[]} args */
             handler: ([instance, name, parent, dialogFunc, initParam])=>
                 dialogBox(instance, templateAddress(instance, name, true), parent, dialogFunc,
@@ -1364,8 +1353,6 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * LRESULT DefDlgProcA(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * The dialog class's own procedure, which a program's own dialog
          * class is built on: the message goes to the dialog procedure in
          * DWLP_DLGPROC first, and what that answers FALSE gets the default --
@@ -1373,7 +1360,7 @@ export function createDialogFunctions(options){
          * WM_CLOSE as Cancel.
          */
         DefDlgProcA: {
-            argBytes: 16,
+            sig: 'LRESULT DefDlgProcA(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([hwnd, message, wParam, lParam])=>{
                 const record = windows.get(hwnd >>> 0);
@@ -1389,14 +1376,12 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * LRESULT DefDlgProcW(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
-         *
          * The dialog procedure hears the message as it was given, whatever
          * it reads; the default after it reads the ANSI page, so a wide text
          * reaches it converted and one it fills comes back wide.
          */
         DefDlgProcW: {
-            argBytes: 16,
+            sig: 'LRESULT DefDlgProcW(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([hwnd, message, wParam, lParam])=>{
                 const record = windows.get(hwnd >>> 0);
@@ -1412,8 +1397,6 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * BOOL EndDialog(HWND hDlg, INT_PTR nResult)
-         *
          * Nothing is destroyed here, as Windows destroys nothing here: the
          * answer is noted and the dialog hidden, and the loop running it
          * destroys it when it next looks. The procedure that called this is
@@ -1422,7 +1405,7 @@ export function createDialogFunctions(options){
          * pull out of its hands.
          */
         EndDialog: {
-            argBytes: 8,
+            sig: 'BOOL EndDialog(HWND hDlg, INT_PTR nResult)',
             /** @param {number[]} args */
             handler: ([hwnd, result])=>{
                 const record = live(hwnd);
@@ -1441,23 +1424,20 @@ export function createDialogFunctions(options){
             },
         },
 
-        /** HWND GetDlgItem(HWND hDlg, int nIDDlgItem) */
         GetDlgItem: {
-            argBytes: 8,
+            sig: 'HWND GetDlgItem(HWND hDlg, int nIDDlgItem)',
             /** @param {number[]} args */
             handler: ([hwnd, id])=>controlOf(hwnd, id)?.hwnd ?? 0,
         },
 
         /**
-         * BOOL CheckDlgButton(HWND hDlg, int nIDButton, UINT uCheck)
-         *
          * BM_SETCHECK to the one control, which is all Windows does here. The
          * state is passed through rather than reduced to a boolean, because
          * BST_INDETERMINATE is a third value a three-state button keeps and a
          * program reads back.
          */
         CheckDlgButton: {
-            argBytes: 12,
+            sig: 'BOOL CheckDlgButton(HWND hDlg, int nIDButton, UINT uCheck)',
             /** @param {number[]} args */
             handler: ([hwnd, id, check])=>{
                 const control = controlOf(hwnd, id);
@@ -1470,13 +1450,11 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * UINT IsDlgButtonChecked(HWND hDlg, int nIDButton)
-         *
          * BM_GETCHECK to the one control, its answer as it is: a three-state
          * button's third state is a value of its own.
          */
         IsDlgButtonChecked: {
-            argBytes: 8,
+            sig: 'UINT IsDlgButtonChecked(HWND hDlg, int nIDButton)',
             /** @param {number[]} args */
             handler: ([hwnd, id])=>{
                 const control = controlOf(hwnd, id);
@@ -1490,15 +1468,13 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * BOOL CheckRadioButton(HWND hDlg, int nIDFirstButton, int nIDLastButton,
-         *                       int nIDCheckButton)
-         *
          * What Windows does, literally: BM_SETCHECK to every control whose
          * identifier is in the range, checked for the one named and cleared
          * for the rest.
          */
         CheckRadioButton: {
-            argBytes: 16,
+            sig: 'BOOL CheckRadioButton(HWND hDlg, int nIDFirstButton, int nIDLastButton, '
+                + 'int nIDCheckButton)',
             /** @param {number[]} args */
             handler: ([hwnd, first, last, check])=>{
                 const dialog = live(hwnd);
@@ -1517,24 +1493,21 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * LONG GetDialogBaseUnits(void)
-         *
          * The character cell dialogs are laid out against, width in the low
          * word and height in the high: the same cell the templates here are
          * scaled by, so a program doing the arithmetic itself lands where
          * the template did.
          */
         GetDialogBaseUnits: {
-            argBytes: 0,
+            sig: 'LONG GetDialogBaseUnits(void)',
             handler: ()=>{
                 const units = baseUnits();
                 return ((units.height << 16) | units.width) >>> 0;
             },
         },
 
-        /** BOOL MapDialogRect(HWND hDlg, LPRECT lpRect) */
         MapDialogRect: {
-            argBytes: 8,
+            sig: 'BOOL MapDialogRect(HWND hDlg, LPRECT lpRect)',
             /** @param {number[]} args */
             handler: ([hwnd, rect])=>{
                 const dialog = live(hwnd);
@@ -1557,16 +1530,14 @@ export function createDialogFunctions(options){
             },
         },
 
-        /** int GetDlgCtrlID(HWND hWnd) */
         GetDlgCtrlID: {
-            argBytes: 4,
+            sig: 'int GetDlgCtrlID(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>live(hwnd)?.id ?? 0,
         },
 
-        /** BOOL SetDlgItemTextA(HWND hDlg, int nIDDlgItem, LPCSTR lpString) */
         SetDlgItemTextA: {
-            argBytes: 12,
+            sig: 'BOOL SetDlgItemTextA(HWND hDlg, int nIDDlgItem, LPCSTR lpString)',
             /** @param {number[]} args */
             handler: ([hwnd, id, text])=>{
                 const control = controlOf(hwnd, id);
@@ -1579,15 +1550,12 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * UINT GetDlgItemTextA(HWND hDlg, int nIDDlgItem, LPSTR lpString,
-         *                     int cchMax)
-         *
          * The buffer is terminated even when there is no control, because the
          * documented failure is a length of zero and a caller that then reads
          * the buffer must find an empty string rather than what was there.
          */
         GetDlgItemTextA: {
-            argBytes: 16,
+            sig: 'UINT GetDlgItemTextA(HWND hDlg, int nIDDlgItem, LPSTR lpString, int cchMax)',
             /** @param {number[]} args */
             handler: ([hwnd, id, out, max])=>{
                 const room = max | 0;
@@ -1600,9 +1568,8 @@ export function createDialogFunctions(options){
             },
         },
 
-        /** UINT GetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPWSTR lpString, int cchMax) */
         GetDlgItemTextW: {
-            argBytes: 16,
+            sig: 'UINT GetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPWSTR lpString, int cchMax)',
             /** @param {number[]} args */
             handler: ([hwnd, id, out, max])=>{
                 const room = max | 0;
@@ -1616,8 +1583,6 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * UINT GetDlgItemInt(HWND hDlg, int nIDDlgItem, BOOL *lpTranslated, BOOL bSigned)
-         *
          * The control's text read as a decimal number: spaces before it are
          * skipped, a minus sign is one only when bSigned says so, and the
          * number ends at the first character that is not a digit. Text with
@@ -1627,7 +1592,7 @@ export function createDialogFunctions(options){
          * none.
          */
         GetDlgItemInt: {
-            argBytes: 16,
+            sig: 'UINT GetDlgItemInt(HWND hDlg, int nIDDlgItem, BOOL *lpTranslated, BOOL bSigned)',
             /** @param {number[]} args */
             handler: ([hwnd, id, translatedOut, signed])=>{
                 const control = controlOf(hwnd, id);
@@ -1644,14 +1609,12 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * BOOL SetDlgItemInt(HWND hDlg, int nIDDlgItem, UINT uValue, BOOL bSigned)
-         *
          * The number as decimal text, a minus sign before it when bSigned
          * reads the value as an int, set as SetDlgItemText sets it: through
          * WM_SETTEXT, so a control that keeps its own text is told.
          */
         SetDlgItemInt: {
-            argBytes: 16,
+            sig: 'BOOL SetDlgItemInt(HWND hDlg, int nIDDlgItem, UINT uValue, BOOL bSigned)',
             /** @param {number[]} args */
             handler: ([hwnd, id, value, signed])=>{
                 const control = controlOf(hwnd, id);
@@ -1674,15 +1637,13 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * LRESULT SendDlgItemMessageA(HWND hDlg, int nIDDlgItem, UINT Msg,
-         *                            WPARAM wParam, LPARAM lParam)
-         *
          * SendMessage to the control with that id; nothing for an id no
          * control has, which is what a control that ignored the message
          * would have answered.
          */
         SendDlgItemMessageA: {
-            argBytes: 20,
+            sig: 'LRESULT SendDlgItemMessageA(HWND hDlg, int nIDDlgItem, UINT Msg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([hwnd, id, message, wParam, lParam])=>{
                 const control = controlOf(hwnd, id);
@@ -1711,15 +1672,13 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * HWND GetNextDlgTabItem(HWND hDlg, HWND hCtl, BOOL bPrevious)
-         *
          * The control Tab would move to from the one named -- the next with
          * WS_TABSTOP, shown and enabled, wrapping round, inside the children
          * it searches through -- or the first from nothing or the dialog
          * itself, before which there is none.
          */
         GetNextDlgTabItem: {
-            argBytes: 12,
+            sig: 'HWND GetNextDlgTabItem(HWND hDlg, HWND hCtl, BOOL bPrevious)',
             /** @param {number[]} args */
             handler: ([hwnd, from, previous])=>{
                 const dialog = live(hwnd);
@@ -1733,15 +1692,13 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * HWND GetNextDlgGroupItem(HWND hDlg, HWND hCtl, BOOL bPrevious)
-         *
          * The next control in the same group, which is what the arrow keys
          * move between -- inside the children the walk searches through --
          * or the first from nothing or the dialog itself, before which there
          * is none.
          */
         GetNextDlgGroupItem: {
-            argBytes: 12,
+            sig: 'HWND GetNextDlgGroupItem(HWND hDlg, HWND hCtl, BOOL bPrevious)',
             /** @param {number[]} args */
             handler: ([hwnd, from, previous])=>{
                 const dialog = live(hwnd);
@@ -1755,8 +1712,6 @@ export function createDialogFunctions(options){
         },
 
         /**
-         * BOOL IsDialogMessageA(HWND hDlg, LPMSG lpMsg)
-         *
          * Enter, Escape and Tab are the dialog manager's; any other message
          * for the dialog or a window inside it is translated and dispatched
          * here, and the answer is TRUE either way -- a caller that goes on to
@@ -1764,7 +1719,7 @@ export function createDialogFunctions(options){
          * message for any other window is FALSE and left to the caller.
          */
         IsDialogMessageA: {
-            argBytes: 8,
+            sig: 'BOOL IsDialogMessageA(HWND hDlg, LPMSG lpMsg)',
             /** @param {number[]} args */
             handler: ([dialog, msg])=>isDialogMessage(dialog >>> 0,
                 readMessage(guest, wholeAddress(msg),
@@ -1773,7 +1728,7 @@ export function createDialogFunctions(options){
 
         /** BOOL IsDialogMessageW(HWND hDlg, LPMSG lpMsg), a wide caller's message. */
         IsDialogMessageW: {
-            argBytes: 8,
+            sig: 'BOOL IsDialogMessageW(HWND hDlg, LPMSG lpMsg)',
             /** @param {number[]} args */
             handler: ([dialog, msg])=>isDialogMessage(dialog >>> 0,
                 { ...readMessage(guest, wholeAddress(msg), userLayouts(host.pointerSize)),

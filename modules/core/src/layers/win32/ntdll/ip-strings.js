@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * The IP address strings ntdll writes and reads (ip2string.h): IPv4 in dotted
@@ -676,30 +677,67 @@ export function createIpStringFunctions(host){
     };
 
     return {
-        /** PSTR RtlIpv4AddressToStringA(const IN_ADDR *, PSTR) */
-        RtlIpv4AddressToStringA: { ...toString(false, ipv4ToString, 4), returns: 'pointer' },
-        RtlIpv4AddressToStringW: toString(true, ipv4ToString, 4),
-        /** NTSTATUS RtlIpv4AddressToStringExA(const IN_ADDR *, USHORT Port, PSTR, PULONG) */
-        RtlIpv4AddressToStringExA: toStringEx(false, 16, text4, 2, 3),
-        RtlIpv4AddressToStringExW: toStringEx(true, 16, text4, 2, 3),
-        /** NTSTATUS RtlIpv4StringToAddressA(PCSTR, BOOLEAN Strict, PCSTR *Terminator, IN_ADDR *) */
-        RtlIpv4StringToAddressA: fromString4(false),
-        RtlIpv4StringToAddressW: fromString4(true),
-        /** NTSTATUS RtlIpv4StringToAddressExA(PCSTR, BOOLEAN Strict, IN_ADDR *, PUSHORT Port) */
-        RtlIpv4StringToAddressExA: fromString4Ex(false),
-        RtlIpv4StringToAddressExW: fromString4Ex(true),
-        /** PSTR RtlIpv6AddressToStringA(const IN6_ADDR *, PSTR) */
-        RtlIpv6AddressToStringA: { ...toString(false, ipv6ToString, 16), returns: 'pointer' },
-        RtlIpv6AddressToStringW: toString(true, ipv6ToString, 16),
-        /** NTSTATUS RtlIpv6AddressToStringExA(const IN6_ADDR *, ULONG ScopeId, USHORT Port,
-         *   PSTR, PULONG) */
-        RtlIpv6AddressToStringExA: toStringEx(false, 20, text6, 3, 4),
-        RtlIpv6AddressToStringExW: toStringEx(true, 20, text6, 3, 4),
-        /** NTSTATUS RtlIpv6StringToAddressA(PCSTR, PCSTR *Terminator, IN6_ADDR *) */
-        RtlIpv6StringToAddressA: fromString6(false),
-        RtlIpv6StringToAddressW: fromString6(true),
-        /** NTSTATUS RtlIpv6StringToAddressExA(PCSTR, IN6_ADDR *, PULONG ScopeId, PUSHORT Port) */
-        RtlIpv6StringToAddressExA: fromString6Ex(false),
-        RtlIpv6StringToAddressExW: fromString6Ex(true),
+        RtlIpv4AddressToStringA: {
+            sig: 'PSTR RtlIpv4AddressToStringA(const IN_ADDR *, PSTR)',
+            ...toString(false, ipv4ToString, 4),
+        },
+        RtlIpv4AddressToStringW: signed(
+            'PSTR RtlIpv4AddressToStringW(const IN_ADDR *, PSTR)',
+            toString(true, ipv4ToString, 4)),
+        RtlIpv4AddressToStringExA: signed(
+            'NTSTATUS RtlIpv4AddressToStringExA(const IN_ADDR *, '
+                + 'USHORT Port, PSTR, PULONG)',
+            toStringEx(false, 16, text4, 2, 3)),
+        RtlIpv4AddressToStringExW: signed(
+            'NTSTATUS RtlIpv4AddressToStringExW(const IN_ADDR *, '
+                + 'USHORT Port, PSTR, PULONG)',
+            toStringEx(true, 16, text4, 2, 3)),
+        RtlIpv4StringToAddressA: signed(
+            'NTSTATUS RtlIpv4StringToAddressA(PCSTR, '
+                + 'BOOLEAN Strict, PCSTR *Terminator, IN_ADDR *)',
+            fromString4(false)),
+        RtlIpv4StringToAddressW: signed(
+            'NTSTATUS RtlIpv4StringToAddressW(PCSTR, '
+                + 'BOOLEAN Strict, PCSTR *Terminator, IN_ADDR *)',
+            fromString4(true)),
+        RtlIpv4StringToAddressExA: signed(
+            'NTSTATUS RtlIpv4StringToAddressExA(PCSTR, '
+                + 'BOOLEAN Strict, IN_ADDR *, PUSHORT Port)',
+            fromString4Ex(false)),
+        RtlIpv4StringToAddressExW: signed(
+            'NTSTATUS RtlIpv4StringToAddressExW(PCSTR, '
+                + 'BOOLEAN Strict, IN_ADDR *, PUSHORT Port)',
+            fromString4Ex(true)),
+        RtlIpv6AddressToStringA: {
+            sig: 'PSTR RtlIpv6AddressToStringA(const IN6_ADDR *, PSTR)',
+            ...toString(false, ipv6ToString, 16),
+        },
+        RtlIpv6AddressToStringW: signed(
+            'PSTR RtlIpv6AddressToStringW(const IN6_ADDR *, PSTR)',
+            toString(true, ipv6ToString, 16)),
+        RtlIpv6AddressToStringExA: signed(
+            'NTSTATUS RtlIpv6AddressToStringExA(const IN6_ADDR *, '
+                + 'ULONG ScopeId, USHORT Port, PSTR, PULONG)',
+            toStringEx(false, 20, text6, 3, 4)),
+        RtlIpv6AddressToStringExW: signed(
+            'NTSTATUS RtlIpv6AddressToStringExW(const IN6_ADDR *, '
+                + 'ULONG ScopeId, USHORT Port, PSTR, PULONG)',
+            toStringEx(true, 20, text6, 3, 4)),
+        RtlIpv6StringToAddressA: signed(
+            'NTSTATUS RtlIpv6StringToAddressA(PCSTR, '
+                + 'PCSTR *Terminator, IN6_ADDR *)',
+            fromString6(false)),
+        RtlIpv6StringToAddressW: signed(
+            'NTSTATUS RtlIpv6StringToAddressW(PCSTR, '
+                + 'PCSTR *Terminator, IN6_ADDR *)',
+            fromString6(true)),
+        RtlIpv6StringToAddressExA: signed(
+            'NTSTATUS RtlIpv6StringToAddressExA(PCSTR, '
+                + 'IN6_ADDR *, PULONG ScopeId, PUSHORT Port)',
+            fromString6Ex(false)),
+        RtlIpv6StringToAddressExW: signed(
+            'NTSTATUS RtlIpv6StringToAddressExW(PCSTR, '
+                + 'IN6_ADDR *, PULONG ScopeId, PUSHORT Port)',
+            fromString6Ex(true)),
     };
 }

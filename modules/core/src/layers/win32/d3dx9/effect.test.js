@@ -21,6 +21,7 @@ import { COMPILED as COMMIT_32 } from './effect-commit.x86.js';
 import * as commitSource from './effect-commit.js';
 import { execute } from './d3d9-machine.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -287,7 +288,8 @@ function guest(options = {}){
      * @returns {Promise<number>}
      */
     const fn = async(name, ...args)=>{
-        assert.equal(fns[name].argBytes, args.length * 4, `${name} takes ${args.length} arguments`);
+        assert.equal(argBytesOf(fns[name]), args.length * 4,
+            `${name} takes ${args.length} arguments`);
         inHandler = true;
         let answer;
         try
@@ -315,7 +317,8 @@ function guest(options = {}){
         const methods = entry.object.interfaceFor(entry.iid).methods;
         const method = methods.find((/** @type {any} */ m)=>m.name === name);
         assert.ok(method, `${name} is a method`);
-        assert.equal(method.argBytes, args.length * 4 + 4, `${name} takes ${args.length}`);
+        assert.equal(argBytesOf(method, { method: true }), args.length * 4 + 4,
+            `${name} takes ${args.length}`);
         if (method.builtin === 'release')
         {
             return entry.object.release();
@@ -398,7 +401,7 @@ test('every effect function is exported with the width of its arguments', ()=>{
     };
     for (const [name, count] of Object.entries(widths))
     {
-        assert.equal(fns[name]?.argBytes, count * 4, name);
+        assert.equal(argBytesOf(fns[name]), count * 4, name);
     }
 });
 
@@ -434,7 +437,7 @@ test('the vtables are in the header\'s order, each slot popping its own argument
         publishConstantTable: ()=>0 };
     /** @param {any} descriptor */
     const slots = descriptor=>descriptor.methods.map((/** @type {any} */ m)=>
-        [m.name, m.argBytes / 4 - 1]);
+        [m.name, argBytesOf(m, { method: true }) / 4 - 1]);
     const latest = createEffects(host, helpers);
     assert.equal(latest.effectInterface.id, IID_ID3DXEFFECT);
     assert.deepEqual(slots(latest.effectInterface), [...BASE, ...EFFECT]);

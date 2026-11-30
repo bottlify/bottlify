@@ -25,6 +25,7 @@ import { STATUS } from './status.js';
 import { createRefusals } from '../common/refusal.js';
 import { TEB } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** The processor's breakpoint, as DbgBreakPoint raises it. */
 const STATUS_BREAKPOINT = 0x80000003;
@@ -127,25 +128,22 @@ export function createDebugFunctions(host){
     /** @type {Record<string, any>} */
     const functions = {
         /**
-         * VOID DbgBreakPoint(void)
-         *
          * The handler stands in only where the code is not run: a direct
          * call from the host raises the same exception through
          * RaiseException.
          */
         DbgBreakPoint: {
-            argBytes: 0,
+            sig: 'VOID DbgBreakPoint(void)',
             code: ()=>BREAK_CODE,
             handler: ()=>host.kernel32.RaiseException?.handler([STATUS_BREAKPOINT, 0, 0, 0]) ?? 0,
         },
 
         /**
-         * ULONG DbgPrint(PCSTR Format, ...)
-         *
          * Formatted as the C runtime formats, cut at the system's 512 bytes,
          * and handed to OutputDebugStringA -- nothing shows, the log has it.
          */
         DbgPrint: {
+            sig: 'ULONG DbgPrint(PCSTR Format, ...)',
             convention: 'cdecl',
             argBytes: 4 + VARIADIC_SLOTS * 4,
             /** @param {number[]} args */
@@ -172,37 +170,28 @@ export function createDebugFunctions(host){
         },
 
         /**
-         * ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)
-         *
          * DbgPrint's message, whatever component and level it is filed under:
          * the log keeps them all, as a debugger asking for all would.
          */
         DbgPrintEx: {
+            sig: 'ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)',
             convention: 'cdecl',
             argBytes: 12 + VARIADIC_SLOTS * 4,
             /** @param {number[]} args */
             handler: args=>functions.DbgPrint.handler(args.slice(2)),
         },
 
-        /**
-         * ULONG vDbgPrintEx(ULONG ComponentId, ULONG Level, PCCH Format, va_list)
-         *
-         * DbgPrintEx with its arguments where the va_list points.
-         */
+        /** DbgPrintEx with its arguments where the va_list points. */
         vDbgPrintEx: {
-            argBytes: 16,
+            sig: 'ULONG vDbgPrintEx(ULONG ComponentId, ULONG Level, PCCH Format, va_list)',
             /** @param {number[]} args */
             handler: ([, , format, list])=>functions.DbgPrint.handler([format, ...slots(list)]),
         },
 
-        /**
-         * ULONG vDbgPrintExWithPrefix(PCCH Prefix, ULONG ComponentId, ULONG Level,
-         *   PCCH Format, va_list)
-         *
-         * The prefix, then the message, as one line.
-         */
+        /** The prefix, then the message, as one line. */
         vDbgPrintExWithPrefix: {
-            argBytes: 20,
+            sig: 'ULONG vDbgPrintExWithPrefix(PCCH Prefix, ULONG ComponentId, ULONG Level, '
+                + 'PCCH Format, va_list)',
             /** @param {number[]} args */
             handler: ([prefix, , , format, list])=>{
                 const lead =
@@ -228,13 +217,11 @@ export function createDebugFunctions(host){
         },
 
         /**
-         * ULONG DbgPrompt(PCCH Prompt, PCH Response, ULONG MaximumResponseLength)
-         *
          * The prompt said, and no answer: no debugger is attached to type one,
          * so the response is empty and its length 0.
          */
         DbgPrompt: {
-            argBytes: 12,
+            sig: 'ULONG DbgPrompt(PCCH Prompt, PCH Response, ULONG MaximumResponseLength)',
             /** @param {number[]} args */
             handler: ([prompt, response, most])=>{
                 if (wholeAddress(prompt) !== 0)
@@ -250,14 +237,11 @@ export function createDebugFunctions(host){
         },
 
         /**
-         * HANDLE DbgUiGetThreadDebugObject(void)
-         * VOID DbgUiSetThreadDebugObject(HANDLE DebugObject)
-         *
          * The handle the calling thread keeps in its thread block, where the
          * system keeps it: whatever was set, NULL before anything was.
          */
         DbgUiGetThreadDebugObject: {
-            argBytes: 0,
+            sig: 'HANDLE DbgUiGetThreadDebugObject(void)',
             handler: ()=>{
                 const teb = host.teb();
                 if (teb === 0)
@@ -269,7 +253,7 @@ export function createDebugFunctions(host){
         },
 
         DbgUiSetThreadDebugObject: {
-            argBytes: 4,
+            sig: 'VOID DbgUiSetThreadDebugObject(HANDLE DebugObject)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const teb = host.teb();
@@ -286,8 +270,6 @@ export function createDebugFunctions(host){
         },
 
         /**
-         * VOID DbgUiRemoteBreakin(PVOID Context)
-         *
          * The routine a debugger's break-in thread runs: DbgBreakPoint when
          * the process is debugged, inside a frame that takes whatever it
          * raises - so a debugger that declines the breakpoint
@@ -296,7 +278,7 @@ export function createDebugFunctions(host){
          * process runs the breakpoint alone.
          */
         DbgUiRemoteBreakin: {
-            argBytes: 4,
+            sig: 'VOID DbgUiRemoteBreakin(PVOID Context)',
             code: (/** @type {import('../msvcrt/guest-code.js').CodeBuilder} */ builder)=>{
                 const code = REMOTE_BREAKIN.slice();
                 const view = new DataView(code.buffer);
@@ -309,18 +291,18 @@ export function createDebugFunctions(host){
             handler: ()=>host.kernel32.RaiseException?.handler([STATUS_BREAKPOINT, 0, 0, 0]) ?? 0,
         },
 
-        /** NTSTATUS DbgUiIssueRemoteBreakin(HANDLE Process) */
-        DbgUiIssueRemoteBreakin: refuse('DbgUiIssueRemoteBreakin',
-            { argBytes: 4, answer: STATUS.NOT_IMPLEMENTED, why }),
+        DbgUiIssueRemoteBreakin: signed(
+            'NTSTATUS DbgUiIssueRemoteBreakin(HANDLE Process)',
+            refuse('DbgUiIssueRemoteBreakin',
+                { argBytes: 4, answer: STATUS.NOT_IMPLEMENTED, why })),
 
-        /**
-         * NTSTATUS NtSystemDebugControl(SYSDBG_COMMAND, PVOID, ULONG, PVOID, ULONG,
-         *                               PULONG)
-         *
-         * The kernel debugger's own channel, of which there is none.
-         */
-        NtSystemDebugControl: refuse('NtSystemDebugControl',
-            { argBytes: 24, answer: STATUS.NOT_IMPLEMENTED, why: 'there is no kernel debugger' }),
+        /** The kernel debugger's own channel, of which there is none. */
+        NtSystemDebugControl: signed(
+            'NTSTATUS NtSystemDebugControl(SYSDBG_COMMAND, PVOID, '
+                + 'ULONG, PVOID, ULONG, PULONG)',
+            refuse('NtSystemDebugControl',
+                { argBytes: 24, answer: STATUS.NOT_IMPLEMENTED,
+                    why: 'there is no kernel debugger' })),
     };
     return functions;
 }

@@ -13,6 +13,7 @@ import { createAutomationFunctions, OLEAUT32_ORDINALS } from './functions.js';
 import { IID_ITYPELIB } from './objects.js';
 import * as types from './vartypes.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0x00000000;
 const E_INVALIDARG = 0x80070057;
@@ -105,7 +106,7 @@ function fakeHost(){
 
 /** @type {ReturnType<typeof fakeHost>} */
 let host;
-/** @type {Record<string, { argBytes: number, handler: (args: number[]) => number | Promise<number> }>} */
+/** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number | Promise<number> }>} */
 let fx;
 
 /** @param {string} name @param {number[]} args */
@@ -125,8 +126,8 @@ test('error information is held once, handed over once, and absent by default', 
     assert.equal(call('GetErrorInfo', [0, SLOT]), 0);
     assert.equal(host.u32(SLOT), 0x12340);
     assert.equal(call('GetErrorInfo', [0, SLOT]), 1, 'collected once, gone');
-    assert.equal(fx.GetErrorInfo.argBytes, 8);
-    assert.equal(fx.SetErrorInfo.argBytes, 8);
+    assert.equal(argBytesOf(fx.GetErrorInfo), 8);
+    assert.equal(argBytesOf(fx.SetErrorInfo), 8);
     // ole32's errorinfo tests: the reserved word is zero or E_INVALIDARG.
     assert.equal(call('GetErrorInfo', [0xdeadbeef, SLOT]) >>> 0, 0x80070057);
     assert.equal(call('SetErrorInfo', [0xdeadbeef, 0]) >>> 0, 0x80070057);
@@ -187,7 +188,7 @@ test('GetActiveObject finds no running object and clears the out pointer', ()=>{
     assert.equal(call('GetActiveObject', [0x1000, 0, SLOT]), 0x800401e3, 'MK_E_UNAVAILABLE');
     assert.equal(host.u32(SLOT), 0);
     assert.equal(call('GetActiveObject', [0x1000, 0, 0]), 0x80070057);
-    assert.equal(fx.GetActiveObject.argBytes, 12);
+    assert.equal(argBytesOf(fx.GetActiveObject), 12);
     assert.equal(OLEAUT32_ORDINALS[35], 'GetActiveObject');
 });
 
@@ -391,7 +392,7 @@ test('an integral type is read from a string, rounded, and refused outside its r
     assert.equal(call('VarUI1FromStr', [TEXT, 0x409, 0, OUT]), 0x8002000a);
     host.putWide(TEXT, 'twelve');
     assert.equal(call('VarUI2FromStr', [TEXT, 0x409, 0, OUT]), 0x80020005, 'DISP_E_TYPEMISMATCH');
-    assert.equal(fx.VarUI4FromStr.argBytes, 16);
+    assert.equal(argBytesOf(fx.VarUI4FromStr), 16);
     assert.equal(OLEAUT32_ORDINALS[277], 'VarUI4FromStr');
 });
 
@@ -981,7 +982,7 @@ test('the property frame is refused out loud, with the stack it was pushed', ()=
     // table would say which call this is. Declared all the same: the loader's
     // stub for an unclaimed ordinal pops nothing, and eleven arguments left on
     // the stack corrupt the caller from there on.
-    assert.equal(fx.OleCreatePropertyFrame.argBytes, 44);
+    assert.equal(argBytesOf(fx.OleCreatePropertyFrame), 44);
     assert.equal(call('OleCreatePropertyFrame', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         0x80004001, 'E_NOTIMPL, which a caller checks');
     assert.ok(host.said.some(line=>line.includes('OleCreatePropertyFrame')),
@@ -1040,11 +1041,11 @@ test('without a volume or vtables no type library loads, and the pointer says so
     assert.equal(call('LoadRegTypeLib', [TEXT, 1, 0, 0, SLOT]) | 0, 0x8002801d | 0);
     assert.equal(host.u32(SLOT), 0);
     assert.equal(call('RegisterTypeLib', [0x1234, TEXT, 0]) | 0, 0x80070057 | 0);
-    assert.equal(fx.LoadTypeLib.argBytes, 8);
-    assert.equal(fx.LoadTypeLibEx.argBytes, 12);
-    assert.equal(fx.LoadRegTypeLib.argBytes, 20);
-    assert.equal(fx.RegisterTypeLib.argBytes, 12);
-    assert.equal(fx.UnRegisterTypeLib.argBytes, 20);
+    assert.equal(argBytesOf(fx.LoadTypeLib), 8);
+    assert.equal(argBytesOf(fx.LoadTypeLibEx), 12);
+    assert.equal(argBytesOf(fx.LoadRegTypeLib), 20);
+    assert.equal(argBytesOf(fx.RegisterTypeLib), 12);
+    assert.equal(argBytesOf(fx.UnRegisterTypeLib), 20);
 });
 
 /** An MSFT type library, as a .tlb file holds it. */
@@ -1459,7 +1460,7 @@ test('the argument list of each entry is the one the guest pushed', ()=>{
     };
     for (const [name, argBytes] of Object.entries(expected))
     {
-        assert.equal(fx[name].argBytes, argBytes, name);
+        assert.equal(argBytesOf(fx[name]), argBytes, name);
     }
 });
 
@@ -1587,10 +1588,10 @@ test('the operators read their variants out of guest memory and write the answer
     assert.equal(call('VarNeg', [L, OUT]), S_OK);
     assert.deepEqual([host.u16(OUT), view.getFloat64(OUT + 8, true)], [VT_R8, 1]);
 
-    assert.equal(fx.VarAdd.argBytes, 12);
-    assert.equal(fx.VarXor.argBytes, 12);
-    assert.equal(fx.VarNeg.argBytes, 8);
-    assert.equal(fx.VarNot.argBytes, 8);
+    assert.equal(argBytesOf(fx.VarAdd), 12);
+    assert.equal(argBytesOf(fx.VarXor), 12);
+    assert.equal(argBytesOf(fx.VarNeg), 8);
+    assert.equal(argBytesOf(fx.VarNot), 8);
     assert.equal(call('VarAdd', [0, R, OUT]), E_INVALIDARG);
     assert.equal(call('VarNot', [L, 0]), E_INVALIDARG);
 });
@@ -1680,7 +1681,7 @@ test('SafeArrayPtrOfIndex answers where an element lives, with or without a lock
     assert.equal(call('SafeArrayPtrOfIndex', [0, INDICES, OUT]), E_INVALIDARG);
     assert.equal(call('SafeArrayPtrOfIndex', [psa, 0, OUT]), E_INVALIDARG);
     assert.equal(call('SafeArrayPtrOfIndex', [psa, INDICES, 0]), E_INVALIDARG);
-    assert.equal(fx.SafeArrayPtrOfIndex.argBytes, 12);
+    assert.equal(argBytesOf(fx.SafeArrayPtrOfIndex), 12);
 });
 
 test('the string conversions read English, and refuse what holds no value', ()=>{
@@ -1715,7 +1716,7 @@ test('the string conversions read English, and refuse what holds no value', ()=>
     {
         assert.equal(call(name, [0, 0x409, 0, OUT]), DISP_E_TYPEMISMATCH, name);
         assert.equal(call(name, [TEXT, 0x409, 0, 0]), E_INVALIDARG, name);
-        assert.equal(fx[name].argBytes, 16, name);
+        assert.equal(argBytesOf(fx[name]), 16, name);
     }
     host.putWide(TEXT, '');
     assert.equal(call('VarI4FromStr', [TEXT, 0x409, 0, OUT]), DISP_E_TYPEMISMATCH,
@@ -1758,8 +1759,8 @@ test('a currency and a date are spelled in English, into a BSTR of the caller\'s
     assert.equal(call('VarBstrFromDate', [view.getUint32(0x3000, true),
         view.getUint32(0x3004, true), 0x409, 0, SLOT]), E_INVALIDARG, 'no such day');
     assert.equal(call('VarBstrFromDate', [low, high, 0x409, 0, 0]), 0x80004003, 'E_POINTER');
-    assert.equal(fx.VarBstrFromCy.argBytes, 20);
-    assert.equal(fx.VarBstrFromDate.argBytes, 20);
+    assert.equal(argBytesOf(fx.VarBstrFromCy), 20);
+    assert.equal(argBytesOf(fx.VarBstrFromDate), 20);
 });
 
 test('a string becomes a boolean as VarBoolFromStr reads one', ()=>{
@@ -1809,7 +1810,7 @@ test('DispCallFunc pushes each argument as its type occupies the stack', async()
     host.putU32(I4 + 8, 42);
     host.putU32(R8 + 8, 0x11111111);
     host.putU32(R8 + 12, 0x22222222);
-    assert.equal(fx.DispCallFunc.argBytes, 32);
+    assert.equal(argBytesOf(fx.DispCallFunc), 32);
     assert.equal(await settled('DispCallFunc', [object, 12, 4, 3, 2, TYPES, POINTERS, RESULT]), 0);
     assert.deepEqual(seen, [{ entry: 0x77000, args: [object, 42, 0x11111111, 0x22222222] }]);
     assert.equal(host.bytes[RESULT], 3, 'VT_I4');
@@ -1822,7 +1823,7 @@ test('DispCallFunc pushes each argument as its type occupies the stack', async()
         'a double comes back in ST0, which the call does not hand over: DISP_E_BADVARTYPE');
     assert.equal(OLEAUT32_ORDINALS[146], 'DispCallFunc');
     assert.equal(OLEAUT32_ORDINALS[420], 'OleCreateFontIndirect');
-    assert.equal(fx.OleCreateFontIndirect.argBytes, 12);
+    assert.equal(argBytesOf(fx.OleCreateFontIndirect), 12);
 });
 
 /**
@@ -1864,9 +1865,9 @@ test('Var<to>From<from> rounds a half to even, overflows past the range, and wra
     host.putWide(TEXT, '-9223372036854775808');
     assert.equal(call('VarI8FromStr', [TEXT, 0x409, 0, OUT]), S_OK);
     assert.equal(i64At(OUT), -(1n << 63n));
-    assert.equal(fx.VarI2FromR8.argBytes, 12);
-    assert.equal(fx.VarI2FromDec.argBytes, 8);
-    assert.equal(fx.VarDecFromStr.argBytes, 16);
+    assert.equal(argBytesOf(fx.VarI2FromR8), 12);
+    assert.equal(argBytesOf(fx.VarI2FromDec), 8);
+    assert.equal(argBytesOf(fx.VarDecFromStr), 16);
     assert.equal(OLEAUT32_ORDINALS[58], 'VarI4FromUI1');
     assert.equal(OLEAUT32_ORDINALS[283 - 1], 'VarUI4FromDec');
 });
@@ -2414,6 +2415,6 @@ test('OleLoadPicturePath reads a name as a URL moniker does, and OleLoadPictureF
         lib.putWide(TEXT, 'C:\\pictures\\gone.bmp');
         assert.equal(await fns.OleLoadPictureFile.handler([VT_BSTR, 0, TEXT, 0, SLOT]) | 0,
             0x800a0035 | 0, 'a path to nothing: CTL_E_FILENOTFOUND');
-        assert.equal(fns.OleLoadPicturePath.argBytes, 24);
-        assert.equal(fns.OleLoadPictureFile.argBytes, 20);
+        assert.equal(argBytesOf(fns.OleLoadPicturePath), 24);
+        assert.equal(argBytesOf(fns.OleLoadPictureFile), 20);
     });

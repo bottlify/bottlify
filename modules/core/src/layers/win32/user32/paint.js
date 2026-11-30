@@ -1443,9 +1443,8 @@ export function createPaintFunctions(options){
     };
 
     const table = {
-        /** HDC GetDC(HWND hWnd) */
         GetDC: {
-            argBytes: 4,
+            sig: 'HDC GetDC(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -1458,9 +1457,8 @@ export function createPaintFunctions(options){
             },
         },
 
-        /** int ReleaseDC(HWND hWnd, HDC hDC) */
         ReleaseDC: {
-            argBytes: 8,
+            sig: 'int ReleaseDC(HWND hWnd, HDC hDC)',
             /** @param {number[]} args */
             handler: ([hwnd, hdc])=>{
                 if (noWindow(hwnd))
@@ -1483,14 +1481,12 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * HDC BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint)
-         *
          * Clearing the update region is the load-bearing part, not the DC.
          * The frame and the background go through the window procedure
          * first, which means guest code may run before this returns.
          */
         BeginPaint: {
-            argBytes: 8,
+            sig: 'HDC BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint)',
             /** @param {number[]} args */
             handler: ([hwnd, paintStruct])=>{
                 const record = live(hwnd);
@@ -1508,9 +1504,8 @@ export function createPaintFunctions(options){
             },
         },
 
-        /** BOOL EndPaint(HWND hWnd, const PAINTSTRUCT *lpPaint) */
         EndPaint: {
-            argBytes: 8,
+            sig: 'BOOL EndPaint(HWND hWnd, const PAINTSTRUCT *lpPaint)',
             /** @param {number[]} args */
             handler: ([hwnd, paintStruct])=>{
                 const record = live(hwnd);
@@ -1533,13 +1528,11 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL InvalidateRect(HWND hWnd, const RECT *lpRect, BOOL bErase)
-         *
          * A null rectangle means the whole client area, which is not the same as
          * an empty one: the first repaints everything and the second nothing.
          */
         InvalidateRect: {
-            argBytes: 12,
+            sig: 'BOOL InvalidateRect(HWND hWnd, const RECT *lpRect, BOOL bErase)',
             /** @param {number[]} args */
             handler: ([hwnd, rect, erase])=>{
                 const record = live(hwnd);
@@ -1555,13 +1548,11 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL InvalidateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)
-         *
          * The region's rectangles join the update region; a null region is
          * the whole client area.
          */
         InvalidateRgn: {
-            argBytes: 12,
+            sig: 'BOOL InvalidateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)',
             /** @param {number[]} args */
             handler: ([hwnd, region, erase])=>{
                 const record = live(hwnd);
@@ -1575,9 +1566,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL RedrawWindow(HWND hWnd, const RECT *lprcUpdate, HRGN hrgnUpdate,
-         *                   UINT flags)
-         *
          * The two halves a program combines: RDW_INVALIDATE is InvalidateRect
          * or InvalidateRgn, RDW_VALIDATE is ValidateRect or ValidateRgn, and
          * RDW_UPDATENOW is UpdateWindow -- the window's own, and with
@@ -1587,7 +1575,8 @@ export function createPaintFunctions(options){
          * RDW_NOCHILDREN decide which children the change reaches.
          */
         RedrawWindow: {
-            argBytes: 16,
+            sig: 'BOOL RedrawWindow(HWND hWnd, const RECT *lprcUpdate, HRGN hrgnUpdate, '
+                + 'UINT flags)',
             /** @param {number[]} args */
             handler: ([hwnd, rect, region, flags])=>{
                 const record = live(hwnd);
@@ -1653,8 +1642,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL UpdateWindow(HWND hWnd)
-         *
          * WM_PAINT is sent, not posted: the window procedure has painted by
          * the time this returns. A program that creates its window, calls
          * UpdateWindow and then goes straight to drawing its first frame --
@@ -1666,7 +1653,7 @@ export function createPaintFunctions(options){
          * Nothing to paint is success with nothing sent.
          */
         UpdateWindow: {
-            argBytes: 4,
+            sig: 'BOOL UpdateWindow(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -1675,8 +1662,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL GetUpdateRect(HWND hWnd, LPRECT lpRect, BOOL bErase)
-         *
          * Answers whether there is anything to paint, which is what a program
          * checks before deciding to -- the frame alone counts -- and the
          * rectangle is the one around the update region. With bErase, what is
@@ -1685,7 +1670,7 @@ export function createPaintFunctions(options){
          * owed (msg.c test_paint_messages, WmGetUpdateRect).
          */
         GetUpdateRect: {
-            argBytes: 12,
+            sig: 'BOOL GetUpdateRect(HWND hWnd, LPRECT lpRect, BOOL bErase)',
             /** @param {number[]} args */
             handler: ([hwnd, rect, erase])=>{
                 const record = live(hwnd);
@@ -1707,78 +1692,64 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * int DrawTextA(HDC hdc, LPCSTR lpchText, int cchText, LPRECT lprc, UINT format)
-         *
          * DT_CALCRECT measures instead of drawing and writes the rectangle back,
          * which is what a program uses to lay itself out -- so this has to answer
          * even in a build with nothing to draw on.
          */
         DrawTextA: {
-            argBytes: 20,
+            sig: 'int DrawTextA(HDC hdc, LPCSTR lpchText, int cchText, LPRECT lprc, UINT format)',
             /** @param {number[]} args */
             handler: args=>drawText(args),
         },
 
         /**
-         * int DrawTextExA(HDC, LPSTR, int, LPRECT, UINT, LPDRAWTEXTPARAMS)
-         *
          * DrawTextA with a parameter block on the end -- margins and a tab
          * width -- which the layout above does not use.
          */
         DrawTextExA: {
-            argBytes: 24,
+            sig: 'int DrawTextExA(HDC, LPSTR, int, LPRECT, UINT, LPDRAWTEXTPARAMS)',
             /** @param {number[]} args */
             handler: args=>drawText(args.slice(0, 5)),
         },
 
-        /**
-         * int DrawTextW(HDC, LPCWSTR, int cchText, LPRECT, UINT)
-         * int DrawTextExW(HDC, LPWSTR, int cchText, LPRECT, UINT, LPDRAWTEXTPARAMS)
-         *
-         * The same in UTF-16, the count in characters.
-         */
+        /** The same in UTF-16, the count in characters. */
         DrawTextW: {
-            argBytes: 20,
+            sig: 'int DrawTextW(HDC, LPCWSTR, int cchText, LPRECT, UINT)',
             /** @param {number[]} args */
             handler: args=>drawText(args, true),
         },
 
         DrawTextExW: {
-            argBytes: 24,
+            sig: 'int DrawTextExW(HDC, LPWSTR, int cchText, LPRECT, UINT, LPDRAWTEXTPARAMS)',
             /** @param {number[]} args */
             handler: args=>drawText(args.slice(0, 5), true),
         },
 
         /**
-         * DWORD GetTabbedTextExtentA(HDC hDC, LPCSTR lpString, int chCount,
-         *                            int nTabPositions, const INT *lpnTabStopPositions)
-         * DWORD GetTabbedTextExtentW(HDC hDC, LPCWSTR lpString, int chCount,
-         *                            int nTabPositions, const INT *lpnTabStopPositions)
-         *
          * The width in the low word and the height in the high, the tabs
          * expanded as `tabbedWidth` lays them out; zero for no text.
          */
         GetTabbedTextExtentA: {
-            argBytes: 20,
+            sig: 'DWORD GetTabbedTextExtentA(HDC hDC, LPCSTR lpString, int chCount, '
+                + 'int nTabPositions, const INT *lpnTabStopPositions)',
             /** @param {number[]} args */
             handler: args=>tabbedExtent(args, false),
         },
         GetTabbedTextExtentW: {
-            argBytes: 20,
+            sig: 'DWORD GetTabbedTextExtentW(HDC hDC, LPCWSTR lpString, int chCount, '
+                + 'int nTabPositions, const INT *lpnTabStopPositions)',
             /** @param {number[]} args */
             handler: args=>tabbedExtent(args, true),
         },
 
         /**
-         * HWND WindowFromDC(HDC hDC)
-         *
          * The window a context from GetDC, GetDCEx, GetWindowDC or BeginPaint
          * is on, until it is released; the screen's context is the desktop's.
          * Null for any other context -- one in memory, one released, one on a
          * window that has since been destroyed.
          */
         WindowFromDC: {
-            argBytes: 4,
+            sig: 'HWND WindowFromDC(HDC hDC)',
             /** @param {number[]} args */
             handler: ([hdc])=>{
                 const owner = owners.get(hdc >>> 0);
@@ -1791,15 +1762,13 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * int FillRect(HDC hDC, const RECT *lprc, HBRUSH hbr)
-         *
          * The brush is a handle the program owns, or a system colour plus
          * one, which is the convention a class background uses too. With
          * nowhere to draw the three rectangle fills report failure, so a
          * program is not told a fill happened that did not.
          */
         FillRect: {
-            argBytes: 12,
+            sig: 'int FillRect(HDC hDC, const RECT *lprc, HBRUSH hbr)',
             /** @param {number[]} args */
             handler: ([hdc, rect, brush])=>{
                 const draw = host.draw;
@@ -1817,24 +1786,20 @@ export function createPaintFunctions(options){
             },
         },
 
-        /** BOOL InvertRect(HDC hDC, const RECT *lprc) */
         InvertRect: {
-            argBytes: 8,
+            sig: 'BOOL InvertRect(HDC hDC, const RECT *lprc)',
             /** @param {number[]} args */
             handler: ([hdc, rect])=>(host.draw?.invert(hdc >>> 0, readRect(guest, rect)) ? 1 : 0),
         },
 
-        /** BOOL FrameRect(HDC hDC, const RECT *lprc, HBRUSH hbr) */
         FrameRect: {
-            argBytes: 12,
+            sig: 'BOOL FrameRect(HDC hDC, const RECT *lprc, HBRUSH hbr)',
             /** @param {number[]} args */
             handler: ([hdc, rect, brush])=>(host.draw?.frame(hdc >>> 0, readRect(guest, rect),
                 brush >>> 0) ? 1 : 0),
         },
 
         /**
-         * HDC GetDCEx(HWND hWnd, HRGN hrgnClip, DWORD flags)
-         *
          * The flags select whether the non-client area is included --
          * DCX_WINDOW, so a program that paints its own frame draws on it --
          * whether the class's context is passed over for the cache's, and
@@ -1842,7 +1807,7 @@ export function createPaintFunctions(options){
          * system's from then on.
          */
         GetDCEx: {
-            argBytes: 12,
+            sig: 'HDC GetDCEx(HWND hWnd, HRGN hrgnClip, DWORD flags)',
             /** @param {number[]} args */
             handler: ([hwnd, region, flags])=>{
                 const DCX_WINDOW = 0x1;
@@ -1858,13 +1823,11 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * HDC GetWindowDC(HWND hWnd)
-         *
          * The whole window, frame included: what a program that paints its
          * own caption draws on. The origin is the window's corner.
          */
         GetWindowDC: {
-            argBytes: 4,
+            sig: 'HDC GetWindowDC(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const record = live(hwnd);
@@ -1878,8 +1841,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * int GetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)
-         *
          * The caller supplies the region and this fills it in, which needs the
          * object table those regions live in -- gdi32's, which user32 cannot
          * reach. Without the service that bridges them the honest answer is
@@ -1889,7 +1850,7 @@ export function createPaintFunctions(options){
          * says what it then holds.
          */
         GetUpdateRgn: {
-            argBytes: 12,
+            sig: 'int GetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)',
             /** @param {number[]} args */
             handler: ([hwnd, region, erase])=>{
                 const ERROR = 0;
@@ -1916,14 +1877,12 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL DrawEdge(HDC hdc, LPRECT qrc, UINT edge, UINT grfFlags)
-         *
          * The four edge styles are two rings of shaded lines each; the
          * border flags choose which sides, and BF_ADJUST shrinks the
          * rectangle by what was drawn, for a caller laying content inside.
          */
         DrawEdge: {
-            argBytes: 16,
+            sig: 'BOOL DrawEdge(HDC hdc, LPRECT qrc, UINT edge, UINT grfFlags)',
             /** @param {number[]} args */
             handler: ([hdc, rect, edge, flags])=>{
                 const draw = host.draw;
@@ -1945,8 +1904,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL DrawFrameControl(HDC hdc, LPRECT lprc, UINT uType, UINT uState)
-         *
          * A button drawn the way the button control draws its own: a push
          * button raised, or sunken when pushed, DFCS_ADJUSTRECT leaving the
          * rectangle as what is inside its edge; a check box's sunken square
@@ -1956,7 +1913,7 @@ export function createPaintFunctions(options){
          * menu's arrow, is drawn without its picture, said once.
          */
         DrawFrameControl: {
-            argBytes: 16,
+            sig: 'BOOL DrawFrameControl(HDC hdc, LPRECT lprc, UINT uType, UINT uState)',
             /** @param {number[]} args */
             handler: ([hdc, rect, type, state])=>{
                 const DFC_CAPTION = 1;
@@ -2051,26 +2008,22 @@ export function createPaintFunctions(options){
             },
         },
 
-        /**
-         * BOOL DrawState(HDC hdc, HBRUSH hbrFore, DRAWSTATEPROC qfnCallBack,
-         *   LPARAM lData, WPARAM wData, int x, int y, int cx, int cy, UINT uFlags)
-         */
         DrawStateA: {
-            argBytes: 40,
+            sig: 'BOOL DrawState(HDC hdc, HBRUSH hbrFore, DRAWSTATEPROC qfnCallBack, '
+                + 'LPARAM lData, WPARAM wData, int x, int y, int cx, int cy, UINT uFlags)',
             /** @param {number[]} args */
             handler: args=>drawState(args, false),
         },
 
         /** DrawStateA with UTF-16 text. */
         DrawStateW: {
-            argBytes: 40,
+            sig: 'BOOL DrawStateW(HDC hdc, HBRUSH hbrFore, DRAWSTATEPROC qfnCallBack, '
+                + 'LPARAM lData, WPARAM wData, int x, int y, int cx, int cy, UINT uFlags)',
             /** @param {number[]} args */
             handler: args=>drawState(args, true),
         },
 
         /**
-         * BOOL DrawIcon(HDC hDC, int X, int Y, HICON hIcon)
-         *
          * The icon at its own size, its transparent pixels leaving what is
          * under them. One whose picture cannot be read -- a standard icon, a
          * form the decoder does not take -- is left out and the call still
@@ -2079,7 +2032,7 @@ export function createPaintFunctions(options){
          * progress display draws its icon on every tick.
          */
         DrawIcon: {
-            argBytes: 16,
+            sig: 'BOOL DrawIcon(HDC hDC, int X, int Y, HICON hIcon)',
             /** @param {number[]} args */
             handler: ([hdc, x, y, icon])=>{
                 drawIcon(hdc, x, y, icon, 0, 0);
@@ -2088,16 +2041,14 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL DrawIconEx(HDC hdc, int xLeft, int yTop, HICON hIcon, int cxWidth,
-         *   int cyWidth, UINT istepIfAniCur, HBRUSH hbrFlickerFreeDraw, UINT diFlags)
-         *
          * DrawIcon at the size asked for: a width or height of zero is the
          * icon's own, or the system's icon size with DI_DEFAULTSIZE. A brush
          * fills the rectangle first, as the flicker-free form draws over it;
          * flags asking for neither the image nor the mask draw nothing.
          */
         DrawIconEx: {
-            argBytes: 36,
+            sig: 'BOOL DrawIconEx(HDC hdc, int xLeft, int yTop, HICON hIcon, int cxWidth, '
+                + 'int cyWidth, UINT istepIfAniCur, HBRUSH hbrFlickerFreeDraw, UINT diFlags)',
             /** @param {number[]} args */
             handler: ([hdc, x, y, icon, width, height, step, brush, flags])=>{
                 void step;
@@ -2125,8 +2076,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL DrawFocusRect(HDC hDC, const RECT *lprc)
-         *
          * The focus rectangle is drawn by inverting, which is what makes
          * drawing it twice erase it -- a one-pixel border inverted through the
          * system's gray brush, so every other pixel: dotted, over whatever a
@@ -2135,7 +2084,7 @@ export function createPaintFunctions(options){
          * it must later remove.
          */
         DrawFocusRect: {
-            argBytes: 8,
+            sig: 'BOOL DrawFocusRect(HDC hDC, const RECT *lprc)',
             /** @param {number[]} args */
             handler: ([hdc, rect])=>{
                 const draw = host.draw;
@@ -2155,14 +2104,12 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL ValidateRect(HWND hWnd, const RECT *lpRect)
-         *
          * A null rectangle validates everything. Otherwise the rectangle is
          * taken out of the update region, so a program that paints a strip
          * itself and validates it is not sent a WM_PAINT for that strip.
          */
         ValidateRect: {
-            argBytes: 8,
+            sig: 'BOOL ValidateRect(HWND hWnd, const RECT *lpRect)',
             /** @param {number[]} args */
             handler: ([hwnd, rect])=>{
                 const record = live(hwnd);
@@ -2177,15 +2124,13 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * BOOL LockWindowUpdate(HWND hWndLock)
-         *
          * One window at a time: while one is locked, locking any fails, and a
          * null window unlocks. Drawing into the locked window is not held
          * back -- a program locks one against flicker while it changes it, and
          * the picture it ends with is the same.
          */
         LockWindowUpdate: {
-            argBytes: 4,
+            sig: 'BOOL LockWindowUpdate(HWND hWndLock)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const window = wholeAddress(hwnd);
@@ -2204,9 +2149,8 @@ export function createPaintFunctions(options){
             },
         },
 
-        /** BOOL ValidateRgn(HWND hWnd, HRGN hRgn) */
         ValidateRgn: {
-            argBytes: 8,
+            sig: 'BOOL ValidateRgn(HWND hWnd, HRGN hRgn)',
             /** @param {number[]} args */
             handler: ([hwnd, region])=>{
                 const record = live(hwnd);
@@ -2223,8 +2167,6 @@ export function createPaintFunctions(options){
         },
 
         /**
-         * int ExcludeUpdateRgn(HDC hDC, HWND hWnd)
-         *
          * A context on the window's client area made to leave alone what is
          * still to be repainted: a program drawing outside WM_PAINT keeps off
          * the area its paint will cover anyway. Answers the kind of region
@@ -2232,7 +2174,7 @@ export function createPaintFunctions(options){
          * window.
          */
         ExcludeUpdateRgn: {
-            argBytes: 8,
+            sig: 'int ExcludeUpdateRgn(HDC hDC, HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hdc, hwnd])=>{
                 const ERROR = 0;

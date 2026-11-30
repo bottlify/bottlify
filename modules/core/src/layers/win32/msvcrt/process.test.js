@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createProcessFunctions } from './process.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const EINVAL = 22;
 const ENOENT = 2;
@@ -35,7 +36,7 @@ test('signal answers the handler a signal had, SIG_DFL to begin with', ()=>{
     assert.equal(fns.signal.handler([SIGFPE, 0x402000]), 0, 'each signal its own');
     assert.deepEqual(errno, []);
     assert.equal(fns.signal.convention, 'cdecl');
-    assert.equal(fns.signal.argBytes, 8);
+    assert.equal(argBytesOf(fns.signal), 8);
 });
 
 test('signal refuses a number it does not know, and the runtime\'s own actions', ()=>{
@@ -80,7 +81,7 @@ test('_spawnv answers as _spawnl does, its arguments in an array', ()=>{
     assert.equal(fns._spawnv.handler([0, 0, 0x2000]), 0xffffffff, 'no image');
     assert.equal(fns._spawnv.handler([0, 0x1000, 0x2000]), 0xffffffff);
     assert.deepEqual(errno, [EINVAL, EINVAL, ENOENT]);
-    assert.equal(fns._spawnv.argBytes, 12);
+    assert.equal(argBytesOf(fns._spawnv), 12);
 });
 
 /**
@@ -195,7 +196,7 @@ test('raise ignores, ends the process by default, or runs the handler set', asyn
     const SIGFPE = 8;
     const SIGTERM = 15;
     assert.equal(fns.raise.convention, 'cdecl');
-    assert.equal(fns.raise.argBytes, 4);
+    assert.equal(argBytesOf(fns.raise), 4);
 
     assert.equal(await fns.raise.handler([5]), 0xffffffff, 'a signal the runtime does not know');
     assert.deepEqual(errno, [EINVAL]);

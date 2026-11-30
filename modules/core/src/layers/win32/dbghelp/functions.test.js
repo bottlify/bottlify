@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import { createDbghelpFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 /**
  * A guest memory of one page at 0x1000 and a module at 0x400000.
@@ -51,7 +52,7 @@ test('the wide and 64-bit entry points a crash handler looks up: a session, its 
     assert.equal(fns.SymSetSearchPathW.handler([-1, 0]), 1);
     assert.equal(fns.SymLoadModuleExW.handler([-1, 0, 0, 0, 0x400000, 0, 0x10000, 0, 0]),
         0x400000);
-    assert.equal(fns.SymLoadModuleExW.quadwords?.[0], 4, 'BaseOfDll a DWORD64');
+    assert.equal(shapeOf(fns.SymLoadModuleExW).quadwords?.[0], 4, 'BaseOfDll a DWORD64');
     assert.equal(fns.SymLoadModule64.handler([-1, 0, 0, 0, 0, 0, 0]), 0);
     assert.equal(lastError(), 126, 'no base: no module');
     assert.equal(fns.SymUnloadModule64.handler([-1, 0x400000, 0]), 1);
@@ -86,7 +87,7 @@ test('StackWalk reports the given frame, then steps along the EBP chain to its e
     put(frame + 24, 0x2000);
     put(frame + 36, 0x1ff0);
     const walk = ()=>fns.StackWalk.handler([0x14c, -1, -2, frame, 0x1300, 0, 0, 0, 0]);
-    assert.equal(fns.StackWalk.argBytes, 36);
+    assert.equal(argBytesOf(fns.StackWalk), 36);
 
     assert.equal(walk(), 1);
     assert.deepEqual([get(frame), get(frame + 12), get(frame + 24), get(frame + 36)],
@@ -188,8 +189,8 @@ test('ImageDirectoryEntryToData finds a directory as the image is mapped or as i
     m.put(0x1178 + 16, 0x200);
     m.put(0x1178 + 20, 0x600);
     const { ImageDirectoryEntryToData: find, ImageDirectoryEntryToDataEx: findEx } = m.fns;
-    assert.equal(find.argBytes, 16);
-    assert.equal(findEx.argBytes, 20);
+    assert.equal(argBytesOf(find), 16);
+    assert.equal(argBytesOf(findEx), 20);
 
     assert.equal(find.handler([0x1000, 1, 1, 0x1800]), 0x3000, 'mapped: base plus its RVA');
     assert.equal(m.get(0x1800), 0x50, 'and its size');

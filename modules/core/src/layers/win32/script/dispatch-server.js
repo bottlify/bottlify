@@ -208,50 +208,45 @@ export function createDispatchServer(host){
     const dispatch = {
         id: IID_IDISPATCH,
         methods: [
-            /** HRESULT GetTypeInfoCount(UINT *pctinfo) */
-            { name: 'GetTypeInfoCount', argBytes: 8,
-                invoke: (_object, [out])=>(writeOut(out, 0) ? S_OK : E_INVALIDARG) },
-            /** HRESULT GetTypeInfo(UINT, LCID, ITypeInfo **) -- a script object has none. */
-            { name: 'GetTypeInfo', argBytes: 16,
-                invoke: (_object, [, , out])=>{
+            { sig: 'HRESULT GetTypeInfoCount(UINT *pctinfo)',
+                name: 'GetTypeInfoCount', invoke: (_object, [out])=>(writeOut(out,
+                    0) ? S_OK : E_INVALIDARG) },
+            /** A script object has none. */
+            { sig: 'HRESULT GetTypeInfo(UINT, LCID, ITypeInfo **)',
+                name: 'GetTypeInfo', invoke: (_object, [, , out])=>{
                     writeOut(out, 0, true);
                     return DISP_E_BADINDEX;
                 } },
             /**
-             * HRESULT GetIDsOfNames(REFIID, LPOLESTR *rgszNames, UINT cNames, LCID,
-             *     DISPID *rgDispId)
-             *
              * A member's name, as JScript matches one, with case; the names
              * after it would name arguments, which a script function's are not.
              */
-            { name: 'GetIDsOfNames', argBytes: 24,
-                invoke: (object, [, names, count, , out])=>{
-                    if (names === 0 || out === 0)
+            { sig: 'HRESULT GetIDsOfNames(REFIID, LPOLESTR *rgszNames, UINT cNames, LCID, '
+                  + 'DISPID *rgDispId)',
+            name: 'GetIDsOfNames', invoke: (object, [, names, count, , out])=>{
+                if (names === 0 || out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                let hr = S_OK;
+                for (let i = 0; i < (count >>> 0); i++)
+                {
+                    const name = memory.wstr(memory.ptr(names + i * memory.pointerSize),
+                        MAX_NAME * 2);
+                    const id = i === 0
+                        ? targetOf(object).dispId(name, false, false) : DISPID_UNKNOWN;
+                    memory.set32(out + i * 4, id);
+                    if (id === DISPID_UNKNOWN)
                     {
-                        return E_INVALIDARG;
+                        hr = DISP_E_UNKNOWNNAME;
                     }
-                    let hr = S_OK;
-                    for (let i = 0; i < (count >>> 0); i++)
-                    {
-                        const name = memory.wstr(memory.ptr(names + i * memory.pointerSize),
-                            MAX_NAME * 2);
-                        const id = i === 0
-                            ? targetOf(object).dispId(name, false, false) : DISPID_UNKNOWN;
-                        memory.set32(out + i * 4, id);
-                        if (id === DISPID_UNKNOWN)
-                        {
-                            hr = DISP_E_UNKNOWNNAME;
-                        }
-                    }
-                    return hr;
-                } },
-            /**
-             * HRESULT Invoke(DISPID, REFIID, LCID, WORD wFlags, DISPPARAMS *,
-             *     VARIANT *pVarResult, EXCEPINFO *, UINT *puArgErr)
-             */
-            { name: 'Invoke', argBytes: 36,
-                invoke: (object, [id, , , flags, params, result, excepinfo])=>invoke(
-                    targetOf(object), id | 0, flags & 0xffff, params, result, excepinfo) },
+                }
+                return hr;
+            } },
+            { sig: 'HRESULT Invoke(DISPID, REFIID, LCID, WORD wFlags, DISPPARAMS *, '
+                  + 'VARIANT *pVarResult, EXCEPINFO *, UINT *puArgErr)',
+            name: 'Invoke', invoke: (object, [id, , , flags, params, result, excepinfo])=>invoke(
+                targetOf(object), id | 0, flags & 0xffff, params, result, excepinfo) },
         ],
     };
 
@@ -260,9 +255,8 @@ export function createDispatchServer(host){
         id: IID_IDISPATCHEX,
         methods: [
             ...dispatch.methods,
-            /** HRESULT GetDispID(BSTR bstrName, DWORD grfdex, DISPID *pid) */
-            { name: 'GetDispID', argBytes: 16,
-                invoke: (object, [name, grfdex, out])=>{
+            { sig: 'HRESULT GetDispID(BSTR bstrName, DWORD grfdex, DISPID *pid)',
+                name: 'GetDispID', invoke: (object, [name, grfdex, out])=>{
                     if (out === 0)
                     {
                         return E_POINTER;
@@ -273,33 +267,27 @@ export function createDispatchServer(host){
                     memory.set32(out, id);
                     return id === DISPID_UNKNOWN ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
-            /**
-             * HRESULT InvokeEx(DISPID, LCID, WORD wFlags, DISPPARAMS *,
-             *     VARIANT *pvarRes, EXCEPINFO *, IServiceProvider *)
-             */
-            { name: 'InvokeEx', argBytes: 32,
-                invoke: (object, [id, , flags, params, result, excepinfo])=>invoke(
-                    targetOf(object), id | 0, flags & 0xffff, params, result, excepinfo) },
-            /** HRESULT DeleteMemberByName(BSTR, DWORD grfdex) */
-            { name: 'DeleteMemberByName', argBytes: 12,
-                invoke: (object, [name, grfdex])=>{
+            { sig: 'HRESULT InvokeEx(DISPID, LCID, WORD wFlags, DISPPARAMS *, VARIANT *pvarRes, '
+                  + 'EXCEPINFO *, IServiceProvider *)',
+            name: 'InvokeEx', invoke: (object, [id, , flags, params, result, excepinfo])=>invoke(
+                targetOf(object), id | 0, flags & 0xffff, params, result, excepinfo) },
+            { sig: 'HRESULT DeleteMemberByName(BSTR, DWORD grfdex)',
+                name: 'DeleteMemberByName', invoke: (object, [name, grfdex])=>{
                     const target = targetOf(object);
                     const id = target.dispId(codec.readBstr(wholeAddress(name)),
                         (grfdex & FDEX_NAME_CASE_INSENSITIVE) !== 0, false);
                     return id !== DISPID_UNKNOWN && target.remove(id) ? S_OK : S_FALSE;
                 } },
-            /** HRESULT DeleteMemberByDispID(DISPID) */
-            { name: 'DeleteMemberByDispID', argBytes: 8,
-                invoke: (object, [id])=>(targetOf(object).remove(id | 0) ? S_OK : S_FALSE) },
-            /** HRESULT GetMemberProperties(DISPID, DWORD, DWORD *) */
-            { name: 'GetMemberProperties', argBytes: 16,
-                invoke: (_object, [, , out])=>{
+            { sig: 'HRESULT DeleteMemberByDispID(DISPID)',
+                name: 'DeleteMemberByDispID', invoke: (object,
+                    [id])=>(targetOf(object).remove(id | 0) ? S_OK : S_FALSE) },
+            { sig: 'HRESULT GetMemberProperties(DISPID, DWORD, DWORD *)',
+                name: 'GetMemberProperties', invoke: (_object, [, , out])=>{
                     writeOut(out, 0);
                     return E_NOTIMPL;
                 } },
-            /** HRESULT GetMemberName(DISPID, BSTR *) */
-            { name: 'GetMemberName', argBytes: 12,
-                invoke: async(object, [id, out])=>{
+            { sig: 'HRESULT GetMemberName(DISPID, BSTR *)',
+                name: 'GetMemberName', invoke: async(object, [id, out])=>{
                     if (out === 0)
                     {
                         return E_POINTER;
@@ -308,9 +296,8 @@ export function createDispatchServer(host){
                     memory.setPtr(out, name === null ? 0 : await codec.allocateBstr(name));
                     return name === null ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
-            /** HRESULT GetNextDispID(DWORD grfdex, DISPID id, DISPID *pid) */
-            { name: 'GetNextDispID', argBytes: 16,
-                invoke: (object, [, id, out])=>{
+            { sig: 'HRESULT GetNextDispID(DWORD grfdex, DISPID id, DISPID *pid)',
+                name: 'GetNextDispID', invoke: (object, [, id, out])=>{
                     if (out === 0)
                     {
                         return E_POINTER;
@@ -319,9 +306,8 @@ export function createDispatchServer(host){
                     memory.set32(out, next);
                     return next === DISPID_UNKNOWN ? S_FALSE : S_OK;
                 } },
-            /** HRESULT GetNameSpaceParent(IUnknown **) */
-            { name: 'GetNameSpaceParent', argBytes: 8,
-                invoke: (_object, [out])=>{
+            { sig: 'HRESULT GetNameSpaceParent(IUnknown **)',
+                name: 'GetNameSpaceParent', invoke: (_object, [out])=>{
                     writeOut(out, 0, true);
                     return E_NOTIMPL;
                 } },

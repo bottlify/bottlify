@@ -15,6 +15,7 @@ import { imageWriteCopy, protectionWithin, sectionRights, viewProtection }
 import { createNamedObjects } from './named-objects.js';
 import { readIntoBy } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
+import { argBytesOf } from '../../../system/signature.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
 const PAGE_READWRITE = 0x04;
@@ -200,7 +201,7 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     bytes[view + 5] = 0x55;
     bytes[view + 6] = 0x66;
 
-    assert.equal(fns.FlushViewOfFile.argBytes, 8);
+    assert.equal(argBytesOf(fns.FlushViewOfFile), 8);
     assert.equal(fns.FlushViewOfFile.handler([view + 4, 2]), 1);
     assert.deepEqual([...file.data], [1, 2, 3, 4, 5, 0x55, 7, 8],
         'the two bytes from the address flushed');
@@ -220,7 +221,7 @@ test('MapViewOfFileEx puts a view where it is asked, on a granule, unless that i
     // for an address; a null one is anywhere, as MapViewOfFile.
     const { fns, bytes, fileHandle, errors } = setup();
     const mapping = fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, 0, 8, 0]);
-    assert.equal(fns.MapViewOfFileEx.argBytes, 24);
+    assert.equal(argBytesOf(fns.MapViewOfFileEx), 24);
 
     assert.equal(fns.MapViewOfFileEx.handler([mapping, FILE_MAP_WRITE, 0, 0, 8, 0x20000]), 0x20000);
     assert.deepEqual([...bytes.slice(0x20000, 0x20008)], [1, 2, 3, 4, 5, 6, 7, 8]);
@@ -350,8 +351,8 @@ test('a second CreateFileMapping by the same name finds the first, wide or ansi'
 
 test('CreateFileMappingA argBytes accounts for the name', ()=>{
     const { fns } = setup();
-    assert.equal(fns.CreateFileMappingA.argBytes, 24);
-    assert.equal(fns.CreateFileMappingW.argBytes, 24);
+    assert.equal(argBytesOf(fns.CreateFileMappingA), 24);
+    assert.equal(argBytesOf(fns.CreateFileMappingW), 24);
 });
 
 test('unmapping an address nobody was given fails', ()=>{
@@ -426,8 +427,8 @@ test('OpenFileMapping finds a named mapping, and says why when it cannot', ()=>{
     assert.equal(fns.OpenFileMappingA.handler([FILE_MAP_WRITE, 0, OTHER]), 0);
     assert.equal(fns.OpenFileMappingA.handler([FILE_MAP_WRITE, 0, 0]), 0);
     assert.deepEqual(errors, [2, 87], 'no such name, and no name at all');
-    assert.equal(fns.OpenFileMappingA.argBytes, 12);
-    assert.equal(fns.OpenFileMappingW.argBytes, 12);
+    assert.equal(argBytesOf(fns.OpenFileMappingA), 12);
+    assert.equal(argBytesOf(fns.OpenFileMappingW), 12);
 });
 
 test('a section in the global namespace is not the program\'s to make, not being elevated', ()=>{
@@ -859,7 +860,7 @@ test('NtOpenSection opens a section by its object name, and refuses physical mem
     assert.equal(dword(bytes, 0x200), 0, 'and no handle written');
     assert.equal(open('\\BaseNamedObjects\\Nothing'), STATUS_OBJECT_NAME_NOT_FOUND);
     assert.equal(NtOpenSection.handler([0, 0x4, 0x400]), STATUS_ACCESS_VIOLATION);
-    assert.equal(NtOpenSection.argBytes, 12);
+    assert.equal(argBytesOf(NtOpenSection), 12);
 });
 
 test('an image view\'s sections take the protection a loaded image\'s do', ()=>{

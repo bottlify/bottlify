@@ -14,6 +14,7 @@
 
 import { EINVAL } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} ErrorHost
@@ -99,16 +100,14 @@ export function createErrorFunctions(host){
     });
 
     return {
-        _get_errno: getter(host.errno),
-        _set_errno: setter(host.setErrno),
+        _get_errno: signed('errno_t _get_errno(int *value)', getter(host.errno)),
+        _set_errno: signed('errno_t _set_errno(int value)', setter(host.setErrno)),
         _get_doserrno: getter(host.doserrno),
         _set_doserrno: setter(host.setDoserrno),
 
-        /** char *strerror(int errnum) */
         strerror: {
-            returns: 'pointer',
+            sig: 'char *strerror(int errnum)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([code])=>{
                 if (messageBuffer === 0)
@@ -124,15 +123,12 @@ export function createErrorFunctions(host){
         },
 
         /**
-         * errno_t strerror_s(char *buffer, size_t size, int errnum)
-         *
          * The message cut to what the buffer holds, which is no error: no
          * buffer or a size of zero is EINVAL, nothing written.
          */
         strerror_s: {
+            sig: 'errno_t strerror_s(char *buffer, size_t size, int errnum)',
             convention: 'cdecl',
-            argBytes: 12,
-            sizes: [1],
             /** @param {number[]} args */
             handler: ([buffer, size, code])=>{
                 const room = size >>> 0;

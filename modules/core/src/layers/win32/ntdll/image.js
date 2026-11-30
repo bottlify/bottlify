@@ -133,17 +133,14 @@ export function createImageFunctions(host){
 
     return {
         /**
-         * PIMAGE_BASE_RELOCATION LdrProcessRelocationBlock(ULONG_PTR Page,
-         *   UINT Count, PUSHORT TypeOffset, LONG_PTR Delta)
-         *
          * A base relocation block's entries applied to the page they name,
          * each a type in its top four bits and an offset in the rest; the
          * answer is where the next block starts, or NULL at a type no image
          * holds, where the walk stops.
          */
         LdrProcessRelocationBlock: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'PIMAGE_BASE_RELOCATION LdrProcessRelocationBlock(ULONG_PTR Page, UINT Count, '
+                + 'PUSHORT TypeOffset, LONG_PTR Delta)',
             /** @param {number[]} args */
             handler: ([page, count, entries, delta])=>{
                 const list = new DataView(guest.snapshot(wholeAddress(entries),
@@ -161,9 +158,6 @@ export function createImageFunctions(host){
         },
 
         /**
-         * PVOID RtlImageDirectoryEntryToData(PVOID BaseOfImage, BOOLEAN MappedAsImage,
-         *                                    USHORT DirectoryEntry, PULONG Size)
-         *
          * NULL for anything that is not a PE image, a directory the image does
          * not have, or an RVA no section holds. A base with its low bit set is
          * a module loaded as a data file, laid out as on disk whatever the
@@ -171,8 +165,8 @@ export function createImageFunctions(host){
          * as the real walk is guarded.
          */
         RtlImageDirectoryEntryToData: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'PVOID RtlImageDirectoryEntryToData(PVOID BaseOfImage, BOOLEAN MappedAsImage, '
+                + 'USHORT DirectoryEntry, PULONG Size)',
             /** @param {number[]} args */
             handler: ([base, mappedAsImage, entry, size])=>{
                 const address = wholeAddress(base);

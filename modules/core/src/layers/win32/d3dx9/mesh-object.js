@@ -620,25 +620,22 @@ export function createMeshObjects(host, buffers){
             }
             return D3D_OK;
         }),
-        /** DWORD GetNumFaces() */
-        { name: 'GetNumFaces', argBytes: 4, invoke: object=>object.state.faces },
-        /** DWORD GetNumVertices() */
-        { name: 'GetNumVertices', argBytes: 4, invoke: object=>object.state.vertices },
-        /** DWORD GetFVF() */
-        { name: 'GetFVF', argBytes: 4, invoke: object=>object.state.fvf },
-        /** HRESULT GetDeclaration(D3DVERTEXELEMENT9 Declaration[MAX_FVF_DECL_SIZE]) */
-        { name: 'GetDeclaration', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            guest.setBytes(out, declarationBytes(object.state.elements));
-            return D3D_OK;
-        } },
-        /** DWORD GetNumBytesPerVertex() */
-        { name: 'GetNumBytesPerVertex', argBytes: 4, invoke: object=>object.state.stride },
-        /** DWORD GetOptions() */
-        { name: 'GetOptions', argBytes: 4, invoke: object=>object.state.options },
+        { sig: 'DWORD GetNumFaces()', name: 'GetNumFaces', invoke: object=>object.state.faces },
+        { sig: 'DWORD GetNumVertices()', name: 'GetNumVertices',
+            invoke: object=>object.state.vertices },
+        { sig: 'DWORD GetFVF()', name: 'GetFVF', invoke: object=>object.state.fvf },
+        { sig: 'HRESULT GetDeclaration(D3DVERTEXELEMENT9 Declaration[MAX_FVF_DECL_SIZE])',
+            name: 'GetDeclaration', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                guest.setBytes(out, declarationBytes(object.state.elements));
+                return D3D_OK;
+            } },
+        { sig: 'DWORD GetNumBytesPerVertex()', name: 'GetNumBytesPerVertex',
+            invoke: object=>object.state.stride },
+        { sig: 'DWORD GetOptions()', name: 'GetOptions', invoke: object=>object.state.options },
         /** HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice) -- a reference the caller releases. */
         later('GetDevice', 8, async(state, [out], thread)=>{
             await method(thread, state.device, UNKNOWN_ADDREF, []);
@@ -698,11 +695,9 @@ export function createMeshObjects(host, buffers){
         /** HRESULT UnlockIndexBuffer() */
         later('UnlockIndexBuffer', 4, (state, _, thread)=>method(thread, state.ib,
             VERTEX_BUFFER.Unlock, [])),
-        /**
-         * HRESULT GetAttributeTable(D3DXATTRIBUTERANGE *pAttribTable,
-         *     DWORD *pAttribTableSize)
-         */
-        { name: 'GetAttributeTable', argBytes: 12, invoke: (object, [table, size])=>{
+        { sig: 'HRESULT GetAttributeTable(D3DXATTRIBUTERANGE *pAttribTable, '
+              + 'DWORD *pAttribTableSize)',
+        name: 'GetAttributeTable', invoke: (object, [table, size])=>{
             const ranges = object.state.table;
             if ((table >>> 0) !== 0)
             {
@@ -791,17 +786,17 @@ export function createMeshObjects(host, buffers){
 
     /** ID3DXMesh's own methods, after the base mesh's. @type {import('../ole32/objects.js').ComMethod[]} */
     const MESH_METHODS = [
-        /** HRESULT LockAttributeBuffer(DWORD Flags, DWORD **ppData) */
-        { name: 'LockAttributeBuffer', argBytes: 12, invoke: (object, [, out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            guest.setPtr(out, object.state.attributes);
-            return D3D_OK;
-        } },
-        /** HRESULT UnlockAttributeBuffer() */
-        { name: 'UnlockAttributeBuffer', argBytes: 4, invoke: ()=>D3D_OK },
+        { sig: 'HRESULT LockAttributeBuffer(DWORD Flags, DWORD **ppData)',
+            name: 'LockAttributeBuffer', invoke: (object, [, out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                guest.setPtr(out, object.state.attributes);
+                return D3D_OK;
+            } },
+        { sig: 'HRESULT UnlockAttributeBuffer()', name: 'UnlockAttributeBuffer',
+            invoke: ()=>D3D_OK },
         /**
          * HRESULT Optimize(DWORD Flags, const DWORD *pAdjacencyIn, DWORD *pAdjacencyOut,
          *     DWORD *pFaceRemap, LPD3DXBUFFER *ppVertexRemap, LPD3DXMESH *ppOptMesh)
@@ -850,8 +845,9 @@ export function createMeshObjects(host, buffers){
                 }
                 return badFlags(flags);
             }),
-        /** HRESULT SetAttributeTable(const D3DXATTRIBUTERANGE *pAttribTable, DWORD cAttribTableSize) */
-        { name: 'SetAttributeTable', argBytes: 12, invoke: (object, [table, size])=>{
+        { sig: 'HRESULT SetAttributeTable(const D3DXATTRIBUTERANGE *pAttribTable, '
+              + 'DWORD cAttribTableSize)',
+        name: 'SetAttributeTable', invoke: (object, [table, size])=>{
             const count = size >>> 0;
             if ((table >>> 0) === 0 && count > 0)
             {
@@ -911,13 +907,10 @@ export function createMeshObjects(host, buffers){
         /** @param {number} pointer */
         meshAt: pointer=>byPointer.get(pointer >>> 0) ?? null,
         exports: {
-            /**
-             * HRESULT D3DXCreateMesh(DWORD NumFaces, DWORD NumVertices, DWORD Options,
-             *     const D3DVERTEXELEMENT9 *pDeclaration, LPDIRECT3DDEVICE9 pD3DDevice,
-             *     LPD3DXMESH *ppMesh)
-             */
             D3DXCreateMesh: {
-                argBytes: 24,
+                sig: 'HRESULT D3DXCreateMesh(DWORD NumFaces, DWORD NumVertices, DWORD Options, '
+                    + 'const D3DVERTEXELEMENT9 *pDeclaration, LPDIRECT3DDEVICE9 pD3DDevice, '
+                    + 'LPD3DXMESH *ppMesh)',
                 /** @param {number[]} args */
                 handler: args=>{
                     const elements = wholeAddress(args[3]) === 0 ? null
@@ -926,12 +919,10 @@ export function createMeshObjects(host, buffers){
                         : 0);
                 },
             },
-            /**
-             * HRESULT D3DXCreateMeshFVF(DWORD NumFaces, DWORD NumVertices, DWORD Options,
-             *     DWORD FVF, LPDIRECT3DDEVICE9 pD3DDevice, LPD3DXMESH *ppMesh)
-             */
             D3DXCreateMeshFVF: {
-                argBytes: 24,
+                sig: 'HRESULT D3DXCreateMeshFVF(DWORD NumFaces, DWORD NumVertices, '
+                    + 'DWORD Options, DWORD FVF, LPDIRECT3DDEVICE9 pD3DDevice, '
+                    + 'LPD3DXMESH *ppMesh)',
                 /** @param {number[]} args */
                 handler: args=>createMesh(args, declaratorFromFvf(args[3] >>> 0), args[3] >>> 0),
             },

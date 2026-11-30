@@ -16,6 +16,8 @@
  * HidP_GetCaps, which takes no handle, rejects data no device parsed.
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** GUID_DEVINTERFACE_HID, {4D1E55B2-F16F-11CF-88CB-001111000030}. */
 const HID_GUID = Uint8Array.from([
     0xb2, 0x55, 0x1e, 0x4d, 0x6f, 0xf1, 0xcf, 0x11, 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30,
@@ -38,9 +40,8 @@ export function createHidFunctions(host){
     });
 
     return {
-        /** void HidD_GetHidGuid(LPGUID HidGuid) */
         HidD_GetHidGuid: {
-            argBytes: 4,
+            sig: 'void HidD_GetHidGuid(LPGUID HidGuid)',
             /** @param {number[]} args */
             handler: ([guid])=>{
                 if (guid !== 0)
@@ -51,42 +52,60 @@ export function createHidFunctions(host){
             },
         },
 
-        /** BOOLEAN HidD_GetAttributes(HANDLE, PHIDD_ATTRIBUTES) */
-        HidD_GetAttributes: noDevice(8),
-        /** BOOLEAN HidD_GetPreparsedData(HANDLE, PHIDP_PREPARSED_DATA *) */
-        HidD_GetPreparsedData: noDevice(8),
-        /** BOOLEAN HidD_FreePreparsedData(PHIDP_PREPARSED_DATA) -- none was ever handed out */
-        HidD_FreePreparsedData: { argBytes: 4, handler: ()=>0 },
-        /** BOOLEAN HidD_GetProductString(HANDLE, PVOID, ULONG) */
-        HidD_GetProductString: noDevice(12),
-        /** BOOLEAN HidD_GetManufacturerString(HANDLE, PVOID, ULONG) */
-        HidD_GetManufacturerString: noDevice(12),
-        /** BOOLEAN HidD_GetSerialNumberString(HANDLE, PVOID, ULONG) */
-        HidD_GetSerialNumberString: noDevice(12),
-        /** BOOLEAN HidD_GetFeature(HANDLE, PVOID, ULONG) */
-        HidD_GetFeature: noDevice(12),
-        /** BOOLEAN HidD_SetFeature(HANDLE, PVOID, ULONG) */
-        HidD_SetFeature: noDevice(12),
+        HidD_GetAttributes: signed(
+            'BOOLEAN HidD_GetAttributes(HANDLE, PHIDD_ATTRIBUTES)',
+            noDevice(8)),
+        HidD_GetPreparsedData: signed(
+            'BOOLEAN HidD_GetPreparsedData(HANDLE, '
+                + 'PHIDP_PREPARSED_DATA *)',
+            noDevice(8)),
+        /** None was ever handed out */
+        HidD_FreePreparsedData: {
+            sig: 'BOOLEAN HidD_FreePreparsedData(PHIDP_PREPARSED_DATA)',
+            handler: ()=>0,
+        },
+        HidD_GetProductString: signed(
+            'BOOLEAN HidD_GetProductString(HANDLE, PVOID, ULONG)',
+            noDevice(12)),
+        HidD_GetManufacturerString: signed(
+            'BOOLEAN HidD_GetManufacturerString(HANDLE, '
+                + 'PVOID, ULONG)',
+            noDevice(12)),
+        HidD_GetSerialNumberString: signed(
+            'BOOLEAN HidD_GetSerialNumberString(HANDLE, '
+                + 'PVOID, ULONG)',
+            noDevice(12)),
+        HidD_GetFeature: signed('BOOLEAN HidD_GetFeature(HANDLE, PVOID, ULONG)', noDevice(12)),
+        HidD_SetFeature: signed('BOOLEAN HidD_SetFeature(HANDLE, PVOID, ULONG)', noDevice(12)),
         // The rest of what hid.dll exports and a HID library binds all at once: SDL's
         // HIDAPI takes hid.dll as missing when one of its names does not resolve, and
         // tries again at every look for a controller - a LoadLibrary, eight
         // GetProcAddress and a FreeLibrary each frame of a game's loading screen.
-        /** BOOLEAN HidD_GetIndexedString(HANDLE, ULONG StringIndex, PVOID, ULONG) */
-        HidD_GetIndexedString: noDevice(16),
-        /** BOOLEAN HidD_GetPhysicalDescriptor(HANDLE, PVOID, ULONG) */
-        HidD_GetPhysicalDescriptor: noDevice(12),
-        /** BOOLEAN HidD_GetInputReport(HANDLE, PVOID, ULONG) */
-        HidD_GetInputReport: noDevice(12),
-        /** BOOLEAN HidD_SetOutputReport(HANDLE, PVOID, ULONG) */
-        HidD_SetOutputReport: noDevice(12),
-        /** BOOLEAN HidD_GetNumInputBuffers(HANDLE, PULONG) */
-        HidD_GetNumInputBuffers: noDevice(8),
-        /** BOOLEAN HidD_SetNumInputBuffers(HANDLE, ULONG) */
-        HidD_SetNumInputBuffers: noDevice(8),
-        /** BOOLEAN HidD_FlushQueue(HANDLE) */
-        HidD_FlushQueue: noDevice(4),
+        HidD_GetIndexedString: signed(
+            'BOOLEAN HidD_GetIndexedString(HANDLE, '
+                + 'ULONG StringIndex, PVOID, ULONG)',
+            noDevice(16)),
+        HidD_GetPhysicalDescriptor: signed(
+            'BOOLEAN HidD_GetPhysicalDescriptor(HANDLE, '
+                + 'PVOID, ULONG)',
+            noDevice(12)),
+        HidD_GetInputReport: signed(
+            'BOOLEAN HidD_GetInputReport(HANDLE, PVOID, ULONG)',
+            noDevice(12)),
+        HidD_SetOutputReport: signed(
+            'BOOLEAN HidD_SetOutputReport(HANDLE, PVOID, ULONG)',
+            noDevice(12)),
+        HidD_GetNumInputBuffers: signed(
+            'BOOLEAN HidD_GetNumInputBuffers(HANDLE, PULONG)',
+            noDevice(8)),
+        HidD_SetNumInputBuffers: signed(
+            'BOOLEAN HidD_SetNumInputBuffers(HANDLE, ULONG)',
+            noDevice(8)),
+        HidD_FlushQueue: signed('BOOLEAN HidD_FlushQueue(HANDLE)', noDevice(4)),
 
-        /** NTSTATUS HidP_GetCaps(PHIDP_PREPARSED_DATA, PHIDP_CAPS) */
-        HidP_GetCaps: { argBytes: 8, handler: ()=>HIDP_STATUS_INVALID_PREPARSED_DATA },
+        HidP_GetCaps: {
+            sig: 'NTSTATUS HidP_GetCaps(PHIDP_PREPARSED_DATA, PHIDP_CAPS)',
+            handler: ()=>HIDP_STATUS_INVALID_PREPARSED_DATA,
+        },
     };
 }

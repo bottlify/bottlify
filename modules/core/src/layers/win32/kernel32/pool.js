@@ -1256,10 +1256,9 @@ export function createThreadPool(host){
         table: {
             ...api.table,
 
-            /** HANDLE CreateTimerQueue(void) */
             CreateTimerQueue: {
+                sig: 'HANDLE CreateTimerQueue(void)',
                 returns: 'pointer',
-                argBytes: 0,
                 handler: ()=>{
                     const handle = host.allocate(4);
                     if (handle === 0)
@@ -1272,10 +1271,6 @@ export function createThreadPool(host){
             },
 
             /**
-             * BOOL CreateTimerQueueTimer(PHANDLE phNewTimer, HANDLE TimerQueue,
-             *     WAITORTIMERCALLBACK Callback, PVOID Parameter, DWORD DueTime,
-             *     DWORD Period, ULONG Flags)
-             *
              * The callback is handed its parameter and TRUE, on a pool thread,
              * DueTime milliseconds from now and then every Period (never again
              * for a period of zero or WT_EXECUTEONLYONCE). No queue is the
@@ -1283,7 +1278,9 @@ export function createThreadPool(host){
              * choose nothing here: every callback runs on the pool's.
              */
             CreateTimerQueueTimer: {
-                argBytes: 28,
+                sig: 'BOOL CreateTimerQueueTimer(PHANDLE phNewTimer, HANDLE TimerQueue, '
+                    + 'WAITORTIMERCALLBACK Callback, PVOID Parameter, DWORD DueTime, '
+                    + 'DWORD Period, ULONG Flags)',
                 /** @param {number[]} args */
                 handler: ([out, queue, callback, parameter, due, period, flags])=>{
                     if (wholeAddress(out) === 0)
@@ -1300,14 +1297,10 @@ export function createThreadPool(host){
                 },
             },
 
-            /**
-             * HANDLE SetTimerQueueTimer(HANDLE TimerQueue, WAITORTIMERCALLBACK Callback,
-             *     PVOID Parameter, DWORD DueTime, DWORD Period, BOOL PreferIo)
-             *
-             * The call CreateTimerQueueTimer replaced, answering the timer.
-             */
+            /** The call CreateTimerQueueTimer replaced, answering the timer. */
             SetTimerQueueTimer: {
-                argBytes: 24,
+                sig: 'HANDLE SetTimerQueueTimer(HANDLE TimerQueue, WAITORTIMERCALLBACK Callback, '
+                    + 'PVOID Parameter, DWORD DueTime, DWORD Period, BOOL PreferIo)',
                 /** @param {number[]} args */
                 handler: ([queue, callback, parameter, due, period])=>{
                     const made = createTimer(queue, callback, parameter, due, period, 0);
@@ -1316,16 +1309,14 @@ export function createThreadPool(host){
             },
 
             /**
-             * BOOL ChangeTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer, ULONG DueTime,
-             *     ULONG Period)
-             *
              * Re-arms a timer from now. A timer that fires once and has fired is
              * spent: the change is accepted and it stays silent, which is what
              * kernel32's sync tests see of a callback changing its own one-shot.
              * The queue named is not consulted; the timer knows its own.
              */
             ChangeTimerQueueTimer: {
-                argBytes: 16,
+                sig: 'BOOL ChangeTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer, ULONG DueTime, '
+                    + 'ULONG Period)',
                 /** @param {number[]} args */
                 handler: ([, timerHandle, due, period])=>{
                     const timer = timers.get(timerHandle >>> 0);
@@ -1342,50 +1333,40 @@ export function createThreadPool(host){
             },
 
             /**
-             * BOOL DeleteTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer,
-             *     HANDLE CompletionEvent)
-             *
              * The timer fires no more. A callback already handed over still
              * runs, and the event says how the caller learns it has returned
              * (`complete`).
              */
             DeleteTimerQueueTimer: {
-                argBytes: 12,
+                sig: 'BOOL DeleteTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer, '
+                    + 'HANDLE CompletionEvent)',
                 /** @param {number[]} args */
                 handler: ([, timerHandle, event])=>deleteTimer(timerHandle, event),
             },
 
-            /** BOOL CancelTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer) */
             CancelTimerQueueTimer: {
-                argBytes: 8,
+                sig: 'BOOL CancelTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer)',
                 /** @param {number[]} args */
                 handler: ([, timerHandle])=>deleteTimer(timerHandle, 0),
             },
 
             /**
-             * BOOL DeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent)
-             *
              * Every timer in the queue, as DeleteTimerQueueTimer deletes one.
              * The default queue is not a queue a program may delete.
              */
             DeleteTimerQueueEx: {
-                argBytes: 8,
+                sig: 'BOOL DeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent)',
                 /** @param {number[]} args */
                 handler: ([queue, event])=>deleteQueue(queue, event),
             },
 
-            /** BOOL DeleteTimerQueue(HANDLE TimerQueue) */
             DeleteTimerQueue: {
-                argBytes: 4,
+                sig: 'BOOL DeleteTimerQueue(HANDLE TimerQueue)',
                 /** @param {number[]} args */
                 handler: ([queue])=>deleteQueue(queue, 0),
             },
 
             /**
-             * BOOL RegisterWaitForSingleObject(PHANDLE phNewWaitObject, HANDLE hObject,
-             *     WAITORTIMERCALLBACK Callback, PVOID Context, ULONG dwMilliseconds,
-             *     ULONG dwFlags)
-             *
              * The callback is handed its context and whether the time ran out,
              * on a pool thread, each time the object is signalled or the time
              * runs out -- once only with WT_EXECUTEONLYONCE. With
@@ -1394,7 +1375,9 @@ export function createThreadPool(host){
              * other flags that choose a kind of thread choose nothing here.
              */
             RegisterWaitForSingleObject: {
-                argBytes: 24,
+                sig: 'BOOL RegisterWaitForSingleObject(PHANDLE phNewWaitObject, HANDLE hObject, '
+                    + 'WAITORTIMERCALLBACK Callback, PVOID Context, ULONG dwMilliseconds, '
+                    + 'ULONG dwFlags)',
                 /** @param {number[]} args */
                 handler: ([out, object, callback, context, timeout, flags])=>{
                     if (wholeAddress(out) === 0)
@@ -1411,14 +1394,11 @@ export function createThreadPool(host){
                 },
             },
 
-            /**
-             * HANDLE RegisterWaitForSingleObjectEx(HANDLE hObject, WAITORTIMERCALLBACK
-             *     Callback, PVOID Context, ULONG dwMilliseconds, ULONG dwFlags)
-             *
-             * The same, answering the wait's handle, NULL when refused.
-             */
+            /** The same, answering the wait's handle, NULL when refused. */
             RegisterWaitForSingleObjectEx: {
-                argBytes: 20,
+                sig: 'HANDLE RegisterWaitForSingleObjectEx(HANDLE hObject, '
+                    + 'WAITORTIMERCALLBACK Callback, PVOID Context, ULONG dwMilliseconds, '
+                    + 'ULONG dwFlags)',
                 /** @param {number[]} args */
                 handler: ([object, callback, context, timeout, flags])=>{
                     const made = registerWait(object, callback, context, timeout, flags);
@@ -1427,35 +1407,31 @@ export function createThreadPool(host){
             },
 
             /**
-             * BOOL UnregisterWaitEx(HANDLE WaitHandle, HANDLE CompletionEvent)
-             *
              * No callback is handed over after it; one already handed over
              * still runs, and the event says how the caller learns it has
              * returned (`complete`).
              */
             UnregisterWaitEx: {
-                argBytes: 8,
+                sig: 'BOOL UnregisterWaitEx(HANDLE WaitHandle, HANDLE CompletionEvent)',
                 /** @param {number[]} args */
                 handler: ([waitHandle, event])=>unregisterWait(waitHandle, event),
             },
 
-            /** BOOL UnregisterWait(HANDLE WaitHandle): ERROR_IO_PENDING while a callback runs. */
+            /** ERROR_IO_PENDING while a callback runs. */
             UnregisterWait: {
-                argBytes: 4,
+                sig: 'BOOL UnregisterWait(HANDLE WaitHandle)',
                 /** @param {number[]} args */
                 handler: ([waitHandle])=>unregisterWait(waitHandle, 0),
             },
 
             /**
-             * BOOL QueueUserWorkItem(LPTHREAD_START_ROUTINE Function, PVOID Context,
-             *     ULONG Flags)
-             *
              * The routine is handed its context on a pool thread, as a timer's
              * callback is. The flags that choose a kind of thread choose
              * nothing here: every work item runs on the pool's.
              */
             QueueUserWorkItem: {
-                argBytes: 12,
+                sig: 'BOOL QueueUserWorkItem(LPTHREAD_START_ROUTINE Function, PVOID Context, '
+                    + 'ULONG Flags)',
                 /** @param {number[]} args */
                 handler: ([routine, context])=>{
                     if (wholeAddress(routine) === 0)

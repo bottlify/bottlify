@@ -738,8 +738,6 @@ export function createDebuggerFunctions(host){
 
         functions: {
             /**
-             * BOOL WaitForDebugEvent(LPDEBUG_EVENT lpDebugEvent, DWORD dwMilliseconds)
-             *
              * DbgUiWaitStateChange on the calling thread's debug object, its
              * state change converted to DEBUG_EVENT: the next event of one of
              * that object's debuggees with none outstanding, waited for as
@@ -747,7 +745,7 @@ export function createDebuggerFunctions(host){
              * a thread with no debug object has none to wait on.
              */
             WaitForDebugEvent: {
-                argBytes: 8,
+                sig: 'BOOL WaitForDebugEvent(LPDEBUG_EVENT lpDebugEvent, DWORD dwMilliseconds)',
                 /** @param {number[]} args */
                 handler: ([out, timeout])=>{
                     const object = threadObject();
@@ -768,9 +766,6 @@ export function createDebuggerFunctions(host){
             },
 
             /**
-             * BOOL ContinueDebugEvent(DWORD dwProcessId, DWORD dwThreadId,
-             *     DWORD dwContinueStatus)
-             *
              * DbgUiContinue on the calling thread's debug object: lets the
              * debuggee's thread that reported the outstanding event go on
              * with the status. A status that is none of winnt.h's DBG_* is a
@@ -781,7 +776,8 @@ export function createDebuggerFunctions(host){
              * none to continue through.
              */
             ContinueDebugEvent: {
-                argBytes: 12,
+                sig: 'BOOL ContinueDebugEvent(DWORD dwProcessId, DWORD dwThreadId, '
+                    + 'DWORD dwContinueStatus)',
                 /** @param {number[]} args */
                 handler: ([processId, threadId, status])=>{
                     let value = wholeAddress(status);
@@ -813,8 +809,6 @@ export function createDebuggerFunctions(host){
             },
 
             /**
-             * BOOL DebugActiveProcess(DWORD dwProcessId)
-             *
              * Attaches to a running process: it is debugged from now, tells
              * at once what it already is (`attachEvents`) and breaks in on a
              * thread of its own. Only a child the debugger hears can be
@@ -823,7 +817,7 @@ export function createDebuggerFunctions(host){
              * is a bad parameter.
              */
             DebugActiveProcess: {
-                argBytes: 4,
+                sig: 'BOOL DebugActiveProcess(DWORD dwProcessId)',
                 /** @param {number[]} args */
                 handler: ([id])=>{
                     if ((id >>> 0) !== 0 && (id >>> 0) === (host.processId ?? 0) >>> 0)
@@ -842,15 +836,13 @@ export function createDebuggerFunctions(host){
             },
 
             /**
-             * BOOL DebugBreakProcess(HANDLE Process)
-             *
              * The process breaks into its debugger on a thread of its own, at
              * DbgBreakPoint. Without a debugger Windows' thread ends doing
              * nothing, and the call succeeds either way; a handle that is no
              * process is refused.
              */
             DebugBreakProcess: {
-                argBytes: 4,
+                sig: 'BOOL DebugBreakProcess(HANDLE Process)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
                     if ((handle >>> 0) === OWN_PROCESS)
@@ -874,8 +866,6 @@ export function createDebuggerFunctions(host){
             },
 
             /**
-             * BOOL DebugActiveProcessStop(DWORD dwProcessId)
-             *
              * A debuggee stops reporting and goes on: what it reported and
              * was not continued is continued. A process the calling thread's
              * debug object does not debug is refused as one with no debug
@@ -883,7 +873,7 @@ export function createDebuggerFunctions(host){
              * no process as a bad parameter.
              */
             DebugActiveProcessStop: {
-                argBytes: 4,
+                sig: 'BOOL DebugActiveProcessStop(DWORD dwProcessId)',
                 /** @param {number[]} args */
                 handler: ([id])=>{
                     const child = kernel.processes.all().find(
@@ -904,14 +894,12 @@ export function createDebuggerFunctions(host){
             },
 
             /**
-             * BOOL DebugSetProcessKillOnExit(BOOL KillOnExit)
-             *
              * Whether the debuggees end when their debugger does: set on the
              * calling thread's debug object, as NtSetInformationDebugObject
              * sets it. A thread with none has nothing to set it on.
              */
             DebugSetProcessKillOnExit: {
-                argBytes: 4,
+                sig: 'BOOL DebugSetProcessKillOnExit(BOOL KillOnExit)',
                 /** @param {number[]} args */
                 handler: ([kill])=>{
                     const object = threadObject();
@@ -926,14 +914,10 @@ export function createDebuggerFunctions(host){
                 // The native calls on debug objects, ntdll's, over the same
                 // objects and debuggees.
                 natives: {
-                    /**
-                     * NTSTATUS NtCreateDebugObject(PHANDLE DebugObjectHandle,
-                     *   ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)
-                     *
-                     * DEBUG_KILL_ON_CLOSE is its one flag.
-                     */
+                    /** DEBUG_KILL_ON_CLOSE is its one flag. */
                     NtCreateDebugObject: {
-                        argBytes: 16,
+                        sig: 'NTSTATUS NtCreateDebugObject(PHANDLE DebugObjectHandle, '
+                            + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
                         /** @param {number[]} args */
                         handler: ([out, , , flags])=>{
                             if (((flags >>> 0) & ~DEBUG_KILL_ON_CLOSE) !== 0)
@@ -951,14 +935,12 @@ export function createDebuggerFunctions(host){
                     },
 
                     /**
-                     * NTSTATUS NtSetInformationDebugObject(HANDLE DebugObject,
-                     *   DEBUGOBJECTINFOCLASS, PVOID, ULONG, PULONG ReturnLength)
-                     *
                      * Its one class, DebugObjectKillProcessOnExitInformation: a
                      * ULONG of DEBUG_KILL_ON_CLOSE or 0.
                      */
                     NtSetInformationDebugObject: {
-                        argBytes: 20,
+                        sig: 'NTSTATUS NtSetInformationDebugObject(HANDLE DebugObject, '
+                            + 'DEBUGOBJECTINFOCLASS, PVOID, ULONG, PULONG ReturnLength)',
                         /** @param {number[]} args */
                         handler: ([handle, kind, info, length, returned])=>{
                             if ((kind >>> 0) !== DEBUG_OBJECT_KILL_PROCESS_ON_EXIT_INFORMATION)
@@ -990,22 +972,18 @@ export function createDebuggerFunctions(host){
                         },
                     },
 
-                    /** NTSTATUS DbgUiConnectToDbg(void): the thread's debug object, made. */
+                    /** The thread's debug object, made. */
                     DbgUiConnectToDbg: {
-                        argBytes: 0,
+                        sig: 'NTSTATUS DbgUiConnectToDbg(void)',
                         handler: ()=>{
                             connect();
                             return STATUS_SUCCESS;
                         },
                     },
 
-                    /**
-                     * NTSTATUS NtDebugActiveProcess(HANDLE Process, HANDLE DebugObject)
-                     *
-                     * DebugActiveProcess's attach, on the debug object given.
-                     */
+                    /** DebugActiveProcess's attach, on the debug object given. */
                     NtDebugActiveProcess: {
-                        argBytes: 8,
+                        sig: 'NTSTATUS NtDebugActiveProcess(HANDLE Process, HANDLE DebugObject)',
                         /** @param {number[]} args */
                         handler: ([process, handle])=>{
                             const object = objectOf(handle);
@@ -1024,13 +1002,11 @@ export function createDebuggerFunctions(host){
                     },
 
                     /**
-                     * NTSTATUS DbgUiDebugActiveProcess(HANDLE Process)
-                     *
                      * NtDebugActiveProcess on the calling thread's debug object;
                      * the attach breaks in.
                      */
                     DbgUiDebugActiveProcess: {
-                        argBytes: 4,
+                        sig: 'NTSTATUS DbgUiDebugActiveProcess(HANDLE Process)',
                         /** @param {number[]} args */
                         handler: ([process])=>{
                             const child = processHandle(process);
@@ -1040,13 +1016,11 @@ export function createDebuggerFunctions(host){
                     },
 
                     /**
-                     * NTSTATUS NtRemoveProcessDebug(HANDLE Process, HANDLE DebugObject)
-                     *
                      * DebugActiveProcessStop on the debug object given: a process
                      * it does not debug has no port to remove.
                      */
                     NtRemoveProcessDebug: {
-                        argBytes: 8,
+                        sig: 'NTSTATUS NtRemoveProcessDebug(HANDLE Process, HANDLE DebugObject)',
                         /** @param {number[]} args */
                         handler: ([process, handle])=>{
                             const object = objectOf(handle);
@@ -1064,12 +1038,10 @@ export function createDebuggerFunctions(host){
                         },
                     },
 
-                    /**
-                     * NTSTATUS NtWaitForDebugEvent(HANDLE DebugObject, BOOLEAN Alertable,
-                     *   PLARGE_INTEGER Timeout, PDBGUI_WAIT_STATE_CHANGE StateChange)
-                     */
                     NtWaitForDebugEvent: {
-                        argBytes: 16,
+                        sig: 'NTSTATUS NtWaitForDebugEvent(HANDLE DebugObject, '
+                            + 'BOOLEAN Alertable, PLARGE_INTEGER Timeout, '
+                            + 'PDBGUI_WAIT_STATE_CHANGE StateChange)',
                         /** @param {number[]} args */
                         handler: ([handle, alertable, timeout, out])=>{
                             const object = objectOf(handle);
@@ -1079,14 +1051,12 @@ export function createDebuggerFunctions(host){
                     },
 
                     /**
-                     * NTSTATUS DbgUiWaitStateChange(PDBGUI_WAIT_STATE_CHANGE StateChange,
-                     *   PLARGE_INTEGER Timeout)
-                     *
                      * NtWaitForDebugEvent, alertable, on the calling thread's
                      * debug object.
                      */
                     DbgUiWaitStateChange: {
-                        argBytes: 8,
+                        sig: 'NTSTATUS DbgUiWaitStateChange(PDBGUI_WAIT_STATE_CHANGE StateChange, '
+                            + 'PLARGE_INTEGER Timeout)',
                         /** @param {number[]} args */
                         handler: ([out, timeout])=>{
                             const object = threadObject();
@@ -1095,12 +1065,9 @@ export function createDebuggerFunctions(host){
                         },
                     },
 
-                    /**
-                     * NTSTATUS NtDebugContinue(HANDLE DebugObject, PCLIENT_ID ClientId,
-                     *   NTSTATUS ContinueStatus)
-                     */
                     NtDebugContinue: {
-                        argBytes: 12,
+                        sig: 'NTSTATUS NtDebugContinue(HANDLE DebugObject, PCLIENT_ID ClientId, '
+                            + 'NTSTATUS ContinueStatus)',
                         /** @param {number[]} args */
                         handler: ([handle, client, status])=>{
                             const object = objectOf(handle);
@@ -1109,13 +1076,10 @@ export function createDebuggerFunctions(host){
                         },
                     },
 
-                    /**
-                     * NTSTATUS DbgUiContinue(PCLIENT_ID AppClientId, NTSTATUS ContinueStatus)
-                     *
-                     * NtDebugContinue through the calling thread's debug object.
-                     */
+                    /** NtDebugContinue through the calling thread's debug object. */
                     DbgUiContinue: {
-                        argBytes: 8,
+                        sig: 'NTSTATUS DbgUiContinue(PCLIENT_ID AppClientId, '
+                            + 'NTSTATUS ContinueStatus)',
                         /** @param {number[]} args */
                         handler: ([client, status])=>{
                             const object = threadObject();
@@ -1125,15 +1089,13 @@ export function createDebuggerFunctions(host){
                     },
 
                     /**
-                     * NTSTATUS DbgUiConvertStateChangeStructure(
-                     *   PDBGUI_WAIT_STATE_CHANGE StateChange, LPDEBUG_EVENT DebugEvent)
-                     *
                      * The state change as the DEBUG_EVENT WaitForDebugEvent
                      * answers (`convertStateChange`); a state that is no event
                      * is unsuccessful.
                      */
                     DbgUiConvertStateChangeStructure: {
-                        argBytes: 8,
+                        sig: 'NTSTATUS DbgUiConvertStateChangeStructure( '
+                            + 'PDBGUI_WAIT_STATE_CHANGE StateChange, LPDEBUG_EVENT DebugEvent)',
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
                             const event = convertStateChange(

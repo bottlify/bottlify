@@ -156,15 +156,13 @@ export function createLzFunctions(host){
 
     return {
         /**
-         * INT LZOpenFileA(LPSTR lpFileName, LPOFSTRUCT lpReOpenBuf, WORD wStyle)
-         *
          * Opened for reading, the file is read whole and expanded when it
          * carries the compressed signature. A name that is not there is tried
          * with its last character replaced by an underscore, which is how a
          * program asking for `SETUP.DLL` finds the `SETUP.DL_` it shipped.
          */
         LZOpenFileA: {
-            argBytes: 12,
+            sig: 'INT LZOpenFileA(LPSTR lpFileName, LPOFSTRUCT lpReOpenBuf, WORD wStyle)',
             /** @param {number[]} args */
             handler: ([name, reopen, style])=>openFile(host.guest.cstr(name,
                 WHOLE_NAME),
@@ -172,26 +170,22 @@ export function createLzFunctions(host){
         },
 
         /**
-         * INT LZOpenFileW(LPWSTR lpFileName, LPOFSTRUCT lpReOpenBuf, WORD wStyle)
-         *
          * LZOpenFileA for a UTF-16 name; the OFSTRUCT's path stays ANSI, as
          * the structure has no wide form.
          */
         LZOpenFileW: {
-            argBytes: 12,
+            sig: 'INT LZOpenFileW(LPWSTR lpFileName, LPOFSTRUCT lpReOpenBuf, WORD wStyle)',
             /** @param {number[]} args */
             handler: ([name, reopen, style])=>openFile(
                 host.guest.wstr(name, WHOLE_NAME * 2), reopen, style),
         },
 
         /**
-         * LONG LZCopy(INT hfSource, INT hfDest)
-         *
          * The expanded bytes of the source become the whole of the
          * destination; the answer is how many there were.
          */
         LZCopy: {
-            argBytes: 8,
+            sig: 'LONG LZCopy(INT hfSource, INT hfDest)',
             /** @param {number[]} args */
             handler: ([source, destination])=>{
                 const from = open.get(source | 0);
@@ -212,9 +206,8 @@ export function createLzFunctions(host){
             },
         },
 
-        /** void LZClose(INT hFile) */
         LZClose: {
-            argBytes: 4,
+            sig: 'void LZClose(INT hFile)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 open.delete(handle | 0);
@@ -223,13 +216,11 @@ export function createLzFunctions(host){
         },
 
         /**
-         * INT GetExpandedNameA(LPSTR lpszSource, LPSTR lpszBuffer)
-         *
          * The name the compressor took, from the character it kept in the
          * header; a file that is not compressed is its own answer.
          */
         GetExpandedNameA: {
-            argBytes: 8,
+            sig: 'INT GetExpandedNameA(LPSTR lpszSource, LPSTR lpszBuffer)',
             /** @param {number[]} args */
             handler: ([name, buffer])=>{
                 const asked = host.guest.cstr(name, WHOLE_NAME);

@@ -18,6 +18,7 @@
 
 import { u32Of } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signedAll } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -250,23 +251,19 @@ export function createUsKeyFunctions(host){
     };
 
     return {
-        /**
-         * LONG SHRegOpenUSKeyA(LPCSTR pszPath, REGSAM samDesired, HUSKEY hRelativeUSKey,
-         *     PHUSKEY phNewUSKey, BOOL fIgnoreHKCU)
-         */
-        ...both('SHRegOpenUSKey', 20, (width, args)=>openUs(width, args, false)),
+        ...signedAll(
+            'LONG SHRegOpenUSKeyA(LPCSTR pszPath, REGSAM samDesired, '
+                + 'HUSKEY hRelativeUSKey, PHUSKEY phNewUSKey, BOOL fIgnoreHKCU)',
+            both('SHRegOpenUSKey', 20, (width, args)=>openUs(width, args, false))),
 
-        /**
-         * LONG SHRegCreateUSKeyA(LPCSTR pszPath, REGSAM samDesired, HUSKEY hRelativeUSKey,
-         *     PHUSKEY phNewUSKey, DWORD dwFlags)
-         *
-         * Made under the roots the SHREGSET flags name.
-         */
-        ...both('SHRegCreateUSKey', 20, (width, args)=>openUs(width, args, true)),
+        /** Made under the roots the SHREGSET flags name. */
+        ...signedAll(
+            'LONG SHRegCreateUSKeyA(LPCSTR pszPath, REGSAM samDesired, '
+                + 'HUSKEY hRelativeUSKey, PHUSKEY phNewUSKey, DWORD dwFlags)',
+            both('SHRegCreateUSKey', 20, (width, args)=>openUs(width, args, true))),
 
-        /** LONG SHRegCloseUSKey(HUSKEY hUSKey) */
         SHRegCloseUSKey: {
-            argBytes: 4,
+            sig: 'LONG SHRegCloseUSKey(HUSKEY hUSKey)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const key = keys.get(handle >>> 0);
@@ -287,180 +284,175 @@ export function createUsKeyFunctions(host){
         },
 
         /**
-         * LONG SHRegQueryUSValueA(HUSKEY hUSKey, LPCSTR pszValue, DWORD *pdwType,
-         *     void *pvData, DWORD *pcbData, BOOL fIgnoreHKCU, void *pvDefaultData,
-         *     DWORD dwDefaultDataSize)
-         *
          * The user's value, then the machine's; with neither, the default
          * data in its place, as SHRegGetUSValue answers.
          */
-        ...both('SHRegQueryUSValue', 32, (width, args)=>{
-            const [handle, value, typeOut, data, sizeOut, ignoreUser, fallback, fallbackSize]
+        ...signedAll(
+            'LONG SHRegQueryUSValueA(HUSKEY hUSKey, LPCSTR pszValue, '
+                + 'DWORD *pdwType, void *pvData, DWORD *pcbData, BOOL fIgnoreHKCU, '
+                + 'void *pvDefaultData, DWORD dwDefaultDataSize)',
+            both('SHRegQueryUSValue', 32, (width, args)=>{
+                const [handle, value, typeOut, data, sizeOut, ignoreUser, fallback, fallbackSize]
                 = args;
-            const key = keys.get(handle >>> 0);
-            if (!key)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            const room = (sizeOut >>> 0) !== 0 ? guest.u32(wholeAddress(sizeOut)) : 0;
-            let status = ERROR_FILE_NOT_FOUND;
-            for (const open of [(ignoreUser | 0) !== 0 ? 0 : key.user, key.machine])
-            {
-                if (open === 0)
+                const key = keys.get(handle >>> 0);
+                if (!key)
                 {
-                    continue;
+                    return ERROR_INVALID_PARAMETER;
                 }
-                if ((sizeOut >>> 0) !== 0)
+                const room = (sizeOut >>> 0) !== 0 ? guest.u32(wholeAddress(sizeOut)) : 0;
+                let status = ERROR_FILE_NOT_FOUND;
+                for (const open of [(ignoreUser | 0) !== 0 ? 0 : key.user, key.machine])
                 {
-                    guest.set32(sizeOut, room);
+                    if (open === 0)
+                    {
+                        continue;
+                    }
+                    if ((sizeOut >>> 0) !== 0)
+                    {
+                        guest.set32(sizeOut, room);
+                    }
+                    status = registry(`RegQueryValueEx${width}`, [open, value, 0, typeOut, data,
+                        sizeOut]);
+                    if (status === ERROR_SUCCESS)
+                    {
+                        return status;
+                    }
                 }
-                status = registry(`RegQueryValueEx${width}`, [open, value, 0, typeOut, data,
-                    sizeOut]);
-                if (status === ERROR_SUCCESS)
+                if ((fallback >>> 0) !== 0 && (fallbackSize >>> 0) !== 0 && (data >>> 0) !== 0
+                && (sizeOut >>> 0) !== 0)
                 {
+                    const length = Math.min(fallbackSize >>> 0, room);
+                    guest.setBytes(data, guest.snapshot(wholeAddress(fallback), length));
+                    guest.set32(sizeOut, length);
+                    return ERROR_SUCCESS;
+                }
+                return status;
+            })),
+
+        ...signedAll(
+            'LONG SHRegWriteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, DWORD dwType, '
+                + 'const void *pvData, DWORD cbData, DWORD dwFlags)',
+            both('SHRegWriteUSValue', 24, (width, args)=>{
+                const key = keys.get(args[0] >>> 0);
+                return key ? writeValue(width, key, args) : ERROR_INVALID_PARAMETER;
+            })),
+
+        /** SHRegCreateUSKey, SHRegWriteUSValue and SHRegCloseUSKey in one. */
+        ...signedAll(
+            'LONG SHRegSetUSValueA(LPCSTR pszSubKey, LPCSTR pszValue, '
+                + 'DWORD dwType, const void *pvData, DWORD cbData, DWORD dwFlags)',
+            both('SHRegSetUSValue', 24, (width, [subKey, value, type, data, size, flags])=>{
+                if (!usable())
+                {
+                    return ERROR_CALL_NOT_IMPLEMENTED;
+                }
+                const out = /** @type {(bytes: number) => number} */ (host.allocate)(4);
+                try
+                {
+                    const opened = openUs(width, [subKey, KEY_ALL_ACCESS, 0, out, flags], true);
+                    if (opened !== ERROR_SUCCESS)
+                    {
+                        return opened;
+                    }
+                    const handle = guest.u32(out);
+                    const key = /** @type {UsKey} */ (keys.get(handle));
+                    const status = writeValue(width, key, [handle, value, type, data, size, flags]);
+                    for (const open of [key.user, key.machine].filter(Boolean))
+                    {
+                        registry('RegCloseKey', [open]);
+                    }
+                    keys.delete(handle);
+                    host.free?.(handle);
                     return status;
                 }
-            }
-            if ((fallback >>> 0) !== 0 && (fallbackSize >>> 0) !== 0 && (data >>> 0) !== 0
-                && (sizeOut >>> 0) !== 0)
-            {
-                const length = Math.min(fallbackSize >>> 0, room);
-                guest.setBytes(data, guest.snapshot(wholeAddress(fallback), length));
-                guest.set32(sizeOut, length);
-                return ERROR_SUCCESS;
-            }
-            return status;
-        }),
-
-        /**
-         * LONG SHRegWriteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, DWORD dwType,
-         *     const void *pvData, DWORD cbData, DWORD dwFlags)
-         */
-        ...both('SHRegWriteUSValue', 24, (width, args)=>{
-            const key = keys.get(args[0] >>> 0);
-            return key ? writeValue(width, key, args) : ERROR_INVALID_PARAMETER;
-        }),
-
-        /**
-         * LONG SHRegSetUSValueA(LPCSTR pszSubKey, LPCSTR pszValue, DWORD dwType,
-         *     const void *pvData, DWORD cbData, DWORD dwFlags)
-         *
-         * SHRegCreateUSKey, SHRegWriteUSValue and SHRegCloseUSKey in one.
-         */
-        ...both('SHRegSetUSValue', 24, (width, [subKey, value, type, data, size, flags])=>{
-            if (!usable())
-            {
-                return ERROR_CALL_NOT_IMPLEMENTED;
-            }
-            const out = /** @type {(bytes: number) => number} */ (host.allocate)(4);
-            try
-            {
-                const opened = openUs(width, [subKey, KEY_ALL_ACCESS, 0, out, flags], true);
-                if (opened !== ERROR_SUCCESS)
+                finally
                 {
-                    return opened;
+                    host.free?.(out);
                 }
-                const handle = guest.u32(out);
-                const key = /** @type {UsKey} */ (keys.get(handle));
-                const status = writeValue(width, key, [handle, value, type, data, size, flags]);
-                for (const open of [key.user, key.machine].filter(Boolean))
+            })),
+
+        ...signedAll(
+            'LONG SHRegDeleteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, '
+                + 'SHREGDEL_FLAGS delRegFlags)',
+            both('SHRegDeleteUSValue', 12, (width, [handle, value, flags])=>{
+                const key = keys.get(handle >>> 0);
+                if (!key)
                 {
-                    registry('RegCloseKey', [open]);
+                    return ERROR_INVALID_PARAMETER;
                 }
-                keys.delete(handle);
-                host.free?.(handle);
+                let status = ERROR_FILE_NOT_FOUND;
+                for (const open of sidesOf(key, flags).filter(Boolean))
+                {
+                    const deleted = registry(`RegDeleteValue${width}`, [open, value]);
+                    status = status === ERROR_SUCCESS ? status : deleted;
+                }
                 return status;
-            }
-            finally
-            {
-                host.free?.(out);
-            }
-        }),
+            })),
 
-        /**
-         * LONG SHRegDeleteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, SHREGDEL_FLAGS delRegFlags)
-         */
-        ...both('SHRegDeleteUSValue', 12, (width, [handle, value, flags])=>{
-            const key = keys.get(handle >>> 0);
-            if (!key)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            let status = ERROR_FILE_NOT_FOUND;
-            for (const open of sidesOf(key, flags).filter(Boolean))
-            {
-                const deleted = registry(`RegDeleteValue${width}`, [open, value]);
-                status = status === ERROR_SUCCESS ? status : deleted;
-            }
-            return status;
-        }),
-
-        /**
-         * LONG SHRegDeleteEmptyUSKeyA(HUSKEY hUSKey, LPCSTR pszSubKey,
-         *     SHREGDEL_FLAGS delRegFlags)
-         *
-         * SHDeleteEmptyKey under the sides the flags name.
-         */
-        ...both('SHRegDeleteEmptyUSKey', 12, (width, [handle, subKey, flags])=>{
-            const key = keys.get(handle >>> 0);
-            if (!key)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            let status = ERROR_FILE_NOT_FOUND;
-            for (const open of sidesOf(key, flags).filter(Boolean))
-            {
-                const child = openKey(open, readName(width, subKey), KEY_ALL_ACCESS, false);
-                if (child === 0)
+        /** SHDeleteEmptyKey under the sides the flags name. */
+        ...signedAll(
+            'LONG SHRegDeleteEmptyUSKeyA(HUSKEY hUSKey, LPCSTR pszSubKey, '
+                + 'SHREGDEL_FLAGS delRegFlags)',
+            both('SHRegDeleteEmptyUSKey', 12, (width, [handle, subKey, flags])=>{
+                const key = keys.get(handle >>> 0);
+                if (!key)
                 {
-                    continue;
+                    return ERROR_INVALID_PARAMETER;
                 }
-                const info = /** @type {(bytes: number) => number} */ (host.allocate)(8);
-                registry('RegQueryInfoKeyW', [child, 0, 0, 0, info, 0, 0, info + 4, 0, 0, 0, 0]);
-                const counts = guest.snapshot(info, 8);
-                host.free?.(info);
-                registry('RegCloseKey', [child]);
-                status = u32Of(counts) !== 0 || u32Of(counts, 4) !== 0 ? ERROR_KEY_HAS_CHILDREN
-                    : registry(`RegDeleteKey${width}`, [open, subKey]);
-            }
-            return status;
-        }),
+                let status = ERROR_FILE_NOT_FOUND;
+                for (const open of sidesOf(key, flags).filter(Boolean))
+                {
+                    const child = openKey(open, readName(width, subKey), KEY_ALL_ACCESS, false);
+                    if (child === 0)
+                    {
+                        continue;
+                    }
+                    const info = /** @type {(bytes: number) => number} */ (host.allocate)(8);
+                    registry('RegQueryInfoKeyW', [child, 0, 0, 0, info, 0, 0, info + 4, 0, 0, 0,
+                        0]);
+                    const counts = guest.snapshot(info, 8);
+                    host.free?.(info);
+                    registry('RegCloseKey', [child]);
+                    status = u32Of(counts) !== 0 || u32Of(counts, 4) !== 0 ? ERROR_KEY_HAS_CHILDREN
+                        : registry(`RegDeleteKey${width}`, [open, subKey]);
+                }
+                return status;
+            })),
 
-        /**
-         * LONG SHRegEnumUSKeyA(HUSKEY hUSKey, DWORD dwIndex, LPSTR pszName,
-         *     LPDWORD pcchName, SHREGENUM_FLAGS enumRegFlags)
-         */
-        ...both('SHRegEnumUSKey', 20, (width, [handle, index, name, size, flags])=>{
-            const key = keys.get(handle >>> 0);
-            const [open] = key ? sidesOf(key, flags) : [0];
-            return open ? registry(`RegEnumKeyEx${width}`, [open, index, name, size, 0, 0, 0, 0])
-                : ERROR_INVALID_PARAMETER;
-        }),
+        ...signedAll(
+            'LONG SHRegEnumUSKeyA(HUSKEY hUSKey, DWORD dwIndex, LPSTR pszName, '
+                + 'LPDWORD pcchName, SHREGENUM_FLAGS enumRegFlags)',
+            both('SHRegEnumUSKey', 20, (width, [handle, index, name, size, flags])=>{
+                const key = keys.get(handle >>> 0);
+                const [open] = key ? sidesOf(key, flags) : [0];
+                return open ? registry(`RegEnumKeyEx${width}`, [open, index, name, size, 0, 0, 0,
+                    0])
+                    : ERROR_INVALID_PARAMETER;
+            })),
 
-        /**
-         * LONG SHRegEnumUSValueA(HUSKEY hUSKey, DWORD dwIndex, LPSTR pszValueName,
-         *     LPDWORD pcchValueNameLen, LPDWORD pdwType, void *pvData, LPDWORD pcbData,
-         *     SHREGENUM_FLAGS enumRegFlags)
-         */
-        ...both('SHRegEnumUSValue', 32, (width, args)=>{
-            const [handle, index, name, size, type, data, dataSize, flags] = args;
-            const key = keys.get(handle >>> 0);
-            const [open] = key ? sidesOf(key, flags) : [0];
-            return open ? registry(`RegEnumValue${width}`, [open, index, name, size, 0, type, data,
-                dataSize]) : ERROR_INVALID_PARAMETER;
-        }),
+        ...signedAll(
+            'LONG SHRegEnumUSValueA(HUSKEY hUSKey, DWORD dwIndex, '
+                + 'LPSTR pszValueName, LPDWORD pcchValueNameLen, LPDWORD pdwType, void *pvData, '
+                + 'LPDWORD pcbData, SHREGENUM_FLAGS enumRegFlags)',
+            both('SHRegEnumUSValue', 32, (width, args)=>{
+                const [handle, index, name, size, type, data, dataSize, flags] = args;
+                const key = keys.get(handle >>> 0);
+                const [open] = key ? sidesOf(key, flags) : [0];
+                return open ? registry(`RegEnumValue${width}`, [open, index, name, size, 0, type,
+                    data,
+                    dataSize]) : ERROR_INVALID_PARAMETER;
+            })),
 
-        /**
-         * LONG SHRegQueryInfoUSKeyA(HUSKEY hUSKey, LPDWORD pcSubKeys,
-         *     LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen,
-         *     SHREGENUM_FLAGS enumRegFlags)
-         */
-        ...both('SHRegQueryInfoUSKey', 24, (width, args)=>{
-            const [handle, subKeys, subKeyLength, values, valueLength, flags] = args;
-            const key = keys.get(handle >>> 0);
-            const [open] = key ? sidesOf(key, flags) : [0];
-            return open ? registry(`RegQueryInfoKey${width}`, [open, 0, 0, 0, subKeys,
-                subKeyLength, 0, values, valueLength, 0, 0, 0]) : ERROR_INVALID_PARAMETER;
-        }),
+        ...signedAll(
+            'LONG SHRegQueryInfoUSKeyA(HUSKEY hUSKey, LPDWORD pcSubKeys, '
+                + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen, '
+                + 'SHREGENUM_FLAGS enumRegFlags)',
+            both('SHRegQueryInfoUSKey', 24, (width, args)=>{
+                const [handle, subKeys, subKeyLength, values, valueLength, flags] = args;
+                const key = keys.get(handle >>> 0);
+                const [open] = key ? sidesOf(key, flags) : [0];
+                return open ? registry(`RegQueryInfoKey${width}`, [open, 0, 0, 0, subKeys,
+                    subKeyLength, 0, values, valueLength, 0, 0, 0]) : ERROR_INVALID_PARAMETER;
+            })),
     };
 }

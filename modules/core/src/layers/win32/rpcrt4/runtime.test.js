@@ -18,6 +18,7 @@ import { FC, POINTER, PROXY_PHASE, RPC_MESSAGE, STUB_MESSAGE } from './ndr.js';
 import { HKEY_CLASSES_ROOT, createHive } from '../advapi32/registry.js';
 import { parseGuid } from '../../../system/guid.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const IID_PROBE = '{8C5E2F10-4B1D-4E7A-9A61-3D2F0C9B7E01}';
 const IID_IPSFACTORYBUFFER = '{D5F569D0-593B-101A-B569-08002B2DBF7A}';
@@ -312,7 +313,7 @@ test('a stubless proxy table is refused, and said to be', async()=>{
 
 test('a call forwarded to a base stub that was never built is raised, and said to be', ()=>{
     const g = guest();
-    assert.equal(g.runtime.NdrStubForwardingFunction.argBytes, 16);
+    assert.equal(argBytesOf(g.runtime.NdrStubForwardingFunction), 16);
     g.runtime.NdrStubForwardingFunction.handler();
     assert.deepEqual(g.raised.map(one=>one.code), [1764], 'RPC_S_CANNOT_SUPPORT');
     assert.match(g.said[0], /NdrStubForwardingFunction/);
@@ -367,7 +368,7 @@ test('a stub holds the server object and dispatches by method number', async()=>
     assert.equal(await g.runtime.NdrCStdStubBuffer2_Release.handler([second, dll.factory]), 0);
     assert.equal(serverRefs, 1);
     assert.ok(g.freed.includes(second));
-    assert.equal(g.runtime.NdrCStdStubBuffer2_Release.argBytes, 8);
+    assert.equal(argBytesOf(g.runtime.NdrCStdStubBuffer2_Release), 8);
 });
 
 test('a delegating interface\'s stub vtable, zero but for Release, is filled in from rpcrt4\'s'

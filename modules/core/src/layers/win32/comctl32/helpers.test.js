@@ -12,6 +12,7 @@ import { TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE }
     from './toolbar.js';
 import { DATA_ORDINALS } from './dpa.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * Guest memory, a bump allocator, and user32 and gdi32 stand-ins that record
@@ -53,7 +54,7 @@ function machine(user32, gdi32, width = /** @type {4 | 8} */ (4)){
         now: ()=>1000,
     };
     const made = /** @type {unknown} */ (createHelperFunctions(host));
-    const fns = /** @type {Record<string, { argBytes: number,
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (made);
     /** @param {number} at */
     const ascii = at=>String.fromCharCode(...bytes.subarray(at, bytes.indexOf(0, at)));
@@ -102,7 +103,7 @@ test('CreateToolbarEx makes the toolbar and tells it its sizes, bitmap and butto
     m.fns.CreateToolbarEx.handler([0x100, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20]);
     assert.deepEqual(sent.map(([message])=>message), [TB_BUTTONSTRUCTSIZE],
         'nothing else when nothing else was given');
-    assert.equal(m.fns.CreateToolbarEx.argBytes, 52);
+    assert.equal(argBytesOf(m.fns.CreateToolbarEx), 52);
 });
 
 test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a module past 4 GiB '
@@ -176,7 +177,7 @@ test('CreateMappedBitmap maps the button colours to the system\'s, or the caller
     m.view.setUint32(map + 4, 0x0000ff, true);
     m.fns.CreateMappedBitmap.handler([0x400000, 0x65, 0, map, 1]);
     assert.deepEqual([0, 4].map(rgb), [0x000000, 0x0000ff], 'only what the map names');
-    assert.equal(m.fns.CreateMappedBitmap.argBytes, 20);
+    assert.equal(argBytesOf(m.fns.CreateMappedBitmap), 20);
 });
 
 test('CreateMappedBitmap answers NULL for no resource, and without gdi32 says so', ()=>{
@@ -229,14 +230,14 @@ test('LBItemFromPt finds the item under a screen point, and scrolls past the edg
     top = 1;
     assert.equal(m.fns.LBItemFromPt.handler([0x300, 110, 95, 1]) | 0, -1);
     assert.deepEqual(tops, [1], 'not again within the interval');
-    assert.equal(m.fns.LBItemFromPt.argBytes, 16, 'the POINT is passed by value');
+    assert.equal(argBytesOf(m.fns.LBItemFromPt), 16, 'the POINT is passed by value');
 });
 
 test('MakeDragList is refused, and the ordinals are the 5.82 library\'s', ()=>{
     const m = machine({});
     assert.equal(m.fns.MakeDragList.handler([0x300]), 0);
     assert.equal(m.diverged.length, 1);
-    assert.equal(m.fns.MakeDragList.argBytes, 4);
+    assert.equal(argBytesOf(m.fns.MakeDragList), 4);
     // Wine's comctl32.spec, from the 5.81 library, and 5.82 alike.
     assert.deepEqual(COMCTL32_ORDINALS, { ...DATA_ORDINALS, 8: 'CreateMappedBitmap',
         13: 'MakeDragList',

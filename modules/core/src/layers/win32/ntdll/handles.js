@@ -52,22 +52,22 @@ export function createHandleNatives({ kernel32 }){
 
     return {
         /**
-         * NTSTATUS NtMakeTemporaryObject(HANDLE): a named object's name goes
+         * A named object's name goes
          * with its last handle - what every object made here does already.
          */
         NtMakeTemporaryObject: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtMakeTemporaryObject(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>(opens(handle) ? STATUS.SUCCESS : STATUS.INVALID_HANDLE),
         },
 
         /**
-         * NTSTATUS NtMakePermanentObject(HANDLE): keeping a name past its last
+         * Keeping a name past its last
          * handle takes SeCreatePermanentPrivilege, which the interactive
          * user's token does not hold.
          */
         NtMakePermanentObject: {
-            argBytes: 4,
+            sig: 'NTSTATUS NtMakePermanentObject(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>(opens(handle) ? STATUS_PRIVILEGE_NOT_HELD
                 : STATUS.INVALID_HANDLE),
@@ -79,16 +79,16 @@ export function createHandleNatives({ kernel32 }){
          * procedure here is entered that way, so there is none to return from.
          */
         NtCallbackReturn: {
-            argBytes: 12,
+            sig: 'NTSTATUS NtCallbackReturn(PVOID Result, ULONG ResultLength, NTSTATUS)',
             handler: ()=>STATUS_NO_CALLBACK_ACTIVE,
         },
 
         /**
-         * NTSTATUS NtCompareObjects(HANDLE First, HANDLE Second): one object
+         * One object
          * behind both, or STATUS_NOT_SAME_OBJECT.
          */
         NtCompareObjects: {
-            argBytes: 8,
+            sig: 'NTSTATUS NtCompareObjects(HANDLE First, HANDLE Second)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const [same] = keepingLastError(()=>

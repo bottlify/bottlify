@@ -24,6 +24,7 @@ import { STATUS } from './status.js';
 import { decodeAnsi, decodeOem, encodeAnsi, encodeOem } from '../kernel32/locale.js';
 import { foldName } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** UNICODE_STRING and ANSI_STRING, which differ only in what they point at. */
 export const COUNTED_STRING = Object.freeze({
@@ -128,7 +129,6 @@ export function createCountedStringFunctions(host){
         return 0;
     };
 
-    /** VOID RtlInitAnsiString(PANSI_STRING DestinationString, PCSZ SourceString) */
     const initAnsiString = {
         argBytes: 8,
         /** @param {number[]} args */
@@ -255,17 +255,19 @@ export function createCountedStringFunctions(host){
     });
 
     return {
-        RtlInitAnsiString: initAnsiString,
+        RtlInitAnsiString: signed(
+            'VOID RtlInitAnsiString(PANSI_STRING DestinationString, '
+                + 'PCSZ SourceString)',
+            initAnsiString),
 
-        /** VOID RtlInitString(PSTRING DestinationString, PCSZ SourceString) */
-        RtlInitString: initAnsiString,
+        RtlInitString: signed(
+            'VOID RtlInitString(PSTRING DestinationString, '
+                + 'PCSZ SourceString)',
+            initAnsiString),
 
-        /**
-         * VOID RtlInitUnicodeString(PUNICODE_STRING DestinationString,
-         *                           PCWSTR SourceString)
-         */
         RtlInitUnicodeString: {
-            argBytes: 8,
+            sig: 'VOID RtlInitUnicodeString(PUNICODE_STRING DestinationString, '
+                + 'PCWSTR SourceString)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 const at = wholeAddress(source);
@@ -279,49 +281,50 @@ export function createCountedStringFunctions(host){
             },
         },
 
-        /**
-         * NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING DestinationString,
-         *                                       PCANSI_STRING SourceString,
-         *                                       BOOLEAN AllocateDestinationString)
-         */
-        RtlAnsiStringToUnicodeString: narrowToWide(decodeAnsi),
+        RtlAnsiStringToUnicodeString: signed(
+            'NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING DestinationString, '
+                + 'PCANSI_STRING SourceString, BOOLEAN AllocateDestinationString)',
+            narrowToWide(decodeAnsi)),
 
-        /** NTSTATUS RtlOemStringToUnicodeString(PUNICODE_STRING, PCOEM_STRING, BOOLEAN) */
-        RtlOemStringToUnicodeString: narrowToWide(decodeOem),
+        RtlOemStringToUnicodeString: signed(
+            'NTSTATUS RtlOemStringToUnicodeString(PUNICODE_STRING, '
+                + 'PCOEM_STRING, BOOLEAN)',
+            narrowToWide(decodeOem)),
 
-        /**
-         * NTSTATUS RtlUnicodeStringToAnsiString(PANSI_STRING DestinationString,
-         *                                       PCUNICODE_STRING SourceString,
-         *                                       BOOLEAN AllocateDestinationString)
-         */
-        RtlUnicodeStringToAnsiString: wideToNarrow({ encode: encodeAnsi }),
+        RtlUnicodeStringToAnsiString: signed(
+            'NTSTATUS RtlUnicodeStringToAnsiString(PANSI_STRING DestinationString, '
+                + 'PCUNICODE_STRING SourceString, BOOLEAN AllocateDestinationString)',
+            wideToNarrow({ encode: encodeAnsi })),
 
-        /** NTSTATUS RtlUnicodeStringToOemString(POEM_STRING, PCUNICODE_STRING, BOOLEAN) */
-        RtlUnicodeStringToOemString: wideToNarrow({ encode: encodeOem }),
+        RtlUnicodeStringToOemString: signed(
+            'NTSTATUS RtlUnicodeStringToOemString(POEM_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)',
+            wideToNarrow({ encode: encodeOem })),
 
-        /** NTSTATUS RtlUpcaseUnicodeStringToAnsiString(PANSI_STRING, PCUNICODE_STRING, BOOLEAN) */
-        RtlUpcaseUnicodeStringToAnsiString: wideToNarrow({ encode: encodeAnsi, upcase: true }),
+        RtlUpcaseUnicodeStringToAnsiString: signed(
+            'NTSTATUS RtlUpcaseUnicodeStringToAnsiString(PANSI_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)',
+            wideToNarrow({ encode: encodeAnsi, upcase: true })),
 
-        /** NTSTATUS RtlUpcaseUnicodeStringToOemString(POEM_STRING, PCUNICODE_STRING, BOOLEAN) */
-        RtlUpcaseUnicodeStringToOemString: wideToNarrow({ encode: encodeOem, upcase: true }),
+        RtlUpcaseUnicodeStringToOemString: signed(
+            'NTSTATUS RtlUpcaseUnicodeStringToOemString(POEM_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)',
+            wideToNarrow({ encode: encodeOem, upcase: true })),
 
-        /**
-         * NTSTATUS RtlUpcaseUnicodeStringToCountedOemString(POEM_STRING, PCUNICODE_STRING,
-         *                                                   BOOLEAN)
-         *
-         * Counted: no terminator, and no room is made for one.
-         */
+        /** Counted: no terminator, and no room is made for one. */
         RtlUpcaseUnicodeStringToCountedOemString:
-            wideToNarrow({ encode: encodeOem, upcase: true, counted: true }),
+            signed(
+                'NTSTATUS RtlUpcaseUnicodeStringToCountedOemString(POEM_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)',
+                wideToNarrow({ encode: encodeOem, upcase: true, counted: true })),
 
         /**
-         * BOOLEAN RtlCreateUnicodeStringFromAsciiz(PUNICODE_STRING Destination, PCSZ Source)
-         *
          * A wide copy of an ANSI string in a buffer of its own, terminated, for
          * RtlFreeUnicodeString to give back; FALSE when there is no room for it.
          */
         RtlCreateUnicodeStringFromAsciiz: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlCreateUnicodeStringFromAsciiz(PUNICODE_STRING Destination, '
+                + 'PCSZ Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 const text = guest.cstr(wholeAddress(source), MAX_ANSI_BYTES);
@@ -343,14 +346,12 @@ export function createCountedStringFunctions(host){
         },
 
         /**
-         * BOOLEAN RtlCreateUnicodeString(PUNICODE_STRING Destination, PCWSTR Source)
-         *
          * The wide string copied into a buffer of its own, terminated, for
          * RtlFreeUnicodeString to give back; FALSE where it would not fit a
          * UNICODE_STRING or there is no room for it.
          */
         RtlCreateUnicodeString: {
-            argBytes: 8,
+            sig: 'BOOLEAN RtlCreateUnicodeString(PUNICODE_STRING Destination, PCWSTR Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
                 const text = guest.wstr(wholeAddress(source), MAX_WIDE_BYTES);
@@ -371,23 +372,21 @@ export function createCountedStringFunctions(host){
             },
         },
 
-        /** VOID RtlFreeAnsiString(PANSI_STRING AnsiString) */
         RtlFreeAnsiString: {
-            argBytes: 4,
+            sig: 'VOID RtlFreeAnsiString(PANSI_STRING AnsiString)',
             /** @param {number[]} args */
             handler: ([string])=>freeString(string),
         },
 
-        /** VOID RtlFreeOemString(POEM_STRING OemString): the same structure, freed the same way. */
+        /** The same structure, freed the same way. */
         RtlFreeOemString: {
-            argBytes: 4,
+            sig: 'VOID RtlFreeOemString(POEM_STRING OemString)',
             /** @param {number[]} args */
             handler: ([string])=>freeString(string),
         },
 
-        /** VOID RtlFreeUnicodeString(PUNICODE_STRING UnicodeString) */
         RtlFreeUnicodeString: {
-            argBytes: 4,
+            sig: 'VOID RtlFreeUnicodeString(PUNICODE_STRING UnicodeString)',
             /** @param {number[]} args */
             handler: ([string])=>freeString(string),
         },

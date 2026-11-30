@@ -162,10 +162,6 @@ export function createWinEventHooks(host, { windowThread, later }){
 
     const table = {
         /**
-         * HWINEVENTHOOK SetWinEventHook(DWORD eventMin, DWORD eventMax,
-         *     HMODULE hmodWinEventProc, WINEVENTPROC pfnWinEventProc,
-         *     DWORD idProcess, DWORD idThread, DWORD dwFlags)
-         *
          * A range upside down is ERROR_INVALID_HOOK_FILTER, no procedure
          * ERROR_INVALID_FILTER_PROC, an in-context hook with no module
          * ERROR_HOOK_NEEDS_HMOD -- even one for this process alone -- and a
@@ -173,7 +169,9 @@ export function createWinEventHooks(host, { windowThread, later }){
          * not checked: Windows takes one that does not exist.
          */
         SetWinEventHook: {
-            argBytes: 28,
+            sig: 'HWINEVENTHOOK SetWinEventHook(DWORD eventMin, DWORD eventMax, '
+                + 'HMODULE hmodWinEventProc, WINEVENTPROC pfnWinEventProc, DWORD idProcess, '
+                + 'DWORD idThread, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([min, max, module, proc, process, thread, flags])=>{
                 if ((min >>> 0) > (max >>> 0))
@@ -208,9 +206,9 @@ export function createWinEventHooks(host, { windowThread, later }){
             },
         },
 
-        /** BOOL UnhookWinEvent(HWINEVENTHOOK hWinEventHook): ERROR_INVALID_HANDLE for one not installed. */
+        /** ERROR_INVALID_HANDLE for one not installed. */
         UnhookWinEvent: {
-            argBytes: 4,
+            sig: 'BOOL UnhookWinEvent(HWINEVENTHOOK hWinEventHook)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const at = hooks.findIndex(hook=>hook.handle === (handle >>> 0));
@@ -225,17 +223,16 @@ export function createWinEventHooks(host, { windowThread, later }){
             },
         },
 
-        /** BOOL IsWinEventHookInstalled(DWORD event): whether any hook's range holds it. */
+        /** Whether any hook's range holds it. */
         IsWinEventHookInstalled: {
-            argBytes: 4,
+            sig: 'BOOL IsWinEventHookInstalled(DWORD event)',
             /** @param {number[]} args */
             handler: ([event])=>(hooks.some(hook=>(event >>> 0) >= hook.min
                 && (event >>> 0) <= hook.max) ? 1 : 0),
         },
 
-        /** void NotifyWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild) */
         NotifyWinEvent: {
-            argBytes: 16,
+            sig: 'void NotifyWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild)',
             /** @param {number[]} args */
             handler: ([event, hwnd, object, child])=>andThen(
                 notify(event >>> 0, hwnd >>> 0, object | 0, child | 0), ()=>0),

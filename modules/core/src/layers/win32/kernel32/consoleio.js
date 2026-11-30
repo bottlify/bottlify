@@ -28,6 +28,7 @@
 import { decodeAnsi } from './locale.js';
 import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports. */
 const ERROR_ACCESS_DENIED = 5;
@@ -137,45 +138,41 @@ export function createConsoleIoFunctions(host){
     });
 
     return {
-        /** UINT GetConsoleCP(VOID) */
-        GetConsoleCP: { argBytes: 0, handler: ()=>CONSOLE_CODE_PAGE },
+        GetConsoleCP: { sig: 'UINT GetConsoleCP(VOID)', handler: ()=>CONSOLE_CODE_PAGE },
 
-        /** UINT GetConsoleOutputCP(VOID) */
-        GetConsoleOutputCP: { argBytes: 0, handler: ()=>CONSOLE_CODE_PAGE },
+        GetConsoleOutputCP: {
+            sig: 'UINT GetConsoleOutputCP(VOID)',
+            handler: ()=>CONSOLE_CODE_PAGE,
+        },
 
         /**
-         * BOOL GetConsoleMode(HANDLE hConsoleHandle, LPDWORD lpMode)
-         *
          * Always fails, and the failure is the answer -- see the note at the
          * top. The mode is left untouched: a caller that ignores the return
          * value and reads its variable anyway finds what it put there, not a
          * mode this build invented.
          */
         GetConsoleMode: {
-            argBytes: 8,
+            sig: 'BOOL GetConsoleMode(HANDLE hConsoleHandle, LPDWORD lpMode)',
             handler: ()=>fail(ERROR_INVALID_HANDLE),
         },
 
-        /** BOOL SetConsoleMode(HANDLE hConsoleHandle, DWORD dwMode) */
         SetConsoleMode: {
-            argBytes: 8,
+            sig: 'BOOL SetConsoleMode(HANDLE hConsoleHandle, DWORD dwMode)',
             handler: ()=>fail(ERROR_INVALID_HANDLE),
         },
 
         /**
-         * BOOL GetConsoleScreenBufferInfo(HANDLE, PCONSOLE_SCREEN_BUFFER_INFO)
-         *
          * No handle is a console's screen buffer, for the reason GetConsoleMode
          * fails.
          */
         GetConsoleScreenBufferInfo: {
-            argBytes: 8,
+            sig: 'BOOL GetConsoleScreenBufferInfo(HANDLE, PCONSOLE_SCREEN_BUFFER_INFO)',
             handler: ()=>fail(ERROR_INVALID_HANDLE),
         },
 
         /** BOOL SetConsoleCursorPosition(HANDLE, COORD), the COORD by value: the same. */
         SetConsoleCursorPosition: {
-            argBytes: 8,
+            sig: 'BOOL SetConsoleCursorPosition(HANDLE, COORD)',
             handler: ()=>fail(ERROR_INVALID_HANDLE),
         },
 
@@ -184,7 +181,7 @@ export function createConsoleIoFunctions(host){
          * page there is is taken, any other refused.
          */
         SetConsoleCP: {
-            argBytes: 4,
+            sig: 'BOOL SetConsoleCP(UINT wCodePageID)',
             /** @param {number[]} args */
             handler: ([page])=>((page >>> 0) === CONSOLE_CODE_PAGE ? 1
                 : fail(ERROR_INVALID_PARAMETER)),
@@ -197,12 +194,12 @@ export function createConsoleIoFunctions(host){
         },
 
         /**
-         * BOOL AllocConsole(void) and FreeConsole(void): there is no console
+         * There is no console
          * to make, and none to leave -- leaving it is what the process already
          * has done, so that succeeds.
          */
         AllocConsole: {
-            argBytes: 0,
+            sig: 'BOOL AllocConsole(void)',
             handler: ()=>{
                 host.divergence?.('AllocConsole', 'refused: there is no console to make, '
                     + 'and output stays where the standard handles send it');
@@ -212,101 +209,91 @@ export function createConsoleIoFunctions(host){
         FreeConsole: { argBytes: 0, handler: ()=>1 },
 
         /**
-         * BOOL AttachConsole(DWORD dwProcessId): no process here has a
+         * No process here has a
          * console, so there is none to attach to -- ERROR_INVALID_HANDLE, what
          * Windows answers for a parent started without one. A GUI program
          * asks with ATTACH_PARENT_PROCESS to print to the shell it came from
          * and carries on without.
          */
         AttachConsole: {
-            argBytes: 4,
+            sig: 'BOOL AttachConsole(DWORD dwProcessId)',
             handler: ()=>fail(ERROR_INVALID_HANDLE),
         },
 
-        /** HWND GetConsoleWindow(void): there is no console, so no window of one */
-        GetConsoleWindow: { argBytes: 0, handler: ()=>0 },
+        /** There is no console, so no window of one */
+        GetConsoleWindow: { sig: 'HWND GetConsoleWindow(void)', handler: ()=>0 },
 
         /**
-         * BOOL SetConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine, BOOL Add)
-         *
          * Accepted and remembered by nobody. The handler runs on Ctrl+C, a
          * close request or a logoff, and none of those three can reach this
          * process; a program installs one defensively and never hears from it,
          * which is exactly what happens here.
          */
         SetConsoleCtrlHandler: {
-            argBytes: 8,
+            sig: 'BOOL SetConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine, BOOL Add)',
             handler: ()=>1,
         },
 
-        /** BOOL WriteConsoleA(HANDLE, const VOID *, DWORD, LPDWORD, LPVOID) */
         WriteConsoleA: {
-            argBytes: 20,
+            sig: 'BOOL WriteConsoleA(HANDLE, const VOID *, DWORD, LPDWORD, LPVOID)',
             /** @param {number[]} args */
             handler: args=>writeConsole(args, false),
         },
 
-        /** BOOL WriteConsoleW(HANDLE, const VOID *, DWORD, LPDWORD, LPVOID) */
         WriteConsoleW: {
-            argBytes: 20,
+            sig: 'BOOL WriteConsoleW(HANDLE, const VOID *, DWORD, LPDWORD, LPVOID)',
             /** @param {number[]} args */
             handler: args=>writeConsole(args, true),
         },
 
-        /** BOOL ReadConsoleA(HANDLE, LPVOID, DWORD, LPDWORD, LPVOID) */
         ReadConsoleA: {
-            argBytes: 20,
+            sig: 'BOOL ReadConsoleA(HANDLE, LPVOID, DWORD, LPDWORD, LPVOID)',
             /** @param {number[]} args */
             handler: ([, , , read])=>readNothing(read),
         },
 
-        /** BOOL ReadConsoleW(HANDLE, LPVOID, DWORD, LPDWORD, LPVOID) */
         ReadConsoleW: {
-            argBytes: 20,
+            sig: 'BOOL ReadConsoleW(HANDLE, LPVOID, DWORD, LPDWORD, LPVOID)',
             /** @param {number[]} args */
             handler: ([, , , read])=>readNothing(read),
         },
 
-        /**
-         * BOOL ReadConsoleInputA(HANDLE, PINPUT_RECORD, DWORD, LPDWORD)
-         *
-         * No console's queue to read (`readNothing`).
-         */
+        /** No console's queue to read (`readNothing`). */
         ReadConsoleInputA: {
-            argBytes: 16,
+            sig: 'BOOL ReadConsoleInputA(HANDLE, PINPUT_RECORD, DWORD, LPDWORD)',
             /** @param {number[]} args */
             handler: ([, , , read])=>readNothing(read),
         },
 
-        /** BOOL ReadConsoleInputW(HANDLE, PINPUT_RECORD, DWORD, LPDWORD) */
         ReadConsoleInputW: {
-            argBytes: 16,
+            sig: 'BOOL ReadConsoleInputW(HANDLE, PINPUT_RECORD, DWORD, LPDWORD)',
             /** @param {number[]} args */
             handler: ([, , , read])=>readNothing(read),
         },
 
-        /** BOOL PeekConsoleInputA(HANDLE, PINPUT_RECORD, DWORD, LPDWORD) */
         PeekConsoleInputA: {
-            argBytes: 16,
+            sig: 'BOOL PeekConsoleInputA(HANDLE, PINPUT_RECORD, DWORD, LPDWORD)',
             /** @param {number[]} args */
             handler: ([, , , read])=>readNothing(read),
         },
 
-        /**
-         * BOOL FlushConsoleInputBuffer(HANDLE hConsoleInput)
-         *
-         * No console's queue to flush, as the reads above find none.
-         */
-        FlushConsoleInputBuffer: noConsole('FlushConsoleInputBuffer', 4),
+        /** No console's queue to flush, as the reads above find none. */
+        FlushConsoleInputBuffer: signed(
+            'BOOL FlushConsoleInputBuffer(HANDLE hConsoleInput)',
+            noConsole('FlushConsoleInputBuffer', 4)),
 
         /**
-         * BOOL WriteConsoleInputA/W(HANDLE, const INPUT_RECORD *, DWORD, LPDWORD)
-         *
          * Refused: records put in a queue no read ever returns would be lost
          * while the caller believed them delivered.
          */
-        WriteConsoleInputA: noConsole('WriteConsoleInputA', 16),
-        WriteConsoleInputW: noConsole('WriteConsoleInputW', 16),
+        WriteConsoleInputA: signed(
+            'BOOL WriteConsoleInputA(HANDLE, const INPUT_RECORD *, '
+                + 'DWORD, LPDWORD)',
+            noConsole('WriteConsoleInputA', 16)),
+        WriteConsoleInputW: signed(
+            'BOOL WriteConsoleInputW(HANDLE, const INPUT_RECORD *, '
+                + 'DWORD, LPDWORD)',
+            noConsole('WriteConsoleInputW', 16)),
 
         /**
          * The screen buffer's own calls, refused as GetConsoleScreenBufferInfo
@@ -330,8 +317,12 @@ export function createConsoleIoFunctions(host){
          * WriteConsoleOutputCharacterA/W(HANDLE, LPCSTR, DWORD, COORD, LPDWORD):
          * refused as a process with no console of its own is refused.
          */
-        SetConsoleTitleA: noConsole('SetConsoleTitleA', 4),
-        SetConsoleTitleW: noConsole('SetConsoleTitleW', 4),
+        SetConsoleTitleA: signed(
+            'BOOL SetConsoleTitleA(LPCSTR lpConsoleTitle)',
+            noConsole('SetConsoleTitleA', 4)),
+        SetConsoleTitleW: signed(
+            'BOOL SetConsoleTitleW(LPCSTR lpConsoleTitle)',
+            noConsole('SetConsoleTitleW', 4)),
         GetConsoleTitleA: noConsole('GetConsoleTitleA', 8),
         GetConsoleTitleW: noConsole('GetConsoleTitleW', 8),
         WriteConsoleOutputCharacterA: noConsole('WriteConsoleOutputCharacterA', 20),
@@ -352,17 +343,24 @@ export function createConsoleIoFunctions(host){
         SetConsoleActiveScreenBuffer: noConsole('SetConsoleActiveScreenBuffer', 4),
 
         /**
-         * BOOL GenerateConsoleCtrlEvent(DWORD dwCtrlEvent, DWORD dwProcessGroupId)
-         * and BOOL GetConsoleDisplayMode(LPDWORD lpModeFlags): a process with no
+         * A process with no
          * console has no group to signal and no display mode to report.
          */
-        GenerateConsoleCtrlEvent: noConsole('GenerateConsoleCtrlEvent', 8),
-        GetConsoleDisplayMode: noConsole('GetConsoleDisplayMode', 4),
+        GenerateConsoleCtrlEvent: signed(
+            'BOOL GenerateConsoleCtrlEvent(DWORD dwCtrlEvent, '
+                + 'DWORD dwProcessGroupId)',
+            noConsole('GenerateConsoleCtrlEvent', 8)),
+        GetConsoleDisplayMode: signed(
+            'BOOL GetConsoleDisplayMode(LPDWORD lpModeFlags)',
+            noConsole('GetConsoleDisplayMode', 4)),
 
         /**
          * BOOL GetNumberOfConsoleInputEvents(HANDLE, LPDWORD lpcNumberOfEvents):
          * no console's queue to count.
          */
-        GetNumberOfConsoleInputEvents: noConsole('GetNumberOfConsoleInputEvents', 8),
+        GetNumberOfConsoleInputEvents: signed(
+            'BOOL GetNumberOfConsoleInputEvents(HANDLE, '
+                + 'LPDWORD lpcNumberOfEvents)',
+            noConsole('GetNumberOfConsoleInputEvents', 8)),
     };
 }

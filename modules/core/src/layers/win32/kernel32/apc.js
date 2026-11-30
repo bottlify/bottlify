@@ -332,13 +332,11 @@ export function createApcs(host){
 
         table: {
             /**
-             * DWORD QueueUserAPC(PAPCFUNC pfnAPC, HANDLE hThread, ULONG_PTR dwData)
-             *
              * The routine is called with the one argument, on the thread named,
              * the next time that thread waits alertably -- now, if it already is.
              */
             QueueUserAPC: {
-                argBytes: 12,
+                sig: 'DWORD QueueUserAPC(PAPCFUNC pfnAPC, HANDLE hThread, ULONG_PTR dwData)',
                 handler: queueUser,
                 /**
                  * The native calls over the same queues, which ntdll
@@ -346,22 +344,17 @@ export function createApcs(host){
                  */
                 natives: {
                     /**
-                     * NTSTATUS NtQueueApcThread(HANDLE, PNTAPCFUNC, ULONG_PTR, ULONG_PTR,
-                     *                           ULONG_PTR)
-                     *
                      * The routine is called with all three arguments; a NULL
                      * one queues nothing and succeeds, as kernel32's sync
                      * tests read it.
                      */
                     NtQueueApcThread: {
-                        argBytes: 20,
+                        sig: 'NTSTATUS NtQueueApcThread(HANDLE, PNTAPCFUNC, ULONG_PTR, '
+                            + 'ULONG_PTR, ULONG_PTR)',
                         handler: queueNative,
                     },
 
                     /**
-                     * NTSTATUS NtQueueApcThreadEx(HANDLE Thread, HANDLE ReserveHandle,
-                     *   PNTAPCFUNC, ULONG_PTR, ULONG_PTR, ULONG_PTR)
-                     *
                      * NtQueueApcThread, with a user APC reserve object
                      * (NtAllocateReserveObject) when one is named: the APC
                      * is queued in it, and it takes no other until that one
@@ -371,7 +364,8 @@ export function createApcs(host){
                      * flag a later 64-bit Windows takes there names no object.
                      */
                     NtQueueApcThreadEx: {
-                        argBytes: 24,
+                        sig: 'NTSTATUS NtQueueApcThreadEx(HANDLE Thread, HANDLE ReserveHandle, '
+                            + 'PNTAPCFUNC, ULONG_PTR, ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
                         handler: ([handle, reserve, ...rest])=>{
                             if ((reserve >>> 0) === 0)
@@ -385,16 +379,14 @@ export function createApcs(host){
                     },
 
                     /**
-                     * NTSTATUS NtAllocateReserveObject(PHANDLE, POBJECT_ATTRIBUTES,
-                     *   MEMORY_RESERVE_TYPE)
-                     *
                      * A reserve object, a handle to it written out: a user
                      * APC one (NtQueueApcThreadEx) or an I/O completion one,
                      * which nothing here takes yet. Any other type is
                      * STATUS_INVALID_PARAMETER.
                      */
                     NtAllocateReserveObject: {
-                        argBytes: 12,
+                        sig: 'NTSTATUS NtAllocateReserveObject(PHANDLE, POBJECT_ATTRIBUTES, '
+                            + 'MEMORY_RESERVE_TYPE)',
                         /** @param {number[]} args */
                         handler: ([out, , type])=>{
                             if ((type >>> 0) !== MEMORY_RESERVE_USER_APC
@@ -413,13 +405,11 @@ export function createApcs(host){
                     },
 
                     /**
-                     * NTSTATUS NtTestAlert(void)
-                     *
                      * Runs what is queued to the calling thread now, as an
                      * alertable wait would, without waiting.
                      */
                     NtTestAlert: {
-                        argBytes: 0,
+                        sig: 'NTSTATUS NtTestAlert(void)',
                         handler: ()=>{
                             const thread = host.currentThread();
                             return queueOf(thread).length === 0
@@ -431,15 +421,13 @@ export function createApcs(host){
             },
 
             /**
-             * BOOL QueueUserAPC2(PAPCFUNC ApcRoutine, HANDLE Thread, ULONG_PTR Data,
-             *                    QUEUE_USER_APC_FLAGS Flags)
-             *
              * With no flags, QueueUserAPC. A special user APC, delivered without
              * waiting for an alertable wait, is a 64-bit facility: a 32-bit
              * process is answered ERROR_NOT_SUPPORTED, as Windows answers it.
              */
             QueueUserAPC2: {
-                argBytes: 16,
+                sig: 'BOOL QueueUserAPC2(PAPCFUNC ApcRoutine, HANDLE Thread, ULONG_PTR Data, '
+                    + 'QUEUE_USER_APC_FLAGS Flags)',
                 /** @param {number[]} args */
                 handler: args=>{
                     const flags = args[3];
@@ -454,33 +442,27 @@ export function createApcs(host){
             },
 
             /**
-             * DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable)
-             *
              * Declared with its own two arguments: kernel32 exports it
              * undecorated though it is stdcall, and a stub popping only
              * Sleep's one argument leaks four bytes of stack on every call.
              */
             SleepEx: {
-                argBytes: 8,
+                sig: 'DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
                 handler: ([milliseconds, alertable])=>
                     waitWith(alertable !== 0, ()=>host.call('Sleep')([milliseconds])),
             },
 
-            /** DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable) */
             WaitForSingleObjectEx: {
-                argBytes: 12,
+                sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
                 handler: ([handle, milliseconds, alertable])=>waitWith(alertable !== 0,
                     ()=>host.call('WaitForSingleObject')([handle, milliseconds])),
             },
 
-            /**
-             * DWORD WaitForMultipleObjectsEx(DWORD nCount, const HANDLE *lpHandles,
-             *   BOOL bWaitAll, DWORD dwMilliseconds, BOOL bAlertable)
-             */
             WaitForMultipleObjectsEx: {
-                argBytes: 20,
+                sig: 'DWORD WaitForMultipleObjectsEx(DWORD nCount, const HANDLE *lpHandles, '
+                    + 'BOOL bWaitAll, DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
                 handler: ([count, handles, waitAll, milliseconds, alertable])=>
                     waitWith(alertable !== 0, ()=>host.call('WaitForMultipleObjects')(
@@ -488,15 +470,13 @@ export function createApcs(host){
             },
 
             /**
-             * DWORD SignalObjectAndWait(HANDLE hObjectToSignal, HANDLE hObjectToWaitOn,
-             *   DWORD dwMilliseconds, BOOL bAlertable)
-             *
              * One call so that nothing can run between the two halves -- which
              * is true here of any pair of host calls, since no other thread
              * runs until this one parks.
              */
             SignalObjectAndWait: {
-                argBytes: 16,
+                sig: 'DWORD SignalObjectAndWait(HANDLE hObjectToSignal, HANDLE hObjectToWaitOn, '
+                    + 'DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
                     const kind = kernel.handles.typeOf(signal >>> 0);
@@ -524,15 +504,13 @@ export function createApcs(host){
         /** What user32 publishes, since the message wait is its own. */
         user32: {
             /**
-             * DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, const HANDLE *pHandles,
-             *   DWORD dwMilliseconds, DWORD dwWakeMask, DWORD dwFlags)
-             *
              * The message wait is handed, after its own five arguments, the two
              * flags it acts on itself: whether input already seen counts
              * (MWMO_INPUTAVAILABLE), and whether the wait is alertable.
              */
             MsgWaitForMultipleObjectsEx: {
-                argBytes: 20,
+                sig: 'DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, const HANDLE *pHandles, '
+                    + 'DWORD dwMilliseconds, DWORD dwWakeMask, DWORD dwFlags)',
                 /** @param {number[]} args */
                 handler: ([count, handles, milliseconds, mask, flags])=>
                     waitWith((flags & MWMO_ALERTABLE) !== 0,

@@ -18,6 +18,7 @@ import { EILSEQ, EINVAL, ERANGE } from './globals.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
+import { signed } from '../../../system/signature.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -173,35 +174,36 @@ export function createRestartableFunctions(host){
     };
 
     return {
-        /** wint_t btowc(int c): the byte's character, its low eight bits; WEOF for EOF. */
-        btowc: cdecl(4, ([c])=>((c | 0) === EOF ? WEOF : c & 0xff)),
+        /** The byte's character, its low eight bits; WEOF for EOF. */
+        btowc: signed('wint_t btowc(int c)', cdecl(4, ([c])=>((c | 0) === EOF ? WEOF : c & 0xff))),
 
-        /** int wctob(wint_t c): the character's byte, sign-extended; EOF past U+00FF. */
-        wctob: cdecl(4, ([c])=>((c & 0xffff) > 0xff ? EOF : (c << 24 >> 24))),
+        /** The character's byte, sign-extended; EOF past U+00FF. */
+        wctob: signed(
+            'int wctob(wint_t c)',
+            cdecl(4, ([c])=>((c & 0xffff) > 0xff ? EOF : (c << 24 >> 24)))),
 
         /**
-         * size_t mbrlen(const char *s, size_t count, mbstate_t *state): 0 for
+         * 0 for
          * the terminator or no string, -2 when the count holds nothing, else 1.
          */
-        mbrlen: { ...cdecl(12, ([string, count, state])=>{
-            clear(state);
-            if ((string >>> 0) === 0)
-            {
-                return 0;
-            }
-            if ((count >>> 0) === 0)
-            {
-                return INCOMPLETE;
-            }
-            return guest.u8(string) === 0 ? 0 : 1;
-        }) },
+        mbrlen: { sig: 'size_t mbrlen(const char *s, size_t count, mbstate_t *state)',
+            ...cdecl(12, ([string, count, state])=>{
+                clear(state);
+                if ((string >>> 0) === 0)
+                {
+                    return 0;
+                }
+                if ((count >>> 0) === 0)
+                {
+                    return INCOMPLETE;
+                }
+                return guest.u8(string) === 0 ? 0 : 1;
+            }) },
 
-        /**
-         * size_t mbrtowc(wchar_t *dest, const char *s, size_t count, mbstate_t *state)
-         *
-         * mbrlen's answers, the character written where asked.
-         */
-        mbrtowc: { ...cdecl(16, ([destination, string, count, state])=>{
+        /** mbrlen's answers, the character written where asked. */
+        mbrtowc: { sig: 'size_t mbrtowc(wchar_t *dest, const char *s, size_t count, '
+                       + 'mbstate_t *state)',
+        ...cdecl(16, ([destination, string, count, state])=>{
             clear(state);
             if ((string >>> 0) === 0)
             {
@@ -220,57 +222,57 @@ export function createRestartableFunctions(host){
         }) },
 
         /**
-         * size_t wcrtomb(char *dest, wchar_t c, mbstate_t *state): the byte
+         * The byte
          * and 1; -1 and EILSEQ for a character past U+00FF; no destination
          * asks the length of a reset, 1.
          */
-        wcrtomb: { ...cdecl(12, ([destination, c, state])=>{
-            clear(state);
-            if ((destination >>> 0) === 0)
-            {
-                return 1;
-            }
-            if ((c & 0xffff) > 0xff)
-            {
-                host.errno?.(EILSEQ);
-                return FAILED;
-            }
-            guest.set8(destination, c & 0xff);
-            return 1;
-        }) },
-
-        /**
-         * errno_t wcrtomb_s(size_t *length, char *dest, size_t size, wchar_t c,
-         *                   mbstate_t *state)
-         */
-        wcrtomb_s: cdecl(20, ([length, destination, size, c, state])=>{
-            clear(state);
-            if ((c & 0xffff) > 0xff)
-            {
-                setCount(length, FAILED);
-                return fail(EILSEQ);
-            }
-            if ((destination >>> 0) !== 0)
-            {
-                if ((size >>> 0) === 0)
+        wcrtomb: { sig: 'size_t wcrtomb(char *dest, wchar_t c, mbstate_t *state)',
+            ...cdecl(12, ([destination, c, state])=>{
+                clear(state);
+                if ((destination >>> 0) === 0)
                 {
-                    setCount(length, FAILED);
-                    return fail(EINVAL);
+                    return 1;
+                }
+                if ((c & 0xffff) > 0xff)
+                {
+                    host.errno?.(EILSEQ);
+                    return FAILED;
                 }
                 guest.set8(destination, c & 0xff);
-            }
-            setCount(length, 1);
-            return 0;
-        }),
+                return 1;
+            }) },
+
+        wcrtomb_s: signed(
+            'errno_t wcrtomb_s(size_t *length, char *dest, size_t size, '
+                + 'wchar_t c, mbstate_t *state)',
+            cdecl(20, ([length, destination, size, c, state])=>{
+                clear(state);
+                if ((c & 0xffff) > 0xff)
+                {
+                    setCount(length, FAILED);
+                    return fail(EILSEQ);
+                }
+                if ((destination >>> 0) !== 0)
+                {
+                    if ((size >>> 0) === 0)
+                    {
+                        setCount(length, FAILED);
+                        return fail(EINVAL);
+                    }
+                    guest.set8(destination, c & 0xff);
+                }
+                setCount(length, 1);
+                return 0;
+            })),
 
         /**
-         * size_t mbsrtowcs(wchar_t *dest, const char **src, size_t count, mbstate_t *state)
-         *
          * mbstowcs from where `*src` points, moving it past what was
          * converted, or to null once the terminator was; no destination
          * counts and moves nothing. No source is -1 and EINVAL.
          */
-        mbsrtowcs: { ...cdecl(16, ([destination, source, count, state])=>{
+        mbsrtowcs: { sig: 'size_t mbsrtowcs(wchar_t *dest, const char **src, size_t count, '
+                         + 'mbstate_t *state)',
+        ...cdecl(16, ([destination, source, count, state])=>{
             clear(state);
             if ((source >>> 0) === 0)
             {
@@ -282,12 +284,12 @@ export function createRestartableFunctions(host){
         }) },
 
         /**
-         * size_t wcsrtombs(char *dest, const wchar_t **src, size_t count, mbstate_t *state)
-         *
          * wcstombs from where `*src` points, as mbsrtowcs moves it; -1 and
          * EILSEQ at a character past U+00FF.
          */
-        wcsrtombs: { ...cdecl(16, ([destination, source, count, state])=>{
+        wcsrtombs: { sig: 'size_t wcsrtombs(char *dest, const wchar_t **src, size_t count, '
+                         + 'mbstate_t *state)',
+        ...cdecl(16, ([destination, source, count, state])=>{
             clear(state);
             if ((source >>> 0) === 0)
             {
@@ -306,60 +308,60 @@ export function createRestartableFunctions(host){
         }) },
 
         /**
-         * errno_t mbsrtowcs_s(size_t *converted, wchar_t *dest, size_t size,
-         *                     const char **src, size_t count, mbstate_t *state)
-         *
          * mbsrtowcs into a buffer of `size`, the terminator counted: what
          * does not fit is cut short, terminated, and the source moved past
          * what was taken.
          */
-        mbsrtowcs_s: cdecl(24, ([converted, destination, size, source, count, state])=>{
-            clear(state);
-            const room = size >>> 0;
-            if ((source >>> 0) === 0 || ((destination >>> 0) === 0 && room !== 0)
+        mbsrtowcs_s: signed(
+            'errno_t mbsrtowcs_s(size_t *converted, wchar_t *dest, '
+                + 'size_t size, const char **src, size_t count, mbstate_t *state)',
+            cdecl(24, ([converted, destination, size, source, count, state])=>{
+                clear(state);
+                const room = size >>> 0;
+                if ((source >>> 0) === 0 || ((destination >>> 0) === 0 && room !== 0)
                 || ((destination >>> 0) !== 0 && room === 0))
-            {
-                setCount(converted, FAILED);
-                return fail(EINVAL);
-            }
-            const start = guest.ptr(source);
-            const units = narrowUnits(start).slice(0, count >>> 0);
-            if ((destination >>> 0) === 0)
-            {
+                {
+                    setCount(converted, FAILED);
+                    return fail(EINVAL);
+                }
+                const start = guest.ptr(source);
+                const units = narrowUnits(start).slice(0, count >>> 0);
+                if ((destination >>> 0) === 0)
+                {
+                    setCount(converted, units.length + 1);
+                    return 0;
+                }
+                if (units.length + 1 > room)
+                {
+                    const kept = units.slice(0, room - 1);
+                    writeUnits(destination, [...kept, 0]);
+                    guest.setPtr(source, start + kept.length);
+                    setCount(converted, room);
+                    return 0;
+                }
+                writeUnits(destination, [...units, 0]);
+                guest.setPtr(source, 0);
                 setCount(converted, units.length + 1);
                 return 0;
-            }
-            if (units.length + 1 > room)
-            {
-                const kept = units.slice(0, room - 1);
-                writeUnits(destination, [...kept, 0]);
-                guest.setPtr(source, start + kept.length);
-                setCount(converted, room);
-                return 0;
-            }
-            writeUnits(destination, [...units, 0]);
-            guest.setPtr(source, 0);
-            setCount(converted, units.length + 1);
-            return 0;
-        }),
+            })),
 
         /**
-         * errno_t mbstowcs_s(size_t *converted, wchar_t *dest, size_t size,
-         *                    const char *src, size_t count)
-         *
          * The units and a terminator, both counted: no destination counts;
          * what does not fit is ERANGE and an empty buffer, or under _TRUNCATE
          * as much as fits and STRUNCATE. No source is EINVAL.
          */
-        mbstowcs_s: cdecl(20, ([converted, destination, size, source, count])=>{
-            if ((source >>> 0) === 0)
-            {
-                setCount(converted, 0);
-                return fail(EINVAL);
-            }
-            return secure(converted, destination, size, narrowUnits(source), count,
-                writeUnits, false);
-        }),
+        mbstowcs_s: signed(
+            'errno_t mbstowcs_s(size_t *converted, wchar_t *dest, '
+                + 'size_t size, const char *src, size_t count)',
+            cdecl(20, ([converted, destination, size, source, count])=>{
+                if ((source >>> 0) === 0)
+                {
+                    setCount(converted, 0);
+                    return fail(EINVAL);
+                }
+                return secure(converted, destination, size, narrowUnits(source), count,
+                    writeUnits, false);
+            })),
 
         /**
          * errno_t wcstombs_s(size_t *converted, char *dest, size_t size,
@@ -367,8 +369,11 @@ export function createRestartableFunctions(host){
          * _wcstombs_s_l, whose locale is the C one: mbstowcs_s's answers, and
          * EILSEQ with an empty buffer for a character past U+00FF.
          */
-        wcstombs_s: cdecl(20, ([converted, destination, size, source, count])=>
-            wideSecure(converted, destination, size, source, count)),
+        wcstombs_s: signed(
+            'errno_t wcstombs_s(size_t *converted, char *dest, size_t size, '
+                + 'const wchar_t *src, size_t count)',
+            cdecl(20, ([converted, destination, size, source, count])=>
+                wideSecure(converted, destination, size, source, count))),
         _wcstombs_s_l: cdecl(24, ([converted, destination, size, source, count])=>
             wideSecure(converted, destination, size, source, count)),
     };

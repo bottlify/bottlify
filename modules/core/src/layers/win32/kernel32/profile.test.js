@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createProfileFunctions } from './profile.js';
 import { decodeAnsi } from './locale.js';
 import { readIntoBy } from './vfs.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** Addresses the fixtures use; nothing about them matters but that they differ. */
 const SECTION = 0x100;
@@ -255,10 +256,12 @@ test('a write replaces a key in place, adds what is missing, and removes with NU
     memory.put(SECTION, 'Fresh');
     memory.put(KEY, 'K');
     assert.equal(fns.WritePrivateProfileStringA.handler([SECTION, KEY, VALUE, FILE]), 1);
-    assert.match(files.text('C:\\WINDOWS\\TEMP\\_isdelet.ini'), /\[Fresh\]\r\nK=C:\\Temp\\a\.tmp\r\n$/);
+    assert.match(files.text('C:\\WINDOWS\\TEMP\\_isdelet.ini'),
+        /\[Fresh\]\r\nK=C:\\Temp\\a\.tmp\r\n$/);
 
     assert.equal(fns.WritePrivateProfileStringA.handler([SECTION, KEY, 0, FILE]), 1);
-    assert.doesNotMatch(files.text('C:\\WINDOWS\\TEMP\\_isdelet.ini'), /K=/, 'a NULL string removes the key');
+    assert.doesNotMatch(files.text('C:\\WINDOWS\\TEMP\\_isdelet.ini'), /K=/,
+        'a NULL string removes the key');
     memory.put(SECTION, 'Other');
     assert.equal(fns.WritePrivateProfileStringA.handler([SECTION, 0, 0, FILE]), 1);
     assert.doesNotMatch(files.text('C:\\WINDOWS\\TEMP\\_isdelet.ini'), /Other|Key=Value/,
@@ -300,7 +303,7 @@ test('a section is read back as its entries, key=value each, and win.ini is a fi
     memory.put(SECTION, 'Nowhere');
     assert.equal(fns.GetPrivateProfileSectionA.handler([SECTION, OUT, 64, FILE]), 0);
     assert.equal(memory.raw(OUT, 1), '\0');
-    assert.equal(fns.GetPrivateProfileSectionA.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetPrivateProfileSectionA), 16);
 
     assert.equal(fns.GetPrivateProfileSectionNamesA.handler([OUT, 64, FILE]),
         'Startup Other '.length);
@@ -308,7 +311,7 @@ test('a section is read back as its entries, key=value each, and win.ini is a fi
     assert.equal(fns.GetPrivateProfileSectionNamesA.handler([OUT, 6, FILE]), 4,
         'cut two short, like every list');
     assert.equal(memory.raw(OUT, 6), 'Star  ');
-    assert.equal(fns.GetPrivateProfileSectionNamesA.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetPrivateProfileSectionNamesA), 12);
 
     memory.put(SECTION, 'Desktop');
     memory.put(KEY, 'Wallpaper');
@@ -318,9 +321,9 @@ test('a section is read back as its entries, key=value each, and win.ini is a fi
     assert.equal(fns.GetProfileStringA.handler([SECTION, KEY, 0, OUT, 64]), 4);
     assert.equal(memory.guest.cstr(OUT, 64), 'none');
     assert.equal(fns.GetProfileIntA.handler([SECTION, KEY, 7]), 0, 'a word is zero');
-    assert.equal(fns.GetProfileStringA.argBytes, 20);
-    assert.equal(fns.GetProfileIntA.argBytes, 12);
-    assert.equal(fns.WriteProfileStringA.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetProfileStringA), 20);
+    assert.equal(argBytesOf(fns.GetProfileIntA), 12);
+    assert.equal(argBytesOf(fns.WriteProfileStringA), 12);
 });
 
 test('a structure is kept as hex with a checksum, and read back only whole and intact', ()=>{
@@ -373,8 +376,8 @@ test('a structure is kept as hex with a checksum, and read back only whole and i
     assert.equal(fns.WritePrivateProfileStructA.handler([SECTION, KEY, 0, 7, FILE]), 1,
         'no structure removes the key');
     assert.equal(files.text('C:\\WORK\\winetest.ini'), '[s]\r\n');
-    assert.equal(fns.GetPrivateProfileStructA.argBytes, 20);
-    assert.equal(fns.WritePrivateProfileStructA.argBytes, 20);
+    assert.equal(argBytesOf(fns.GetPrivateProfileStructA), 20);
+    assert.equal(argBytesOf(fns.WritePrivateProfileStructA), 20);
 });
 
 test('a section read whole keeps its lines that have no =, as Windows returns them', ()=>{
@@ -434,7 +437,7 @@ test('a section written whole replaces every line it had, is added when missing,
 
         assert.equal(fns.WritePrivateProfileSectionA.handler([SECTION, 0, FILE]), 1);
         assert.ok(!files.text('C:\\WINDOWS\\TEMP\\setup.ini').includes('[Added]'));
-        assert.equal(fns.WritePrivateProfileSectionA.argBytes, 12);
+        assert.equal(argBytesOf(fns.WritePrivateProfileSectionA), 12);
     });
 
 test('WritePrivateProfileStringW writes what the A call writes, read from UTF-16', ()=>{
@@ -452,7 +455,7 @@ test('WritePrivateProfileStringW writes what the A call writes, read from UTF-16
         guest: memory.guest,
         files,
     });
-    assert.equal(fns.WritePrivateProfileStringW.argBytes, 16);
+    assert.equal(argBytesOf(fns.WritePrivateProfileStringW), 16);
     assert.equal(fns.WritePrivateProfileStringW.handler([wide(SECTION, 'Setup'), wide(KEY, 'Path'),
         wide(VALUE, 'C:\\Temp'), wide(FILE, 'C:\\WORK\\w.ini')]), 1);
     assert.equal(files.text('C:\\WORK\\w.ini'), '[Setup]\r\nPath=C:\\Temp\r\n');
@@ -483,7 +486,7 @@ test('the wide reads answer what the A reads answer, in UTF-16 and counted in ch
     wide(FILE, 'C:\\WINDOWS\\TEMP\\setup.ini');
     wide(SECTION, 'startup');
 
-    assert.equal(fns.GetPrivateProfileStringW.argBytes, 24);
+    assert.equal(argBytesOf(fns.GetPrivateProfileStringW), 24);
     wide(KEY, 'EngineDir');
     assert.equal(fns.GetPrivateProfileStringW.handler([SECTION, KEY, 0, OUT, 64, FILE]), 13);
     assert.equal(readBack(OUT, 14), 'C:\\Temp\\_is12\0');
@@ -499,18 +502,18 @@ test('the wide reads answer what the A reads answer, in UTF-16 and counted in ch
     assert.equal(fns.GetPrivateProfileStringW.handler([0, 0, 0, OUT, 64, FILE]),
         'Startup\0Other\0'.length);
     assert.equal(readBack(OUT, 15), 'Startup\0Other\0\0');
-    assert.equal(fns.GetPrivateProfileSectionNamesW.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetPrivateProfileSectionNamesW), 12);
     assert.equal(fns.GetPrivateProfileSectionNamesW.handler([OUT, 64, FILE]),
         'Startup\0Other\0'.length);
     assert.equal(readBack(OUT, 15), 'Startup\0Other\0\0');
 
-    assert.equal(fns.GetPrivateProfileSectionW.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetPrivateProfileSectionW), 16);
     wide(SECTION, 'Other');
     assert.equal(fns.GetPrivateProfileSectionW.handler([SECTION, OUT, 64, FILE]),
         'Key=Value\0'.length);
     assert.equal(readBack(OUT, 11), 'Key=Value\0\0');
 
-    assert.equal(fns.WritePrivateProfileSectionW.argBytes, 12);
+    assert.equal(argBytesOf(fns.WritePrivateProfileSectionW), 12);
     wide(SECTION, 'Added');
     const LIST = wide(DEFAULT, 'A=1\0B=2\0');
     assert.equal(fns.WritePrivateProfileSectionW.handler([SECTION, LIST, FILE]), 1);
@@ -519,13 +522,13 @@ test('the wide reads answer what the A reads answer, in UTF-16 and counted in ch
     assert.equal(readBack(OUT, 9), 'A=1\0B=2\0\0');
     wide(SECTION, 'startup');
 
-    assert.equal(fns.GetPrivateProfileIntW.argBytes, 16);
+    assert.equal(argBytesOf(fns.GetPrivateProfileIntW), 16);
     wide(KEY, 'FolderCount');
     assert.equal(fns.GetPrivateProfileIntW.handler([SECTION, KEY, 7, FILE]), 2);
     wide(KEY, 'Missing');
     assert.equal(fns.GetPrivateProfileIntW.handler([SECTION, KEY, 7, FILE]), 7);
 
-    assert.equal(fns.GetProfileIntW.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetProfileIntW), 12);
     wide(SECTION, 'Fonts');
     wide(KEY, 'size');
     assert.equal(fns.GetProfileIntW.handler([SECTION, KEY, 9]), 11, 'win.ini, by a fixed name');
@@ -549,8 +552,8 @@ test('win.ini read and written in UTF-16 is the file the A calls read and write'
         guest: memory.guest,
         files,
     });
-    assert.equal(fns.WriteProfileStringW.argBytes, 12);
-    assert.equal(fns.GetProfileStringW.argBytes, 20);
+    assert.equal(argBytesOf(fns.WriteProfileStringW), 12);
+    assert.equal(argBytesOf(fns.GetProfileStringW), 20);
 
     assert.equal(fns.WriteProfileStringW.handler([wide(SECTION, 'Desktop'),
         wide(KEY, 'Wallpaper'), wide(VALUE, 'C:\\WINDOWS\\Bliss.bmp')]), 1);
@@ -601,8 +604,9 @@ test('the win.ini section calls are the private ones on win.ini, in both widths'
         guest: memory.guest,
         files,
     });
-    assert.deepEqual([fns.GetProfileSectionA.argBytes, fns.GetProfileSectionW.argBytes,
-        fns.WriteProfileSectionA.argBytes, fns.WriteProfileSectionW.argBytes], [12, 12, 8, 8]);
+    assert.deepEqual([argBytesOf(fns.GetProfileSectionA), argBytesOf(fns.GetProfileSectionW),
+        argBytesOf(fns.WriteProfileSectionA), argBytesOf(fns.WriteProfileSectionW)], [12, 12, 8,
+        8]);
 
     memory.put(SECTION, 'Fonts');
     memory.put(VALUE, 'Arial=arial.ttf');

@@ -27,6 +27,7 @@ import {
 } from './path.js';
 import { pixelRuns } from './raster.js';
 import { crc32 } from '../../../system/hash.js';
+import { signed } from '../../../system/signature.js';
 
 /** CombineMode. */
 export const CombineMode = Object.freeze({ Replace: 0, Intersect: 1, Union: 2, Xor: 3,
@@ -565,308 +566,401 @@ export function createRegionFunctions(kit, deps){
 
     const functions = {
         /** Status GdipCreateRegion(GpRegion **region): infinite. */
-        GdipCreateRegion: fn(4, ([out])=>make(infinite(), out)),
+        GdipCreateRegion: signed(
+            'Status GdipCreateRegion(GpRegion **region)',
+            fn(4, ([out])=>make(infinite(), out))),
         /** Status GdipCreateRegionRect(const GpRectF *rect, GpRegion **region) */
-        GdipCreateRegionRect: fn(8, ([rect, out])=>(!rect ? InvalidParameter
-            : make(rectNode(kit.f32s(rect, 4)), out))),
+        GdipCreateRegionRect: signed(
+            'Status GdipCreateRegionRect(const GpRectF *rect, '
+                + 'GpRegion **region)',
+            fn(8, ([rect, out])=>(!rect ? InvalidParameter
+                : make(rectNode(kit.f32s(rect, 4)), out)))),
         /** Status GdipCreateRegionRectI(const GpRect *rect, GpRegion **region) */
-        GdipCreateRegionRectI: fn(8, ([rect, out])=>(!rect ? InvalidParameter
-            : make(rectNode(rectI(rect)), out))),
+        GdipCreateRegionRectI: signed(
+            'Status GdipCreateRegionRectI(const GpRect *rect, '
+                + 'GpRegion **region)',
+            fn(8, ([rect, out])=>(!rect ? InvalidParameter
+                : make(rectNode(rectI(rect)), out)))),
         /** Status GdipCreateRegionPath(GpPath *path, GpRegion **region) */
-        GdipCreateRegionPath: fn(8, ([at, out])=>{
-            const path = paths.get(at);
-            return path ? make(pathNode(path), out) : InvalidParameter;
-        }),
+        GdipCreateRegionPath: signed(
+            'Status GdipCreateRegionPath(GpPath *path, '
+                + 'GpRegion **region)',
+            fn(8, ([at, out])=>{
+                const path = paths.get(at);
+                return path ? make(pathNode(path), out) : InvalidParameter;
+            })),
         /**
          * Status GdipCreateRegionRgnData(const BYTE *data, INT size, GpRegion **region)
          *
          * A region from what GetRegionData wrote; a path of no points in it
          * is GenericError, as GDI+ refuses one.
          */
-        GdipCreateRegionRgnData: fn(12, ([data, size, out])=>{
-            if (!data || !out || (size | 0) <= 0)
-            {
-                return InvalidParameter;
-            }
-            const node = parseRegionData(guest.snapshot(data, size | 0));
-            if (node === 'empty-path')
-            {
-                return GenericError;
-            }
-            return node ? make(node, out) : InvalidParameter;
-        }),
+        GdipCreateRegionRgnData: signed(
+            'Status GdipCreateRegionRgnData(const BYTE *data, '
+                + 'INT size, GpRegion **region)',
+            fn(12, ([data, size, out])=>{
+                if (!data || !out || (size | 0) <= 0)
+                {
+                    return InvalidParameter;
+                }
+                const node = parseRegionData(guest.snapshot(data, size | 0));
+                if (node === 'empty-path')
+                {
+                    return GenericError;
+                }
+                return node ? make(node, out) : InvalidParameter;
+            })),
         /**
          * Status GdipCreateRegionHrgn(HRGN hrgn, GpRegion **region)
          *
          * One rectangle stays one; several are a path of them.
          */
-        GdipCreateRegionHrgn: fn(8, ([hrgn, out])=>{
-            if (!hrgn || !out)
-            {
-                return InvalidParameter;
-            }
-            const rects = hrgnRects(hrgn);
-            if (!rects)
-            {
-                return InvalidParameter;
-            }
-            if (rects.length === 1)
-            {
-                const [l, t, r, b] = rects[0];
-                return make(rectNode([l, t, r - l, b - t]), out);
-            }
-            const path = emptyPath();
-            for (const [l, t, r, b] of rects)
-            {
-                path.points.push([l, t], [r, t], [r, b], [l, b]);
-                path.types.push(PathPointTypeStart, PathPointTypeLine, PathPointTypeLine,
-                    PathPointTypeLine | PathPointTypeCloseSubpath);
-            }
-            return make({ type: 'path', path }, out);
-        }),
+        GdipCreateRegionHrgn: signed(
+            'Status GdipCreateRegionHrgn(HRGN hrgn, '
+                + 'GpRegion **region)',
+            fn(8, ([hrgn, out])=>{
+                if (!hrgn || !out)
+                {
+                    return InvalidParameter;
+                }
+                const rects = hrgnRects(hrgn);
+                if (!rects)
+                {
+                    return InvalidParameter;
+                }
+                if (rects.length === 1)
+                {
+                    const [l, t, r, b] = rects[0];
+                    return make(rectNode([l, t, r - l, b - t]), out);
+                }
+                const path = emptyPath();
+                for (const [l, t, r, b] of rects)
+                {
+                    path.points.push([l, t], [r, t], [r, b], [l, b]);
+                    path.types.push(PathPointTypeStart, PathPointTypeLine, PathPointTypeLine,
+                        PathPointTypeLine | PathPointTypeCloseSubpath);
+                }
+                return make({ type: 'path', path }, out);
+            })),
         /** Status GdipCloneRegion(GpRegion *region, GpRegion **clone) */
-        GdipCloneRegion: fn(8, onRegion((region, [out])=>make(cloneNode(region.node), out))),
+        GdipCloneRegion: signed(
+            'Status GdipCloneRegion(GpRegion *region, GpRegion **clone)',
+            fn(8, onRegion((region, [out])=>make(cloneNode(region.node), out)))),
         /** Status GdipDeleteRegion(GpRegion *region) */
-        GdipDeleteRegion: fn(4, ([at])=>(kit.remove(at, 'region') ? Ok : InvalidParameter)),
+        GdipDeleteRegion: signed(
+            'Status GdipDeleteRegion(GpRegion *region)',
+            fn(4, ([at])=>(kit.remove(at, 'region') ? Ok : InvalidParameter))),
         /** Status GdipSetInfinite(GpRegion *region) */
-        GdipSetInfinite: fn(4, onRegion(region=>{
-            region.node = infinite();
-            return Ok;
-        })),
+        GdipSetInfinite: signed(
+            'Status GdipSetInfinite(GpRegion *region)',
+            fn(4, onRegion(region=>{
+                region.node = infinite();
+                return Ok;
+            }))),
         /** Status GdipSetEmpty(GpRegion *region) */
-        GdipSetEmpty: fn(4, onRegion(region=>{
-            region.node = { type: 'empty' };
-            return Ok;
-        })),
+        GdipSetEmpty: signed(
+            'Status GdipSetEmpty(GpRegion *region)',
+            fn(4, onRegion(region=>{
+                region.node = { type: 'empty' };
+                return Ok;
+            }))),
         /** Status GdipCombineRegionRect(GpRegion *region, const GpRectF *rect, CombineMode mode) */
-        GdipCombineRegionRect: fn(12, onRegion((region, [rect, mode])=>(!rect
-            ? InvalidParameter : combineInto(region, rectNode(kit.f32s(rect, 4)), mode)))),
+        GdipCombineRegionRect: signed(
+            'Status GdipCombineRegionRect(GpRegion *region, '
+                + 'const GpRectF *rect, CombineMode mode)',
+            fn(12, onRegion((region, [rect, mode])=>(!rect
+                ? InvalidParameter : combineInto(region, rectNode(kit.f32s(rect, 4)), mode))))),
         /** Status GdipCombineRegionRectI(GpRegion *region, const GpRect *rect, CombineMode mode) */
-        GdipCombineRegionRectI: fn(12, onRegion((region, [rect, mode])=>(!rect
-            ? InvalidParameter : combineInto(region, rectNode(rectI(rect)), mode)))),
+        GdipCombineRegionRectI: signed(
+            'Status GdipCombineRegionRectI(GpRegion *region, '
+                + 'const GpRect *rect, CombineMode mode)',
+            fn(12, onRegion((region, [rect, mode])=>(!rect
+                ? InvalidParameter : combineInto(region, rectNode(rectI(rect)), mode))))),
         /** Status GdipCombineRegionPath(GpRegion *region, GpPath *path, CombineMode mode) */
-        GdipCombineRegionPath: fn(12, onRegion((region, [at, mode])=>{
-            const path = paths.get(at);
-            return path ? combineInto(region, pathNode(path), mode) : InvalidParameter;
-        })),
+        GdipCombineRegionPath: signed(
+            'Status GdipCombineRegionPath(GpRegion *region, '
+                + 'GpPath *path, CombineMode mode)',
+            fn(12, onRegion((region, [at, mode])=>{
+                const path = paths.get(at);
+                return path ? combineInto(region, pathNode(path), mode) : InvalidParameter;
+            }))),
         /** Status GdipCombineRegionRegion(GpRegion *region, GpRegion *other, CombineMode mode) */
-        GdipCombineRegionRegion: fn(12, onRegion((region, [at, mode])=>{
-            const other = get(at);
-            return other ? combineInto(region, other.node, mode) : InvalidParameter;
-        })),
+        GdipCombineRegionRegion: signed(
+            'Status GdipCombineRegionRegion(GpRegion *region, '
+                + 'GpRegion *other, CombineMode mode)',
+            fn(12, onRegion((region, [at, mode])=>{
+                const other = get(at);
+                return other ? combineInto(region, other.node, mode) : InvalidParameter;
+            }))),
         /** Status GdipTranslateRegion(GpRegion *region, REAL dx, REAL dy) */
-        GdipTranslateRegion: fn(12, onRegion((region, [dx, dy])=>{
-            region.node = transformNode(region.node, [1, 0, 0, 1, kit.real(dx), kit.real(dy)]);
-            return Ok;
-        }), { floats: { 1: 'f32', 2: 'f32' } }),
+        GdipTranslateRegion: signed(
+            'Status GdipTranslateRegion(GpRegion *region, REAL dx, '
+                + 'REAL dy)',
+            fn(12, onRegion((region, [dx, dy])=>{
+                region.node = transformNode(region.node, [1, 0, 0, 1, kit.real(dx), kit.real(dy)]);
+                return Ok;
+            }), { floats: { 1: 'f32', 2: 'f32' } })),
         /** Status GdipTranslateRegionI(GpRegion *region, INT dx, INT dy) */
-        GdipTranslateRegionI: fn(12, onRegion((region, [dx, dy])=>{
-            region.node = transformNode(region.node, [1, 0, 0, 1, dx | 0, dy | 0]);
-            return Ok;
-        })),
+        GdipTranslateRegionI: signed(
+            'Status GdipTranslateRegionI(GpRegion *region, INT dx, '
+                + 'INT dy)',
+            fn(12, onRegion((region, [dx, dy])=>{
+                region.node = transformNode(region.node, [1, 0, 0, 1, dx | 0, dy | 0]);
+                return Ok;
+            }))),
         /** Status GdipTransformRegion(GpRegion *region, GpMatrix *matrix) */
-        GdipTransformRegion: fn(8, onRegion((region, [matrix])=>{
-            const m = matrices.elements(matrix);
-            if (!m)
-            {
-                return InvalidParameter;
-            }
-            region.node = transformNode(region.node, m);
-            return Ok;
-        })),
+        GdipTransformRegion: signed(
+            'Status GdipTransformRegion(GpRegion *region, '
+                + 'GpMatrix *matrix)',
+            fn(8, onRegion((region, [matrix])=>{
+                const m = matrices.elements(matrix);
+                if (!m)
+                {
+                    return InvalidParameter;
+                }
+                region.node = transformNode(region.node, m);
+                return Ok;
+            }))),
         /**
          * Status GdipGetRegionBounds(GpRegion *region, GpGraphics *graphics, GpRectF *rect)
          *
          * In the region's own coordinates: the graphics' transforms do not apply.
          */
-        GdipGetRegionBounds: fn(12, onRegion((region, [graphics, out])=>{
-            if (!isGraphics(graphics) || !out)
-            {
-                return InvalidParameter;
-            }
-            kit.putF32s(out, boundsOfNode(region.node) ?? [0, 0, 0, 0]);
-            return Ok;
-        })),
+        GdipGetRegionBounds: signed(
+            'Status GdipGetRegionBounds(GpRegion *region, '
+                + 'GpGraphics *graphics, GpRectF *rect)',
+            fn(12, onRegion((region, [graphics, out])=>{
+                if (!isGraphics(graphics) || !out)
+                {
+                    return InvalidParameter;
+                }
+                kit.putF32s(out, boundsOfNode(region.node) ?? [0, 0, 0, 0]);
+                return Ok;
+            }))),
         /** Status GdipGetRegionBoundsI(GpRegion *region, GpGraphics *graphics, GpRect *rect) */
-        GdipGetRegionBoundsI: fn(12, onRegion((region, [graphics, out])=>{
-            if (!isGraphics(graphics) || !out)
-            {
-                return InvalidParameter;
-            }
-            const [x, y, w, h] = boundsOfNode(region.node) ?? [0, 0, 0, 0];
-            const left = Math.floor(x);
-            const top = Math.floor(y);
-            guest.set32s(out, [left, top, Math.ceil(x + w) - left, Math.ceil(y + h) - top]);
-            return Ok;
-        })),
+        GdipGetRegionBoundsI: signed(
+            'Status GdipGetRegionBoundsI(GpRegion *region, '
+                + 'GpGraphics *graphics, GpRect *rect)',
+            fn(12, onRegion((region, [graphics, out])=>{
+                if (!isGraphics(graphics) || !out)
+                {
+                    return InvalidParameter;
+                }
+                const [x, y, w, h] = boundsOfNode(region.node) ?? [0, 0, 0, 0];
+                const left = Math.floor(x);
+                const top = Math.floor(y);
+                guest.set32s(out, [left, top, Math.ceil(x + w) - left, Math.ceil(y + h) - top]);
+                return Ok;
+            }))),
         /** Status GdipGetRegionHRgn(GpRegion *region, GpGraphics *graphics, HRGN *hrgn) */
-        GdipGetRegionHRgn: fn(12, onRegion((region, [, out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            const hrgn = toHrgn(region.node);
-            if (hrgn < 0)
-            {
-                return GenericError;
-            }
-            guest.setPtr(out, hrgn);
-            return Ok;
-        })),
+        GdipGetRegionHRgn: signed(
+            'Status GdipGetRegionHRgn(GpRegion *region, '
+                + 'GpGraphics *graphics, HRGN *hrgn)',
+            fn(12, onRegion((region, [, out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                const hrgn = toHrgn(region.node);
+                if (hrgn < 0)
+                {
+                    return GenericError;
+                }
+                guest.setPtr(out, hrgn);
+                return Ok;
+            }))),
         /** Status GdipIsEmptyRegion(GpRegion *region, GpGraphics *graphics, BOOL *result) */
-        GdipIsEmptyRegion: fn(12, onRegion((region, [graphics, out])=>{
-            if (!isGraphics(graphics) || !out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(areaOf(region.node).length === 0));
-            return Ok;
-        })),
+        GdipIsEmptyRegion: signed(
+            'Status GdipIsEmptyRegion(GpRegion *region, '
+                + 'GpGraphics *graphics, BOOL *result)',
+            fn(12, onRegion((region, [graphics, out])=>{
+                if (!isGraphics(graphics) || !out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(areaOf(region.node).length === 0));
+                return Ok;
+            }))),
         /** Status GdipIsInfiniteRegion(GpRegion *region, GpGraphics *graphics, BOOL *result) */
-        GdipIsInfiniteRegion: fn(12, onRegion((region, [graphics, out])=>{
-            if (!isGraphics(graphics) || !out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(areasEqual(areaOf(region.node), areaOf(infinite()))));
-            return Ok;
-        })),
+        GdipIsInfiniteRegion: signed(
+            'Status GdipIsInfiniteRegion(GpRegion *region, '
+                + 'GpGraphics *graphics, BOOL *result)',
+            fn(12, onRegion((region, [graphics, out])=>{
+                if (!isGraphics(graphics) || !out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(areasEqual(areaOf(region.node), areaOf(infinite()))));
+                return Ok;
+            }))),
         /**
          * Status GdipIsEqualRegion(GpRegion *region, GpRegion *other, GpGraphics *graphics,
          *   BOOL *result): the same pixels.
          */
-        GdipIsEqualRegion: fn(16, onRegion((region, [at, graphics, out])=>{
-            const other = get(at);
-            if (!other || !isGraphics(graphics) || !out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(areasEqual(areaOf(region.node), areaOf(other.node))));
-            return Ok;
-        })),
+        GdipIsEqualRegion: signed(
+            'Status GdipIsEqualRegion(GpRegion *region, '
+                + 'GpRegion *other, GpGraphics *graphics, BOOL *result)',
+            fn(16, onRegion((region, [at, graphics, out])=>{
+                const other = get(at);
+                if (!other || !isGraphics(graphics) || !out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(areasEqual(areaOf(region.node), areaOf(other.node))));
+                return Ok;
+            }))),
         /**
          * Status GdipIsVisibleRegionPoint(GpRegion *region, REAL x, REAL y,
          *   GpGraphics *graphics, BOOL *result)
          */
-        GdipIsVisibleRegionPoint: fn(20, onRegion((region, [x, y, , out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(contains(region.node, kit.real(x), kit.real(y))));
-            return Ok;
-        }), { floats: { 1: 'f32', 2: 'f32' } }),
+        GdipIsVisibleRegionPoint: signed(
+            'Status GdipIsVisibleRegionPoint(GpRegion *region, '
+                + 'REAL x, REAL y, GpGraphics *graphics, BOOL *result)',
+            fn(20, onRegion((region, [x, y, , out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(contains(region.node, kit.real(x), kit.real(y))));
+                return Ok;
+            }), { floats: { 1: 'f32', 2: 'f32' } })),
         /**
          * Status GdipIsVisibleRegionPointI(GpRegion *region, INT x, INT y, GpGraphics *, BOOL *)
          */
-        GdipIsVisibleRegionPointI: fn(20, onRegion((region, [x, y, , out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, Number(contains(region.node, x | 0, y | 0)));
-            return Ok;
-        })),
+        GdipIsVisibleRegionPointI: signed(
+            'Status GdipIsVisibleRegionPointI(GpRegion *region, '
+                + 'INT x, INT y, GpGraphics *, BOOL *)',
+            fn(20, onRegion((region, [x, y, , out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, Number(contains(region.node, x | 0, y | 0)));
+                return Ok;
+            }))),
         /**
          * Status GdipIsVisibleRegionRect(GpRegion *region, REAL x, REAL y, REAL width,
          *   REAL height, GpGraphics *graphics, BOOL *result): whether any pixel of
          *   the rectangle is the region's.
          */
-        GdipIsVisibleRegionRect: fn(28, onRegion((region, [x, y, w, h, , out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            const rect = rectNode([x, y, w, h].map(kit.real));
-            guest.set32(out, Number((combineAreas(areaOf(region.node), areaOf(rect), RGN_AND) ?? [])
-                .length > 0));
-            return Ok;
-        }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } }),
+        GdipIsVisibleRegionRect: signed(
+            'Status GdipIsVisibleRegionRect(GpRegion *region, '
+                + 'REAL x, REAL y, REAL width, REAL height, GpGraphics *graphics, BOOL *result)',
+            fn(28, onRegion((region, [x, y, w, h, , out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                const rect = rectNode([x, y, w, h].map(kit.real));
+                guest.set32(out, Number((combineAreas(areaOf(region.node), areaOf(rect),
+                    RGN_AND) ?? [])
+                    .length > 0));
+                return Ok;
+            }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
         /** Status GdipIsVisibleRegionRectI(GpRegion *region, INT x, INT y, INT w, INT h, ...) */
-        GdipIsVisibleRegionRectI: fn(28, onRegion((region, [x, y, w, h, , out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            const rect = rectNode([x, y, w, h].map(v=>v | 0));
-            guest.set32(out, Number((combineAreas(areaOf(region.node), areaOf(rect), RGN_AND) ?? [])
-                .length > 0));
-            return Ok;
-        })),
+        GdipIsVisibleRegionRectI: signed(
+            'Status GdipIsVisibleRegionRectI(GpRegion *region, '
+                + 'INT x, INT y, INT w, INT h, ...)',
+            fn(28, onRegion((region, [x, y, w, h, , out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                const rect = rectNode([x, y, w, h].map(v=>v | 0));
+                guest.set32(out, Number((combineAreas(areaOf(region.node), areaOf(rect),
+                    RGN_AND) ?? [])
+                    .length > 0));
+                return Ok;
+            }))),
         /** Status GdipGetRegionDataSize(GpRegion *region, UINT *size) */
-        GdipGetRegionDataSize: fn(8, onRegion((region, [out])=>{
-            if (!out)
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, regionData(region.node).length);
-            return Ok;
-        })),
+        GdipGetRegionDataSize: signed(
+            'Status GdipGetRegionDataSize(GpRegion *region, '
+                + 'UINT *size)',
+            fn(8, onRegion((region, [out])=>{
+                if (!out)
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, regionData(region.node).length);
+                return Ok;
+            }))),
         /**
          * Status GdipGetRegionData(GpRegion *region, BYTE *buffer, UINT size, UINT *needed)
          *
          * A buffer short of the data is InsufficientBuffer, the size it would need left out.
          */
-        GdipGetRegionData: fn(16, onRegion((region, [buffer, size, needed])=>{
-            if (!buffer || !size)
-            {
-                return InvalidParameter;
-            }
-            const data = regionData(region.node);
-            if ((size >>> 0) < data.length)
-            {
+        GdipGetRegionData: signed(
+            'Status GdipGetRegionData(GpRegion *region, BYTE *buffer, '
+                + 'UINT size, UINT *needed)',
+            fn(16, onRegion((region, [buffer, size, needed])=>{
+                if (!buffer || !size)
+                {
+                    return InvalidParameter;
+                }
+                const data = regionData(region.node);
+                if ((size >>> 0) < data.length)
+                {
+                    if (needed !== 0)
+                    {
+                        guest.set32(needed, size >>> 0);
+                    }
+                    return InsufficientBuffer;
+                }
+                guest.setBytes(buffer, data);
                 if (needed !== 0)
                 {
-                    guest.set32(needed, size >>> 0);
+                    guest.set32(needed, data.length);
                 }
-                return InsufficientBuffer;
-            }
-            guest.setBytes(buffer, data);
-            if (needed !== 0)
-            {
-                guest.set32(needed, data.length);
-            }
-            return Ok;
-        })),
+                return Ok;
+            }))),
         /** Status GdipGetRegionScansCount(GpRegion *region, UINT *count, GpMatrix *matrix) */
-        GdipGetRegionScansCount: fn(12, onRegion((region, [out, matrix])=>{
-            if (!out || (matrix !== 0 && !matrices.elements(matrix)))
-            {
-                return InvalidParameter;
-            }
-            guest.set32(out, scansOf(region.node, matrix).length);
-            return Ok;
-        })),
+        GdipGetRegionScansCount: signed(
+            'Status GdipGetRegionScansCount(GpRegion *region, '
+                + 'UINT *count, GpMatrix *matrix)',
+            fn(12, onRegion((region, [out, matrix])=>{
+                if (!out || (matrix !== 0 && !matrices.elements(matrix)))
+                {
+                    return InvalidParameter;
+                }
+                guest.set32(out, scansOf(region.node, matrix).length);
+                return Ok;
+            }))),
         /** Status GdipGetRegionScans(GpRegion *region, GpRectF *rects, INT *count, GpMatrix *) */
-        GdipGetRegionScans: fn(16, onRegion((region, [rects, count, matrix])=>{
-            if (!count || (matrix !== 0 && !matrices.elements(matrix)))
-            {
-                return InvalidParameter;
-            }
-            const scans = scansOf(region.node, matrix);
-            if (rects !== 0)
-            {
-                kit.putF32s(rects, scans.flatMap(r=>[r.left, r.top, r.right - r.left,
-                    r.bottom - r.top]));
-            }
-            guest.set32(count, scans.length);
-            return Ok;
-        })),
+        GdipGetRegionScans: signed(
+            'Status GdipGetRegionScans(GpRegion *region, '
+                + 'GpRectF *rects, INT *count, GpMatrix *)',
+            fn(16, onRegion((region, [rects, count, matrix])=>{
+                if (!count || (matrix !== 0 && !matrices.elements(matrix)))
+                {
+                    return InvalidParameter;
+                }
+                const scans = scansOf(region.node, matrix);
+                if (rects !== 0)
+                {
+                    kit.putF32s(rects, scans.flatMap(r=>[r.left, r.top, r.right - r.left,
+                        r.bottom - r.top]));
+                }
+                guest.set32(count, scans.length);
+                return Ok;
+            }))),
         /** Status GdipGetRegionScansI(GpRegion *region, GpRect *rects, INT *count, GpMatrix *) */
-        GdipGetRegionScansI: fn(16, onRegion((region, [rects, count, matrix])=>{
-            if (!count || (matrix !== 0 && !matrices.elements(matrix)))
-            {
-                return InvalidParameter;
-            }
-            const scans = scansOf(region.node, matrix);
-            if (rects !== 0)
-            {
-                guest.set32s(rects, scans.flatMap(r=>[r.left, r.top, r.right - r.left,
-                    r.bottom - r.top]));
-            }
-            guest.set32(count, scans.length);
-            return Ok;
-        })),
+        GdipGetRegionScansI: signed(
+            'Status GdipGetRegionScansI(GpRegion *region, '
+                + 'GpRect *rects, INT *count, GpMatrix *)',
+            fn(16, onRegion((region, [rects, count, matrix])=>{
+                if (!count || (matrix !== 0 && !matrices.elements(matrix)))
+                {
+                    return InvalidParameter;
+                }
+                const scans = scansOf(region.node, matrix);
+                if (rects !== 0)
+                {
+                    guest.set32s(rects, scans.flatMap(r=>[r.left, r.top, r.right - r.left,
+                        r.bottom - r.top]));
+                }
+                guest.set32(count, scans.length);
+                return Ok;
+            }))),
     };
     return {
         functions,

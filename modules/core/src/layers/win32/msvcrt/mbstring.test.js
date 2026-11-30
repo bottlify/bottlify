@@ -11,6 +11,7 @@ import { createMsvcrtFunctions } from './functions.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
@@ -807,7 +808,7 @@ test('wcsncat appends at most count characters and always terminates', ()=>{
         'nothing past the terminator is written');
     table.wcsncat.handler([destination, memory.putWide('x'), 9]);
     assert.equal(memory.wide(destination), 'abcdx');
-    assert.equal(table.wcsncat.argBytes, 12);
+    assert.equal(argBytesOf(table.wcsncat), 12);
 });
 
 test('at 64 bits past 4 GiB: the walks keep their addresses whole, *src a whole pointer', ()=>{

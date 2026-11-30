@@ -12,6 +12,7 @@ import {
 import { Disposition, EH_UNWINDING, RECORD } from '../kernel32/seh.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** The registration frame of the function being handled, and its body's stack. */
 const FRAME = 0x2f000;
@@ -193,7 +194,7 @@ test('the three handler spellings take the tables from ECX, where the stub put t
     for (const name of ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3'])
     {
         const entry = /** @type {any} */ (m.eh.table)[name];
-        assert.equal(entry.argBytes, 16);
+        assert.equal(argBytesOf(entry), 16);
         assert.equal(entry.convention, 'cdecl');
         assert.equal(entry.preserveResult, true, 'EAX is the trap\'s; the stub moves it to ECX');
     }
@@ -389,10 +390,10 @@ test('the translator and the uncaught query are exported under msvcrt.dll\'s own
     // the query; an import of either spelling resolves by that exact name.
     assert.equal(table._set_se_translator, undefined);
     assert.equal(table['?__uncaught_exception@@YA_NXZ'], undefined);
-    assert.deepEqual([table[setTranslator].convention, table[setTranslator].argBytes],
+    assert.deepEqual([table[setTranslator].convention, argBytesOf(table[setTranslator])],
         ['cdecl', 4]);
     assert.deepEqual([table.__uncaught_exception.convention,
-        table.__uncaught_exception.argBytes], ['cdecl', 0]);
+        argBytesOf(table.__uncaught_exception)], ['cdecl', 0]);
 
     assert.equal(table[setTranslator].handler([0x401200]), 0, 'none was installed');
     assert.equal(table[setTranslator].handler([0x401300]), 0x401200,
@@ -496,7 +497,7 @@ test('__CxxLongjmpUnwind answers to its undecorated name and the decorated one',
     assert.equal(table.__CxxLongjmpUnwind, table['__CxxLongjmpUnwind@4']);
     assert.equal(table.__CxxLongjmpUnwind.convention, undefined,
         'stdcall: the callee pops the buffer');
-    assert.equal(table.__CxxLongjmpUnwind.argBytes, 4);
+    assert.equal(argBytesOf(table.__CxxLongjmpUnwind), 4);
 });
 
 test('__DestructExceptionObject destroys a C++ exception\'s object and leaves another alone',

@@ -1723,12 +1723,9 @@ export function createDrawingFunctions(
     let batchLimit = DEFAULT_BATCH_LIMIT;
 
     const functions = {
-        /**
-         * BOOL BitBlt(HDC hdc, int x, int y, int cx, int cy, HDC hdcSrc,
-         *             int x1, int y1, DWORD rop)
-         */
         BitBlt: {
-            argBytes: 36,
+            sig: 'BOOL BitBlt(HDC hdc, int x, int y, int cx, int cy, HDC hdcSrc, int x1, int y1, '
+                + 'DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, rop])=>{
                 const interfaces = bound(dest, true, source);
@@ -1749,10 +1746,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL MaskBlt(HDC hdcDest, int xDest, int yDest, int width, int height,
-         *   HDC hdcSrc, int xSrc, int ySrc, HBITMAP hbmMask, int xMask, int yMask,
-         *   DWORD rop)
-         *
          * BitBlt with a monochrome mask laid over the destination from
          * (xMask, yMask): where its bit is 1 the foreground operation applies,
          * the ROP3 in the rop's third byte, and where it is 0 the background
@@ -1761,7 +1754,9 @@ export function createDrawingFunctions(
          * MSDN says it is an error.
          */
         MaskBlt: {
-            argBytes: 48,
+            sig: 'BOOL MaskBlt(HDC hdcDest, int xDest, int yDest, int width, int height, '
+                + 'HDC hdcSrc, int xSrc, int ySrc, HBITMAP hbmMask, int xMask, int yMask, '
+                + 'DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, mask, xMask, yMask, rop])=>{
                 if ((mask >>> 0) === 0)
@@ -1786,14 +1781,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop)
-         *
          * A blit with no source: the raster operation combines the brush with
          * what is there, which is how a program clears a rectangle to its
          * background or inverts one.
          */
         PatBlt: {
-            argBytes: 24,
+            sig: 'BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, rop])=>{
                 const interfaces = bound(dest);
@@ -1802,12 +1795,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * BOOL StretchBlt(HDC hdc, int x, int y, int w, int h, HDC hdcSrc,
-         *                 int x1, int y1, int w1, int h1, DWORD rop)
-         */
         StretchBlt: {
-            argBytes: 44,
+            sig: 'BOOL StretchBlt(HDC hdc, int x, int y, int w, int h, HDC hdcSrc, int x1, '
+                + 'int y1, int w1, int h1, DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, cx1, cy1, rop])=>{
                 const interfaces = bound(dest, true, source);
@@ -1821,9 +1811,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL GdiTransparentBlt(HDC hdcDest, int xDest, int yDest, int wDest, int hDest,
-         *   HDC hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, UINT crTransparent)
-         *
          * The source stretched over the destination, its pixels of the key
          * colour left out -- what msimg32's TransparentBlt is. As AlphaBlend,
          * its sibling there, both rectangles are logical and mapped through
@@ -1833,7 +1820,9 @@ export function createDrawingFunctions(
          * none is set.
          */
         GdiTransparentBlt: {
-            argBytes: 44,
+            sig: 'BOOL GdiTransparentBlt(HDC hdcDest, int xDest, int yDest, int wDest, '
+                + 'int hDest, HDC hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, '
+                + 'UINT crTransparent)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, cx1, cy1, key])=>{
                 const dc = dcOf(dest);
@@ -1864,9 +1853,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL GdiAlphaBlend(HDC hdcDest, int xDest, int yDest, int wDest, int hDest,
-         *   HDC hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, BLENDFUNCTION blend)
-         *
          * The source stretched over the destination and blended into it. The
          * BLENDFUNCTION comes by value, its four bytes in one argument:
          * BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat.
@@ -1883,7 +1869,8 @@ export function createDrawingFunctions(
          * without a reason.
          */
         GdiAlphaBlend: {
-            argBytes: 44,
+            sig: 'BOOL GdiAlphaBlend(HDC hdcDest, int xDest, int yDest, int wDest, int hDest, '
+                + 'HDC hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, BLENDFUNCTION blend)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, cx1, cy1, blend])=>{
                 const dc = dcOf(dest);
@@ -1924,9 +1911,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL GdiGradientFill(HDC hdc, PTRIVERTEX pVertex, ULONG nVertex,
-         *   PVOID pMesh, ULONG nMesh, ULONG ulMode)
-         *
          * Rectangles shaded across or down, or triangles shaded between their
          * corners; the mesh is GRADIENT_RECTs or GRADIENT_TRIANGLEs of vertex
          * indices, and the vertices are logical points mapped to the device.
@@ -1937,7 +1921,8 @@ export function createDrawingFunctions(
          * triangle that is one point draws nothing and succeeds.
          */
         GdiGradientFill: {
-            argBytes: 24,
+            sig: 'BOOL GdiGradientFill(HDC hdc, PTRIVERTEX pVertex, ULONG nVertex, PVOID pMesh, '
+                + 'ULONG nMesh, ULONG ulMode)',
             /** @param {number[]} args */
             handler: ([handle, vertices, count, mesh, entries, mode])=>{
                 const dc = dcOf(handle);
@@ -1986,16 +1971,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int StretchDIBits(HDC hdc, int xDest, int yDest, int DestWidth, int DestHeight,
-         *                   int xSrc, int ySrc, int SrcWidth, int SrcHeight,
-         *                   const VOID *lpBits, const BITMAPINFO *lpbmi, UINT iUsage,
-         *                   DWORD rop)
-         *
          * The bits are read as the header describes them and the colour table
          * that follows it, a palette-relative one through the DC's palette.
          */
         StretchDIBits: {
-            argBytes: 52,
+            sig: 'int StretchDIBits(HDC hdc, int xDest, int yDest, int DestWidth, '
+                + 'int DestHeight, int xSrc, int ySrc, int SrcWidth, int SrcHeight, '
+                + 'const VOID *lpBits, const BITMAPINFO *lpbmi, UINT iUsage, DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, xDest, yDest, destWidth, destHeight, xSrc, ySrc, srcWidth,
                 srcHeight, bits, info, usage, rop])=>{
@@ -2022,10 +2004,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int SetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h,
-         *   int xSrc, int ySrc, UINT StartScan, UINT cLines, const VOID *lpvBits,
-         *   const BITMAPINFO *lpbmi, UINT ColorUse)
-         *
          * The bits hold cLines scan lines from StartScan on, and only those are
          * drawn: see the drawing layer's setDIBitsToDevice for how they and the
          * source rectangle are counted, and what the answer counts. The
@@ -2034,7 +2012,9 @@ export function createDrawingFunctions(
          * right edge (Wine's test_SetDIBitsToDevice).
          */
         SetDIBitsToDevice: {
-            argBytes: 48,
+            sig: 'int SetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h, '
+                + 'int xSrc, int ySrc, UINT StartScan, UINT cLines, const VOID *lpvBits, '
+                + 'const BITMAPINFO *lpbmi, UINT ColorUse)',
             /** @param {number[]} args */
             handler: ([dest, xDest, yDest, width, height, xSrc, ySrc, start, lines, bits, info,
                 usage])=>{
@@ -2063,14 +2043,10 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * int SetDIBits(HDC hdc, HBITMAP hbm, UINT start, UINT cLines,
-         *   const VOID *lpBits, const BITMAPINFO *lpbmi, UINT ColorUse)
-         *
-         * The DC only lends its palette to a palette-relative table.
-         */
+        /** The DC only lends its palette to a palette-relative table. */
         SetDIBits: {
-            argBytes: 28,
+            sig: 'int SetDIBits(HDC hdc, HBITMAP hbm, UINT start, UINT cLines, '
+                + 'const VOID *lpBits, const BITMAPINFO *lpbmi, UINT ColorUse)',
             /** @param {number[]} args */
             handler: ([handle, bitmap, start, lines, bits, info, usage])=>{
                 const record = objects.get(bitmap);
@@ -2086,9 +2062,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /** int SetStretchBltMode(HDC hdc, int mode) -- the previous mode, or zero */
+        /** The previous mode, or zero */
         SetStretchBltMode: {
-            argBytes: 8,
+            sig: 'int SetStretchBltMode(HDC hdc, int mode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
@@ -2104,9 +2080,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** int GetStretchBltMode(HDC hdc) */
         GetStretchBltMode: {
-            argBytes: 4,
+            sig: 'int GetStretchBltMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2114,9 +2089,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL LineTo(HDC hdc, int x, int y) */
         LineTo: {
-            argBytes: 12,
+            sig: 'BOOL LineTo(HDC hdc, int x, int y)',
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const interfaces = bound(handle);
@@ -2125,14 +2099,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color)
-         *
          * Answers with the colour actually set, which is not always the one
          * asked for -- and with CLR_INVALID, not zero, when nothing was set,
          * because zero is black and a program cannot tell the two apart.
          */
         SetPixel: {
-            argBytes: 16,
+            sig: 'COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color])=>{
                 const interfaces = bound(handle);
@@ -2145,9 +2117,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL SetPixelV(HDC hdc, int x, int y, COLORREF color): SetPixel, answered as a BOOL */
+        /** SetPixel, answered as a BOOL */
         SetPixelV: {
-            argBytes: 16,
+            sig: 'BOOL SetPixelV(HDC hdc, int x, int y, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color])=>{
                 const interfaces = bound(handle);
@@ -2156,9 +2128,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** COLORREF GetPixel(HDC hdc, int x, int y) */
         GetPixel: {
-            argBytes: 12,
+            sig: 'COLORREF GetPixel(HDC hdc, int x, int y)',
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const interfaces = bound(handle);
@@ -2169,8 +2140,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c)
-         *
          * The count is authoritative and the string need not be terminated:
          * a program draws a piece of a longer buffer by passing the buffer
          * and the length of the piece, and reading to a terminator would
@@ -2179,15 +2148,13 @@ export function createDrawingFunctions(
          * is read.
          */
         TextOutA: {
-            argBytes: 20,
+            sig: 'BOOL TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c)',
             /** @param {number[]} args */
             handler: ([handle, x, y, string, count])=>
                 extTextOut([handle, x, y, 0, 0, string, count, 0], false),
         },
 
         /**
-         * BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR lpString, int c)
-         *
          * The count is characters, not bytes, and it is authoritative here for
          * the same reason it is in the narrow twin: the string need not be
          * terminated. Twice the bytes are read and the pair assembled into code
@@ -2195,23 +2162,21 @@ export function createDrawingFunctions(
          * the same engine, so the two entry points cannot draw differently.
          */
         TextOutW: {
-            argBytes: 20,
+            sig: 'BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR lpString, int c)',
             /** @param {number[]} args */
             handler: ([handle, x, y, string, count])=>
                 extTextOut([handle, x, y, 0, 0, string, count, 0], true),
         },
 
         /**
-         * BOOL Arc(HDC hdc, int left, int top, int right, int bottom,
-         *          int xStart, int yStart, int xEnd, int yEnd)
-         *
          * The outline of the ellipse the rectangle bounds, counterclockwise
          * from where the start radial meets it to where the end radial does,
          * drawn with the pen and leaving the current position where it was.
          * The same radial twice is the whole ellipse.
          */
         Arc: {
-            argBytes: 36,
+            sig: 'BOOL Arc(HDC hdc, int left, int top, int right, int bottom, int xStart, '
+                + 'int yStart, int xEnd, int yEnd)',
             /** @param {number[]} args */
             handler: ([handle, ...box])=>{
                 const interfaces = bound(handle);
@@ -2252,9 +2217,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL Chord(HDC hdc, int x1, int y1, int x2, int y2,
-         *            int x3, int y3, int x4, int y4)
-         *
          * Arc's arc, in the DC's direction, closed by the line from its end
          * back to its start: the part of the ellipse the chord cuts off,
          * outlined with the pen and filled with the brush. The current
@@ -2262,32 +2224,29 @@ export function createDrawingFunctions(
          * the whole ellipse.
          */
         Chord: {
-            argBytes: 36,
+            sig: 'BOOL Chord(HDC hdc, int x1, int y1, int x2, int y2, int x3, int y3, int x4, '
+                + 'int y4)',
             /** @param {number[]} args */
             handler: args=>closedArc(args, false),
         },
 
         /**
-         * BOOL Pie(HDC hdc, int left, int top, int right, int bottom,
-         *          int xr1, int yr1, int xr2, int yr2)
-         *
          * The same arc closed through the ellipse's centre instead: a wedge,
          * outlined and filled as Chord's piece is.
          */
         Pie: {
-            argBytes: 36,
+            sig: 'BOOL Pie(HDC hdc, int left, int top, int right, int bottom, int xr1, int yr1, '
+                + 'int xr2, int yr2)',
             /** @param {number[]} args */
             handler: args=>closedArc(args, true),
         },
 
         /**
-         * BOOL Polyline(HDC hdc, const POINT *apt, int cpt)
-         *
          * Lines through the points with the pen, two points at least, leaving
          * the current position where it was.
          */
         Polyline: {
-            argBytes: 12,
+            sig: 'BOOL Polyline(HDC hdc, const POINT *apt, int cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, count])=>{
                 const interfaces = bound(handle);
@@ -2309,13 +2268,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * BOOL PolylineTo(HDC hdc, const POINT *apt, DWORD cpt)
-         *
-         * The same from the current position, which ends at the last point.
-         */
+        /** The same from the current position, which ends at the last point. */
         PolylineTo: {
-            argBytes: 12,
+            sig: 'BOOL PolylineTo(HDC hdc, const POINT *apt, DWORD cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, count])=>{
                 const interfaces = bound(handle);
@@ -2329,15 +2284,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL ArcTo(HDC hdc, int left, int top, int right, int bottom,
-         *            int xr1, int yr1, int xr2, int yr2)
-         *
          * Arc, joined on: a line from the current position to where the arc
          * starts, then the arc in the DC's direction, and the current
          * position left where the arc ends.
          */
         ArcTo: {
-            argBytes: 36,
+            sig: 'BOOL ArcTo(HDC hdc, int left, int top, int right, int bottom, int xr1, '
+                + 'int yr1, int xr2, int yr2)',
             /** @param {number[]} args */
             handler: ([handle, ...box])=>{
                 const interfaces = bound(handle);
@@ -2356,15 +2309,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PolyBezierTo(HDC hdc, const POINT *apt, DWORD cpt)
-         *
          * Cubic curves from the current position, three points each -- two
          * control points and the end, which the next curve starts from --
          * drawn with the pen as lines do, and the position left at the last
          * end. A count that is not a whole number of curves draws nothing.
          */
         PolyBezierTo: {
-            argBytes: 12,
+            sig: 'BOOL PolyBezierTo(HDC hdc, const POINT *apt, DWORD cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, count])=>{
                 const dc = dcOf(handle);
@@ -2387,8 +2338,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PolyDraw(HDC hdc, const POINT *apt, const BYTE *aj, int cpt)
-         *
          * Moves, lines and curves from the current position, each point's
          * type saying which, taken one after another. A type with
          * PT_CLOSEFIGURE closes the figure at that point: in a path its last
@@ -2403,7 +2352,7 @@ export function createDrawingFunctions(
          * path.c test_polydraw).
          */
         PolyDraw: {
-            argBytes: 16,
+            sig: 'BOOL PolyDraw(HDC hdc, const POINT *apt, const BYTE *aj, int cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, kinds, count])=>{
                 const dc = dcOf(handle);
@@ -2475,14 +2424,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL Polygon(HDC hdc, const POINT *apt, int cpt)
-         *
          * The figure through the points, closed back to the first, filled
          * with the brush by the DC's fill mode and outlined with the pen; two
          * points at least. The current position is neither used nor moved.
          */
         Polygon: {
-            argBytes: 12,
+            sig: 'BOOL Polygon(HDC hdc, const POINT *apt, int cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, count])=>{
                 const dc = dcOf(handle);
@@ -2497,14 +2444,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PolyPolygon(HDC hdc, const POINT *apt, const INT *asz, int csz)
-         *
          * Polygons one after another in one array, each as long as its count,
          * filled together -- under ALTERNATE one inside another is a hole --
          * and each outlined. Every polygon needs two points.
          */
         PolyPolygon: {
-            argBytes: 16,
+            sig: 'BOOL PolyPolygon(HDC hdc, const POINT *apt, const INT *asz, int csz)',
             /** @param {number[]} args */
             handler: ([handle, points, counts, polygons])=>{
                 const dc = dcOf(handle);
@@ -2519,13 +2464,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PolyPolyline(HDC hdc, const POINT *apt, const DWORD *asz, DWORD csz)
-         *
          * Polyline once for each run of points: lines through each, two
          * points at least, and the current position left where it was.
          */
         PolyPolyline: {
-            argBytes: 16,
+            sig: 'BOOL PolyPolyline(HDC hdc, const POINT *apt, const DWORD *asz, DWORD csz)',
             /** @param {number[]} args */
             handler: ([handle, points, counts, lines])=>{
                 const interfaces = bound(handle);
@@ -2546,8 +2489,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PolyBezier(HDC hdc, const POINT *apt, DWORD cpt)
-         *
          * Cubic curves from the first point, three points each after it --
          * two control points and the end the next curve starts from -- drawn
          * with the pen. The current position is neither used nor moved. A
@@ -2555,7 +2496,7 @@ export function createDrawingFunctions(
          * nothing and fails.
          */
         PolyBezier: {
-            argBytes: 12,
+            sig: 'BOOL PolyBezier(HDC hdc, const POINT *apt, DWORD cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, count])=>{
                 const interfaces = bound(handle);
@@ -2581,9 +2522,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL AngleArc(HDC hdc, int x, int y, DWORD r, FLOAT StartAngle,
-         *               FLOAT SweepAngle)
-         *
          * A line from the current position to where the circle of radius r
          * round (x, y) is at the start angle, then the arc round it through
          * the sweep -- counterclockwise on the screen for a positive sweep,
@@ -2593,7 +2531,8 @@ export function createDrawingFunctions(
          * as an int fails.
          */
         AngleArc: {
-            argBytes: 24,
+            sig: 'BOOL AngleArc(HDC hdc, int x, int y, DWORD r, FLOAT StartAngle, '
+                + 'FLOAT SweepAngle)',
             /** @param {number[]} args */
             handler: ([handle, x, y, radius, start, sweep])=>{
                 const interfaces = bound(handle);
@@ -2627,13 +2566,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL BeginPath(HDC hdc)
-         *
          * Opens a path, throwing away any the DC had: from here the line and
          * curve calls add to it and draw nothing, until EndPath.
          */
         BeginPath: {
-            argBytes: 4,
+            sig: 'BOOL BeginPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2647,13 +2584,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL EndPath(HDC hdc)
-         *
          * Closes the open path, which is then the DC's to fill, stroke, clip
          * to or read; with none open, ERROR_CAN_NOT_COMPLETE.
          */
         EndPath: {
-            argBytes: 4,
+            sig: 'BOOL EndPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2666,9 +2601,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL AbortPath(HDC hdc): the path thrown away, open or closed */
+        /** The path thrown away, open or closed */
         AbortPath: {
-            argBytes: 4,
+            sig: 'BOOL AbortPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2682,14 +2617,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL CloseFigure(HDC hdc)
-         *
          * Ends the figure being drawn with a line back to where it began,
          * marked on its last point; the next line starts a new figure. Only
          * in an open path.
          */
         CloseFigure: {
-            argBytes: 4,
+            sig: 'BOOL CloseFigure(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2703,39 +2636,35 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL FillPath(HDC hdc)
-         *
          * Every figure of the closed path, closed, filled with the brush by
          * the DC's fill mode, and the path gone.
          */
         FillPath: {
-            argBytes: 4,
+            sig: 'BOOL FillPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>drawPath(handle, { fill: true, stroke: false }),
         },
 
         /**
-         * BOOL StrokePath(HDC hdc)
-         *
          * Every figure of the closed path outlined with the pen -- a closed
          * one back to its start -- and the path gone.
          */
         StrokePath: {
-            argBytes: 4,
+            sig: 'BOOL StrokePath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>drawPath(handle, { fill: false, stroke: true }),
         },
 
-        /** BOOL StrokeAndFillPath(HDC hdc): filled, then outlined over the fill */
+        /** Filled, then outlined over the fill */
         StrokeAndFillPath: {
-            argBytes: 4,
+            sig: 'BOOL StrokeAndFillPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>drawPath(handle, { fill: true, stroke: true }),
         },
 
-        /** BOOL FlattenPath(HDC hdc): every curve of the closed path made lines */
+        /** Every curve of the closed path made lines */
         FlattenPath: {
-            argBytes: 4,
+            sig: 'BOOL FlattenPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2749,15 +2678,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL WidenPath(HDC hdc)
-         *
          * The closed path made the outline of what the selected pen would
          * cover stroking it: see `widened` -- with a pen one unit wide too,
          * whose outline still has more points than the path (Wine's
          * test_widenpath).
          */
         WidenPath: {
-            argBytes: 4,
+            sig: 'BOOL WidenPath(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2772,15 +2699,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * HRGN PathToRegion(HDC hdc)
-         *
          * The inside of the closed path's figures, by the fill mode, on the
          * device; the path is gone either way. A path with nothing in it
          * makes no region, and says nothing about why (Wine's
          * test_path_state).
          */
         PathToRegion: {
-            argBytes: 4,
+            sig: 'HRGN PathToRegion(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -2795,15 +2720,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SelectClipPath(HDC hdc, int mode)
-         *
          * The inside of the closed path combined into the clip as
          * ExtSelectClipRgn would combine a region of it, and the path gone.
          * No closed path is ERROR_CAN_NOT_COMPLETE; an empty one fails with
          * nothing set (Wine's test_path_state).
          */
         SelectClipPath: {
-            argBytes: 8,
+            sig: 'BOOL SelectClipPath(HDC hdc, int mode)',
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
@@ -2833,15 +2756,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetPath(HDC hdc, LPPOINT apt, LPBYTE aj, int cpt)
-         *
          * The closed path's points, in logical units, and their types. A
          * count of zero asks how many there are; one too small for them is
          * ERROR_INVALID_PARAMETER, and no closed path ERROR_CAN_NOT_COMPLETE,
          * both -1.
          */
         GetPath: {
-            argBytes: 16,
+            sig: 'int GetPath(HDC hdc, LPPOINT apt, LPBYTE aj, int cpt)',
             /** @param {number[]} args */
             handler: ([handle, points, kinds, count])=>{
                 const dc = dcOf(handle);
@@ -2856,13 +2777,13 @@ export function createDrawingFunctions(
                 {
                     return path.points.length;
                 }
-                if ((count | 0) < path.points.length || (points >>> 0) === 0
-                    || (kinds >>> 0) === 0)
+                if ((count | 0) < path.points.length || wholeAddress(points) === 0
+                    || wholeAddress(kinds) === 0)
                 {
                     refuse(ERROR_INVALID_PARAMETER);
                     return 0xffffffff;
                 }
-                guest.set32s(points >>> 0, path.points.flatMap(point=>{
+                guest.set32s(wholeAddress(points), path.points.flatMap(point=>{
                     const logical = toLogical(dc, point);
                     return [logical.x, logical.y];
                 }));
@@ -2872,9 +2793,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL LineDDA(int xStart, int yStart, int xEnd, int yEnd,
-         *              LINEDDAPROC lpProc, LPARAM data)
-         *
          * The program's `void CALLBACK proc(int x, int y, LPARAM data)` called
          * once for each point of the line, in order from the start, the end
          * point left out: see `lineDdaPoints`. Nothing is drawn and no DC is
@@ -2883,7 +2801,8 @@ export function createDrawingFunctions(
          * one, or a build that cannot call the program -- fails.
          */
         LineDDA: {
-            argBytes: 24,
+            sig: 'BOOL LineDDA(int xStart, int yStart, int xEnd, int yEnd, LINEDDAPROC lpProc, '
+                + 'LPARAM data)',
             /** @param {number[]} args */
             handler: args=>{
                 const [xStart, yStart, xEnd, yEnd, proc] = args;
@@ -2912,13 +2831,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int SetArcDirection(HDC hdc, int dir) / int GetArcDirection(HDC hdc)
-         *
          * Which way Arc runs, counterclockwise until a program says otherwise;
          * anything but the two directions is ERROR_INVALID_PARAMETER.
          */
         SetArcDirection: {
-            argBytes: 8,
+            sig: 'int SetArcDirection(HDC hdc, int dir)',
             /** @param {number[]} args */
             handler: ([handle, direction])=>{
                 const dc = dcOf(handle);
@@ -2943,16 +2860,14 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL RoundRect(HDC hdc, int left, int top, int right, int bottom,
-         *                int width, int height)
-         *
          * A rectangle whose corners are quarters of the ellipse width by
          * height, outlined with the pen and filled with the brush; the
          * ellipse's size is taken without its sign and no larger than the
          * rectangle, and a flat one is the plain rectangle.
          */
         RoundRect: {
-            argBytes: 28,
+            sig: 'BOOL RoundRect(HDC hdc, int left, int top, int right, int bottom, int width, '
+                + 'int height)',
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom, width, height])=>{
                 const interfaces = bound(handle);
@@ -2982,9 +2897,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL Ellipse(HDC hdc, int left, int top, int right, int bottom) */
         Ellipse: {
-            argBytes: 20,
+            sig: 'BOOL Ellipse(HDC hdc, int left, int top, int right, int bottom)',
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom])=>{
                 const interfaces = bound(handle);
@@ -2993,9 +2907,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL Rectangle(HDC hdc, int left, int top, int right, int bottom) */
         Rectangle: {
-            argBytes: 20,
+            sig: 'BOOL Rectangle(HDC hdc, int left, int top, int right, int bottom)',
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom])=>{
                 const interfaces = bound(handle);
@@ -3005,8 +2918,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL ExtFloodFill(HDC hdc, int x, int y, COLORREF color, UINT type)
-         *
          * The area around the point painted with the selected brush:
          * FLOODFILLBORDER spreads up to pixels of the colour, FLOODFILLSURFACE
          * over pixels of it. FALSE, with nothing painted, when the point is
@@ -3014,7 +2925,7 @@ export function createDrawingFunctions(
          * surface's, or for a type that is neither.
          */
         ExtFloodFill: {
-            argBytes: 20,
+            sig: 'BOOL ExtFloodFill(HDC hdc, int x, int y, COLORREF color, UINT type)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color, type])=>{
                 const interfaces = bound(handle);
@@ -3027,18 +2938,15 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL FloodFill(HDC hdc, int x, int y, COLORREF color): ExtFloodFill up to a border */
+        /** ExtFloodFill up to a border */
         FloodFill: {
-            argBytes: 16,
+            sig: 'BOOL FloodFill(HDC hdc, int x, int y, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color])=>
                 functions.ExtFloodFill.handler([handle, x, y, color, FLOODFILLBORDER]),
         },
 
         /**
-         * BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options,
-         *   const RECT *lprect, LPCSTR lpString, UINT c, const INT *lpDx)
-         *
          * The character count is authoritative and the string is not
          * NUL-terminated: a program drawing a substring passes the whole buffer
          * and a shorter count, and reading to a terminator would draw the rest
@@ -3049,26 +2957,21 @@ export function createDrawingFunctions(
          * which looks like a font problem and is not one.
          */
         ExtTextOutA: {
-            argBytes: 32,
+            sig: 'BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
+                + 'LPCSTR lpString, UINT c, const INT *lpDx)',
             /** @param {number[]} args */
             handler: args=>extTextOut(args, false),
         },
 
-        /**
-         * BOOL ExtTextOutW(HDC hdc, int x, int y, UINT options,
-         *   const RECT *lprect, LPCWSTR lpString, UINT c, const INT *lpDx)
-         *
-         * The same call over UTF-16 code units, drawn by the same engine.
-         */
+        /** The same call over UTF-16 code units, drawn by the same engine. */
         ExtTextOutW: {
-            argBytes: 32,
+            sig: 'BOOL ExtTextOutW(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
+                + 'LPCWSTR lpString, UINT c, const INT *lpDx)',
             /** @param {number[]} args */
             handler: args=>extTextOut(args, true),
         },
 
         /**
-         * UINT SetTextAlign(HDC hdc, UINT align)
-         *
          * Kept on the device context rather than only on the drawing service,
          * because a build with nothing to draw on still has to remember what it
          * was told and hand the previous value back: a program that sets an
@@ -3076,7 +2979,7 @@ export function createDrawingFunctions(
          * set.
          */
         SetTextAlign: {
-            argBytes: 8,
+            sig: 'UINT SetTextAlign(HDC hdc, UINT align)',
             /** @param {number[]} args */
             handler: ([handle, align])=>{
                 const dc = dcOf(handle);
@@ -3091,22 +2994,19 @@ export function createDrawingFunctions(
             },
         },
 
-        /** UINT GetTextAlign(HDC hdc) */
         GetTextAlign: {
-            argBytes: 4,
+            sig: 'UINT GetTextAlign(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.textAlign ?? GDI_ERROR,
         },
 
         /**
-         * int SetTextCharacterExtra(HDC hdc, int extra)
-         *
          * The spacing added between characters, kept on the context and
          * answered back; the text drawn here is not spread by it. The old
          * value, or 0x80000000 for a context there is not.
          */
         SetTextCharacterExtra: {
-            argBytes: 8,
+            sig: 'int SetTextCharacterExtra(HDC hdc, int extra)',
             /** @param {number[]} args */
             handler: ([handle, extra])=>{
                 const dc = dcOf(handle);
@@ -3120,9 +3020,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** int GetTextCharacterExtra(HDC hdc) */
         GetTextCharacterExtra: {
-            argBytes: 4,
+            sig: 'int GetTextCharacterExtra(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -3131,15 +3030,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SetMiterLimit(HDC hdc, FLOAT limit, PFLOAT old)
-         *
          * A limit below one is refused with the old one left unwritten: a
          * miter is never shorter than the line is wide. Nothing drawn here
          * joins lines by it yet; the value is kept, saved and answered.
          */
         SetMiterLimit: {
-            argBytes: 12,
-            floats: { 1: 'f32' },
+            sig: 'BOOL SetMiterLimit(HDC hdc, FLOAT limit, PFLOAT old)',
             /** @param {number[]} args */
             handler: ([handle, limit, old])=>{
                 const dc = dcOf(handle);
@@ -3157,9 +3053,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL GetMiterLimit(HDC hdc, PFLOAT limit) */
         GetMiterLimit: {
-            argBytes: 8,
+            sig: 'BOOL GetMiterLimit(HDC hdc, PFLOAT limit)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -3176,14 +3071,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * COLORREF GetNearestColor(HDC hdc, COLORREF color)
-         *
          * What the context's surface keeps of a colour -- the palette entry
          * nearest it, the bits sixteen keep -- which is what a SetPixel of it
          * reads back as. A build that cannot draw keeps every colour whole.
          */
         GetNearestColor: {
-            argBytes: 8,
+            sig: 'COLORREF GetNearestColor(HDC hdc, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, color])=>{
                 if (!dcOf(handle))
@@ -3198,9 +3091,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetDIBits(HDC hdc, HBITMAP hbm, UINT start, UINT cLines,
-         *   LPVOID lpvBits, LPBITMAPINFO lpbmi, UINT usage)
-         *
          * A null lpvBits, or no lines, asks for the header to be filled in and
          * nothing else, which is how a program discovers a bitmap's shape
          * before allocating for it; that answers 1, and answers even when
@@ -3215,7 +3105,8 @@ export function createDrawingFunctions(
          * that follows the rule has just taken it out of the one it drew in.
          */
         GetDIBits: {
-            argBytes: 28,
+            sig: 'int GetDIBits(HDC hdc, HBITMAP hbm, UINT start, UINT cLines, LPVOID lpvBits, '
+                + 'LPBITMAPINFO lpbmi, UINT usage)',
             /** @param {number[]} args */
             handler: ([handle, bitmap, start, lines, bits, info, usage])=>{
                 const record = objects.get(bitmap);
@@ -3341,14 +3232,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int FillRgn(HDC hdc, HRGN hrgn, HBRUSH hbr)
-         *
          * Each piece of the region painted with the brush. A region named to
          * be painted is in the DC's logical units, as a rectangle named to
          * FillRect is, and is mapped as one.
          */
         FillRgn: {
-            argBytes: 12,
+            sig: 'int FillRgn(HDC hdc, HRGN hrgn, HBRUSH hbr)',
             /** @param {number[]} args */
             handler: ([handle, region, brush])=>{
                 const area = areaOfRegion(region);
@@ -3365,13 +3254,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * BOOL PaintRgn(HDC hdc, HRGN hrgn)
-         *
-         * FillRgn with the brush the DC has selected.
-         */
+        /** FillRgn with the brush the DC has selected. */
         PaintRgn: {
-            argBytes: 8,
+            sig: 'BOOL PaintRgn(HDC hdc, HRGN hrgn)',
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const dc = dcOf(handle);
@@ -3380,13 +3265,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL InvertRgn(HDC hdc, HRGN hrgn)
-         *
          * Every pixel of the region inverted, as InvertRect inverts a
          * rectangle; the pieces never overlap, so none is inverted twice.
          */
         InvertRgn: {
-            argBytes: 8,
+            sig: 'BOOL InvertRgn(HDC hdc, HRGN hrgn)',
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const area = areaOfRegion(region);
@@ -3404,8 +3287,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL FrameRgn(HDC hdc, HRGN hrgn, HBRUSH hbr, int w, int h)
-         *
          * A border inside the region's edge painted with the brush: every
          * pixel of the region that is less than w across or h down from a
          * pixel outside it -- FrameRect's frame at one by one, and round a
@@ -3416,7 +3297,7 @@ export function createDrawingFunctions(
          * sizes, and they are taken without it.
          */
         FrameRgn: {
-            argBytes: 20,
+            sig: 'BOOL FrameRgn(HDC hdc, HRGN hrgn, HBRUSH hbr, int w, int h)',
             /** @param {number[]} args */
             handler: ([handle, region, brush, width, height])=>{
                 const area = areaOfRegion(region);
@@ -3440,32 +3321,29 @@ export function createDrawingFunctions(
             },
         },
 
-        /** HRGN CreateRectRgn(int x1, int y1, int x2, int y2): any two opposite corners */
+        /** Any two opposite corners */
         CreateRectRgn: {
-            argBytes: 16,
+            sig: 'HRGN CreateRectRgn(int x1, int y1, int x2, int y2)',
             /** @param {number[]} args */
             handler: ([left, top, right, bottom])=>
                 newRegion({ left, top, right, bottom }),
         },
 
-        /** HRGN CreateRectRgnIndirect(const RECT *lprect) */
         CreateRectRgnIndirect: {
-            argBytes: 4,
+            sig: 'HRGN CreateRectRgnIndirect(const RECT *lprect)',
             /** @param {number[]} args */
             handler: ([rect])=>
                 wholeAddress(rect) === 0 ? 0 : newRegion(readRect(guest, rect)),
         },
 
         /**
-         * HRGN CreateEllipticRgn(int x1, int y1, int x2, int y2)
-         *
          * The pixels inside the ellipse the rectangle bounds, the rectangle
          * given by any two opposite corners: those whose centres the ellipse
          * holds, so the region's box is the rectangle, its right and bottom
          * edges left out.
          */
         CreateEllipticRgn: {
-            argBytes: 16,
+            sig: 'HRGN CreateEllipticRgn(int x1, int y1, int x2, int y2)',
             /** @param {number[]} args */
             handler: ([left, top, right, bottom])=>{
                 const box = orderedRect(left, top, right, bottom);
@@ -3474,9 +3352,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** HRGN CreateEllipticRgnIndirect(const RECT *lprect) */
         CreateEllipticRgnIndirect: {
-            argBytes: 4,
+            sig: 'HRGN CreateEllipticRgnIndirect(const RECT *lprect)',
             /** @param {number[]} args */
             handler: ([rect])=>{
                 if (wholeAddress(rect) === 0)
@@ -3489,29 +3366,25 @@ export function createDrawingFunctions(
         },
 
         /**
-         * HRGN CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h)
-         *
          * The rectangle with its corners rounded by quarters of an ellipse w
          * by h, the ellipse no larger than the rectangle and its size taken
          * without a sign; one too small to round a pixel is the rectangle.
          */
         CreateRoundRectRgn: {
-            argBytes: 24,
+            sig: 'HRGN CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h)',
             /** @param {number[]} args */
             handler: ([left, top, right, bottom, width, height])=>regionHolding(
                 roundedArea(orderedRect(left, top, right, bottom), width | 0, height | 0)),
         },
 
         /**
-         * HRGN CreatePolygonRgn(const POINT *pptl, int cPoint, int iMode)
-         *
          * The inside of the polygon by the fill mode, ALTERNATE or WINDING;
          * fewer than two points, or another mode, is no region. A polygon
          * with no inside -- a point, a line -- is an empty region, not a
          * failure (Wine's test_CreatePolyPolygonRgn).
          */
         CreatePolygonRgn: {
-            argBytes: 12,
+            sig: 'HRGN CreatePolygonRgn(const POINT *pptl, int cPoint, int iMode)',
             /** @param {number[]} args */
             handler: ([points, count, mode])=>{
                 if (wholeAddress(points) === 0 || (count | 0) < 2 || !isFillMode(mode))
@@ -3524,15 +3397,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * HRGN CreatePolyPolygonRgn(const POINT *pptl, const INT *pc, int cPoly,
-         *                           int iMode)
-         *
          * Polygons one after another in one array, each count in pc, filled
          * together: under ALTERNATE one inside another is a hole. Any polygon
          * of fewer than two points makes no region.
          */
         CreatePolyPolygonRgn: {
-            argBytes: 16,
+            sig: 'HRGN CreatePolyPolygonRgn(const POINT *pptl, const INT *pc, int cPoly, '
+                + 'int iMode)',
             /** @param {number[]} args */
             handler: ([points, counts, polygons, mode])=>{
                 const rings = polygonsAt(points, counts, polygons, 2);
@@ -3545,8 +3416,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * HRGN ExtCreateRegion(const XFORM *lpx, DWORD nCount, const RGNDATA *lpData)
-         *
          * The rectangles of an RGNDATA, as a region, after the transform when
          * there is one. XP reads the header's size and not its type: a size
          * other than an RGNDATAHEADER's fails with nothing set, and so does
@@ -3558,7 +3427,7 @@ export function createDrawingFunctions(
          * go to.
          */
         ExtCreateRegion: {
-            argBytes: 12,
+            sig: 'HRGN ExtCreateRegion(const XFORM *lpx, DWORD nCount, const RGNDATA *lpData)',
             /** @param {number[]} args */
             handler: ([xform, size, data])=>{
                 if (wholeAddress(data) === 0)
@@ -3602,13 +3471,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * BOOL SetRectRgn(HRGN hrgn, int left, int top, int right, int bottom)
-         *
-         * The region becomes the rectangle, whatever it held.
-         */
+        /** The region becomes the rectangle, whatever it held. */
         SetRectRgn: {
-            argBytes: 20,
+            sig: 'BOOL SetRectRgn(HRGN hrgn, int left, int top, int right, int bottom)',
             /** @param {number[]} args */
             handler: ([region, left, top, right, bottom])=>{
                 const target = objects.get(region);
@@ -3622,14 +3487,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL EqualRgn(HRGN hrgn1, HRGN hrgn2)
-         *
          * Whether the two hold the same pixels: two empty regions are the
          * same wherever they sit. A handle that is not a region answers
          * ERROR, which is zero.
          */
         EqualRgn: {
-            argBytes: 8,
+            sig: 'BOOL EqualRgn(HRGN hrgn1, HRGN hrgn2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
                 const a = areaOfRegion(first);
@@ -3643,13 +3506,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PtInRegion(HRGN hrgn, int x, int y)
-         *
          * Whether the pixel is in the region: a piece's left and top edges
          * are in it, its right and bottom ones are not.
          */
         PtInRegion: {
-            argBytes: 12,
+            sig: 'BOOL PtInRegion(HRGN hrgn, int x, int y)',
             /** @param {number[]} args */
             handler: ([region, x, y])=>{
                 const area = areaOfRegion(region);
@@ -3658,8 +3519,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetRandomRgn(HDC hdc, HRGN hrgn, INT iNum)
-         *
          * SYSRGN: the part of the screen the context draws on, in screen
          * coordinates -- its window's area as far as its clip lets it.
          * CLIPRGN: the clip the program selected, as GetClipRgn answers it.
@@ -3668,7 +3527,7 @@ export function createDrawingFunctions(
          * region there is not.
          */
         GetRandomRgn: {
-            argBytes: 12,
+            sig: 'int GetRandomRgn(HDC hdc, HRGN hrgn, INT iNum)',
             /** @param {number[]} args */
             handler: ([handle, region, which])=>{
                 const CLIPRGN = 1;
@@ -3711,9 +3570,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /** int GetRgnBox(HRGN hrgn, LPRECT lprc): the bounds, and what kind of region */
+        /** The bounds, and what kind of region */
         GetRgnBox: {
-            argBytes: 8,
+            sig: 'int GetRgnBox(HRGN hrgn, LPRECT lprc)',
             /** @param {number[]} args */
             handler: ([region, out])=>{
                 const area = areaOfRegion(region);
@@ -3729,13 +3588,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int CombineRgn(HRGN hrgnDst, HRGN hrgnSrc1, HRGN hrgnSrc2, int iMode)
-         *
          * Exact in every mode. RGN_COPY reads only the first source; every
          * other mode needs both, and a second that is no region is ERROR.
          */
         CombineRgn: {
-            argBytes: 16,
+            sig: 'int CombineRgn(HRGN hrgnDst, HRGN hrgnSrc1, HRGN hrgnSrc2, int iMode)',
             /** @param {number[]} args */
             handler: ([destination, first, second, mode])=>{
                 const target = objects.get(destination);
@@ -3751,14 +3608,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int SelectClipRgn(HDC hdc, HRGN hrgn)
-         *
          * A null region means no clipping, which is the whole surface -- not an
          * empty one, which would clip everything away. A region is in device
          * units, and the clip is a copy of it, every piece.
          */
         SelectClipRgn: {
-            argBytes: 8,
+            sig: 'int SelectClipRgn(HDC hdc, HRGN hrgn)',
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const dc = dcOf(handle);
@@ -3784,14 +3639,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetClipRgn(HDC hdc, HRGN hrgn)
-         *
          * 1 with the clip the program selected copied into the region, 0 when
          * it selected none -- a paint's update area is the system's clip, not
          * the program's -- and -1 for a context or a region there is not.
          */
         GetClipRgn: {
-            argBytes: 8,
+            sig: 'int GetClipRgn(HDC hdc, HRGN hrgn)',
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const dc = dcOf(handle);
@@ -3815,13 +3668,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * int IntersectClipRect(HDC hdc, int left, int top, int right, int bottom)
-         *
-         * The clip narrowed to the rectangle, piece by piece.
-         */
+        /** The clip narrowed to the rectangle, piece by piece. */
         IntersectClipRect: {
-            argBytes: 20,
+            sig: 'int IntersectClipRect(HDC hdc, int left, int top, int right, int bottom)',
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom])=>{
                 const dc = dcOf(handle);
@@ -3835,15 +3684,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom)
-         *
          * The clip less the rectangle. A hole in the middle leaves a frame,
          * which is a region of four pieces: a program that paints a picture,
          * excludes it and then fills its whole client area relies on the fill
          * going round the picture, not over it.
          */
         ExcludeClipRect: {
-            argBytes: 20,
+            sig: 'int ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom)',
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom])=>{
                 const dc = dcOf(handle);
@@ -3862,8 +3709,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int ExtSelectClipRgn(HDC hdc, HRGN hrgn, int mode)
-         *
          * The clip combined with the region: RGN_COPY is SelectClipRgn, a
          * null region included; the others take the clip as it stands --
          * the whole surface when none was selected -- and AND, OR, XOR or
@@ -3871,7 +3716,7 @@ export function createDrawingFunctions(
          * RGN_COPY is an error.
          */
         ExtSelectClipRgn: {
-            argBytes: 12,
+            sig: 'int ExtSelectClipRgn(HDC hdc, HRGN hrgn, int mode)',
             /** @param {number[]} args */
             handler: ([handle, region, mode])=>{
                 const dc = dcOf(handle);
@@ -3892,15 +3737,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int OffsetClipRgn(HDC hdc, int x, int y)
-         *
          * The clip the program selected, moved; the kind of region it then
          * is. With none selected there is nothing to move, and the answer is
          * the kind the clip the DC draws under is. Like the other clipping
          * calls here the offset is taken in device units.
          */
         OffsetClipRgn: {
-            argBytes: 12,
+            sig: 'int OffsetClipRgn(HDC hdc, int x, int y)',
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const dc = dcOf(handle);
@@ -3916,13 +3759,9 @@ export function createDrawingFunctions(
             },
         },
 
-        /**
-         * int OffsetRgn(HRGN hrgn, int x, int y)
-         *
-         * The region moved, and the kind it is; an empty one stays empty.
-         */
+        /** The region moved, and the kind it is; an empty one stays empty. */
         OffsetRgn: {
-            argBytes: 12,
+            sig: 'int OffsetRgn(HRGN hrgn, int x, int y)',
             /** @param {number[]} args */
             handler: ([region, x, y])=>{
                 const area = areaOfRegion(region);
@@ -3935,14 +3774,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SetBrushOrgEx(HDC hdc, int x, int y, LPPOINT lppt)
-         *
          * Where the next brush's pattern is aligned, with the origin it
          * replaced written out. It is the DC's, kept whether or not anything
          * draws, and handed to the drawing context when there is one.
          */
         SetBrushOrgEx: {
-            argBytes: 16,
+            sig: 'BOOL SetBrushOrgEx(HDC hdc, int x, int y, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: ([handle, x, y, out])=>{
                 const dc = dcOf(handle);
@@ -3965,13 +3802,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL GetBrushOrgEx(HDC hdc, LPPOINT lppt)
-         *
          * The origin SetBrushOrgEx last set, as it was given. With nowhere to
          * write it there is no answer to give, and the call fails.
          */
         GetBrushOrgEx: {
-            argBytes: 8,
+            sig: 'BOOL GetBrushOrgEx(HDC hdc, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -3986,15 +3821,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL GetDCOrgEx(HDC hdc, LPPOINT lppt)
-         *
          * Where the DC's pixels start on the screen: the corner of the part
          * of its window it was made for -- the client area, or the whole
          * window for a window DC -- and the screen's own corner for a DC on
          * the screen or on a bitmap. The mapping mode does not enter into it.
          */
         GetDCOrgEx: {
-            argBytes: 8,
+            sig: 'BOOL GetDCOrgEx(HDC hdc, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -4009,13 +3842,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL RectVisible(HDC hdc, const RECT *lprc)
-         *
          * Whether any of the rectangle is inside the clip: what a program
          * asks before painting a part it may be able to skip.
          */
         RectVisible: {
-            argBytes: 8,
+            sig: 'BOOL RectVisible(HDC hdc, const RECT *lprc)',
             /** @param {number[]} args */
             handler: ([handle, rect])=>{
                 const dc = dcOf(handle);
@@ -4030,14 +3861,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL PtVisible(HDC hdc, int x, int y)
-         *
          * Whether the pixel at the logical point is one the DC draws: inside
          * its clip, its meta region and the part of its window that shows.
          * -1 for a context there is not.
          */
         PtVisible: {
-            argBytes: 12,
+            sig: 'BOOL PtVisible(HDC hdc, int x, int y)',
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const dc = dcOf(handle);
@@ -4051,8 +3880,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetClipBox(HDC hdc, LPRECT lprect)
-         *
          * The tightest rectangle round what the DC draws in, in logical
          * units, and what kind of region that is: the window's visible part
          * for a window's context -- not the screen -- cut by the meta region
@@ -4060,7 +3887,7 @@ export function createDrawingFunctions(
          * what changed.
          */
         GetClipBox: {
-            argBytes: 8,
+            sig: 'int GetClipBox(HDC hdc, LPRECT lprect)',
             /** @param {number[]} args */
             handler: ([handle, rect])=>{
                 const dc = dcOf(handle);
@@ -4080,15 +3907,13 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int SetMetaRgn(HDC hdc)
-         *
          * The clip becomes part of the meta region -- the two intersected
          * when there is one already -- and the clip is cleared: what a
          * framework does before handing a DC on, so nothing drawn through it
          * can reach outside what it was given. Answers the meta region's kind.
          */
         SetMetaRgn: {
-            argBytes: 4,
+            sig: 'int SetMetaRgn(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -4112,13 +3937,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetMetaRgn(HDC hdc, HRGN hrgn)
-         *
          * 1 with the meta region copied into the region, 0 when the DC has
          * none.
          */
         GetMetaRgn: {
-            argBytes: 8,
+            sig: 'int GetMetaRgn(HDC hdc, HRGN hrgn)',
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const dc = dcOf(handle);
@@ -4137,41 +3960,35 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int GetObjectA(HGDIOBJ h, int c, LPVOID pv)
-         * int GetObjectW(HGDIOBJ h, int c, LPVOID pv)
-         *
          * A null buffer asks how large one would have to be, which is how a
          * program sizes its own before asking again. The two differ only in
          * a font's face name.
          */
         GetObjectA: {
-            argBytes: 12,
+            sig: 'int GetObjectA(HGDIOBJ h, int c, LPVOID pv)',
             /** @param {number[]} args */
             handler: args=>getObject(args, false),
         },
 
         GetObjectW: {
-            argBytes: 12,
+            sig: 'int GetObjectW(HGDIOBJ h, int c, LPVOID pv)',
             /** @param {number[]} args */
             handler: args=>getObject(args, true),
         },
 
         /**
-         * HPALETTE CreateHalftonePalette(HDC hdc)
-         *
          * 256 colours, the stock palette's first eight and last eight at either
          * end (Wine's test_halftone_palette). Nothing pins the 240 between, and
          * they are colours spread over the whole range: a cube of six levels
          * a channel and a ramp of greys.
          */
         CreateHalftonePalette: {
-            argBytes: 4,
+            sig: 'HPALETTE CreateHalftonePalette(HDC hdc)',
             handler: ()=>objects.create('palette', { entries: [...HALFTONE_ENTRIES] }),
         },
 
-        /** HPALETTE SelectPalette(HDC hdc, HPALETTE hPal, BOOL bForceBkgd) */
         SelectPalette: {
-            argBytes: 12,
+            sig: 'HPALETTE SelectPalette(HDC hdc, HPALETTE hPal, BOOL bForceBkgd)',
             /** @param {number[]} args */
             handler: ([handle, palette])=>{
                 const dc = dcOf(handle);
@@ -4187,21 +4004,17 @@ export function createDrawingFunctions(
         },
 
         /**
-         * UINT RealizePalette(HDC hdc)
-         *
          * How many entries changed, which here is none: there is no palette in
          * a 32-bit pipeline for a realization to change. A program reads this to
          * decide whether it must redraw, and the honest answer saves it the work.
          */
         RealizePalette: {
-            argBytes: 4,
+            sig: 'UINT RealizePalette(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>(dcOf(handle) ? 0 : 0xffffffff),
         },
 
         /**
-         * BOOL UnrealizeObject(HGDIOBJ h)
-         *
          * Undoes a realization so the next selection re-realizes it: a palette's
          * realization, or a brush's origin. This pipeline realizes no palette
          * entries and never moves a brush origin, so there is nothing to undo and
@@ -4209,20 +4022,18 @@ export function createDrawingFunctions(
          * TRUE for any object that exists, FALSE for one that does not.
          */
         UnrealizeObject: {
-            argBytes: 4,
+            sig: 'BOOL UnrealizeObject(HGDIOBJ h)',
             /** @param {number[]} args */
             handler: ([handle])=>(objects.get(handle) ? 1 : 0),
         },
 
         /**
-         * UINT GetPaletteEntries(HPALETTE hpal, UINT iStart, UINT cEntries,
-         *                       LPPALETTEENTRY pPalEntries)
-         *
          * The entries from iStart on, as far as the palette goes; a null buffer
          * asks how many entries the palette has.
          */
         GetPaletteEntries: {
-            argBytes: 16,
+            sig: 'UINT GetPaletteEntries(HPALETTE hpal, UINT iStart, UINT cEntries, '
+                + 'LPPALETTEENTRY pPalEntries)',
             /** @param {number[]} args */
             handler: ([handle, start, count, out])=>{
                 const record = objects.get(handle);
@@ -4242,9 +4053,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * UINT SetPaletteEntries(HPALETTE hpal, UINT iStart, UINT cEntries,
-         *                       const PALETTEENTRY *pPalEntries)
-         *
          * Bookkeeping, and honest as such: the entries are kept on the palette
          * object where GetPaletteEntries and a future realisation can read them
          * back. They change no pixel of a 32-bit surface, which has no palette
@@ -4252,7 +4060,8 @@ export function createDrawingFunctions(
          * palette, so re-filling it re-colours that bitmap.
          */
         SetPaletteEntries: {
-            argBytes: 16,
+            sig: 'UINT SetPaletteEntries(HPALETTE hpal, UINT iStart, UINT cEntries, '
+                + 'const PALETTEENTRY *pPalEntries)',
             /** @param {number[]} args */
             handler: ([handle, start, count, entries])=>{
                 const record = objects.get(handle);
@@ -4285,9 +4094,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * UINT GetSystemPaletteEntries(HDC hdc, UINT iStart, UINT cEntries,
-         *                             LPPALETTEENTRY pPalEntries)
-         *
          * The display is not a palette device, so the count is zero -- but
          * the entries asked for are still written as the system palette
          * stands: the twenty static colours, ten at each end, black between
@@ -4296,7 +4102,8 @@ export function createDrawingFunctions(
          * where every Windows keeps them.
          */
         GetSystemPaletteEntries: {
-            argBytes: 16,
+            sig: 'UINT GetSystemPaletteEntries(HDC hdc, UINT iStart, UINT cEntries, '
+                + 'LPPALETTEENTRY pPalEntries)',
             /** @param {number[]} args */
             handler: ([, start, count, out])=>{
                 // The palette is the system's, not the DC's: it is written
@@ -4326,8 +4133,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * DWORD GetRegionData(HRGN hrgn, DWORD nCount, LPRGNDATA lpRgnData)
-         *
          * The header, then every piece of the region, top to bottom and left
          * to right. A null buffer, or one too small, reports the size a
          * caller must allocate -- which is how a program sizes one before
@@ -4335,7 +4140,7 @@ export function createDrawingFunctions(
          * failure matters.
          */
         GetRegionData: {
-            argBytes: 12,
+            sig: 'DWORD GetRegionData(HRGN hrgn, DWORD nCount, LPRGNDATA lpRgnData)',
             /** @param {number[]} args */
             handler: ([region, count, out])=>{
                 const area = areaOfRegion(region);
@@ -4362,13 +4167,11 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL RectInRegion(HRGN hrgn, const RECT *lprect)
-         *
          * Whether any pixel of the rectangle is in the region, its corners
          * taken in either order (Wine's test_region).
          */
         RectInRegion: {
-            argBytes: 8,
+            sig: 'BOOL RectInRegion(HRGN hrgn, const RECT *lprect)',
             /** @param {number[]} args */
             handler: ([region, rect])=>{
                 const area = areaOfRegion(region);
@@ -4386,14 +4189,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * UINT GetNearestPaletteIndex(HPALETTE h, COLORREF color)
-         *
          * The entry nearest the colour, by the distance between the two in
          * red, green and blue; the first of several as near. CLR_INVALID for
          * a handle that is no palette.
          */
         GetNearestPaletteIndex: {
-            argBytes: 8,
+            sig: 'UINT GetNearestPaletteIndex(HPALETTE h, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, color])=>{
                 const record = objects.get(handle);
@@ -4420,14 +4221,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL ResizePalette(HPALETTE hpal, UINT n)
-         *
          * The palette made n entries long: cut, or grown with black ones.
          * No entries at all is refused, as is the stock palette, which is the
          * system's (Wine's test_resize_palette).
          */
         ResizePalette: {
-            argBytes: 8,
+            sig: 'BOOL ResizePalette(HPALETTE hpal, UINT n)',
             /** @param {number[]} args */
             handler: ([handle, size])=>{
                 const record = objects.get(handle);
@@ -4447,9 +4246,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL AnimatePalette(HPALETTE hPal, UINT iStartIndex, UINT cEntries,
-         *                     const PALETTEENTRY *ppe)
-         *
          * The entries from iStartIndex on replaced by the ones given -- only
          * those the palette holds with PC_RESERVED, which is what reserves an
          * entry for animation; the others keep their colours. A bitmap drawn
@@ -4457,7 +4253,8 @@ export function createDrawingFunctions(
          * stock palette, is refused.
          */
         AnimatePalette: {
-            argBytes: 16,
+            sig: 'BOOL AnimatePalette(HPALETTE hPal, UINT iStartIndex, UINT cEntries, '
+                + 'const PALETTEENTRY *ppe)',
             /** @param {number[]} args */
             handler: ([handle, start, count, entries])=>{
                 const record = objects.get(handle);
@@ -4482,39 +4279,33 @@ export function createDrawingFunctions(
         },
 
         /**
-         * UINT SetSystemPaletteUse(HDC hdc, UINT use)
-         *
          * SYSPAL_ERROR: the static colours can be given up only on a device
          * with a system palette, a device of eight bits or fewer, and this
          * display is 32. GetSystemPaletteUse goes on answering SYSPAL_STATIC.
          */
         SetSystemPaletteUse: {
-            argBytes: 8,
+            sig: 'UINT SetSystemPaletteUse(HDC hdc, UINT use)',
             handler: ()=>SYSPAL_ERROR,
         },
 
         /**
-         * BOOL UpdateColors(HDC hdc)
-         *
          * Redraws a window's pixels through a palette realized since: there
          * is no system palette for one to have changed, so every pixel is
          * already what it shows, and the call succeeds having nothing to do.
          */
         UpdateColors: {
-            argBytes: 4,
+            sig: 'BOOL UpdateColors(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>(dcOf(handle) ? 1 : refuse(ERROR_INVALID_HANDLE)),
         },
 
         /**
-         * BOOL GetAspectRatioFilterEx(HDC hdc, LPSIZE lpsize)
-         *
          * The aspect ratio the font mapper keeps to: the device's, its
          * pixels per inch across and down, once SetMapperFlags has asked for
          * ASPECT_FILTERING, and none -- zero by zero -- until then.
          */
         GetAspectRatioFilterEx: {
-            argBytes: 8,
+            sig: 'BOOL GetAspectRatioFilterEx(HDC hdc, LPSIZE lpsize)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
@@ -4529,15 +4320,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SetBitmapDimensionEx(HBITMAP hbm, int w, int h, LPSIZE lpsz)
-         * BOOL GetBitmapDimensionEx(HBITMAP hbit, LPSIZE lpsize)
-         *
          * A bitmap's size in tenths of a millimetre, which only a program
          * reads back: kept on the bitmap, zero by zero until it is set, and
          * the old one written out when it is.
          */
         SetBitmapDimensionEx: {
-            argBytes: 16,
+            sig: 'BOOL SetBitmapDimensionEx(HBITMAP hbm, int w, int h, LPSIZE lpsz)',
             /** @param {number[]} args */
             handler: ([bitmap, width, height, out])=>{
                 const record = objects.get(bitmap);
@@ -4555,7 +4343,7 @@ export function createDrawingFunctions(
             },
         },
         GetBitmapDimensionEx: {
-            argBytes: 8,
+            sig: 'BOOL GetBitmapDimensionEx(HBITMAP hbit, LPSIZE lpsize)',
             /** @param {number[]} args */
             handler: ([bitmap, out])=>{
                 const record = objects.get(bitmap);
@@ -4570,8 +4358,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int EnumObjects(HDC hdc, int nType, GOBJENUMPROC lpFunc, LPARAM lParam)
-         *
          * The pens or the brushes the device offers, each as a LOGPEN or a
          * LOGBRUSH handed to the program's callback with lParam, until it
          * answers zero; the answer is the callback's last. What a display
@@ -4581,7 +4367,7 @@ export function createDrawingFunctions(
          * nothing and answers zero.
          */
         EnumObjects: {
-            argBytes: 16,
+            sig: 'int EnumObjects(HDC hdc, int nType, GOBJENUMPROC lpFunc, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, type, proc] = args;
@@ -4633,14 +4419,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL GdiComment(HDC hdc, UINT nSize, const BYTE *lpData)
-         *
          * A comment is for a metafile, which keeps it as a record (the
          * recording in `metafiles.js` sees the call); any other DC takes it
          * and keeps nothing.
          */
         GdiComment: {
-            argBytes: 12,
+            sig: 'BOOL GdiComment(HDC hdc, UINT nSize, const BYTE *lpData)',
             /** @param {number[]} args */
             handler: ([handle, size, data])=>{
                 const dc = dcOf(handle);
@@ -4653,33 +4437,26 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int DrawEscape(HDC hdc, int iEscape, int cjIn, LPCSTR lpIn)
-         *
          * A display driver's private drawing request. This display driver has
          * none, and zero is what an escape that is not implemented answers.
          */
         DrawEscape: {
-            argBytes: 16,
+            sig: 'int DrawEscape(HDC hdc, int iEscape, int cjIn, LPCSTR lpIn)',
             /** @param {number[]} args */
             handler: ([handle])=>(dcOf(handle) ? 0 : 0xffffffff),
         },
 
         /**
-         * BOOL SetObjectOwner(HGDIOBJ, HANDLE)
-         *
          * Windows 95 gave a GDI object to another process with it; NT exports
          * it and does nothing, and an object here belongs to nobody either.
          */
         SetObjectOwner: {
-            argBytes: 8,
+            sig: 'BOOL SetObjectOwner(HGDIOBJ, HANDLE)',
             /** @param {number[]} args */
             handler: ([object])=>(objects.get(object) ? 1 : 0),
         },
 
         /**
-         * BOOL PlgBlt(HDC hdcDest, const POINT *lpPoint, HDC hdcSrc, int xSrc,
-         *   int ySrc, int width, int height, HBITMAP hbmMask, int xMask, int yMask)
-         *
          * The source rectangle onto the parallelogram whose corners are the
          * three points -- the rectangle's top left, top right and bottom left
          * -- in the destination's logical units, as the source rectangle is
@@ -4688,7 +4465,8 @@ export function createDrawingFunctions(
          * there is one, is monochrome, or the call fails as MSDN says.
          */
         PlgBlt: {
-            argBytes: 40,
+            sig: 'BOOL PlgBlt(HDC hdcDest, const POINT *lpPoint, HDC hdcSrc, int xSrc, int ySrc, '
+                + 'int width, int height, HBITMAP hbmMask, int xMask, int yMask)',
             /** @param {number[]} args */
             handler: ([dest, points, source, x, y, width, height, mask, maskX, maskY])=>{
                 const dc = dcOf(dest);
@@ -4713,21 +4491,18 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL GdiFlush(void) */
         GdiFlush: {
-            argBytes: 0,
+            sig: 'BOOL GdiFlush(void)',
             handler: ()=>1,
         },
 
         /**
-         * DWORD GdiSetBatchLimit(DWORD dw)
-         *
          * Nothing is batched here, every call draws at once, but the limit is
          * kept and the previous one answered: 20 until a program sets one, and
          * zero asks for that default back.
          */
         GdiSetBatchLimit: {
-            argBytes: 4,
+            sig: 'DWORD GdiSetBatchLimit(DWORD dw)',
             /** @param {number[]} args */
             handler: ([limit])=>{
                 const previous = batchLimit;
@@ -4737,26 +4512,22 @@ export function createDrawingFunctions(
         },
 
         /**
-         * UINT GetSystemPaletteUse(HDC hdc)
-         *
          * SYSPAL_STATIC: the twenty static colours are the system's, as on any
          * display whose palette nobody has taken over.
          */
         GetSystemPaletteUse: {
-            argBytes: 4,
+            sig: 'UINT GetSystemPaletteUse(HDC hdc)',
             handler: ()=>SYSPAL_STATIC,
         },
 
         /**
-         * BOOL GetDeviceGammaRamp(HDC hdc, LPVOID lpRamp)
-         *
          * The ramp the display shows through, written out in full, and the
          * identity when none was set: a program that reads it, adjusts it and
          * writes it back must get something it can adjust, and an untouched
          * buffer would leave it multiplying by whatever was there.
          */
         GetDeviceGammaRamp: {
-            argBytes: 8,
+            sig: 'BOOL GetDeviceGammaRamp(HDC hdc, LPVOID lpRamp)',
             /** @param {number[]} args */
             handler: ([handle, ramp])=>{
                 if (!dcOf(handle) || wholeAddress(ramp) === 0)
@@ -4781,14 +4552,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SetDeviceGammaRamp(HDC hdc, LPVOID lpRamp)
-         *
          * The display's ramp, handed to the graphics layer, which shows every
          * frame through it. A ramp too far from the identity is refused, as
          * Windows refuses it, and leaves the one before it in effect.
          */
         SetDeviceGammaRamp: {
-            argBytes: 8,
+            sig: 'BOOL SetDeviceGammaRamp(HDC hdc, LPVOID lpRamp)',
             /** @param {number[]} args */
             handler: ([handle, ramp])=>{
                 if (!dcOf(handle) || wholeAddress(ramp) === 0)
@@ -4812,9 +4581,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** BOOL OffsetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt) */
         OffsetViewportOrgEx: {
-            argBytes: 16,
+            sig: 'BOOL OffsetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt)',
             /** @param {number[]} args */
             handler: ([handle, x, y, point])=>{
                 const dc = dcOf(handle);
@@ -4834,9 +4602,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** int ChoosePixelFormat(HDC hdc, const PIXELFORMATDESCRIPTOR *ppfd) */
         ChoosePixelFormat: {
-            argBytes: 8,
+            sig: 'int ChoosePixelFormat(HDC hdc, const PIXELFORMATDESCRIPTOR *ppfd)',
             /** @param {number[]} args */
             handler: ([handle, descriptor])=>{
                 if (!dcOf(handle))
@@ -4853,14 +4620,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * int DescribePixelFormat(HDC hdc, int iPixelFormat, UINT nBytes,
-         *                         LPPIXELFORMATDESCRIPTOR ppfd)
-         *
          * Answers with how many formats there are whether or not it describes
          * one, which is how a program enumerates them.
          */
         DescribePixelFormat: {
-            argBytes: 16,
+            sig: 'int DescribePixelFormat(HDC hdc, int iPixelFormat, UINT nBytes, '
+                + 'LPPIXELFORMATDESCRIPTOR ppfd)',
             /** @param {number[]} args */
             handler: ([handle, index, bytes, out])=>{
                 if (!dcOf(handle))
@@ -4886,9 +4651,8 @@ export function createDrawingFunctions(
             },
         },
 
-        /** int GetPixelFormat(HDC hdc) */
         GetPixelFormat: {
-            argBytes: 4,
+            sig: 'int GetPixelFormat(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 // A handle that is no context has no format: Windows answers
@@ -4903,14 +4667,12 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SetPixelFormat(HDC hdc, int format, const PIXELFORMATDESCRIPTOR *ppfd)
-         *
          * Set once, on the window rather than the DC -- the service keeps that
          * rule, so that a context made through OPENGL32 on a later DC of the
          * same window finds the format this call set.
          */
         SetPixelFormat: {
-            argBytes: 12,
+            sig: 'BOOL SetPixelFormat(HDC hdc, int format, const PIXELFORMATDESCRIPTOR *ppfd)',
             /** @param {number[]} args */
             handler: ([handle, format])=>{
                 if (!dcOf(handle))
@@ -4923,8 +4685,6 @@ export function createDrawingFunctions(
         },
 
         /**
-         * BOOL SwapBuffers(HDC hdc)
-         *
          * GDI's spelling of wglSwapBuffers, and the one most programs call --
          * it is the end of every frame an OpenGL program draws. Missing from
          * this table it would reach the unimplemented-import stub, which cleans
@@ -4933,7 +4693,7 @@ export function createDrawingFunctions(
          * it.
          */
         SwapBuffers: {
-            argBytes: 4,
+            sig: 'BOOL SwapBuffers(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 if (!dcOf(handle))

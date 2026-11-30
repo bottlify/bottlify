@@ -458,18 +458,15 @@ export function createClassFunctions(host){
         '??4type_info@@AAEAAV0@ABV0@@Z': thiscall(8, ([self])=>self),
 
         /**
-         * char *__unDName(char *buffer, const char *mangled, int length,
-         *                 void *(*alloc)(size_t), void (*free)(void *), unsigned short flags)
-         *
          * Into the caller's buffer when it gives one, else into memory from
          * its allocator. A name that cannot be read comes back as it is, as
          * the runtime answers one; a type descriptor's `?A` name reads as
          * the type, so a program asking about one sees type_info's answer.
          */
         __unDName: {
-            returns: 'pointer',
+            sig: 'char *__unDName(char *buffer, const char *mangled, int length, '
+                + 'void *(*alloc)(size_t), void (*free)(void *), unsigned short flags)',
             convention: 'cdecl',
-            argBytes: 24,
             /** @param {number[]} args */
             handler: async([buffer, mangled, length, allocate, , flags])=>{
                 const thread = host.currentThread?.();
@@ -520,16 +517,14 @@ export function createClassFunctions(host){
 
     /** @type {any} */ (table)[UNIVERSAL_CXX] = {
         /**
-         * void __std_exception_copy(const __std_exception_data *from,
-         *                           __std_exception_data *to)
-         *
          * std::exception's copy, over its two fields - the message and
          * whether the object owns it: an owned message is copied for the new
          * object to own, one only pointed at is pointed at again.
          */
         __std_exception_copy: {
+            sig: 'void __std_exception_copy(const __std_exception_data *from, '
+                + '__std_exception_data *to)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([from, to])=>{
                 const message = ptr(wholeAddress(from));
@@ -541,14 +536,10 @@ export function createClassFunctions(host){
             },
         },
 
-        /**
-         * void __std_exception_destroy(__std_exception_data *data)
-         *
-         * The message freed when the object owns it, and both fields cleared.
-         */
+        /** The message freed when the object owns it, and both fields cleared. */
         __std_exception_destroy: {
+            sig: 'void __std_exception_destroy(__std_exception_data *data)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([data])=>{
                 const message = ptr(wholeAddress(data));
@@ -563,15 +554,13 @@ export function createClassFunctions(host){
         },
 
         /**
-         * int __std_type_info_compare(const __std_type_info_data *left,
-         *                             const __std_type_info_data *right)
-         *
          * typeid's ==: the same record, or the decorated names past their
          * first character compared as strcmp compares them.
          */
         __std_type_info_compare: {
+            sig: 'int __std_type_info_compare(const __std_type_info_data *left, '
+                + 'const __std_type_info_data *right)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([left, right])=>{
                 if (wholeAddress(left) === wholeAddress(right))
@@ -585,14 +574,12 @@ export function createClassFunctions(host){
         },
 
         /**
-         * size_t __std_type_info_hash(const __std_type_info_data *data)
-         *
          * FNV-1a over the decorated name past its first character, at the
          * width of a size_t: the same type hashes the same in every module.
          */
         __std_type_info_hash: {
+            sig: 'size_t __std_type_info_hash(const __std_type_info_data *data)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([data])=>{
                 const name = cText(wholeAddress(data) + pointer + 1);
@@ -612,17 +599,14 @@ export function createClassFunctions(host){
         },
 
         /**
-         * const char *__std_type_info_name(__std_type_info_data *data,
-         *                                  __type_info_node *root)
-         *
          * typeid's name(): the undecorated name, made the first time and kept
          * in the record, the list the caller passes owning it until
          * `__std_type_info_destroy_list` frees what it holds.
          */
         __std_type_info_name: {
-            returns: 'pointer',
+            sig: 'const char *__std_type_info_name(__std_type_info_data *data, '
+                + '__type_info_node *root)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([data, root])=>{
                 const kept = ptr(wholeAddress(data));
@@ -652,10 +636,10 @@ export function createClassFunctions(host){
             },
         },
 
-        /** void __std_type_info_destroy_list(__type_info_node *root): every name on the list freed, the list empty. */
+        /** Every name on the list freed, the list empty. */
         __std_type_info_destroy_list: {
+            sig: 'void __std_type_info_destroy_list(__type_info_node *root)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([root])=>{
                 const head = wholeAddress(root) + listHead;

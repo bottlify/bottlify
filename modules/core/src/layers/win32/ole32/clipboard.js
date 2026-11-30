@@ -458,14 +458,12 @@ export function createClipboardFunctions(env){
 
     const table = {
         /**
-         * HRESULT OleSetClipboard(LPDATAOBJECT pDataObj)
-         *
          * Only inside OleInitialize (clipboard.c test_set_clipboard). The
          * clipboard is emptied and the source, held with a reference, put on
          * it with its global-memory formats rendered; NULL leaves it empty.
          */
         OleSetClipboard: {
-            argBytes: 4,
+            sig: 'HRESULT OleSetClipboard(LPDATAOBJECT pDataObj)',
             /** @param {number[]} args */
             handler: async([data])=>{
                 if (!env.oleInitialized(env.currentThread()))
@@ -510,14 +508,12 @@ export function createClipboardFunctions(env){
         },
 
         /**
-         * HRESULT OleGetClipboard(LPDATAOBJECT *ppDataObj)
-         *
          * The clipboard's data object, whether COM is initialised or not
          * (test_get_clipboard_uninitialized); the same one until the
          * clipboard changes.
          */
         OleGetClipboard: {
-            argBytes: 4,
+            sig: 'HRESULT OleGetClipboard(LPDATAOBJECT *ppDataObj)',
             /** @param {number[]} args */
             handler: async([out])=>{
                 if (wholeAddress(out) === 0)
@@ -554,14 +550,12 @@ export function createClipboardFunctions(env){
         },
 
         /**
-         * HRESULT OleFlushClipboard(void)
-         *
          * The source's formats stay on the clipboard as they were rendered
          * and the source is let go of; a thread outside any apartment is
          * refused (test_get_clipboard_uninitialized).
          */
         OleFlushClipboard: {
-            argBytes: 0,
+            sig: 'HRESULT OleFlushClipboard(void)',
             handler: async()=>{
                 if (!env.currentThread()?.ole32)
                 {
@@ -575,9 +569,8 @@ export function createClipboardFunctions(env){
             },
         },
 
-        /** HRESULT OleIsCurrentClipboard(LPDATAOBJECT pDataObject) */
         OleIsCurrentClipboard: {
-            argBytes: 4,
+            sig: 'HRESULT OleIsCurrentClipboard(LPDATAOBJECT pDataObject)',
             /** @param {number[]} args */
             handler: ([data])=>(wholeAddress(data) !== 0 && wholeAddress(data) === board.source
                 ? S_OK : S_FALSE),

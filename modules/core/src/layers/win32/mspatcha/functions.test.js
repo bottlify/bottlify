@@ -18,6 +18,7 @@ import { createMspatchaFunctions } from './functions.js';
 import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION } from './pa19.js';
 import { ascii, buildPatch, storedStream } from './pa19.fixture.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -172,7 +173,7 @@ function setup(initial = {}, pointerSize = 4, origin = 0){
 test('every entry point pops the arguments Windows\' signature has', ()=>{
     const { fns } = setup();
     assert.deepEqual(Object.fromEntries(Object.entries(fns).map(([api, entry])=>
-        [api, entry.argBytes / 4])), ARGUMENTS);
+        [api, argBytesOf(entry) / 4])), ARGUMENTS);
 });
 
 test('ApplyPatchToFileA writes the new file, dates it, and clears the last error', async()=>{

@@ -217,44 +217,43 @@ export function createLibcefFunctions(host){
         },
     });
 
-    /** @type {Record<string, { convention: 'cdecl', argBytes: number, handler: Function,
+    /** @type {Record<string, { convention: 'cdecl', argBytes?: number,
+        * sig?: string, handler: Function,
         returns?: string }>} */
     const answered = {
-        /** const char* cef_api_hash(int entry) */
-        cef_api_hash: { returns: 'pointer', convention: 'cdecl', argBytes: 4,
-            handler: (/** @type {number[]} */ [entry])=>hashAt(entry | 0) },
+        cef_api_hash: { sig: 'const char* cef_api_hash(int entry)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ [entry])=>hashAt(entry | 0) },
 
         /**
-         * int cef_execute_process(const cef_main_args_t*, cef_app_t*, void* sandbox)
-         *
          * -1: this is the browser process. Here every process is: a
          * subprocess this framework would start (a renderer, a GPU process)
          * is the host's own.
          */
-        cef_execute_process: { convention: 'cdecl', argBytes: 12, handler: ()=>-1 },
+        cef_execute_process: {
+            sig: 'int cef_execute_process(const cef_main_args_t*, cef_app_t*, '
+                + 'void* sandbox)',
+            convention: 'cdecl', handler: ()=>-1,
+        },
 
         /**
-         * int cef_initialize(const cef_main_args_t*, const cef_settings_t*,
-         *     cef_app_t* application, void* sandbox)
-         *
          * The context is ready at once; the browser process handler hears so
          * as the UI thread's first task, as CEF tells it.
          */
-        cef_initialize: { convention: 'cdecl', argBytes: 16,
-            handler: (/** @type {number[]} */ [, , application])=>{
-                app = application;
-                uiThread = host.currentThread();
-                loop.quit = false;
-                return 1;
-            } },
+        cef_initialize: { sig: 'int cef_initialize(const cef_main_args_t*, '
+                              + 'const cef_settings_t*, cef_app_t* application, void* sandbox)',
+        convention: 'cdecl', handler: (/** @type {number[]} */ [, , application])=>{
+            app = application;
+            uiThread = host.currentThread();
+            loop.quit = false;
+            return 1;
+        } },
 
-        /** cef_command_line_t* cef_command_line_create(void) */
-        cef_command_line_create: { returns: 'pointer', convention: 'cdecl', argBytes: 0,
-            handler: ()=>newLine(emptyCommandLine()) },
+        cef_command_line_create: { sig: 'cef_command_line_t* cef_command_line_create(void)',
+            convention: 'cdecl', handler: ()=>newLine(emptyCommandLine()) },
 
-        /** cef_command_line_t* cef_command_line_get_global(void): the process's own. */
-        cef_command_line_get_global: { returns: 'pointer', convention: 'cdecl', argBytes: 0,
-            handler: ()=>{
+        /** The process's own. */
+        cef_command_line_get_global: { sig: 'cef_command_line_t* cef_command_line_get_global(void)',
+            convention: 'cdecl', handler: ()=>{
                 if (globalLine === 0)
                 {
                     globalLine = newLine(parseCommandLine(splitCommandLine(host.commandLine())));
@@ -262,27 +261,22 @@ export function createLibcefFunctions(host){
                 return globalLine;
             } },
 
-        /** void cef_log(const char* file, int line, int severity, const char* message) */
-        cef_log: { convention: 'cdecl', argBytes: 16,
-            handler: (/** @type {number[]} */ [file, line, severity, message])=>{
-                const text = (/** @type {number} */ at)=>utf8
-                    .decode(strings.bytesAt(at, -1));
-                host.log?.(`[${severity | 0}] ${text(file)}(${line | 0}): ${text(message)}`);
-                return 0;
-            } },
+        cef_log: { sig: 'void cef_log(const char* file, int line, int severity, '
+                       + 'const char* message)',
+        convention: 'cdecl', handler: (/** @type {number[]} */ [file, line, severity, message])=>{
+            const text = (/** @type {number} */ at)=>utf8
+                .decode(strings.bytesAt(at, -1));
+            host.log?.(`[${severity | 0}] ${text(file)}(${line | 0}): ${text(message)}`);
+            return 0;
+        } },
 
         ...strings.exports,
 
-        /** void cef_shutdown(void) */
-        cef_shutdown: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        cef_shutdown: { sig: 'void cef_shutdown(void)', convention: 'cdecl', handler: ()=>0 },
 
-        /**
-         * void cef_run_message_loop(void)
-         *
-         * The UI thread runs what is posted to it until cef_quit_message_loop.
-         */
-        cef_run_message_loop: { convention: 'cdecl', argBytes: 0,
-            handler: async()=>{
+        /** The UI thread runs what is posted to it until cef_quit_message_loop. */
+        cef_run_message_loop: { sig: 'void cef_run_message_loop(void)',
+            convention: 'cdecl', handler: async()=>{
                 const thread = host.currentThread();
                 await contextInitialized(thread);
                 while (!loop.quit)
@@ -298,40 +292,40 @@ export function createLibcefFunctions(host){
                 return 0;
             } },
 
-        /** void cef_do_message_loop_work(void): what is queued now, run once. */
-        cef_do_message_loop_work: { convention: 'cdecl', argBytes: 0,
-            handler: async()=>{
+        /** What is queued now, run once. */
+        cef_do_message_loop_work: { sig: 'void cef_do_message_loop_work(void)',
+            convention: 'cdecl', handler: async()=>{
                 await drain(host.currentThread());
                 return 0;
             } },
 
-        /** void cef_quit_message_loop(void) */
-        cef_quit_message_loop: { convention: 'cdecl', argBytes: 0,
-            handler: ()=>{
+        cef_quit_message_loop: { sig: 'void cef_quit_message_loop(void)',
+            convention: 'cdecl', handler: ()=>{
                 loop.quit = true;
                 wake?.();
                 wake = null;
                 return 0;
             } },
 
-        /** int cef_currently_on(cef_thread_id_t): only the UI thread is one of CEF's. */
-        cef_currently_on: { convention: 'cdecl', argBytes: 4,
-            handler: (/** @type {number[]} */ [id])=>((id | 0) === TID_UI
+        /** Only the UI thread is one of CEF's. */
+        cef_currently_on: { sig: 'int cef_currently_on(cef_thread_id_t)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ [id])=>((id | 0) === TID_UI
                 && host.currentThread() === uiThread ? 1 : 0) },
 
-        /** int cef_post_task(cef_thread_id_t, cef_task_t*): every thread's work on the UI thread. */
-        cef_post_task: { convention: 'cdecl', argBytes: 8,
-            handler: (/** @type {number[]} */ [, task])=>{
+        /** Every thread's work on the UI thread. */
+        cef_post_task: { sig: 'int cef_post_task(cef_thread_id_t, cef_task_t*)',
+            convention: 'cdecl', handler: (/** @type {number[]} */ [, task])=>{
                 post(task);
                 return 1;
             } },
 
-        /** int cef_post_delayed_task(cef_thread_id_t, cef_task_t*, int64 delay_ms) */
-        cef_post_delayed_task: { convention: 'cdecl', argBytes: 16,
-            handler: (/** @type {number[]} */ [, task, delay])=>{
-                setTimeout(()=>post(task), Math.max(0, delay | 0));
-                return 1;
-            } },
+        cef_post_delayed_task: { sig: 'int cef_post_delayed_task(cef_thread_id_t, cef_task_t*, '
+                                     + 'int64 delay_ms)',
+        convention: 'cdecl', argBytes: 16,
+        handler: (/** @type {number[]} */ [, task, delay])=>{
+            setTimeout(()=>post(task), Math.max(0, delay | 0));
+            return 1;
+        } },
     };
 
     return Object.fromEntries(EXPORTS.map(name=>[name, answered[name] ?? notYet(name)]));

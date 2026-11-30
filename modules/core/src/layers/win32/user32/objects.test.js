@@ -22,6 +22,7 @@ import { createWindowFunctions } from './windows.js';
 import { OBJECT_LAYOUT } from './objects.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -166,7 +167,7 @@ function setup(extra = {}, pointerSize = 4){
         park: ()=>({ parked: true }),
         idle: ()=>new Promise(()=>{}),
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
     return { memory, queue, fns: table };
 }
@@ -489,7 +490,7 @@ test('the wide menu item calls take and give UTF-16, cch counting characters', (
     const menu = fns.CreateMenu.handler([]);
     for (const name of ['InsertMenuItemW', 'GetMenuItemInfoW', 'SetMenuItemInfoW'])
     {
-        assert.equal(fns[name].argBytes, 16, name);
+        assert.equal(argBytesOf(fns[name]), 16, name);
     }
 
     putItemInfoW(memory, { mask: MIIM_ID | MIIM_STRING, id: 31, text: 'Öffnen…' });
@@ -573,7 +574,7 @@ test('a command names an item wherever it is, and a position names a place', ()=
     assert.equal(fns.DeleteMenu.handler([outer, 1, MF_BYPOSITION]), 0);
 
     // RemoveMenu takes the item out and leaves the submenu alive.
-    assert.equal(fns.RemoveMenu.argBytes, 12);
+    assert.equal(argBytesOf(fns.RemoveMenu), 12);
     assert.equal(fns.RemoveMenu.handler([outer, 0, MF_BYPOSITION]), 1);
     assert.equal(fns.GetMenuItemCount.handler([outer]), 0);
     assert.equal(fns.GetMenuItemCount.handler([inner]), 0, 'the submenu is still a menu');
@@ -584,7 +585,7 @@ test('a command names an item wherever it is, and a position names a place', ()=
     const MF_SEPARATOR = 0x800;
     const MF_GRAYED = 0x1;
     memory.putString(TEXT, 'Close');
-    assert.equal(fns.AppendMenuA.argBytes, 16);
+    assert.equal(argBytesOf(fns.AppendMenuA), 16);
     assert.equal(fns.AppendMenuA.handler([outer, MF_GRAYED, 7, TEXT]), 1);
     assert.equal(fns.AppendMenuA.handler([outer, MF_SEPARATOR, 0, 0]), 1);
     assert.equal(fns.AppendMenuA.handler([outer, MF_POPUP, inner, TEXT]), 1);
@@ -616,7 +617,7 @@ test('IsMenu holds for a live menu and refuses a destroyed one with the reason',
     const { fns } = setup({ setLastError: (/** @type {number} */ code)=>errors.push(code) });
     const menu = fns.CreatePopupMenu.handler([]);
     assert.equal(fns.IsMenu.handler([menu]), 1);
-    assert.equal(fns.IsMenu.argBytes, 4);
+    assert.equal(argBytesOf(fns.IsMenu), 4);
 
     fns.DestroyMenu.handler([menu]);
     assert.equal(fns.IsMenu.handler([menu]), 0);
@@ -768,7 +769,7 @@ test('an accelerator table is six bytes to an entry, not eight', ()=>{
     memory.bytes.set([FVIRTKEY, 0, 0x70, 0, 0x11, 0x11], ACCEL);
     memory.bytes.set([FVIRTKEY, 0, 0x71, 0, 0x22, 0x22], ACCEL + 6);
     const table = fns.CreateAcceleratorTableA.handler([ACCEL, 2]);
-    assert.equal(fns.CreateAcceleratorTableW.argBytes, 8);
+    assert.equal(argBytesOf(fns.CreateAcceleratorTableW), 8);
     const wideTable = fns.CreateAcceleratorTableW.handler([ACCEL, 2]);
     assert.equal(fns.CopyAcceleratorTableA.handler([wideTable, 0, 0]), 2,
         'the W form reads the same six-byte entries');
@@ -1060,11 +1061,11 @@ test('EnableScrollBar says whether the arrows changed, and SB_BOTH covers both b
 
 test('the scroll-range family declares the stack it pops', ()=>{
     const { fns } = setup();
-    assert.equal(fns.GetScrollRange.argBytes, 16);
-    assert.equal(fns.SetScrollRange.argBytes, 20);
-    assert.equal(fns.GetScrollPos.argBytes, 8);
-    assert.equal(fns.ShowScrollBar.argBytes, 12);
-    assert.equal(fns.EnableScrollBar.argBytes, 12);
+    assert.equal(argBytesOf(fns.GetScrollRange), 16);
+    assert.equal(argBytesOf(fns.SetScrollRange), 20);
+    assert.equal(argBytesOf(fns.GetScrollPos), 8);
+    assert.equal(argBytesOf(fns.ShowScrollBar), 12);
+    assert.equal(argBytesOf(fns.EnableScrollBar), 12);
 });
 
 test('destroying a cursor or icon fails on a handle it was never given, rather than throwing', ()=>{
@@ -1138,7 +1139,7 @@ test('InsertMenu puts an item before the one named, and at the end for a place p
     const ids = menu=>Array.from({ length: fns.GetMenuItemCount.handler([menu]) },
         (_, at)=>fns.GetMenuItemID.handler([menu, at]));
 
-    assert.equal(fns.InsertMenuA.argBytes, 20);
+    assert.equal(argBytesOf(fns.InsertMenuA), 20);
     assert.equal(fns.InsertMenuA.handler([outer, 0, MF_BYPOSITION, 1, TEXT]), 1);
     assert.equal(fns.InsertMenuA.handler([outer, -1, MF_BYPOSITION, 2, TEXT]), 1);
     assert.equal(fns.InsertMenuA.handler([outer, 99, MF_BYPOSITION, 3, TEXT]), 1);
@@ -1158,7 +1159,7 @@ test('the wide menu calls read their text as UTF-16', ()=>{
     const { memory, fns } = setup();
     const menu = fns.CreateMenu.handler([]);
     putWideString(memory, TEXT, 'Öffnen…');
-    assert.equal(fns.AppendMenuW.argBytes, 16);
+    assert.equal(argBytesOf(fns.AppendMenuW), 16);
     assert.equal(fns.AppendMenuW.handler([menu, 0, 5, TEXT]), 1);
     putWideString(memory, TEXT, 'Neu');
     assert.equal(fns.InsertMenuW.handler([menu, 0, MF_BYPOSITION, 4, TEXT]), 1);
@@ -1179,7 +1180,7 @@ test('CopyAcceleratorTable counts with no destination and copies what fits', ()=
     memory.bytes.set([FVIRTKEY, 0, 0x41, 0, 0xe8, 0x03], ACCEL + 6);
     const table = fns.CreateAcceleratorTableA.handler([ACCEL, 2]);
 
-    assert.equal(fns.CopyAcceleratorTableA.argBytes, 12);
+    assert.equal(argBytesOf(fns.CopyAcceleratorTableA), 12);
     for (const room of [0, 1, 100])
     {
         assert.equal(fns.CopyAcceleratorTableA.handler([table, 0, room]), 2);
@@ -1256,7 +1257,7 @@ test('LoadAccelerators reads a resource\'s eight-byte entries, its end flag not 
     assert.equal(fns.LoadAcceleratorsA.handler([0x999, NAME_A]), 0, 'a module it is not in');
 
     memory.putU32s(MSG, [hwnd, WM_KEYDOWN, VK_F5, 0]);
-    assert.equal(fns.TranslateAcceleratorW.argBytes, 12);
+    assert.equal(argBytesOf(fns.TranslateAcceleratorW), 12);
     assert.equal(fns.TranslateAcceleratorW.handler([hwnd, table, MSG]), 1);
     assert.equal(fns.GetMessageA.handler([OUT, 0, 0, 0]), 1);
     assert.equal(memory.u32(OUT + 4), WM_COMMAND);
@@ -1267,7 +1268,7 @@ test('a window\'s context help id is read back, and a window that is not one has
     const { memory, fns } = setup();
     const hwnd = makeWindow(memory, fns);
     assert.equal(fns.GetWindowContextHelpId.handler([hwnd]), 0);
-    assert.equal(fns.SetWindowContextHelpId.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetWindowContextHelpId), 8);
     assert.equal(fns.SetWindowContextHelpId.handler([hwnd, 0x20001]), 1);
     assert.equal(fns.GetWindowContextHelpId.handler([hwnd]), 0x20001);
     assert.equal(fns.SetWindowContextHelpId.handler([0x9999, 1]), 0);
@@ -1393,7 +1394,7 @@ test('TrackPopupMenuEx is dismissed as TrackPopupMenu is, and refuses what is no
     const hwnd = makeWindow(memory, fns);
     const menu = popupOf(fns, memory, [1]);
     const TPM_RETURNCMD = 0x0100;
-    assert.equal(fns.TrackPopupMenuEx.argBytes, 24);
+    assert.equal(argBytesOf(fns.TrackPopupMenuEx), 24);
     assert.equal(fns.TrackPopupMenuEx.handler([menu, TPM_RETURNCMD, 0, 0, hwnd, 0]), 0);
     assert.deepEqual(errors, []);
     assert.equal(fns.TrackPopupMenuEx.handler([0x9999, 0, 0, 0, hwnd, 0]), 0);
@@ -1726,8 +1727,8 @@ test('CreateIconFromResourceEx makes an icon or cursor of one resource entry\'s 
         'no bits');
     assert.equal(fns.CreateIconFromResourceEx.handler([ICON, image.length, 1, 0x00010000, 0, 0, 0]),
         0, 'a version below 0x00020000');
-    assert.equal(fns.CreateIconFromResourceEx.argBytes, 28);
-    assert.equal(fns.CreateIconFromResource.argBytes, 16);
+    assert.equal(argBytesOf(fns.CreateIconFromResourceEx), 28);
+    assert.equal(argBytesOf(fns.CreateIconFromResource), 16);
 });
 
 test('SetMenuInfo keeps a menu\'s own settings by mask, GetMenuInfo reads them back', ()=>{

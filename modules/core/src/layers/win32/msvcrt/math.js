@@ -40,6 +40,7 @@ import { COMPILED } from './inguest.x86.js';
 import { COMPILED as MATH_CODE } from './inguest-math.x86.js';
 import { COMPILED as FLOAT_CODE } from './inguest-float.x86.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * div_t div(int numerator, int denominator), and ldiv, its long twin: the
@@ -283,7 +284,7 @@ export function createMathFunctions(host){
     /**
      * The handlers the code hands its rare cases to, by export name.
      *
-     * @type {Record<string, { convention: string, argBytes: number,
+     * @type {Record<string, { convention: string, argBytes?: number, sig?: string,
      *     handler: (args: number[]) => number }>}
      */
     const handlers = {};
@@ -418,11 +419,11 @@ export function createMathFunctions(host){
     // not normal, as the handler above does.
     if (singles.logf)
     {
-        singles.logf = guestEntry(inGuest.logf, COMPILED.logf, host, singles.logf);
+        singles.logf = /** @type {any} */ (guestEntry(inGuest.logf, COMPILED.logf, host, singles.logf));
     }
     if (singles.expf)
     {
-        singles.expf = guestEntry(inGuest.expf, COMPILED.expf, host, singles.expf);
+        singles.expf = /** @type {any} */ (guestEntry(inGuest.expf, COMPILED.expf, host, singles.expf));
     }
     // The float forms of one instruction, or of a few, in the guest too.
     for (const name of /** @type {const} */ (['sinf', 'cosf', 'tanf', 'asinf', 'acosf',
@@ -430,14 +431,14 @@ export function createMathFunctions(host){
     {
         if (singles[name])
         {
-            singles[name] = guestEntry(inGuest[name], COMPILED[name], host, singles[name]);
+            singles[name] = /** @type {any} */ (guestEntry(inGuest[name], COMPILED[name], host, singles[name]));
         }
     }
     for (const name of /** @type {const} */ (['sinhf', 'coshf', 'tanhf', 'log10f', 'powf']))
     {
         if (singles[name])
         {
-            singles[name] = guestEntry(inGuestMath[name], MATH_CODE[name], host, singles[name]);
+            singles[name] = /** @type {any} */ (guestEntry(inGuestMath[name], MATH_CODE[name], host, singles[name]));
         }
     }
 
@@ -469,8 +470,6 @@ export function createMathFunctions(host){
     }
 
     /**
-     * __int64 _ftol(double value)
-     *
      * Code in the guest's own module (`inguest.js`), so a cast costs a few
      * instructions, not a crossing, and the high half is there.
      */
@@ -511,30 +510,33 @@ export function createMathFunctions(host){
         ...inTheGuest,
         ...singles,
 
-        /** double floor(double x) -- in the guest */
-        floor: guestEntry(inGuest.floor, COMPILED.floor, host),
+        /** In the guest */
+        floor: signed('double floor(double x)', guestEntry(inGuest.floor, COMPILED.floor, host)),
 
-        /** double ceil(double x) -- in the guest */
-        ceil: guestEntry(inGuest.ceil, COMPILED.ceil, host),
+        /** In the guest */
+        ceil: signed('double ceil(double x)', guestEntry(inGuest.ceil, COMPILED.ceil, host)),
 
-        /** double fabs(double x) -- in the guest */
-        fabs: guestEntry(inGuest.fabs, COMPILED.fabs, host),
+        /** In the guest */
+        fabs: signed('double fabs(double x)', guestEntry(inGuest.fabs, COMPILED.fabs, host)),
 
         _ftol: ftol,
         _ftol2: ftol,
         _ftol2_sse: ftol,
 
-        div: divide,
+        div: signed('div_t div(int numerator, int denominator)', divide),
         ldiv: divide,
 
         /**
-         * double _copysign(double x, double y) -- in the guest, which reads y's
+         * In the guest, which reads y's
          * sign bit from its bits (`doubleHigh`); a 64-bit caller passes it in XMM1.
          */
-        _copysign: { ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign, floatHost),
+        _copysign: { sig: 'double _copysign(double x, double y)',
+            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign, floatHost),
             floats: TWO_DOUBLES },
 
-        /** double _chgsign(double x) -- in the guest */
-        _chgsign: guestEntry(inGuestFloat._chgsign, FLOAT_CODE._chgsign, floatHost),
+        /** In the guest */
+        _chgsign: signed(
+            'double _chgsign(double x)',
+            guestEntry(inGuestFloat._chgsign, FLOAT_CODE._chgsign, floatHost)),
     };
 }

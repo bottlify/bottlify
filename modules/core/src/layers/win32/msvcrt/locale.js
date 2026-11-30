@@ -173,30 +173,25 @@ export function createLocaleFunctions(host){
 
     return {
         /**
-         * struct lconv *localeconv(void)
-         *
          * The C locale's: "." for the decimal point, every other string
          * empty, every number CHAR_MAX -- the same structure each call.
          */
         localeconv: {
-            returns: 'pointer',
+            sig: 'struct lconv *localeconv(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>localeConventions(),
         },
 
         /**
-         * int __crtCompareStringA(LCID locale, DWORD flags, LPCSTR left, int leftCount,
-         *                         LPCSTR right, int rightCount, int codePage)
-         *
          * CompareString's answer -- 1 less, 2 equal, 3 greater -- in the C
          * locale's collation, which is the bytes' order; NORM_IGNORECASE
          * folds ASCII first. A shorter string that is the other's start is
          * the less.
          */
         __crtCompareStringA: {
+            sig: 'int __crtCompareStringA(LCID locale, DWORD flags, LPCSTR left, int leftCount, '
+                + 'LPCSTR right, int rightCount, int codePage)',
             convention: 'cdecl',
-            argBytes: 28,
             /** @param {number[]} args */
             handler: ([, flags, left, leftCount, right, rightCount])=>{
                 const fold = ((flags >>> 0) & NORM_IGNORECASE) !== 0
@@ -219,10 +214,6 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * int __crtLCMapStringA(LCID locale, DWORD flags, LPCSTR source, int sourceCount,
-         *                       LPSTR destination, int destinationCount, int codePage,
-         *                       BOOL error)
-         *
          * LCMapString's answer: the bytes written, or with no room asked for
          * the bytes needed, and zero when the room given is short. Upper and
          * lower case are ASCII's; a sort key, under the C locale's collation,
@@ -230,8 +221,10 @@ export function createLocaleFunctions(host){
          * their strings do. Any other mapping is reported and left a copy.
          */
         __crtLCMapStringA: {
+            sig: 'int __crtLCMapStringA(LCID locale, DWORD flags, LPCSTR source, '
+                + 'int sourceCount, LPSTR destination, int destinationCount, int codePage, '
+                + 'BOOL error)',
             convention: 'cdecl',
-            argBytes: 32,
             /** @param {number[]} args */
             handler: ([, flags, source, sourceCount, destination, destinationCount])=>{
                 const asked = flags >>> 0;
@@ -291,42 +284,36 @@ export function createLocaleFunctions(host){
         __unguarded_readlc_active: { data: ()=>new Uint8Array(4) },
 
         /**
-         * void _lock(int lockNumber)
-         *
          * One of the runtime's own locks, taken for the calling thread: again
          * by its owner, it counts; held by another, the caller waits for it.
          */
         _lock: {
+            sig: 'void _lock(int lockNumber)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([number])=>take(number | 0),
         },
 
         /**
-         * void _unlock(int lockNumber)
-         *
          * Released when its owner has unlocked it as often as it locked it,
          * straight to the first thread waiting. A release by a thread that
          * does not hold it changes nothing.
          */
         _unlock: {
+            sig: 'void _unlock(int lockNumber)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([number])=>release(number | 0),
         },
 
         /**
-         * void _lock_file(FILE *stream) / void _unlock_file(FILE *stream)
-         *
          * The stream's own lock, which a program takes around several calls
          * on one stream so that another thread's do not come between them:
          * recursive, and waited for when another thread holds it, as `_lock`.
          */
         _lock_file: {
+            sig: 'void _lock_file(FILE *stream)',
             convention: 'cdecl',
-            argBytes: 4,
             /** @param {number[]} args */
             handler: ([file])=>take(fileLock(file)),
         },
@@ -338,31 +325,37 @@ export function createLocaleFunctions(host){
         },
 
         /**
-         * UINT ___lc_codepage_func(void)
-         *
          * The locale's code page, `__lc_codepage` read through a call: the C
          * locale's zero. MinGW's own multibyte conversions ask it, and convert
          * byte for byte when it answers zero.
          */
-        ___lc_codepage_func: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        ___lc_codepage_func: {
+            sig: 'UINT ___lc_codepage_func(void)',
+            convention: 'cdecl',
+            handler: ()=>0,
+        },
 
-        /** UINT ___lc_collate_cp_func(void): `__lc_collate_cp`, the C locale's zero. */
-        ___lc_collate_cp_func: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        /** `__lc_collate_cp`, the C locale's zero. */
+        ___lc_collate_cp_func: {
+            sig: 'UINT ___lc_collate_cp_func(void)',
+            convention: 'cdecl',
+            handler: ()=>0,
+        },
 
         /**
-         * int ___mb_cur_max_func(void)
-         *
          * The longest multibyte character, `__mb_cur_max` read through a call:
          * one, in the C locale.
          */
-        ___mb_cur_max_func: { convention: 'cdecl', argBytes: 0, handler: ()=>1 },
+        ___mb_cur_max_func: {
+            sig: 'int ___mb_cur_max_func(void)',
+            convention: 'cdecl',
+            handler: ()=>1,
+        },
 
         /**
-         * int __lconv_init(void)
-         *
          * Called by a start-up to set up `localeconv`'s structure, which is
          * made here when it is first asked for: nothing to do, and zero.
          */
-        __lconv_init: { convention: 'cdecl', argBytes: 0, handler: ()=>0 },
+        __lconv_init: { sig: 'int __lconv_init(void)', convention: 'cdecl', handler: ()=>0 },
     };
 }

@@ -24,6 +24,7 @@ import {
 } from './changes.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
 
@@ -104,7 +105,7 @@ async function setup(){
 
 test('a file made, renamed and deleted signals a file-name watch, once until FindNext', async()=>{
     const { fns, volume, isSet, ansi, write } = await setup();
-    assert.equal(fns.FindFirstChangeNotificationA.argBytes, 12);
+    assert.equal(argBytesOf(fns.FindFirstChangeNotificationA), 12);
     const handle = fns.FindFirstChangeNotificationA.handler(
         [ansi(0x100, 'C:\\Saves'), 0, FILE_NOTIFY_CHANGE_FILE_NAME]);
     assert.notEqual(handle, INVALID_HANDLE_VALUE);
@@ -208,8 +209,8 @@ test('the parameter checks answer what Windows answers', async()=>{
     assert.equal(refused(ansi(0x100, 'C:\\Saves'), 0x200), INVALID_HANDLE_VALUE);
     assert.deepEqual(errors.slice(-2), [87, 87], 'no filter, or one past the flags');
 
-    assert.equal(fns.FindNextChangeNotification.argBytes, 4);
-    assert.equal(fns.FindCloseChangeNotification.argBytes, 4);
+    assert.equal(argBytesOf(fns.FindNextChangeNotification), 4);
+    assert.equal(argBytesOf(fns.FindCloseChangeNotification), 4);
     assert.equal(fns.FindNextChangeNotification.handler([0]), 0);
     assert.equal(fns.FindCloseChangeNotification.handler([0]), 0);
     assert.deepEqual(errors.slice(-2), [6, 6], 'ERROR_INVALID_HANDLE');

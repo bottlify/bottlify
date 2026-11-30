@@ -12,6 +12,7 @@ import { buildCabinet } from './cabinet.fixture.js';
 import { FDIERROR, FDINT, createCabinetFunctions } from './functions.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length }, (_, at)=>(at * 13 + seed) % 247);
@@ -250,8 +251,9 @@ test('the entry points are C calling convention and a context is destroyed once'
     {
         assert.equal(fns[name].convention, 'cdecl', name);
     }
-    assert.deepEqual([fns.FDICreate.argBytes, fns.FDICopy.argBytes, fns.FDIIsCabinet.argBytes,
-        fns.FDIDestroy.argBytes], [36, 28, 12, 4]);
+    assert.deepEqual([argBytesOf(fns.FDICreate), argBytesOf(fns.FDICopy),
+        argBytesOf(fns.FDIIsCabinet),
+        argBytesOf(fns.FDIDestroy)], [36, 28, 12, 4]);
     assert.equal(fns.FDIDestroy.handler([ctx]), 1);
     assert.equal(fns.FDIDestroy.handler([ctx]), 0);
     assert.equal(fns.FDICreate.handler([0, 0, 0, 0, 0, 0, 0, 1, 0]), 0, 'no callbacks, no context');

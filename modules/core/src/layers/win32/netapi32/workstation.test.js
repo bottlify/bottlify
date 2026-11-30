@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWorkstationFunctions } from './workstation.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const NERR_SUCCESS = 0;
 const ERROR_INVALID_PARAMETER = 87;
@@ -30,7 +31,7 @@ function setup(pointerSize = 4, base = 0){
     /** @type {Set<number>} */
     const held = new Set();
     let next = base + 0x1000;
-    const fns = /** @type {Record<string, { argBytes: number, handler: (args: number[]) => number }>} */ (
+    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */ (
         createWorkstationFunctions({
             guest,
             allocate: size=>{
@@ -64,7 +65,7 @@ function setup(pointerSize = 4, base = 0){
 
 test('level 100 is the platform, the name, the workgroup and the system\'s version', ()=>{
     const { fns, view, held, wide } = setup();
-    assert.equal(fns.NetWkstaGetInfo.argBytes, 12);
+    assert.equal(argBytesOf(fns.NetWkstaGetInfo), 12);
     assert.equal(fns.NetWkstaGetInfo.handler([0, 100, OUT]), NERR_SUCCESS);
     const info = view.getUint32(OUT, true);
     assert.ok(held.has(info), 'one buffer, handed out');
@@ -114,7 +115,7 @@ test('NetGetJoinInformation says the machine is in its workgroup, in a buffer it
         const NET_SETUP_WORKGROUP_NAME = 2;
         const STATUS = 0x300;
         const { fns, view, held, wide, putWide } = setup();
-        assert.equal(fns.NetGetJoinInformation.argBytes, 12);
+        assert.equal(argBytesOf(fns.NetGetJoinInformation), 12);
         assert.equal(fns.NetGetJoinInformation.handler([0, OUT, STATUS]), NERR_SUCCESS);
         assert.equal(wide(view.getUint32(OUT, true)), 'WORKGROUP');
         assert.equal(view.getUint32(STATUS, true), NET_SETUP_WORKGROUP_NAME);

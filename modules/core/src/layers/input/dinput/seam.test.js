@@ -26,6 +26,7 @@ import {
 } from './seam.js';
 import { KEY_DOWN, DIMOUSE_OFS } from './devices.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const DIERR_INVALIDPARAM = 0x80070057 | 0;
 const DIERR_NOTACQUIRED = 0x8007000c | 0;
@@ -360,7 +361,7 @@ test('every declared slot counts `this` in its argument size', ()=>{
         {
             const declared = describe('{00000000-0000-0000-0000-000000000000}',
                 [[name, args]]).methods[0];
-            assert.equal(declared.argBytes, 4 + args * 4, name);
+            assert.equal(argBytesOf(declared, { method: true }), 4 + args * 4, name);
         }
     }
 });
@@ -1619,14 +1620,14 @@ test('EnumDevices refuses a null callback rather than running nothing', async()=
 
 test('the libraries export the entry points a program links against', ()=>{
     const f = fixture();
-    assert.equal(f.dinput.libraries['DINPUT.dll'].DirectInputCreateA.argBytes, 16);
-    assert.equal(f.dinput.libraries['DINPUT.dll'].DirectInputCreateEx.argBytes, 20);
-    assert.equal(f.dinput.libraries['DINPUT8.dll'].DirectInput8Create.argBytes, 20);
+    assert.equal(argBytesOf(f.dinput.libraries['DINPUT.dll'].DirectInputCreateA), 16);
+    assert.equal(argBytesOf(f.dinput.libraries['DINPUT.dll'].DirectInputCreateEx), 20);
+    assert.equal(argBytesOf(f.dinput.libraries['DINPUT8.dll'].DirectInput8Create), 20);
     for (const table of Object.values(f.dinput.libraries))
     {
         for (const [name, entry] of Object.entries(table))
         {
-            assert.equal(entry.argBytes % 4, 0, `${name} is not a whole number of slots`);
+            assert.equal(argBytesOf(entry) % 4, 0, `${name} is not a whole number of slots`);
         }
     }
 });

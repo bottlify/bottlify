@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createLoadperfFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 test('a counter load and unload answer success, said once with the command line', ()=>{
     /** @type {string[]} */
@@ -22,7 +23,7 @@ test('a counter load and unload answer success, said once with the command line'
     });
     assert.equal(functions.LoadPerfCounterTextStringsW.handler([0x1000, 1]), 0);
     assert.equal(functions.UnloadPerfCounterTextStringsA.handler([0x2000, 1]), 0);
-    assert.equal(functions.LoadPerfCounterTextStringsW.argBytes, 8);
+    assert.equal(argBytesOf(functions.LoadPerfCounterTextStringsW), 8);
     assert.deepEqual(divergences, ['LoadPerfCounterTextStringsW: performance counter text is '
         + 'taken and kept nowhere (lodctr aspnet_perf.ini)']);
 });

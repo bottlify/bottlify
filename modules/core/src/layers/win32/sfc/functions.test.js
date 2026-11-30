@@ -13,6 +13,7 @@ import { createVolume } from '../kernel32/vfs.js';
 import { CATALOG_STORE, SFC_ORDINALS, createSfcFunctions } from './functions.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_SERVICE_DISABLED = 1058;
@@ -60,7 +61,7 @@ test('a restore point is refused as System Restore disabled, in the status block
         const status = 0x40;
         view.setUint32(status, 0xdeadbeef, true);
         view.setUint32(status + 4, 0x11111111, true);
-        assert.equal(fns[name].argBytes, 8);
+        assert.equal(argBytesOf(fns[name]), 8);
         assert.equal(fns[name].handler([0x10, status]), 0, `${name} fails`);
         assert.equal(view.getUint32(status, true), ERROR_SERVICE_DISABLED,
             'nStatus says why: every code but ERROR_SUCCESS is a failure');
@@ -78,8 +79,8 @@ test('a catalog is installed into the catalog store, and deleted from it by name
     const { fns, put, file, contents, volume } = await machine();
     assert.equal(SFC_ORDINALS[8], 'SfpInstallCatalog');
     assert.equal(SFC_ORDINALS[9], 'SfpDeleteCatalog');
-    assert.equal(fns.SfpInstallCatalog.argBytes, 8);
-    assert.equal(fns.SfpDeleteCatalog.argBytes, 4);
+    assert.equal(argBytesOf(fns.SfpInstallCatalog), 8);
+    assert.equal(argBytesOf(fns.SfpDeleteCatalog), 4);
 
     volume.mkdir('C:\\temp');
     file('C:\\temp\\dx.cat', [0x30, 0x82, 1, 2]);

@@ -20,6 +20,8 @@
  * library builds it for no object: a greyed "&Object" item.
  */
 
+import { signed } from '../../../system/signature.js';
+
 /** OLEUI_* answers (oledlg.h). */
 const OLEUI_FALSE = 0;
 const OLEUI_CANCEL = 2;
@@ -161,37 +163,50 @@ export function createOledlgFunctions(host){
     });
 
     return {
-        OleUIAddVerbMenuA: addVerbMenu(0),
-        OleUIAddVerbMenuW: addVerbMenu(1),
+        OleUIAddVerbMenuA: signed(
+            'BOOL OleUIAddVerbMenuA(LPOLEOBJECT lpOleObj, '
+                + 'LPCSTR lpszShortType, HMENU hMenu, UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, '
+                + 'BOOL bAddConvert, UINT idConvert, HMENU *lphMenu)',
+            addVerbMenu(0)),
+        OleUIAddVerbMenuW: signed(
+            'BOOL OleUIAddVerbMenuW(LPOLEOBJECT lpOleObj, '
+                + 'LPCSTR lpszShortType, HMENU hMenu, UINT uPos, UINT uIDVerbMin, UINT uIDVerbMax, '
+                + 'BOOL bAddConvert, UINT idConvert, HMENU *lphMenu)',
+            addVerbMenu(1)),
         ...Object.fromEntries(Object.keys(STRUCTURE_SIZES).flatMap(name=>[
             [`OleUI${name}A`, dialog(name, 0)], [`OleUI${name}W`, dialog(name, 1)]])),
 
         /**
-         * BOOL OleUICanConvertOrActivateAs(REFCLSID rClsid, BOOL fIsLinkedObject, WORD wFormat)
-         *
          * Whether any server registers itself as able to read or activate this
          * class: the registry's Conversion keys hold that, and no server here
          * registers one, so FALSE.
          */
-        OleUICanConvertOrActivateAs: { argBytes: 12, handler: ()=>0 },
+        OleUICanConvertOrActivateAs: {
+            sig: 'BOOL OleUICanConvertOrActivateAs(REFCLSID rClsid, '
+                + 'BOOL fIsLinkedObject, WORD wFormat)',
+            handler: ()=>0,
+        },
 
         /**
-         * BOOL OleUIUpdateLinks(LPOLEUILINKCONTAINER lpOleUILinkCntr, HWND hwndParent,
-         *     LPSTR lpszTitle, int cLinks)
-         *
          * Updates every link while showing progress; no link is updated
          * here, which the answer FALSE says.
          */
-        OleUIUpdateLinksA: updateLinks('OleUIUpdateLinksA'),
-        OleUIUpdateLinksW: updateLinks('OleUIUpdateLinksW'),
+        OleUIUpdateLinksA: signed(
+            'BOOL OleUIUpdateLinks(LPOLEUILINKCONTAINER lpOleUILinkCntr, '
+                + 'HWND hwndParent, LPSTR lpszTitle, int cLinks)',
+            updateLinks('OleUIUpdateLinksA')),
+        OleUIUpdateLinksW: signed(
+            'BOOL OleUIUpdateLinksW(LPOLEUILINKCONTAINER lpOleUILinkCntr, '
+                + 'HWND hwndParent, LPSTR lpszTitle, int cLinks)',
+            updateLinks('OleUIUpdateLinksW')),
 
         /**
-         * int OleUIPromptUser(int nTemplate, HWND hwndParent, ...)
-         *
          * A message box from one of the library's templates: the button the
          * user pressed, IDCANCEL for a prompt nobody saw.
          */
-        OleUIPromptUserA: promptUser('OleUIPromptUserA'),
+        OleUIPromptUserA: signed(
+            'int OleUIPromptUser(int nTemplate, HWND hwndParent, ...)',
+            promptUser('OleUIPromptUserA')),
         OleUIPromptUserW: promptUser('OleUIPromptUserW'),
     };
 

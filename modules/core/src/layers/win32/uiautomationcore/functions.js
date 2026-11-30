@@ -20,6 +20,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { UIA_IDS } from './ids.js';
+import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057;
@@ -100,51 +101,53 @@ export function createUiaFunctions(host){
     /** The provider Windows hosts a window with: its handle, and nothing else known. */
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const hostDescriptor = { id: IID_RAW_ELEMENT_PROVIDER_SIMPLE, methods: [
-        /** HRESULT get_ProviderOptions(enum ProviderOptions *pRetVal) */
-        { name: 'get_ProviderOptions', argBytes: 8, invoke: (object, [out])=>{
-            void object;
-            if (!out)
-            {
-                return E_POINTER;
-            }
-            guest.set32(out, PROVIDER_OPTIONS_CLIENT_SIDE);
-            return S_OK;
-        } },
-        /** HRESULT GetPatternProvider(PATTERNID patternId, IUnknown **pRetVal): none. */
-        { name: 'GetPatternProvider', argBytes: 12, invoke: (object, [, out])=>{
-            void object;
-            if (!out)
-            {
-                return E_POINTER;
-            }
-            guest.setPtr(out, 0);
-            return S_OK;
-        } },
-        /** HRESULT GetPropertyValue(PROPERTYID propertyId, VARIANT *pRetVal) */
-        { name: 'GetPropertyValue', argBytes: 12, invoke: (object, [property, out])=>{
-            if (!out)
-            {
-                return E_POINTER;
-            }
-            const handle = (property >>> 0) === NATIVE_WINDOW_HANDLE;
-            guest.fill(out, 0, VARIANT_SIZE);
-            guest.set16(out, handle ? VT_I4 : VT_EMPTY);
-            if (handle)
-            {
-                guest.set32(out + 8, /** @type {any} */ (object).state.hwnd);
-            }
-            return S_OK;
-        } },
-        /** HRESULT get_HostRawElementProvider(IRawElementProviderSimple **pRetVal): none above. */
-        { name: 'get_HostRawElementProvider', argBytes: 8, invoke: (object, [out])=>{
-            void object;
-            if (!out)
-            {
-                return E_POINTER;
-            }
-            guest.setPtr(out, 0);
-            return S_OK;
-        } },
+        { sig: 'HRESULT get_ProviderOptions(enum ProviderOptions *pRetVal)',
+            name: 'get_ProviderOptions', invoke: (object, [out])=>{
+                void object;
+                if (!out)
+                {
+                    return E_POINTER;
+                }
+                guest.set32(out, PROVIDER_OPTIONS_CLIENT_SIDE);
+                return S_OK;
+            } },
+        /** None. */
+        { sig: 'HRESULT GetPatternProvider(PATTERNID patternId, IUnknown **pRetVal)',
+            name: 'GetPatternProvider', invoke: (object, [, out])=>{
+                void object;
+                if (!out)
+                {
+                    return E_POINTER;
+                }
+                guest.setPtr(out, 0);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetPropertyValue(PROPERTYID propertyId, VARIANT *pRetVal)',
+            name: 'GetPropertyValue', invoke: (object, [property, out])=>{
+                if (!out)
+                {
+                    return E_POINTER;
+                }
+                const handle = (property >>> 0) === NATIVE_WINDOW_HANDLE;
+                guest.fill(out, 0, VARIANT_SIZE);
+                guest.set16(out, handle ? VT_I4 : VT_EMPTY);
+                if (handle)
+                {
+                    guest.set32(out + 8, /** @type {any} */ (object).state.hwnd);
+                }
+                return S_OK;
+            } },
+        /** None above. */
+        { sig: 'HRESULT get_HostRawElementProvider(IRawElementProviderSimple **pRetVal)',
+            name: 'get_HostRawElementProvider', invoke: (object, [out])=>{
+                void object;
+                if (!out)
+                {
+                    return E_POINTER;
+                }
+                guest.setPtr(out, 0);
+                return S_OK;
+            } },
     ] };
 
     /**
@@ -162,9 +165,8 @@ export function createUiaFunctions(host){
     });
 
     return {
-        /** int UiaLookupId(enum AutomationIdentifierType type, const GUID *pGuid) */
         UiaLookupId: {
-            argBytes: 8,
+            sig: 'int UiaLookupId(enum AutomationIdentifierType type, const GUID *pGuid)',
             /** @param {number[]} args */
             handler: ([type, guid])=>{
                 if (!guid)
@@ -182,22 +184,23 @@ export function createUiaFunctions(host){
             },
         },
 
-        /** BOOL UiaClientsAreListening(void): none ever is. */
-        UiaClientsAreListening: { argBytes: 0, handler: ()=>0 },
+        /** None ever is. */
+        UiaClientsAreListening: { sig: 'BOOL UiaClientsAreListening(void)', handler: ()=>0 },
 
-        /** HRESULT UiaGetReservedMixedAttributeValue(IUnknown **punkMixedAttributeValue) */
-        UiaGetReservedMixedAttributeValue: reservedValue('mixed'),
-        /** HRESULT UiaGetReservedNotSupportedValue(IUnknown **punkNotSupportedValue) */
-        UiaGetReservedNotSupportedValue: reservedValue('notSupported'),
+        UiaGetReservedMixedAttributeValue: signed(
+            'HRESULT UiaGetReservedMixedAttributeValue(IUnknown **punkMixedAttributeValue)',
+            reservedValue('mixed')),
+        UiaGetReservedNotSupportedValue: signed(
+            'HRESULT UiaGetReservedNotSupportedValue(IUnknown **punkNotSupportedValue)',
+            reservedValue('notSupported')),
 
         /**
-         * HRESULT UiaHostProviderFromHwnd(HWND hwnd, IRawElementProviderSimple **ppProvider)
-         *
          * A provider of the window's own: its handle as NativeWindowHandle,
          * nothing else. No window is E_INVALIDARG.
          */
         UiaHostProviderFromHwnd: {
-            argBytes: 8,
+            sig: 'HRESULT UiaHostProviderFromHwnd(HWND hwnd, '
+                + 'IRawElementProviderSimple **ppProvider)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 if (!out)
@@ -221,47 +224,66 @@ export function createUiaFunctions(host){
             },
         },
 
-        /**
-         * LRESULT UiaReturnRawElementProvider(HWND hwnd, WPARAM wParam, LPARAM lParam,
-         *     IRawElementProviderSimple *el)
-         *
-         * What a window answers WM_GETOBJECT with: nothing, as no client asked.
-         */
+        /** What a window answers WM_GETOBJECT with: nothing, as no client asked. */
         UiaReturnRawElementProvider: {
-            argBytes: 16,
+            sig: 'LRESULT UiaReturnRawElementProvider(HWND hwnd, WPARAM wParam, LPARAM lParam, '
+                + 'IRawElementProviderSimple *el)',
             /** @param {number[]} args */
             handler: args=>(void args, 0),
         },
 
-        /** HRESULT UiaRaiseAutomationEvent(IRawElementProviderSimple *, EVENTID) */
-        UiaRaiseAutomationEvent: raised(8),
-        /** HRESULT UiaRaiseAutomationPropertyChangedEvent(provider, PROPERTYID, VARIANT, VARIANT) */
-        UiaRaiseAutomationPropertyChangedEvent: raised(8 + 2 * VARIANT_SIZE,
-            { structs: { 2: 4, 6: 4 } }),
-        /** HRESULT UiaRaiseStructureChangedEvent(provider, StructureChangeType, int *, int) */
-        UiaRaiseStructureChangedEvent: raised(16),
-        /** HRESULT UiaRaiseAsyncContentLoadedEvent(provider, AsyncContentLoadedState, double) */
-        UiaRaiseAsyncContentLoadedEvent: raised(16, { floats: { 2: 'f64' } }),
-        /** HRESULT UiaRaiseNotificationEvent(provider, kind, processing, BSTR, BSTR) */
-        UiaRaiseNotificationEvent: raised(20),
-        /** HRESULT UiaRaiseTextEditTextChangedEvent(provider, TextEditChangeType, SAFEARRAY *) */
-        UiaRaiseTextEditTextChangedEvent: raised(12),
-        /** HRESULT UiaRaiseChangesEvent(provider, int, UiaChangeInfo *) */
-        UiaRaiseChangesEvent: raised(12),
-        /** HRESULT UiaRaiseActiveTextPositionChangedEvent(provider, ITextRangeProvider *) */
-        UiaRaiseActiveTextPositionChangedEvent: raised(8),
+        UiaRaiseAutomationEvent: signed(
+            'HRESULT UiaRaiseAutomationEvent(IRawElementProviderSimple *, '
+                + 'EVENTID)',
+            raised(8)),
+        UiaRaiseAutomationPropertyChangedEvent: signed(
+            'HRESULT UiaRaiseAutomationPropertyChangedEvent(provider, '
+                + 'PROPERTYID, VARIANT, VARIANT)',
+            raised(8 + 2 * VARIANT_SIZE,
+                { structs: { 2: 4, 6: 4 } })),
+        UiaRaiseStructureChangedEvent: signed(
+            'HRESULT UiaRaiseStructureChangedEvent(provider, '
+                + 'StructureChangeType, int *, int)',
+            raised(16)),
+        UiaRaiseAsyncContentLoadedEvent: signed(
+            'HRESULT UiaRaiseAsyncContentLoadedEvent(provider, '
+                + 'AsyncContentLoadedState, double)',
+            raised(16, { floats: { 2: 'f64' } })),
+        UiaRaiseNotificationEvent: signed(
+            'HRESULT UiaRaiseNotificationEvent(provider, '
+                + 'kind, processing, BSTR, BSTR)',
+            raised(20)),
+        UiaRaiseTextEditTextChangedEvent: signed(
+            'HRESULT UiaRaiseTextEditTextChangedEvent(provider, '
+                + 'TextEditChangeType, SAFEARRAY *)',
+            raised(12)),
+        UiaRaiseChangesEvent: signed(
+            'HRESULT UiaRaiseChangesEvent(provider, int, '
+                + 'UiaChangeInfo *)',
+            raised(12)),
+        UiaRaiseActiveTextPositionChangedEvent: signed(
+            'HRESULT UiaRaiseActiveTextPositionChangedEvent(provider, '
+                + 'ITextRangeProvider *)',
+            raised(8)),
 
-        /** HRESULT UiaDisconnectProvider(IRawElementProviderSimple *): none is connected. */
-        UiaDisconnectProvider: raised(4),
-        /** HRESULT UiaDisconnectAllProviders(void) */
-        UiaDisconnectAllProviders: { argBytes: 0, handler: ()=>S_OK },
+        /** None is connected. */
+        UiaDisconnectProvider: signed(
+            'HRESULT UiaDisconnectProvider(IRawElementProviderSimple *)',
+            raised(4)),
+        UiaDisconnectAllProviders: {
+            sig: 'HRESULT UiaDisconnectAllProviders(void)',
+            handler: ()=>S_OK,
+        },
 
-        /** BOOL UiaHasServerSideProvider(HWND hwnd): the core keeps none. */
-        UiaHasServerSideProvider: { argBytes: 4, handler: ()=>0 },
+        /** The core keeps none. */
+        UiaHasServerSideProvider: {
+            sig: 'BOOL UiaHasServerSideProvider(HWND hwnd)',
+            handler: ()=>0,
+        },
 
-        /** BOOL UiaGetErrorDescription(BSTR *pDescription): no error has one. */
+        /** No error has one. */
         UiaGetErrorDescription: {
-            argBytes: 4,
+            sig: 'BOOL UiaGetErrorDescription(BSTR *pDescription)',
             /** @param {number[]} args */
             handler: ([out])=>{
                 if (out !== 0)

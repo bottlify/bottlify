@@ -181,14 +181,12 @@ export function createCaret(host){
 
     const table = {
         /**
-         * BOOL CreateCaret(HWND hWnd, HBITMAP hBitmap, int nWidth, int nHeight)
-         *
          * The thread's new caret, hidden, at the window's corner; the old one
          * goes. A bitmap gives the shape and its own size; (HBITMAP)1 is the
          * grey caret; a width or height of zero is the window border's.
          */
         CreateCaret: {
-            argBytes: 16,
+            sig: 'BOOL CreateCaret(HWND hWnd, HBITMAP hBitmap, int nWidth, int nHeight)',
             /** @param {number[]} args */
             handler: ([hwnd, bitmap, width, height])=>{
                 const record = host.live(hwnd);
@@ -247,9 +245,9 @@ export function createCaret(host){
             },
         },
 
-        /** BOOL DestroyCaret(void): the thread's caret, which has to exist. */
+        /** The thread's caret, which has to exist. */
         DestroyCaret: {
-            argBytes: 0,
+            sig: 'BOOL DestroyCaret(void)',
             handler: ()=>{
                 const state = mine();
                 if (!state.caret)
@@ -262,9 +260,9 @@ export function createCaret(host){
             },
         },
 
-        /** BOOL HideCaret(HWND hWnd): one more hide outstanding. */
+        /** One more hide outstanding. */
         HideCaret: {
-            argBytes: 4,
+            sig: 'BOOL HideCaret(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const state = owned(hwnd);
@@ -279,12 +277,12 @@ export function createCaret(host){
         },
 
         /**
-         * BOOL ShowCaret(HWND hWnd): one hide fewer, the caret drawn when
+         * One hide fewer, the caret drawn when
          * none is left. A caret not hidden stays as it is, and the call
          * still succeeds.
          */
         ShowCaret: {
-            argBytes: 4,
+            sig: 'BOOL ShowCaret(HWND hWnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
                 const state = owned(hwnd);
@@ -301,9 +299,9 @@ export function createCaret(host){
             },
         },
 
-        /** BOOL SetCaretPos(int X, int Y): in the owning window's client coordinates. */
+        /** In the owning window's client coordinates. */
         SetCaretPos: {
-            argBytes: 8,
+            sig: 'BOOL SetCaretPos(int X, int Y)',
             /** @param {number[]} args */
             handler: ([x, y])=>{
                 const state = mine();
@@ -327,9 +325,9 @@ export function createCaret(host){
             },
         },
 
-        /** BOOL GetCaretPos(LPPOINT lpPoint): where the thread's caret is, or last was. */
+        /** Where the thread's caret is, or last was. */
         GetCaretPos: {
-            argBytes: 4,
+            sig: 'BOOL GetCaretPos(LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([point])=>{
                 if (wholeAddress(point) === 0)

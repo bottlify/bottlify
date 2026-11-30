@@ -254,10 +254,6 @@ export function createMailslots(host){
     };
 
     /**
-     * NTSTATUS NtCreateMailslotFile(PHANDLE, ULONG DesiredAccess, POBJECT_ATTRIBUTES,
-     *   PIO_STATUS_BLOCK, ULONG CreateOptions, ULONG MailslotQuota,
-     *   ULONG MaxMessageSize, PLARGE_INTEGER ReadTimeout)
-     *
      * CreateMailslot's slot under its native name. The read timeout is an
      * interval in 100 ns units, negative as a relative one is; none waits
      * for ever.
@@ -625,20 +621,16 @@ export function createMailslots(host){
     };
 
     const functions = {
-        /**
-         * HANDLE CreateMailslotA(LPCSTR lpName, DWORD nMaxMessageSize,
-         *   DWORD lReadTimeout, LPSECURITY_ATTRIBUTES)
-         */
         CreateMailslotA: {
-            argBytes: 16,
+            sig: 'HANDLE CreateMailslotA(LPCSTR lpName, DWORD nMaxMessageSize, '
+                + 'DWORD lReadTimeout, LPSECURITY_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([name, maxSize, timeout])=>create(
                 wholeAddress(name) === 0 ? null : guest.cstr(wholeAddress(name), WHOLE_NAME),
                 maxSize, timeout),
         },
-        /** HANDLE CreateMailslotW(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES) */
         CreateMailslotW: {
-            argBytes: 16,
+            sig: 'HANDLE CreateMailslotW(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([name, maxSize, timeout])=>create(
                 wholeAddress(name) === 0 ? null : guest.wstr(wholeAddress(name),
@@ -646,14 +638,10 @@ export function createMailslots(host){
                 maxSize, timeout),
         },
 
-        /**
-         * BOOL GetMailslotInfo(HANDLE hMailslot, LPDWORD lpMaxMessageSize,
-         *   LPDWORD lpNextSize, LPDWORD lpMessageCount, LPDWORD lpReadTimeout)
-         *
-         * Each pointer may be null.
-         */
+        /** Each pointer may be null. */
         GetMailslotInfo: {
-            argBytes: 20,
+            sig: 'BOOL GetMailslotInfo(HANDLE hMailslot, LPDWORD lpMaxMessageSize, '
+                + 'LPDWORD lpNextSize, LPDWORD lpMessageCount, LPDWORD lpReadTimeout)',
             /** @param {number[]} args */
             handler: ([handle, maxSize, nextSize, count, timeout])=>{
                 const slot = /** @type {Slot | null} */ (object(handle, 'mailslot'));
@@ -671,11 +659,17 @@ export function createMailslots(host){
             },
         },
 
-        /** BOOL SetMailslotInfo(HANDLE hMailslot, DWORD lReadTimeout) */
         SetMailslotInfo: {
-            argBytes: 8,
+            sig: 'BOOL SetMailslotInfo(HANDLE hMailslot, DWORD lReadTimeout)',
             // The native call rides on a Win32 entry over the same slots.
-            natives: { NtCreateMailslotFile: { argBytes: 32, handler: ntCreateMailslotFile } },
+            natives: { NtCreateMailslotFile: {
+                sig: 'NTSTATUS NtCreateMailslotFile(PHANDLE, '
+                    + 'ULONG DesiredAccess, POBJECT_ATTRIBUTES, '
+                    + 'PIO_STATUS_BLOCK, ULONG CreateOptions, '
+                    + 'ULONG MailslotQuota, ULONG MaxMessageSize, '
+                    + 'PLARGE_INTEGER ReadTimeout)',
+                handler: ntCreateMailslotFile,
+            } },
             /** @param {number[]} args */
             handler: ([handle, timeout])=>{
                 const slot = /** @type {Slot | null} */ (object(handle, 'mailslot'));

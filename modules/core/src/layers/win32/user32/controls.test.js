@@ -439,7 +439,7 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
             register({ name: INSET_CLASS, procedure: inset });
         },
     });
-    const table = /** @type {Record<string, { argBytes: number,
+    const table = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (/** @type {unknown} */ (fns));
 
     /**

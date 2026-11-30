@@ -201,7 +201,8 @@ export function parentOf(text){
  * @template S
  * @typedef {Object} NamespaceMethod
  * @property {string} name
- * @property {number} argBytes
+ * @property {number} [argBytes]
+ * @property {string} [sig]
  * @property {'queryInterface' | 'addRef' | 'release'} [builtin]
  * @property {(object: { state: S }, args: number[]) => number} [invoke]
  */

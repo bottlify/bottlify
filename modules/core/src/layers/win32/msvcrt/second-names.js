@@ -24,6 +24,8 @@
  * claims, until it does.
  */
 
+import { argBytesOf, partsOf } from '../../../system/signature.js';
+
 /** @param {string} text */
 const names = text=>text.trim().split(/\s+/);
 
@@ -307,6 +309,36 @@ function sourceOf(name, table){
 }
 
 /**
+ * An entry with the locale a `_l` name takes after its arguments: the same signature with
+ * `_locale_t locale` one more, and the bytes a variadic's own count names one more dword.
+ *
+ * @param {Record<string, any>} entry
+ */
+function withLocale(entry){
+    const spec = { ...entry };
+    if (entry.argBytes !== undefined)
+    {
+        spec.argBytes = entry.argBytes + 4;
+    }
+    if (entry.sig !== undefined)
+    {
+        const { result, name, params } = partsOf(entry.sig);
+        // A variadic's locale is not the last of its arguments: the entry says its own.
+        if (params.trim().endsWith('...'))
+        {
+            delete spec.sig;
+            spec.argBytes ??= argBytesOf(entry) + 4;
+        }
+        else
+        {
+            spec.sig = `${result} ${name}(${/^(?:void)?$/i.test(params.trim()) ? '' : `${params}, `}`
+                + '_locale_t locale)';
+        }
+    }
+    return spec;
+}
+
+/**
  * Adds to a runtime's table each of its second names whose function the
  * table has, again until none is added: `_o__strtol_l` is the `_o_` name of
  * `_strtol_l`, itself strtol's.
@@ -327,8 +359,7 @@ export function addSecondNames(table, secondNames){
                 return true;
             }
             const entry = table[found.source];
-            table[name] = found.extra === 0 ? entry
-                : { ...entry, argBytes: entry.argBytes + found.extra };
+            table[name] = found.extra === 0 ? entry : withLocale(entry);
             added = true;
             return false;
         });

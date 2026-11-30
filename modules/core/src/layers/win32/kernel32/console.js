@@ -82,23 +82,20 @@ export function createConsoleFunctions(host){
     };
 
     const table = {
-        /** HANDLE GetStdHandle(DWORD nStdHandle) */
         GetStdHandle: {
-            argBytes: 4,
+            sig: 'HANDLE GetStdHandle(DWORD nStdHandle)',
             /** @param {number[]} args */
             handler: ([nStdHandle])=>
                 redirected.get(nStdHandle | 0) ?? standard(nStdHandle),
         },
 
         /**
-         * BOOL SetStdHandle(DWORD nStdHandle, HANDLE hHandle)
-         *
          * Records the redirection and closes nothing. Windows does not close the
          * handle being replaced either -- the caller owns both and usually keeps
          * the old one to put back.
          */
         SetStdHandle: {
-            argBytes: 8,
+            sig: 'BOOL SetStdHandle(DWORD nStdHandle, HANDLE hHandle)',
             /** @param {number[]} args */
             handler: ([which, handle])=>{
                 if (standard(which) === 0xffffffff)
@@ -110,9 +107,9 @@ export function createConsoleFunctions(host){
             },
         },
 
-        /** VOID ExitProcess(UINT uExitCode) — does not return */
+        /** Does not return */
         ExitProcess: {
-            argBytes: 4,
+            sig: 'VOID ExitProcess(UINT uExitCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
                 if (host.end)
@@ -127,13 +124,13 @@ export function createConsoleFunctions(host){
         },
 
         /**
-         * VOID FatalAppExitA(UINT uAction, LPCSTR lpMessageText) -- does not return
+         * Does not return
          *
          * The message in a box, then the end of the process as ExitProcess(0)
          * ends it: what Windows does once the box it raises is dismissed.
          */
         FatalAppExitA: {
-            argBytes: 8,
+            sig: 'VOID FatalAppExitA(UINT uAction, LPCSTR lpMessageText)',
             /** @param {number[]} args */
             handler: ([, text])=>{
                 const shown = host.messageBox?.(wholeAddress(text));

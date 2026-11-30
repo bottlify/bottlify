@@ -144,33 +144,25 @@ export function createPerfFunctions(host){
     });
 
     return {
-        /**
-         * ULONG PerfStartProvider(LPGUID ProviderGuid, PERFLIBREQUEST ControlCallback,
-         *   HANDLE *phProvider)
-         */
         PerfStartProvider: {
-            argBytes: 12,
+            sig: 'ULONG PerfStartProvider(LPGUID ProviderGuid, PERFLIBREQUEST ControlCallback, '
+                + 'HANDLE *phProvider)',
             /** @param {number[]} args */
             handler: ([guid, , out])=>startProvider(guid, out),
         },
 
-        /**
-         * ULONG PerfStartProviderEx(LPGUID ProviderGuid,
-         *   PPERF_PROVIDER_CONTEXT ProviderContext, HANDLE *Provider)
-         *
-         * The context has to say it is at least as large as it is.
-         */
+        /** The context has to say it is at least as large as it is. */
         PerfStartProviderEx: {
-            argBytes: 12,
+            sig: 'ULONG PerfStartProviderEx(LPGUID ProviderGuid, '
+                + 'PPERF_PROVIDER_CONTEXT ProviderContext, HANDLE *Provider)',
             /** @param {number[]} args */
             handler: ([guid, context, out])=>(wholeAddress(context) === 0
                 || guest.u32(context) < PROVIDER_CONTEXT_SIZE ? ERROR_INVALID_PARAMETER
                 : startProvider(guid, out)),
         },
 
-        /** ULONG PerfStopProvider(HANDLE ProviderHandle) */
         PerfStopProvider: {
-            argBytes: 4,
+            sig: 'ULONG PerfStopProvider(HANDLE ProviderHandle)',
             /** @param {number[]} args */
             handler: ([provider])=>{
                 if (!providers.delete(provider >>> 0))
@@ -183,14 +175,12 @@ export function createPerfFunctions(host){
         },
 
         /**
-         * ULONG PerfSetCounterSetInfo(HANDLE ProviderHandle,
-         *   PPERF_COUNTERSET_INFO Template, ULONG TemplateSize)
-         *
          * A set of at least one counter, its counters after it in the
          * template, registered once per provider.
          */
         PerfSetCounterSetInfo: {
-            argBytes: 12,
+            sig: 'ULONG PerfSetCounterSetInfo(HANDLE ProviderHandle, '
+                + 'PPERF_COUNTERSET_INFO Template, ULONG TemplateSize)',
             /** @param {number[]} args */
             handler: ([provider, template, size])=>{
                 const sets = providers.get(provider >>> 0);
@@ -222,15 +212,12 @@ export function createPerfFunctions(host){
         },
 
         /**
-         * PPERF_COUNTERSET_INSTANCE PerfCreateInstance(HANDLE ProviderHandle,
-         *   LPCGUID CounterSetGuid, PCWSTR Name, ULONG Id)
-         *
          * The instance's header, eight bytes per counter, then its name, the
          * whole rounded to eight. A success leaves the last error alone.
          */
         PerfCreateInstance: {
-            returns: 'pointer',
-            argBytes: 16,
+            sig: 'PPERF_COUNTERSET_INSTANCE PerfCreateInstance(HANDLE ProviderHandle, '
+                + 'LPCGUID CounterSetGuid, PCWSTR Name, ULONG Id)',
             /** @param {number[]} args */
             handler: ([provider, guid, namePointer, id])=>{
                 const sets = providers.get(provider >>> 0);
@@ -265,9 +252,9 @@ export function createPerfFunctions(host){
             },
         },
 
-        /** ULONG PerfDeleteInstance(HANDLE Provider, PPERF_COUNTERSET_INSTANCE InstanceBlock) */
         PerfDeleteInstance: {
-            argBytes: 8,
+            sig: 'ULONG PerfDeleteInstance(HANDLE Provider, '
+                + 'PPERF_COUNTERSET_INSTANCE InstanceBlock)',
             /** @param {number[]} args */
             handler: ([provider, instance])=>{
                 if (!providers.has(provider >>> 0) || !instances.delete(wholeAddress(instance)))
@@ -279,14 +266,10 @@ export function createPerfFunctions(host){
             },
         },
 
-        /**
-         * ULONG PerfSetCounterRefValue(HANDLE Provider, PPERF_COUNTERSET_INSTANCE,
-         *   ULONG CounterId, PVOID Address)
-         *
-         * Where a counter held by reference is read from.
-         */
+        /** Where a counter held by reference is read from. */
         PerfSetCounterRefValue: {
-            argBytes: 16,
+            sig: 'ULONG PerfSetCounterRefValue(HANDLE Provider, PPERF_COUNTERSET_INSTANCE, '
+                + 'ULONG CounterId, PVOID Address)',
             /** @param {number[]} args */
             handler: ([provider, instance, id, address])=>{
                 const found = counterOf(provider, instance, id);
@@ -307,9 +290,8 @@ export function createPerfFunctions(host){
         PerfSetULongCounterValue: setValue(false),
         PerfSetULongLongCounterValue: setValue(true),
 
-        /** ULONG PerfOpenQueryHandle(LPCWSTR szMachine, HANDLE *hQuery) */
         PerfOpenQueryHandle: {
-            argBytes: 8,
+            sig: 'ULONG PerfOpenQueryHandle(LPCWSTR szMachine, HANDLE *hQuery)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (wholeAddress(out) === 0)
@@ -323,9 +305,8 @@ export function createPerfFunctions(host){
             },
         },
 
-        /** ULONG PerfCloseQueryHandle(HANDLE hQuery) */
         PerfCloseQueryHandle: {
-            argBytes: 4,
+            sig: 'ULONG PerfCloseQueryHandle(HANDLE hQuery)',
             /** @param {number[]} args */
             handler: ([query])=>{
                 if (!queries.delete(query >>> 0))
@@ -338,14 +319,12 @@ export function createPerfFunctions(host){
         },
 
         /**
-         * ULONG PerfAddCounters(HANDLE hQuery, PPERF_COUNTER_IDENTIFIER pCounters,
-         *   DWORD cbCounters)
-         *
          * Each identifier, as long as it says it is, gets its status: no
          * provider here publishes any set, so every one is a GUID not found.
          */
         PerfAddCounters: {
-            argBytes: 12,
+            sig: 'ULONG PerfAddCounters(HANDLE hQuery, PPERF_COUNTER_IDENTIFIER pCounters, '
+                + 'DWORD cbCounters)',
             /** @param {number[]} args */
             handler: ([query, counters, size])=>{
                 if (!queries.has(query >>> 0) || wholeAddress(counters) === 0
@@ -368,15 +347,13 @@ export function createPerfFunctions(host){
         },
 
         /**
-         * ULONG PerfQueryCounterData(HANDLE hQuery, PPERF_DATA_HEADER pCounterBlock,
-         *   DWORD cbCounterBlock, DWORD *pcbCounterBlockActual)
-         *
          * The header alone -- no counter was found -- stamped with the
          * performance counter, the system time and its frequency, read as
          * the program reads them.
          */
         PerfQueryCounterData: {
-            argBytes: 16,
+            sig: 'ULONG PerfQueryCounterData(HANDLE hQuery, PPERF_DATA_HEADER pCounterBlock, '
+                + 'DWORD cbCounterBlock, DWORD *pcbCounterBlockActual)',
             /** @param {number[]} args */
             handler: ([query, block, size, actual])=>{
                 if (!queries.has(query >>> 0) || wholeAddress(actual) === 0)

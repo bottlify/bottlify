@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { CR, ROOT_DEVNODE, createCfgmgrFunctions } from './functions.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const make = (/** @type {Record<number, string>} */ strings = {}, /** @type {4 | 8} */ width = 4)=>{
     const memory = new Uint8Array(128).fill(0xcc);
@@ -46,7 +47,7 @@ test('a resource walk ends at its first step with "no more"', ()=>{
 
 test('each entry pops its stdcall arguments', ()=>{
     const { fns } = make();
-    const popped = Object.entries(fns).map(([name, fn])=>[name, fn.argBytes]);
+    const popped = Object.entries(fns).map(([name, fn])=>[name, argBytesOf(fn)]);
     assert.deepEqual(Object.fromEntries(popped), {
         CM_Locate_DevNodeA: 12,
         CM_Get_First_Log_Conf: 12,

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UNKNOWN_ORDINALS, createUnknownFunctions } from './unknown.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 const E_FAIL = 0x80004005 | 0;
 const E_NOINTERFACE = 0x80004002 | 0;
@@ -80,7 +81,7 @@ test('IUnknown_QueryService asks the object\'s service provider and lets it go',
     // IServiceProvider, QueryService, Release, in that order.
     const { view, fns, calls, freed, OBJECT } = machine();
     assert.equal(UNKNOWN_ORDINALS[176], 'IUnknown_QueryService');
-    assert.equal(fns.IUnknown_QueryService.argBytes, 16);
+    assert.equal(argBytesOf(fns.IUnknown_QueryService), 16);
     view.setUint32(0x800, 0xdead, true);
     assert.equal(await fns.IUnknown_QueryService.handler([OBJECT, 0x700, 0x710, 0x800]), 0);
     assert.equal(view.getUint32(0x800, true), 0x5150);

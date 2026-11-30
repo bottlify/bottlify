@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createConsoleIoFunctions } from './consoleio.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 function setup(){
     const bytes = new Uint8Array(0x1000);
@@ -105,7 +106,7 @@ test('the input queue is no console\'s to count or flush', ()=>{
     bytes.set([7, 0, 0, 0], 0x100);
     assert.equal(fns.GetNumberOfConsoleInputEvents.handler([1, 0x100]), 0);
     assert.equal(errors.at(-1), 6);
-    assert.equal(fns.FlushConsoleInputBuffer.argBytes, 4);
+    assert.equal(argBytesOf(fns.FlushConsoleInputBuffer), 4);
     assert.equal(fns.FlushConsoleInputBuffer.handler([1]), 0);
     assert.equal(errors.at(-1), 6);
 });
@@ -125,21 +126,21 @@ test('no console is made, none is a screen buffer, and the one page is the one t
     assert.equal(fns.GetConsoleScreenBufferInfo.handler(), 0);
     assert.equal(errors.at(-1), 6);
     assert.equal(fns.SetConsoleCursorPosition.handler(), 0);
-    assert.equal(fns.SetConsoleCursorPosition.argBytes, 8, 'a handle and a COORD by value');
+    assert.equal(argBytesOf(fns.SetConsoleCursorPosition), 8, 'a handle and a COORD by value');
     assert.equal(fns.SetConsoleCP.handler([0]), 0);
     assert.equal(fns.SetConsoleOutputCP.handler([0]), 0);
     assert.deepEqual(errors.slice(-2), [87, 87]);
     assert.equal(fns.SetConsoleCP.handler([1252]), 1);
     assert.equal(fns.SetConsoleOutputCP.handler([1252]), 1);
-    assert.deepEqual([fns.SetConsoleCP.argBytes, fns.GetConsoleScreenBufferInfo.argBytes,
-        fns.AllocConsole.argBytes], [4, 8, 0]);
+    assert.deepEqual([argBytesOf(fns.SetConsoleCP), argBytesOf(fns.GetConsoleScreenBufferInfo),
+        argBytesOf(fns.AllocConsole)], [4, 8, 0]);
 });
 
 test('no console is attached, because no process has one', ()=>{
     const { fns, errors } = setup();
     assert.equal(fns.AttachConsole.handler(), 0);
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
-    assert.equal(fns.AttachConsole.argBytes, 4);
+    assert.equal(argBytesOf(fns.AttachConsole), 4);
 });
 
 test('the screen buffer\'s calls and writing input are refused as for a handle that is no console',
@@ -166,7 +167,7 @@ test('the screen buffer\'s calls and writing input are refused as for a handle t
         ];
         for (const [name, argBytes] of cases)
         {
-            assert.equal(fns[name].argBytes, argBytes, name);
+            assert.equal(argBytesOf(fns[name]), argBytes, name);
             assert.equal(fns[name].handler([7, 0x100, 1, 0, 0x200]), 0, name);
             assert.equal(errors.at(-1), 6, `${name}: ERROR_INVALID_HANDLE`);
             withSay[name].handler([]);
@@ -182,8 +183,8 @@ test('a console title is a console\'s, and there is none to have one', ()=>{
     assert.equal(fns.GetConsoleTitleA.handler(), 0, 'no characters copied');
     assert.equal(fns.GetConsoleTitleW.handler(), 0);
     assert.deepEqual(errors, [6, 6, 6, 6], 'ERROR_INVALID_HANDLE, as GetConsoleMode answers');
-    assert.equal(fns.SetConsoleTitleA.argBytes, 4);
-    assert.equal(fns.GetConsoleTitleA.argBytes, 8);
+    assert.equal(argBytesOf(fns.SetConsoleTitleA), 4);
+    assert.equal(argBytesOf(fns.GetConsoleTitleA), 8);
 });
 
 test('no console: no group to signal and no display mode', ()=>{
@@ -191,6 +192,6 @@ test('no console: no group to signal and no display mode', ()=>{
     assert.equal(fns.GenerateConsoleCtrlEvent.handler(), 0);
     assert.equal(fns.GetConsoleDisplayMode.handler(), 0);
     assert.deepEqual(errors, [6, 6]);
-    assert.equal(fns.GenerateConsoleCtrlEvent.argBytes, 8);
-    assert.equal(fns.GetConsoleDisplayMode.argBytes, 4);
+    assert.equal(argBytesOf(fns.GenerateConsoleCtrlEvent), 8);
+    assert.equal(argBytesOf(fns.GetConsoleDisplayMode), 4);
 });

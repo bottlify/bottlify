@@ -29,6 +29,7 @@ import { createRc4 } from '../crypto/rc4.js';
 import { createProviderRegistry } from './providers.js';
 import { bigIntToBe, bigIntToLe, beToBigInt, leToBigInt, modPow } from '../crypto/rsa.js';
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /** @typedef {import('../crypto/digest.js').Digest} Digest */
 /** @typedef {import('../crypto/rc4.js').StreamCipher} StreamCipher */
@@ -524,9 +525,6 @@ export function createCryptoFunctions(host){
     };
 
     /**
-     * BOOL CryptAcquireContextA/W(PHCRYPTPROV phProv, LPCSTR pszContainer,
-     *   LPCSTR pszProvider, DWORD dwProvType, DWORD dwFlags)
-     *
      * The installer dance: acquire, and on NTE_BAD_KEYSET acquire again with
      * CRYPT_NEWKEYSET. Both answers have to be right, so an unknown container
      * fails without the flag and is created with it.
@@ -687,7 +685,8 @@ export function createCryptoFunctions(host){
 
     return {
         CryptAcquireContextA: {
-            argBytes: 20,
+            sig: 'BOOL CryptAcquireContextA(PHCRYPTPROV phProv, LPCSTR pszContainer, '
+                + 'LPCSTR pszProvider, DWORD dwProvType, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([out, container, provider, provType, flags])=>
                 acquire(guest.optionalText(container, false, 512),
@@ -695,7 +694,8 @@ export function createCryptoFunctions(host){
         },
 
         CryptAcquireContextW: {
-            argBytes: 20,
+            sig: 'BOOL CryptAcquireContextW(PHCRYPTPROV phProv, LPCSTR pszContainer, '
+                + 'LPCSTR pszProvider, DWORD dwProvType, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([out, container, provider, provType, flags])=>
                 acquire(guest.optionalText(container, true, 512 * 2),
@@ -703,14 +703,12 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptReleaseContext(HCRYPTPROV hProv, DWORD dwFlags)
-         *
          * One reference let go; the last takes the provider's hashes and keys
          * with it. Flags are refused -- after the reference is let go, as
          * Windows does.
          */
         CryptReleaseContext: {
-            argBytes: 8,
+            sig: 'BOOL CryptReleaseContext(HCRYPTPROV hProv, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([handle, flags])=>{
                 const prov = asProvider(handle);
@@ -732,9 +730,8 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /** BOOL CryptContextAddRef(HCRYPTPROV hProv, DWORD *pdwReserved, DWORD dwFlags) */
         CryptContextAddRef: {
-            argBytes: 12,
+            sig: 'BOOL CryptContextAddRef(HCRYPTPROV hProv, DWORD *pdwReserved, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([handle, reserved, flags])=>{
                 const prov = asProvider(handle);
@@ -754,16 +751,14 @@ export function createCryptoFunctions(host){
         ...registry?.functions ?? {},
 
         /**
-         * BOOL CryptGetProvParam(HCRYPTPROV hProv, DWORD dwParam, BYTE *pbData,
-         *   DWORD *pdwDataLen, DWORD dwFlags)
-         *
          * The provider's name, type, version and implementation, its
          * container's name, the algorithms one by one (CRYPT_FIRST starts
          * over), and the container's descriptor -- which a size query answers
          * TRUE with ERROR_INSUFFICIENT_BUFFER set, as Windows' does.
          */
         CryptGetProvParam: {
-            argBytes: 20,
+            sig: 'BOOL CryptGetProvParam(HCRYPTPROV hProv, DWORD dwParam, BYTE *pbData, '
+                + 'DWORD *pdwDataLen, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([provHandle, param, buffer, size, flags])=>{
                 const prov = asProvider(provHandle);
@@ -869,15 +864,13 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptSetProvParam(HCRYPTPROV hProv, DWORD dwParam, const BYTE *pbData,
-         *   DWORD dwFlags)
-         *
          * The container's descriptor is taken -- nobody else shares the
          * container to be kept out -- and anything else is not a parameter
          * that can be set.
          */
         CryptSetProvParam: {
-            argBytes: 16,
+            sig: 'BOOL CryptSetProvParam(HCRYPTPROV hProv, DWORD dwParam, const BYTE *pbData, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([provHandle, param, data])=>{
                 if (!asProvider(provHandle))
@@ -893,15 +886,13 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptGetKeyParam(HCRYPTKEY hKey, DWORD dwParam, BYTE *pbData,
-         *   DWORD *pdwDataLen, DWORD dwFlags)
-         *
          * A key's algorithm, length in bits, block length (none for a stream
          * cipher), permissions -- export among them only for an exportable
          * key -- salt, and the mode, padding and IV a block cipher would use.
          */
         CryptGetKeyParam: {
-            argBytes: 20,
+            sig: 'BOOL CryptGetKeyParam(HCRYPTKEY hKey, DWORD dwParam, BYTE *pbData, '
+                + 'DWORD *pdwDataLen, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([keyHandle, param, buffer, size, flags])=>{
                 const key = asKey(keyHandle);
@@ -944,14 +935,12 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptSetKeyParam(HCRYPTKEY hKey, DWORD dwParam, const BYTE *pbData,
-         *   DWORD dwFlags)
-         *
          * The salt and the permissions are a key's own; a stream cipher has no
          * mode, padding or IV to set.
          */
         CryptSetKeyParam: {
-            argBytes: 16,
+            sig: 'BOOL CryptSetKeyParam(HCRYPTKEY hKey, DWORD dwParam, const BYTE *pbData, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([keyHandle, param, data, flags])=>{
                 const key = asKey(keyHandle);
@@ -985,14 +974,10 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptDuplicateKey(HCRYPTKEY hKey, DWORD *pdwReserved, DWORD dwFlags,
-         *   HCRYPTKEY *phKey)
-         *
-         * A second key of the same material, its own cipher state from here on.
-         */
+        /** A second key of the same material, its own cipher state from here on. */
         CryptDuplicateKey: {
-            argBytes: 16,
+            sig: 'BOOL CryptDuplicateKey(HCRYPTKEY hKey, DWORD *pdwReserved, DWORD dwFlags, '
+                + 'HCRYPTKEY *phKey)',
             /** @param {number[]} args */
             handler: ([keyHandle, reserved, flags, out])=>{
                 const key = asKey(keyHandle);
@@ -1017,13 +1002,9 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptHashSessionKey(HCRYPTHASH hHash, HCRYPTKEY hKey, DWORD dwFlags)
-         *
-         * The session key's material hashed in, as CryptHashData would hash it.
-         */
+        /** The session key's material hashed in, as CryptHashData would hash it. */
         CryptHashSessionKey: {
-            argBytes: 12,
+            sig: 'BOOL CryptHashSessionKey(HCRYPTHASH hHash, HCRYPTKEY hKey, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hashHandle, keyHandle, flags])=>{
                 const hash = asHash(hashHandle);
@@ -1056,14 +1037,12 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptCreateHash(HCRYPTPROV hProv, ALG_ID Algid, HCRYPTKEY hKey,
-         *   DWORD dwFlags, HCRYPTHASH *phHash)
-         *
          * A keyed hash (hKey non-zero, an HMAC) is not built here; a plain
          * digest is, which is what an installer hashes its media with.
          */
         CryptCreateHash: {
-            argBytes: 20,
+            sig: 'BOOL CryptCreateHash(HCRYPTPROV hProv, ALG_ID Algid, HCRYPTKEY hKey, '
+                + 'DWORD dwFlags, HCRYPTHASH *phHash)',
             /** @param {number[]} args */
             handler: ([provHandle, algid, key, , out])=>{
                 const prov = asProvider(provHandle);
@@ -1093,9 +1072,8 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /** BOOL CryptHashData(HCRYPTHASH hHash, const BYTE *pbData, DWORD len, DWORD flags) */
         CryptHashData: {
-            argBytes: 16,
+            sig: 'BOOL CryptHashData(HCRYPTHASH hHash, const BYTE *pbData, DWORD len, DWORD flags)',
             /** @param {number[]} args */
             handler: ([hashHandle, data, length, flags])=>{
                 const hash = asHash(hashHandle);
@@ -1120,12 +1098,9 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptGetHashParam(HCRYPTHASH hHash, DWORD dwParam, BYTE *pbData,
-         *   DWORD *pdwDataLen, DWORD dwFlags)
-         */
         CryptGetHashParam: {
-            argBytes: 20,
+            sig: 'BOOL CryptGetHashParam(HCRYPTHASH hHash, DWORD dwParam, BYTE *pbData, '
+                + 'DWORD *pdwDataLen, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hashHandle, param, data, sizePointer, flags])=>{
                 const hash = asHash(hashHandle);
@@ -1159,14 +1134,12 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptSetHashParam(HCRYPTHASH hHash, DWORD dwParam,
-         *   const BYTE *pbData, DWORD dwFlags)
-         *
          * Only HP_HASHVAL is meaningful: it loads a hash value computed
          * elsewhere, which finalises the hash exactly as reading one does.
          */
         CryptSetHashParam: {
-            argBytes: 16,
+            sig: 'BOOL CryptSetHashParam(HCRYPTHASH hHash, DWORD dwParam, const BYTE *pbData, '
+                + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([hashHandle, param, data, flags])=>{
                 const hash = asHash(hashHandle);
@@ -1191,9 +1164,8 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /** BOOL CryptDestroyHash(HCRYPTHASH hHash) */
         CryptDestroyHash: {
-            argBytes: 4,
+            sig: 'BOOL CryptDestroyHash(HCRYPTHASH hHash)',
             /** @param {number[]} args */
             handler: ([hashHandle])=>{
                 const hash = asHash(hashHandle);
@@ -1207,12 +1179,9 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptDuplicateHash(HCRYPTHASH hHash, DWORD *pdwReserved,
-         *   DWORD dwFlags, HCRYPTHASH *phHash)
-         */
         CryptDuplicateHash: {
-            argBytes: 16,
+            sig: 'BOOL CryptDuplicateHash(HCRYPTHASH hHash, DWORD *pdwReserved, DWORD dwFlags, '
+                + 'HCRYPTHASH *phHash)',
             /** @param {number[]} args */
             handler: ([hashHandle, , flags, out])=>{
                 const hash = asHash(hashHandle);
@@ -1232,12 +1201,9 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptDeriveKey(HCRYPTPROV hProv, ALG_ID Algid, HCRYPTHASH hBaseData,
-         *   DWORD dwFlags, HCRYPTKEY *phKey)
-         */
         CryptDeriveKey: {
-            argBytes: 20,
+            sig: 'BOOL CryptDeriveKey(HCRYPTPROV hProv, ALG_ID Algid, HCRYPTHASH hBaseData, '
+                + 'DWORD dwFlags, HCRYPTKEY *phKey)',
             /** @param {number[]} args */
             handler: ([provHandle, algid, hashHandle, flags, out])=>{
                 const prov = asProvider(provHandle);
@@ -1274,15 +1240,13 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptGenKey(HCRYPTPROV hProv, ALG_ID Algid, DWORD dwFlags,
-         *   HCRYPTKEY *phKey)
-         *
          * A random session key. An RSA key pair is not generated: there is no
          * prime search here, and an installer verifies with a public key it
          * carries rather than making one, so the gap is reported, not faked.
          */
         CryptGenKey: {
-            argBytes: 16,
+            sig: 'BOOL CryptGenKey(HCRYPTPROV hProv, ALG_ID Algid, DWORD dwFlags, '
+                + 'HCRYPTKEY *phKey)',
             /** @param {number[]} args */
             handler: ([provHandle, algid, flags, out])=>{
                 const prov = asProvider(provHandle);
@@ -1318,14 +1282,12 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptGetUserKey(HCRYPTPROV hProv, DWORD dwKeySpec, HCRYPTKEY *phUserKey)
-         *
          * The container's key pair of that kind. No container here holds one
          * -- no pair is ever generated (CryptGenKey) -- so it is NTE_NO_KEY,
          * as a fresh container answers on Windows.
          */
         CryptGetUserKey: {
-            argBytes: 12,
+            sig: 'BOOL CryptGetUserKey(HCRYPTPROV hProv, DWORD dwKeySpec, HCRYPTKEY *phUserKey)',
             /** @param {number[]} args */
             handler: ([provHandle, spec, out])=>{
                 if (!asProvider(provHandle))
@@ -1344,9 +1306,8 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /** BOOL CryptDestroyKey(HCRYPTKEY hKey) */
         CryptDestroyKey: {
-            argBytes: 4,
+            sig: 'BOOL CryptDestroyKey(HCRYPTKEY hKey)',
             /** @param {number[]} args */
             handler: ([keyHandle])=>{
                 const key = asKey(keyHandle);
@@ -1361,15 +1322,13 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptEncrypt(HCRYPTKEY hKey, HCRYPTHASH hHash, BOOL Final,
-         *   DWORD dwFlags, BYTE *pbData, DWORD *pdwDataLen, DWORD dwBufLen)
-         *
          * RC4 is a stream cipher, so the output is the length of the input and
          * a final call adds nothing; it resets the keystream so the key can be
          * reused, which is what Windows does.
          */
         CryptEncrypt: {
-            argBytes: 28,
+            sig: 'BOOL CryptEncrypt(HCRYPTKEY hKey, HCRYPTHASH hHash, BOOL Final, DWORD dwFlags, '
+                + 'BYTE *pbData, DWORD *pdwDataLen, DWORD dwBufLen)',
             /** @param {number[]} args */
             handler: ([keyHandle, hashHandle, final, , data, sizePointer, bufLen])=>{
                 const key = asKey(keyHandle);
@@ -1422,12 +1381,9 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptDecrypt(HCRYPTKEY hKey, HCRYPTHASH hHash, BOOL Final,
-         *   DWORD dwFlags, BYTE *pbData, DWORD *pdwDataLen)
-         */
         CryptDecrypt: {
-            argBytes: 24,
+            sig: 'BOOL CryptDecrypt(HCRYPTKEY hKey, HCRYPTHASH hHash, BOOL Final, DWORD dwFlags, '
+                + 'BYTE *pbData, DWORD *pdwDataLen)',
             /** @param {number[]} args */
             handler: ([keyHandle, hashHandle, final, , data, sizePointer])=>{
                 const key = asKey(keyHandle);
@@ -1480,13 +1436,11 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOLEAN SystemFunction036(PVOID RandomBuffer, ULONG RandomBufferLength)
-         *
          * RtlGenRandom, the generator under CryptGenRandom, which a C runtime's
          * rand_s looks up by this name: the buffer filled from the same source.
          */
         SystemFunction036: {
-            argBytes: 8,
+            sig: 'BOOLEAN SystemFunction036(PVOID RandomBuffer, ULONG RandomBufferLength)',
             /** @param {number[]} args */
             handler: ([buffer, length])=>{
                 const len = length >>> 0;
@@ -1508,9 +1462,8 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /** BOOL CryptGenRandom(HCRYPTPROV hProv, DWORD dwLen, BYTE *pbBuffer) */
         CryptGenRandom: {
-            argBytes: 12,
+            sig: 'BOOL CryptGenRandom(HCRYPTPROV hProv, DWORD dwLen, BYTE *pbBuffer)',
             /** @param {number[]} args */
             handler: ([provHandle, length, buffer])=>{
                 if (!asProvider(provHandle))
@@ -1530,16 +1483,14 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptImportKey(HCRYPTPROV hProv, const BYTE *pbData, DWORD dwDataLen,
-         *   HCRYPTKEY hPubKey, DWORD dwFlags, HCRYPTKEY *phKey)
-         *
          * A public-key blob is parsed and stored for a later verification; a
          * plaintext session-key blob is loaded as a key. A simple blob was
          * wrapped for a private key this provider does not hold, so it fails
          * the way an unwrappable key does rather than pretending to load it.
          */
         CryptImportKey: {
-            argBytes: 24,
+            sig: 'BOOL CryptImportKey(HCRYPTPROV hProv, const BYTE *pbData, DWORD dwDataLen, '
+                + 'HCRYPTKEY hPubKey, DWORD dwFlags, HCRYPTKEY *phKey)',
             /** @param {number[]} args */
             handler: ([provHandle, data, dataLen, , flags, out])=>{
                 const prov = asProvider(provHandle);
@@ -1664,14 +1615,12 @@ export function createCryptoFunctions(host){
         },
 
         /**
-         * BOOL CryptExportKey(hKey, hExpKey, dwBlobType, dwFlags, pbData, pdwDataLen)
-         *
          * A public key exports as its blob; a session key exports in the clear
          * when it is exportable, or wrapped as a simple blob under a public key
          * this provider holds.
          */
         CryptExportKey: {
-            argBytes: 24,
+            sig: 'BOOL CryptExportKey(hKey, hExpKey, dwBlobType, dwFlags, pbData, pdwDataLen)',
             /** @param {number[]} args */
             handler: ([keyHandle, expKeyHandle, blobType, , data, sizePointer])=>{
                 const key = asKey(keyHandle);
@@ -1753,33 +1702,29 @@ export function createCryptoFunctions(host){
             },
         },
 
-        /**
-         * BOOL CryptSignHashA(hHash, dwKeySpec, sDescription, dwFlags,
-         *   pbSignature, pdwSigLen)
-         */
-        CryptSignHashA: signHash('CryptSignHashA'),
+        CryptSignHashA: signed(
+            'BOOL CryptSignHashA(HCRYPTHASH hHash, DWORD dwKeySpec, LPCSTR szDescription, '
+                + 'DWORD dwFlags, BYTE *pbSignature, DWORD *pdwSigLen)',
+            signHash('CryptSignHashA')),
 
         /**
-         * BOOL CryptSignHashW(hHash, dwKeySpec, LPCWSTR szDescription, dwFlags,
-         *   pbSignature, pdwSigLen)
-         *
          * The A form's answer: the description, the only text, is ignored by
          * every provider since NT 4 and read by neither.
          */
-        CryptSignHashW: signHash('CryptSignHashW'),
+        CryptSignHashW: signed(
+            'BOOL CryptSignHashW(HCRYPTHASH hHash, DWORD dwKeySpec, '
+                + 'LPCWSTR szDescription, DWORD dwFlags, BYTE *pbSignature, DWORD *pdwSigLen)',
+            signHash('CryptSignHashW')),
 
-        /**
-         * BOOL CryptVerifySignatureA(hHash, pbSignature, dwSigLen, hPubKey,
-         *   sDescription, dwFlags)
-         */
-        CryptVerifySignatureA: verifySignature,
+        CryptVerifySignatureA: signed(
+            'BOOL CryptVerifySignatureA(HCRYPTHASH hHash, const BYTE *pbSignature, '
+                + 'DWORD dwSigLen, HCRYPTKEY hPubKey, LPCSTR szDescription, DWORD dwFlags)',
+            verifySignature),
 
-        /**
-         * BOOL CryptVerifySignatureW(hHash, pbSignature, dwSigLen, hPubKey,
-         *   LPCWSTR szDescription, dwFlags)
-         *
-         * The same verification: the description is not read.
-         */
-        CryptVerifySignatureW: verifySignature,
+        /** The same verification: the description is not read. */
+        CryptVerifySignatureW: signed(
+            'BOOL CryptVerifySignatureW(HCRYPTHASH hHash, const BYTE *pbSignature, '
+                + 'DWORD dwSigLen, HCRYPTKEY hPubKey, LPCWSTR szDescription, DWORD dwFlags)',
+            verifySignature),
     };
 }

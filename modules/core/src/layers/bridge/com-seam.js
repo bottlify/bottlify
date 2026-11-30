@@ -46,9 +46,11 @@ export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
 /** The head of every COM vtable, in the only order it is ever in. */
 export const IUNKNOWN_METHODS = Object.freeze([
-    Object.freeze({ name: 'QueryInterface', argBytes: 12, builtin: 'queryInterface' }),
-    Object.freeze({ name: 'AddRef', argBytes: 4, builtin: 'addRef' }),
-    Object.freeze({ name: 'Release', argBytes: 4, builtin: 'release' }),
+    Object.freeze({ name: 'QueryInterface', sig: 'HRESULT QueryInterface(REFIID riid, void '
+        + '**ppvObject)',
+    builtin: 'queryInterface' }),
+    Object.freeze({ name: 'AddRef', sig: 'ULONG AddRef(void)', builtin: 'addRef' }),
+    Object.freeze({ name: 'Release', sig: 'ULONG Release(void)', builtin: 'release' }),
 ]);
 
 /**
@@ -67,7 +69,8 @@ const IUNKNOWN_IN_HOST = Object.freeze(IUNKNOWN_METHODS.map(method=>(
 /**
  * @typedef {Object} ComMethodDescription
  * @property {string} name
- * @property {number} argBytes  Counting the interface pointer.
+ * @property {number} [argBytes]  Counting the interface pointer.
+ * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
  * @property {(target: any, args: number[]) => any} [invoke]
  *           `target` is whatever the table's methods run on: the published
  *           object itself (`methodTable`), or the library's object behind an

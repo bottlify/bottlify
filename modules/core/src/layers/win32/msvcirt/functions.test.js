@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createIostreamFunctions } from './functions.js';
 import { formatToString } from '../msvcrt/format.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 /**
  * A flat memory, a bump heap, an export address per name, and guest methods
@@ -207,11 +208,12 @@ test('an ifstream reads a file through its filebuf', ()=>{
 
 test('each virtual method pops what its caller pushed', ()=>{
     const { table } = harness();
-    assert.equal(table['?seekoff@strstreambuf@@UAEJJW4seek_dir@ios@@H@Z'].argBytes, 16);
-    assert.equal(table['?underflow@strstreambuf@@UAEHXZ'].argBytes, 4);
-    assert.equal(table['?xsputn@streambuf@@UAEHPBDH@Z'].argBytes, 12);
-    assert.equal(table['??_Eistrstream@@UAEPAXI@Z'].argBytes, 8);
-    assert.equal(table['??0istrstream@@QAE@PADH@Z'].argBytes, 16, 'buffer, length, most derived');
+    assert.equal(argBytesOf(table['?seekoff@strstreambuf@@UAEJJW4seek_dir@ios@@H@Z']), 16);
+    assert.equal(argBytesOf(table['?underflow@strstreambuf@@UAEHXZ']), 4);
+    assert.equal(argBytesOf(table['?xsputn@streambuf@@UAEHPBDH@Z']), 12);
+    assert.equal(argBytesOf(table['??_Eistrstream@@UAEPAXI@Z']), 8);
+    assert.equal(argBytesOf(table['??0istrstream@@QAE@PADH@Z']), 16,
+        'buffer, length, most derived');
     assert.equal(table._mtlock.convention, 'cdecl');
 });
 

@@ -49,7 +49,7 @@ const MAX_COMMAND_LINE = 32768;
 
 /**
  * @param {ProgramsHost} host
- * @returns {Record<string, { argBytes: number, handler: () => Promise<number> }>}
+ * @returns {Record<string, { argBytes?: number, sig?: string, handler: () => Promise<number> }>}
  */
 export function createProgramFunctions(host){
     const { guest } = host;
