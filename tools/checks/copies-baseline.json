@@ -2,8 +2,7 @@
  "about": "Copies of the kinds the copy inventory counted, in core today (check-copies.mjs). Only shrinks: take a copy out (a view in place of a read, a buffer handed rather than duplicated), then --write.",
  "files": {
   "app.js": {
-   "read handed": 2,
-   "read kept": 1
+   "read handed": 2
   },
   "layers/audio/asi/provider.js": {
    "read handed": 1
