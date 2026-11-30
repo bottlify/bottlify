@@ -108,8 +108,8 @@
   "core/src/host/remote.js": {
    "postMessage": {
     "count": 4,
-    "repeating": 1,
-    "reason": "per keeper request (a page's read of the log: on demand); once each: the page's requests and a paste longer than a ring record, in order with the ring, and the log block attached - input and visibility go on the inbound ring"
+    "repeating": 2,
+    "reason": "per message sent to the worker, per keeper request; attach once"
    }
   },
   "core/src/host/serve.js": {

@@ -58,10 +58,10 @@
  */
 
 /*
- * `inbound` is the channel from the page (`inbound.js`): a ring in shared
- * memory, rung on the `signal` word, that input and visibility are written
- * into instead of posted. The engine reads it as the word moves, on its event
- * loop, and with `concurrency` between turns too, sleeping on the word when idle.
+ * `inbound` is the channel from the page with `concurrency` (`inbound.js`): a
+ * ring in shared memory, rung on the `signal` word, that input, visibility
+ * and the requests handing nothing over are written into instead of posted.
+ * The engine reads it between turns, and sleeps on the word when idle.
  */
 
 /*

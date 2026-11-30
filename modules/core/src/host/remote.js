@@ -138,12 +138,14 @@ export async function createRemoteApp(wiring){
     const signal = new Int32Array(new SharedArrayBuffer(8));
     /** What crossed the port, by kind: the cost of the page's own tooling, counted. */
     const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0 };
-    // Input and visibility written into a ring rung on the signal word, which
-    // the engine reads between turns or as the word moves: a message per
-    // event was a clone and a task in the engine's queue each.
-    const inbound = createRingMemory(INBOUND_BYTES, { buffer: /** @type {SharedArrayBuffer} */ (
-        signal.buffer), index: 0 });
-    const inboundWriter = createInboundWriter(inbound);
+    // With concurrency, the channel processes side by side are fed through:
+    // input and visibility written into a ring rung on the signal word, which
+    // the engine reads between turns.
+    const inbound = (options.concurrency ?? 1) > 1
+        ? createRingMemory(INBOUND_BYTES, { buffer: /** @type {SharedArrayBuffer} */ (
+            signal.buffer), index: 0 })
+        : null;
+    const inboundWriter = inbound ? createInboundWriter(inbound) : null;
     /** @param {any} message @param {any[]} [handOver] */
     const send = (message, handOver)=>{
         traffic[/** @type {keyof typeof traffic} */ (message.type)]++;
@@ -151,7 +153,14 @@ export async function createRemoteApp(wiring){
             Atomics.add(signal, 0, 1);
             worker.postMessage(message, handOver);
         };
-        inboundWriter.send(message, post);
+        if (inboundWriter)
+        {
+            inboundWriter.send(message, post);
+        }
+        else
+        {
+            post();
+        }
     };
     /**
      * Subscribed before the start, for what the engine tells while it starts
@@ -331,7 +340,7 @@ export async function createRemoteApp(wiring){
     const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
     /** @type {import('./messages.js').Started} */
     const started = await request('start',
-        [{ ...options, signal: signal.buffer, inbound },
+        [{ ...options, signal: signal.buffer, inbound: inbound ?? undefined },
             offscreen],
         [...transfer, ...(offscreen && offscreen !== canvas ? [offscreen] : [])]);
 

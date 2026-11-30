@@ -439,8 +439,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             return;
         }
         const look = ()=>{
-            // The engine's port closed, or the ring: a program after it reads its own.
-            if (closed || reader.closed())
+            if (closed)
             {
                 return;
             }
@@ -659,8 +658,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 }
             }
             const soundOptions = rest.audio ?? {};
-            /** Whether the engine paces on the ring (`concurrency` above 1) or on the page's. */
-            const ringPaced = Boolean(inbound) && (rest.concurrency ?? 1) > 1;
             /**
              * With concurrency, ring pacing where the page wrote a ring;
              * otherwise the page's pacing, with the signal word in both: a
@@ -670,21 +667,12 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
              * @param {import('@bottlify/cellar').RingMemory | undefined} ring
              */
             const pacingFor = ring=>{
-                // The ring is read wherever the page wrote one: as its bell rings,
-                // on the event loop, which page pacing yields to as the bell moves
-                // the signal word, and between turns where it paces.
                 if (ring)
                 {
-                    // The ring of the program before, if this worker ran one: its watch ends.
-                    inboundReader?.close();
                     inboundReader = createInboundReader(ring, receive);
                     watchInbound(inboundReader);
-                }
-                if (ring && ringPaced)
-                {
-                    return ringPacing({ inbound: /** @type {NonNullable<typeof inboundReader>} */ (
-                        inboundReader), macrotask: breathe, now: clock,
-                    intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted });
+                    return ringPacing({ inbound: inboundReader, macrotask: breathe, now: clock,
+                        intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted });
                 }
                 return pagePacing({ macrotask: breathe, hidden: ()=>hidden, now: clock, signalled,
                     yieldMs: threaded ? WORKER_YIELD_MS : undefined });
@@ -692,7 +680,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             // What the translation worker raises and rings after each batch it
             // posts, where the engine is fed through the ring: the batch is
             // taken at the next turn rather than at the next timed yield.
-            const posted = ringPaced ? { buffer: new SharedArrayBuffer(4), index: 0 } : null;
+            const posted = inbound ? { buffer: new SharedArrayBuffer(4), index: 0 } : null;
             const pacing = pacingFor(inbound);
             const doorbell = posted && inboundReader
                 ? { posted, bell: inboundReader.bell.memory } : null;
