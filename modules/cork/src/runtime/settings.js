@@ -99,7 +99,7 @@ export const SETTINGS = {
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module untouched this
     // long is let go to the store (`evictCold`).
-    coldMs: { kind: 'host', value: 60_000,
+    coldMs: { kind: 'host', value: 10_000,
         doc: 'Milliseconds without the engine touching a module before it is let go to the'
             + ' store, brought back from it if asked for again (0: never).' },
     // A module the bound has no room for lets those gone longest without running

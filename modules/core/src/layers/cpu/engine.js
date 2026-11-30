@@ -352,7 +352,7 @@ export function engineContractProblem(engineModule, url){
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
  * @property {number} [coldMs]  Milliseconds without the engine touching a module before it is
- *     let go and brought back from the store when asked for (0: never). Default 60000. A module
+ *     let go and brought back from the store when asked for (0: never). Default 10000. A module
  *     whose mark is half that old is parked first (off the entry hash, its instance kept) and
  *     taken back at its first touch; its diagnostics count both (`parkedModules`, `unparked`).
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,

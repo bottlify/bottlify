@@ -71,8 +71,8 @@ export const CACHE_CALLS = Object.freeze({ words: 256, slots: 8 });
  */
 const SAVE_MS = 2000;
 
-/** A body idle so long goes: the reads kept before were let go after as long. */
-const IDLE_MS = 30_000;
+/** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
+const IDLE_MS = 10_000;
 
 /** How often the keeper looks for idle bodies and empty segments. */
 const SWEEP_MS = 1000;
