@@ -1397,6 +1397,20 @@ test('a draw whose declaration reads nothing from stream zero needs no buffer th
         .test(line)), reports.join(' | '));
 });
 
+test('what the ring checks a draw against is asked without a draw, and reports none', ()=>{
+    // The command ring's routines read whether a draw could run (`ringState`)
+    // after every call that moves it: stream zero empty there is no draw that
+    // drew nothing, and a program that draws only from memory (DrawPrimitiveUP,
+    // which leaves stream zero empty) was told of one at its first SetFVF.
+    /** @type {string[]} */
+    const reports = [];
+    const { device } = make({ services: { divergence: (/** @type {string} */ _api,
+        /** @type {string} */ detail)=>reports.push(detail) } });
+    assert.equal(device.SetFVF(0x44), D3D_OK);
+    assert.equal(device.ringState().drawable & 4, 0, 'no buffer on stream zero to draw from');
+    assert.deepEqual(reports, []);
+});
+
 test('StretchRect converts between a format and its alpha twin, and says why it refuses', ()=>{
     // A scene drawn into an A8R8G8B8 target is copied onto an X8R8G8B8 back buffer: Direct3D
     // converts between colour formats, and a program refused goes on without its picture.

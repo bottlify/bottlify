@@ -1907,7 +1907,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         return read;
     };
-    const streamBias = ()=>{
+    /**
+     * The vertices stream zero's offset folds into the first one, or null or
+     * DRAWS_NOTHING for a draw that cannot read it -- said as a divergence
+     * when `drawn`: a draw is being made, not asked about (`ringState`).
+     *
+     * @param {boolean} [drawn]
+     */
+    const streamBias = (drawn = true)=>{
         // Read, not made: `stream` keeps an entry for the index it is asked,
         // and a state block of everything captures every entry there is.
         const source = streams.get(0);
@@ -1928,12 +1935,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // test_null_stream). Its vertices come from no buffer -- positions of
             // nothing, which the hardware of the time drew as nothing -- and
             // here it is not drawn.
-            const read = [...new Set(elements.map((/** @type {any} */ e)=>e.Stream))].join(',');
-            report(`draw-stream-${source?.buffer ? 'stride' : 'buffer'}-${read}`,
-                `a draw with ${source?.buffer ? `stride ${source.stride}` : 'no vertex buffer'}`
-                + ` on stream 0 drew nothing, as vertices read from no buffer do; its`
-                + ` declaration reads streams ${read || 'none'}`
-                + ` (FVF 0x${(vertexDeclaration.fvf ?? 0).toString(16)})`);
+            if (drawn)
+            {
+                const read = [...new Set(elements.map((/** @type {any} */ e)=>e.Stream))]
+                    .join(',');
+                report(`draw-stream-${source?.buffer ? 'stride' : 'buffer'}-${read}`,
+                    `a draw with ${source?.buffer ? `stride ${source.stride}` : 'no vertex buffer'}`
+                    + ` on stream 0 drew nothing, as vertices read from no buffer do; its`
+                    + ` declaration reads streams ${read || 'none'}`
+                    + ` (FVF 0x${(vertexDeclaration.fvf ?? 0).toString(16)})`);
+            }
             return source?.buffer ? null : DRAWS_NOTHING;
         }
         // The first vertex moves every stream that steps with it, so no more
@@ -1956,9 +1967,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         if ((source.offset - bias * source.stride) % 4 !== 0)
         {
-            report('draw-offset', `a draw from stream 0 at offset ${source.offset}, stride`
-                + ` ${source.stride}, was refused: what is left past whole vertices is not`
-                + ' a whole number of four bytes');
+            if (drawn)
+            {
+                report('draw-offset', `a draw from stream 0 at offset ${source.offset}, stride`
+                    + ` ${source.stride}, was refused: what is left past whole vertices is not`
+                    + ' a whole number of four bytes');
+            }
             return null;
         }
         foldedBias = bias;
@@ -2810,7 +2824,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const target = renderTargets.get(0);
             return {
                 drawable: (inScene ? 1 : 0) | (declared ? 2 : 0)
-                    | ((streamBias() ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
+                    | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
                     | (depthStencil ? 16 : 0)
                     | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0),
                 targetWidth: target ? describe(target).Width : 0,
