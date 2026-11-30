@@ -84,7 +84,6 @@ import {
 } from './context-legacy.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { GL_COMMANDS } from './commands.js';
-import { noScratches } from '../../cache/scratch.js';
 
 /**
  * What this implementation answers glGetString with, but for the versions,
@@ -313,7 +312,7 @@ const NOTHING_KEPT = Object.freeze(/** @type {{ mode: number, vertices: any[] }[
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *           Memory held in the run's cache for as long as what keeps it lives: the
  *           RGBA a level's data or blocks make for the processor's rasteriser, which
- *           it samples in place every draw. Absent, every one is refused (`NoRoom`).
+ *           it samples in place every draw. Required once a level is made (else it throws).
  * @property {boolean} [keepPrimitives]
  *           Every primitive drawn is kept, with its vertices, for
  *           `submittedPrimitives` to answer -- what a test reads back to see
@@ -592,7 +591,14 @@ export function createGlContext(options = {}){
         gpuBacked: ()=>gpu !== null && attached,
         keepTexels: options.keepTexels !== false,
         levels: gpu ? null : options.levels ?? null,
-        holdTexels: length=>(options.holds ?? noScratches.hold)('gl/rgba', length),
+        holdTexels: length=>{
+            // Asked only when a level's RGBA is made: a context that never makes one needs none.
+            if (!options.holds)
+            {
+                throw new TypeError('a GL context is handed its holds in the run cache');
+            }
+            return options.holds('gl/rgba', length);
+        },
         currentVertex,
         currentAttributes,
         side: {},

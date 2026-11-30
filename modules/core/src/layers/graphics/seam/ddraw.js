@@ -400,7 +400,7 @@ const S3TC_OF_FOURCC = Object.freeze({
  *        runs and nobody's afterwards.
  * @param {(name: string) => import('../../cache/scratch.js').Scratch} [deps.scratches]
  *        Host memory the blits keep between calls, held in the run's cache
- *        (`ddraw/blit.js` `blitRooms`); plain memory if absent.
+ *        (`ddraw/blit.js` `blitRooms`); a blit throws without it.
  * @param {import('./com.js').InterfaceDescriptor[]} [deps.extraInterfaces]
  *        Interfaces other seams put on the DirectDraw object -- IDirect3D7 is
  *        reached by QueryInterface from it, not made by an entry point.

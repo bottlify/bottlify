@@ -7,7 +7,6 @@
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { baseOf, compositionPlan, needsComposing } from './compose.js';
-import { noScratches } from '../../../cache/scratch.js';
 
 /**
  * A surface in guest memory, put on the screen -- and the canvas itself.
@@ -398,8 +397,8 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        `host/process.worker.js` `sendFrames`).
  * @param {(name: string) => import('../../../cache/scratch.js').Scratch} [options.scratches]
  *        Memory the presenter keeps between frames, held in the run's cache:
- *        where a surface in guest memory is converted on its way up. Absent,
- *        refused (`NoRoom`).
+ *        where a surface in guest memory is converted on its way up. Required unless
+ *        `display` is given.
  */
 export function createPresenter(options = {}){
     const gpu = options.device ?? null;
@@ -484,8 +483,13 @@ export function createPresenter(options = {}){
      * Where a surface is converted on its way up, kept from frame to frame:
      * the upload copies it before it returns.
      */
-    const converted = (options.scratches ?? (name=>noScratches.scratch(name)))(
-        'present/converted');
+    // A presenter that sends bytes to the thread with the GPU (`options.display`) converts nothing.
+    const { scratches } = options;
+    if (!options.display && !scratches)
+    {
+        throw new TypeError('a presenter is handed its scratches in the run cache');
+    }
+    const converted = scratches ? scratches('present/converted') : null;
     const counters = {
         presents: 0, uploads: 0, bytes: 0, shownByOwner: 0, shown: 0, gammaShown: 0,
         dropped: 0, layered: 0, composed: 0, unshown: 0, veiled: 0, unsent: 0,
@@ -743,7 +747,7 @@ export function createPresenter(options = {}){
         const target = textureFor(using, surface);
         uploadedLabel = surface.label ?? 'guest bytes';
         const needed = surface.width * 4 * surface.height;
-        const pixels = converted.bytes(needed);
+        const pixels = /** @type {NonNullable<typeof converted>} */ (converted).bytes(needed);
         convert(from, surface, pixels);
         using.uploadTexture({
             texture: target.texture,
@@ -1403,7 +1407,7 @@ export function createPresenter(options = {}){
             composed?.texture.destroy?.();
             composed = null;
             texture = null;
-            converted.release();
+            converted?.release();
             pending = null;
             burst?.settle(undefined);
             burst = null;

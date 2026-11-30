@@ -24,7 +24,6 @@
  */
 
 import { FNV_OFFSET, fnv1a } from '../../../../system/hash.js';
-import { noScratches } from '../../../cache/scratch.js';
 
 /** @type {WeakMap<object, number>} */
 const identities = new WeakMap();
@@ -280,8 +279,8 @@ const UNIFORM_ALIGNMENT = 256;
  * @param {import('../contract.js').GpuQueueLike} options.queue
  * @param {number} [options.capacity]  Bytes in the ring.
  * @param {number} [options.usage]
- * @param {import('../../../cache/scratch.js').Scratch} [options.staging]  where the copy of
- *     the ring is laid, held in the run's cache; absent, refused (`NoRoom`)
+ * @param {import('../../../cache/scratch.js').Scratch | undefined} options.staging  where the copy of
+ *     the ring is laid, held in the run's cache, required
  * @returns {any}
  */
 export function createUniformPool(options){
@@ -297,7 +296,11 @@ export function createUniformPool(options){
     /** @type {any} */
     let ring = null;
     /** The copy's room: as large as the ring, grown with it. */
-    const room = options.staging ?? noScratches.scratch('webgpu/uniforms');
+    const room = options.staging;
+    if (!room)
+    {
+        throw new TypeError('a uniform pool is handed its staging room in the run cache');
+    }
     /** @type {Uint8Array} */
     let staging = new Uint8Array(0);
     /**

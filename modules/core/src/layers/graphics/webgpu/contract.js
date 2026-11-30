@@ -149,7 +149,7 @@
  * @property {number} [frameHistory]       how many frame records to keep
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]
  *     memory the backend keeps between frames, held in the run's cache: the uniform ring's
- *     copy on this side; plain memory if absent
+ *     copy on this side; required by the uniform pool
  */
 
 // Intentionally no runtime exports: types are used through JSDoc-import.
