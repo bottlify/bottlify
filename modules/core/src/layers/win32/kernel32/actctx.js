@@ -33,6 +33,7 @@ import { formatGuid, guidBytes, parseGuid } from '../../../system/guid.js';
 import {
     compareVersions, encodeIdentity, identityMatches, parseManifest,
 } from './manifest.js';
+import { x65599Step } from '../../../system/hash.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -308,7 +309,7 @@ export const hashKey = key=>{
     let hash = 0;
     for (const unit of key.toUpperCase())
     {
-        hash = (Math.imul(hash, 65599) + unit.charCodeAt(0)) >>> 0;
+        hash = x65599Step(hash, unit.charCodeAt(0));
     }
     return hash;
 };

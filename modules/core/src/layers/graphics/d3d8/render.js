@@ -74,6 +74,7 @@ import {
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
+import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 
 /**
  * Direct3D 7's D3DRENDERSTATE_COLORKEYENABLE. Its number is free in Direct3D
@@ -3998,12 +3999,7 @@ export function createRenderer(options){
      */
     const hashOf = block=>{
         const bytes = new Uint8Array(block.buffer, block.byteOffset, block.byteLength);
-        let hash = 0x811c9dc5;
-        for (let at = 0; at < bytes.length; at++)
-        {
-            hash = Math.imul(hash ^ bytes[at], 0x01000193);
-        }
-        return (hash >>> 0).toString(16).padStart(8, '0');
+        return fnv1a(bytes).toString(16).padStart(8, '0');
     };
 
     /**
@@ -6844,11 +6840,7 @@ export function createRenderer(options){
         let size = 0;
         /** @param {Int32Array} words @param {number} count @returns {number} */
         return (words, count)=>{
-            let hash = 0x811c9dc5;
-            for (let index = 0; index < count; index++)
-            {
-                hash = Math.imul(hash ^ words[index], 0x01000193);
-            }
+            const hash = fnv1a(words, FNV_OFFSET, count);
             const bucket = buckets.get(hash);
             if (bucket !== undefined)
             {

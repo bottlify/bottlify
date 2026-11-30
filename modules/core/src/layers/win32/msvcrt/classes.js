@@ -21,6 +21,7 @@
  */
 
 import { undecorateName, undecorateType } from './undname.js';
+import { fnv1aLowBytes } from '../../../system/hash.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -182,8 +183,7 @@ function rttiOf(name, pointer = 4){
  */
 export const UNIVERSAL_CXX = Symbol('universal C++ support');
 
-/** FNV-1a's offset basis and prime, 32 and 64 bits: `__std_type_info_hash`. */
-const FNV32 = Object.freeze({ BASIS: 2166136261, PRIME: 16777619 });
+/** FNV-1a's offset basis and prime, 64 bits (the 32-bit one is hash.js's): `__std_type_info_hash`. */
 const FNV64 = Object.freeze({ BASIS: 14695981039346656037n, PRIME: 1099511628211n });
 
 /**
@@ -607,13 +607,7 @@ export function createClassFunctions(host){
                     }
                     return hash;
                 }
-                let hash = FNV32.BASIS;
-                for (let at = 0; at < name.length; at++)
-                {
-                    hash = Math.imul((hash ^ (name.charCodeAt(at) & 0xff)) >>> 0,
-                        FNV32.PRIME) >>> 0;
-                }
-                return hash;
+                return fnv1aLowBytes(name);
             },
         },
 

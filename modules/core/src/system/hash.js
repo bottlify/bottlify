@@ -42,6 +42,32 @@ export function fnv1a(units, hash = FNV_OFFSET, end = units.length){
 }
 
 /**
+ * One FNV-1a step, for a caller whose units come from somewhere that is no
+ * array (guest memory read a byte at a time). Signed, as `Math.imul` leaves
+ * it; `>>> 0` where an unsigned answer is wanted.
+ *
+ * @param {number} hash
+ * @param {number} unit
+ * @returns {number}
+ */
+export function fnv1aStep(hash, unit){
+    return Math.imul(hash ^ unit, FNV_PRIME);
+}
+
+/**
+ * One step of X65599, the hash Windows keeps names by (RtlHashUnicodeString,
+ * an activation context's string index): the hash times 65599, plus a unit.
+ * Start from 0.
+ *
+ * @param {number} hash
+ * @param {number} unit
+ * @returns {number} unsigned
+ */
+export function x65599Step(hash, unit){
+    return (Math.imul(hash, 65599) + unit) >>> 0;
+}
+
+/**
  * FNV-1a over a string's UTF-16 units, each mixed whole.
  *
  * @param {string} text

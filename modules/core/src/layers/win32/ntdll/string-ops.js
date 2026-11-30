@@ -20,6 +20,7 @@ import { countedStringAccess } from './strings.js';
 import { unitsFromUtf8, utf8FromUnits } from '../kernel32/utf8.js';
 import { formatMessageText } from '../kernel32/format-message.js';
 import { decodeAnsi, decodeOem, encodeAnsi, encodeOem } from '../kernel32/locale.js';
+import { x65599Step } from '../../../system/hash.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits, utf16, utf16z } from '../common/utf16.js';
@@ -578,7 +579,7 @@ export function createStringOperations(host){
                 for (const unit of wideUnits(string))
                 {
                     const folded = asked(insensitive) ? upcaseUnit(unit) : unit;
-                    hash = (Math.imul(hash, 65599) + folded) >>> 0;
+                    hash = x65599Step(hash, folded);
                 }
                 guest.set32(wholeAddress(out), hash);
                 return STATUS.SUCCESS;

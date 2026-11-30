@@ -22,6 +22,7 @@
  */
 
 import { GL } from './constants.js';
+import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
     BUFFER_ROW, createTextureObject, isTextureComplete, levelKey, markDirty,
 } from './objects.js';
@@ -81,7 +82,7 @@ export const TEXTURE_CALLS_NOT_COMPILED = Object.freeze([
  * so two runs whose digests differ were given different data -- which puts a
  * corrupt texture on the side that produced it, not on the side that drew it.
  */
-export const compressedDigest = { count: 0, bytes: 0, hash: 0x811c9dc5 };
+export const compressedDigest = { count: 0, bytes: 0, hash: FNV_OFFSET };
 
 /**
  * The same for the uncompressed images, one entry an upload in order --
@@ -106,22 +107,12 @@ export const keptImages = { at: new Set(), images: [] };
 
 /** @param {Uint8Array} bytes */
 const hashOf = bytes=>{
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < bytes.length; i++)
-    {
-        hash = Math.imul(hash ^ bytes[i], 16777619);
-    }
-    return (hash >>> 0).toString(16);
+    return fnv1a(bytes).toString(16);
 };
 
 /** @param {Uint8Array} bytes */
 function digestBlocks(bytes){
-    let hash = compressedDigest.hash;
-    for (let i = 0; i < bytes.length; i++)
-    {
-        hash = Math.imul(hash ^ bytes[i], 16777619);
-    }
-    compressedDigest.hash = hash >>> 0;
+    compressedDigest.hash = fnv1a(bytes, compressedDigest.hash);
     compressedDigest.count++;
     compressedDigest.bytes += bytes.length;
 }

@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
-    FNV_OFFSET, contentName, crc32, fnv1a, fnv1aLowBytes, fnv1aString, fnv1aWord,
+    FNV_OFFSET, contentName, crc32, fnv1a, fnv1aLowBytes, fnv1aStep, fnv1aString, fnv1aWord,
+    x65599Step,
 } from './hash.js';
 
 const ascii = (/** @type {string} */ text)=>Uint8Array.from(text, c=>c.charCodeAt(0));
@@ -287,4 +288,85 @@ test('a content name is the names the caches kept before, of a string and of byt
         assert.equal(contentName(text), compileNameBefore(text));
         assert.equal(contentName(bytes), imageNameBefore(bytes));
     }
+});
+
+// The callers that kept a copy of their own before moving here, each as it was.
+
+/** d3d8 render.js hashOf, opengl context-textures.js hashOf and digestBlocks. @param {Uint8Array} bytes @param {number} [seed] */
+const bytesCopy = (bytes, seed = 0x811c9dc5)=>{
+    let hash = seed;
+    for (let at = 0; at < bytes.length; at++)
+    {
+        hash = Math.imul(hash ^ bytes[at], 16777619);
+    }
+    return hash >>> 0;
+};
+
+/** d3d8 render.js createNumbering. @param {Int32Array} words @param {number} count */
+const numberingCopy = (words, count)=>{
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < count; index++)
+    {
+        hash = Math.imul(hash ^ words[index], 0x01000193);
+    }
+    return hash;
+};
+
+/** d3dx9 effect-setters.js Resolve, over a NUL-ended byte string. @param {Uint8Array} bytes */
+const resolveCopy = bytes=>{
+    let hash = -2128831035;
+    for (let at = 0; at < bytes.length; at++)
+    {
+        hash = Math.imul(hash ^ bytes[at], 16777619);
+    }
+    return hash;
+};
+
+/** msvcrt classes.js __std_type_info_hash, 32 bits. @param {string} name */
+const typeInfoCopy = name=>{
+    let hash = 2166136261;
+    for (let at = 0; at < name.length; at++)
+    {
+        hash = Math.imul((hash ^ (name.charCodeAt(at) & 0xff)) >>> 0, 16777619) >>> 0;
+    }
+    return hash;
+};
+
+/** actctx.js hashKey's and ntdll RtlHashUnicodeString's loop. @param {number[]} units */
+const x65599Copy = units=>{
+    let hash = 0;
+    for (const unit of units)
+    {
+        hash = (Math.imul(hash, 65599) + unit) >>> 0;
+    }
+    return hash;
+};
+
+test('the helpers answer what the callers\' own copies did', ()=>{
+    for (let round = 0; round < ROUNDS; round++)
+    {
+        const bytes = bytesOf();
+        const seed = wordOf();
+        assert.equal(fnv1a(bytes), bytesCopy(bytes));
+        assert.equal(fnv1a(bytes, seed), bytesCopy(bytes, seed));
+        let stepped = FNV_OFFSET;
+        for (const byte of bytes)
+        {
+            stepped = fnv1aStep(stepped, byte);
+        }
+        assert.equal(stepped >>> 0, bytesCopy(bytes));
+        assert.equal(fnv1aStep(FNV_OFFSET, 0) >>> 0, bytesCopy(Uint8Array.of(0)));
+
+        const words = Int32Array.from({ length: next(40) }, wordOf);
+        const count = next(words.length + 1);
+        assert.equal(fnv1a(words, FNV_OFFSET, count) | 0, numberingCopy(words, count) | 0);
+
+        const text = textOf();
+        assert.equal(fnv1aLowBytes(text), typeInfoCopy(text));
+
+        const units = Array.from(text, c=>c.charCodeAt(0));
+        assert.equal(units.reduce(x65599Step, 0), x65599Copy(units));
+    }
+    const name = ascii('gWorldViewProjection');
+    assert.equal(fnv1a(name) | 0, resolveCopy(name));
 });
