@@ -160,8 +160,9 @@ export function ringTrace(count){
 
 /** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
-/** What a run reads between runs: nothing. */
+/** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
 const EMPTY_WORDS = new Uint32Array(0);
+/** @type {Uint8Array<ArrayBufferLike>} */
 const EMPTY_BYTES = new Uint8Array(0);
 
 /**
