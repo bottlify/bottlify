@@ -131,6 +131,14 @@ export const FRAME_COLUMNS = /* @__PURE__ */ [
 /** One row per phase name, kept up to date as phases close. */
 export const PHASE_COLUMNS = ['name', 'kind', 'count', 'totalNs', 'selfNs', 'worstNs'];
 export const PHASE_ROWS = 512;
+/**
+ * How long a phase row's figures may wait for the table between two frames,
+ * ms. They go there as a frame closes, and at most this long after they
+ * changed when no frame closes (a loading screen that presents nothing): a
+ * store a phase's end was a BigInt each in the shared table, four an end,
+ * tens of thousands of ends a second.
+ */
+export const PHASE_PUBLISH_MS = 100;
 
 /**
  * @typedef {Object} FrameRecord
@@ -171,6 +179,7 @@ export const PHASE_ROWS = 512;
  * @property {number} selfMs     Excluding it: this is what attribution uses.
  * @property {number} worstMs    The worst single occurrence, measured whole.
  * @property {number} slot       Its row in the shared phase table, or -1.
+ * @property {boolean} dirty    Its figures changed since they last went to the table.
  */
 
 /** How many imbalances are described by name; the rest are only counted. */
@@ -248,6 +257,24 @@ export function createProfiler(options){
     let depth = 0;
     /** @type {Map<string, PhaseRow>} */
     const rows = new Map();
+    /** The rows whose figures changed since they last went to the table. @type {PhaseRow[]} */
+    const dirtyRows = [];
+    let publishedAt = now();
+    /** @param {number} at  the time now */
+    const publishRows = at=>{
+        const table = /** @type {NonNullable<typeof tables>} */ (tables).phases;
+        for (let i = 0; i < dirtyRows.length; i++)
+        {
+            const row = dirtyRows[i];
+            table.set(row.slot, 2, row.count);
+            table.set(row.slot, 3, row.totalMs * 1e6);
+            table.set(row.slot, 4, row.selfMs * 1e6);
+            table.set(row.slot, 5, row.worstMs * 1e6);
+            row.dirty = false;
+        }
+        dirtyRows.length = 0;
+        publishedAt = at;
+    };
     /** @type {FrameRecord | null} */
     let open = null;
     let frameIndex = 0;
@@ -406,7 +433,8 @@ export function createProfiler(options){
                 noteImbalance(`end(${name}) while ${entry.name} open at depth ${depth + 1}`);
             }
             const weight = detail?.weight ?? 1;
-            const elapsed = now() - entry.startedAt;
+            const endedAt = now();
+            const elapsed = endedAt - entry.startedAt;
             const self = elapsed - entry.children;
             const weighedSelf = (elapsed - entry.weighed) * weight;
             if (depth > 0)
@@ -421,7 +449,7 @@ export function createProfiler(options){
             {
                 const slot = tables && rows.size < tables.phases.rows ? rows.size : -1;
                 row = { name: entry.name, kind: entry.kind, count: 0, totalMs: 0, selfMs: 0,
-                    worstMs: 0, slot };
+                    worstMs: 0, slot, dirty: false };
                 rows.set(entry.name, row);
                 if (tables && slot >= 0)
                 {
@@ -439,10 +467,15 @@ export function createProfiler(options){
             }
             if (tables && row.slot >= 0)
             {
-                tables.phases.set(row.slot, 2, row.count);
-                tables.phases.set(row.slot, 3, row.totalMs * 1e6);
-                tables.phases.set(row.slot, 4, row.selfMs * 1e6);
-                tables.phases.set(row.slot, 5, row.worstMs * 1e6);
+                if (!row.dirty)
+                {
+                    row.dirty = true;
+                    dirtyRows.push(row);
+                }
+                if (endedAt - publishedAt >= PHASE_PUBLISH_MS)
+                {
+                    publishRows(endedAt);
+                }
             }
             if (open)
             {
@@ -543,11 +576,13 @@ export function createProfiler(options){
             }
             const slot = open;
             open = null;
-            slot.ms = now() - slot.startedAt;
+            const endedAt = now();
+            slot.ms = endedAt - slot.startedAt;
             slot.hostShare = slot.ms > 0 ? slot.byKind.host / slot.ms : 0;
             if (tables)
             {
                 publishFrame(slot, tables.frames);
+                publishRows(endedAt);
             }
             if (slowest.length < SLOWEST || slot.ms > slowest[slowest.length - 1].ms)
             {

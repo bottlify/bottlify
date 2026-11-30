@@ -381,19 +381,40 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
      * @param {() => number} handler
      */
     const answerAround = handler=>{
-        let flags = 0;
+        // The reply `around` runs is made once, the handler handed through
+        // `answeringWith`: a crossing is answered thousands of times a second, and
+        // two closures and their context each were garbage. `around` runs it
+        // before it returns; an answer inside it puts its own handler back.
+        const outer = answeringWith;
+        answeringWith = handler;
+        answered = 0;
         try
         {
-            around(()=>{
-                flags = answer(handler);
-            });
+            around(answerHandler);
         }
         catch (e){
             thrown ??= e;
             throw e;
         }
+        finally
+        {
+            answeringWith = outer;
+        }
+        const flags = answered;
         ending ||= (flags & (Said.HALTED | Said.STOPPED)) !== 0;
         return flags;
+    };
+    /** The handler `answerAround` is answering with, and the flags it answered. */
+    let answeringWith = /** @type {() => number} */ (()=>0);
+    let answered = 0;
+    const answerHandler = ()=>{
+        answered = answer(answeringWith);
+    };
+    /** The trap a crossing raised, which `raiseTrapped` raises: one handler for every crossing. */
+    let trapped = 0;
+    const raiseTrapped = ()=>{
+        host.raiseTrap(trapped);
+        return 0;
     };
     const link = openLink(linked.a, { executor: {
         fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record) ? Said.CLAIMED : 0)),
@@ -405,11 +426,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
             endFault = record;
         },
     } }, { words: (request, reply)=>{
-        const value = request[0] >>> 0;
-        reply[0] = answerAround(()=>{
-            host.raiseTrap(value);
-            return 0;
-        });
+        trapped = request[0] >>> 0;
+        reply[0] = answerAround(raiseTrapped);
     } });
 
     const executor = {

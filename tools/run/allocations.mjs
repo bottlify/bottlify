@@ -17,7 +17,7 @@
  * a tenth: `--runs N` measures N pairs and reports the median, each pair's
  * figure beside it, and the median pair's sites.
  *
- *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl] [--frames 20,80]
+ *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl,threads] [--frames 20,80]
  *       [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]
  *
  * The sampler counts a typed array's header, not its backing store, which
@@ -33,6 +33,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
+import { threadsProgram } from '../fixtures/threads-program.mjs';
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -63,7 +64,8 @@ const { createFakeDevice } = await import(
  * Each program, and the calls into its API it makes a frame: most go through
  * the command rings' guest routines and reach the host as a batch, so the
  * bridge's count of host calls is not the program's.
- * @type {Record<string, { build: (frames: number) => Uint8Array, calls: number }>}
+ * @type {Record<string, { build: (frames: number) => Uint8Array, calls: number,
+ *     cores?: number }>}
  */
 const BUILD = {
     // Clear, Lock, Unlock, BeginScene, EndScene, Present; seven a draw.
@@ -73,6 +75,8 @@ const BUILD = {
         calls: 4 + 3 * draws },
     // glClear, SwapBuffers; twelve a draw.
     gl: { build: frames=>glFramesProgram({ frames, draws }), calls: 2 + 12 * draws },
+    // A round: each of two workers' call into the host, on three executors.
+    threads: { build: rounds=>threadsProgram({ rounds, threads: 2 }), calls: 2, cores: 3 },
 };
 
 /**

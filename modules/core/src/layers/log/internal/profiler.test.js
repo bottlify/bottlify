@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import assert from 'node:assert/strict';
 import {
-    FRAME_COLUMNS, FRAME_MIRROR, PHASE_ROWS, PhaseKind, createProfiler,
+    FRAME_COLUMNS, FRAME_MIRROR, PHASE_PUBLISH_MS, PHASE_ROWS, PhaseKind, createProfiler,
 } from './profiler.js';
 
 /**
@@ -395,16 +395,33 @@ test('closing a frame stores one row and nothing more, whatever the frame held',
     // phases: a frame's close must not walk what the frame did.
     counted.reset();
     at(0).beginFrame();
+    // A frame of 200 phases of a quarter of a millisecond: 50 ms.
     for (let turn = 0; turn < 200; turn++)
     {
-        at(turn).begin('guest', PhaseKind.GUEST);
-        at(turn + 1).end('guest', { instructions: 1000 });
-        at(turn + 1).note('instructions', 1000);
+        at(turn / 4).begin('guest', PhaseKind.GUEST);
+        at((turn + 1) / 4).end('guest', { instructions: 1000 });
+        at((turn + 1) / 4).note('instructions', 1000);
     }
-    at(300).endFrame();
+    at(60).endFrame();
     assert.equal(counted.cost().advances, 1);
-    assert.equal(counted.cost().stores, FRAME_COLUMNS.length + 2 + 200 * 4,
-        'the row, the two stores naming a new phase row, and four per close');
+    assert.equal(counted.cost().stores, FRAME_COLUMNS.length + 2 + 4,
+        'the row, the two stores naming a new phase row, and its four figures once, as the'
+        + ' frame closes: a store a phase was a BigInt each in the shared table');
+    const phases = counted.tables.phases.values;
+    assert.deepEqual([...phases.subarray(2, 6)], [200, 50 * 1e6, 50 * 1e6, 0.25 * 1e6],
+        'count, total, self and worst as they stood when the frame closed');
+});
+
+test('a phase row reaches its table between frames too, a few times a second', ()=>{
+    const counted = countingTables();
+    const { at } = harness({ tables: counted.tables, frames: 8 });
+    const phases = counted.tables.phases.values;
+    at(0).begin('guest', PhaseKind.GUEST);
+    at(1).end('guest');
+    assert.equal(phases[2], 0, 'not at its first close');
+    at(PHASE_PUBLISH_MS).begin('guest', PhaseKind.GUEST);
+    at(PHASE_PUBLISH_MS + 1).end('guest');
+    assert.equal(phases[2], 2, 'a run that closes no frame still shows its phases');
 });
 
 test('a frame carries the counters of the layers it was given, and zero for the rest', ()=>{
