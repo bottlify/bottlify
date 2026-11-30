@@ -39,7 +39,7 @@ import { forgetLater } from '../../cache/store.js';
  * @typedef {{ records: number, bytes: number, hotBytes: number, hits: number,
  *     misses: number, puts: number, refused: number, unreadable: number,
  *     persistent: boolean, broken: boolean, brokenBy: string | null,
- *     opened: { records: number } }} StoreStats
+ *     opened: { records: number, warmed: number } }} StoreStats
  */
 /**
  * @typedef {TranslationStore & {
@@ -67,6 +67,9 @@ export const RECORDS = 'records';
 /** A store's names under its bundle's: the names it knows, and the last seed it took in. */
 const NAMES = '.names';
 const SEEDED = '.seeded';
+
+/** How long a slice of the warming of a store's records holds the thread, in ms. */
+const WARM_SLICE_MS = 2;
 
 /** A record: kept for later runs, hot however long idle. */
 const KEPT = reserveFlags({ disk: 'kept', idle: 'stay' });
@@ -113,7 +116,39 @@ export function createCacheTranslationStore(home, name){
     const names = new Set(/** @type {string[]} */ (reader.with(`${prefix}${NAMES}`,
         body=>utf8.decode(body).split('\n'), { wait: true }) ?? [])
         .filter(one=>one.length > 0 && reader.look(bodyOf(one)) !== null));
-    const opened = { records: names.size };
+    const opened = { records: names.size, warmed: 0 };
+    /**
+     * The last run's records brought into memory ahead of their lookups, a
+     * slice of `WARM_SLICE_MS` at a time between the thread's other work: a
+     * record read cold is raised from the disk at its lookup, three times the
+     * read the store's own file made, and a start looks up thousands. Stops at
+     * the first the cache has no room for, and at the store's close.
+     */
+    const toWarm = [...names];
+    let warmAt = 0;
+    /** @type {any} */
+    let warming = null;
+    const warm = ()=>{
+        warming = null;
+        const until = performance.now() + WARM_SLICE_MS;
+        while (warmAt < toWarm.length && performance.now() < until)
+        {
+            const recordName = toWarm[warmAt++];
+            if (reader.with(bodyOf(recordName), ()=>0, { wait: true }) === undefined
+                && reader.look(bodyOf(recordName)) !== null)
+            {
+                // No room for it: the rest stays on the disk until looked up.
+                warmAt = toWarm.length;
+                break;
+            }
+            opened.warmed++;
+        }
+        if (warmAt < toWarm.length && !closing)
+        {
+            warming = setTimeout(warm, 0);
+            warming.unref?.();
+        }
+    };
     let namesChanged = false;
     /** The names' write put off for the last one's sake. @type {any} */
     let later = null;
@@ -278,6 +313,9 @@ export function createCacheTranslationStore(home, name){
         }
     };
 
+    warming = setTimeout(warm, 0);
+    warming.unref?.();
+
     return {
         async get(key){
             await seeding;
@@ -439,6 +477,7 @@ export function createCacheTranslationStore(home, name){
             await settled();
             closing = true;
             clearTimeout(later);
+            clearTimeout(warming);
             await seeding;
             writeNames();
         },
