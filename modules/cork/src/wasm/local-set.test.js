@@ -90,3 +90,18 @@ test('a set given its locals holds them, and none killed stays out', ()=>{
     assert.equal(into.addAllBut(set, undefined), true);
     assert.deepEqual([...into], [1, 3, 64, 99]);
 });
+
+test('two sets joined into each other again and again grow to the larger, not without end', ()=>{
+    // Four words and five, as a block's writes and the next block's on a loop: each join
+    // doubled the set it grew (to 8, 10, 16, 20, ... 65536 words in a region of 312 blocks).
+    const a = new LocalSet(undefined, [1, 0, 0, 0]);
+    const b = new LocalSet(undefined, [0, 0, 0, 0, 2]);
+    for (let turn = 0; turn < 32; turn++)
+    {
+        a.addAll(b);
+        b.addAll(a);
+    }
+    assert.equal(a.words.length, 5);
+    assert.equal(b.words.length, 5);
+    assert.ok(a.has(129) && b.has(0));
+});

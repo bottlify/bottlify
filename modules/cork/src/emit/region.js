@@ -914,7 +914,11 @@ function emptyReturn(context, b, slotAt, code){
     b.if(EMPTY);
     b.localGet(depth).i32const(2).op(I32.shl);
     intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 })
-        .localGet(esp).load('i32', { offset: layout.ramBase }).op(I32.eq);
+        // Where esp's frame lies (`roadmap/mmu.md`): a return address is a dword
+        // on a dword boundary, inside one frame.
+        .localGet(esp).localGet(esp).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        .load('i32', { offset: mmuAt(layout) }).op(I32.add)
+        .load('i32', { offset: layout.ramBase }).op(I32.eq);
     b.if(EMPTY);
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
     {
@@ -1229,8 +1233,11 @@ export class RegionEmitter {
             base: this.layout.ramBase,
             address: ()=>emitter.lazyLocal(ValType.i32, 'address'),
             /** @param {number} type @param {number} [second] */
-            scratch: (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch') };
+            scratch: (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch'),
+            armed: -1 };
         this.b.frames = this.frames;
+        /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
+        this.frameDeltas = new Map();
         /** Locals made at their first use, by use and type (`lazyLocal`). @type {Map<string, number>} */
         this.lazyLocals = new Map();
         /** @type {Map<number, number>} */
@@ -1712,7 +1719,8 @@ export class RegionEmitter {
      * whole of an access's address (`guest`), an address looked up in the frame
      * table (`frames`), or the value a store holds meanwhile.
      *
-     * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address'} use
+     * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
+     *     | 'runAt' | 'runEnd' | 'runDelta'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;
@@ -1722,6 +1730,23 @@ export class RegionEmitter {
             local = this.localTypes.length + STATE_PARAMS;
             this.localTypes.push(type);
             this.lazyLocals.set(key, local);
+        }
+        return local;
+    }
+
+    /**
+     * The local a group's frame delta is kept in from its check to its accesses
+     * (`emitGroupChecks`, `planned` in `memory.js`).
+     *
+     * @param {object} group
+     */
+    frameDelta(group){
+        let local = this.frameDeltas.get(group);
+        if (local === undefined)
+        {
+            local = this.localTypes.length + STATE_PARAMS;
+            this.localTypes.push(ValType.i32);
+            this.frameDeltas.set(group, local);
         }
         return local;
     }
@@ -1814,7 +1839,8 @@ export class RegionEmitter {
                 : planRegion(blocks, { entry: this.region.entry,
                     heads: new Set([...this.loopEnds.keys(), ...this.x87.cut]),
                     returns: this.returns, masked: readsWrapped(this.context),
-                    long: this.width.bits === 64, reach: !this.ownWindows });
+                    long: this.width.bits === 64, reach: !this.ownWindows,
+                    frames: this.frames !== null });
         this.flagsIn = blocks.map((block, i)=>block.instructions.reduceRight((live, instruction)=>
             liveBefore(instruction, live, this.context.precise === true), flagsOut[i]));
         if (this.copies.length > 0 && !this.copyFunction)
@@ -5042,6 +5068,10 @@ export class RegionEmitter {
                 emitGroupChecks(this, this.memPlan.checks);
             }
             const done = emitInstruction(this, instruction, flagsLive);
+            if (this.frames !== null)
+            {
+                this.frames.armed = -1;
+            }
             this.owesResult = false;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.expansion)
             {
@@ -5266,7 +5296,8 @@ export class RegionEmitter {
                 this.markBlock(this.formedIndex?.get(next.start) ?? after);
             }
             const target = table.entries[arms[k]];
-            b.i32const(table.address + 4 * arms[k]).load('i32', { offset: this.layout.ramBase })
+            b.i32const(table.address + 4 * arms[k])
+                .load('i32', { guest: true, offset: this.layout.ramBase })
                 .i32const(target | 0).op(I32.eq);
             this.openIf('case');
             // The switch's jump, retired here.

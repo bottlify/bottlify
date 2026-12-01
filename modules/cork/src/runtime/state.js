@@ -23,7 +23,7 @@ import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
 import { codeBlockPages, createPageTable } from './pages.js';
 import { createSharedCode } from './shared-code.js';
-import { Tables, basesOf, tablesSize } from './layout.js';
+import { Tables, basesOf, frameDelta, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
@@ -182,10 +182,14 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
      */
     const guestBytes = (address, end)=>{
         if (typeof layout.ramSize !== 'number' || address < 0
-            || codeBase + end > layout.ramSize)
+            || codeBase + end > layout.ramSize
+            // Past a frame's end the next frame may lie anywhere: `read` answers it.
+            || (codeBase + address) >>> Tables.MMU_SHIFT
+                !== (codeBase + end - 1) >>> Tables.MMU_SHIFT)
         {
             return null;
         }
+        const delta = frameDelta(view(), layout, codeBase + address);
         // A shared memory that grew keeps its old buffer whole, only shorter
         // than the memory now is: taken again once a range reaches past it.
         if (cachedBytes === null || cachedBytes.buffer.byteLength === 0
@@ -193,9 +197,9 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
         {
             cachedBytes = new Uint8Array(ramOf.buffer);
         }
-        return cachedBytes.length < layout.ramBase + codeBase + end ? null
-            : cachedBytes.subarray(layout.ramBase + codeBase + address,
-                layout.ramBase + codeBase + end);
+        return cachedBytes.length < layout.ramBase + codeBase + end + delta ? null
+            : cachedBytes.subarray(layout.ramBase + codeBase + address + delta,
+                layout.ramBase + codeBase + end + delta);
     };
     const counterWord = ()=>view().getUint32(layout.counter, true);
     /** Whether every block counts its executions (`blockProfile`). */

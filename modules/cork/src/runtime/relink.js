@@ -18,6 +18,7 @@
 
 import { formRegion } from '../region.js';
 import { relinkBatch } from './emit-built.js';
+import { frameDelta } from './layout.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -141,7 +142,9 @@ export function createRelink(state){
             {
                 if (!copies.has(page))
                 {
-                    const at = layout.ramBase + codeBase + page * 4096;
+                    // Where the page's frame lies (`frameDelta`).
+                    const at = layout.ramBase + codeBase + page * 4096
+                        + frameDelta(new Uint8Array(ramOf.buffer), layout, codeBase + page * 4096);
                     // A copy of its own: a slice of a shared memory's buffer is
                     // shared too, and cannot be transferred to the translator.
                     // A page forming read past the memory -- an import slot that

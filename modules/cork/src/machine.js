@@ -27,6 +27,7 @@ import { PageFlag } from './runtime/pages.js';
 import { createCorkRuntime } from './runtime/runtime.js';
 import { eflagsOf, setEflags } from './emit/flags.js';
 import { TRAP_END_TURN } from './emit/integer.js';
+import { placeFrames, readPlaced, writePlaced } from './testing/frames.js';
 
 /** The registers by name, in the state block's order. */
 const REGS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
@@ -86,6 +87,8 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
     ...(growing === undefined ? {} : { maximum: (ramSize + WRAP_SLACK) / PAGE }) });
     const view = ()=>new DataView(memory.buffer);
     const bytes = ()=>new Uint8Array(memory.buffer);
+    // Where each guest address lies, as the frame table says (`testing/frames.js`).
+    const place = placeFrames(memory, layout);
     // A processor as it comes out of reset: every x87 register empty, the
     // default control words.
     view().setUint8(layout.x87Empty, 0xff);
@@ -113,7 +116,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         now: now ?? (()=>elapsed * PROGRAM_MS),
         // Formed after every run of the interpreter: there are no frames to pace it.
         config: { feed: 'slice', ...config, ...(trapPort === undefined ? {} : { trapPort }) },
-        read: address=>bytes()[layout.ramBase + address],
+        read: address=>bytes()[layout.ramBase + place(address)],
         imports: {
             // A port write from translated code: the run stops past it, the
             // region ending its turn there (`TRAP_END_TURN`) rather than going on.
@@ -297,12 +300,11 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         memory, layout, runtime, run,
         /** Copies bytes into guest memory. @param {number} address @param {ArrayLike<number>} data */
         load(address, data){
-            bytes().set(data, layout.ramBase + address);
+            writePlaced(bytes(), layout.ramBase, place, address, data);
             runtime.codeWritten(address, data.length);
         },
         /** @param {number} address @param {number} length */
-        read: (address, length)=>bytes().slice(layout.ramBase + address,
-            layout.ramBase + address + length),
+        read: (address, length)=>readPlaced(bytes(), layout.ramBase, place, address, length),
         /**
          * A register by name: the eight general ones, `eip`, `eflags`.
          * @param {string} name

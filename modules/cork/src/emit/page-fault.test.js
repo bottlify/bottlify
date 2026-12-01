@@ -109,11 +109,9 @@ function agree(r){
  * @param {ReturnType<typeof both>} r @param {number} address @param {number} length
  */
 function sameBytes(r, address, length){
-    const model = new Uint8Array(r.model.memory.buffer);
     for (let i = 0; i < length; i++)
     {
-        assert.equal(r.machine.read(address + i, 1)[0],
-            model[r.model.layout.ramBase + address + i],
+        assert.equal(r.machine.read(address + i, 1)[0], r.model.read(address + i, 1)[0],
             `the byte at 0x${(address + i).toString(16)}`);
     }
 }

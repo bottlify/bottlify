@@ -61,7 +61,7 @@ import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
 import { Local, Exit, STATE_PARAMS } from './region.js';
 import { accessAddress, prepare, readAddress, writeReg } from './integer.js';
-import { PRECISION, noteStore, ram, ramAt } from './memory.js';
+import { PRECISION, noteStore, placedAddress, ram, ramAt } from './memory.js';
 import { callsOut, inlineReturns } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
@@ -3364,8 +3364,9 @@ export function emitX87(e, instruction, flagsLive){
             setStatus(Status.IE);
             e.close();
             b.localGet(x.temp2);
-            b.localGet(Local.addr).i32const(e.layout.ramBase).op(I32.add).widenGuest();
-            b.call(/** @type {number} */ (e.context.f64ToBcd));
+            b.localGet(Local.addr);
+            placedAddress(e);
+            b.widenGuest().call(/** @type {number} */ (e.context.f64ToBcd));
             popN(1);
             return finish();
         }
@@ -4127,9 +4128,9 @@ export function emitX87(e, instruction, flagsLive){
                 for (let i = 0; i < 8; i++)
                 {
                     b.localGet(st(i));
-                    b.localGet(Local.addr).i32const(e.layout.ramBase + 28 + 10 * i).op(I32.add)
-                        .widenGuest();
-                    b.call(/** @type {number} */ (e.context.f64ToF80));
+                    b.localGet(Local.addr).i32const(28 + 10 * i).op(I32.add);
+                    placedAddress(e);
+                    b.widenGuest().call(/** @type {number} */ (e.context.f64ToF80));
                 }
                 b.i32const(0).localSet(Local.x87Top);
                 b.i32const(0xff).localSet(Local.x87Empty);
@@ -4172,9 +4173,9 @@ export function emitX87(e, instruction, flagsLive){
                 {
                     b.i32const(k).localGet(Local.x87Top).op(I32.sub).i32const(7).op(I32.and)
                         .i32const(10).op(I32.mul);
-                    b.localGet(Local.addr).op(I32.add).i32const(e.layout.ramBase + 28).op(I32.add)
-                        .widenGuest();
-                    b.call(/** @type {number} */ (e.context.f80ToF64));
+                    b.localGet(Local.addr).op(I32.add).i32const(28).op(I32.add);
+                    placedAddress(e);
+                    b.widenGuest().call(/** @type {number} */ (e.context.f80ToF64));
                     b.localSet(x.base + state.slot[k]);
                     // The MMX view too: a region with MMX writes its mm locals
                     // back at the exit, and one still holding a register's
@@ -4349,8 +4350,9 @@ function loadFloatValue(e, operand, mode = 'checked'){
     prepare(e, operand);
     if (mode === 'unchecked' && operand.size === 10)
     {
-        b.localGet(Local.addr).i32const(e.layout.ramBase).op(I32.add).widenGuest()
-            .call(/** @type {number} */ (e.context.f80ToF64));
+        b.localGet(Local.addr);
+        placedAddress(e);
+        b.widenGuest().call(/** @type {number} */ (e.context.f80ToF64));
         return;
     }
     if (mode !== 'checked' && operand.size !== 10)
@@ -4387,8 +4389,9 @@ function loadFloatValue(e, operand, mode = 'checked'){
     // Not in the 80-bit format, which the SDM's FLD loads as it is.
     if (operand.size === 10)
     {
-        b.localGet(Local.addr).i32const(e.layout.ramBase).op(I32.add).widenGuest()
-            .call(/** @type {number} */ (e.context.f80ToF64));
+        b.localGet(Local.addr);
+        placedAddress(e);
+        b.widenGuest().call(/** @type {number} */ (e.context.f80ToF64));
         return;
     }
     if (operand.size === 4)
@@ -4447,8 +4450,9 @@ function storeFloat(e, operand, pushValue){
     if (operand.size === 10)
     {
         pushValue();
-        b.localGet(Local.addr).i32const(e.layout.ramBase).op(I32.add).widenGuest();
-        b.call(/** @type {number} */ (e.context.f64ToF80));
+        b.localGet(Local.addr);
+        placedAddress(e);
+        b.widenGuest().call(/** @type {number} */ (e.context.f64ToF80));
         return;
     }
     if (e.context.precise === true)

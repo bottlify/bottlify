@@ -23,7 +23,7 @@ import { registerLocal } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
-import { FAR as FAR_SPACE, Tables, codeRangesAt, farBase, pageFlagsAt, windowBits }
+import { FAR as FAR_SPACE, Tables, codeRangesAt, farBase, mmuAt, pageFlagsAt, windowBits }
     from '../runtime/layout.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { I32, I64 } from './flags.js';
@@ -259,6 +259,10 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
         // The group's test covered the window too.
         return;
     }
+    if (e.frames !== null && !(e.memPlan?.loose === true && e.memPlan.access !== null))
+    {
+        e.frames.armed = -1;
+    }
     if (wrapsRead(e, store))
     {
         if (e.guest !== null)
@@ -285,6 +289,16 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
             windowTest(e, size, counted);
         }
         wrapIntoRam(b, e.layout);
+        if (e.frames !== null && size > 1 && e.frames.armed < 0)
+        {
+            // Untested as it is, a read past its frame's end is still looked at (one of a
+            // group, by the group's window: `emitGroupChecks`).
+            b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size)
+                .op(I32.gtU);
+            e.openGuard('acrossFrames', EMPTY);
+            seamExit(e, size, counted);
+            e.close();
+        }
         return;
     }
     const table = pageFlagsAt(e.layout);
@@ -298,7 +312,19 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
         beyond(e);
         b.op(I32.or);
     }
+    // An access past its frame's end (`roadmap/mmu.md`) is looked at too: one into a
+    // frame elsewhere in the RAM goes to the interpreter, which takes it a byte at a time.
+    const seams = e.frames !== null && size > 1;
+    if (seams)
+    {
+        b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size)
+            .op(I32.gtU).op(I32.or);
+    }
     e.openGuard('flagged', EMPTY);
+    if (seams)
+    {
+        seamExit(e, size, counted);
+    }
     if (window)
     {
         beyond(e);
@@ -698,6 +724,9 @@ function storeSpans(list, lo){
 // did not foresee, or a store it took for a load, is an error rather than a
 // check left out.
 
+/** Instructions that reach the stack beside their memory operand. */
+const STACK_TOO = new Set(['push', 'pop', 'call', 'enter', 'leave', 'pushf', 'popf',
+    'pushad', 'popad', 'ret', 'iret']);
 /** Integer operations whose memory destination is read and written. */
 const INT_RW = new Set([
     'add', 'sub', 'adc', 'sbb', 'and', 'or', 'xor', 'inc', 'dec', 'not', 'neg',
@@ -752,15 +781,23 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     the access of instruction `i` of a block: `off` from the values the
  *     group's registers held where the group began
  * @typedef {{ base: number, index: number, scale: number, db: number, di: number,
- *     first: number, list: Access[], lo: number, width: number }} Group
+ *     first: number, list: Access[], lo: number, width: number, origin?: Group,
+ *     framesOnly?: boolean }} Group
  *     a window as tested: `base` and `index` the registers it is computed from
- *     there, `db` and `di` their offsets from those values
+ *     there, `db` and `di` their offsets from those values; an entry's window
+ *     names the group it tests again (`origin`), whose frame it finds; one only
+ *     a frame table needs (`framesOnly`, reads where reads go untested) tests
+ *     no page flags
  * @typedef {Group & { block: number, depth: number, baseSym: number, indexSym: number,
  *     hi: number }} Growing
  *     a group being planned: the block it begins in, that block's depth in
  *     the tree of blocks taking windows, and the values it follows
  * @typedef {{ checks: Group[], access: Access | null, size: number, store: boolean,
- *     used: boolean }} Planned
+ *     used: boolean, group: Group | null, loose?: boolean }} Planned
+ *     `group`: the one group all the instruction's accesses joined, whose frame's
+ *     delta its accesses add (`framed`); null where they joined more than one;
+ *     `loose`: a group of them tests no flags (`framesOnly`), so the
+ *     instruction's reads are wrapped into RAM as untested reads are
  * @typedef {{ blocks: Map<number, Planned>[], entry: Group[][], inherit: number[],
  *     skips: (Set<number> | undefined)[] }} RegionPlan
  *     per block: its instructions' plans, the windows tested when it is entered
@@ -939,18 +976,19 @@ function placeOf({ operand, size, store, stack }){
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
- *     long?: boolean }} [options]  entry:
+ *     long?: boolean, frames?: boolean }} [options]  entry:
  *     the region's entry; heads: blocks that take none (the region's loop
  *     heads); returns: by ret block, the return
  *     addresses it jumps to (`inlineReturns`); reach: false keeps every group
  *     within its block; masked: a read is wrapped into RAM rather than tested
  *     (`checkAccess`): a group that only reads is no window, and a store is
- *     one on its own; long: long mode's sixteen registers and quadword stack slots
+ *     one on its own; long: long mode's sixteen registers and quadword stack slots;
+ *     frames: the accesses go through a frame table, and a window of reads is one
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
     const { entry = blocks[0]?.start ?? 0, heads = new Set(),
-        returns = new Map(), reach = true, masked = false, long = false } = options;
+        returns = new Map(), reach = true, masked = false, long = false, frames = false } = options;
     const word = long ? 8 : 4;
     const regs = long ? 16 : 8;
     /** @type {{ into?: number[][] }} */
@@ -1103,8 +1141,15 @@ export function planRegion(blocks, options = {}){
     // carries its fault's exit and its code note inline, and the `stale` exit
     // after the instruction. Where reads are wrapped into RAM (`masked`) a
     // window is a store's, even of one access, and a read is never one.
+    // Under a frame table (`frames`) a window of reads is one too: its frame
+    // found once, its accesses adding the delta, where each would look it up.
     const kept = new Set(groups.filter(group=>(masked
-        ? group.list.some(access=>access.store) : group.list.length >= 2)));
+        ? group.list.some(access=>access.store) || (frames && group.list.length >= 2)
+        : group.list.length >= 2)));
+    for (const group of kept)
+    {
+        group.framesOnly = masked && !group.list.some(access=>access.store);
+    }
     // What each block's entry test covers: every access of a kept group in
     // the block or after it whose window was opened before it.
     /** @type {(Set<Access> | undefined)[]} */
@@ -1134,7 +1179,8 @@ export function planRegion(blocks, options = {}){
         let slot = plan.get(i);
         if (slot === undefined)
         {
-            slot = { checks: [], access: null, size: 0, store: false, used: false };
+            slot = { checks: [], access: null, size: 0, store: false, used: false, group: null,
+                loose: false };
             plan.set(i, slot);
         }
         return slot;
@@ -1154,6 +1200,12 @@ export function planRegion(blocks, options = {}){
             slot.access = pairs[0].access;
             slot.size = pairs[0].access.size;
             slot.store = pairs.some(({ access })=>access.store);
+            // A delta only for an instruction whose one access is the plan's: one that
+            // also reads or writes the stack (`push [m]`, `pop [m]`, `call [m]`)
+            // checks that access through the plan too, and must not take its delta.
+            slot.group = pairs.every(({ group })=>group === pairs[0].group)
+                && !STACK_TOO.has(blocks[s].instructions[i].op) ? pairs[0].group : null;
+            slot.loose = pairs.some(({ group })=>group.framesOnly === true);
         }
     }));
     const skips = ways.into === undefined ? []
@@ -1530,7 +1582,8 @@ function entryTests({ blocks, children, joined, placesOf, next, word }, s, reach
                 windows.set(group, own);
                 const key = ((from + 1) * 32 + by + 1) * 16 + scale;
                 const window = own.get(key) ?? { base: from, index: by, scale, db: 0, di: 0,
-                    first: 0, list: [], lo: off, hi: off + size, width: 0 };
+                    first: 0, list: [], lo: off, hi: off + size, width: 0, origin: group,
+                    framesOnly: group.framesOnly };
                 own.set(key, window);
                 window.list.push({ block: t, i, off, size, store });
                 window.lo = Math.min(window.lo, off);
@@ -2024,6 +2077,8 @@ export function emitGroupChecks(e, checks, at = -1){
         e.open('windowsClean', EMPTY);
         e.open('windowHeld', EMPTY);
     }
+    /** The deltas a window here found, which the other windows of its group are held to. */
+    const found = new Set();
     for (const group of checks)
     {
         // The window's first byte: the registers now are their version's
@@ -2072,6 +2127,60 @@ export function emitGroupChecks(e, checks, at = -1){
                     .op(I32.add);
             }
             b.i32const(start | 0).op(I32.add).localSet(Local.addr);
+        }
+        if (e.frames !== null && group.framesOnly === true)
+        {
+            if (e.width.bits === 64)
+            {
+                // The window's high half, left for the flags' test: past 4 GiB it leaves.
+                leaveIf('beyond');
+            }
+            // Its reads are wrapped into RAM as untested reads are (`checkAccess`): so is
+            // the window, whose last byte must still follow its first.
+            const end = e.lazyLocal(ValType.i32, 'runEnd');
+            b.localGet(Local.addr).i32const(group.width - 1).op(I32.add).localSet(end);
+            wrapIntoRam(b, e.layout);
+            wrapIntoRam(b, e.layout, end);
+            b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(group.width - 1).op(I32.ne);
+            leaveIf('split');
+        }
+        if (e.frames !== null)
+        {
+            // The window's frame (`roadmap/mmu.md`): its first byte's and its
+            // last byte's the same, or it leaves as a flagged window does; the
+            // delta its accesses add, the same for every window of its group.
+            const delta = e.frameDelta(group.origin ?? group);
+            /** The table's entry of the frame `end` bytes into the window. @param {number} end */
+            const frameOf = end=>{
+                b.localGet(Local.addr);
+                if (end !== 0)
+                {
+                    b.i32const(end).op(I32.add);
+                }
+                b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+                    .load('i32', { offset: /** @type {any} */ (e.frames).at });
+            };
+            if (found.has(delta))
+            {
+                // Another window of the group found its delta: both ends in that frame.
+                frameOf(0);
+                b.localGet(delta).op(I32.ne);
+                frameOf(group.width - 1);
+                b.localGet(delta).op(I32.ne).op(I32.or);
+            }
+            else
+            {
+                frameOf(0);
+                b.localTee(delta);
+                frameOf(group.width - 1);
+                b.op(I32.ne);
+            }
+            leaveIf('frames');
+            found.add(delta);
+            if (group.framesOnly === true)
+            {
+                continue;
+            }
         }
         // The common case is one test, as for a single access: the flags of
         // the window's page and the next, read as a halfword (the window lies
@@ -2250,7 +2359,7 @@ export function planLoop(instructions, long = false){
         const entry = plan.get(access.i);
         plan.set(access.i, { checks: [], access: entry?.access ?? { block: 0, i: access.i,
             off: access.off, size: access.size, store: access.store }, size: access.size,
-        store: access.store || entry?.store === true, used: false });
+        store: access.store || entry?.store === true, used: false, group: null });
     }
     const kept = [...streams.values()].filter(stream=>stream.hi - stream.lo <= 4096
         && Math.abs(stream.stride) <= 4096);
@@ -2433,6 +2542,12 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                     b.i32const(e.layout.ramSize - width + 1 | 0);
                 }
                 b.op(I32.geU).op(I32.or);
+                if (e.frames !== null)
+                {
+                    // The turns' reach in frames one after another in the RAM.
+                    framesApart(e, width);
+                    b.op(I32.or);
+                }
                 continue;
             }
         }
@@ -2476,6 +2591,12 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
         }
         // This stream's flagged pages, into the word under it.
         b.i32const(bits).op(I32.and).op(I32.or);
+        if (e.frames !== null)
+        {
+            // The turns' reach in frames one after another in the RAM.
+            framesApart(e, width);
+            b.op(I32.or);
+        }
     }
     for (const range of ranges)
     {
@@ -2514,7 +2635,94 @@ function planned(e, size, store){
             + ` accesses ${size}${store ? ' (store)' : ''}, not as planned`);
     }
     plan.used = true;
-    return true;
+    // The group's frame, found at its check: this access adds its delta. Its local
+    // was made at the check, before the instruction: none is made in the middle of one.
+    if (e.frames !== null && plan.group !== null)
+    {
+        e.frames.armed = e.frameDeltas.get(plan.group) ?? -1;
+    }
+    // A read a group that tests no flags took: wrapped into RAM as an untested read
+    // is (`checkAccess`), with the group's delta where the instruction has one.
+    return store || plan.loose !== true;
+}
+
+/**
+ * An access of `size` bytes at `addr` that runs past its frame's end into a
+ * frame elsewhere in the RAM leaves for the interpreter, which takes it a byte
+ * at a time (`roadmap/mmu.md`); before the instruction, as a fault would.
+ *
+ * @param {E} e @param {number} size @param {boolean} counted
+ */
+function seamExit(e, size, counted){
+    const { b } = e;
+    b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size).op(I32.gtU);
+    framesApart(e, size);
+    b.op(I32.and);
+    e.openGuard('seam', EMPTY);
+    // As a window's test leaves (`emitGroupChecks`): held, to the host, the
+    // instruction not counted - and the block still an entry, which a rare exit
+    // at its first instruction must not take from it.
+    if (counted)
+    {
+        e.blockRetired--;
+    }
+    e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
+    if (counted)
+    {
+        e.blockRetired++;
+    }
+    e.close();
+}
+
+/**
+ * Pushes whether `width` bytes from `addr` reach into a frame that does not
+ * follow the first in the RAM (`roadmap/mmu.md`): their two ends' table
+ * entries differ. A window of at most 64 KiB spans two frames at most.
+ *
+ * @param {E} e @param {number} width
+ */
+function framesApart(e, width){
+    const { b } = e;
+    const at = /** @type {NonNullable<E['frames']>} */ (e.frames).at;
+    b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        .load('i32', { offset: at });
+    b.localGet(Local.addr).i32const(width - 1).op(I32.add)
+        .i32const(16).op(I32.shrU).i32const(2).op(I32.shl).load('i32', { offset: at });
+    b.op(I32.ne);
+}
+
+/**
+ * The memory's address of the guest address on the stack: its frame's delta
+ * added where the frame table is (`roadmap/mmu.md`), then the RAM's place. What
+ * a bulk copy or fill, or a helper handed an address, takes in place of a
+ * guest access's own (`Body.framed`); the bytes from it lie in the address's
+ * frame, which the caller has seen to.
+ *
+ * @param {E} e
+ */
+export function placedAddress(e){
+    if (e.frames !== null)
+    {
+        e.b.lookUpFrame(e.frames, 0);
+    }
+    if (e.layout.ramBase !== 0)
+    {
+        e.b.i32const(e.layout.ramBase).op(I32.add);
+    }
+}
+
+/**
+ * A local holding the memory's address of the guest address in `pointer`
+ * (`placedAddress`), for a run of accesses on its page.
+ *
+ * @param {E} e @param {number} pointer @param {'to' | 'from'} use
+ */
+export function placedPointer(e, pointer, use){
+    const local = e.lazyLocal(ValType.i32, use);
+    e.b.localGet(pointer);
+    placedAddress(e);
+    e.b.localSet(local);
+    return local;
 }
 
 /**
@@ -2799,10 +3007,23 @@ export function addUndoHelper(m, layout){
         .i32const(Tables.UNDO_ENTRY).op(0x6c).localSet(2);
     body.localGet(2).localGet(0).store('i32', { offset: ring });
     body.localGet(2).localGet(1).store('i32', { offset: ring + 4 });
-    body.localGet(2).localGet(0).load('i64', { offset: layout.ramBase })
-        .store('i64', { offset: ring + 8 });
-    body.localGet(2).localGet(0).load('i64', { offset: layout.ramBase + 8 })
-        .store('i64', { offset: ring + 16 });
+    // Each half of the old bytes where its frame lies (`roadmap/mmu.md`).
+    /** @param {number} at */
+    const placed = at=>{
+        body.localGet(0);
+        if (at !== 0)
+        {
+            body.i32const(at).op(I32.add);
+        }
+        body.localTee(1).localGet(1).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+            .load('i32', { offset: mmuAt(layout) }).op(I32.add);
+    };
+    body.localGet(2);
+    placed(0);
+    body.load('i64', { offset: layout.ramBase, align: 0 }).store('i64', { offset: ring + 8 });
+    body.localGet(2);
+    placed(8);
+    body.load('i64', { offset: layout.ramBase, align: 0 }).store('i64', { offset: ring + 16 });
     body.i32const(0).i32const(0).load('i32', { offset: head }).i32const(1).op(I32.add)
         .store('i32', { offset: head });
     return m.function(type, [ValType.i32], body);

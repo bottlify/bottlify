@@ -27,6 +27,7 @@ import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE, isX87 } from '../emit/x87.js';
 import { PRECISION } from '../emit/memory.js';
 import { eflagsOf, setEflags } from '../emit/flags.js';
+import { placeFrames, readPlaced, writePlaced } from './frames.js';
 
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 
@@ -76,6 +77,8 @@ export function createTestMachine(given = {}){
     const memory = new WebAssembly.Memory({
         initial: firstPages + executor * executorBytes(first) / PAGE });
     const pages = createPageTable(memory, layout);
+    // Where each guest address lies, as the frame table says (`frames.js`).
+    const place = placeFrames(memory, layout);
     if (growing !== undefined && first.wrap !== undefined)
     {
         new DataView(memory.buffer).setUint32(first.wrap, growing.floor - 1, true);
@@ -119,15 +122,16 @@ export function createTestMachine(given = {}){
         pages,
         /** @param {number} address @param {number[] | Uint8Array} data */
         write(address, data){
-            bytes().set(data, layout.ramBase + address);
+            writePlaced(bytes(), layout.ramBase, place, address, data);
         },
         /** @param {number} address @param {number} length */
         read(address, length){
-            return bytes().slice(layout.ramBase + address, layout.ramBase + address + length);
+            return readPlaced(bytes(), layout.ramBase, place, address, length);
         },
         /** @param {number} address */
         readU32(address){
-            return view().getUint32(layout.ramBase + address, true);
+            return new DataView(readPlaced(bytes(), layout.ramBase, place, address, 4).buffer)
+                .getUint32(0, true);
         },
         /** @param {number} address @param {number} value */
         writeU32(address, value){
@@ -184,7 +188,7 @@ export function createTestMachine(given = {}){
         translate(entry, options = {}){
             const { undoLog = false, entryTop = 0, hash = false, wide = false, narrow = false,
                 speculate = false, copies = true, ...regionOptions } = options;
-            const read = (/** @type {number} */ address)=>bytes()[layout.ramBase + address];
+            const read = (/** @type {number} */ address)=>bytes()[layout.ramBase + place(address)];
             const region = formRegion(read, entry, regionOptions);
             const m = new ModuleBuilder();
             const context = prepareModule(m, emitLayout, found, {}, {

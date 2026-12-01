@@ -35,7 +35,7 @@ import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, keepsFlags } from './region.js';
 import {
     checkAccess, emitStaleExit, looseStackStore, noteStore, operandValues, readsOnly, stackAccess,
-    stackLow, windowAddress,
+    stackLow, windowAddress, placedAddress, placedPointer,
     wrapsRead, wrapMask, ramAlways, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, pageFlagsAt } from '../runtime/layout.js';
@@ -2144,7 +2144,10 @@ function wrappedFirst(e, operand, store){
     const { ramSize } = e.layout;
     if ((ramSize & ramSize - 1) !== 0 || e.guest !== null || e.layout.far !== undefined
         || operand.addressSize === 16 || (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0
-        || e.memPlan?.access != null || !wrapsRead(e, store))
+        || e.memPlan?.access != null || !wrapsRead(e, store)
+        // Folded, a read reaches no check of its own: past a frame's end it must
+        // (`checkAccess`, `roadmap/mmu.md`).
+        || e.frames !== null)
     {
         return false;
     }
@@ -2289,7 +2292,9 @@ function boundedRead(e, operand, store){
     const index = operand.index ?? -1;
     const base = operand.base ?? -1;
     if (isLong(e) || index < 0 && base < 0 || operand.addressSize === 16 || operand.segment === 4
-        || operand.segment === 5 || e.memPlan?.access != null || !wrapsRead(e, store))
+        || operand.segment === 5 || e.memPlan?.access != null || !wrapsRead(e, store)
+        // As `wrappedFirst`: under the frame table every read reaches its check.
+        || e.frames !== null)
     {
         return false;
     }
@@ -4880,7 +4885,6 @@ function shortString(e, instruction){
         return;
     }
     const { b } = e;
-    const ramBase = e.layout.ramBase;
     const table = pageFlagsAt(e.layout);
     const ecx = registerLocal(e, 1);
     const esi = registerLocal(e, 6);
@@ -4929,34 +4933,37 @@ function shortString(e, instruction){
     }
     let at = 0;
     const vectors = simd ? bytes - bytes % 16 : 0;
+    // Each run lies on its pointer's page, so in its frame: each pointer placed once.
+    const to = placedPointer(e, edi, 'to');
+    const from = movs ? placedPointer(e, esi, 'from') : -1;
     for (; at < vectors; at += 16)
     {
-        b.localGet(edi);
+        b.localGet(to);
         if (movs)
         {
-            b.localGet(esi).simdMem(SIMD.load, { offset: ramBase + at, align: 0 });
+            b.localGet(from).simdMem(SIMD.load, { offset: at, align: 0 });
         }
         else
         {
             b.localGet(e.vecTempLocal(0));
         }
-        b.simdMem(SIMD.store, { offset: ramBase + at, align: 0 });
+        b.simdMem(SIMD.store, { offset: at, align: 0 });
     }
     for (const [width, kind] of /** @type {const} */ ([[8, 'i64'], [4, 'i64_32'], [2, 'i64_16'],
         [1, 'i64_8']]))
     {
         for (; at + width <= bytes; at += width)
         {
-            b.localGet(edi);
+            b.localGet(to);
             if (movs)
             {
-                b.localGet(esi).load(width === 8 ? 'i64' : `${kind}u`, { offset: ramBase + at });
+                b.localGet(from).load(width === 8 ? 'i64' : `${kind}u`, { offset: at });
             }
             else
             {
                 b.localGet(Local.t64);
             }
-            b.store(kind, { offset: ramBase + at });
+            b.store(kind, { offset: at });
         }
     }
     for (const pointer of movs ? [edi, esi] : [edi])
@@ -5000,7 +5007,6 @@ function bulkString(e, instruction){
     const { b } = e;
     const { op, size } = instruction;
     const elementShift = Math.log2(size);
-    const ramBase = e.layout.ramBase;
     const ecx = registerLocal(e, 1);
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
@@ -5035,7 +5041,9 @@ function bulkString(e, instruction){
         b.localGet(pointer).localGet(pointer).i32const(size).op(I32.add).localGet(Local.t1)
             .op(I32.sub);
         up();
-        b.select().i32const(ramBase).op(I32.add);
+        b.select();
+        // The run lies on the pointer's page, so in its frame.
+        placedAddress(e);
     };
     if (movs)
     {
@@ -5106,7 +5114,6 @@ function bulkStringLong(e, instruction, step){
     const { b } = e;
     const { op, size } = instruction;
     const elementShift = Math.log2(size);
-    const ramBase = e.layout.ramBase;
     const rax = registerLocal(e, 0);
     const rcx = registerLocal(e, 1);
     const rsi = registerLocal(e, 6);
@@ -5172,7 +5179,9 @@ function bulkStringLong(e, instruction, step){
         b.localGet(pointer).localGet(pointer).i32const(size).op(I32.add).localGet(Local.t1)
             .op(I32.sub);
         up();
-        b.select().i32const(ramBase).op(I32.add);
+        b.select();
+        // The run lies on the pointer's page, so in its frame.
+        placedAddress(e);
     };
     lowest(Local.addr);
     if (movs)

@@ -56,7 +56,7 @@ export class LocalSet {
         const from = other.words;
         if (from.length > this.words.length)
         {
-            this.grow(from.length);
+            this.grow(from.length, true);
         }
         const into = this.words;
         let grew = 0;
@@ -83,7 +83,7 @@ export class LocalSet {
         const from = other.words;
         if (from.length > this.words.length)
         {
-            this.grow(from.length);
+            this.grow(from.length, true);
         }
         const into = this.words;
         const killed = kill.words;
@@ -136,10 +136,18 @@ export class LocalSet {
         return new Locals(this);
     }
 
-    /** @param {number} length  in words */
-    grow(length){
+    /**
+     * At least `length` words: twice its own where a local is added (`add`),
+     * amortizing a set that grows a local at a time; just the other's where a set
+     * is joined (`addAll`), so two sets joined into each other along a loop's
+     * edges do not double each other without end.
+     *
+     * @param {number} length  in words @param {boolean} [exact]
+     */
+    grow(length, exact = false){
         const { words } = this;
-        for (let i = words.length, to = Math.max(length, words.length * 2); i < to; i++)
+        for (let i = words.length, to = exact ? length : Math.max(length, words.length * 2);
+            i < to; i++)
         {
             words.push(0);
         }

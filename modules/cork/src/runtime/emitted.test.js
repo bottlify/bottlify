@@ -172,6 +172,7 @@ const EMITTED = {
     // only the regions it made and entered.
     177: '32b496aa781ac959',
     178: 'b779f2b73ae026aa',
+    179: '641b52fb4058746a',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

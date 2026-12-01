@@ -614,6 +614,25 @@ export const pageFlagsAt = layout=>layout.pageFlags ?? layout.tables + Tables.PA
 export const mmuAt = layout=>layout.mmu ?? layout.tables + Tables.MMU;
 
 /**
+ * The delta the frame table holds for the frame of guest address `address`:
+ * where a host or the translator reads guest bytes in the memory, `ramBase +
+ * address + delta`. A wide window's RAM is a memory of its own, with no table.
+ *
+ * @param {Uint8Array | DataView} memory  a view of the whole memory
+ * @param {{ tables: number, mmu?: number, ramMemory?: number }} layout @param {number} address
+ */
+export function frameDelta(memory, layout, address){
+    if (layout.ramMemory !== undefined)
+    {
+        return 0;
+    }
+    const at = mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4;
+    const view = memory instanceof DataView ? memory
+        : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
+    return at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
+}
+
+/**
  * Where the pages' code granules lie, as the page flags.
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout

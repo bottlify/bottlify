@@ -620,10 +620,10 @@ test('a guest access goes through the frame table by its address and its displac
     m.importMemory('env', 'memory', { min: 1 });
     const type = m.type({ params: [ValType.i32, ValType.i32], results: [ValType.i32] });
     const body = new Body();
-    body.frames = { at: 0, base, address: ()=>2, scratch: ()=>3 };
+    body.frames = { at: 0, base, address: ()=>2, scratch: ()=>3, armed: -1 };
     body.localGet(0).load('i32', { offset: base + 0x10, guest: true });
     const store = new Body();
-    store.frames = { at: 0, base, address: ()=>2, scratch: ()=>3 };
+    store.frames = { at: 0, base, address: ()=>2, scratch: ()=>3, armed: -1 };
     store.localGet(0).localGet(1).store('i32', { offset: base + 0x10, guest: true })
         .i32const(0);
     m.function(type, [ValType.i32, ValType.i32], body.toBytes(), { exportAs: 'read' });

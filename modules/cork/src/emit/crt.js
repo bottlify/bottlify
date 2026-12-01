@@ -28,7 +28,7 @@
  * pointers the whole of rcx and rdx and its RAM the memory of its own.
  */
 
-import { EMPTY } from '../wasm/encoder.js';
+import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
 import { MADE } from './memory.js';
@@ -748,7 +748,9 @@ function spans(e, operation, dst, src){
     if (operation !== 'memset')
     {
         span(e, src, PageFlag.INACCESSIBLE);
+        frameRun(e, src);
     }
+    frameRun(e, dst);
     b.i32const(0).localSet(Local.pflags);
     span(e, dst, PageFlag.INACCESSIBLE, true);
     // The destination's pages held code or a watch: tested to the granule.
@@ -1140,10 +1142,54 @@ function leaveIf(e, instruction){
  */
 function guestAddress(e, local){
     e.b.localGet(local);
+    if (e.frames !== null)
+    {
+        // Its frame's place (`roadmap/mmu.md`): the span lies in one run of frames
+        // (`frameRun`).
+        e.b.lookUpFrame(e.frames, 0);
+    }
     if (e.layout.ramBase !== 0)
     {
         e.b.i32const(e.layout.ramBase).op(I32.add);
     }
+}
+
+/**
+ * `[pointer, pointer + t2)` left to the call as it was (`Local.addr` -1) unless
+ * its frames lie one after another in the RAM, each with the first's delta: a
+ * fill or a copy of it is one run of the memory.
+ *
+ * @param {E} e @param {number} pointer
+ */
+function frameRun(e, pointer){
+    const frames = e.frames;
+    if (frames === null)
+    {
+        return;
+    }
+    const { b } = e;
+    const at = e.lazyLocal(ValType.i32, 'runAt');
+    const end = e.lazyLocal(ValType.i32, 'runEnd');
+    const delta = e.lazyLocal(ValType.i32, 'runDelta');
+    b.localGet(Local.t2).i32const(0).op(I32.ne);
+    b.if(EMPTY);
+    b.localGet(pointer).i32const(16).op(I32.shrU).localTee(at)
+        .i32const(2).op(I32.shl).load('i32', { offset: frames.at }).localSet(delta);
+    b.localGet(pointer).localGet(Local.t2).op(I32.add).i32const(1).op(I32.sub)
+        .i32const(16).op(I32.shrU).localSet(end);
+    b.block(EMPTY);
+    b.loop(EMPTY);
+    b.localGet(at).localGet(end).op(I32.geU).brIf(1);
+    b.localGet(at).i32const(1).op(I32.add).localTee(at).i32const(2).op(I32.shl)
+        .load('i32', { offset: frames.at }).localGet(delta).op(I32.ne);
+    b.if(EMPTY);
+    b.i32const(-1).localSet(Local.addr);
+    b.br(2);
+    b.end();
+    b.br(0);
+    b.end();
+    b.end();
+    b.end();
 }
 
 /** A constant as the pointers are: i64 in a wide window. @param {E} e @param {number} value */

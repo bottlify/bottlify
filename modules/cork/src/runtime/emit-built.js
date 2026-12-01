@@ -21,6 +21,7 @@
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { formRegion, formShared } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
+import { frameDelta } from './layout.js';
 
 /**
  * @typedef {Object} BuiltRegion
@@ -404,7 +405,10 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
             else
             {
                 // A page past the memory -- an import slot that names nowhere -- is zeros.
-                const at = /** @type {RelinkPages} */ (ram).at + page * 4096;
+                // Where the page's frame lies (`frameDelta`).
+                const at = /** @type {RelinkPages} */ (ram).at + page * 4096
+                    + frameDelta(/** @type {Uint8Array} */ (memory), layout,
+                        (layout.codeBase ?? 0) + page * 4096);
                 lastAt = given.has(page) && at + 4096 <= memory.length ? at : -1;
             }
         }

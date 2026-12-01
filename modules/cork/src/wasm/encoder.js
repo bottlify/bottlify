@@ -314,8 +314,10 @@ export class Body {
          * of a compare-exchange's two). Null where none is (a wide window's).
          * `base` is where the RAM begins in the memory: what of a memarg's offset
          * is the access's own displacement is the rest.
+         * `armed`, where not -1, the local of the delta the next access adds in
+         * place of looking it up: its group's, found at the group's check.
          * @type {{ at: number, base: number, address: () => number,
-         *     scratch: (type: number, second?: number) => number } | null}
+         *     scratch: (type: number, second?: number) => number, armed: number } | null}
          */
         this.frames = null;
     }
@@ -678,6 +680,33 @@ export class Body {
         {
             this.localSet(under);
         }
+        if (frames.armed >= 0)
+        {
+            // Its group's frame, found at the group's check.
+            this.localGet(frames.armed).byte(0x6a);
+            frames.armed = -1;
+        }
+        else
+        {
+            this.lookUpFrame(frames, displacement);
+        }
+        if (under >= 0)
+        {
+            this.localGet(under);
+        }
+        if (top >= 0)
+        {
+            this.localGet(top);
+        }
+        return this;
+    }
+
+    /**
+     * The address on the stack with its frame's delta added, looked up.
+     *
+     * @param {NonNullable<Body['frames']>} frames @param {number} displacement
+     */
+    lookUpFrame(frames, displacement){
         const address = frames.address();
         // address + table[(address + displacement) >>> 16]
         this.localTee(address).localGet(address);
@@ -687,14 +716,6 @@ export class Body {
         }
         this.i32const(16).byte(0x76).i32const(2).byte(0x74)
             .load('i32', { offset: frames.at }).byte(0x6a);
-        if (under >= 0)
-        {
-            this.localGet(under);
-        }
-        if (top >= 0)
-        {
-            this.localGet(top);
-        }
         return this;
     }
 
