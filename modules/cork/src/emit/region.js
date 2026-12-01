@@ -62,7 +62,7 @@ import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
 import { atState, atTables, importBases, intoState, intoTables } from './bases.js';
 import { Mechanism, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    pageFlagsAt, transferTargetAt, usedAt, usedSlot }
+    mmuAt, pageFlagsAt, transferTargetAt, usedAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { ANY_TOP } from '../runtime/entries.js';
@@ -1213,15 +1213,26 @@ export class RegionEmitter {
         this.guest = this.layout.ramMemory === undefined ? null : {
             memory: this.layout.ramMemory,
             get whole(){
-                return emitter.wideLocal(ValType.i64, 'whole');
+                return emitter.lazyLocal(ValType.i64, 'whole');
             },
             /** @param {number} type */
-            scratch: type=>emitter.wideLocal(type, 'scratch'),
+            scratch: type=>emitter.lazyLocal(type, 'scratch'),
             lanes: context.features.wideLanes === true,
         };
         this.b.guest = this.guest;
-        /** The wide window's locals by use and type (`wideLocal`). @type {Map<string, number>} */
-        this.wideLocals = new Map();
+        /**
+         * The frame table every access in 4 GiB goes through (`Body.frames`,
+         * `roadmap/mmu.md`): where it lies, and the locals an access's address
+         * and a store's value are held in while it is looked up.
+         */
+        this.frames = this.guest !== null ? null : { at: mmuAt(this.layout),
+            base: this.layout.ramBase,
+            address: ()=>emitter.lazyLocal(ValType.i32, 'address'),
+            /** @param {number} type @param {number} [second] */
+            scratch: (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch') };
+        this.b.frames = this.frames;
+        /** Locals made at their first use, by use and type (`lazyLocal`). @type {Map<string, number>} */
+        this.lazyLocals = new Map();
         /** @type {Map<number, number>} */
         this.labels = new Map(this.region.blocks.map((block, index)=>[block.start, index]));
         /** `successorsOf`, once asked. @type {number[][] | null} */
@@ -1697,20 +1708,20 @@ export class RegionEmitter {
     }
 
     /**
-     * A wide window's local of `type` for `use` (`guest`): the i64 whole of
-     * the access's address, or the value a store holds while its address is
-     * widened. Made at its first use, as the region's other lazy locals.
+     * A local of `type` for `use`, made at its first use: a wide window's i64
+     * whole of an access's address (`guest`), an address looked up in the frame
+     * table (`frames`), or the value a store holds meanwhile.
      *
-     * @param {number} type @param {'whole' | 'scratch'} use
+     * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address'} use
      */
-    wideLocal(type, use){
+    lazyLocal(type, use){
         const key = `${use}${type}`;
-        let local = this.wideLocals.get(key);
+        let local = this.lazyLocals.get(key);
         if (local === undefined)
         {
             local = this.localTypes.length + STATE_PARAMS;
             this.localTypes.push(type);
-            this.wideLocals.set(key, local);
+            this.lazyLocals.set(key, local);
         }
         return local;
     }
@@ -2340,6 +2351,7 @@ export class RegionEmitter {
         // span in it noted from the end of `places`, which is then by place.
         const b = this.b = new Body(1024);
         b.guest = this.guest;
+        b.frames = this.frames;
         const places = new Array(this.deferred.length * 3);
         let placed = places.length;
         /** @param {number} at @param {number} start */

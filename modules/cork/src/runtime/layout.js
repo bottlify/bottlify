@@ -57,8 +57,15 @@ const CODE_RANGES = (1 << 20) + 16 + 4096 * 24;
  * Crysis's CPU benchmark), and four runs kept them on disk to 1.4 GB.
  */
 const USED = CODE_RANGES + (1 << 21);
+/**
+ * Past the buckets, the address space's frame table (`mmuAt`): a dword per
+ * 64 KiB frame of the 4 GiB space, the delta from the frame's address to where
+ * it lies in the RAM, which every access adds (`roadmap/mmu.md`). Zero is the
+ * identity.
+ */
+const MMU = USED + (1 << 18);
 /** The entry hash, last of the tables: its size is the layout's (`hashSlots`). */
-const HASH = USED + (1 << 18);
+const HASH = MMU + (1 << 18);
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -75,6 +82,9 @@ export const Tables = Object.freeze({
     CODE_GRANULE_SHIFT: 5,
     USED,
     USED_SIZE: 1 << 18,
+    MMU,
+    MMU_SIZE: 1 << 18,
+    MMU_SHIFT: 16,
     HASH,
     /**
      * The entry hash's slots unless a layout says otherwise. A program of a
@@ -596,6 +606,14 @@ export const apicWord = processor=>processor << 24;
 export const pageFlagsAt = layout=>layout.pageFlags ?? layout.tables + Tables.PAGE_FLAGS;
 
 /**
+ * Where the frame table lies (`Tables.MMU`): one for the machine, as the page
+ * flags are, where a host names it; the layout's own otherwise.
+ *
+ * @param {{ tables: number, mmu?: number }} layout
+ */
+export const mmuAt = layout=>layout.mmu ?? layout.tables + Tables.MMU;
+
+/**
  * Where the pages' code granules lie, as the page flags.
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
@@ -703,6 +721,7 @@ export function executorLayout(layout, base, index = 1){
     fields.pageFlags = pageFlagsAt(layout);
     fields.codeRanges = codeRangesAt(layout);
     fields.used = usedAt(layout);
+    fields.mmu = mmuAt(layout);
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
 
@@ -742,6 +761,7 @@ export function sharedLayout(layout){
     fields.pageFlags = pageFlagsAt(layout);
     fields.codeRanges = codeRangesAt(layout);
     fields.used = usedAt(layout);
+    fields.mmu = mmuAt(layout);
     fields.tables = 0;
     fields.shared = true;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });

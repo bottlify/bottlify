@@ -307,6 +307,17 @@ export class Body {
          *     lanes?: boolean } | null}
          */
         this.guest = null;
+        /**
+         * The frame table a 4 GiB layout's guest accesses go through (`framed`):
+         * where it lies, the local an address is held in while its frame is
+         * read, and a store's values meanwhile (`scratch(type, 1)` the second
+         * of a compare-exchange's two). Null where none is (a wide window's).
+         * `base` is where the RAM begins in the memory: what of a memarg's offset
+         * is the access's own displacement is the rest.
+         * @type {{ at: number, base: number, address: () => number,
+         *     scratch: (type: number, second?: number) => number } | null}
+         */
+        this.frames = null;
     }
 
     /** Whether the body reads or writes a local. @param {number} index */
@@ -570,7 +581,7 @@ export class Body {
         }
         // A lane's load or store, and a whole store, take the vector above the address.
         memory = guest ? this.guestAddress(lane !== undefined || opcode === SIMD_STORE
-            ? ValType.v128 : undefined, memory) : memory;
+            ? ValType.v128 : undefined, memory, false, offset) : memory;
         this.byte(0xfd).u32(opcode).memarg(align, offset, memory);
         return lane === undefined ? this : this.byte(lane);
     }
@@ -614,16 +625,23 @@ export class Body {
     /**
      * A guest access's address made the wide window's (`guest`), the i32 below
      * the `above` value (none for a load) widened and its high half put in;
-     * answers the memory the access goes to. 4 GiB's guest leaves it as it is.
+     * answers the memory the access goes to. In 4 GiB, the address goes through the
+     * frame table where the body has one (`framed`).
      *
      * @param {number | undefined} above  the type of the value over the address
      * @param {number | undefined} memory
+     * @param {boolean} [twice]  two values of that type over it (a compare-exchange)
+     * @param {number} [offset]  the access's memarg offset
      * @returns {number | undefined}
      */
-    guestAddress(above, memory){
+    guestAddress(above, memory, twice = false, offset = 0){
         const wide = this.guest;
         if (wide === null)
         {
+            if (this.frames !== null)
+            {
+                this.framed(above, twice, offset - this.frames.base);
+            }
             return memory;
         }
         const scratch = above === undefined ? -1 : wide.scratch(above);
@@ -637,6 +655,47 @@ export class Body {
             this.localGet(scratch);
         }
         return wide.memory;
+    }
+
+    /**
+     * The i32 guest address below the `above` value (two of them, `twice`)
+     * made where it lies in the RAM: the delta of the frame the address and
+     * the access's displacement fall in added, read from the frame table
+     * (`roadmap/mmu.md`). A displacement past the address's own frame (an
+     * argument above esp on the stack) finds its own.
+     *
+     * @param {number | undefined} above @param {boolean} twice @param {number} displacement
+     */
+    framed(above, twice, displacement){
+        const frames = /** @type {NonNullable<Body['frames']>} */ (this.frames);
+        const top = above === undefined ? -1 : frames.scratch(above);
+        const under = twice && above !== undefined ? frames.scratch(above, 1) : -1;
+        if (top >= 0)
+        {
+            this.localSet(top);
+        }
+        if (under >= 0)
+        {
+            this.localSet(under);
+        }
+        const address = frames.address();
+        // address + table[(address + displacement) >>> 16]
+        this.localTee(address).localGet(address);
+        if (displacement !== 0)
+        {
+            this.i32const(displacement).byte(0x6a);
+        }
+        this.i32const(16).byte(0x76).i32const(2).byte(0x74)
+            .load('i32', { offset: frames.at }).byte(0x6a);
+        if (under >= 0)
+        {
+            this.localGet(under);
+        }
+        if (top >= 0)
+        {
+            this.localGet(top);
+        }
+        return this;
     }
 
     /**
@@ -803,7 +862,7 @@ export class Body {
      */
     load(kind, { offset = 0, align, memory, guest = false } = {}){
         const [opcode, natural] = LOADS[kind];
-        memory = guest ? this.guestAddress(undefined, memory) : memory;
+        memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
         return this.byte(opcode).memarg(align ?? natural, offset, memory);
     }
 
@@ -813,7 +872,7 @@ export class Body {
      */
     store(kind, { offset = 0, align, memory, guest = false } = {}){
         const [opcode, natural] = STORES[kind];
-        memory = guest ? this.guestAddress(valueOf(kind), memory) : memory;
+        memory = guest ? this.guestAddress(valueOf(kind), memory, false, offset) : memory;
         return this.byte(opcode).memarg(align ?? natural, offset, memory);
     }
 
@@ -837,7 +896,8 @@ export class Body {
         }
         const [opcode, natural] = entry;
         memory = guest ? this.guestAddress(kind.startsWith('load') ? undefined
-            : valueOf(kind.replace(/^[a-z]+_/, '')), memory) : memory;
+            : valueOf(kind.replace(/^[a-z]+_/, '')), memory, kind.startsWith('cmpxchg'), offset)
+            : memory;
         return this.byte(0xfe).u32(opcode).memarg(natural, offset, memory);
     }
 
@@ -848,13 +908,13 @@ export class Body {
 
     /** @param {{ offset?: number, align?: number, memory?: number, guest?: boolean }} [options] */
     loadV128({ offset = 0, align = 4, memory, guest = false } = {}){
-        memory = guest ? this.guestAddress(undefined, memory) : memory;
+        memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
         return this.byte(0xfd).u32(SIMD_LOAD).memarg(align, offset, memory);
     }
 
     /** @param {{ offset?: number, align?: number, memory?: number, guest?: boolean }} [options] */
     storeV128({ offset = 0, align = 4, memory, guest = false } = {}){
-        memory = guest ? this.guestAddress(ValType.v128, memory) : memory;
+        memory = guest ? this.guestAddress(ValType.v128, memory, false, offset) : memory;
         return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
     }
 

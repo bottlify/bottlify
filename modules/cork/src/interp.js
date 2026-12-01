@@ -21,7 +21,7 @@ import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
 import { eflagsOf } from './emit/flags.js';
 import { wrappedAddress } from './emit/memory.js';
-import { Tables, codeRangesAt, pageFlagsAt } from './runtime/layout.js';
+import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 import { PageFlag, STORE_FLAGS, markWritten } from './runtime/pages.js';
 
 export { Fault, Unsupported, createState };
@@ -351,6 +351,7 @@ export class BlockMemory {
         this.view = new DataView(new ArrayBuffer(0));
         this.ramBytes = new Uint8Array(0);
         this.pageFlags = new Uint8Array(0);
+        this.frames = new Uint32Array(0);
         this.bytes8 = new Uint8Array(0);
         this.words16 = new Uint16Array(0);
         this.words32 = new Uint32Array(0);
@@ -430,6 +431,8 @@ export class BlockMemory {
         // The page flags as bytes: every access tests one or two, and a typed
         // array is cheaper than a DataView call.
         this.pageFlags = new Uint8Array(buffer, pageFlagsAt(layout), Tables.PAGE_FLAGS_SIZE);
+        // The frame table every access goes through (`place`).
+        this.frames = new Uint32Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
         this.bytes8 = new Uint8Array(buffer);
         this.words16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
         this.words32 = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
@@ -449,6 +452,26 @@ export class BlockMemory {
     }
 
     /**
+     * Where `address` lies in the RAM: its frame's delta added (`roadmap/mmu.md`).
+     * An access within one page lies within one frame.
+     *
+     * @param {number} address
+     */
+    place(address){
+        return (address + this.frames[address >>> Tables.MMU_SHIFT]) >>> 0;
+    }
+
+    /**
+     * Whether `size` bytes at `address` run past its frame's end, where the next
+     * frame may lie anywhere: such an access goes a byte at a time.
+     *
+     * @param {number} address @param {number} size
+     */
+    crossesFrame(address, size){
+        return (address & 0xffff) > 0x10000 - size;
+    }
+
+    /**
      * A locked access's read, as one load: of its own width on an address that
      * is a multiple of it, of the aligned qword holding it otherwise, and plain
      * across two qwords (its swap holds the lock word), as the atomic variant's
@@ -462,7 +485,7 @@ export class BlockMemory {
         {
             throw this.fault(address, size, true);
         }
-        const at = this.ramBase + address;
+        const at = this.ramBase + this.place(address);
         if ((at & (size - 1)) === 0)
         {
             return size === 1 ? Atomics.load(this.bytes8, at)
@@ -486,7 +509,7 @@ export class BlockMemory {
      * @param {number} address @param {number} size @param {number} expected @param {number} value
      */
     exchangeLocked(address, size, expected, value){
-        const at = this.ramBase + address;
+        const at = this.ramBase + this.place(address);
         const mask = size === 1 ? 0xff : size === 2 ? 0xffff : 0xffffffff;
         const old = (expected & mask) >>> 0;
         const next = (value & mask) >>> 0;
@@ -536,7 +559,11 @@ export class BlockMemory {
         {
             throw this.fault(address, 8, true);
         }
-        const at = this.ramBase + address;
+        if (this.crossesFrame(address, 8))
+        {
+            return BigInt(this.read(address, 4)) | BigInt(this.read(address + 4, 4)) << 32n;
+        }
+        const at = this.ramBase + this.place(address);
         return (at & 7) === 0 ? BigInt.asUintN(64, Atomics.load(this.words64, at >>> 3))
             : this.view.getBigUint64(at, true);
     }
@@ -552,7 +579,7 @@ export class BlockMemory {
         {
             throw this.fault(address, 8, true);
         }
-        const at = this.ramBase + address;
+        const at = this.ramBase + this.place(address);
         let held;
         if ((at & 7) === 0)
         {
@@ -561,10 +588,11 @@ export class BlockMemory {
         else
         {
             held = this.held(()=>{
-                const now = this.view.getBigUint64(at, true);
+                const now = this.loadQword(address);
                 if (now === expected)
                 {
-                    this.view.setBigUint64(at, value, true);
+                    this.poke(address, 4, Number(value & 0xffffffffn));
+                    this.poke((address + 4) >>> 0, 4, Number(value >> 32n));
                 }
                 return now;
             });
@@ -667,9 +695,19 @@ export class BlockMemory {
         {
             return this.readClosed(address, size);
         }
-        const offset = this.ramBase + address;
-        return size === 1 ? this.ramBytes[address]
-            : size === 2 ? this.view.getUint16(offset, true) : this.view.getUint32(offset, true);
+        if (this.crossesFrame(address, size))
+        {
+            let value = 0;
+            for (let i = size - 1; i >= 0; i--)
+            {
+                value = value * 256 + this.ramBytes[this.place((address + i) >>> 0)];
+            }
+            return value;
+        }
+        const at = this.place(address);
+        return size === 1 ? this.ramBytes[at]
+            : size === 2 ? this.view.getUint16(this.ramBase + at, true)
+                : this.view.getUint32(this.ramBase + at, true);
     }
 
     /**
@@ -688,11 +726,11 @@ export class BlockMemory {
             let byte;
             if ((this.pageFlags[at >>> 12] & PageFlag.INACCESSIBLE) === 0)
             {
-                byte = this.ramBytes[at];
+                byte = this.ramBytes[this.place(at)];
             }
             else if (this.readThrough.some(([from, to])=>at >= from && at < to))
             {
-                byte = this.ramBytes[this.wrapped(at)];
+                byte = this.ramBytes[this.place(this.wrapped(at))];
             }
             else
             {
@@ -717,18 +755,7 @@ export class BlockMemory {
         {
             this.markWritten(address, size);
         }
-        if (size === 1)
-        {
-            this.ramBytes[address] = value;
-        }
-        else if (size === 2)
-        {
-            this.view.setUint16(this.ramBase + address, value, true);
-        }
-        else
-        {
-            this.view.setUint32(this.ramBase + address, value, true);
-        }
+        this.poke(address, size, value);
         if (address < this.watchEnd && address + size > this.watchStart)
         {
             this.hit = true;
@@ -737,6 +764,34 @@ export class BlockMemory {
             && (this.codeHit(address) || (size > 1 && this.codeHit(address + size - 1))))
         {
             this.onCodeWrite(address, size);
+        }
+    }
+
+    /**
+     * `size` bytes of `value` stored where they lie, nothing tested or noted: a
+     * byte at a time where they cross a frame's end.
+     *
+     * @param {number} address @param {number} size @param {number} value
+     */
+    poke(address, size, value){
+        if (this.crossesFrame(address, size))
+        {
+            for (let i = 0; i < size; i++)
+            {
+                this.ramBytes[this.place((address + i) >>> 0)] = value >>> (8 * i) & 0xff;
+            }
+        }
+        else if (size === 1)
+        {
+            this.ramBytes[this.place(address)] = value;
+        }
+        else if (size === 2)
+        {
+            this.view.setUint16(this.ramBase + this.place(address), value, true);
+        }
+        else
+        {
+            this.view.setUint32(this.ramBase + this.place(address), value, true);
         }
     }
 
@@ -767,8 +822,9 @@ export class BlockMemory {
             return 0;
         }
         // The run's lowest bytes: going down, the pointers less the bytes
-        // before their own elements.
+        // before their own elements. Each run lies in one page, so in one frame.
         const low = down ? to + size - bytes : to;
+        const lowAt = this.place(low);
         if (copy)
         {
             if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0
@@ -776,8 +832,8 @@ export class BlockMemory {
             {
                 return 0;
             }
-            const source = down ? from + size - bytes : from;
-            ramBytes.copyWithin(low, source, source + bytes);
+            const source = this.place(down ? from + size - bytes : from);
+            ramBytes.copyWithin(lowAt, source, source + bytes);
         }
         else
         {
@@ -785,19 +841,19 @@ export class BlockMemory {
             const byte = word & 0xff;
             if (word === (size === 4 ? byte * 0x01010101 : size === 2 ? byte * 0x0101 : byte))
             {
-                ramBytes.fill(byte, low, low + bytes);
+                ramBytes.fill(byte, lowAt, lowAt + bytes);
             }
             else
             {
-                for (let address = low; address < low + bytes; address += size)
+                for (let at = lowAt; at < lowAt + bytes; at += size)
                 {
                     if (size === 2)
                     {
-                        this.view.setUint16(this.ramBase + address, word, true);
+                        this.view.setUint16(this.ramBase + at, word, true);
                     }
                     else
                     {
-                        this.view.setUint32(this.ramBase + address, word, true);
+                        this.view.setUint32(this.ramBase + at, word, true);
                     }
                 }
             }
@@ -834,10 +890,12 @@ export class BlockMemory {
             return 0;
         }
         const step = down ? -size : size;
-        const apart = from - to;
+        // Each pointer's elements lie in its one page, so in one frame.
+        const toAt = this.place(to);
+        const apart = compare ? this.place(from) - toAt : 0;
         const wanted = size === 4 ? value >>> 0 : value & (size === 2 ? 0xffff : 0xff);
         let k = 0;
-        for (let address = to; k < n - 1; k++, address += step)
+        for (let address = toAt; k < n - 1; k++, address += step)
         {
             const mine = size === 1 ? ramBytes[address]
                 : size === 2 ? view.getUint16(ramBase + address, true)
@@ -869,9 +927,10 @@ export class BlockMemory {
             return sameBytes(this, address, bytes);
         }
         const { ramBytes } = this;
+        const at = this.place(address);
         for (let i = 0; i < n; i++)
         {
-            if (ramBytes[address + i] !== bytes[i])
+            if (ramBytes[at + i] !== bytes[i])
             {
                 return false;
             }

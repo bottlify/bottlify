@@ -605,3 +605,32 @@ test('a wide window\'s lane and zero-extending accesses: as they are where the e
     assert.ok(movss(true) < movss(false) - 16, `the access alone: ${movss(true)} bytes`
         + ` against ${movss(false)}`);
 }));
+
+test('a guest access goes through the frame table by its address and its displacement', ()=>{
+    // RAM from 0x10000; the table at 0 (a dword per 64 KiB frame); the frame
+    // of guest address 0x10000 moved 0x20000 up. A read at 0xfff8 + 0x10 lands
+    // in that frame, though its address alone lies in the frame below.
+    const memory = new WebAssembly.Memory({ initial: 8 });
+    const view = new DataView(memory.buffer);
+    const base = 0x10000;
+    view.setUint32(4, 0x20000, true);
+    view.setUint32(base + 0x30008, 0xaabbccdd, true);
+    view.setUint32(base + 0x10008, 0x11111111, true);
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', { min: 1 });
+    const type = m.type({ params: [ValType.i32, ValType.i32], results: [ValType.i32] });
+    const body = new Body();
+    body.frames = { at: 0, base, address: ()=>2, scratch: ()=>3 };
+    body.localGet(0).load('i32', { offset: base + 0x10, guest: true });
+    const store = new Body();
+    store.frames = { at: 0, base, address: ()=>2, scratch: ()=>3 };
+    store.localGet(0).localGet(1).store('i32', { offset: base + 0x10, guest: true })
+        .i32const(0);
+    m.function(type, [ValType.i32, ValType.i32], body.toBytes(), { exportAs: 'read' });
+    m.function(type, [ValType.i32, ValType.i32], store.toBytes(), { exportAs: 'write' });
+    const { read, write } = /** @type {any} */ (instantiate(m, { env: { memory } }));
+    assert.equal(read(0xfff8, 0) >>> 0, 0xaabbccdd);
+    write(0xfffc, 7);
+    assert.equal(view.getUint32(base + 0x3000c, true), 7, 'written where the frame lies');
+    assert.equal(view.getUint32(base + 0x1000c, true), 0, 'not at its own address');
+});

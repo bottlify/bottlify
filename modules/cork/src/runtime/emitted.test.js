@@ -171,6 +171,7 @@ const EMITTED = {
     // Each region's function marks its entry entered (`Tables.USED`): a run's store keeps
     // only the regions it made and entered.
     177: '32b496aa781ac959',
+    178: 'b779f2b73ae026aa',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
