@@ -80,6 +80,33 @@ test('a displacement past its base register frame finds the frame it lands in', 
     }
 });
 
+test('the interpreter reaches a moved frame where it lies too', async()=>{
+    const m = createMachine({ ramSize: 16 << 20, config: { translate: false } });
+    try
+    {
+        // mov eax, [VIRTUAL]; mov dword [VIRTUAL + 0xfffe], 0x44332211 (across the
+        // frame end); hlt
+        m.load(CODE, [0xa1, ...le(VIRTUAL), 0xc7, 0x05, ...le(VIRTUAL + 0xfffe),
+            ...le(0x44332211), 0xf4]);
+        m.load(PHYSICAL, le(0x22222222));
+        new DataView(m.memory.buffer).setUint32(
+            mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+        m.setReg('esp', STACK);
+        m.setReg('eip', CODE);
+        const stop = await m.run({ maxInstructions: 1000 });
+        assert.equal(stop.reason, 'halt');
+        assert.equal(m.reg('eax') >>> 0, 0x22222222);
+        assert.deepEqual([...m.read(PHYSICAL + 0xfffe, 2)], [0x11, 0x22],
+            'its half in the moved frame');
+        assert.deepEqual([...m.read(VIRTUAL + 0x10000, 2)], [0x33, 0x44],
+            'the rest in the next, which the table leaves where it is');
+    }
+    finally
+    {
+        m.dispose();
+    }
+});
+
 test('the table is zero, the identity, in a layout nobody wrote it for', ()=>{
     const m = createMachine({ ramSize: 16 << 20 });
     try

@@ -132,39 +132,77 @@ static inline const u8 *fetched(ga a)
 #define fetchedAt(p) (fetchedFrom)
 #else
 static u8 *ram;
+/* The frame table (roadmap/mmu.md): a dword per 64 KiB frame of the 4 GiB space,
+ * the delta from the frame's address to where it lies in the RAM. */
+static u32 *frames;
 /* A guest address, and a quadword taken as one: within 4 GiB its low half is it. */
 typedef u32 ga;
 #define GA(a) ((u32)(a))
 /* No address: what a store that reached no translated code leaves. */
 #define NOWHERE ((ga)~(ga)0)
-#define guest8(a) (ram[a])
-#define guest16(a) (*(u16 *)(ram + (a)))
-#define guest32(a) (*(u32 *)(ram + (a)))
-#define guest64(a) (*(u64 *)(ram + (a)))
-#define setGuest8(a, v) (ram[a] = (v))
-#define setGuest16(a, v) (*(u16 *)(ram + (a)) = (v))
-#define setGuest32(a, v) (*(u32 *)(ram + (a)) = (v))
-#define setGuest64(a, v) (*(u64 *)(ram + (a)) = (v))
+/* Where `a` lies in the RAM: its frame's delta added. */
+static inline u8 *at(u32 a) { return ram + a + frames[a >> 16]; }
+/* Whether `n` bytes from `a` run past its frame's end: they go a byte at a time. */
+#define ACROSS(a, n) (((a) & 0xffff) > 0x10000 - (n))
+static inline u32 guest8(u32 a) { return *at(a); }
+static inline u32 guest16(u32 a)
+{
+    return ACROSS(a, 2) ? guest8(a) | guest8(a + 1) << 8 : *(u16 *)at(a);
+}
+static inline u32 guest32(u32 a)
+{
+    return ACROSS(a, 4) ? guest16(a) | guest16(a + 2) << 16 : *(u32 *)at(a);
+}
+static inline u64 guest64(u32 a)
+{
+    return ACROSS(a, 8) ? guest32(a) | (u64)guest32(a + 4) << 32 : *(u64 *)at(a);
+}
+static inline void setGuest8(u32 a, u32 v) { *at(a) = (u8)v; }
+static inline void setGuest16(u32 a, u32 v)
+{
+    if (ACROSS(a, 2)) { setGuest8(a, v); setGuest8(a + 1, v >> 8); }
+    else *(u16 *)at(a) = (u16)v;
+}
+static inline void setGuest32(u32 a, u32 v)
+{
+    if (ACROSS(a, 4)) { setGuest16(a, v); setGuest16(a + 2, v >> 16); }
+    else *(u32 *)at(a) = v;
+}
+static inline void setGuest64(u32 a, u64 v)
+{
+    if (ACROSS(a, 8)) { setGuest32(a, (u32)v); setGuest32(a + 4, (u32)(v >> 32)); }
+    else *(u64 *)at(a) = v;
+}
 /* The same `d` bytes past `a`, in an access whose check covered them: the sum does not wrap. */
-#define guest16Past(a, d) (*(u16 *)(ram + (a) + (d)))
-#define guest32Past(a, d) (*(u32 *)(ram + (a) + (d)))
-#define guest64Past(a, d) (*(u64 *)(ram + (a) + (d)))
-#define setGuest16Past(a, d, v) (*(u16 *)(ram + (a) + (d)) = (v))
-#define setGuest32Past(a, d, v) (*(u32 *)(ram + (a) + (d)) = (v))
-#define setGuest64Past(a, d, v) (*(u64 *)(ram + (a) + (d)) = (v))
-/* `bytes` copied as a memmove copies them, and filled with one byte. */
+#define guest16Past(a, d) guest16((a) + (d))
+#define guest32Past(a, d) guest32((a) + (d))
+#define guest64Past(a, d) guest64((a) + (d))
+#define setGuest16Past(a, d, v) setGuest16((a) + (d), (v))
+#define setGuest32Past(a, d, v) setGuest32((a) + (d), (v))
+#define setGuest64Past(a, d, v) setGuest64((a) + (d), (v))
+/* `bytes` copied as a memmove copies them, and filled with one byte: a string
+ * instruction's run, which stops at a page, so lies in one frame. */
 static inline void guestCopy(ga to, ga from, u32 bytes)
 {
-    __builtin_memmove(ram + to, ram + from, bytes);
+    __builtin_memmove(at(to), at(from), bytes);
 }
 static inline void guestFill(ga to, u32 byte, u32 bytes)
 {
-    __builtin_memset(ram + to, (int)byte, bytes);
+    __builtin_memset(at(to), (int)byte, bytes);
 }
-/* The bytes of the instruction at `a`, fifteen at most, where a decoder reads them. */
-static inline const u8 *fetched(ga a) { return ram + a; }
+/* The bytes of the instruction at `a`, fifteen at most, where a decoder reads them:
+ * in place within a frame, copied where they run past its end. */
+static u8 fetchedBytes[16];
+static u32 fetchedFrom;
+static inline const u8 *fetched(ga a)
+{
+    fetchedFrom = a;
+    if (!ACROSS(a, 16)) return at(a);
+    for (u32 i = 0; i < 16; i++) fetchedBytes[i] = (u8)guest8(a + i);
+    return fetchedBytes;
+}
 /* Where the instruction whose bytes `p` are lies. */
-#define fetchedAt(p) ((u64)(u32)((p) - ram))
+#define fetchedAt(p) ((u64)fetchedFrom)
 #endif
 static u8 *pageFlags;
 static u8 *codeRanges;
@@ -221,10 +259,11 @@ static u32 exitSize;
 __attribute__((export_name("configure")))
 void configure(u32 ramBase, u32 pageFlagsAt, u32 codeRangesAt, u32 hashAt, u32 hashShiftBits,
     u32 regsAt, u32 eipAt, u32 eflagsAt, u32 fsBaseAt, u32 area, u32 hotSlots, u32 threshold,
-    u32 port, u32 park)
+    u32 port, u32 park, u32 framesAt)
 {
 #ifndef WIDE
     ram = (u8 *)ramBase;
+    frames = (u32 *)framesAt;
 #endif
     pageFlags = (u8 *)pageFlagsAt;
     codeRanges = (u8 *)codeRangesAt;

@@ -36,7 +36,7 @@ import { MODULE_BASE64 } from './interp-wasm.bytes.js';
 import { MODULE_BASE64 as MODULE_BASE64_LONG } from './interp-wasm64.bytes.js';
 import { MODULE_BASE64 as MODULE_BASE64_WIDE } from './interp-wasm-wide.bytes.js';
 import { eflagsOf } from './emit/flags.js';
-import { Tables, codeRangesAt, pageFlagsAt } from './runtime/layout.js';
+import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
@@ -195,7 +195,7 @@ export function createWasmInterpreter({ memory, ram, layout, area, statics, hotT
             codeRangesAt(layout), layout.tables + Tables.HASH, layout.hashShift ?? 16,
             layout.regs, layout.eip, layout.eflags, layout.fsBase, area, HOT_SLOTS, hotThreshold,
             // No port a byte or a word can name: every `out` is left to the JavaScript tier.
-            trapPort ?? 0x10000, parkBase >>> 0);
+            trapPort ?? 0x10000, parkBase >>> 0, mmuAt(layout));
         if (long)
         {
             exports.configureLong(layout.gsBase);

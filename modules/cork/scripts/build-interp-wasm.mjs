@@ -16,8 +16,8 @@
  *
  *   node modules/cork/scripts/build-interp-wasm.mjs [--clang PATH | --docker]
  *
- * `--docker` compiles in `Dockerfile.clang`'s image (Debian's clang-16 and
- * lld-16), for a machine whose clang has no wasm32 target
+ * `--docker` compiles in `Dockerfile.clang`'s image (Debian's clang-19 and
+ * lld-19), for a machine whose clang has no wasm32 target
  * or which has none: the source is copied into the container and the module
  * copied out, so nothing depends on a volume shared with the host.
  *
@@ -45,7 +45,7 @@ const args = process.argv.slice(2);
 const docker = args.includes('--docker');
 const clang = args.includes('--clang') ? args[args.indexOf('--clang') + 1] : 'clang';
 /** The compiler's image and where its Dockerfile is. */
-const IMAGE = 'bottlify-clang:0.1';
+const IMAGE = 'bottlify-clang:0.2';
 const SCRIPTS = fileURLToPath(new URL('./', import.meta.url));
 
 /**
@@ -65,7 +65,7 @@ function compileInDocker(flags, out){
     const name = `bottlify-interp-wasm-build-${process.pid}`;
     spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore' });
     const created = spawnSync('docker', ['create', '--name', name, '--entrypoint', 'sh', IMAGE,
-        '-c', ['mkdir -p /out &&', 'clang-16', ...flags, '-o /out/interp-wasm.wasm',
+        '-c', ['mkdir -p /out &&', 'clang-19', ...flags, '-o /out/interp-wasm.wasm',
             '/src/interp-wasm.c'].join(' ')], { stdio: 'inherit' });
     if (created.status !== 0)
     {
@@ -89,7 +89,7 @@ function compileInDocker(flags, out){
         {
             throw new Error('the container built nothing at /out/interp-wasm.wasm');
         }
-        return spawnSync('docker', ['run', '--rm', '--entrypoint', 'clang-16', IMAGE, '--version'],
+        return spawnSync('docker', ['run', '--rm', '--entrypoint', 'clang-19', IMAGE, '--version'],
             { encoding: 'utf8' }).stdout.split('\n')[0].trim();
     }
     finally
