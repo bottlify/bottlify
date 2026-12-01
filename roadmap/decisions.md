@@ -1797,6 +1797,16 @@ sine of 2^63 or more, a NaN or an infinity) is left to the function's own code, 
 arctangent of a magnitude past 2^50 or, unless zero, below 2^-20, which the runtime's SSE2 code
 answers with the x87's arithmetic at its precision control. *2026-11-12.*
 
+**B13. A thread's stack reserve of up to 2 MiB lies in one run of RAM frames, in full.** Under the
+MMU ([`mmu.md`](mmu.md)) a region finds the stack's frame delta once and every access through esp
+adds it, where looking each up was a quarter to a half of the table's cost: stack accesses are
+25-51% of the micro workloads' accesses. The price is RAM for the whole reserve, not for what the
+thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists to save - and the
+run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
+a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
+a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
+title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+
 ## C. Process model and porting
 
 **Process replacement, not two processes in one address space or two machines.** `CreateProcess`
