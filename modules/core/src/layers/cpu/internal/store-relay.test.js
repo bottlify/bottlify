@@ -41,10 +41,10 @@ function wired(store, count, made){
         let client;
         /** @type {(message: any) => void} */
         let tell = ()=>{};
-        // The keeper's index and segments, as the run's `join` hands them a thread.
+        // The keeper's memory and root, as the run's `join` hands them a thread.
         const keeper = /** @type {any} */ (made?.keeper);
         const joined = made === null ? null
-            : { shared: keeper.shared, segments: keeper.segmentBuffers() };
+            : { shared: keeper.shared };
         const answerer = answerStoreAsks({ store,
             cache: made === null ? null : { space: made.space(STORE_SPACE), joined: true },
             post: message=>{
@@ -132,14 +132,14 @@ test('the translator\'s functions stay in the run\'s cache however long idle; ot
 });
 
 test('an executor reads the functions the run kept in place, and sends each it keeps to the'
-    + ' process; its translation workers are joined through it, told of every segment', async()=>{
+    + ' process; its translation workers are joined through it', async()=>{
     const made = await testCache();
     const keeper = /** @type {any} */ (made.keeper);
     /** @type {any[]} */
     const sent = [];
     const client = storeClient((message, transfer)=>sent.push({ message, transfer }));
     assert.equal(client.kept(), null, 'none before the executor is joined');
-    client.join({ shared: keeper.shared, segments: keeper.segmentBuffers() });
+    client.join({ shared: keeper.shared });
     const kept = /** @type {import('../engine.js').KeptStore} */ (client.kept());
     assert.equal(kept.prefix, `${KEPT_SPACE}/`);
     made.space(KEPT_SPACE, KEPT_OPTIONS).put('f1', Uint8Array.of(1, 2, 3));
@@ -149,14 +149,10 @@ test('an executor reads the functions the run kept in place, and sends each it k
     assert.deepEqual(sent.map(one=>one.message), [{ type: 'kept',
         entries: [{ name: 'f2', bytes }] }], 'sent to the process, not put here');
     assert.deepEqual(sent[0].transfer, [bytes.buffer], 'its buffer handed over');
-    // A worker joined through the executor hears what the executor is told.
-    /** @type {any[]} */
-    const told = [];
-    const joined = /** @type {any} */ (kept.join?.(message=>told.push(message)));
-    assert.ok(joined.shared && Array.isArray(joined.segments));
-    const message = { segment: 7, buffer: new SharedArrayBuffer(8) };
-    assert.equal(client.take({ type: 'cache', message }), true);
-    assert.deepEqual(told, [message]);
+    // A worker joined through the executor is handed the cache the executor was.
+    const joined = /** @type {any} */ (kept.join?.());
+    assert.ok(joined.shared.memory instanceof WebAssembly.Memory);
+    assert.equal(client.take({ type: 'cache', message: {} }), false, 'no message from the cache');
 });
 
 test('a record the store did not write or read is said, and a read that failed is answered as none',

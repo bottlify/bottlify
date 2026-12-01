@@ -19,7 +19,7 @@
  * largest part of what executors were sent.
  */
 
-import { joinedSpace, relayedJoin } from '../../cache/module.js';
+import { joinedSpace } from '../../cache/module.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -136,8 +136,7 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
  * The executor's side: the store its translator is given (`store`), which
  * asks through `send`, and what it is told back (`take`). The run's cache,
  * where the process joined the executor to it, is read through `joinedSpace`
- * once the executor starts (`join`); the messages of segments made and let go
- * before that are held until then.
+ * once the executor starts (`join`).
  *
  * @param {(message: any, transfer?: any[]) => void} send
  */
@@ -152,22 +151,14 @@ export function storeClient(send){
      * The translator's emitted functions as this executor reads them, and the
      * run's cache passed on to its translation workers (`kept`).
      * @type {{ read: ReturnType<typeof joinedSpace>,
-     *     relay: ReturnType<typeof relayedJoin> } | null}
+     *     joined: import('../../cache/module.js').Joined } | null}
      */
     let functions = null;
-    /** @type {any[]} */
-    const early = [];
     /** How the records asked for came: from the cache unasked, from it once put there, or copied. */
     const counts = { cacheHits: 0, cachePut: 0, copied: 0 };
     /** A record read from the cache, a copy of this thread's own (the translator keeps it).
      * @param {string} key */
     const fromCache = key=>cache?.space.with(key, body=>body.slice()) ?? null;
-    /** A segment of the run's cache made or let go, told to every reader here. @param {any} message */
-    const adopt = message=>{
-        cache?.adopt(message);
-        functions?.read.adopt(message);
-        functions?.relay.adopt(message);
-    };
 
     /**
      * The run's translation store as this executor reaches it: through the
@@ -222,11 +213,7 @@ export function storeClient(send){
                 return;
             }
             cache = joinedSpace(joined, STORE_SPACE);
-            functions = { read: joinedSpace(joined, KEPT_SPACE), relay: relayedJoin(joined) };
-            for (const message of early.splice(0))
-            {
-                adopt(message);
-            }
+            functions = { read: joinedSpace(joined, KEPT_SPACE), joined };
         },
         /**
          * The run's cache as this executor's translator keeps its functions in
@@ -241,7 +228,7 @@ export function storeClient(send){
             {
                 return null;
             }
-            const { read, relay } = functions;
+            const { read, joined } = functions;
             return {
                 space: {
                     with: (name, take)=>read.space.with(name, take),
@@ -251,28 +238,15 @@ export function storeClient(send){
                     },
                 },
                 prefix: `${KEPT_SPACE}/`,
-                join: post=>relay.join(post),
+                join: ()=>joined,
             };
         },
         /**
-         * A message from the process meant for the store: an answer, or one of the
-         * cache's. False for any other.
+         * A message from the process meant for the store: an answer. False for any other.
          *
          * @param {any} data
          */
         take(data){
-            if (data?.type === 'cache')
-            {
-                if (cache === null)
-                {
-                    early.push(data.message);
-                }
-                else
-                {
-                    adopt(data.message);
-                }
-                return true;
-            }
             if (data?.type !== 'store')
             {
                 return false;

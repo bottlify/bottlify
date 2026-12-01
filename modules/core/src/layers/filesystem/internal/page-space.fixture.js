@@ -28,17 +28,14 @@ export async function pieceSpace(cacheSpace, { budget = 64 << 20,
     segmentBytes = Math.min(budget, 16 << 20), quota = Infinity, disk = true } = {})
 {
     const opfs = fakeOpfs({ quota });
-    /** @type {import('@bottlify/cellar').Reader | null} */
-    let reader = null;
     const keeper = await openKeeper({
         budget, segmentBytes, coldAfterMs: 1e9, now: ()=>0,
         disk: disk ? opfsDisk(await opfs.root.getDirectoryHandle('cache', { create: true })) : null,
-        announce: message=>reader?.adopt(message),
     });
-    reader = createReader({ shared: keeper.shared, segments: keeper.segmentBuffers(),
+    const reader = createReader({ shared: keeper.shared,
         keeper: {
             reserve: keeper.reserve,
-            raise: (name, options)=>keeper.raise(name, options),
+            raise: name=>keeper.raise(name),
             raiseLater: ()=>{},
             drop: name=>{
                 keeper.drop(name);

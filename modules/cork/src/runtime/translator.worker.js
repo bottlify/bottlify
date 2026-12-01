@@ -108,8 +108,7 @@ function connection(send){
      * @param {{ id: number, jobs?: { region: any, entryTop: number }[], relink?: any,
      *     layout: any, features: any, options: any, ready?: boolean, doorbell?: any,
      *     storeVersion?: number,
-     *     kept?: { shared: any, segments: (SharedArrayBuffer | null)[], prefix: string } | null,
-     *     cache?: any }} data
+     *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
     return data=>{
         if (data?.ready === true)
@@ -118,10 +117,10 @@ function connection(send){
             // Joined to the run's cache where its runtime keeps its functions there.
             if (data.kept)
             {
-                const { shared, segments, prefix } = data.kept;
+                const { shared, prefix } = data.kept;
                 // A reader that asks the keeper nothing: it reads, and its
                 // runtime's thread writes.
-                const reader = createReader({ shared, segments,
+                const reader = createReader({ shared,
                     keeper: { reserve: ()=>false, raise: ()=>false, raiseLater(){}, drop(){} } });
                 const space = readingSpace((name, read)=>reader.with(prefix + name, read));
                 kept = { reader, space };
@@ -134,12 +133,6 @@ function connection(send){
             // Loaded: the runtime sends batches from here on.
             send({ ready: true }, []);
             ring();
-            return;
-        }
-        // A segment of the run's cache made or let go, or a larger index.
-        if (data?.cache !== undefined)
-        {
-            kept?.reader.adopt(data.cache);
             return;
         }
         const { id, jobs, relink, layout, features, options, storeVersion } = data;

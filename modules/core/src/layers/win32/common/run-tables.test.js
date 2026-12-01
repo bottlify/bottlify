@@ -22,15 +22,14 @@ const counted = ()=>{
 
 /**
  * A second process's reader of the run's cache: its own reader over the
- * keeper's index and segments, as each process of a run has one.
+ * keeper's one memory, as each process of a run has one.
  *
  * @param {Awaited<ReturnType<typeof testCache>>} cache
  */
 const secondProcess = cache=>createReader({ shared: cache.keeper.shared,
-    segments: cache.keeper.segmentBuffers(),
     keeper: {
         reserve: cache.keeper.reserve,
-        raise: (name, options)=>cache.keeper.raise(name, options),
+        raise: name=>cache.keeper.raise(name),
         raiseLater: ()=>{},
         drop: name=>cache.keeper.drop(name),
     } });

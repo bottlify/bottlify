@@ -78,7 +78,7 @@ function plainOf(services){
 /**
  * @typedef {Object} GraphicsWorkerEnd
  * @property {(api: 'd3d7' | 'd3d8' | 'd3d9' | 'd3d10' | 'opengl', factory: (services: any) => any,
- *     services: any, cache?: { join: (post: (message: any) => void) => any,
+ *     services: any, cache?: { join: import('../../cache/module.js').Join,
  *     serve: import('../../cache/module.js').Serve } | null) => any} root
  *     a root the program is given, whose twin the worker plays; `cache`, the run's,
  *     which the worker side keeps what no draw needs in
@@ -234,26 +234,26 @@ export function portEnd(port){
 /**
  * Hands the run's graphics worker its backend's own names in the run's cache,
  * which its scratches are held under (`worker.js`): an owner of the run's,
- * numbered by the keeper, and the segments made and let go of after, told to
- * it until `leave`. By the thread that holds the keeper, once a run: what it
+ * numbered by the keeper, and the cache's one memory. By the thread that holds
+ * the keeper, once a run: what it
  * holds goes with the run, or with the worker's end of the channel. Nothing
  * where the run has no cache to serve.
  *
  * @param {{ postMessage: (message: any) => void }} worker
  * @param {{ join: import('../../cache/module.js').Join,
  *     serve: import('../../cache/module.js').Serve }} cache
- * @returns {{ prefix: string, leave: () => void } | null}
+ * @returns {{ prefix: string } | null}
  */
 export function lendBackend(worker, cache){
     const served = cache.serve('scratch');
-    const joined = served && cache.join(message=>worker.postMessage({ type: 'cache', message }));
+    const joined = served && cache.join();
     if (!served || !joined)
     {
         return null;
     }
     worker.postMessage({ type: 'backend',
-        cache: { shared: joined.shared, segments: joined.segments, ...served } });
-    return { prefix: served.prefix, leave: joined.leave };
+        cache: { shared: joined.shared, ...served } });
+    return { prefix: served.prefix };
 }
 
 /**
@@ -437,8 +437,6 @@ export function connectGraphicsWorker(options){
     let surface = null;
     /** The roots made, numbered as the worker is told of them. */
     let roots = 0;
-    /** Each root's join to the run's cache, let go of with the process. @type {(() => void)[]} */
-    const leaves = [];
     /** @type {ReturnType<typeof createSender>[]} */
     const senders = [];
     let frames = 0;
@@ -576,7 +574,7 @@ export function connectGraphicsWorker(options){
     return {
         /**
          * @param {string} api @param {any} factory @param {any} services
-         * @param {{ join: (post: (message: any) => void) => any,
+         * @param {{ join: import('../../cache/module.js').Join,
          *     serve: import('../../cache/module.js').Serve } | null} [cache]  the run's cache,
          *     which the worker side of a root keeps its texels (OpenGL's idle levels,
          *     Direct3D 8 and 9's uploads waiting for their frame), its resources' bytes
@@ -591,18 +589,10 @@ export function connectGraphicsWorker(options){
                 replies: createRingMemory(REPLIES_BYTES) };
             noteBuffer({ layer: 'graphics', purpose: 'call ring' }, rings.calls.data);
             noteBuffer({ layer: 'graphics', purpose: 'reply ring' }, rings.replies.data);
-            // Joined to the run's cache: the segments made and let go after
-            // reach the worker's side of the root by message, which carries
-            // memory as a ring cannot. The root is the owner of its names,
-            // let go of when it goes.
+            // Joined to the run's cache, its one memory handed on by message. The
+            // root is the owner of its names, let go of when it goes.
             const served = api in OWNS_NAMES ? cache?.serve(OWNS_NAMES[api]) ?? null : null;
-            const joined = served === null ? null
-                : cache?.join((/** @type {any} */ message)=>worker.postMessage({ type: 'cache',
-                    root: id, message })) ?? null;
-            if (joined)
-            {
-                leaves.push(joined.leave);
-            }
+            const joined = served === null ? null : cache?.join() ?? null;
             const memory = sharedMemory?.() ?? null;
             const lending = memory && (api === 'd3d8' || api === 'd3d9')
                 && (mayBlock ??= mayWait()) ? createLendingBuffers() : null;
@@ -621,7 +611,7 @@ export function connectGraphicsWorker(options){
                 memory: lending || fence ? memory : null, lending: lending ?? (fence && { fence }),
                 source, frameLatency: maxFrameLatency,
                 cache: joined && served
-                    ? { shared: joined.shared, segments: joined.segments, ...served } : null });
+                    ? { shared: joined.shared, ...served } : null });
             const sender = createSender({
                 rings,
                 on: {
@@ -846,10 +836,6 @@ export function connectGraphicsWorker(options){
         },
         dispose(){
             leave();
-            for (const leaveCache of leaves.splice(0))
-            {
-                leaveCache();
-            }
             // Their rings closed, the worker's side of each root ends.
             for (const sender of senders)
             {

@@ -20,27 +20,16 @@ import { cacheSpace, createCacheModule } from './module.js';
 export async function testCache(made = {}){
     const { budget = 64 << 20, segmentBytes = 16 << 20, coldAfterMs = 1000 } = made;
     const clock = { time: 0 };
-    /** @type {import('./module.js').Reader | null} */
-    let reader = null;
-    /** Threads joined (`join`), told of each segment made or let go. @type {Set<(message: any) => void>} */
-    const told = new Set();
-    const keeper = await openKeeper({
-        budget, segmentBytes, coldAfterMs, now: ()=>clock.time,
-        announce: message=>{
-            reader?.adopt(message);
-            told.forEach(tell=>tell(message));
-        },
-    });
-    const opened = createReader({ shared: keeper.shared, segments: keeper.segmentBuffers(),
+    const keeper = await openKeeper({ budget, segmentBytes, coldAfterMs, now: ()=>clock.time });
+    const opened = createReader({ shared: keeper.shared,
         keeper: {
             reserve: keeper.reserve,
-            raise: (name, options)=>keeper.raise(name, options),
+            raise: name=>keeper.raise(name),
             raiseLater: ()=>{},
             drop: name=>{
                 keeper.drop(name);
             },
         } });
-    reader = opened;
     return {
         keeper, clock, reader: opened,
         /**
@@ -54,11 +43,7 @@ export async function testCache(made = {}){
          * Another thread joined, as the run's `join` joins one.
          * @type {import('./module.js').Join}
          */
-        join: post=>{
-            told.add(post);
-            return { shared: keeper.shared, segments: keeper.segmentBuffers(),
-                leave: ()=>told.delete(post) };
-        },
+        join: ()=>({ shared: keeper.shared }),
         /** The clock moved and the keeper's idle sweep run. @param {number} ms */
         idle(ms){
             clock.time += ms;

@@ -120,9 +120,7 @@ async function run(seed, where, { mutate = false } = {}){
     let texels;
     if (where === 'worker')
     {
-        /** @type {ReturnType<typeof channelSpace> | null} */
-        let worker = null;
-        worker = channelSpace(runCache.join(message=>worker?.adopt(message)),
+        const worker = channelSpace(runCache.join(),
             /** @type {NonNullable<ReturnType<typeof runCache.serve>>} */ (
                 runCache.serve('texels')));
         texels = worker;

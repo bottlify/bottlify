@@ -34,7 +34,7 @@ import { portEnd } from '../layers/graphics/remote/connect.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
-import { ownedSpace, relayedJoin } from '../layers/cache/module.js';
+import { ownedSpace } from '../layers/cache/module.js';
 import { watchBuffers } from '../system/buffers.js';
 import { errorText } from '../system/error-text.js';
 
@@ -148,7 +148,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     graphics?: MessagePort | null,
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
- *     cache: { shared: any, segments: (SharedArrayBuffer | null)[] } }} start
+ *     cache: import('../layers/cache/module.js').Joined }} start
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
  *     process takes from, and puts its own back into as it goes
  * @returns {Promise<{ code: number, diagnostics: any, systemLibraries: any,
@@ -202,10 +202,6 @@ export async function serveProcess(start){
     }
     const cacheOwners = remoteCache(cache, link, toRun);
     const cacheReader = cacheOwners.reader;
-    // And passed on to the process's executors, each a reader of its own.
-    const cacheRelay = relayedJoin(cache);
-    cacheReaders.add(cacheReader);
-    cacheReaders.add(cacheRelay);
     // The names its pictures are held under while the run's thread shows them.
     const framesOwned = display ? cacheOwners.own('frames') : null;
     const frames = framesOwned ? ownedSpace(/** @type {any} */ (cacheReader), framesOwned)
@@ -331,7 +327,7 @@ export async function serveProcess(start){
             // The translator rings the link's bell after each batch it posts, so
             // the batch is taken at the next turn rather than at the next timed
             // yield, as the engine's thread takes its own.
-            cache: { reader: cacheReader, join: cacheRelay.join, own: cacheOwners.own,
+            cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
                 serve: cacheOwners.serve, room: cacheOwners.room },
             cork: { ...options.cork, config: { ...options.cork?.config,
                 // The run's store, kept by the system's thread.
@@ -355,8 +351,6 @@ export async function serveProcess(start){
     catch (e){
         madeNow();
         await frames?.close();
-        cacheReaders.delete(cacheRelay);
-        cacheReaders.delete(cacheReader);
         link.close();
         await serving;
         throw e;
@@ -407,8 +401,6 @@ export async function serveProcess(start){
     {
         await app.dispose();
         await frames?.close();
-        cacheReaders.delete(cacheRelay);
-        cacheReaders.delete(cacheReader);
         link.close();
         await serving;
         graphics?.postMessage({ type: 'close' });
@@ -447,8 +439,6 @@ const lendings = [];
  */
 let toRun = null;
 
-/** The readers of the run's cache in this worker, and what passes it on to its executors, each told of the segments the keeper makes and lets go. @type {Set<{ adopt: (message: any) => void }>} */
-const cacheReaders = new Set();
 
 /**
  * @param {(handler: (data: any) => void) => void} listen
@@ -459,14 +449,6 @@ const bind = (listen, send)=>{
     listen(data=>{
         // A worker of the run's translation pool, lent to this process or asked
         // back: taken by the machine, or kept until the machine is built.
-        if (data?.type === 'cache')
-        {
-            for (const reader of cacheReaders)
-            {
-                reader.adopt(data.message);
-            }
-            return;
-        }
         if (data?.type === 'translator' || data?.type === 'recall')
         {
             lendings.push(data);

@@ -37,14 +37,11 @@ const kept = n=>({ typeIndex: n % 7, locals: [n, n + 1], body: new Uint8Array(64
  * @param {number} [budget]
  */
 async function cellarOf(budget = 8 << 20){
-    /** @type {Set<(message: any) => void>} */
-    const told = new Set();
-    const keeper = await openKeeper({ budget, segmentBytes: 1 << 20,
-        announce: message=>told.forEach(tell=>tell(message)) });
-    const reader = createReader({ shared: keeper.shared, segments: keeper.segmentBuffers(),
+    const keeper = await openKeeper({ budget, segmentBytes: 1 << 20 });
+    const reader = createReader({ shared: keeper.shared,
         keeper: {
             reserve: keeper.reserve,
-            raise: (name, options)=>keeper.raise(name, options),
+            raise: name=>keeper.raise(name),
             raiseLater: name=>{
                 keeper.raise(name);
             },
@@ -52,7 +49,6 @@ async function cellarOf(budget = 8 << 20){
                 keeper.drop(name);
             },
         } });
-    told.add(message=>reader.adopt(message));
     /** @type {import('./kept.js').KeptSpace} */
     const space = {
         with: (name, read)=>reader.with(PREFIX + name, read),
@@ -62,16 +58,11 @@ async function cellarOf(budget = 8 << 20){
         keeper, reader, space,
         /** A reader of the same cache that asks the keeper nothing, as a worker's. */
         readOnly(){
-            const other = createReader({ shared: keeper.shared, segments: keeper.segmentBuffers(),
+            const other = createReader({ shared: keeper.shared,
                 keeper: { reserve: ()=>false, raise: ()=>false, raiseLater(){}, drop(){} } });
-            told.add(message=>other.adopt(message));
             return readingSpace((name, read)=>other.with(PREFIX + name, read));
         },
-        /** @param {(message: any) => void} post */
-        join(post){
-            told.add(post);
-            return { shared: keeper.shared, segments: keeper.segmentBuffers() };
-        },
+        join: ()=>({ shared: keeper.shared }),
         close: ()=>keeper.close(),
     };
 }
@@ -284,9 +275,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
             const { parentPort, workerData } = require('node:worker_threads');
             Promise.all([import(${keptUrl}), import(${cellarUrl})]).then(async([kept, cellar])=>{
                 const reader = cellar.createReader({ shared: workerData.joined.shared,
-                    segments: workerData.joined.segments,
                     keeper: { reserve: ()=>false, raise: ()=>false, raiseLater(){}, drop(){} } });
-                parentPort.on('message', message=>reader.adopt(message));
                 const cache = kept.keptEmitCache(kept.readingSpace(
                     (name, read)=>reader.with('cork/' + name, read)));
                 const progress = new Int32Array(workerData.progress);
@@ -299,9 +288,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
                 const until = Date.now() + 10000;
                 for (let turn = 0; Date.now() < until && after < 200; turn++)
                 {
-                    // Between its turns a thread hears of the segments the
-                    // keeper made (adopt): one that never yields reads only
-                    // the segments it was joined with.
+                    // A thread that yields now and then, as one does.
                     if (turn % 64 === 63)
                     {
                         await new Promise(resolve=>setImmediate(resolve));
@@ -330,13 +317,8 @@ test('translators on threads of their own read what the writing thread keeps, ne
                 }
                 parentPort.postMessage({ torn, found });
             });`;
-        const workers = [0, 1].map(()=>{
-            /** @type {Worker | null} */
-            let worker = null;
-            const joined = run.join(message=>worker?.postMessage(message));
-            worker = new Worker(source, { eval: true, workerData: { joined, progress } });
-            return worker;
-        });
+        const workers = [0, 1].map(()=>new Worker(source, { eval: true,
+            workerData: { joined: run.join(), progress } }));
         const answers = workers.map(worker=>new Promise((resolve, reject)=>{
             worker.once('message', resolve);
             worker.once('error', reject);
@@ -351,7 +333,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
             cache.keep(`k${n}`, [n], { typeIndex: n, locals: [], hints: [],
                 body: new Uint8Array(200 + (n % 300)).fill(n & 0xff), region: { own: n } });
             Atomics.store(counter, 0, n + 1);
-            // The workers hear of segments made between keeps, as a thread does.
+            // The writer yields between keeps, as a thread does.
             if (n % 100 === 0)
             {
                 await new Promise(resolve=>setImmediate(resolve));
@@ -371,7 +353,7 @@ test('a runtime\'s translation worker hands what it emitted to the run\'s cache,
     + ' runtime of the run takes it there instead of emitting it', async()=>{
     const run = await cellarOf();
     /** @type {import('./kept.js').KeptStore} */
-    const store = { space: run.space, prefix: PREFIX, join: post=>run.join(post) };
+    const store = { space: run.space, prefix: PREFIX, join: ()=>run.join() };
     const first = machine({ worker: true, translators: 1, kept: store });
     const second = machine({ kept: store });
     try

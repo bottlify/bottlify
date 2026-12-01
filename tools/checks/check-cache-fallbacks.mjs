@@ -40,8 +40,6 @@ const SAID = /\b(?:plainScratches|plainHold|KEEP_NOTHING|noCache|noScratches|isS
  * @type {Record<string, number>}
  */
 const BASELINE = {
-    // Not a fallback: the relay's cache arrives after the first messages, which wait.
-    'modules/core/src/layers/cpu/internal/store-relay.js': 1,
     // Not a cache: the strip an app bar keeps on the desktop, and the far
     // heap's address space, which a 32-bit process has none of.
     'modules/core/src/layers/win32/shell32/desktop.js': 1,

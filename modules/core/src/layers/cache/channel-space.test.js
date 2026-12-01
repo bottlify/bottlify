@@ -26,7 +26,7 @@ test('a worker\'s bodies reach the keeper as the only copy for this run, to its 
             asked.push(flags);
             return keeper.reserve(name, length, flags, known, place);
         },
-        raise: (name, options)=>keeper.raise(name, options),
+        raise: name=>keeper.raise(name),
         drop: name=>keeper.drop(name),
         makeRoom: bytes=>keeper.makeRoom(bytes),
     } }));
@@ -39,7 +39,7 @@ test('a worker\'s bodies reach the keeper as the only copy for this run, to its 
             space.space.put('2', new Uint8Array(32).fill(8));
             parentPort.postMessage({ granted });
         });`, { eval: true, workerData: { url: new URL('./module.js', import.meta.url).href,
-        channel, joined: { shared: keeper.shared, segments: keeper.segmentBuffers() } } });
+        channel, joined: { shared: keeper.shared } } });
     try
     {
         const said = await new Promise((resolve, reject)=>{
@@ -70,8 +70,8 @@ async function servedKeeper(channels = 1){
     const tails = [];
     const run = await openRunCache({ onTail: tail=>tails.push(tail) });
     const memories = Array.from({ length: channels }, ()=>run.serve('texels'));
-    const joined = run.join(()=>{});
-    return { run, memories, tails, joined: { shared: joined.shared, segments: joined.segments } };
+    const joined = run.join();
+    return { run, memories, tails, joined: { shared: joined.shared } };
 }
 
 /**
@@ -114,7 +114,7 @@ test('two owners of one kind - two roots\' texels - the run serves names of thei
     {
         const served = [run.serve('texels'), run.serve('texels')];
         assert.notEqual(served[0].prefix, served[1].prefix);
-        const joined = run.join(()=>{});
+        const joined = run.join();
         const said = await inWorker(`
             const a = channelSpace(joined, channels[0]);
             const b = channelSpace(joined, channels[1]);
@@ -122,7 +122,7 @@ test('two owners of one kind - two roots\' texels - the run serves names of thei
             b.put('1', new Uint8Array(64).fill(2));
             const read = space=>space.space.with('1', body=>body[0], { wait: true });
             post({ a: read(a), b: read(b) });`,
-        { joined: { shared: joined.shared, segments: joined.segments }, channels: served });
+        { joined: { shared: joined.shared }, channels: served });
         assert.deepEqual([said.a, said.b], [1, 2], 'each owner reads what it put');
         assert.deepEqual(run.under(served[0].prefix),
             { bodies: 1, bytes: 64, hotBytes: 64, placedBytes: grainsOf(64) });
@@ -278,7 +278,7 @@ test('memory an owner in a worker holds is the run\'s cache, written there and r
     const tails = [];
     const run = await openRunCache({ onTail: tail=>tails.push(tail) });
     const served = run.serve('resources');
-    const joined = run.join(()=>{});
+    const joined = run.join();
     const worker = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
         import(workerData.url).then(async({ channelSpace })=>{
@@ -299,7 +299,7 @@ test('memory an owner in a worker holds is the run\'s cache, written there and r
             const released = await owner.close();
             parentPort.postMessage({ released, after: owner.space.hold('c', 10) });
         });`, { eval: true, workerData: { url: new URL('./module.js', import.meta.url).href,
-        served, joined: { shared: joined.shared, segments: joined.segments } } });
+        served, joined: { shared: joined.shared } } });
     const next = ()=>/** @type {Promise<any>} */ (new Promise((resolve, reject)=>{
         worker.once('message', resolve);
         worker.once('error', reject);
@@ -339,7 +339,6 @@ test('memory an owner in a worker holds is the run\'s cache, written there and r
     finally
     {
         await worker.terminate();
-        joined.leave();
         run.close();
     }
 });
@@ -380,7 +379,7 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
     const tails = [];
     const run = await openRunCache({ onTail: tail=>tails.push(tail) });
     const served = run.serve('resources');
-    const joined = run.join(()=>{});
+    const joined = run.join();
     try
     {
         const said = await inWorker(`
@@ -401,7 +400,7 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
                 zero: resource.bytes.every(byte=>byte === 0) };
             rooms.releaseAll();
             post({ during, after: owner.holding(), released: await owner.close() });`,
-        { joined: { shared: joined.shared, segments: joined.segments }, served,
+        { joined: { shared: joined.shared }, served,
             scratch: new URL('./scratch.js', import.meta.url).href });
         assert.deepEqual(said.during.shared, [true, true, true]);
         assert.equal(said.during.zero, true);
@@ -419,7 +418,6 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
     }
     finally
     {
-        joined.leave();
         run.close();
     }
 });

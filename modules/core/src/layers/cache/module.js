@@ -45,18 +45,13 @@ import { createScratches } from './scratch.js';
 
 /**
  * What a thread is handed to read the run's cache through a reader of its
- * own (`join`): the index and the segments as they are now; the segments made
- * and let go after come to it as messages, which its reader adopts.
+ * own (`join`): the keeper's one memory and the root of its index, which hold
+ * every body placed before and after.
  *
- * @typedef {{ shared: any, segments: (SharedArrayBuffer | null)[] }} Joined
+ * @typedef {{ shared: import('@bottlify/cellar').SharedIndex }} Joined
  */
 
-/**
- * Joins a thread to the run's cache, its messages posted through `post`: what
- * it makes its reader over, and `leave`, after which it is told nothing more.
- *
- * @typedef {(post: (message: any) => void) => (Joined & { leave: () => void }) | null} Join
- */
+/** Joins a thread to the run's cache: what it makes its reader over. @typedef {() => Joined | null} Join */
 
 /**
  * Names of the run's cache an owner on this thread holds alone (`ownedSpace`),
@@ -148,14 +143,14 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
  * them (an executor's): a reader over what `join` handed it, which asks the
  * keeper nothing. A cold body or a name past what it was told is a miss, and
  * `put` keeps nothing: what such a thread wants kept, it asks of whoever
- * joined it. `adopt` takes the messages of segments made and let go.
+ * joined it.
  *
  * @param {Joined} joined @param {string} name
- * @returns {{ space: CacheSpace, adopt: (message: any) => void }}
+ * @returns {{ space: CacheSpace }}
  */
 export function joinedSpace(joined, name){
     const reader = createReader({
-        shared: joined.shared, segments: joined.segments,
+        shared: joined.shared,
         keeper: {
             reserve: ()=>false,
             raise: ()=>false,
@@ -166,52 +161,6 @@ export function joinedSpace(joined, name){
     const space = cacheSpace(reader, name);
     return {
         space: { ...space, put: ()=>false, drop: ()=>{}, hold: ()=>null },
-        adopt: message=>reader.adopt(message),
-    };
-}
-
-/**
- * The run's cache passed on by a thread that was joined to it (a process in a
- * worker of its own) to threads of its own (its executors): `adopt` takes each
- * message the thread is told, keeps what a thread joining later is handed and
- * tells it to every thread joined here; `join` is the run's `join` as seen from
- * here.
- *
- * @param {{ shared: any, segments: (SharedArrayBuffer | null)[] }} joined
- */
-export function relayedJoin(joined){
-    let table = joined.shared.table;
-    const segments = [...joined.segments];
-    /** @type {Set<(message: any) => void>} */
-    const told = new Set();
-    return {
-        /** @param {{ segment?: number, buffer?: SharedArrayBuffer | null, table?: SharedArrayBuffer }} message */
-        adopt(message){
-            if (message.table !== undefined && message.table.byteLength > table.byteLength)
-            {
-                table = message.table;
-            }
-            if (message.segment !== undefined)
-            {
-                while (segments.length <= message.segment)
-                {
-                    segments.push(null);
-                }
-                segments[message.segment] = message.buffer ?? null;
-            }
-            for (const tell of told)
-            {
-                tell(message);
-            }
-        },
-        /** @param {(message: any) => void} post */
-        join(post){
-            told.add(post);
-            return {
-                shared: { ...joined.shared, table }, segments: [...segments],
-                leave: ()=>told.delete(post),
-            };
-        },
     };
 }
 
@@ -232,8 +181,7 @@ export function relayedJoin(joined){
  * share a name. Room is asked for ahead and not waited on (`ask` answers when it is
  * granted, `put` then writes the body in place and makes it readable), and a
  * cold body is brought back by a call the worker waits on. One channel is one
- * owner's. `adopt` takes the
- * messages of segments made and let go. `close` lets go of every name the
+ * owner's. `close` lets go of every name the
  * owner held, saying how many it held, so that the keeper's side counts what
  * it finds past them as a tail (`OwnerTail`).
  *
@@ -257,8 +205,6 @@ export function relayedJoin(joined){
 export function channelSpace(joined, { channel, prefix }){
     const carrier = openClient(channel);
     const client = openKeeperClient(carrier);
-    /** The segments this side's reader has views of: room is asked for below them. */
-    let known = joined.segments.length;
     /**
      * Room the keeper granted, by whole name, for the next reserve of it: the
      * place's words (Cellar's `PLACE_WORDS`).
@@ -270,13 +216,13 @@ export function channelSpace(joined, { channel, prefix }){
     let asking = 0;
     let closed = false;
     const reader = createReader({
-        shared: joined.shared, segments: joined.segments,
+        shared: joined.shared,
         keeper: { ...client.keeper,
-            reserve: (whole, length, flags, heard, place)=>{
+            reserve: (whole, length, flags, place)=>{
                 const given = granted.get(whole);
                 if (given === undefined)
                 {
-                    return client.keeper.reserve(whole, length, flags, heard, place);
+                    return client.keeper.reserve(whole, length, flags, place);
                 }
                 granted.delete(whole);
                 place.set(given);
@@ -302,7 +248,7 @@ export function channelSpace(joined, { channel, prefix }){
         ask: async(key, length)=>{
             const whole = `${prefix}${key}`;
             asking++;
-            const place = await client.reserveLater(whole, length, OWNED, known)
+            const place = await client.reserveLater(whole, length, OWNED)
                 .finally(()=>{
                     asking--;
                 });
@@ -328,13 +274,6 @@ export function channelSpace(joined, { channel, prefix }){
             if (granted.has(whole) && reader.reserve(whole, length, OWNED) !== null)
             {
                 reader.abandon(whole);
-            }
-        },
-        adopt: (/** @type {any} */ message)=>{
-            reader.adopt(message);
-            if (message?.segment !== undefined && message.buffer)
-            {
-                known = Math.max(known, message.segment + 1);
             }
         },
         /**
@@ -582,7 +521,7 @@ export function createCacheModule(){
                 /** @param {string} name @param {{ onlyCopy?: boolean,
                  *     disk?: 'kept' | 'run' | 'never', idle?: 'go' | 'stay' }} [options] */
                 space: (name, options)=>cacheSpace(given, name, options),
-                join: post=>join?.(post) ?? null,
+                join: ()=>join?.() ?? null,
                 serve: name=>serve?.(name) ?? null,
                 owner,
                 /** @param {string} name */

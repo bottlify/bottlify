@@ -97,10 +97,8 @@ test('a load the cache has no room for goes to the device as it is given: nothin
 test('a load into a cache with a ceiling under a level stays within the in-flight limit and'
     + ' draws every texture', async()=>{
     const run = await openRunCache({ budget: 128 << 10 });
-    /** @type {ReturnType<typeof channelSpace> | null} */
-    let names = null;
-    const joined = run.join(message=>names?.adopt(message));
-    names = channelSpace(joined, run.serve('texels'));
+    const joined = run.join();
+    const names = channelSpace(joined, run.serve('texels'));
     try
     {
         const traffic = await glTraffic({ textures: 16, frames: 2, idleSwaps: 60,

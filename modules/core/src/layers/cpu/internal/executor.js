@@ -202,7 +202,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
      * The run's cache joined for its worker, which reads the records put in it
      * there: null where the process reaches no cache.
      */
-    const joined = cache?.join(message=>worker.post({ type: 'cache', message })) ?? null;
+    const joined = cache?.join() ?? null;
     /** What the executor's translator asks of the run's store (`store-relay.js`). */
     const storeAsks = answerStoreAsks({ store,
         cache: cache ? { space: cache.space, joined: joined !== null } : null,
@@ -280,7 +280,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         });
         worker.post({ type: 'start', engineUrl, memory, link: linked.b, state: state.buffer,
             bell: bell.buffer, unbroken, store: store !== null,
-            cache: joined === null ? null : { shared: joined.shared, segments: joined.segments },
+            cache: joined === null ? null : { shared: joined.shared },
             config: { ...config, executor: index } });
     });
     try
@@ -289,7 +289,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     }
     catch (e){
         // What failed to start holds the process's memory: let it go.
-        joined?.leave();
         await worker.terminate().catch(()=>{});
         throw e;
     }
@@ -613,7 +612,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
          */
         close(){
             closing = true;
-            joined?.leave();
             link.close();
             return worker.terminate();
         },

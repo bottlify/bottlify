@@ -274,8 +274,6 @@ export function createTranslators(state){
         {
             translators.splice(at, 1);
         }
-        translator.leave?.();
-        translator.leave = null;
         translator.adapter.terminate();
     };
 
@@ -296,7 +294,7 @@ export function createTranslators(state){
             return;
         }
         /** @type {Translator} */
-        const translator = { adapter, ready: false, pending: null, leaving: false, leave: null };
+        const translator = { adapter, ready: false, pending: null, leaving: false };
         awaitingLend = false;
         translators.push(translator);
         adapter.onMessage(data=>{
@@ -343,12 +341,10 @@ export function createTranslators(state){
             giveUp(translator);
             dropTranslator(translator);
         });
-        // Joined to the run's cache, to read every thread's functions in
-        // place; the segments made and let go after follow it.
-        const joined = kept?.join?.(message=>adapter.post({ cache: message }, [])) ?? null;
-        translator.leave = joined?.leave ?? null;
+        // Joined to the run's cache, to read every thread's functions in place.
+        const joined = kept?.join?.() ?? null;
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
-            kept: joined === null ? null : { shared: joined.shared, segments: joined.segments,
+            kept: joined === null ? null : { shared: joined.shared,
                 prefix: /** @type {import('./kept.js').KeptStore} */ (kept).prefix } }, []);
     };
 

@@ -10,10 +10,9 @@
  *
  * A process on this thread reads through the reader made here, its calls to
  * the keeper plain calls. A process in a worker of its own is handed the
- * index and the segments as they are (`join`) and makes a reader there; its
- * calls come across its link (`across`), and the segments made and let go
- * after reach it as messages. Every thread reads a body where the keeper put
- * it: nothing is copied from one thread to another.
+ * keeper's one memory and its index's root (`join`) and makes a reader there;
+ * its calls come across its link (`across`). Every thread reads a body where
+ * the keeper put it: nothing is copied from one thread to another.
  *
  * Every owner of names - a graphics root, a process's scratches, the run's
  * own - is numbered here, wherever it runs: on this thread (`own`), in a
@@ -141,8 +140,6 @@ export async function openRunCache(opened = {}){
         }
     };
     const account = opened.account ?? createRunAccount({ cacheBytes: budget });
-    /** What each thread reading is told of a segment made or let go. @type {Set<(message: any) => void>} */
-    const told = new Set();
     /**
      * The most placed in the keeper's segments at once, read at each sweep and
      * each look (the most its segments held, the keeper counts itself): what
@@ -161,12 +158,6 @@ export async function openRunCache(opened = {}){
     const open = disk=>openKeeper({
         account, controlKind: 'engine', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         ...now ? { now } : {},
-        announce: message=>{
-            for (const tell of told)
-            {
-                tell(message);
-            }
-        },
     });
     let letGo = ()=>{};
     /** Why a folder was given and the cache has no disk in it; null where it has one, or none was given. */
@@ -221,25 +212,25 @@ export async function openRunCache(opened = {}){
      */
     const spaces = new Set();
     /** @type {import('@bottlify/cellar').KeeperCalls['reserve']} */
-    const reserve = (name, length, flags, known, place, writer = 0)=>{
+    const reserve = (name, length, flags, place, writer = 0)=>{
         const slash = name.indexOf('/');
         if (slash > 0)
         {
             spaces.add(name.slice(0, slash));
         }
-        return keeper.reserve(name, length, flags, known, place, writer);
+        return keeper.reserve(name, length, flags, place, writer);
     };
-    // Its segments, made and let go inside the keeper, listed as they stand,
-    // with the caches whose bodies they hold, as named when the list is read.
+    // Its one memory, which every segment is a range of, listed with the caches
+    // whose bodies it holds, as named when the list is read.
     const unlist = heldBuffers({ layer: 'cellar', kind: 'cache',
         get purpose(){
-            return `run cache segment (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
-        } }, ()=>keeper.segmentBuffers());
+            return `run cache (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
+        } }, ()=>[keeper.shared.memory.buffer]);
     const reader = createReader({
-        shared: keeper.shared, segments: keeper.segmentBuffers(),
+        shared: keeper.shared,
         keeper: {
             reserve,
-            raise: (name, options)=>keeper.raise(name, options),
+            raise: name=>keeper.raise(name),
             raiseLater: name=>{
                 keeper.raise(name);
             },
@@ -248,7 +239,6 @@ export async function openRunCache(opened = {}){
             },
         },
     });
-    told.add(message=>reader.adopt(message));
     /** The channels a worker that writes calls the keeper through, served here. @type {Set<{ close: () => void }>} */
     const served = new Set();
     /** Owners given names of their own, a number each, over every channel. */
@@ -352,8 +342,8 @@ export async function openRunCache(opened = {}){
         return { ...figures, budget: figures.account.kinds.cache.ceiling,
             placedBytesPeak: peak.placedBytes, roundingBytesPeak: peak.roundingBytes,
             spacesPeak: peak.spaces, owners, ownerTails: { ...tails },
-            // Threads joined but this one's own reader, and owners' channels open.
-            joined: told.size - 1, served: served.size, diskLost, storeLost,
+            // Owners' channels open.
+            served: served.size, diskLost, storeLost,
             persistent, saves: { ...saves } };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
@@ -509,20 +499,9 @@ export async function openRunCache(opened = {}){
             return runRooms.rooms.scratch(name);
         },
 
-        /**
-         * A thread joining: what it makes its reader over, and from now on the
-         * messages of segments made and let go, through `post`, until `leave`.
-         *
-         * @param {(message: any) => void} post
-         */
-        join(post){
-            told.add(post);
-            return {
-                // The index as it is now: the table the keeper made larger last.
-                shared: keeper.shared,
-                segments: keeper.segmentBuffers(),
-                leave: ()=>told.delete(post),
-            };
+        /** A thread joining: the memory and root it makes its reader over, all it needs. */
+        join(){
+            return { shared: keeper.shared };
         },
 
         /**
@@ -579,7 +558,6 @@ export async function openRunCache(opened = {}){
             }
             served.clear();
             clearInterval(sweeping);
-            told.clear();
             unlist();
             if (!keeper.close() && persistent)
             {
@@ -686,7 +664,7 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  * memory. The owner may call through it at once: what it asks waits in the
  * channel until the keeper's thread serves it.
  *
- * @param {{ shared: any, segments: (SharedArrayBuffer | null)[] }} joined
+ * @param {{ shared: import('@bottlify/cellar').SharedIndex }} joined
  * @param {import('@bottlify/cellar').Link} link
  * @param {((message: { type: 'cache-serve', prefix: string,
  *     channel: SharedArrayBuffer }) => void) | null} post  to the keeper's thread
@@ -703,8 +681,7 @@ export function remoteCache(joined, link, post){
         return prefix;
     };
     return {
-        reader: createReader({ shared: joined.shared, segments: joined.segments,
-            keeper: client.keeper }),
+        reader: createReader({ shared: joined.shared, keeper: client.keeper }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
         /** @type {import('../layers/cache/module.js').Own} */

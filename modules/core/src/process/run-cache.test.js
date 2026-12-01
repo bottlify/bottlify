@@ -13,7 +13,6 @@ import { PLACE_WORDS } from '@bottlify/cellar/advanced';
 import { openAccount } from '@bottlify/cellar';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
 import { createRunAccount } from '../layers/cache/account.js';
-import { relayedJoin } from '../layers/cache/module.js';
 import { buffersListed, watchBuffers } from '../system/buffers.js';
 
 /**
@@ -28,15 +27,10 @@ const acrossOf = (run, across = run.across())=>{
     return openKeeperClient(linkCarrier(openLink(b)));
 };
 
-/** A reader over what `join` handed a thread, told what the keeper says after. */
-const joinedReader = (/** @type {{ join: (post: (message: any) => void) => any }} */ run)=>{
-    /** @type {any} */
-    let reader = null;
-    const joined = run.join(message=>reader?.adopt(message));
-    reader = createReader({ shared: joined.shared, segments: joined.segments,
-        keeper: { reserve: ()=>false, raise: ()=>false, raiseLater: ()=>{}, drop: ()=>{} } });
-    return reader;
-};
+/** A reader over what `join` handed a thread. */
+const joinedReader = (/** @type {{ join: () => any }} */ run)=>createReader({
+    shared: run.join().shared,
+    keeper: { reserve: ()=>false, raise: ()=>false, raiseLater: ()=>{}, drop: ()=>{} } });
 
 /** Enough names that the keeper's index makes its table larger. */
 const NAMES = 3000;
@@ -58,17 +52,6 @@ test('a thread joined after the index grew finds every name, the ones put before
                     `name ${n}`);
             }
             assert.equal(late.with('n/after', (/** @type {Uint8Array} */ body)=>body[0]), 7);
-
-            // The same through a thread that passes the run's cache on (a process in a
-            // worker of its own, to its executors): it was joined before the growth.
-            const relay = relayedJoin(run.join(message=>relay.adopt(message)));
-            for (let n = 0; n < NAMES; n++)
-            {
-                run.reader.put(`m/${n}`, new Uint8Array([n & 0xff]));
-            }
-            const relayed = joinedReader(relay);
-            assert.equal(relayed.with(`m/${NAMES - 1}`, (/** @type {Uint8Array} */ body)=>body[0]),
-                (NAMES - 1) & 0xff);
         }
         finally
         {
@@ -84,7 +67,7 @@ test('the figures weigh each space on its own: its bodies, those in memory, the 
             assert.ok(run.reader.put('reads/a', new Uint8Array(256)));
             assert.ok(run.reader.put('reads/b', new Uint8Array(4096)));
             // Through the handlers a process in a worker of its own calls.
-            assert.ok(acrossOf(run).keeper.reserve('translations/m', 5000, 0, 1,
+            assert.ok(acrossOf(run).keeper.reserve('translations/m', 5000, 0,
                 new Int32Array(PLACE_WORDS)));
             const standing = {
                 reads: { bodies: 2, bytes: 4352, hotBytes: 4352,
@@ -259,12 +242,12 @@ test('a process in a worker of its own is served names of its own: its scratches
     const { a, b } = createLinkMemory(CACHE_CALLS);
     const system = openLink(a, {}, { words: across.words });
     const serving = system.serve();
-    const joined = run.join(()=>{});
+    const joined = run.join();
     const worker = new Worker(PROCESS, { eval: true, workerData: {
         link: import.meta.resolve('@bottlify/cellar'),
         runCache: new URL('./run-cache.js', import.meta.url).href,
         cache: new URL('../layers/cache/module.js', import.meta.url).href,
-        end: b, joined: { shared: joined.shared, segments: joined.segments } } });
+        end: b, joined: { shared: joined.shared } } });
     /** @type {any[]} */
     const said = [];
     /** @type {(() => void) | null} */
@@ -334,7 +317,6 @@ test('a process in a worker of its own is served names of its own: its scratches
         await worker.terminate();
         system.close();
         await serving;
-        joined.leave();
         run.close();
     }
 });
@@ -411,8 +393,8 @@ test('what a process reserved and did not commit is taken back as it ends, not b
         const going = acrossOf(run, ended);
         const staying = acrossOf(run);
         const place = new Int32Array(PLACE_WORDS);
-        assert.ok(going.keeper.reserve('shared/frame', 9000, 0, Infinity, place));
-        assert.ok(staying.keeper.reserve('shared/other', 100, 0, Infinity, place));
+        assert.ok(going.keeper.reserve('shared/frame', 9000, 0, place));
+        assert.ok(staying.keeper.reserve('shared/other', 100, 0, place));
         assert.equal(run.figures().takenBack, 0);
         ended.end();
         assert.equal(run.figures().takenBack, 1, 'the one of the process that ended');
@@ -451,19 +433,18 @@ test('a process joined to the run\'s cache is handed real scratches: '
     }
 });
 
-test('its segments are listed with the caches whose bodies they hold while buffers are watched',
+test('its memory is listed with the caches whose bodies it holds while buffers are watched',
     async()=>{
         const stop = watchBuffers('test');
         const run = await openRunCache({ budget: 64 << 20 });
         try
         {
             assert.ok(run.reader.put('texels/a', new Uint8Array(4096)));
-            assert.ok(acrossOf(run).keeper.reserve('translations/m', 5000, 0, 1,
+            assert.ok(acrossOf(run).keeper.reserve('translations/m', 5000, 0,
                 new Int32Array(PLACE_WORDS)));
-            const segments = buffersListed().filter(one=>one.layer === 'cellar');
-            assert.ok(segments.length > 0, 'listed');
-            assert.deepEqual(new Set(segments.map(one=>one.purpose)),
-                new Set(['run cache segment (texels, translations)']));
+            const listed = buffersListed().filter(one=>one.layer === 'cellar');
+            assert.equal(listed.length, 1, 'one memory');
+            assert.equal(listed[0].purpose, 'run cache (texels, translations)');
         }
         finally
         {

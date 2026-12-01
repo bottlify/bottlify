@@ -94,10 +94,8 @@ const flat = value=>[...(value?.packed ?? value ?? [])].join(',');
  * @param {any} runCache
  */
 function channelTexels(runCache){
-    /** @type {ReturnType<typeof channelSpace> | null} */
-    let texels = null;
-    const joined = runCache.join((/** @type {any} */ message)=>texels?.adopt(message));
-    texels = channelSpace(joined, runCache.serve('texels'));
+    const joined = runCache.join();
+    const texels = channelSpace(joined, runCache.serve('texels'));
     return texels;
 }
 
@@ -235,10 +233,8 @@ test('gate: the processor\'s levels draw and read back the same handed to a room
 test('a context on the processor of a root looks for idle levels every 60 swaps, and moves them',
     async()=>{
         const runCache = await openRunCache({ budget: 16 << 20 });
-        /** @type {ReturnType<typeof channelSpace> | null} */
-        let texels = null;
-        const joined = runCache.join(message=>texels?.adopt(message));
-        texels = channelSpace(joined, runCache.serve('texels'));
+        const joined = runCache.join();
+        const texels = channelSpace(joined, runCache.serve('texels'));
         try
         {
             const root = createOpenglRoot({ texelCache: texels,

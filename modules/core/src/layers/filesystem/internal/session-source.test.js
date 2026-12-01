@@ -114,19 +114,16 @@ test('a session is listed whole and nothing of it is read until a read asks', as
  */
 async function sessionWithRoom(t, files, room){
     // Room for `room` of pieces, each a segment of its own (the shared spare
-    // the keeper keeps beside them holds nothing); the reader told of each segment.
+    // the keeper keeps beside them holds nothing).
     // Its clock moves before each read, as a run's sweep moves it: the piece
     // read the longest ago goes first.
-    /** @type {import('@bottlify/cellar').Reader | null} */
-    let told = null;
     let clock = 0;
-    const keeper = await openKeeper({ budget: room, segmentBytes: room, now: ()=>clock,
-        announce: message=>told?.adopt(message) });
+    const keeper = await openKeeper({ budget: room, segmentBytes: room, now: ()=>clock });
     t.after(()=>keeper.close());
-    const reader = told = createReader({ shared: keeper.shared, segments: keeper.segmentBuffers(),
+    const reader = createReader({ shared: keeper.shared,
         keeper: {
             reserve: keeper.reserve,
-            raise: (name, options)=>keeper.raise(name, options),
+            raise: name=>keeper.raise(name),
             raiseLater: name=>{
                 keeper.raise(name);
             },

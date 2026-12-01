@@ -19,10 +19,8 @@ const turn = ()=>new Promise(resolve=>setTimeout(resolve, 0));
 /** A run's cache and one owner's names in it, as a graphics root has them. */
 async function owner(){
     const run = await openRunCache({ budget: 16 << 20 });
-    /** @type {ReturnType<typeof channelSpace> | null} */
-    let names = null;
-    const joined = run.join(message=>names?.adopt(message));
-    names = channelSpace(joined, run.serve('texels'));
+    const joined = run.join();
+    const names = channelSpace(joined, run.serve('texels'));
     const space = names;
     return {
         run, names: space,

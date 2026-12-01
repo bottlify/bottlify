@@ -83,7 +83,7 @@ flowchart LR
   back come the answers to calls only the renderer knows, the presents it played and what it says
   of itself. Neither side ever waits for room: what finds none waits on its side in order. Messages
   carry only what a ring cannot: the frame as an `ImageBitmap`, the guest's memory grown, the run
-  cache's segments, and a root's making.
+  cache's one memory once, and a root's making.
 - **Engine ⇄ translation.** Regions missing from the store go one way; module bytes and an already
   compiled `WebAssembly.Module` come back.
 - **Engine → AudioWorklet.** No messages at all. The voice table lives in shared memory: the page

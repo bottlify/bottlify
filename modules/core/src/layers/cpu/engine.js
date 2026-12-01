@@ -174,8 +174,7 @@ export function engineContractProblem(engineModule, url){
  * @property {{ with: <T>(name: string, read: (body: Uint8Array) => T) => T | undefined,
  *     put: (name: string, bytes: Uint8Array) => boolean }} space
  * @property {string} prefix
- * @property {((post: (message: any) => void) => ({ shared: any,
- *     segments: (SharedArrayBuffer | null)[], leave?: () => void } | null)) | null} [join]
+ * @property {(() => ({ shared: import('@bottlify/cellar').SharedIndex } | null)) | null} [join]
  */
 
 /**

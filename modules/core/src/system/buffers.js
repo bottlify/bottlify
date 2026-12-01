@@ -58,7 +58,7 @@ export const LISTED_BYTES = 0x100000;
 const entries = new Set();
 /**
  * Buffers another library holds and lists when asked (Cellar's keeper's
- * segments, made and let go inside it), each with its owner.
+ * memory), each with its owner.
  *
  * @type {Set<{ owner: BufferOwner, list: () => Iterable<ArrayBufferLike | null> }>}
  */

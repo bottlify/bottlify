@@ -50,12 +50,9 @@
  *   { type: 'memory', root, memory, number }  root `root`'s guest memory grew: the
  *                                    longer view, the `number`th, which the batches
  *                                    sent after its mark wait for (`KIND.MARK`)
- *   { type: 'cache', root, message } what the run's cache says to root `root`'s join
- *                                    to it: segments made and let go of; with no
- *                                    `root`, to the backend's
  *   { type: 'backend', cache }       the backend's own names in the run's cache, from
  *                                    the run's thread, once (`lendBackend` in
- *                                    connect.js): `{ shared, segments, channel, prefix }`,
+ *                                    connect.js): `{ shared, channel, prefix }`,
  *                                    which its scratches are held under
  *   { type: 'client', port, client } a way in for a process on another thread: `root`,
  *                                    `memory` and `cache` on the port are taken as they
@@ -164,8 +161,7 @@ export function serveGraphics(scope, deps){
      * What a root is told by message rather than on its ring -- memory, which
      * a ring cannot carry -- by the way in it came through and its number.
      *
-     * @typedef {{ memory: (memory: Uint8Array | null, number: number) => void,
-     *     cache: (message: any) => void }} RootControl
+     * @typedef {{ memory: (memory: Uint8Array | null, number: number) => void }} RootControl
      * @type {Map<number, RootControl>}
      */
     const ownRoots = new Map();
@@ -898,7 +894,6 @@ export function serveGraphics(scope, deps){
                     receiver?.resume();
                 }
             },
-            cache: message=>texelCache?.adopt(message),
         });
     };
 
@@ -926,20 +921,12 @@ export function serveGraphics(scope, deps){
         });
     };
     /**
-     * What a way in says of a root it made: its memory grown, its cache's word.
+     * What a way in says of a root it made: its memory grown.
      *
      * @param {any} data @param {Map<number, RootControl>} roots
      */
     const toRoot = (data, roots)=>{
-        const control = roots.get(Number(data.root));
-        if (data.type === 'memory')
-        {
-            control?.memory(data.memory ?? null, Number(data.number) || 0);
-        }
-        else
-        {
-            control?.cache(data.message);
-        }
+        roots.get(Number(data.root))?.memory(data.memory ?? null, Number(data.number) || 0);
     };
     /** The roots made through this worker's own messages; they end with their rings. */
     const ownEnds = new Set();
@@ -1015,14 +1002,6 @@ export function serveGraphics(scope, deps){
                     backendCache?.close();
                     backendCache = channelSpace(data.cache, data.cache);
                 }
-                break;
-            case 'cache':
-                if (data.root === undefined)
-                {
-                    backendCache?.adopt(data.message);
-                    break;
-                }
-                toRoot(data, ownRoots);
                 break;
             case 'memory':
                 toRoot(data, ownRoots);
@@ -1141,7 +1120,7 @@ export function serveGraphics(scope, deps){
                     {
                         takeRoot(event.data, ends, roots);
                     }
-                    else if (event.data?.type === 'memory' || event.data?.type === 'cache')
+                    else if (event.data?.type === 'memory')
                     {
                         toRoot(event.data, roots);
                     }

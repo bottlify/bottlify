@@ -170,7 +170,7 @@ test('a worker of the run reads the tables a first process made, and makes none'
     const here = { words: Array.from(/** @type {Uint16Array} */ (stringTypes(first)(1, 'Aa1 '))),
         text: codePages(first)(932)?.decode(Uint8Array.from(sjis), false) };
     assert.deepEqual(first.figures(), { made: 2, read: 0, refused: 0 });
-    const joined = /** @type {NonNullable<ReturnType<typeof cache.join>>} */ (cache.join(()=>{}));
+    const joined = /** @type {NonNullable<ReturnType<typeof cache.join>>} */ (cache.join());
     const url = (/** @type {string} */ path)=>JSON.stringify(new URL(path, import.meta.url).href);
     const worker = new Worker(`
         const { workerData, parentPort } = require('node:worker_threads');
@@ -185,13 +185,12 @@ test('a worker of the run reads the tables a first process made, and makes none'
             parentPort.postMessage({ words, text, figures: tables.figures() });
         })();
     `, { eval: true,
-        workerData: { joined: { shared: joined.shared, segments: joined.segments }, sjis } });
+        workerData: { joined: { shared: joined.shared }, sjis } });
     const answer = await new Promise((resolve, reject)=>{
         worker.once('message', resolve);
         worker.once('error', reject);
     });
     await worker.terminate();
-    joined.leave();
     assert.deepEqual({ words: answer.words, text: answer.text }, here);
     assert.deepEqual(answer.figures, { made: 0, read: 2, refused: 0 },
         'read in place, made nowhere');

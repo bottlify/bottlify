@@ -63,10 +63,8 @@ const ENTRY_WORDS = 5;
  * @property {KeptSpace} space
  * @property {string} prefix  what the space puts before a name: a reader of
  *     the whole cache reads `prefix + name`
- * @property {((post: (message: any) => void) =>
- *     ({ shared: any, segments: (SharedArrayBuffer | null)[], leave?: () => void } | null))
- *     | null} [join]  a worker joined: the index and the segments as they are, the
- *     segments made and let go after posted to it; null where none can be
+ * @property {(() => ({ shared: import('@bottlify/cellar').SharedIndex } | null)) | null} [join]
+ *     a worker joined: the cache's one memory and its index's root; null where none can be
  */
 
 /**

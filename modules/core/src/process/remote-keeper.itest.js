@@ -185,11 +185,11 @@ for (const seed of [1, 2, 3, 0x5eed])
             const { a, b } = createLinkMemory(CACHE_CALLS);
             const system = openLink(a, {}, { words: across.words });
             const serving = system.serve();
-            const joined = remote.join(()=>{});
+            const joined = remote.join();
             const worker = new Worker(PROCESS, { eval: true, workerData: {
                 cellar: import.meta.resolve('@bottlify/cellar'),
                 runCache: new URL('./run-cache.js', import.meta.url).href,
-                end: b, ops, joined: { shared: joined.shared, segments: joined.segments } } });
+                end: b, ops, joined: { shared: joined.shared } } });
             try
             {
                 const said = await new Promise((resolve, reject)=>{
@@ -217,7 +217,6 @@ for (const seed of [1, 2, 3, 0x5eed])
                 await worker.terminate();
                 system.close();
                 await serving;
-                joined.leave();
                 remote.close();
             }
         });

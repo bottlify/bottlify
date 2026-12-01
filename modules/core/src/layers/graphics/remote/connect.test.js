@@ -502,10 +502,8 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
             'a Direct3D 10 root holds its resources\' bytes under names of its own');
         assert.equal(new Set(prefixes.slice(0, 4)).size, 4, 'four roots, four owners');
         assert.ok(prefixes.slice(0, 3).every(prefix=>/^texels\/\d+\/$/.test(prefix)));
-        assert.equal(run.figures().joined, 4);
         assert.equal(run.figures().served, 4);
         end.dispose();
-        assert.equal(run.figures().joined, 0, 'the process gone, its roots are joined no more');
     }
     finally
     {

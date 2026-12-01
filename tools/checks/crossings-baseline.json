@@ -344,8 +344,8 @@
   },
   "core/src/layers/graphics/remote/connect.js": {
    "postMessage": {
-    "count": 9,
-    "repeating": 4,
+    "count": 7,
+    "repeating": 2,
     "reason": "generic port wrapper, cache-join messages, per-frame 'shown' ack (K15c); the rest setup, start, memory growth"
    }
   },
