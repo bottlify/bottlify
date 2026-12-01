@@ -108,7 +108,8 @@ async function run({ code, table }, order, config = { hotThreshold: 2 }){
     {
         if (order !== null)
         {
-            scrambleFrames(m.memory, m.layout, order);
+            // The stack is one reservation: one run of frames.
+            scrambleFrames(m.memory, m.layout, order, [[STACK - 0x10000, STACK + 0x10000]]);
         }
         m.load(CODE, code);
         m.load(POINTERS, table);

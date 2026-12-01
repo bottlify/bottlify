@@ -2086,6 +2086,26 @@ function swapQuad(e, reg){
 // --- operands ---
 
 /**
+ * The address of a memory operand the code fixes - no register in it, no
+ * segment base - or -1.
+ *
+ * @param {E} e @param {Operand} operand
+ */
+function fixedAddress(e, operand){
+    if ((operand.base ?? -1) >= 0 || (operand.index ?? -1) >= 0 || operand.addressSize === 16
+        || operand.segment === 4 || operand.segment === 5)
+    {
+        return -1;
+    }
+    const address = (operand.disp ?? 0) + (operand.rip ? e.layout.codeBase ?? 0 : 0);
+    if (address >= 0 && address < 2 ** 32)
+    {
+        return address;
+    }
+    return address < 0 && !isLong(e) ? address >>> 0 : -1;
+}
+
+/**
  * Computes a memory operand's address into the `addr` local, once.
  *
  * @param {E} e @param {Operand} operand
@@ -2101,6 +2121,10 @@ export function prepare(e, operand, options){
         {
             return;
         }
+        // Through esp, the stack's delta (`armStack`); at an address the code fixes,
+        // its frame's (`armFixed`).
+        e.stackNext = operand.base === 4 && operand.addressSize !== 16;
+        e.fixedNext = fixedAddress(e, operand);
         if (!isLong(e))
         {
             emitAddress(e, operand, true);

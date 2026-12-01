@@ -684,7 +684,6 @@ export class Body {
         {
             // Its group's frame, found at the group's check.
             this.localGet(frames.armed).byte(0x6a);
-            frames.armed = -1;
         }
         else
         {

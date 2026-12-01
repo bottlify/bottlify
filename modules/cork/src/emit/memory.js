@@ -254,14 +254,34 @@ const noted = new WeakMap();
  */
 export function checkAccess(e, size, { counted = true, store = false, window = false } = {}){
     const { b } = e;
+    const stack = e.stackNext;
+    const fixed = e.fixedNext;
+    e.stackNext = false;
+    e.fixedNext = -1;
+    /** The delta the code knows: the stack's, or a fixed address's frame's. */
+    const arm = ()=>{
+        if (stack)
+        {
+            armStack(e);
+        }
+        else if (fixed >= 0)
+        {
+            armFixed(e, fixed, size);
+        }
+    };
     if (planned(e, size, store))
     {
         // The group's test covered the window too.
+        arm();
         return;
     }
-    if (e.frames !== null && !(e.memPlan?.loose === true && e.memPlan.access !== null))
+    if (e.frames !== null)
     {
-        e.frames.armed = -1;
+        if (!(e.memPlan?.loose === true && e.memPlan.access !== null))
+        {
+            e.frames.armed = -1;
+        }
+        arm();
     }
     if (wrapsRead(e, store))
     {
@@ -303,7 +323,11 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
     }
     const table = pageFlagsAt(e.layout);
     const noting = store && size <= 16;
-    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0);
+    // An access past its frame's end (`roadmap/mmu.md`): the page before a seam
+    // carries SEAM, so the flags' test finds it, and out of line one into a frame
+    // elsewhere in the RAM goes to the interpreter, a byte at a time.
+    const seams = e.frames !== null && size > 1 && e.frames.armed < 0;
+    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0) | (seams ? PageFlag.SEAM : 0);
     pageIndex(e);
     loadFlags(e, table, size > 1 ? 'i32_16u' : 'i32_8u')
         .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 : bits).op(I32.and);
@@ -311,14 +335,6 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
     {
         beyond(e);
         b.op(I32.or);
-    }
-    // An access past its frame's end (`roadmap/mmu.md`) is looked at too: one into a
-    // frame elsewhere in the RAM goes to the interpreter, which takes it a byte at a time.
-    const seams = e.frames !== null && size > 1;
-    if (seams)
-    {
-        b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size)
-            .op(I32.gtU).op(I32.or);
     }
     e.openGuard('flagged', EMPTY);
     if (seams)
@@ -793,11 +809,13 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     a group being planned: the block it begins in, that block's depth in
  *     the tree of blocks taking windows, and the values it follows
  * @typedef {{ checks: Group[], access: Access | null, size: number, store: boolean,
- *     used: boolean, group: Group | null, loose?: boolean }} Planned
+ *     used: boolean, group: Group | null, loose?: boolean, stream?: Stream | null }} Planned
  *     `group`: the one group all the instruction's accesses joined, whose frame's
  *     delta its accesses add (`framed`); null where they joined more than one;
  *     `loose`: a group of them tests no flags (`framesOnly`), so the
- *     instruction's reads are wrapped into RAM as untested reads are
+ *     instruction's reads are wrapped into RAM as untested reads are;
+ *     `stream`: in a loop's unchecked copy, the one stream the instruction's
+ *     accesses go by, whose delta its window test found (`emitStreamWindow`)
  * @typedef {{ blocks: Map<number, Planned>[], entry: Group[][], inherit: number[],
  *     skips: (Set<number> | undefined)[] }} RegionPlan
  *     per block: its instructions' plans, the windows tested when it is entered
@@ -2144,38 +2162,50 @@ export function emitGroupChecks(e, checks, at = -1){
             b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(group.width - 1).op(I32.ne);
             leaveIf('split');
         }
+        /** Whether the window's last byte lies in its first byte's frame. */
+        const sameFrame = ()=>{
+            frameOf(0);
+            frameOf(group.width - 1);
+            b.op(I32.ne);
+        };
+        /** The table's entry of the frame `end` bytes into the window. @param {number} end */
+        const frameOf = end=>{
+            b.localGet(Local.addr);
+            if (end !== 0)
+            {
+                b.i32const(end).op(I32.add);
+            }
+            b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+                .load('i32', { offset: /** @type {any} */ (e.frames).at });
+        };
         if (e.frames !== null)
         {
-            // The window's frame (`roadmap/mmu.md`): its first byte's and its
-            // last byte's the same, or it leaves as a flagged window does; the
-            // delta its accesses add, the same for every window of its group.
+            // The window's frame (`roadmap/mmu.md`): the delta its accesses add, the
+            // same for every window of its group. Its last byte in the same frame is
+            // the flags' test's (SEAM, below), or for reads tested by no flags here.
             const delta = e.frameDelta(group.origin ?? group);
-            /** The table's entry of the frame `end` bytes into the window. @param {number} end */
-            const frameOf = end=>{
-                b.localGet(Local.addr);
-                if (end !== 0)
-                {
-                    b.i32const(end).op(I32.add);
-                }
-                b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-                    .load('i32', { offset: /** @type {any} */ (e.frames).at });
-            };
             if (found.has(delta))
             {
-                // Another window of the group found its delta: both ends in that frame.
+                // Another window of the group found its delta: this one's in that frame.
                 frameOf(0);
                 b.localGet(delta).op(I32.ne);
-                frameOf(group.width - 1);
-                b.localGet(delta).op(I32.ne).op(I32.or);
+                if (group.framesOnly === true)
+                {
+                    sameFrame();
+                    b.op(I32.or);
+                }
+                leaveIf('frames');
             }
             else
             {
                 frameOf(0);
-                b.localTee(delta);
-                frameOf(group.width - 1);
-                b.op(I32.ne);
+                b.localSet(delta);
+                if (group.framesOnly === true)
+                {
+                    sameFrame();
+                    leaveIf('frames');
+                }
             }
-            leaveIf('frames');
             found.add(delta);
             if (group.framesOnly === true)
             {
@@ -2188,7 +2218,8 @@ export function emitGroupChecks(e, checks, at = -1){
         // for a group that stores. Only when a flag is up are the window's own
         // pages and the stores' granules looked at.
         const stores = group.list.some(access=>access.store);
-        const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
+        const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0)
+            | (e.frames !== null ? PageFlag.SEAM : 0);
         pageIndex(e);
         loadFlags(e, table, 'i32_16u').i32const(bits * 0x01010101).op(I32.and);
         if (e.width.bits === 64)
@@ -2202,6 +2233,12 @@ export function emitGroupChecks(e, checks, at = -1){
         {
             b.localGet(Local.t64).op(I64.wrap);
             leaveIf('beyond');
+        }
+        if (e.frames !== null)
+        {
+            // By a SEAM: across it the window's frames lie apart.
+            sameFrame();
+            leaveIf('frames');
         }
         const [first = [1, 0], ...more] = storeSpans(group.list, group.lo);
         b.localGet(Local.addr).widenGuest().i32const(group.width - 1).i32const(first[0])
@@ -2359,7 +2396,8 @@ export function planLoop(instructions, long = false){
         const entry = plan.get(access.i);
         plan.set(access.i, { checks: [], access: entry?.access ?? { block: 0, i: access.i,
             off: access.off, size: access.size, store: access.store }, size: access.size,
-        store: access.store || entry?.store === true, used: false, group: null });
+        store: access.store || entry?.store === true, used: false, group: null,
+        stream: entry === undefined || entry.stream === stream ? stream : null });
     }
     const kept = [...streams.values()].filter(stream=>stream.hi - stream.lo <= 4096
         && Math.abs(stream.stride) <= 4096);
@@ -2544,8 +2582,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                 b.op(I32.geU).op(I32.or);
                 if (e.frames !== null)
                 {
-                    // The turns' reach in frames one after another in the RAM.
-                    framesApart(e, width);
+                    streamFrame(e, stream, width);
                     b.op(I32.or);
                 }
                 continue;
@@ -2593,8 +2630,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
         b.i32const(bits).op(I32.and).op(I32.or);
         if (e.frames !== null)
         {
-            // The turns' reach in frames one after another in the RAM.
-            framesApart(e, width);
+            streamFrame(e, stream, width);
             b.op(I32.or);
         }
     }
@@ -2641,6 +2677,11 @@ function planned(e, size, store){
     {
         e.frames.armed = e.frameDeltas.get(plan.group) ?? -1;
     }
+    else if (e.frames !== null && plan.stream != null)
+    {
+        // A loop's turns cleared by its window test, which found the stream's frame.
+        e.frames.armed = e.frameDeltas.get(plan.stream) ?? -1;
+    }
     // A read a group that tests no flags took: wrapped into RAM as an untested read
     // is (`checkAccess`), with the group's delta where the instruction has one.
     return store || plan.loose !== true;
@@ -2672,6 +2713,24 @@ function seamExit(e, size, counted){
         e.blockRetired++;
     }
     e.close();
+}
+
+/**
+ * Pushes whether the turns' reach, `width` bytes from `addr`, lies in frames
+ * apart in the RAM; the first frame's delta, which every access of the turns
+ * then adds (`planned`), into the stream's local. The reach is at most two
+ * frames (`planLoop`'s turns), so its two ends' entries the same mean one run.
+ *
+ * @param {E} e @param {Stream} stream @param {number} width
+ */
+function streamFrame(e, stream, width){
+    const { b } = e;
+    const at = /** @type {NonNullable<E['frames']>} */ (e.frames).at;
+    b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        .load('i32', { offset: at }).localTee(e.frameDelta(stream));
+    b.localGet(Local.addr).i32const(width - 1).op(I32.add)
+        .i32const(16).op(I32.shrU).i32const(2).op(I32.shl).load('i32', { offset: at });
+    b.op(I32.ne);
 }
 
 /**
@@ -2726,6 +2785,34 @@ export function placedPointer(e, pointer, use){
 }
 
 /**
+ * The next access is through the stack pointer: it adds the stack's delta
+ * (`RegionEmitter.stackDelta`) unless its group found one. A stack lies in one
+ * run of frames (`roadmap/mmu.md`), so no access of it crosses a seam.
+ *
+ * @param {E} e
+ */
+export function armStack(e){
+    if (e.frames !== null && e.frames.armed < 0)
+    {
+        e.frames.armed = e.stackDelta();
+    }
+}
+
+/**
+ * The next access is of `size` bytes at `address`, which the code fixes: it
+ * adds its frame's delta, loaded where the registers are (`fixedFrameDelta`),
+ * unless its group found one or it runs past its frame's end.
+ *
+ * @param {E} e @param {number} address @param {number} size
+ */
+export function armFixed(e, address, size){
+    if (e.frames !== null && e.frames.armed < 0 && (address & 0xffff) <= 0x10000 - size)
+    {
+        e.frames.armed = e.fixedFrameDelta(address >>> 16);
+    }
+}
+
+/**
  * Sets `addr` to the stack pointer and checks a `size`-byte access there.
  *
  * @param {E} e @param {number} size
@@ -2750,8 +2837,10 @@ export function stackAccess(e, size){
     if (e.context.looseStacks === true)
     {
         planned(e, size, false);
+        armStack(e);
         return;
     }
+    e.stackNext = true;
     checkAccess(e, size, { window: e.width.bits === 64 });
 }
 
@@ -2964,6 +3053,7 @@ export function looseStackStore(e, size){
         return false;
     }
     planned(e, size, true);
+    armStack(e);
     return true;
 }
 

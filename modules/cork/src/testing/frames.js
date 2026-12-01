@@ -10,7 +10,8 @@
  * the RAM's frames in a seeded order (`scrambleFrames`, `emit/frames.itest.js`).
  */
 
-import { PAGE, Tables, mmuAt } from '../runtime/layout.js';
+import { PAGE, Tables, mmuAt, pageFlagsAt } from '../runtime/layout.js';
+import { PageFlag } from '../runtime/pages.js';
 
 const FRAME = 1 << Tables.MMU_SHIFT;
 
@@ -37,30 +38,57 @@ export function placeFrames(memory, layout){
 /**
  * Puts `layout`'s RAM frames in an order made from `seed`, every frame
  * elsewhere than its address but where the layout's RAM does not lie apart
- * from its tables (`ramBase` 0).
+ * from its tables (`ramBase` 0). Each of `runs` - address ranges, as a
+ * reservation is - stays one run of frames, as the table's contract asks
+ * (`roadmap/mmu.md`); the last page of a frame whose next one lies elsewhere
+ * gets `PageFlag.SEAM`, as whoever writes the table sets it.
  *
  * @param {WebAssembly.Memory} memory
- * @param {{ ramBase: number, ramSize: number, tables: number, mmu?: number }} layout
- * @param {number} seed
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number} seed @param {[number, number][]} [runs]
  */
-export function scrambleFrames(memory, layout, seed){
+export function scrambleFrames(memory, layout, seed, runs = []){
     const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
     const count = Math.floor(layout.ramSize / FRAME);
     if (layout.ramBase !== PAGE || count < 2)
     {
         return;
     }
-    const order = Array.from({ length: count }, (_, n)=>n);
+    // The units moved: a run's frames together, any other frame alone.
+    /** @type {number[][]} */
+    const units = [];
+    for (let frame = 0; frame < count;)
+    {
+        const run = runs.find(([from, to])=>from >>> Tables.MMU_SHIFT <= frame
+            && frame < Math.ceil(to / FRAME));
+        const end = run === undefined ? frame + 1 : Math.min(count, Math.ceil(run[1] / FRAME));
+        units.push(Array.from({ length: end - frame }, (_, k)=>frame + k));
+        frame = end;
+    }
     let state = seed >>> 0;
-    for (let n = count - 1; n > 0; n--)
+    for (let n = units.length - 1; n > 0; n--)
     {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
         const k = state % (n + 1);
-        [order[n], order[k]] = [order[k], order[n]];
+        [units[n], units[k]] = [units[k], units[n]];
     }
-    order.forEach((to, from)=>{
-        table[from] = (to - from) * FRAME;
-    });
+    let to = 0;
+    for (const unit of units)
+    {
+        for (const from of unit)
+        {
+            table[from] = (to++ - from) * FRAME;
+        }
+    }
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout));
+    const pages = FRAME / 4096;
+    for (let frame = 0; frame + 1 < count; frame++)
+    {
+        if (table[frame + 1] !== table[frame])
+        {
+            flags[(frame + 1) * pages - 1] |= PageFlag.SEAM;
+        }
+    }
 }
 
 /**

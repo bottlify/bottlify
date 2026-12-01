@@ -55,7 +55,7 @@ import {
 import { emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
-    addUndoHelper, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow, planBlock,
+    addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow, planBlock,
     planLoop, planRegion, ramAlways, readsWrapped, registersChanged, HOST_OPS, MADE, RARE, FAR,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
@@ -1114,8 +1114,9 @@ function movesStackAnywhere(instruction){
     {
         return false;
     }
+    // esp or sp written whole or in part (ah is reg 4 of a byte's).
     /** @param {import('../decode/decoder.js').Operand | undefined} operand */
-    const isRsp = operand=>operand?.kind === 'reg' && operand.reg === 4 && operand.size === 8;
+    const isRsp = operand=>operand?.kind === 'reg' && operand.reg === 4 && operand.size >= 2;
     if (op === 'xchg' || op === 'xadd')
     {
         return isRsp(operands[0]) || isRsp(operands[1]);
@@ -1238,6 +1239,14 @@ export class RegionEmitter {
         this.b.frames = this.frames;
         /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
         this.frameDeltas = new Map();
+        /** The stack's delta local (`stackDelta`), -1 until made. */
+        this.stackDeltaLocal = -1;
+        /** The next access is through esp (`armStack`). */
+        this.stackNext = false;
+        /** The next access's address where the code fixes it, else -1 (`armFixed`). */
+        this.fixedNext = -1;
+        /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
+        this.fixedFrames = new Map();
         /** Locals made at their first use, by use and type (`lazyLocal`). @type {Map<string, number>} */
         this.lazyLocals = new Map();
         /** @type {Map<number, number>} */
@@ -1641,7 +1650,7 @@ export class RegionEmitter {
          * leave out what the kinds stored. And a read's taking of a record left
          * in the state block (`record`, `recordHere`).
          * @type {{ at: number,
-         *     kind: 'load' | 'store' | 'exit' | 'open' | 'kinds' | 'record',
+         *     kind: 'load' | 'store' | 'exit' | 'open' | 'kinds' | 'record' | 'frames',
          *     regs: 'all' | 'uncarried' | 'none', x87: boolean, site?: CallSite,
          *     record?: true, depth?: number, point?: StorePoint,
          *     chained?: boolean }[]}
@@ -1732,6 +1741,51 @@ export class RegionEmitter {
             this.lazyLocals.set(key, local);
         }
         return local;
+    }
+
+    /**
+     * The local the delta of frame `frame` is kept in, for accesses whose address
+     * the code fixes (`armFixed`): loaded where the registers are (`loadState`).
+     *
+     * @param {number} frame
+     */
+    fixedFrameDelta(frame){
+        let local = this.fixedFrames.get(frame);
+        if (local === undefined)
+        {
+            local = this.localTypes.length + STATE_PARAMS;
+            this.localTypes.push(ValType.i32);
+            this.fixedFrames.set(frame, local);
+        }
+        return local;
+    }
+
+    /** The local the stack's frame delta is kept in (`loadStackDelta`, `armStack`). */
+    stackDelta(){
+        if (this.stackDeltaLocal < 0)
+        {
+            this.stackDeltaLocal = this.localTypes.length + STATE_PARAMS;
+            this.localTypes.push(ValType.i32);
+        }
+        return this.stackDeltaLocal;
+    }
+
+    /**
+     * The stack's frame delta into its local, from esp as it is: a stack lies in
+     * one run of frames (`roadmap/mmu.md`), so the delta holds for every access
+     * through esp until esp is moved anywhere (`movesStackAnywhere`) or a call
+     * comes back (`loadState`).
+     */
+    loadStackDelta(){
+        const { b } = this;
+        b.localGet(registerLocal(this, 4));
+        if (this.width.bits === 64)
+        {
+            b.op(I64.wrap);
+        }
+        b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+            .load('i32', { offset: /** @type {any} */ (this.frames).at })
+            .localSet(this.stackDelta());
     }
 
     /**
@@ -2059,6 +2113,12 @@ export class RegionEmitter {
         // entry the ones the parameters did not bring.
         this.deferred.push({ at: b.length, kind: 'load', regs: fromParams ? 'uncarried' : 'all',
             x87: true, site });
+        if (this.frames !== null)
+        {
+            this.loadStackDelta();
+            // The fixed addresses' frames, known once the body is written.
+            this.deferred.push({ at: b.length, kind: 'frames', regs: 'none', x87: false });
+        }
     }
 
     /**
@@ -2394,6 +2454,16 @@ export class RegionEmitter {
             if (kind === 'exit')
             {
                 b.br(/** @type {number} */ (one.depth) + /** @type {number} */ (point?.entry));
+                piece(at, start);
+                continue;
+            }
+            if (kind === 'frames')
+            {
+                for (const [frame, local] of this.fixedFrames)
+                {
+                    b.i32const(frame * 4).load('i32', { offset: /** @type {any} */ (this.frames).at })
+                        .localSet(local);
+                }
                 piece(at, start);
                 continue;
             }
@@ -5071,6 +5141,10 @@ export class RegionEmitter {
             if (this.frames !== null)
             {
                 this.frames.armed = -1;
+                if (movesStackAnywhere(instruction))
+                {
+                    this.loadStackDelta();
+                }
             }
             this.owesResult = false;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.expansion)
@@ -5296,6 +5370,7 @@ export class RegionEmitter {
                 this.markBlock(this.formedIndex?.get(next.start) ?? after);
             }
             const target = table.entries[arms[k]];
+            armFixed(this, table.address + 4 * arms[k], 4);
             b.i32const(table.address + 4 * arms[k])
                 .load('i32', { guest: true, offset: this.layout.ramBase })
                 .i32const(target | 0).op(I32.eq);
