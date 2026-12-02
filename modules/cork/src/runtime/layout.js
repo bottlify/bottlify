@@ -376,6 +376,8 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         origin: state + 488,
         stackLo: state + 492,
         stackHi: state + 496,
+        stackSafe: state + 500,
+        stackRoom: state + 504,
         // Past the state block, so a thread switch does not carry it.
         nanFirst: state + 1024,
         tables: tablesAt ?? ramBase + ramSize,
@@ -449,7 +451,8 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         counter: state + 584,
         callProfile: state + 592,
         origin: state + 728,
-        ...stackBounds ? { stackLo: state + 732, stackHi: state + 736 } : {},
+        ...stackBounds ? { stackLo: state + 732, stackHi: state + 736, stackSafe: state + 740,
+            stackRoom: state + 744 } : {},
         // The shared emitter's record (`emit/flags.js`, `recordOffsets`): kind
         // and carry in as dwords, result and operands as quadwords.
         flagRecord: state + 768,
@@ -588,10 +591,42 @@ function wideLayout(window, ramSize, hashSlots, codeBase, tablesAt, far){
  */
 export const windowBits = layout=>Math.log2(layout.window ?? WINDOW);
 
+/**
+ * The room each side of esp a region's stack window may take with the short
+ * proof (`writeStackBounds`): a window within it is checked against the safe
+ * range alone, one compare.
+ */
+export const STACK_SLACK = 0x10000;
+
+/**
+ * Names a thread's stack, `[low, high)` - a run readable, writable and of one
+ * frame delta (decisions B13) - in a state block laid out by `layout`: its
+ * bounds, and the range esp may lie in for a window of `STACK_SLACK` each side
+ * to fit (`stackSafe`, `stackRoom`; one no esp is in where the stack is
+ * smaller). What the kernel writes for a thread, and a harness for an image.
+ *
+ * @param {DataView} view
+ * @param {{ stackLo?: number, stackHi?: number, stackSafe?: number, stackRoom?: number }} layout
+ * @param {number} low @param {number} high
+ */
+export function writeStackBounds(view, layout, low, high){
+    if (layout.stackLo === undefined || layout.stackHi === undefined
+        || layout.stackSafe === undefined || layout.stackRoom === undefined)
+    {
+        return;
+    }
+    const room = high - low - 2 * STACK_SLACK;
+    view.setUint32(layout.stackLo, low >>> 0, true);
+    view.setUint32(layout.stackHi, high >>> 0, true);
+    view.setUint32(layout.stackSafe, room >= 0 ? low + STACK_SLACK >>> 0 : 0xffffffff, true);
+    view.setUint32(layout.stackRoom, Math.max(0, room), true);
+}
+
 /** The fields of a layout that lie in an executor's state page, each its own. */
 const STATE_FIELDS = Object.freeze(['regs', 'eip', 'previousIp', 'eflags', 'flagRecord',
     'x87', 'x87Top', 'x87Empty', 'x87Control', 'x87Status', 'x87Exact', 'xmm', 'mxcsr',
-    'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'stackLo', 'stackHi',
+    'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'stackLo', 'stackHi', 'stackSafe',
+    'stackRoom',
     'nanFirst', 'interrupt',
     'apic']);
 

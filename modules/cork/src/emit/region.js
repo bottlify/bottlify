@@ -62,7 +62,7 @@ import {
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
 import { atState, atTables, importBases, intoState, intoTables } from './bases.js';
-import { Mechanism, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
+import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
     mmuAt, pageFlagsAt, transferTargetAt, usedAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
@@ -2583,25 +2583,48 @@ export class RegionEmitter {
                     // Any exported block may be entered with its own offset from the region
                     // entry: the window is the span both ways. The thread's stack is one run,
                     // readable, of one delta (decisions B13): its bounds are all to check.
-                    // Missed: span below esp under the low bound, or above it past the high
-                    // one; with `limit` the room the window leaves, negative where none.
                     const span = this.stackHighOffset - this.stackLowOffset;
-                    const limit = this.lazyLocal(ValType.i32, 'stackLimit');
-                    atState(this.context, b).load('i32', { offset: layout.stackHi });
-                    atState(this.context, b).load('i32', { offset: layout.stackLo })
-                        .op(I32.sub).i32const(2 * span).op(I32.sub).localTee(limit)
-                        .i32const(0).op(I32.ltS);
-                    b.localGet(registerLocal(this, 4));
+                    const esp32 = ()=>{
+                        b.localGet(registerLocal(this, 4));
+                        if (this.width.bits === 64)
+                        {
+                            b.op(I64.wrap);
+                        }
+                    };
+                    /** esp out of `[from + span, from + span + room]`: past a bound. */
+                    const bounds = ()=>{
+                        // `limit` the room the window leaves, negative where none.
+                        const limit = this.lazyLocal(ValType.i32, 'stackLimit');
+                        atState(this.context, b).load('i32', { offset: layout.stackHi });
+                        atState(this.context, b).load('i32', { offset: layout.stackLo })
+                            .op(I32.sub).i32const(2 * span).op(I32.sub).localTee(limit)
+                            .i32const(0).op(I32.ltS);
+                        esp32();
+                        b.i32const(span).op(I32.sub);
+                        atState(this.context, b).load('i32', { offset: layout.stackLo })
+                            .op(I32.sub).localGet(limit).op(I32.gtU).op(I32.or);
+                    };
+                    if (span <= STACK_SLACK && layout.stackSafe !== undefined
+                        && layout.stackRoom !== undefined)
+                    {
+                        // Within the slack: esp in the safe range is enough, one compare; out
+                        // of it (a stack's ends, a small stack) the bounds decide.
+                        esp32();
+                        atState(this.context, b).load('i32', { offset: layout.stackSafe })
+                            .op(I32.sub);
+                        atState(this.context, b).load('i32', { offset: layout.stackRoom })
+                            .op(I32.gtU);
+                        b.if(ValType.i32);
+                        bounds();
+                        b.else().i32const(0).end();
+                    }
+                    else
+                    {
+                        bounds();
+                    }
                     if (this.width.bits === 64)
                     {
                         // rsp past 4 GiB is no stack of the window's.
-                        b.op(I64.wrap);
-                    }
-                    b.i32const(span).op(I32.sub);
-                    atState(this.context, b).load('i32', { offset: layout.stackLo }).op(I32.sub)
-                        .localGet(limit).op(I32.gtU).op(I32.or);
-                    if (this.width.bits === 64)
-                    {
                         b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
                             .op(I64.wrap).op(I32.or);
                     }

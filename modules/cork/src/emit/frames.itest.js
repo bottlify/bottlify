@@ -28,7 +28,8 @@ import { createTestMachine } from '../testing/machine.js';
 import { FIXED_FRAME_MISS, STACK_FRAME_MISS, stackWindow } from './memory.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
-import { Tables, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize } from '../runtime/layout.js';
+import { Tables, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize, writeStackBounds }
+    from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { createMachine } from '../machine.js';
 import { scrambleFrames } from '../testing/frames.js';
@@ -38,6 +39,8 @@ const STACK = 0xf00000;
 /** Where the pointers start: about a frame end, so a turn window crosses it, and inside frames. */
 const AREAS = [0x2ffc0, 0x7ffe0, 0xa0010, 0x13ff00, 0x38000, 0x88040, 0xa7ff0, 0x148100];
 const SPAN = 0x200;
+/** The thread's stack run each side of its start: past the short proof's slack both ways. */
+const STACK_RUN = 0x30000;
 /** A stack a program sets up itself, ordinary memory at a frame's start. */
 const OTHER_STACK = 0x50002;
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
@@ -132,7 +135,7 @@ async function run({ code, table }, order, config = { hotThreshold: 2 }){
         if (order !== null)
         {
             // The stack is one reservation: one run of frames.
-            scrambleFrames(m.memory, m.layout, order, [[STACK - 0x10000, STACK + 0x10000]]);
+            scrambleFrames(m.memory, m.layout, order, [[STACK - STACK_RUN, STACK + STACK_RUN]]);
         }
         m.load(CODE, code);
         m.load(POINTERS, table);
@@ -142,9 +145,8 @@ async function run({ code, table }, order, config = { hotThreshold: 2 }){
         }
         m.setReg('esp', STACK);
         // The thread's stack run (decisions B13), as the scrambled table keeps it.
-        const state = new DataView(m.memory.buffer);
-        state.setUint32(/** @type {number} */ (m.layout.stackLo), STACK - 0x10000, true);
-        state.setUint32(/** @type {number} */ (m.layout.stackHi), STACK + 0x10000, true);
+        writeStackBounds(new DataView(m.memory.buffer), m.layout, STACK - STACK_RUN,
+            STACK + STACK_RUN);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 2_000_000 });
         return {

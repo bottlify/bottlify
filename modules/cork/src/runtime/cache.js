@@ -31,7 +31,7 @@ import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 181;
+export const CACHE_VERSION = 182;
 
 const MAGIC = 0x4b524f43; // 'CORK'
 

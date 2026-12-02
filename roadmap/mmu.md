@@ -102,6 +102,12 @@ What step 2 does without the contract above, and must not:
 
 ### 4. cork: fewer lookups (measured, kept only if they pay)
 
+0. **Done** (2026-12-02): the stack's short proof. The kernel names a thread's stack through
+   cork's `writeStackBounds`, which keeps beside the bounds the range esp may lie in for a window
+   of `STACK_SLACK` (64 KiB) each side; a region whose window is within it checks esp against
+   that range, one compare, and the bounds only when it misses. Geomean 1.684 to 1.672; tree
+   1.96 to 1.86 and 1.76 to 1.66 (32 / 64).
+
 1. **Edge deltas (φ).** A pre-emission pass collects, for each consumer, the base and the window of
    bytes it needs; forward, which deltas hold on each block's entry. On an edge whose incoming base
    lacks it, the edge loads it (the group's check) or the consumer checks once. One local per

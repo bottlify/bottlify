@@ -1006,10 +1006,9 @@ export function createCorkHost(config){
     {
         reg64[4] = BigInt(initialStack >>> 0);
     }
-    if (stack !== undefined && inBlock.stackLo !== undefined)
+    if (stack !== undefined)
     {
-        blockView.setUint32(inBlock.stackLo, stack[0] >>> 0, true);
-        blockView.setUint32(inBlock.stackHi, stack[1] >>> 0, true);
+        engine.writeStackBounds?.(blockView, inBlock, stack[0], stack[1]);
     }
     blockView.setUint32(inBlock.eflags, DEFAULT_EFLAGS, true);
     blockView.setUint16(inBlock.x87Control, DEFAULT_CONTROL_WORD, true);

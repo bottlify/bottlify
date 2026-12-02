@@ -94,6 +94,8 @@ export function engineContractProblem(engineModule, url){
  *     its target, the last calls (`callTargets`); absent, no profile.
  * @property {number} [stackLo]  Start of the thread's contiguous readable and writable stack.
  * @property {number} [stackHi]  Exclusive end; both bounds are zero without a proven run.
+ * @property {number} [stackSafe]  Where esp may lie from for a window of cork's slack each side.
+ * @property {number} [stackRoom]  How far past `stackSafe`; all four from `writeStackBounds`.
  * @property {number} [origin]     Cork's own: i32, the budget the current run started with,
  *     which the retired count is taken from when it leaves for the host.
  * @property {number} [nanFirst]   Cork's own, outside the state block: under `precise`, a NaN

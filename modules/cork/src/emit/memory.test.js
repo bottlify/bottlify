@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeStackBounds } from '../runtime/layout.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
@@ -905,9 +906,7 @@ test('a frame through esp and ebp, with the leave and ret closing it, is one win
             m.setReg('ebp', 0x4f00);
             // A stack run about esp (decisions B13), so the window's own test is what
             // finds the page: the run's bounds are the region's assumption, proven first.
-            const state = new DataView(m.memory.buffer);
-            state.setUint32(/** @type {number} */ (m.layout.stackLo), 0x3000, true);
-            state.setUint32(/** @type {number} */ (m.layout.stackHi), 0x7000, true);
+            writeStackBounds(new DataView(m.memory.buffer), m.layout, 0x3000, 0x7000);
             if (shut)
             {
                 m.pages.markRange(0x4000, 0x1000, PageFlag.INACCESSIBLE);

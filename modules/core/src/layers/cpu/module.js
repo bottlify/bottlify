@@ -399,10 +399,12 @@ export function createCpuModule(){
              *          executorsLost: string[], lostRemotes: any[],
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null,
-             *          nudge: ReturnType<typeof startGcNudge> | null, store: any }}
+             *          nudge: ReturnType<typeof startGcNudge> | null, store: any, engine: any }}
              */
             const state = {
                 host: null, thunks: null, running: false, tableWritten: false, nudge: null,
+                // The engine module once loaded: its `writeStackBounds` names a thread's stack.
+                engine: null,
                 // The guest RAM's ceiling, set with the settings below.
                 memorySize: 0,
                 // The translations' store the run gave, for its figures.
@@ -809,6 +811,7 @@ export function createCpuModule(){
                         throw new Error('cpu: engine "cork" needs an engineUrl');
                     }
                     const engineModule = await import(settings.engineUrl);
+                    state.engine = engineModule;
                     const problem = engineContractProblem(engineModule, settings.engineUrl);
                     if (problem)
                     {
@@ -1816,14 +1819,13 @@ export function createCpuModule(){
                  */
                 setContextStack(context, low, high){
                     const { block, layout } = context;
-                    if (!(block instanceof Uint8Array) || layout?.stackLo === undefined
-                        || layout.stackHi === undefined)
+                    if (!(block instanceof Uint8Array) || state.engine === null)
                     {
                         return;
                     }
-                    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-                    view.setUint32(layout.stackLo, low >>> 0, true);
-                    view.setUint32(layout.stackHi, high >>> 0, true);
+                    state.engine.writeStackBounds?.(
+                        new DataView(block.buffer, block.byteOffset, block.byteLength),
+                        layout, low, high);
                 },
 
                 /**
