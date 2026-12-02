@@ -41,6 +41,7 @@ function fakeCpu(esp = 0){
         parkAddress: ()=>PARK,
         /** @param {any} state */
         newContext: state=>({ ...state, reg32: new Int32Array(8) }),
+        setContextStack: ()=>{},
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? esp : 0),
     };
@@ -1031,6 +1032,7 @@ test('a 64-bit thread starts with a parameter and a routine past 4 GiB whole', a
                 ...fakeCpu(), bits: ()=>64,
                 /** @param {any} state */
                 newContext: state=>({ ...state, reg32: new Array(8).fill(0) }),
+                setContextStack: ()=>{},
                 /** @param {any} context @param {{ gpr: bigint[] }} long */
                 setContextLong: (context, long)=>set.push(long),
             } : memory)),

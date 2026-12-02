@@ -900,14 +900,26 @@ export function createCorkHost(config){
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
     /**
-     * Whether `[address, address + length)` lies in frames apart in the RAM:
-     * its two ends' entries differ, or it is longer than a frame and may.
+     * Whether `[address, address + length)` lies in frames apart in the RAM: one
+     * of its frames' entries is not the first's (one entry is one run of the RAM).
      *
      * @param {number} address @param {number} length
      */
-    const framesApart = (address, length)=>mmuWord >= 0 && length > 0
-        && (address >>> 16) !== ((address + length - 1) >>> 16)
-        && (length > 0x10000 || entryOf(address) !== entryOf(address + length - 1));
+    const framesApart = (address, length)=>{
+        if (mmuWord < 0 || length <= 0)
+        {
+            return false;
+        }
+        const first = entryOf(address);
+        for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
+        {
+            if (entryOf(frame * 0x10000) !== first)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /**
      * The span in pieces each in one frame: its offset, length and where its
      * bytes lie in the RAM.
@@ -916,6 +928,13 @@ export function createCorkHost(config){
      * @returns {Generator<[number, number, number]>}
      */
     function* framePieces(address, length){
+        if (mmuWord < 0)
+        {
+            // No table (a wide window's RAM is its own memory): one piece, the address
+            // whole, past 4 GiB as it may be.
+            yield [0, length, address];
+            return;
+        }
         for (let offset = 0; offset < length;)
         {
             const at = (address + offset) >>> 0;
