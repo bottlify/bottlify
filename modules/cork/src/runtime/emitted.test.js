@@ -176,6 +176,7 @@ const EMITTED = {
     180: 'c76b7524c72834da',
     181: '7e23ee3563f9a80e',
     182: 'd306c15f0258f7ff',
+    183: 'be54cd4b343c12ca',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

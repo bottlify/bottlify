@@ -1526,16 +1526,6 @@ export class RegionEmitter {
         /** Whether the current block's remaining instructions are unreachable. */
         this.dead = false;
         /**
-         * The read `prepare` last made off a wrapped sum its block's other reads
-         * share (`wrappedFirst` in integer.js): the operand, the local holding
-         * the sum and what the operand's displacement adds to it, for the load to
-         * take as its offset. `addr` holds the whole address all the same.
-         * @type {{ operand: object, local: number, offset: number } | null}
-         */
-        this.folded = null;
-        /** The i32 local `folded` sums are kept in, -1 until made. */
-        this.sumLocal = -1;
-        /**
          * The block whose instructions are being emitted and their access
          * plan, which a run of pushes or pops looks along (`stackRun` in
          * integer.js).
@@ -1843,16 +1833,6 @@ export class RegionEmitter {
             this.frameDeltas.set(group, local);
         }
         return local;
-    }
-
-    /** The i32 local a read's wrapped sum is kept in (`folded`). */
-    foldedSumLocal(){
-        if (this.sumLocal < 0)
-        {
-            this.sumLocal = this.localTypes.length + STATE_PARAMS;
-            this.localTypes.push(ValType.i32);
-        }
-        return this.sumLocal;
     }
 
     /**
@@ -5398,7 +5378,6 @@ export class RegionEmitter {
             this.at = i;
             this.owesResult = i === block.instructions.length - 2 && this.owesTo(block);
             this.staleCheck = false;
-            this.folded = null;
             this.x87RefusalReason = null;
             // Counted before it is emitted, so an exit *after* it (a halt, a
             // call) has it charged; an exit *before* it uncounts it.

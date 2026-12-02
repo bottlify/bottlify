@@ -307,8 +307,7 @@ test('seeded stack traffic and untested reads run in loose regions as interprete
             ? [{ ...one, undefinedFlags }] : [];
     });
     assert.ok(cases.length > 450, `${cases.length} programs`);
-    // RAM of 1 GiB too: a read then wraps with one `and`, and a block's reads
-    // of several fields off the same registers share one wrapped sum (`wrappedFirst`).
+    // RAM of 1 GiB too.
     for (const [budget, ramSize] of [[7, undefined], [100000, undefined], [7, 1 << 30],
         [100000, 1 << 30]])
     {

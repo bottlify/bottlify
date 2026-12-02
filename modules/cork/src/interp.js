@@ -20,7 +20,7 @@ import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.
 import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
 import { eflagsOf } from './emit/flags.js';
-import { wrappedAddress } from './emit/memory.js';
+import { wrappedAddress } from './runtime/layout.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 import { PageFlag, STORE_FLAGS, markWritten } from './runtime/pages.js';
 

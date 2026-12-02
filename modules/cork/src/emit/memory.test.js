@@ -646,8 +646,8 @@ test('an SSE store checks its page and code in one test, exact at both edges', (
     assert.equal(over.exit.eip, CODE);
 });
 
-test('outside precise a read past RAM wraps into it, and a store leaves before it for the host,'
-    + ' which faults; precise, both fault', ()=>{
+test('a read past RAM faults, its frame the null frame with CHECK (roadmap/mmu.md); a store'
+    + ' leaves before it for the host outside precise, and faults precise', ()=>{
     const read = [0xa1, 0x10, 0x00, 0x10, 0x00];   // mov eax, [0x100010]: 1 MiB of RAM, 16 past it
     const store = [0xa3, 0x10, 0x00, 0x10, 0x00];  // mov [0x100010], eax
     /** @param {number[]} bytes @param {boolean} precise */
@@ -658,16 +658,14 @@ test('outside precise a read past RAM wraps into it, and a store leaves before i
         m.setReg('esp', STACK);
         return { m, exit: m.runProgram(CODE) };
     };
-    const wrapped = runAt(read, false);
-    assert.equal(wrapped.exit.kind, Exit.HALT);
-    assert.equal(wrapped.m.reg('eax'), 0x12345678, 'the read found RAM at 0x10');
     // The store a window of its own: its exit is the block's, before the store, for the
     // host's interpreter to run it and raise the fault -- this machine has none, and
     // stops where it left with nothing run (kind -2).
     const held = runAt(store, false);
     assert.deepEqual([held.exit.kind, held.exit.eip], [-2, CODE]);
     assert.equal(held.m.readU32(0x10), 0x12345678, 'nothing stored, wrapped or not');
-    const faulting = /** @type {[number[], boolean][]} */ ([[read, true], [store, true]]);
+    const faulting = /** @type {[number[], boolean][]} */ ([[read, false], [read, true],
+        [store, true]]);
     for (const [bytes, precise] of faulting)
     {
         const { exit } = runAt(bytes, precise);
@@ -676,8 +674,8 @@ test('outside precise a read past RAM wraps into it, and a store leaves before i
     }
 });
 
-test('outside precise a RAM that is not a power of two reads inside it as it is and wraps a read'
-    + ' past it into its top, as wrappedAddress says; precise, the read past it faults', ()=>{
+test('a RAM that is not a power of two reads inside it as it is, and a read past it faults,'
+    + ' precise or not', ()=>{
     const ramSize = 0x180000;   // 1.5 MiB
     /** @param {number} address @param {boolean} precise */
     const runAt = (address, precise)=>{
@@ -690,26 +688,25 @@ test('outside precise a RAM that is not a power of two reads inside it as it is 
         return { m, exit: m.runProgram(CODE) };
     };
     // mov eax, [address]: above the power of two, inside RAM; 16 past RAM; at the top of
-    // the address space.
-    const cases = /** @type {[number, number][]} */ ([
-        [0x140010, 0x11223344], [0x180010, 0x12345678], [0xfffffff0, 0xdeadbeef]]);
-    assert.deepEqual(cases.map(([address])=>wrappedAddress(address, ramSize)),
-        [0x140010, 0x100010, 0x17fff0], 'past RAM into its top half-megabyte');
-    for (const [address, value] of cases)
+    // the address space. Where a page past RAM is read through (`mapFramesThrough`), it
+    // is where `wrappedAddress` puts it.
+    assert.deepEqual([0x140010, 0x180010, 0xfffffff0].map(address=>wrappedAddress(address,
+        ramSize)), [0x140010, 0x100010, 0x17fff0], 'past RAM into its top half-megabyte');
+    for (const precise of [false, true])
     {
-        const { m, exit } = runAt(address, false);
-        assert.equal(exit.kind, Exit.HALT, address.toString(16));
-        assert.equal(m.reg('eax') >>> 0, value, address.toString(16));
+        assert.equal(runAt(0x140010, precise).m.reg('eax') >>> 0, 0x11223344);
+        for (const address of [0x180010, 0xfffffff0])
+        {
+            const { exit } = runAt(address, precise);
+            assert.deepEqual([exit.kind, exit.eip], [Exit.FAULT, CODE],
+                `0x${address.toString(16)} precise ${precise}`);
+        }
     }
-    assert.equal(runAt(0x140010, true).m.reg('eax') >>> 0, 0x11223344);
-    const { exit } = runAt(0x180010, true);
-    assert.deepEqual([exit.kind, exit.eip], [Exit.FAULT, CODE]);
 });
 
-test('the operand of a jmp, call or push through memory is a read: outside precise past RAM it'
-    + ' wraps, precise it faults', ()=>{
-    // jmp [0x100010]; call [0x100010]; push [0x100010]; pop eax -- 16 past 1 MiB of RAM,
-    // which wraps to 0x10, where the address of a hlt is
+test('the operand of a jmp, call or push through memory is a read: past RAM it faults, precise'
+    + ' or not', ()=>{
+    // jmp [0x100010]; call [0x100010]; push [0x100010]; pop eax -- 16 past 1 MiB of RAM
     const target = CODE + 0x40;
     const forms = /** @type {[string, number[]][]} */ ([
         ['jmp', [0xff, 0x25, 0x10, 0x00, 0x10, 0x00]],
@@ -726,22 +723,9 @@ test('the operand of a jmp, call or push through memory is a read: outside preci
             m.write(0x10, [target & 0xff, target >>> 8 & 0xff, target >>> 16 & 0xff, 0]);
             m.setReg('esp', STACK);
             const exit = m.runProgram(CODE);
-            if (precise)
-            {
-                assert.equal(exit.kind, Exit.FAULT, `${name} precise`);
-                assert.equal(exit.eip, CODE, `${name} precise`);
-                continue;
-            }
-            assert.equal(exit.kind, Exit.HALT, name);
-            if (name === 'push')
-            {
-                assert.equal(m.reg('eax'), target, 'the push read RAM at 0x10');
-            }
-            else
-            {
-                assert.equal(m.eip(), target + 1, `${name} went where RAM at 0x10 says`);
-            }
-            assert.equal(m.reg('esp'), name === 'call' ? STACK - 4 : STACK, name);
+            assert.equal(exit.kind, Exit.FAULT, `${name} precise ${precise}`);
+            assert.equal(exit.eip, CODE, `${name} precise ${precise}`);
+            assert.equal(m.reg('esp'), STACK, `${name}: nothing pushed`);
         }
     }
 });

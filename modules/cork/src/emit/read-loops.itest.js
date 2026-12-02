@@ -284,7 +284,8 @@ function past(seed){
     return { code, ram };
 }
 
-test('loops that only read past RAM\'s end read what the wrap into RAM reads', ()=>{
+test('loops that only read past RAM\'s end fault where they leave it, as the model does', ()=>{
+    let faults = 0;
     for (let seed = 1; seed <= 120; seed++)
     {
         const { code, ram } = past(seed * 104729);
@@ -299,29 +300,46 @@ test('loops that only read past RAM\'s end read what the wrap into RAM reads', (
         const view = new DataView(model.buffer);
         const state = createState({
             read: (address, size)=>{
-                const at = address & SMALL - 1;
-                return size === 1 ? model[at] : size === 2 ? view.getUint16(at, true)
-                    : view.getUint32(at, true);
+                // Past RAM, its frame is the null frame with CHECK (`roadmap/mmu.md`).
+                if (address + size > SMALL)
+                {
+                    throw new Error('#GP past RAM');
+                }
+                return size === 1 ? model[address] : size === 2 ? view.getUint16(address, true)
+                    : view.getUint32(address, true);
             },
             write: (address, size, value)=>{
                 view.setUint32(address, value, true);
             },
         }, { eip: AT, esp: AT + 0x10000, fsBase: 0 });
         state.eflags = 2;
-        while (!state.halted && state.retired < 1_000_000)
+        let fault = false;
+        let at = state.eip;
+        try
         {
-            const decoded = decode(address=>model[address], state.eip);
-            if ('refused' in decoded)
+            while (!state.halted && state.retired < 1_000_000)
             {
-                break;
+                at = state.eip;
+                const decoded = decode(address=>model[address], state.eip);
+                if ('refused' in decoded)
+                {
+                    break;
+                }
+                evaluate(decoded, state);
             }
-            evaluate(decoded, state);
         }
-        assert.ok(state.halted, `seed ${seed}: the model halted`);
-        assert.equal(exit.kind, 3, `seed ${seed}: halted`);
-        assert.deepEqual([...m.read(AT + 0x800, 24)], [...model.subarray(AT + 0x800, AT + 0x818)],
-            `seed ${seed}: what the loop left`);
+        catch {
+            fault = true;
+        }
+        faults += fault ? 1 : 0;
+        assert.equal(exit.kind, fault ? 4 : 3, `seed ${seed}: ${fault ? 'faulted' : 'halted'}`);
+        assert.equal(m.eip(), fault ? at : state.eip, `seed ${seed}: eip`);
+        for (const [r, name] of ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'].entries())
+        {
+            assert.equal(m.reg(name), state.reg[r], `seed ${seed}: ${name}`);
+        }
     }
+    assert.ok(faults > 30, `${faults} loops leave RAM`);
 });
 
 test('a loop of string reads that meets a page it cannot read faults where the model does', ()=>{

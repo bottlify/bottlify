@@ -79,9 +79,13 @@ function judge(code, ram, bad = -1){
             {
                 throw new Error('#GP');
             }
-            const at = address & RAM - 1;
-            return size === 1 ? model[at] : size === 2 ? view.getUint16(at, true)
-                : view.getUint32(at, true);
+            // Past RAM, its frame is the null frame with CHECK (`roadmap/mmu.md`): a fault.
+            if (address + size > RAM)
+            {
+                throw new Error('#GP past RAM');
+            }
+            return size === 1 ? model[address] : size === 2 ? view.getUint16(address, true)
+                : view.getUint32(address, true);
         },
         write: (address, size, value)=>{
             if (size === 1)
@@ -116,7 +120,7 @@ function judge(code, ram, bad = -1){
     return { m, exit, state, model, fault, at };
 }
 
-test('a copy loop whose source runs off RAM reads what the wrap into RAM reads', ()=>{
+test('a copy loop whose source runs off RAM faults where it leaves it, as the model does', ()=>{
     for (let seed = 1; seed <= 200; seed++)
     {
         const pick = random(seed * 7919);
@@ -138,8 +142,6 @@ test('a copy loop whose source runs off RAM reads what the wrap into RAM reads',
             ? (stride > 0 ? RAM - (window - 1) * magnitude - size + beyond
                 : (window - 1) * magnitude - beyond)
             : stride > 0 ? RAM - turns * magnitude + beyond : (turns - 1) * magnitude - beyond;
-        // Off esi itself: a displacement would take its wrapped sum
-        // (`wrappedFirst`), which near RAM's end is not the address wrapped whole.
         const code = [
             0xbe, ...le(start >>> 0),                      // mov esi, start
             0xbf, ...le(OUT),                              // mov edi, out
@@ -153,9 +155,9 @@ test('a copy loop whose source runs off RAM reads what the wrap into RAM reads',
             0x75, 0xf2,                                    // jnz to the read (3 bytes)
             0xf4,
         ];
-        const { m, exit, state, model } = judge(code, fill());
-        assert.equal(exit.kind, 3, `seed ${seed}: halted`);
-        assert.ok(state.halted, `seed ${seed}: the model halted`);
+        const { m, exit, state, model, fault, at } = judge(code, fill());
+        assert.equal(exit.kind, fault ? 4 : 3, `seed ${seed}: ${fault ? 'faulted' : 'halted'}`);
+        assert.equal(m.eip(), fault ? at : state.eip, `seed ${seed}: eip`);
         for (let r = 0; r < 8; r++)
         {
             assert.equal(m.reg(NAMES[r]), state.reg[r], `seed ${seed}: ${NAMES[r]}`);

@@ -30,7 +30,7 @@ import { EMPTY } from '../wasm/encoder.js';
 import { SIMD } from '../wasm/simd.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT, keepsFlags } from './region.js';
-import { accessAddress, prepare, readAddress, readOp, writeOp, writeReg } from './integer.js';
+import { accessAddress, prepare, readOp, writeOp, writeReg } from './integer.js';
 import { checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
 import { x87Forget, x87FromMmx } from './x87.js';
 import { atState } from './bases.js';
@@ -193,7 +193,7 @@ function emitForm(e, instruction, flagsLive){
                         return true;
                     }
                     prepareAddress(e, src);
-                    b.load(double ? 'f64' : 'f32', ramAt(readAddress(e, src)));
+                    b.load(double ? 'f64' : 'f32', ramAt(accessAddress(e, src)));
                     const low = e.lowLocal(reg, double);
                     b.localSet(low);
                     oweLow(e, reg, low, double, 'zero');
@@ -1788,8 +1788,8 @@ function readV(e, operand, width){
         return;
     }
     prepareAddress(e, operand);
-    // `addr` whole, not a wrapped sum's offset (`readAddress`): an x64 host's
-    // vector load adds an offset to the memory's base in an instruction of its own.
+    // `addr` whole: an x64 host's vector load adds an offset to the memory's base in an
+    // instruction of its own.
     b.localGet(Local.addr);
     if (width === 16)
     {
@@ -2014,7 +2014,7 @@ function pushLow(e, operand, double, again = false){
     {
         prepareAddress(e, operand);
     }
-    b.load(double ? 'f64' : 'f32', ramAt(readAddress(e, operand)));
+    b.load(double ? 'f64' : 'f32', ramAt(accessAddress(e, operand)));
 }
 
 /**

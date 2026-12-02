@@ -64,8 +64,14 @@ const USED = CODE_RANGES + (1 << 21);
  * identity.
  */
 const MMU = USED + (1 << 18);
+/**
+ * Past the frame table, room for the null frame (`nullFrameOf`): 64 KiB no one
+ * is given, where every frame not mapped points (with CHECK), found 64 KiB
+ * aligned in these 128 KiB from the RAM's start.
+ */
+const NULL_FRAME = MMU + (1 << 18);
 /** The entry hash, last of the tables: its size is the layout's (`hashSlots`). */
-const HASH = MMU + (1 << 18);
+const HASH = NULL_FRAME + (1 << 17);
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -86,6 +92,7 @@ export const Tables = Object.freeze({
     MMU_SIZE: 1 << 18,
     MMU_SHIFT: 16,
     MMU_CHECK: 1,
+    NULL_FRAME,
     HASH,
     /**
      * The entry hash's slots unless a layout says otherwise. A program of a
@@ -653,6 +660,96 @@ export const pageFlagsAt = layout=>layout.pageFlags ?? layout.tables + Tables.PA
  * @param {{ tables: number, mmu?: number }} layout
  */
 export const mmuAt = layout=>layout.mmu ?? layout.tables + Tables.MMU;
+
+/** `PageFlag.INACCESSIBLE`'s value: `pages.js`, which defines it, imports this module. */
+const INACCESSIBLE_PAGE = 1;
+
+/**
+ * Where a read left untested finds `address`: in RAM, as it is; past RAM,
+ * modulo the largest power of two not above RAM's size, counted from that
+ * many bytes below RAM's end. With RAM a power of two that is the address
+ * modulo the size; with any other, the top of RAM, so an address past RAM
+ * lands at the same distance from RAM's end whatever the size: the system's
+ * shared page at 0x7FFE0000 in a RAM short of it at RAM's end less 128 KiB,
+ * where the host keeps it (`readThrough`). The interpreters read a page given
+ * to them that way through this; the emitter's `wrapIntoRam` is the same.
+ *
+ * @param {number} address @param {number} ramSize
+ */
+export function wrappedAddress(address, ramSize){
+    const at = address >>> 0;
+    if (at < ramSize)
+    {
+        return at;
+    }
+    const below = (ramSize & ramSize - 1) === 0 ? ramSize : 2 ** Math.floor(Math.log2(ramSize));
+    return (at & below - 1) + (ramSize - below);
+}
+
+/**
+ * The frames of `[from, to)` mapped where the host keeps their bytes in the RAM:
+ * at the address an untested read wraps them to (`wrappedAddress`), as the
+ * system's shared page lies in a RAM short of it (a `readThrough` range). Their
+ * pages stay closed: a store faults, a read through the table finds them.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number,
+ *     ramMemory?: number }} layout
+ * @param {number} from @param {number} to
+ */
+export function mapFramesThrough(memory, layout, from, to){
+    if (layout.ramMemory !== undefined || to <= from)
+    {
+        return;
+    }
+    const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+    for (let frame = from >>> 16; frame <= (to - 1) >>> 16; frame++)
+    {
+        const address = frame * 0x10000;
+        table[frame] = (wrappedAddress(address, layout.ramSize) - address) >>> 0;
+    }
+}
+
+/**
+ * Where the null frame lies, as an offset from the RAM's start (a frame's
+ * place): the 64 KiB-aligned frame in the room past the frame table.
+ *
+ * @param {{ tables: number, mmu?: number, ramBase: number }} layout
+ */
+export const nullFrameOf = layout=>Math.ceil((mmuAt(layout) + Tables.MMU_SIZE - layout.ramBase)
+    / 0x10000) * 0x10000;
+
+/**
+ * The frame table made whole (`roadmap/mmu.md`): a frame past the RAM that has
+ * no entry yet maps to the null frame with CHECK, so an access there reaches the
+ * page flags and faults, not past the memory's end. A wide window's RAM, its
+ * own memory, has no table.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ */
+export function closeFramesPastRam(memory, layout){
+    if (layout.ramMemory !== undefined)
+    {
+        return;
+    }
+    const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+    const nullFrame = nullFrameOf(layout);
+    const first = Math.ceil(layout.ramSize / 0x10000);
+    for (let frame = first; frame < table.length; frame++)
+    {
+        if (table[frame] === 0)
+        {
+            table[frame] = (nullFrame - frame * 0x10000 | Tables.MMU_CHECK) >>> 0;
+        }
+    }
+    // Their pages closed: a store there faults, not into the null frame.
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), 1 << 20);
+    for (let page = first * 16; page < flags.length; page++)
+    {
+        flags[page] |= INACCESSIBLE_PAGE;
+    }
+}
 
 /**
  * The delta the frame table holds for the frame of guest address `address`:

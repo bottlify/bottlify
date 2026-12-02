@@ -806,7 +806,10 @@ from the start cost 2.5 % of the stand's 32-bit geometric mean and 6 % of the 64
 30 % on fmath and vcall), so a read translated warm before that first fault still finds zeros:
 the gap the todo cases in `cork-host.test.js` name. Until 2026-11-20 the range read as zeros
 everywhere, for FMOD's mixer thread, which reads NULL+0x54 before its creator sets the pointer,
-and 3DMark2001 SE's getters on a null object. *2026-11-05, reads faulting 2026-11-20.*
+and 3DMark2001 SE's getters on a null object. *2026-11-05, reads faulting 2026-11-20.* Under the
+frame table ([`mmu.md`](mmu.md)) a read past the RAM no longer wraps into it: its frame is the
+null frame with CHECK up, and the read faults; the read folding the wrap allowed went with it.
+*2026-12-03.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
@@ -1748,7 +1751,8 @@ between the hosts' code, which SSE form a scalar operation takes among it, still
 itself. *2026-10-27.* The scalar forms now hold their low lane in a local on either host; only a
 scalar load still differs, loading the vector on x64 and owing it on arm64. *2026-10-28.*
 
-**A read past RAM by a small displacement reads the engine's tables.** An untested read wraps
+**Reconsidered 2026-12-03: under the frame table no read wraps, and none is folded
+(`mmu.md`); kept as written.** **A read past RAM by a small displacement reads the engine's tables.** An untested read wraps
 its address into RAM; where a block reads several fields off the same registers and writes none
 through them, the registers' sum is wrapped and the displacement (positive, under 64 KiB) added
 after, so the host's compiler wraps once for all the fields where it wrapped every address before

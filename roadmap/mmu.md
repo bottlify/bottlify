@@ -187,6 +187,9 @@ table folded into the frame table (step 6.5). In order:
    null frame with CHECK (one 64 KiB frame of the RAM no one is given, its pages INACCESSIBLE),
    not to itself past the memory's end.
 2. `wrapIntoRam` goes from untested reads: an address plus its entry always lies in the RAM.
+   Done with 1 (2026-12-03), but for a growing memory, whose RAM and system page move as it grows:
+   a read past the RAM faults; the system page (`readThrough`) is mapped where the host keeps it
+   (`mapFramesThrough`); the read folding (`wrappedFirst`, `boundedRead`) is gone with its gates.
 3. A 32-bit process (and a 64-bit one's low 4 GiB) is given a far space from the RAM's direct
    part up (`farSpace`): `mapFar` writes the frame's entry - an arena frame, or the null frame
    with CHECK when taken back - and its SEAM flags (step 5's publication order).

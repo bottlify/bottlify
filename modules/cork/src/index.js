@@ -48,6 +48,7 @@ export { sharedModulesOf } from './runtime/shared-modules.js';
 export { memory64 } from './wasm/features.js';
 export { snapshot, restore, compare } from './testing/snapshot.js';
 export { readUndoLog, resetUndoLog, spansOf, wrappedAddress } from './emit/memory.js';
+export { mapFramesThrough } from './runtime/layout.js';
 export { slotOf } from './runtime/entries.js';
 export { replaySlice, translatorWorkerUrl };
 export { createMachine } from './machine.js';

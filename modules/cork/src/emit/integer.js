@@ -34,9 +34,9 @@ import { LocalSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, keepsFlags } from './region.js';
 import {
-    checkAccess, emitStaleExit, looseStackStore, noteStore, operandValues, readsOnly, stackAccess,
+    checkAccess, emitStaleExit, looseStackStore, noteStore, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
-    wrapsRead, wrapMask, ramAlways, ram, ramAt, registersChanged, RARE,
+    wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, pageFlagsAt } from '../runtime/layout.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
@@ -2117,12 +2117,6 @@ function fixedAddress(e, operand){
 export function prepare(e, operand, options){
     if (operand.kind === 'mem')
     {
-        e.folded = null;
-        if (wrappedFirst(e, operand, options?.store === true)
-            || boundedRead(e, operand, options?.store === true))
-        {
-            return;
-        }
         // Through esp, the stack's delta (`armStack`); at an address the code fixes,
         // its frame's (`armFixed`).
         e.stackNext = operand.base === 4 && (operand.index ?? -1) < 0
@@ -2141,275 +2135,6 @@ export function prepare(e, operand, options){
         }
         checkAccess(e, operand.size, options);
     }
-}
-
-/**
- * A read left untested (`wrapsRead`) under a RAM that is a power of two, where
- * its block reads other fields off the same registers and writes none through
- * them: the registers' sum plus the lowest displacement of the fields within
- * 64 KiB of each other (`spreadOf`) wrapped into RAM, and the rest of the
- * read's displacement added after. The wrapped sum is the same for every read
- * of the spread, which the host's compiler computes once for all of them -- a
- * float loaded from each field of a struct, a matrix's twelve, a frame's
- * locals below its pointer, an array's fields at an absolute displacement --
- * where wrapping each address took an `add` and an `and` a read; the rest
- * becomes the load's own offset (`readAddress`).
- *
- * The address is the processor's wherever it lies 64 KiB or more into RAM: the
- * sum is then in RAM itself. Below that, where Windows maps nothing and the
- * processor raises #GP, a read whose address is smaller than the offset its
- * load takes reads the engine's tables, which begin where RAM ends, at that
- * address past RAM's end rather than in RAM's first 64 KiB -- a field read
- * through a null pointer in a block that also reads below that pointer among
- * them -- and one past RAM's end by less than that offset reads those tables
- * too, where it read RAM's start before.
- *
- * @param {E} e @param {Operand} operand @param {boolean} store
- * @returns {boolean}  whether the address is in `addr`, the read's test made
- */
-function wrappedFirst(e, operand, store){
-    const disp = operand.disp ?? 0;
-    const { ramSize } = e.layout;
-    if ((ramSize & ramSize - 1) !== 0 || e.guest !== null || e.layout.far !== undefined
-        || operand.addressSize === 16 || (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0
-        || e.memPlan?.access != null || !wrapsRead(e, store)
-        // Folded, a read reaches no check of its own: past a frame's end it must
-        // (`checkAccess`, `roadmap/mmu.md`).
-        || e.frames !== null)
-    {
-        return false;
-    }
-    const low = spreadOf(fieldsRead(e).get(fieldKey(e, e.current, operand) ?? ''), disp);
-    if (low === null)
-    {
-        return false;
-    }
-    const { b } = e;
-    const local = e.foldedSumLocal();
-    emitAddress(e, { ...operand, disp: low }, true);
-    if (e.layout.wrap !== undefined)
-    {
-        // A growing layout's mask, the RAM it holds now (`wrapIntoRam`).
-        wrapMask(b, e.layout);
-    }
-    else
-    {
-        b.i32const(ramSize - 1);
-    }
-    b.op(I32.and).localTee(local);
-    if (disp !== low)
-    {
-        b.i32const(disp - low).op(I32.add);
-    }
-    b.localSet(Local.addr);
-    e.folded = { operand, local, offset: disp - low };
-    return true;
-}
-
-/** By block, the registers' bounds before each of its instructions (`registerBounds`). @type {WeakMap<object, number[][]>} */
-const boundsByBlock = new WeakMap();
-
-/** Operations that write no general register, the flags and memory aside. */
-const WRITE_NO_REGISTER = new Set(['cmp', 'test', 'nop', 'bt', 'clc', 'stc', 'cmc', 'cld', 'std']);
-
-/**
- * The largest value each general register can hold before each instruction of
- * a block, from what the block itself wrote: a zero extension of a byte or a
- * word, an `and` with a constant, a shift right by one, a constant moved in,
- * a register cleared, a copy of one already bounded. -1 where nothing bounds
- * it -- every register at the block's start, any write not followed here, and
- * all of them after an operation that may write registers it does not name.
- *
- * @param {import('../region.js').Block} block
- * @returns {number[][]}  by instruction, the eight registers' bounds before it
- */
-function registerBounds(block){
-    let found = boundsByBlock.get(block);
-    if (found !== undefined)
-    {
-        return found;
-    }
-    found = [];
-    let bounds = new Array(8).fill(-1);
-    for (const instruction of block.instructions)
-    {
-        found.push(bounds);
-        bounds = bounds.slice();
-        const { op, operands, prefixes } = instruction;
-        const [dst, src] = operands;
-        const reg = dst?.kind === 'reg' ? /** @type {number} */ (dst.reg) : -1;
-        const whole = reg >= 0 && dst.size === 4;
-        const value = src?.kind === 'imm' ? /** @type {number} */ (src.value) >>> 0
-            : src?.kind === 'reg' && src.size === 4 ? bounds[/** @type {number} */ (src.reg)] : -1;
-        if (prefixes.lock || prefixes.rep || prefixes.repne)
-        {
-            bounds.fill(-1);
-            continue;
-        }
-        if (WRITE_NO_REGISTER.has(op) || op.startsWith('j') || dst?.kind === 'mem'
-            && (op === 'mov' || INT_RMW.has(op)))
-        {
-            continue;
-        }
-        if (!whole || !BOUND_WRITES.has(op) || operands.length > 2)
-        {
-            if (reg >= 0 && dst.size === 1 && !dst.high && op === 'mov' && bounds[reg] >= 0)
-            {
-                // A low byte written over a bounded register.
-                bounds[reg] = (bounds[reg] | 0xff) >>> 0;
-                continue;
-            }
-            if (reg >= 0 && (dst.size < 4 || BOUND_WRITES.has(op)) && SINGLE_WRITES.has(op))
-            {
-                bounds[reg] = -1;
-                continue;
-            }
-            bounds.fill(-1);
-            continue;
-        }
-        const known = (/** @type {number} */ bound)=>(bound < 0 ? 0xffffffff : bound);
-        switch (op)
-        {
-            case 'movzx':
-                bounds[reg] = src.size === 1 ? 0xff : 0xffff;
-                break;
-            case 'mov':
-                bounds[reg] = value;
-                break;
-            case 'and':
-                bounds[reg] = Math.min(known(bounds[reg]), known(value)) >>> 0;
-                bounds[reg] = bounds[reg] === 0xffffffff ? -1 : bounds[reg];
-                break;
-            case 'shr':
-                bounds[reg] = src?.kind === 'imm'
-                    ? Math.floor(known(bounds[reg]) / 2 ** (/** @type {number} */ (src.value) & 31))
-                    : -1;
-                break;
-            case 'xor': case 'sub':
-                bounds[reg] = src?.kind === 'reg' && src.reg === reg ? 0 : -1;
-                break;
-            default:
-                bounds[reg] = -1;
-        }
-    }
-    boundsByBlock.set(block, found);
-    return found;
-}
-
-/** Writes of a whole register `registerBounds` follows. */
-const BOUND_WRITES = new Set(['movzx', 'mov', 'and', 'shr', 'xor', 'sub']);
-/** Integer operations whose memory destination is read and written. */
-const INT_RMW = new Set(['add', 'sub', 'adc', 'sbb', 'and', 'or', 'xor', 'inc', 'dec', 'not',
-    'neg', 'shl', 'shr', 'sar', 'rol', 'ror', 'rcl', 'rcr']);
-/** Operations that write their first operand, a register, and no other. */
-const SINGLE_WRITES = new Set([...INT_RMW, 'mov', 'movzx', 'movsx', 'lea', 'imul', 'bsf', 'bsr',
-    'bswap', 'shld', 'shrd']);
-
-/**
- * A read left untested (`wrapsRead`) whose registers the block bounded
- * (`registerBounds`) so that every byte it can reach lies in RAM: its address
- * is then the one the wrap into RAM leaves as it is, so none is made, and the
- * displacement becomes the load's own offset -- a table read through a zero
- * extended byte (a CRC's, a decoder's), one index masked. Only a scaled index
- * and a base the block bounded, a displacement not negative.
- *
- * @param {E} e @param {Operand} operand @param {boolean} store
- * @returns {boolean}  whether the address is in `addr`, the read's test made
- */
-function boundedRead(e, operand, store){
-    const index = operand.index ?? -1;
-    const base = operand.base ?? -1;
-    if (isLong(e) || index < 0 && base < 0 || operand.addressSize === 16 || operand.segment === 4
-        || operand.segment === 5 || e.memPlan?.access != null || !wrapsRead(e, store)
-        // As `wrappedFirst`: under the frame table every read reaches its check.
-        || e.frames !== null)
-    {
-        return false;
-    }
-    const block = e.region.blocks[e.blockIndex];
-    if (block.instructions[e.at] !== e.current)
-    {
-        // Emitted outside the block's own walk (a copy loop's element).
-        return false;
-    }
-    const bounds = registerBounds(block)[e.at];
-    const disp = operand.disp ?? 0;
-    if (disp < 0 || base >= 0 && bounds[base] < 0 || index >= 0 && bounds[index] < 0)
-    {
-        return false;
-    }
-    const reach = disp + (base >= 0 ? bounds[base] : 0)
-        + (index >= 0 ? bounds[index] * (operand.scale ?? 1) : 0) + Math.max(operand.size, 1);
-    if (reach > ramAlways(e.layout))
-    {
-        return false;
-    }
-    const { b } = e;
-    const local = e.foldedSumLocal();
-    emitAddress(e, { ...operand, disp: 0 }, false);
-    b.localTee(local).i32const(disp).op(I32.add).localSet(Local.addr);
-    e.folded = { operand, local, offset: disp };
-    return true;
-}
-
-/**
- * The displacement a read's wrapped sum adds to its registers (`wrappedFirst`):
- * none for one under `WRAPPED_DISPLACEMENT` and not negative, the sum the
- * registers' own, which every block reading such fields off them shares;
- * otherwise the lowest of the spread `disp` lies in among the block's other
- * displacements off them -- in ascending order, each spread beginning at the
- * first not within `WRAPPED_DISPLACEMENT` of the one before it began. Null
- * where the read is the only one of its spread, whose address wrapped whole
- * costs what the wrapped sum does.
- *
- * @param {Set<number> | undefined} disps @param {number} disp
- * @returns {number | null}
- */
-function spreadOf(disps, disp){
-    if (disps === undefined || disps.size < 2)
-    {
-        return null;
-    }
-    /** @param {number} one */
-    const near = one=>one >= 0 && one < WRAPPED_DISPLACEMENT;
-    if (near(disp))
-    {
-        return [...disps].filter(near).length > 1 ? 0 : null;
-    }
-    let low = 0;
-    let count = 0;
-    for (const one of [...disps].filter(other=>!near(other)).sort((a, c)=>a - c))
-    {
-        if (count === 0 || one - low >= WRAPPED_DISPLACEMENT)
-        {
-            if (one > disp)
-            {
-                break;
-            }
-            low = one;
-            count = 0;
-        }
-        count++;
-    }
-    return count > 1 ? low : null;
-}
-
-/**
- * Pushes the address a read of `operand` loads from and answers the offset its
- * load takes: the wrapped sum and the rest of the displacement where `prepare`
- * left the read one of several off that sum (`wrappedFirst`), else `addr`.
- *
- * @param {E} e @param {Operand} operand
- * @returns {number}
- */
-export function readAddress(e, operand){
-    const { folded } = e;
-    if (folded !== null && folded.operand === operand)
-    {
-        e.b.localGet(folded.local);
-        return e.layout.ramBase + folded.offset;
-    }
-    return accessAddress(e, operand);
 }
 
 /**
@@ -2452,7 +2177,7 @@ function stackOffset(e, operand){
     const disp = operand.disp ?? 0;
     return operand.kind === 'mem' && operand.base === 4 && (operand.index ?? -1) < 0
         && operand.addressSize !== 16 && operand.segment !== 4 && operand.segment !== 5
-        && !isLong(e) && e.memPlan?.access != null && disp >= 0 && disp < WRAPPED_DISPLACEMENT
+        && !isLong(e) && e.memPlan?.access != null && disp >= 0 && disp < 0x10000
         ? disp : null;
 }
 
@@ -2634,87 +2359,6 @@ export function emitAddress(e, operand, withSegment){
     }
 }
 
-/** The registers an operand's address sums, as a key. @param {Operand} operand */
-const registersOf = operand=>`${operand.base ?? -1},${operand.index ?? -1},${operand.scale ?? 1},`
-    + `${operand.segment ?? -1}`;
-
-/** By block, its memory operands' displacements by the registers they add to. @type {WeakMap<object, Map<string, Set<number>>>} */
-const fieldsByBlock = new WeakMap();
-
-/** By block, long mode's keys of its memory operands (`operandValues`). @type {WeakMap<object, (string | null)[][]>} */
-const valuesByBlock = new WeakMap();
-
-/**
- * The key a memory operand of an instruction of the current block is grouped
- * by among the block's reads: its registers (`registersOf`), and in long mode
- * the values they hold (`operandValues`) -- a read before a pointer moves and
- * one after it share no wrapped sum, which the host would compute twice, each
- * with an add more than the address wrapped whole.
- *
- * @param {E} e @param {Instruction} instruction @param {Operand} operand
- * @returns {string | null}
- */
-function fieldKey(e, instruction, operand){
-    if (!isLong(e))
-    {
-        return registersOf(operand);
-    }
-    const block = e.region.blocks[e.blockIndex];
-    let keys = valuesByBlock.get(block);
-    if (keys === undefined)
-    {
-        keys = operandValues(block.instructions, 8);
-        valuesByBlock.set(block, keys);
-    }
-    return keys[block.instructions.indexOf(instruction)]?.[instruction.operands.indexOf(operand)]
-        ?? null;
-}
-
-/**
- * The current block's reads' displacements, by the registers each adds them to
- * (`fieldKey`): the reads off one pointer a wrapped sum serves
- * (`wrappedFirst`). Where a block reads one address twice and nothing else off
- * its registers, or also writes through them, the whole address wrapped is the
- * one the host computes once for all of those accesses.
- *
- * @param {E} e @returns {Map<string, Set<number>>}
- */
-function fieldsRead(e){
-    const block = e.region.blocks[e.blockIndex];
-    let fields = fieldsByBlock.get(block);
-    if (fields === undefined)
-    {
-        fields = new Map();
-        for (const instruction of block.instructions)
-        {
-            if (!readsOnly(instruction))
-            {
-                // Tested whole, whatever else goes through its registers.
-                continue;
-            }
-            for (const operand of instruction.operands)
-            {
-                if (operand.kind !== 'mem')
-                {
-                    continue;
-                }
-                const key = /** @type {string} */ (fieldKey(e, instruction, operand));
-                const disps = fields.get(key) ?? new Set();
-                disps.add(operand.disp ?? 0);
-                fields.set(key, disps);
-            }
-        }
-        fieldsByBlock.set(block, fields);
-    }
-    return fields;
-}
-
-/**
- * How far a read's displacement may lie past its wrapped sum's (`spreadOf`): no
- * further than the engine's tables run past RAM.
- */
-const WRAPPED_DISPLACEMENT = 0x10000;
-
 /** The load kind for a zero-extended read of `size` bytes. @param {number} size */
 const loadKind = size=>(size === 1 ? 'i32_8u' : size === 2 ? 'i32_16u' : 'i32');
 /** The store kind for `size` bytes. @param {number} size */
@@ -2769,7 +2413,7 @@ export function readOp(e, operand){
                 b.localGet(Local.addr).load('i64', ram(e));
                 return;
             }
-            b.load(loadKind(operand.size), ramAt(readAddress(e, operand)));
+            b.load(loadKind(operand.size), ramAt(accessAddress(e, operand)));
             return;
         default:
             throw new Error(`emit: cannot read a ${operand.kind} operand`);

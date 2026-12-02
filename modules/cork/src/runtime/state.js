@@ -23,7 +23,7 @@ import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
 import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
-import { Tables, basesOf, tablesSize } from './layout.js';
+import { Tables, basesOf, closeFramesPastRam, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
@@ -108,6 +108,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
         throw new Error(`cork: the memory ends at ${memory.buffer.byteLength}, before the tables`
             + ` at ${layout.tables} + ${tablesSize(layout)}`);
     }
+    closeFramesPastRam(memory, layout);
     // A wide window's lane accesses as they are where the engine reads them past 4 GiB.
     const given = features ?? probeFeatures();
     const probed = ram === undefined || given.wideLanes !== undefined ? given

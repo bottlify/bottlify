@@ -1420,6 +1420,15 @@ export function createCorkHost(config){
     {
         runtime.pages?.markRange(range.from, range.to - range.from, PAGE_INACCESSIBLE);
     }
+    // The pages read through past a RAM short of them, mapped where they are kept
+    // (`mapFramesThrough`); a growing memory's wrap still finds them, as its RAM moves.
+    if (layout.wrap === undefined)
+    {
+        for (const [from, to] of readThrough)
+        {
+            engine.mapFramesThrough?.(memory, layout, from, to);
+        }
+    }
     // A growing memory's pages past the RAM it holds: closed until it grows,
     // so every access translated code tests faults there rather than reaching
     // past the memory.

@@ -23,8 +23,10 @@ import { registerLocal } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
-import { FAR as FAR_SPACE, Tables, codeRangesAt, farBase, mmuAt, pageFlagsAt, windowBits }
-    from '../runtime/layout.js';
+import { FAR as FAR_SPACE, Tables, codeRangesAt, farBase, mmuAt, pageFlagsAt, windowBits,
+    wrappedAddress } from '../runtime/layout.js';
+
+export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
@@ -94,27 +96,6 @@ export function readsWrapped(context){
     return context.precise !== true && context.checkReads !== true;
 }
 
-/**
- * Where a read left untested finds `address`: in RAM, as it is; past RAM,
- * modulo the largest power of two not above RAM's size, counted from that
- * many bytes below RAM's end. With RAM a power of two that is the address
- * modulo the size; with any other, the top of RAM, so an address past RAM
- * lands at the same distance from RAM's end whatever the size: the system's
- * shared page at 0x7FFE0000 in a RAM short of it at RAM's end less 128 KiB,
- * where the host keeps it (`readThrough`). The interpreters read a page given
- * to them that way through this; the emitter's `wrapIntoRam` is the same.
- *
- * @param {number} address @param {number} ramSize
- */
-export function wrappedAddress(address, ramSize){
-    const at = address >>> 0;
-    if (at < ramSize)
-    {
-        return at;
-    }
-    const below = (ramSize & ramSize - 1) === 0 ? ramSize : 2 ** Math.floor(Math.log2(ramSize));
-    return (at & below - 1) + (ramSize - below);
-}
 
 /**
  * Wraps the address in the i32 local `addr` into RAM for a read left
@@ -308,7 +289,12 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
         {
             windowTest(e, size, counted);
         }
-        wrapIntoRam(b, e.layout);
+        if (e.frames === null || e.layout.wrap !== undefined)
+        {
+            // Under the frame table an address past the RAM maps to the null frame
+            // (`closeFramesPastRam`): nothing to wrap. A growing memory still wraps.
+            wrapIntoRam(b, e.layout);
+        }
         if (e.frames !== null && size > 1 && e.frames.armed < 0)
         {
             // Untested as it is, a read past its frame's end is still looked at (one of a
@@ -361,8 +347,9 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
         b.op(I32.or);
     }
     e.openGuard('flagged', EMPTY);
-    if (seams)
+    if (seams && window)
     {
+        // Before the window's far translation moves the address.
         seamExit(e, size, counted);
     }
     if (window)
@@ -393,6 +380,11 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
     e.openGuard('inaccessible', EMPTY);
     faultHere(e, counted);
     e.close();
+    if (seams && !window)
+    {
+        // A closed page is the fault it is; past that, a seam goes to the interpreter.
+        seamExit(e, size, counted);
+    }
     if (noting)
     {
         b.localGet(Local.pflags).i32const(STORE_FLAGS).op(I32.and);
@@ -2256,14 +2248,19 @@ export function emitGroupChecks(e, checks, at = -1){
                 // The window's high half, left for the flags' test: past 4 GiB it leaves.
                 leaveIf('beyond');
             }
-            // Its reads are wrapped into RAM as untested reads are (`checkAccess`): so is
-            // the window, whose last byte must still follow its first.
-            const end = e.lazyLocal(ValType.i32, 'runEnd');
-            b.localGet(Local.addr).i32const(group.width - 1).op(I32.add).localSet(end);
-            wrapIntoRam(b, e.layout);
-            wrapIntoRam(b, e.layout, end);
-            b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(group.width - 1).op(I32.ne);
-            leaveIf('split');
+            if (e.layout.wrap !== undefined)
+            {
+                // A growing memory's reads are wrapped into RAM as untested reads are
+                // (`checkAccess`): so is the window, whose last byte must still follow
+                // its first.
+                const end = e.lazyLocal(ValType.i32, 'runEnd');
+                b.localGet(Local.addr).i32const(group.width - 1).op(I32.add).localSet(end);
+                wrapIntoRam(b, e.layout);
+                wrapIntoRam(b, e.layout, end);
+                b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(group.width - 1)
+                    .op(I32.ne);
+                leaveIf('split');
+            }
         }
         if (e.frames !== null)
         {

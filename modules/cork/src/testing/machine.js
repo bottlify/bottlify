@@ -18,10 +18,8 @@ import {
     TIER_SLOT, emitRegion, enterRegion, finishModule, prepareModule, mathImports,
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
-import {
-    PAGE, Tables, apicWord, basesOf, executorBytes, executorLayout, ownLayout, pagesFor,
-    sharedLayout, tablesSize,
-} from '../runtime/layout.js';
+import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
+    ownLayout, pagesFor, sharedLayout, tablesSize } from '../runtime/layout.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE, isX87 } from '../emit/x87.js';
@@ -77,6 +75,8 @@ export function createTestMachine(given = {}){
     const memory = new WebAssembly.Memory({
         initial: firstPages + executor * executorBytes(first) / PAGE });
     const pages = createPageTable(memory, layout);
+    // The frames past the RAM to the null frame, their pages closed, as an engine's are.
+    closeFramesPastRam(memory, layout);
     // Where each guest address lies, as the frame table says (`frames.js`).
     const place = placeFrames(memory, layout);
     if (growing !== undefined && first.wrap !== undefined)

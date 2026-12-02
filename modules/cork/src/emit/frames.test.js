@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
-import { Tables, mmuAt } from '../runtime/layout.js';
+import { Tables, mmuAt, nullFrameOf, tablesSize } from '../runtime/layout.js';
 
 const CODE = 0x401000;
 const STACK = 0xf00000;
@@ -121,12 +121,22 @@ test('the interpreter reaches a moved frame where it lies too', async()=>{
     }
 });
 
-test('the table is zero, the identity, in a layout nobody wrote it for', ()=>{
+test('a fresh table maps the RAM to itself, each frame past it to the null frame with CHECK', ()=>{
     const m = createMachine({ ramSize: 16 << 20 });
     try
     {
         const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), Tables.MMU_SIZE / 4);
-        assert.ok(table.every(entry=>entry === 0));
+        const ramFrames = (16 << 20) / 0x10000;
+        assert.ok(table.subarray(0, ramFrames).every(entry=>entry === 0), 'the RAM: the identity');
+        const nullFrame = nullFrameOf(m.layout);
+        assert.equal(nullFrame % 0x10000, 0, 'the null frame on a frame');
+        assert.ok(nullFrame + 0x10000 + m.layout.ramBase <= m.layout.tables + tablesSize(m.layout),
+            'inside the tables');
+        for (const frame of [ramFrames, 0x7ffe, 0xffff])
+        {
+            assert.equal(table[frame], (nullFrame - frame * 0x10000 | Tables.MMU_CHECK) >>> 0,
+                `frame 0x${frame.toString(16)}`);
+        }
     }
     finally
     {
