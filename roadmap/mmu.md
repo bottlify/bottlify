@@ -153,9 +153,10 @@ Cooperative, per address space; 0 instructions on an access.
 
 ### 6. core: the frame allocator and the host through the table
 
-1. Bitmap of the RAM's frames and a tree over it (each node: free prefix, suffix and longest run;
-   leaves of 64 frames). A contiguous run in at most 7 levels; a refusal at once. Done
-   (`layers/memory/internal/frames.js`, 2026-12-02), not yet wired.
+1. Frames come from the arena's allocator (`kernel32/heap.js`, `createHeapAllocator`), 64 KiB
+   aligned, as a 64-bit process's far chunks already take theirs (`kernel32/far-space.js`): one
+   allocator of the RAM. A bitmap and tree of frames of their own was written (`71e26fd`) and
+   taken out again: a second allocator of the same bytes.
 2. Stack reserves (B13) taken from the top of the RAM, with headroom for a burst of threads; other
    frames from the bottom, single frames from partly used leaves first.
 3. `accessors.js` through the table; `readBytes`/`writeBytes`/`fillBytes` split at frames; `window`
@@ -175,6 +176,13 @@ Cooperative, per address space; 0 instructions on an access.
    `pfn_next == pfn + 1` (checked without overflow, both valid). The far table folds into it.
 
 ### 7. core: real mapping
+
+The 64-bit process has it past 4 GiB already: `far-space.js` places reservations in a far space
+no memory holds and gives each committed 64 KiB chunk a frame of the arena, the cpu layer's far
+table sending accesses there. Step 7 is the same for the low 4 GiB through the frame table: a
+reservation anywhere in the space, a commit's chunks given frames, the table written; the far
+table folded into the frame table (step 6.5).
+
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
 `wrapIntoRam` (the RAM mask on untested reads) goes: under the table a high address would alias a
