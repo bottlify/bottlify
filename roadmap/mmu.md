@@ -190,10 +190,18 @@ table folded into the frame table (step 6.5). In order:
    Done with 1 (2026-12-03), but for a growing memory, whose RAM and system page move as it grows:
    a read past the RAM faults; the system page (`readThrough`) is mapped where the host keeps it
    (`mapFramesThrough`); the read folding (`wrappedFirst`, `boundedRead`) is gone with its gates.
-3. A 32-bit process (and a 64-bit one's low 4 GiB) is given a far space from the RAM's direct
+3. **First: SEAM moves into the table entry, bit 1** ("the next frame does not follow this one in
+   the RAM"). As a page flag (`PageFlag.SEAM`, 128) it is the host's `PAGE_HELD` bit, and a seam
+   would read as a held page (cleared, or waited on for ever) once the table is written for real.
+   In the entry it is written with the delta in one store. Then: a single read tests the entry
+   against CHECK | SEAM (no separate across-frames test), a store tests its entry as well, every
+   delta kept in a local is masked `& ~3`, the group's and the stream's window leave on SEAM where
+   they cross the frame's end, the interpreters (`interp.js`, `interp-wasm.c`, rebuilt) and the
+   host mask `~3`, `scrambleFrames` writes the bit, `PageFlag.SEAM` goes.
+4. A 32-bit process (and a 64-bit one's low 4 GiB) is given a far space from the RAM's direct
    part up (`farSpace`): `mapFar` writes the frame's entry - an arena frame, or the null frame
    with CHECK when taken back - and its SEAM flags (step 5's publication order).
-4. `far-space.js` places reservations there and commits their chunks as it does past 4 GiB;
+5. `far-space.js` places reservations there and commits their chunks as it does past 4 GiB;
    the kernel's stack runs (B13) are given contiguous frames.
 
 
