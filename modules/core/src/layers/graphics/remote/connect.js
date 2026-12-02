@@ -408,6 +408,8 @@ function join(worker, connection){
  * @param {import('../../../system/port.js').Port} [options.guest]
  *     the program's memory, where the worker wrote for a call the program waited on:
  *     pixels read back
+ * @param {() => number} [options.framesAt]  where the frame table lies in that RAM's
+ *     buffer, -1 where there is none: a lend goes where it puts the range
  * @param {() => Uint8Array | null} [options.sharedMemory]  the guest's RAM over a
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
@@ -428,7 +430,7 @@ function join(worker, connection){
  * @returns {GraphicsWorkerEnd}
  */
 export function connectGraphicsWorker(options){
-    const { worker, device, presentTo, framePlayed, guest, sharedMemory, memoryGrown,
+    const { worker, device, presentTo, framePlayed, guest, sharedMemory, framesAt, memoryGrown,
         adoptMemory, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
@@ -595,7 +597,7 @@ export function connectGraphicsWorker(options){
             const joined = served === null ? null : cache?.join() ?? null;
             const memory = sharedMemory?.() ?? null;
             const lending = memory && (api === 'd3d8' || api === 'd3d9')
-                && (mayBlock ??= mayWait()) ? createLendingBuffers() : null;
+                && (mayBlock ??= mayWait()) ? createLendingBuffers(framesAt?.() ?? -1) : null;
             // An OpenGL call's texels lent where they lie, behind a fence the
             // worker publishes: the program's writes there wait on it.
             const fence = memory && api === 'opengl' && holdPages

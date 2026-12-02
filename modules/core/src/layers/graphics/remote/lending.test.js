@@ -179,3 +179,31 @@ test('a lend\'s bytes are handed with its address, so one function takes every l
     borrow(lender.lend(0x200, 3), 0x200, 3, ship);
     assert.deepEqual(shipped, [[0x100, [1, 2]], [0x200, [3, 4, 5]]]);
 });
+
+test('a lend is read where the frame table puts it, a range over frames apart not lent', ()=>{
+    // RAM of three frames, its table past it: frames 1 and 2 swapped.
+    const buffer = new SharedArrayBuffer(0x30000 + 0x40000);
+    const memory = new Uint8Array(buffer, 0, 0x30000);
+    const frames = 0x30000;
+    const table = new Int32Array(buffer, frames, 0x10000);
+    table[1] = 0x10000;
+    table[2] = -0x10000;
+    for (let address = 0; address < 0x30000; address++)
+    {
+        const frame = address >>> 16;
+        const placed = address + (frame === 1 ? 0x10000 : frame === 2 ? -0x10000 : 0);
+        memory[placed] = frame * 16 + (address & 15);
+    }
+    const buffers = createLendingBuffers(frames);
+    const lender = createLender({ ...buffers, memory });
+    const borrow = createBorrower({ ...buffers, memory });
+    const slot = lender.lend(0x10040, 16);
+    assert.ok(slot >= 0);
+    /** @type {number[]} */
+    let read = [];
+    borrow(slot, 0x10040, 16, (_, bytes)=>{
+        read = [...bytes];
+    });
+    assert.deepEqual(read, Array.from({ length: 16 }, (_, k)=>16 + k), 'the frame\'s own bytes');
+    assert.equal(lender.lend(0x1fff8, 16), -1, 'across frames apart: not lent');
+});

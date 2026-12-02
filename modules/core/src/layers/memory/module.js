@@ -555,6 +555,12 @@ export function createMemoryModule(){
                 },
                 placedRun,
                 /**
+                 * Where the frame table lies in the shared RAM's buffer, in bytes, for
+                 * a thread that reads the RAM by address (`roadmap/mmu.md`); -1 where
+                 * there is none.
+                 */
+                framesAt: ()=>/** @type {any} */ (cpu).framesAt?.() ?? -1,
+                /**
                  * The dwords of [address, address + length) as an array over the
                  * RAM itself, for a block the engine keeps and the program only
                  * reads -- a clock it moves at every turn: a store through it is

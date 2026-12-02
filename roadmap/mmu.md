@@ -165,9 +165,10 @@ Cooperative, per address space; 0 instructions on an access.
    table (`placed`), a span across frames apart in pieces, as far chunks go; what is made of
    bytes is still dropped by their address. So do the memory layer's dword reader and its
    shared-word load and swaps (`cpu.placed`), and the command rings (`placedRun` once, when a
-   ring is made: its block and ring each whole in the RAM, else read through the memory). Left:
-   the graphics worker's lending (d3d8/9 buffers, OpenGL texels), which is handed the RAM and
-   reads it by address in its own thread: it needs the table, which lies in the same memory.
+   ring is made: its block and ring each whole in the RAM, else read through the memory), and
+   the graphics worker's lending: the lender and the borrower find a range by the table in the
+   same memory (`framesAt`, `placeOf`), and a range over frames apart is not lent. Nothing
+   reads the RAM by the guest's address now but through the table.
 4. Compaction in the background, a batch of frames per shootdown, never pinned frames or stacks.
 5. Introduce the frame table for the entire wide window here, including its lower 4 GiB.
    64-bit: past 4 GiB the table holds physical frame numbers with tags; the next frame follows when

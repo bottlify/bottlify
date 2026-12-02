@@ -785,7 +785,7 @@ export function serveGraphics(scope, deps){
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 borrow: memory && lending
                     ? createBorrower({ .../** @type {{ slots: SharedArrayBuffer,
-                        stash: SharedArrayBuffer }} */ (lending),
+                        stash: SharedArrayBuffer, frames?: number }} */ (lending),
                     memory: ()=>/** @type {Uint8Array} */ (memory) })
                     : undefined,
                 writeBack: wrote,

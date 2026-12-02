@@ -60,12 +60,40 @@ const WAIT_LIMIT_MS = 10000;
  * The shared parts of a lending: the slots and the stash, made on the side
  * that lends and sent once to the side that reads.
  *
- * @returns {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer }}
+ * @param {number} [frames]  where the frame table lies in the RAM's buffer, -1 where
+ *     there is none (`placeOf`)
+ * @returns {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer, frames: number }}
  */
-export function createLendingBuffers(){
+export function createLendingBuffers(frames = -1){
     return { slots: new SharedArrayBuffer(LEND_SLOTS * 8 + 4),
         stash: /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'graphics',
-            purpose: 'lend stash' }, STASH_BYTES, { shared: true })) };
+            purpose: 'lend stash' }, STASH_BYTES, { shared: true })), frames };
+}
+
+/**
+ * Where `length` bytes from guest `address` lie in `memory` - the RAM, byte 0 at
+ * `base` - by the frame table at byte `frames` of its buffer (`roadmap/mmu.md`):
+ * their frames one after another, or -1. Both sides ask it, so a lend's bytes
+ * are found where the lender found them.
+ *
+ * @param {Uint8Array} memory @param {number} frames @param {number} base
+ * @param {number} address @param {number} length
+ */
+export function placeOf(memory, frames, base, address, length){
+    if (frames < 0)
+    {
+        return address - base;
+    }
+    const table = new Int32Array(memory.buffer, frames, 0x10000);
+    const delta = table[address >>> 16] & ~1;
+    for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
+    {
+        if ((table[frame] & ~1) !== delta)
+        {
+            return -1;
+        }
+    }
+    return address + delta - base;
 }
 
 /**
@@ -94,13 +122,14 @@ export function createLendingBuffers(){
  * @param {SharedArrayBuffer} options.stash
  * @param {Uint8Array} options.memory   the guest's memory, as the played side sees it
  * @param {number} [options.base]       the guest address of `memory`'s first byte
+ * @param {number} [options.frames]     the frame table's place in its buffer (`placeOf`)
  * @param {() => number} [options.now]
  * @param {number} [options.least]     the smallest allocation lent (`LEND_LEAST`)
  * @returns {Lender}
  */
 export function createLender(options){
     const { slots, stash, memory, base = 0, now = ()=>performance.now(),
-        least = LEND_LEAST } = options;
+        least = LEND_LEAST, frames = -1 } = options;
     const states = new Int32Array(slots);
     const stashBytes = new Uint8Array(stash);
     /** @type {number[]} */
@@ -113,7 +142,7 @@ export function createLender(options){
      * Every slot in use, in the order lent: the range, its room in the stash,
      * and whether it was claimed (then it is no longer the range's).
      *
-     * @type {{ slot: number, address: number, end: number, claimed: boolean,
+     * @type {{ slot: number, address: number, end: number, at: number, claimed: boolean,
      *     stash: { start: number, end: number, gone: boolean } }[]}
      */
     let out = [];
@@ -213,7 +242,7 @@ export function createLender(options){
     return {
         least,
         lend(address, length){
-            const at = address - base;
+            const at = length > 0 ? placeOf(memory, frames, base, address, length) : -1;
             if (length <= 0 || at < 0 || at + length > memory.length)
             {
                 return -1;
@@ -230,7 +259,7 @@ export function createLender(options){
             }
             const slot = /** @type {number} */ (free.pop());
             Atomics.store(states, slot * 2, LEND.LENT);
-            out.push({ slot, address, end: address + length, claimed: false, stash: room });
+            out.push({ slot, address, end: address + length, at, claimed: false, stash: room });
             unsent = true;
             counts.lent++;
             counts.lentBytes += length;
@@ -258,7 +287,7 @@ export function createLender(options){
                 }
                 if (Atomics.load(states, slot * 2) === LEND.LENT)
                 {
-                    stashBytes.set(memory.subarray(entry.address - base, entry.end - base),
+                    stashBytes.set(memory.subarray(entry.at, entry.at + entry.end - entry.address),
                         entry.stash.start);
                     Atomics.store(states, slot * 2 + 1, entry.stash.start);
                     if (Atomics.compareExchange(states, slot * 2, LEND.LENT, LEND.STASHED)
@@ -289,12 +318,13 @@ export function createLender(options){
  * @param {Uint8Array | (() => Uint8Array)} options.memory  the guest's memory, or what
  *     answers it as it is now: a memory that grows is a longer view after it grew
  * @param {number} [options.base]      the guest address of `memory`'s first byte
+ * @param {number} [options.frames]    the frame table's place in its buffer (`placeOf`)
  * @returns {(slot: number, address: number, length: number,
  *     use: (address: number, bytes: Uint8Array) => void) => void}
  *     a lend's bytes, given to `use` with its address -- in place, so it copies what
  *     it keeps -- and the slot done after: one `use` takes every lend, made once
  */
-export function createBorrower({ slots, stash, memory, base = 0 }){
+export function createBorrower({ slots, stash, memory, base = 0, frames = -1 }){
     const view = typeof memory === 'function' ? memory : ()=>memory;
     const states = new Int32Array(slots);
     const stashBytes = new Uint8Array(stash);
@@ -304,7 +334,9 @@ export function createBorrower({ slots, stash, memory, base = 0 }){
         {
             if (was === LEND.LENT)
             {
-                use(address, view().subarray(address - base, address - base + length));
+                // Where the lender found it (`placeOf`): the table holds while it is lent.
+                const at = placeOf(view(), frames, base, address, length);
+                use(address, view().subarray(at, at + length));
             }
             else if (was === LEND.STASHED)
             {

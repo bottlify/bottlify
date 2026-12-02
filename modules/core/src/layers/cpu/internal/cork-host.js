@@ -3184,6 +3184,8 @@ export function createCorkHost(config){
          * @param {number} at
          */
         placed: at=>placed(hostAt(at)),
+        /** Where the frame table lies in the memory's buffer, in bytes; -1 where there is none. */
+        framesAt: ()=>(mmuWord < 0 ? -1 : mmuWord * 4),
         /** The guest's RAM in place, byte 0 at address 0, as much of it as the memory holds. */
         ramView: ()=>{
             fitRam();

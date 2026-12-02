@@ -663,6 +663,7 @@ export function createGraphicsModule(){
                     // Where the memory is shared the worker writes what it reads
                     // back in place, and says only where.
                     sharedMemory: ()=>memory.shared() ?? null,
+                    framesAt: ()=>memory.framesAt(),
                     memoryGrown: listener=>memory.onGrow(listener),
                     adoptMemory: (address, length)=>memory.adopt(address, length),
                     // Pages an OpenGL root lends where they lie, held from the
