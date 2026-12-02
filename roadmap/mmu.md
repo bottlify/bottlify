@@ -181,7 +181,17 @@ The 64-bit process has it past 4 GiB already: `far-space.js` places reservations
 no memory holds and gives each committed 64 KiB chunk a frame of the arena, the cpu layer's far
 table sending accesses there. Step 7 is the same for the low 4 GiB through the frame table: a
 reservation anywhere in the space, a commit's chunks given frames, the table written; the far
-table folded into the frame table (step 6.5).
+table folded into the frame table (step 6.5). In order:
+
+1. The table made whole when the memory is: every frame past the RAM's direct part maps to the
+   null frame with CHECK (one 64 KiB frame of the RAM no one is given, its pages INACCESSIBLE),
+   not to itself past the memory's end.
+2. `wrapIntoRam` goes from untested reads: an address plus its entry always lies in the RAM.
+3. A 32-bit process (and a 64-bit one's low 4 GiB) is given a far space from the RAM's direct
+   part up (`farSpace`): `mapFar` writes the frame's entry - an arena frame, or the null frame
+   with CHECK when taken back - and its SEAM flags (step 5's publication order).
+4. `far-space.js` places reservations there and commits their chunks as it does past 4 GiB;
+   the kernel's stack runs (B13) are given contiguous frames.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
