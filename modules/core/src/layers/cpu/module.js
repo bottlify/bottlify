@@ -1807,6 +1807,26 @@ export function createCpuModule(){
                 },
 
                 /**
+                 * Names a thread's stack, `[low, high)`, in its context: the
+                 * translator keeps the stack's frame delta for accesses through
+                 * esp inside it (`roadmap/mmu.md`, decisions B13). The context
+                 * carries it from switch to switch with the rest of the block.
+                 *
+                 * @param {any} context @param {number} low @param {number} high
+                 */
+                setContextStack(context, low, high){
+                    const { block, layout } = context;
+                    if (!(block instanceof Uint8Array) || layout?.stackLo === undefined
+                        || layout.stackHi === undefined)
+                    {
+                        return;
+                    }
+                    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+                    view.setUint32(layout.stackLo, low >>> 0, true);
+                    view.setUint32(layout.stackHi, high >>> 0, true);
+                },
+
+                /**
                  * Registers of a saved 64-bit context set whole: a thread's
                  * parameter or start routine past 4 GiB, which the dword view
                  * (`reg32`) cannot carry.

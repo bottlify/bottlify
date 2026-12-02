@@ -178,6 +178,8 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  * @property {number} entryVector  Linear address of the dword holding the entry point.
  * @property {number} [thunkBase]  Where the thunk table and its park loop begin.
  * @property {number} initialStack Initial guest ESP.
+ * @property {[number, number]} [stack]  The first thread's stack, `[low, high)`, where no
+ *     kernel names it (`setContextStack`): a harness running an image alone.
  * @property {import('../engine.js').EngineConfig} [cork]  The translator's config.
  * @property {number} [translationZone]  The bytes the translator may hold, its tables
  *     past the guest's RAM included: under the iOS hack (`crossTailCalls` false) the
@@ -354,7 +356,7 @@ export function runSharedCharge(budget){
  * @param {CorkHostConfig} config
  */
 export function createCorkHost(config){
-    const { engine, memorySize, trapPort, entryVector, initialStack, cork: corkConfig,
+    const { engine, memorySize, trapPort, entryVector, initialStack, stack, cork: corkConfig,
         closedBelow = 0, readThrough = [], noExecuteBelow = 0, executors = 1,
         executor = 0, memory: given, reused, tsc, features, translationZone, bits = 32,
         window: wideWindow, codeBase = 0, hostAlias, wideRam, memoryBudget, memoryCredit,
@@ -1003,6 +1005,11 @@ export function createCorkHost(config){
     else
     {
         reg64[4] = BigInt(initialStack >>> 0);
+    }
+    if (stack !== undefined && inBlock.stackLo !== undefined)
+    {
+        blockView.setUint32(inBlock.stackLo, stack[0] >>> 0, true);
+        blockView.setUint32(inBlock.stackHi, stack[1] >>> 0, true);
     }
     blockView.setUint32(inBlock.eflags, DEFAULT_EFLAGS, true);
     blockView.setUint16(inBlock.x87Control, DEFAULT_CONTROL_WORD, true);

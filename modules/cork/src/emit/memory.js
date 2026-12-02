@@ -68,6 +68,10 @@ export const MADE = 5;
  */
 export const RARE = 6;
 
+/** Frame assumptions are used only by the one-memory layouts. */
+export const STACK_FRAME_MISS = 7;
+export const FIXED_FRAME_MISS = 0x107;
+
 /**
  * The vector of an untranslated exit to a target in another 4 GiB block of a
  * wide window (`wideLayout`), the instruction done - a return, a jump or a
@@ -269,20 +273,16 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
             armFixed(e, fixed, size);
         }
     };
+    // Each access its own delta: its group's (`planned`), the stack's or its fixed
+    // frame's, never one an earlier access of the instruction armed.
+    unarm(e);
     if (planned(e, size, store))
     {
         // The group's test covered the window too.
         arm();
         return;
     }
-    if (e.frames !== null)
-    {
-        if (!(e.memPlan?.loose === true && e.memPlan.access !== null))
-        {
-            e.frames.armed = -1;
-        }
-        arm();
-    }
+    arm();
     if (wrapsRead(e, store))
     {
         if (e.guest !== null)
@@ -318,6 +318,30 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
             e.openGuard('acrossFrames', EMPTY);
             seamExit(e, size, counted);
             e.close();
+        }
+        if (e.frames !== null && e.frames.armed < 0)
+        {
+            // The frame's entry, loaded once: CHECK (`roadmap/mmu.md`) sends the read to its
+            // pages' flags, a closed one faults, an open one adds the entry without the bit.
+            const entry = e.lazyLocal(ValType.i32, 'frameEntry');
+            b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+                .load('i32', { offset: e.frames.at }).localTee(entry)
+                .i32const(Tables.MMU_CHECK).op(I32.and);
+            e.openGuard('checkedFrame', EMPTY);
+            pageIndex(e);
+            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
+            if (size > 1)
+            {
+                pageIndex(e, size - 1);
+                loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or);
+            }
+            b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+            e.openGuard('closedFramePage', EMPTY);
+            faultHere(e, counted);
+            e.close();
+            b.localGet(entry).i32const(~Tables.MMU_CHECK).op(I32.and).localSet(entry);
+            e.close();
+            e.frames.armed = entry;
         }
         return;
     }
@@ -1641,6 +1665,85 @@ function freshValues(next, regs = 8){
     return { sym, delta, next };
 }
 
+/** Instructions that move the stack pointer by what they push, pop or name. */
+const STACK_MOVERS = new Set(['push', 'pop', 'call', 'ret', 'enter', 'leave', 'pushf',
+    'popf', 'pusha', 'popa', 'iret']);
+
+/**
+ * Whether an instruction writes esp (rsp): a stack operation, or esp as a
+ * register it writes.
+ *
+ * @param {import('../decode/decoder.js').Instruction} instruction
+ */
+function writesStack(instruction){
+    const { op, operands } = instruction;
+    /** @param {import('../decode/decoder.js').Operand | undefined} operand */
+    const isSp = operand=>operand?.kind === 'reg' && operand.reg === 4 && operand.size >= 2;
+    return STACK_MOVERS.has(op) || isSp(operands[0])
+        || (op === 'xchg' || op === 'xadd' || op === 'cmpxchg') && isSp(operands[1]);
+}
+
+/**
+ * Extent of the stack pointer and its constant-offset operands, by segment: the
+ * first relative to the block's entry, each later one to esp as an instruction
+ * that moves it anywhere (`moves`) left it, where the stack is proven again.
+ * Null where esp changes in a way neither follows.
+ *
+ * @param {import('../region.js').Block} block @param {4 | 8} word
+ * @param {(instruction: import('../decode/decoder.js').Instruction) => boolean} moves
+ * @returns {{ delta: number, low: number, high: number }[] | null}
+ */
+export function stackWindow(block, word, moves){
+    let values = freshValues({ n: 0 }, word === 8 ? 16 : 8);
+    let entry = values.sym[4];
+    let low = 0;
+    let high = 0;
+    /** @type {{ delta: number, low: number, high: number }[]} */
+    const segments = [];
+    for (const instruction of block.instructions)
+    {
+        for (const operand of instruction.operands)
+        {
+            if (operand.kind === 'mem' && operand.base === 4 && (operand.index ?? -1) < 0)
+            {
+                const from = values.delta[4] + (operand.disp ?? 0);
+                low = Math.min(low, from);
+                high = Math.max(high, from + operand.size);
+            }
+        }
+        const before = values.delta[4];
+        const sym = values.sym[4];
+        if (instruction.op !== 'hlt')
+        {
+            effect(instruction, values, false, word);
+        }
+        if (!writesStack(instruction))
+        {
+            // What `effect` does not model it forgets whole; esp it did not touch.
+            values.sym[4] = sym;
+            values.delta[4] = before;
+        }
+        if (moves(instruction))
+        {
+            // Proven again after it (`RegionEmitter.checkStack`): a new segment.
+            segments.push({ delta: before, low, high });
+            values = freshValues({ n: 0 }, word === 8 ? 16 : 8);
+            entry = values.sym[4];
+            low = 0;
+            high = 0;
+            continue;
+        }
+        if (values.sym[4] !== entry)
+        {
+            return null;
+        }
+        low = Math.min(low, values.delta[4]);
+        high = Math.max(high, values.delta[4]);
+    }
+    segments.push({ delta: values.delta[4], low, high });
+    return segments;
+}
+
 /** @param {Values} values @returns {Values} */
 function copyValues(values){
     return { sym: values.sym.slice(), delta: values.delta.slice(), next: values.next };
@@ -2162,50 +2265,17 @@ export function emitGroupChecks(e, checks, at = -1){
             b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(group.width - 1).op(I32.ne);
             leaveIf('split');
         }
-        /** Whether the window's last byte lies in its first byte's frame. */
-        const sameFrame = ()=>{
-            frameOf(0);
-            frameOf(group.width - 1);
-            b.op(I32.ne);
-        };
-        /** The table's entry of the frame `end` bytes into the window. @param {number} end */
-        const frameOf = end=>{
-            b.localGet(Local.addr);
-            if (end !== 0)
-            {
-                b.i32const(end).op(I32.add);
-            }
-            b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-                .load('i32', { offset: /** @type {any} */ (e.frames).at });
-        };
         if (e.frames !== null)
         {
-            // The window's frame (`roadmap/mmu.md`): the delta its accesses add, the
-            // same for every window of its group. Its last byte in the same frame is
-            // the flags' test's (SEAM, below), or for reads tested by no flags here.
             const delta = e.frameDelta(group.origin ?? group);
-            if (found.has(delta))
+            const first = found.has(delta) ? e.lazyLocal(ValType.i32, 'runDelta') : delta;
+            // A group tested by the flags after this finds a seam by its SEAM.
+            checkedWindow(e, group.width, first, group.framesOnly !== true);
+            if (first !== delta)
             {
-                // Another window of the group found its delta: this one's in that frame.
-                frameOf(0);
-                b.localGet(delta).op(I32.ne);
-                if (group.framesOnly === true)
-                {
-                    sameFrame();
-                    b.op(I32.or);
-                }
-                leaveIf('frames');
+                b.localGet(first).localGet(delta).op(I32.ne).op(I32.or);
             }
-            else
-            {
-                frameOf(0);
-                b.localSet(delta);
-                if (group.framesOnly === true)
-                {
-                    sameFrame();
-                    leaveIf('frames');
-                }
-            }
+            leaveIf('frames');
             found.add(delta);
             if (group.framesOnly === true)
             {
@@ -2236,8 +2306,8 @@ export function emitGroupChecks(e, checks, at = -1){
         }
         if (e.frames !== null)
         {
-            // By a SEAM: across it the window's frames lie apart.
-            sameFrame();
+            // A SEAM may be what is up: across it the window's last frame is another's.
+            lastFrameDiffers(e, group.width, e.frameDelta(group.origin ?? group));
             leaveIf('frames');
         }
         const [first = [1, 0], ...more] = storeSpans(group.list, group.lo);
@@ -2724,30 +2794,45 @@ function seamExit(e, size, counted){
  * @param {E} e @param {Stream} stream @param {number} width
  */
 function streamFrame(e, stream, width){
-    const { b } = e;
-    const at = /** @type {NonNullable<E['frames']>} */ (e.frames).at;
-    b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: at }).localTee(e.frameDelta(stream));
-    b.localGet(Local.addr).i32const(width - 1).op(I32.add)
-        .i32const(16).op(I32.shrU).i32const(2).op(I32.shl).load('i32', { offset: at });
-    b.op(I32.ne);
+    checkedWindow(e, width, e.frameDelta(stream));
+}
+
+/** @param {E} e @param {number} width */
+function framesApart(e, width){
+    checkedWindow(e, width, e.lazyLocal(ValType.i32, 'runDelta'));
 }
 
 /**
- * Pushes whether `width` bytes from `addr` reach into a frame that does not
- * follow the first in the RAM (`roadmap/mmu.md`): their two ends' table
- * entries differ. A window of at most 64 KiB spans two frames at most.
+ * Leaves true where `width` bytes from `addr` may not take the first frame's
+ * entry (into `first`): it has CHECK, or the last byte's entry differs. Where
+ * the flags' test that follows carries SEAM (`seamFlagged`) the last byte's
+ * entry is its: a frame whose next one has another entry has SEAM on its last
+ * page. A physical span never wraps: the tables lie past the RAM.
  *
- * @param {E} e @param {number} width
+ * @param {E} e @param {number} width @param {number} first @param {boolean} [seamFlagged]
  */
-function framesApart(e, width){
+function checkedWindow(e, width, first, seamFlagged = false){
     const { b } = e;
-    const at = /** @type {NonNullable<E['frames']>} */ (e.frames).at;
     b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: at });
-    b.localGet(Local.addr).i32const(width - 1).op(I32.add)
-        .i32const(16).op(I32.shrU).i32const(2).op(I32.shl).load('i32', { offset: at });
-    b.op(I32.ne);
+        .load('i32', { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at })
+        .localTee(first).i32const(Tables.MMU_CHECK).op(I32.and);
+    if (width > 1 && !seamFlagged)
+    {
+        lastFrameDiffers(e, width, first);
+        b.op(I32.or);
+    }
+}
+
+/**
+ * Pushes whether the entry of the frame `width - 1` bytes past `addr` is not `first`.
+ *
+ * @param {E} e @param {number} width @param {number} first
+ */
+function lastFrameDiffers(e, width, first){
+    e.b.localGet(Local.addr).i32const(width - 1).op(I32.add)
+        .i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        .load('i32', { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at })
+        .localGet(first).op(I32.ne);
 }
 
 /**
@@ -2785,6 +2870,20 @@ export function placedPointer(e, pointer, use){
 }
 
 /**
+ * No delta armed for the next access: one an earlier access of the instruction
+ * armed (`framed` leaves it for the instruction's other accesses of its address)
+ * belongs to another address.
+ *
+ * @param {E} e
+ */
+function unarm(e){
+    if (e.frames !== null)
+    {
+        e.frames.armed = -1;
+    }
+}
+
+/**
  * The next access is through the stack pointer: it adds the stack's delta
  * (`RegionEmitter.stackDelta`) unless its group found one. A stack lies in one
  * run of frames (`roadmap/mmu.md`), so no access of it crosses a seam.
@@ -2792,8 +2891,9 @@ export function placedPointer(e, pointer, use){
  * @param {E} e
  */
 export function armStack(e){
-    if (e.frames !== null && e.frames.armed < 0)
+    if (!e.stackRebased && e.frames !== null && e.frames.armed < 0)
     {
+        e.usesStackDelta = true;
         e.frames.armed = e.stackDelta();
     }
 }
@@ -2806,7 +2906,8 @@ export function armStack(e){
  * @param {E} e @param {number} address @param {number} size
  */
 export function armFixed(e, address, size){
-    if (e.frames !== null && e.frames.armed < 0 && (address & 0xffff) <= 0x10000 - size)
+    if (!(e.frameFallback & 2) && e.frames !== null && e.frames.armed < 0
+        && (address & 0xffff) <= 0x10000 - size)
     {
         e.frames.armed = e.fixedFrameDelta(address >>> 16);
     }
@@ -2836,6 +2937,8 @@ export function stackAccess(e, size){
     }
     if (e.context.looseStacks === true)
     {
+        // Its own delta, not one an earlier access of the instruction left armed.
+        unarm(e);
         planned(e, size, false);
         armStack(e);
         return;
@@ -3052,6 +3155,7 @@ export function looseStackStore(e, size){
     {
         return false;
     }
+    unarm(e);
     planned(e, size, true);
     armStack(e);
     return true;

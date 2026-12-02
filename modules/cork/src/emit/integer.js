@@ -383,6 +383,7 @@ function callAndReturn(e, next, target, mechanism){
     {
         x87AfterCall(e, next, top);
     }
+    e.checkFrameAssumptions(next);
     b.i32const(next).localSet(Local.eip);
     e.returned = true;
 }
@@ -1742,6 +1743,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 e.exitDynamic(Exit.UNTRANSLATED);
                 e.close();
                 e.loadState();
+                e.checkFrameAssumptions(next);
                 e.trapped = true;
                 return true;
             }
@@ -2123,7 +2125,9 @@ export function prepare(e, operand, options){
         }
         // Through esp, the stack's delta (`armStack`); at an address the code fixes,
         // its frame's (`armFixed`).
-        e.stackNext = operand.base === 4 && operand.addressSize !== 16;
+        e.stackNext = operand.base === 4 && (operand.index ?? -1) < 0
+            && operand.segment !== 4 && operand.segment !== 5
+            && operand.addressSize !== (isLong(e) ? 32 : 16);
         e.fixedNext = fixedAddress(e, operand);
         if (!isLong(e))
         {

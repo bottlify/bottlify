@@ -212,7 +212,7 @@ test('an access across into a closed page or past 4 GiB faults where the interpr
     assert.ok(exits > 0 && exits < cases.length, `${exits} of ${cases.length} ran to their exit`);
 }));
 
-test('a store through rsp tests no page until code is translated on a noted stack', ifRoom(()=>{
+test('a store through rsp outside a proven stack observes translated code', ifRoom(()=>{
     // mov dword [rsp], 0x90c8ff48 over the next instruction, inc rax; nop, which
     // it makes dec rax: code on the page rsp points into.
     const code = 'c7042448ffc89048ffc090';
@@ -235,9 +235,8 @@ test('a store through rsp tests no page until code is translated on a noted stac
     const noted = machine({ config: { precise: false } });
     noted.runner.noteStack(CORPUS.codeAt, 0x1000);
     assert.equal(rax(noted, true), interpreted);
-    // Loose with no stack named there, the store went untested: the code it
-    // wrote over ran as it was, which a thread's stack never holds.
-    assert.equal(rax(machine({ config: { precise: false } }), true), '11');
+    // Without a proven run, rsp may point at translated code.
+    assert.equal(rax(machine({ config: { precise: false } }), true), interpreted);
 }));
 
 test('a translated read wraps into RAM until the program faults on a page, then'

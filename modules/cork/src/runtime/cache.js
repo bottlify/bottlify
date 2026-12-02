@@ -31,7 +31,7 @@ import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 180;
+export const CACHE_VERSION = 181;
 
 const MAGIC = 0x4b524f43; // 'CORK'
 
@@ -110,7 +110,7 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  *
  * @typedef {{ hash: string, targets?: [number, number[]][],
  *     wide?: boolean, narrow?: boolean, floats?: boolean, moved?: boolean,
- *     checked?: boolean, ownWindows?: boolean, copies?: boolean,
+ *     checked?: boolean, frameFallback?: number, ownWindows?: boolean, copies?: boolean,
  *     summary?: import('./summary.js').RegionSummary }} RegionShape
  */
 

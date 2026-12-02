@@ -92,6 +92,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [callProfile] Cork's own: where translated code notes its indirect calls
  *     while the runtime asks -- a flag, a count, and sixteen pairs of the call's address and
  *     its target, the last calls (`callTargets`); absent, no profile.
+ * @property {number} [stackLo]  Start of the thread's contiguous readable and writable stack.
+ * @property {number} [stackHi]  Exclusive end; both bounds are zero without a proven run.
  * @property {number} [origin]     Cork's own: i32, the budget the current run started with,
  *     which the retired count is taken from when it leaves for the host.
  * @property {number} [nanFirst]   Cork's own, outside the state block: under `precise`, a NaN

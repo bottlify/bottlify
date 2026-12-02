@@ -56,7 +56,8 @@ import { emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow, planBlock,
-    planLoop, planRegion, ramAlways, readsWrapped, registersChanged, HOST_OPS, MADE, RARE, FAR,
+    planLoop, planRegion, ramAlways, readsWrapped, registersChanged, stackWindow,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, STACK_FRAME_MISS,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
@@ -911,13 +912,15 @@ function emptyReturn(context, b, slotAt, code){
     b.localGet(esp).i32const(3).op(I32.add).i32const(12).op(I32.shrU)
         .load('i32_8u', { offset: flags });
     b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.eqz);
+    // A return address spanning two frames needs the ordinary return path.
+    b.localGet(esp).i32const(0xffff).op(I32.and).i32const(0xfffc).op(I32.leU)
+        .op(I32.and);
     b.if(EMPTY);
     b.localGet(depth).i32const(2).op(I32.shl);
     intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 })
-        // Where esp's frame lies (`roadmap/mmu.md`): a return address is a dword
-        // on a dword boundary, inside one frame.
+        // Both pages were checked above, including the readable page of a mixed frame.
         .localGet(esp).localGet(esp).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: mmuAt(layout) }).op(I32.add)
+        .load('i32', { offset: mmuAt(layout) }).i32const(~Tables.MMU_CHECK).op(I32.and).op(I32.add)
         .load('i32', { offset: layout.ramBase }).op(I32.eq);
     b.if(EMPTY);
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
@@ -1053,7 +1056,8 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  *
  * @param {ModuleContext} context
  * @param {import('../region.js').Region} region
- * @param {{ entryTop?: number, checked?: boolean, ownWindows?: boolean, copies?: boolean,
+ * @param {{ entryTop?: number, checked?: boolean, frameFallback?: number,
+ *     ownWindows?: boolean, copies?: boolean,
  *     precision?: X87Precision, floats?: boolean }} [options]  the x87 top the entry is
  *     compiled for; checked: the entries test nothing of the x87 stack's shape (`planStack`);
  *     copies: a structured region's blocks inside its loops are entered through copies of
@@ -1128,11 +1132,24 @@ function movesStackAnywhere(instruction){
     return !((op === 'add' || op === 'sub' || op === 'and') && operands[1]?.kind === 'imm');
 }
 
+/** @param {import('../decode/decoder.js').Instruction} instruction */
+function hasFixedOperand(instruction){
+    for (const operand of instruction.operands)
+    {
+        if (operand.kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 export class RegionEmitter {
     /**
      * @param {ModuleContext} context
      * @param {import('../region.js').Region} formed  the region as formed
-     * @param {{ entryTop?: number, checked?: boolean, ownWindows?: boolean, copies?: boolean,
+     * @param {{ entryTop?: number, checked?: boolean, frameFallback?: number,
+     *     ownWindows?: boolean, copies?: boolean,
      *     precision?: X87Precision, floats?: boolean, copyFunction?: boolean,
      *     planned?: RegionPlanning | null, rejoin?: number, copied?: number[] }} [options]
      *     copies, precision and floats: as `emitRegion` takes them; copyFunction: this is the
@@ -1146,8 +1163,11 @@ export class RegionEmitter {
         { entryTop = 0, checked = false, copies = true, copyFunction = false,
             planned = null, precision = context.wide === true ? 'wide'
                 : context.narrow === true ? 'narrow' : 'mixed', floats = false,
-            ownWindows = false, rejoin = -1, copied = undefined } = {})
+            frameFallback = 0, ownWindows = false, rejoin = -1, copied = undefined } = {})
     {
+        // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
+        this.frameFallback = frameFallback;
+        this.stackRebased = (frameFallback & 1) !== 0;
         this.context = context;
         /** The region as formed, and the options, for the function of its copies. */
         this.formed = formed;
@@ -1156,7 +1176,7 @@ export class RegionEmitter {
          * address only through `guestOf`. */
         const region = planned?.sited ?? sited(formed);
         this.sited = region;
-        this.options = { entryTop, checked, precision, floats, ownWindows };
+        this.options = { entryTop, checked, precision, floats, frameFallback, ownWindows };
         /** Each block tests its own windows: none is taken from the block before. */
         this.ownWindows = ownWindows;
         /** Its x87 compiled for the wide precision controls, or for single (`X87Precision`). */
@@ -1241,6 +1261,7 @@ export class RegionEmitter {
         this.frameDeltas = new Map();
         /** The stack's delta local (`stackDelta`), -1 until made. */
         this.stackDeltaLocal = -1;
+        this.usesStackDelta = false;
         /** The next access is through esp (`armStack`). */
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
@@ -1255,6 +1276,20 @@ export class RegionEmitter {
         this.successors = null;
         /** By block, `jumpsOf` it, once asked (`jumpsAt`). @type {number[][]} */
         this.jumps = [];
+        this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
+            && region.blocks.some(block=>block.instructions.some(hasFixedOperand));
+        this.stackLowOffset = 0;
+        this.stackHighOffset = 0;
+        /** Blocks the stack's window is proven again at (`boundedStack`). @type {Set<number>} */
+        this.stackProofs = new Set();
+        if (this.frames !== null && !this.stackRebased)
+        {
+            this.stackRebased = !this.boundedStack();
+        }
+        if (this.stackRebased && context.looseStacks === true)
+        {
+            this.context = { ...context, looseStacks: false };
+        }
         /** By block start, its index in the region as formed, for a diagnostic build's marks. */
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
             ? new Map(region.blocks.map(block=>[block.start,
@@ -1650,7 +1685,8 @@ export class RegionEmitter {
          * leave out what the kinds stored. And a read's taking of a record left
          * in the state block (`record`, `recordHere`).
          * @type {{ at: number,
-         *     kind: 'load' | 'store' | 'exit' | 'open' | 'kinds' | 'record' | 'frames',
+         *     kind: 'load' | 'store' | 'exit' | 'open' | 'kinds' | 'record' | 'frames'
+         *         | 'fixedCheck' | 'stackCheck',
          *     regs: 'all' | 'uncarried' | 'none', x87: boolean, site?: CallSite,
          *     record?: true, depth?: number, point?: StorePoint,
          *     chained?: boolean }[]}
@@ -1729,7 +1765,7 @@ export class RegionEmitter {
      * table (`frames`), or the value a store holds meanwhile.
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
-     *     | 'runAt' | 'runEnd' | 'runDelta'} use
+     *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'frameEntry'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;
@@ -1777,6 +1813,10 @@ export class RegionEmitter {
      * comes back (`loadState`).
      */
     loadStackDelta(){
+        if (this.stackRebased)
+        {
+            return;
+        }
         const { b } = this;
         b.localGet(registerLocal(this, 4));
         if (this.width.bits === 64)
@@ -1932,6 +1972,7 @@ export class RegionEmitter {
         {
             x87EntryCheck(this);
         }
+        this.checkFrameAssumptions();
         this.openLoop('dispatch');
         this.flowsInto = null;
         this.flagsOut = flagsOut;
@@ -2077,6 +2118,79 @@ export class RegionEmitter {
             .i32const(used).i32const(1).store('i32_8').end();
         this.loadState(true);
         this.resetRun(true);
+    }
+
+    /**
+     * The stack's window proven at esp as it is now, after an instruction that
+     * moved it anywhere; a miss leaves for the variant without the stack's delta,
+     * at `next`.
+     *
+     * @param {number} next
+     */
+    checkStack(next){
+        if (this.stackLowOffset === 0 && this.stackHighOffset === 0)
+        {
+            return;
+        }
+        this.deferred.push({ at: this.b.length, kind: 'stackCheck', regs: 'none', x87: false });
+        this.openGuard('stackFrameMiss', EMPTY);
+        this.exitAt(next, Exit.UNTRANSLATED, STACK_FRAME_MISS);
+        this.close();
+    }
+
+    /** @param {number} [next] Guest PC when resuming inside the region. */
+    checkFrameAssumptions(next){
+        const { b } = this;
+        /** @param {number} vector */
+        const miss = vector=>{
+            if (next === undefined)
+            {
+                this.exitFrameEntry(vector);
+            }
+            else
+            {
+                this.exitAt(next, Exit.UNTRANSLATED, vector);
+            }
+        };
+        if (this.frames !== null && !this.stackRebased
+            && (this.stackLowOffset !== 0 || this.stackHighOffset !== 0))
+        {
+            this.deferred.push({ at: b.length, kind: 'stackCheck', regs: 'none', x87: false });
+            this.openGuard('stackFrameMiss', EMPTY);
+            miss(STACK_FRAME_MISS);
+            this.close();
+        }
+        if (this.hasFixedOperands)
+        {
+            this.deferred.push({ at: b.length, kind: 'fixedCheck', regs: 'none', x87: false });
+            this.openGuard('fixedFrameMiss', EMPTY);
+            miss(FIXED_FRAME_MISS);
+            this.close();
+        }
+    }
+
+    /**
+     * An assumption failed before dispatch. Preserve the PC of the block that
+     * was actually entered, including a copied interior entry.
+     * @param {number} vector
+     */
+    exitFrameEntry(vector){
+        const { b } = this;
+        b.i32const(this.region.entry).localSet(Local.eip);
+        const blocks = this.region.blocks;
+        const count = blocks.length;
+        for (let entry = 0; entry < count + this.copies.length; entry++)
+        {
+            const index = entry < count ? entry : this.copies[entry - count];
+            if (blocks[index].start !== this.region.entry)
+            {
+                // Copied entries follow the internal labels that skip entry checks.
+                const label = entry < count ? entry : entry + count;
+                b.localGet(Local.label).i32const(label).op(I32.eq).if(EMPTY)
+                    .i32const(guestOf(blocks[index].start)).localSet(Local.eip).end();
+            }
+        }
+        this.exitDynamic(Exit.UNTRANSLATED, vector);
     }
 
     /**
@@ -2457,6 +2571,55 @@ export class RegionEmitter {
                 piece(at, start);
                 continue;
             }
+            if (kind === 'stackCheck')
+            {
+                if (!this.usesStackDelta || layout.stackLo === undefined
+                    || layout.stackHi === undefined)
+                {
+                    b.i32const(this.usesStackDelta ? 1 : 0);
+                }
+                else
+                {
+                    // Any exported block may be entered with its own offset from the region
+                    // entry: the window is the span both ways. The thread's stack is one run,
+                    // readable, of one delta (decisions B13): its bounds are all to check.
+                    // Missed: span below esp under the low bound, or above it past the high
+                    // one; with `limit` the room the window leaves, negative where none.
+                    const span = this.stackHighOffset - this.stackLowOffset;
+                    const limit = this.lazyLocal(ValType.i32, 'stackLimit');
+                    atState(this.context, b).load('i32', { offset: layout.stackHi });
+                    atState(this.context, b).load('i32', { offset: layout.stackLo })
+                        .op(I32.sub).i32const(2 * span).op(I32.sub).localTee(limit)
+                        .i32const(0).op(I32.ltS);
+                    b.localGet(registerLocal(this, 4));
+                    if (this.width.bits === 64)
+                    {
+                        // rsp past 4 GiB is no stack of the window's.
+                        b.op(I64.wrap);
+                    }
+                    b.i32const(span).op(I32.sub);
+                    atState(this.context, b).load('i32', { offset: layout.stackLo }).op(I32.sub)
+                        .localGet(limit).op(I32.gtU).op(I32.or);
+                    if (this.width.bits === 64)
+                    {
+                        b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
+                            .op(I64.wrap).op(I32.or);
+                    }
+                }
+                piece(at, start);
+                continue;
+            }
+            if (kind === 'fixedCheck')
+            {
+                b.i32const(0);
+                for (const local of this.fixedFrames.values())
+                {
+                    b.localGet(local).op(I32.or);
+                }
+                b.i32const(Tables.MMU_CHECK).op(I32.and);
+                piece(at, start);
+                continue;
+            }
             if (kind === 'frames')
             {
                 for (const [frame, local] of this.fixedFrames)
@@ -2661,6 +2824,93 @@ export class RegionEmitter {
             });
         }
         return this.successors;
+    }
+
+    /**
+     * The stack's window over the region: each block's esp as an offset from the
+     * esp last proven (the region's entry, or after an instruction that moved it
+     * anywhere, `checkStack`), the same on every way into it. False where a loop
+     * moves esp by a turn, or two ways bring it from different proofs.
+     */
+    boundedStack(){
+        // A block reached from two proofs is proven itself (`stackProofs`), and the walk
+        // starts again; each round adds one, so it ends.
+        for (;;)
+        {
+            const conflict = this.stackOffsets();
+            if (conflict === null)
+            {
+                return true;
+            }
+            if (conflict < 0 || this.stackProofs.has(conflict))
+            {
+                return false;
+            }
+            this.stackProofs.add(conflict);
+        }
+    }
+
+    /**
+     * One walk of `boundedStack`: null where every block's esp is known, the start
+     * of a block two ways bring from different proofs, or -1 where esp changes in a
+     * way no proof follows.
+     */
+    stackOffsets(){
+        const blocks = this.region.blocks;
+        this.stackLowOffset = 0;
+        this.stackHighOffset = 0;
+        /** By block start, its esp: the proof it is from and the offset from it. */
+        const offsets = new Map([[this.region.entry, { from: -1, offset: 0 }]]);
+        for (const start of this.stackProofs)
+        {
+            offsets.set(start, { from: start, offset: 0 });
+        }
+        const pending = [this.labels.get(this.region.entry),
+            ...[...this.stackProofs].map(start=>this.labels.get(start))];
+        while (pending.length)
+        {
+            const at = pending.pop();
+            if (at === undefined)
+            {
+                continue;
+            }
+            const block = blocks[at];
+            const segments = stackWindow(block, this.width.bits === 64 ? 8 : 4,
+                movesStackAnywhere);
+            if (segments === null)
+            {
+                return -1;
+            }
+            const into = /** @type {{ from: number, offset: number }} */ (offsets.get(block.start));
+            segments.forEach((segment, k)=>{
+                const base = k === 0 ? into.offset : 0;
+                this.stackLowOffset = Math.min(this.stackLowOffset, base + segment.low);
+                this.stackHighOffset = Math.max(this.stackHighOffset, base + segment.high);
+            });
+            const last = segments.length - 1;
+            const out = last === 0 ? { from: into.from, offset: into.offset + segments[0].delta }
+                : { from: at, offset: segments[last].delta };
+            for (const target of this.jumpsAt(at))
+            {
+                const index = this.labels.get(target);
+                if (index === undefined || this.stackProofs.has(target))
+                {
+                    // A proof's block takes esp as it comes.
+                    continue;
+                }
+                const known = offsets.get(target);
+                if (known === undefined)
+                {
+                    offsets.set(target, out);
+                    pending.push(index);
+                }
+                else if (known.from !== out.from || known.offset !== out.offset)
+                {
+                    return target;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -5109,6 +5359,12 @@ export class RegionEmitter {
         {
             this.countBlock(block.start);
         }
+        if (this.stackProofs.has(block.start) && !this.stackRebased)
+        {
+            // Ways in with esp from different proofs (`boundedStack`): proven here.
+            this.loadStackDelta();
+            this.checkStack(block.start);
+        }
         for (let i = 0; i < block.instructions.length; i++)
         {
             const instruction = block.instructions[i];
@@ -5141,9 +5397,11 @@ export class RegionEmitter {
             if (this.frames !== null)
             {
                 this.frames.armed = -1;
-                if (movesStackAnywhere(instruction))
+                if (movesStackAnywhere(instruction) && !this.stackRebased)
                 {
+                    // esp is somewhere else: its delta and its window proven again.
                     this.loadStackDelta();
+                    this.checkStack(instruction.eip + instruction.length);
                 }
             }
             this.owesResult = false;

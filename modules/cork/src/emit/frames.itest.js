@@ -16,6 +16,20 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter }
+    from '../interp-wasm.js';
+import { ModuleBuilder } from '../wasm/encoder.js';
+import { features } from '../wasm/features.js';
+import { formRegion } from '../region.js';
+import { MODE_64 } from '../decode/decoder.js';
+import { emitRegion, enterRegion, Exit, finishModule, mathImports, prepareModule }
+    from './region.js';
+import { createTestMachine } from '../testing/machine.js';
+import { FIXED_FRAME_MISS, STACK_FRAME_MISS, stackWindow } from './memory.js';
+import { buildHelpersModule } from './helpers.js';
+import { BlockMemory } from '../interp.js';
+import { Tables, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize } from '../runtime/layout.js';
+import { PageFlag } from '../runtime/pages.js';
 import { createMachine } from '../machine.js';
 import { scrambleFrames } from '../testing/frames.js';
 
@@ -24,6 +38,8 @@ const STACK = 0xf00000;
 /** Where the pointers start: about a frame end, so a turn window crosses it, and inside frames. */
 const AREAS = [0x2ffc0, 0x7ffe0, 0xa0010, 0x13ff00, 0x38000, 0x88040, 0xa7ff0, 0x148100];
 const SPAN = 0x200;
+/** A stack a program sets up itself, ordinary memory at a frame's start. */
+const OTHER_STACK = 0x50002;
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 /** The pointers each turn loads (`pointers`): their values the planner cannot see into, so
  * the turn's accesses are groups checked each turn, not a stream hoisted out of the loop. */
@@ -71,6 +87,13 @@ function generate(seed){
         ()=>[0xff, ...at(6, 6), 0x8f, ...at(7, 0)], // push dword [esi + d]; pop dword [edi + d]
         ()=>[0x01, 0xd8], // add eax, ebx
         ()=>[0xc1, 0xc3, 0x05], // rol ebx, 5
+        // push ebp; mov ebp, esp; push eax; mov eax, [ebp - 4]; mov esp, ebp; pop ebp
+        ()=>[0x55, 0x89, 0xe5, 0x50, 0x8b, 0x45, 0xfc, 0x89, 0xec, 0x5d],
+        // mov ecx, esp; mov esp, OTHER: a stack of its own, as a fiber's, outside the
+        // stack's run, across a frame's end; push ebx; mov esp, ecx; and what the push
+        // wrote read back by its address: mov eax, [OTHER - 4]
+        ()=>[0x89, 0xe1, 0xbc, ...le(OTHER_STACK), 0x53, 0x89, 0xcc, 0xa1,
+            ...le(OTHER_STACK - 4)],
     ];
     // mov esi, from; mov edi, to; mov edx, turns; mov eax, ..; mov ebx, ..
     const code = [0xbe, ...le(from), 0xbf, ...le(to), 0xba, ...le(turns),
@@ -118,6 +141,10 @@ async function run({ code, table }, order, config = { hotThreshold: 2 }){
             m.load(area - SPAN, Array.from({ length: 3 * SPAN }, (_, i)=>(area + i) * 7 & 0xff));
         }
         m.setReg('esp', STACK);
+        // The thread's stack run (decisions B13), as the scrambled table keeps it.
+        const state = new DataView(m.memory.buffer);
+        state.setUint32(/** @type {number} */ (m.layout.stackLo), STACK - 0x10000, true);
+        state.setUint32(/** @type {number} */ (m.layout.stackHi), STACK + 0x10000, true);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 2_000_000 });
         return {
@@ -150,4 +177,374 @@ test('a program cannot tell where the table put its frames, translated or interp
         translated += elsewhere.translated;
     }
     assert.ok(translated > 0, 'translated code ran');
+});
+
+
+/** Compile a single test region and return its entry invocation.
+ * @param {WebAssembly.Memory} memory @param {ReturnType<typeof ownLayout>} layout
+ * @param {32 | 64} bits @param {number} pc @param {number} [frameFallback]
+ * @param {() => number} [trap]
+ */
+function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap){
+    const bytes = new Uint8Array(memory.buffer);
+    const view = new DataView(memory.buffer);
+    const region = formRegion(a=>bytes[layout.ramBase + a], pc,
+        bits === 64 ? { mode: MODE_64 } : {});
+    const builder = new ModuleBuilder();
+    const ctx = prepareModule(builder, layout, features(), {}, trap ? { trapPort: 0xb077 } : {});
+    const unit = emitRegion(ctx, region, { frameFallback });
+    finishModule(ctx, [unit.functionIndex]);
+    builder.exportFunction('region', unit.functionIndex);
+    const helpers = new WebAssembly.Instance(new WebAssembly.Module(
+        /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout))),
+    { env: { memory } }).exports;
+    const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
+        { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: trap ?? (()=>0) } });
+    const label = unit.labels.get(pc);
+    assert.notEqual(label, undefined);
+    return ()=>enterRegion(/** @type {Function} */ (compiled.exports.region),
+        /** @type {number} */ (label), 10, view, layout);
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a JS read on a mixed frame uses its untagged delta (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        const address = 0x30004;
+        view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4, 0x10001, true);
+        view.setUint8(pageFlagsAt(layout) + (address >>> 12) + 1, PageFlag.INACCESSIBLE);
+        view.setUint8(layout.ramBase + 0x40004, 0x78);
+        view.setUint8(layout.ramBase + 0x40005, 0x56);
+        const guest = new BlockMemory(memory, layout, null, { faultEip: CODE });
+        assert.equal(guest.read(address, 1), 0x78);
+    });
+
+    for (const executor of ['wasm interpreter', 'translated code'])
+    {
+        test(`${executor} reads a tagged mixed frame at its physical byte (${bits})`, ()=>{
+            const layout = ownLayout({ ramSize: 1 << 20, bits });
+            const area = layout.tables + tablesSize(layout);
+            const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                tablesSize(layout) + WASM_INTERPRETER_AREA) });
+            const bytes = new Uint8Array(memory.buffer);
+            const view = new DataView(memory.buffer);
+            const pc = 0x10000;
+            const address = 0x30004;
+            // mov ebx, address; movzx eax, byte [ebx]; hlt
+            bytes.set([0xbb, ...le(address), 0x0f, 0xb6, 0x03, 0xf4], layout.ramBase + pc);
+            view.setUint32(layout.eip, pc, true);
+            view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4, 0x10001, true);
+            bytes[pageFlagsAt(layout) + (address >>> 12) + 1] = PageFlag.INACCESSIBLE;
+            bytes.set([0x78, 0x56], layout.ramBase + 0x40004);
+            if (executor === 'wasm interpreter')
+            {
+                const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
+                    statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                assert.ok(tier);
+                assert.equal(tier.run(10), WasmExit.HALT);
+            }
+            else
+            {
+                const enter = translatedRead(memory, layout, bits, pc);
+                const result = enter();
+                assert.equal(result & 0xff, Exit.HALT);
+                assert.equal(view.getUint32(layout.regs, true), 0x78);
+                bytes[pageFlagsAt(layout) + (address >>> 12)] = PageFlag.INACCESSIBLE;
+                view.setUint32(layout.eip, pc, true);
+                view.setUint32(layout.regs, 0x1234, true);
+                const fault = enter();
+                assert.equal(fault & 0xff, Exit.FAULT);
+                assert.equal(view.getUint32(layout.eip, true), pc + 5);
+                assert.equal(view.getUint32(layout.regs, true), 0x1234);
+                return;
+            }
+            assert.equal(view.getUint32(layout.regs, true), 0x78);
+        });
+    }
+
+    test(`a read spanning two equal CHECK entries takes the exact path (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const pc = 0x10000;
+        const bytes = new Uint8Array(memory.buffer);
+        const view = new DataView(memory.buffer);
+        const address = 0x3ffff;
+        bytes.set([0xbb, ...le(address), 0x0f, 0xb7, 0x03, 0xf4], layout.ramBase + pc);
+        for (const frame of [3, 4])
+        {
+            view.setUint32(mmuAt(layout) + frame * 4, Tables.MMU_CHECK, true);
+        }
+        view.setUint32(layout.eip, pc, true);
+        const result = translatedRead(memory, layout, bits, pc)();
+        assert.equal(result & 0xff, Exit.UNTRANSLATED);
+        assert.equal(view.getUint32(layout.eip, true), pc + 5);
+    });
+
+    test(`balanced pushes at a frame boundary use the fiber's lower frame (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const pc = 0x10000;
+        const bytes = new Uint8Array(memory.buffer);
+        const view = new DataView(memory.buffer);
+        const slot = bits / 8;
+        const sp = 0x40000;
+        bytes.set([0x51, 0x5b, 0xf4], layout.ramBase + pc);
+        view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+        view.setUint32(layout.regs + slot, 0x12345678, true);
+        view.setUint32(layout.regs + 4 * slot, sp, true);
+        view.setUint32(layout.eip, pc, true);
+        const miss = translatedRead(memory, layout, bits, pc)();
+        assert.equal(miss & 0xff, Exit.UNTRANSLATED);
+        assert.equal(miss >>> 8, STACK_FRAME_MISS);
+        assert.equal(view.getUint32(layout.eip, true), pc);
+        assert.equal(translatedRead(memory, layout, bits, pc, 1)() & 0xff, Exit.HALT);
+        assert.equal(view.getUint32(layout.regs + 3 * slot, true), 0x12345678);
+        assert.equal(view.getUint32(layout.ramBase + sp - slot, true), 0x12345678);
+        assert.equal(view.getUint32(layout.ramBase + sp + 0x20000 - slot, true), 0);
+    });
+
+    test(`a push below the stack's run misses the cached delta (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        const pc = 0x10000;
+        const sp = 0x40002;
+        new Uint8Array(memory.buffer).set([0x51, 0x5b, 0xf4], layout.ramBase + pc);
+        view.setUint32(layout.regs + 4 * (bits / 8), sp, true);
+        view.setUint32(layout.eip, pc, true);
+        // The frame below esp's is not readable (CHECK, a closed page): the thread's run,
+        // which core names readable (decisions B13), starts at esp's frame, and the push
+        // lands below it.
+        view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
+        view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
+        view.setUint8(pageFlagsAt(layout) + 0x3f, PageFlag.INACCESSIBLE);
+        view.setUint32(mmuAt(layout) + 3 * 4, Tables.MMU_CHECK, true);
+        const enter = translatedRead(memory, layout, bits, pc);
+        const miss = enter();
+        assert.equal(miss >>> 8, STACK_FRAME_MISS);
+        assert.equal(view.getUint32(layout.eip, true), pc);
+        // The frame readable and the run grown over it: the cached delta serves.
+        view.setUint8(pageFlagsAt(layout) + 0x3f, 0);
+        view.setUint32(mmuAt(layout) + 3 * 4, 0, true);
+        view.setUint32(/** @type {number} */ (layout.stackLo), sp - 0x1000, true);
+        assert.equal(enter() & 0xff, Exit.HALT);
+    });
+
+    test(`fixed-address fallback reads the tagged frame and preserves its fault PC (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        const bytes = new Uint8Array(memory.buffer);
+        const address = 0x30004;
+        const pc = 0x10000;
+        // mov eax, [absolute disp32]; hlt. SIB with no base is absolute in both modes.
+        bytes.set([0x8b, 0x04, 0x25, ...le(address), 0xf4], layout.ramBase + pc);
+        view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | Tables.MMU_CHECK, true);
+        view.setUint32(layout.ramBase + 0x40004, 0x12345678, true);
+        view.setUint32(layout.eip, pc, true);
+        const miss = translatedRead(memory, layout, bits, pc)();
+        assert.equal(miss >>> 8, FIXED_FRAME_MISS);
+        assert.equal(view.getUint32(layout.eip, true), pc);
+        const fallback = translatedRead(memory, layout, bits, pc, 2);
+        assert.equal(fallback() & 0xff, Exit.HALT);
+        assert.equal(view.getUint32(layout.regs, true), 0x12345678);
+        view.setUint32(layout.eip, pc, true);
+        bytes[pageFlagsAt(layout) + (address >>> 12)] = PageFlag.INACCESSIBLE;
+        assert.equal(fallback() & 0xff, Exit.FAULT);
+        assert.equal(view.getUint32(layout.eip, true), pc);
+    });
+
+    test(`return from a host trap rechecks the fixed frame at the resumed PC (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        const pc = 0x10000;
+        const address = 0x30004;
+        new Uint8Array(memory.buffer).set([0x66, 0xba, 0x77, 0xb0, 0xef,
+            0x8b, 0x04, 0x25, ...le(address), 0xf4], layout.ramBase + pc);
+        view.setUint32(layout.eip, pc, true);
+        const enter = translatedRead(memory, layout, bits, pc, 0, ()=>{
+            view.setUint32(mmuAt(layout) + 3 * 4, Tables.MMU_CHECK, true);
+            return 0;
+        });
+        const exit = enter();
+        assert.equal(exit & 0xff, Exit.UNTRANSLATED);
+        assert.equal(exit >>> 8, FIXED_FRAME_MISS);
+        assert.equal(view.getUint32(layout.eip, true), pc + 5);
+    });
+
+    test(`only an explicit readThrough range opens a tagged closed page for reads (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const guest = new BlockMemory(memory, layout, null, { faultEip: CODE });
+        const address = 0x7ffe0000;
+        guest.pageFlags[address >>> 12] = PageFlag.INACCESSIBLE;
+        guest.frames[address >>> Tables.MMU_SHIFT] = Tables.MMU_CHECK;
+        guest.ramBytes[guest.wrapped(address)] = 0x78;
+        const fault = { vector: 13, address, write: false };
+        assert.throws(()=>guest.read(address, 1), fault);
+        guest.readThrough = [[address, address + 4096]];
+        assert.equal(guest.read(address, 1), 0x78);
+        assert.throws(()=>guest.write(address, 1, 0x56), { ...fault, write: true });
+    });
+}
+
+
+for (const atEntry of [false, true])
+{
+    test(`fiber crosses a frame seam (${atEntry ? 'on entry' : 'after mov esp'})`, async()=>{
+        const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+        try
+        {
+            const { memory, layout } = machine;
+            const view = new DataView(memory.buffer);
+            view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+            view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
+            view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
+            view.setUint32(/** @type {number} */ (layout.stackLo), STACK - 0x10000, true);
+            view.setUint32(/** @type {number} */ (layout.stackHi), STACK + 0x10000, true);
+            // mov ecx,100; loop: mov esp,0x3fffc; pop eax; pop ebx; dec ecx; jnz loop; hlt
+            if (atEntry)
+            {
+                // The final pop crosses the frame after the loop is already hot.
+                machine.load(CODE, [0xb9, ...le(100), 0x5b, 0x49, 0x75, 0xfc, 0xf4]);
+            }
+            else
+            {
+                machine.load(CODE, [0xb9, ...le(100), 0xbc, ...le(0x3fffc), 0x58, 0x5b,
+                    0x49, 0x75, 0xf6, 0xf4]);
+            }
+            machine.setReg('esp', atEntry ? 0x40000 - 99 * 4 : STACK);
+            machine.setReg('eip', CODE);
+            const stop = await machine.run({ maxInstructions: 2000 });
+            assert.equal(stop.reason, 'halt');
+            assert.ok(stop.translated > 0);
+            assert.equal(machine.reg('ebx'), 0x12345678);
+        }
+        finally
+        {
+            machine.dispose();
+        }
+    });
+}
+
+
+for (const word of /** @type {const} */ ([4, 8]))
+{
+    test(`a balanced stack block retains the extent of both pushes (slot ${word})`, ()=>{
+        const bytes = [0x50, 0x51, 0x59, 0x58, 0xf4];
+        const region = formRegion(address=>bytes[address] ?? 0xf4, 0,
+            word === 8 ? { mode: MODE_64 } : {});
+        assert.deepEqual(stackWindow(region.blocks[0], word, ()=>false),
+            [{ delta: 0, low: -2 * word, high: 0 }]);
+    });
+
+    test(`esp moved anywhere starts a segment of its own (slot ${word})`, ()=>{
+        // push eax; mov esp, ebp; push ecx; pop ecx; hlt
+        const bytes = [0x50, ...(word === 8 ? [0x48] : []), 0x89, 0xec, 0x51, 0x59, 0xf4];
+        const region = formRegion(address=>bytes[address] ?? 0xf4, 0,
+            word === 8 ? { mode: MODE_64 } : {});
+        const moves = (/** @type {{ op: string }} */ ins)=>ins.op === 'mov';
+        assert.deepEqual(stackWindow(region.blocks[0], word, moves),
+            [{ delta: -word, low: -word, high: 0 }, { delta: 0, low: -word, high: 0 }]);
+    });
+}
+
+test('a hot fixed-address load runs translated after its frame requires CHECK', async()=>{
+    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    try
+    {
+        const address = 0x30004;
+        machine.load(CODE, [0xb9, ...le(5000), 0xa1, ...le(address), 0x49, 0x75, 0xf8, 0xf4]);
+        machine.load(address, [0x78, 0x56, 0x34, 0x12, 0xff]);
+        machine.setReg('esp', STACK);
+        machine.setReg('eip', CODE);
+        const first = await machine.run({ maxInstructions: 30000 });
+        assert.ok(first.translated > 0);
+        const { layout, memory } = machine;
+        const view = new DataView(memory.buffer);
+        view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4, Tables.MMU_CHECK, true);
+        view.setUint8(pageFlagsAt(layout) + (address >>> 12) + 1, PageFlag.INACCESSIBLE);
+        machine.setReg('eip', CODE);
+        const second = await machine.run({ maxInstructions: 30000 });
+        assert.equal(second.reason, 'halt');
+        assert.ok(second.translated > 5000);
+        assert.equal(machine.reg('eax'), 0x12345678);
+    }
+    finally
+    {
+        machine.dispose();
+    }
+});
+
+for (const indexed of [false, true])
+{
+    test(`stack operand outside its run (${indexed ? 'register' : 'disp32'})`, async()=>{
+        const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+        try
+        {
+            const { layout, memory } = machine;
+            const view = new DataView(memory.buffer);
+            view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+            view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
+            view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
+            view.setUint32(/** @type {number} */ (layout.stackLo), 0x30000, true);
+            view.setUint32(/** @type {number} */ (layout.stackHi), 0x40000, true);
+            // mov ecx,100; mov ebx,0x8000; loop: mov eax,fs:[esp+ebx]; dec ecx; jnz loop; hlt
+            const load = indexed ? [0x64, 0x8b, 0x04, 0x1c] : [0x8b, 0x84, 0x24, ...le(0x8000)];
+            machine.load(CODE, [0xb9, ...le(100), 0xbb, ...le(0x8000), ...load,
+                0x49, 0x75, 256 - load.length - 3, 0xf4]);
+            machine.setReg('esp', 0x38000);
+            machine.setReg('eip', CODE);
+            const stop = await machine.run({ maxInstructions: 2000 });
+            assert.equal(stop.reason, 'halt');
+            assert.ok(stop.translated > 0);
+            assert.equal(machine.reg('eax'), 0x12345678);
+        }
+        finally
+        {
+            machine.dispose();
+        }
+    });
+}
+
+test('balanced pushes below a fiber stack top write the previous virtual frame', async()=>{
+    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    try
+    {
+        const { layout, memory } = machine;
+        const view = new DataView(memory.buffer);
+        view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+        view.setUint32(/** @type {number} */ (layout.stackLo), STACK - 0x10000, true);
+        view.setUint32(/** @type {number} */ (layout.stackHi), STACK + 0x10000, true);
+        // mov ecx,100; loop: push ecx; pop ebx; dec ecx; jnz loop; hlt
+        machine.load(CODE, [0xb9, ...le(100), 0x51, 0x5b, 0x49, 0x75, 0xfb, 0xf4]);
+        machine.setReg('esp', 0x40000);
+        machine.setReg('eip', CODE);
+        const stop = await machine.run({ maxInstructions: 2000 });
+        assert.equal(stop.reason, 'halt');
+        assert.ok(stop.translated > 100);
+        assert.equal(view.getUint32(layout.ramBase + 0x3fffc, true), 1);
+        assert.equal(view.getUint32(layout.ramBase + 0x5fffc, true), 0);
+    }
+    finally
+    {
+        machine.dispose();
+    }
+});
+
+test('the prologue rejects a push before the first byte of a stack run', ()=>{
+    const machine = createTestMachine({ precise: false, looseStacks: true });
+    const pc = 0x10000;
+    machine.write(pc, [0x51, 0x5b, 0xf4]);
+    machine.setReg('esp', 0x40000);
+    const { memory, layout } = machine;
+    const view = new DataView(memory.buffer);
+    view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
+    view.setUint32(/** @type {number} */ (layout.stackHi), 0x50000, true);
+    assert.deepEqual(machine.translate(pc).run(pc),
+        { kind: Exit.UNTRANSLATED, vector: STACK_FRAME_MISS });
+    assert.equal(machine.reg('esp'), 0x40000);
 });

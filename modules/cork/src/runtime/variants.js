@@ -98,6 +98,28 @@ export function createVariants(state){
      * @type {Set<number>}
      */
     const ownKeys = new Set();
+    /** @type {Map<number, number>} */
+    const frameFallbacks = new Map();
+    /**
+     * A failed entry or return guard resumes at eip. Several overlapping
+     * translations may reach it; discard only those still assuming this kind.
+     * @param {number} eip @param {number} mask
+     */
+    const frameMissed = (eip, mask)=>{
+        const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
+            ((record.frameFallback ?? 0) & mask) === 0
+            && record.spans.some(([from, to])=>from <= eip && eip < to));
+        for (const record of going)
+        {
+            const key = keyOf(record.entry, record.entryTop);
+            frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | mask);
+        }
+        if (going.length)
+        {
+            unpublish(going);
+        }
+        return going;
+    };
     /**
      * A formed region's precision as a job and a record carry it, and whether its
      * single-precision arithmetic runs on floats (`floatSingles`).
@@ -106,21 +128,28 @@ export function createVariants(state){
      */
     const precisionFlags = (region, entryTop)=>{
         const precision = precisionOf(region);
+        const noStackRun = layout.stackHi !== undefined
+            && view().getUint32(layout.stackHi, true) === 0;
+
         return { wide: precision === 'wide', narrow: precision === 'narrow',
             floats: precision === 'narrow' && settings.floatSingles !== false
                 && !roundedKeys.has(keyOf(region.entry, entryTop)),
+            frameFallback: (frameFallbacks.get(keyOf(region.entry, entryTop)) ?? 0)
+                | (noStackRun ? 1 : 0),
             ownWindows: ownKeys.has(keyOf(region.entry, entryTop)) };
     };
     /**
      * What a job's emitter is told of its precision: nothing for `mixed`, the
      * emitter's default.
      *
-     * @param {{ wide?: boolean, narrow?: boolean, floats?: boolean, ownWindows?: boolean }} one
+     * @param {{ wide?: boolean, narrow?: boolean, floats?: boolean,
+     *     frameFallback?: number, ownWindows?: boolean }} one
      */
     const precisionJob = one=>({
         ...(one.wide === true ? { precision: /** @type {const} */ ('wide') }
             : one.narrow === true ? { precision: /** @type {const} */ ('narrow'),
                 ...(one.floats === true ? { floats: true } : {}) } : {}),
+        ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
         ...(one.ownWindows === true ? { ownWindows: true } : {}) });
     /**
      * Whether regions test the pages they read (`checkReads`): from the
@@ -354,7 +383,7 @@ export function createVariants(state){
         precisionMissed,
         floatMissed,
         heldMissed,
-        ownKeys,
+        ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,
         checkedAt,

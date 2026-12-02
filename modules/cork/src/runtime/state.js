@@ -21,9 +21,9 @@ import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
 import { SHARED_MAX_PAGES } from '../wasm/shared-import.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
-import { codeBlockPages, createPageTable } from './pages.js';
+import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
-import { Tables, basesOf, frameDelta, tablesSize } from './layout.js';
+import { Tables, basesOf, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
@@ -189,17 +189,21 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
         {
             return null;
         }
-        const delta = frameDelta(view(), layout, codeBase + address);
+        const physical = readableFrameOffset(view(), layout, codeBase + address, end - address);
+        if (physical === null)
+        {
+            return null;
+        }
+        const start = layout.ramBase + physical;
+        const stop = start + (end - address);
         // A shared memory that grew keeps its old buffer whole, only shorter
         // than the memory now is: taken again once a range reaches past it.
         if (cachedBytes === null || cachedBytes.buffer.byteLength === 0
-            || cachedBytes.length < layout.ramBase + codeBase + end)
+            || cachedBytes.length < stop)
         {
             cachedBytes = new Uint8Array(ramOf.buffer);
         }
-        return cachedBytes.length < layout.ramBase + codeBase + end + delta ? null
-            : cachedBytes.subarray(layout.ramBase + codeBase + address + delta,
-                layout.ramBase + codeBase + end + delta);
+        return cachedBytes.length < stop ? null : cachedBytes.subarray(start, stop);
     };
     const counterWord = ()=>view().getUint32(layout.counter, true);
     /** Whether every block counts its executions (`blockProfile`). */
@@ -282,6 +286,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
  * @property {number} [crossed]  crossings into it read since the last reading
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
+ * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
  * @property {boolean} [ownWindows]  each block tests its own windows (`heldMissed`)
  * @property {number} [heldMisses]  the times it left held
  * @property {number} [floatMisses]  its float results that were not the processor's

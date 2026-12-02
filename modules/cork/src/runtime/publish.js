@@ -91,7 +91,7 @@ export function createPublish(state){
      *
      * @param {{ region: import('../region.js').Region, entryTop: number, stamp: string,
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
-     *     ownWindows?: boolean, copies?: boolean,
+     *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
      *     loose?: boolean, wrapped?: boolean, anyTop?: boolean, byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
      *     sites?: number[], waited?: boolean }} one
@@ -133,6 +133,9 @@ export function createPublish(state){
             || (one.loose && !rt.loose)
             || (one.wrapped && rt.readsChecked)
             || (one.checked !== true && checkedAt(region, one.entryTop))
+            || (((one.frameFallback ?? 0)
+                & (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
+                !== (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
             || (one.ownWindows !== true && ownKeys.has(keyOf(region.entry, one.entryTop))))
         {
             // A page of it was written while the batch was built.
@@ -209,7 +212,8 @@ export function createPublish(state){
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true,
             narrow: one.narrow === true, floats: one.floats === true,
-            checked: one.checked === true, ownWindows: one.ownWindows === true,
+            frameFallback: one.frameFallback, checked: one.checked === true,
+            ownWindows: one.ownWindows === true,
             copies: one.copies === true, closed, blocks: built.labels.length,
             anyTop: one.anyTop ?? !usesX87(region),
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
@@ -639,7 +643,8 @@ export function createPublish(state){
             const one = { region: { entry: record.entry, hash: record.hash },
                 entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
                 floats: record.floats, checked: record.checked, copies: record.copies,
-                ownWindows: record.ownWindows, loose: record.loose,
+                frameFallback: record.frameFallback, ownWindows: record.ownWindows,
+                loose: record.loose,
                 wrapped: record.wrapped, targets: record.targets,
                 anyTop: record.anyTop, byHash: record.byHash, summary: record.summary };
             store.put(storeKey(one), packRegion({ ...region,

@@ -9,7 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, pageFlagsAt, codeRangesAt,
-    sharedLayout, windowBits, PAGE, LOW_STATE, tablesSize } from './layout.js';
+    executorLayout, sharedLayout, stateBlockSize, windowBits,
+    PAGE, LOW_STATE, tablesSize } from './layout.js';
 
 const GiB = 2 ** 30;
 
@@ -53,3 +54,23 @@ test('a wide window is long mode\'s, of 8 or 16 GiB, its last page never RAM', (
     assert.throws(()=>ownLayout({ ramSize: 8 * GiB, ramBase: 0, bits: 64, window: 8 * GiB }),
         RangeError);
 });
+
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`stack bounds belong to the thread state in the ${bits}-bit table layout`, ()=>{
+        const own = ownLayout({ ramSize: 1 << 20, bits, processors: 2 });
+        const base = pagesFor(own, tablesSize(own)) * PAGE;
+        const second = executorLayout(own, base, 1);
+        const shared = sharedLayout(own);
+        for (const field of /** @type {const} */ (['stackLo', 'stackHi']))
+        {
+            const offset = own[field];
+            assert.ok(typeof offset === 'number' && offset >= own.regs
+                && offset + 4 <= own.regs + stateBlockSize(own));
+            assert.equal(second[field], offset + base);
+            assert.equal(shared[field], offset);
+        }
+        assert.notEqual(own.stackLo, own.stackHi);
+    });
+}

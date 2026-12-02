@@ -25,7 +25,7 @@ import {
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE, isX87 } from '../emit/x87.js';
-import { PRECISION } from '../emit/memory.js';
+import { FIXED_FRAME_MISS, PRECISION, STACK_FRAME_MISS } from '../emit/memory.js';
 import { eflagsOf, setEflags } from '../emit/flags.js';
 import { placeFrames, readPlaced, writePlaced } from './frames.js';
 
@@ -175,7 +175,7 @@ export function createTestMachine(given = {}){
          * @param {{ maxBlocks?: number, maxBytes?: number, undoLog?: boolean,
          *     entryTop?: number, hash?: boolean, leafCalls?: boolean, wide?: boolean,
          *     narrow?: boolean, speculate?: boolean, callTargets?: Map<number, number[]>,
-         *     copies?: boolean,
+         *     copies?: boolean, frameFallback?: number,
          *     helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] }} [options]
          *     hash: register the region's entries in the machine's hash, so a transfer from
          *     another region finds them; wide: compiled for the wide precision controls;
@@ -187,7 +187,10 @@ export function createTestMachine(given = {}){
          */
         translate(entry, options = {}){
             const { undoLog = false, entryTop = 0, hash = false, wide = false, narrow = false,
-                speculate = false, copies = true, ...regionOptions } = options;
+                speculate = false, copies = true, frameFallback, ...regionOptions } = options;
+            const noStackRun = layout.stackHi !== undefined
+                && view().getUint32(layout.stackHi, true) === 0;
+            const fallback = (frameFallback ?? 0) | (noStackRun ? 1 : 0);
             const read = (/** @type {number} */ address)=>bytes()[layout.ramBase + place(address)];
             const region = formRegion(read, entry, regionOptions);
             const m = new ModuleBuilder();
@@ -197,7 +200,7 @@ export function createTestMachine(given = {}){
                 ...(trapPort === undefined ? {} : { trapPort }), leaveOut: new Set(leaveOut),
             });
             const translation = emitRegion(context, region,
-                { entryTop, checked: !speculate, copies });
+                { entryTop, checked: !speculate, copies, frameFallback: fallback });
             finishModule(context, [translation.functionIndex]);
             m.exportFunction('region', translation.functionIndex);
             const built = m.toBytes();
@@ -290,6 +293,7 @@ export function createTestMachine(given = {}){
             /** @type {'wide' | 'narrow' | 'mixed'} */
             let precision = options.wide ?? true ? 'wide' : 'mixed';
             let speculate = options.speculate ?? true;
+            let frameFallback = 0;
             /** @type {Map<number, ReturnType<typeof this.translate>>} */
             const translated = new Map();
             /** @type {ReturnType<typeof this.translate>[]} */
@@ -316,6 +320,7 @@ export function createTestMachine(given = {}){
                     }
                     unit = this.translate(eip, { undoLog, entryTop: top, hash: true, leafCalls,
                         wide: precision === 'wide', narrow: precision === 'narrow', speculate,
+                        frameFallback,
                         ...(callTargets ? { callTargets } : {}),
                         ...(helpers === undefined ? {} : { helpers }) });
                     made.push(unit);
@@ -341,6 +346,22 @@ export function createTestMachine(given = {}){
                 runs++;
                 left -= this.counter() - before;
                 eip = this.eip();
+                if (exit.kind === 0 && (exit.vector === STACK_FRAME_MISS
+                    || exit.vector === FIXED_FRAME_MISS))
+                {
+                    const flag = exit.vector === STACK_FRAME_MISS ? 1 : 2;
+                    if (frameFallback & flag)
+                    {
+                        throw new Error('frame assumption failed in its fallback variant');
+                    }
+                    frameFallback |= flag;
+                    translated.clear();
+                    for (const one of made)
+                    {
+                        one.drop();
+                    }
+                    continue;
+                }
                 if (exit.kind === 0 && exit.vector === PRECISION && precision !== 'mixed')
                 {
                     // Another precision control seen: translated again for it,

@@ -133,7 +133,7 @@ export function createStore(state){
      * @param {{ region: { entry: number, hash: string }, entryTop: number,
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
-     *     ownWindows?: boolean,
+     *     frameFallback?: number, ownWindows?: boolean,
      *     copies?: boolean, summary?: import('./summary.js').RegionSummary }} one
      * @returns {import('./cache.js').RegionShape}
      */
@@ -144,6 +144,7 @@ export function createStore(state){
         ...(one.narrow === true ? { narrow: true } : {}),
         ...(one.floats === true ? { floats: true } : {}),
         ...(one.checked === true ? { checked: true } : {}),
+        ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
         ...(one.ownWindows === true ? { ownWindows: true } : {}),
         ...(one.copies === true ? { copies: true } : {}),
         ...summed(one) });
@@ -304,6 +305,7 @@ export function createStore(state){
             || flags.narrow !== (shape.narrow === true);
         const otherFloats = shape.floats === true && !flags.floats;
         if (otherPrecision || otherFloats
+            || (((shape.frameFallback ?? 0) & flags.frameFallback) !== flags.frameFallback)
             || (shape.ownWindows !== true && flags.ownWindows)
             || (shape.checked !== true && checkedAt(region, one.entryTop)))
         {
@@ -323,6 +325,7 @@ export function createStore(state){
         one.narrow = shape.narrow === true;
         one.floats = shape.floats === true;
         one.checked = shape.checked === true;
+        one.frameFallback = shape.frameFallback;
         one.ownWindows = shape.ownWindows === true;
         one.copies = shape.copies === true;
         if (shape.targets !== undefined)

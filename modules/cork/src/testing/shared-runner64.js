@@ -70,7 +70,12 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
         }
         const m = new ModuleBuilder();
         const context = prepareModule(m, layout, found, {}, { precise, looseStacks });
-        const translation = emitRegion(context, region, { entryTop: 0, checked: true });
+        // This fixture has no allocated stack run. Use the same variant the runtime
+        // selects when the stack bounds are empty.
+        const frameFallback = layout.stackHi !== undefined
+            && view().getUint32(layout.stackHi, true) === 0 ? 1 : 0;
+        const translation = emitRegion(context, region, { entryTop: 0, checked: true,
+            frameFallback });
         finishModule(context, [translation.functionIndex]);
         m.exportFunction('region', translation.functionIndex);
         const built = m.toBytes();

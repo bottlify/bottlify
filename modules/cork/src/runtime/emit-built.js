@@ -21,7 +21,7 @@
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { formRegion, formShared } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
-import { frameDelta } from './layout.js';
+import { readableFrameOffset } from './pages.js';
 
 /**
  * @typedef {Object} BuiltRegion
@@ -189,7 +189,7 @@ function jobKey(job){
  * 219 ns a call where one module of them ran it at 6.
  *
  * @param {{ region: import('../region.js').Region, entryTop: number, checked?: boolean,
- *     ownWindows?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean,
  *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
  *     floats?: boolean }[]} jobs  checked: an x87 region whose entries test nothing of the
  *     stack's shape; copies: the blocks inside a structured region's loops are entered
@@ -257,7 +257,8 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
     /** @type {BuiltBatch['results']} */
     const results = jobs.map((job, index)=>{
         options.progress?.(index);
-        const { region, entryTop, checked, copies, precision, floats, ownWindows } = job;
+        const { region, entryTop, checked, copies, precision, floats, ownWindows,
+            frameFallback } = job;
         try
         {
             const shape = cache === undefined ? null : shapeOf(region);
@@ -284,6 +285,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
                     { entryTop, checked: checked === true, copies: copies === true,
                         ...(precision === undefined ? {} : { precision }),
                         ...(floats === true ? { floats } : {}),
+                        ...(frameFallback ? { frameFallback } : {}),
                         ...(ownWindows === true ? { ownWindows } : {}) });
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
@@ -361,7 +363,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
  * good, as its bytes were never written: CLR's hottest functions in a .NET game.
  *
  * @param {{ jobs: { entry: number, entryTop: number, hash: string, checked?: boolean,
- *     ownWindows?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean,
  *         copies?: boolean, precision?: import('../emit/region.js').X87Precision,
  *         floats?: boolean, targets?: [number, number[]][], formable?: number[] }[],
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
@@ -405,11 +407,12 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
             else
             {
                 // A page past the memory -- an import slot that names nowhere -- is zeros.
-                // Where the page's frame lies (`frameDelta`).
-                const at = /** @type {RelinkPages} */ (ram).at + page * 4096
-                    + frameDelta(/** @type {Uint8Array} */ (memory), layout,
-                        (layout.codeBase ?? 0) + page * 4096);
-                lastAt = given.has(page) && at + 4096 <= memory.length ? at : -1;
+                const base = layout.codeBase ?? 0;
+                const physical = given.has(page)
+                    ? readableFrameOffset(memory, layout, base + page * 4096, 4096) : null;
+                const at = physical === null ? -1 : /** @type {RelinkPages} */ (ram).at - base
+                    + physical;
+                lastAt = at + 4096 <= memory.length ? at : -1;
             }
         }
         if (memory !== null)
@@ -442,6 +445,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
                 copies: job.copies === true,
                 ...(job.precision === undefined ? {} : { precision: job.precision }),
                 ...(job.floats === true ? { floats: true } : {}),
+                ...(job.frameFallback ? { frameFallback: job.frameFallback } : {}),
                 ...(job.ownWindows === true ? { ownWindows: true } : {}) } : null;
     });
     // The job being emitted by its place among the jobs asked for, not among the formed.

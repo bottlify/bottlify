@@ -55,6 +55,13 @@ digest (`runtime/emitted.test.js`). A step that changes the cost of translated c
 
 ### 3. cork: CHECK and the corrections to step 2
 
+Acceptance covers layouts with a frame table: 32-bit processes and 64-bit processes in the
+4 GiB window. The 8 and 16 GiB wide layouts keep their current direct mapping until step 6.
+
+Before step 6 core publishes identity entries; only cork tests set CHECK. Until step 7 the
+interpreter honours explicitly configured readThrough ranges even on a closed, tagged page.
+Stores there still fault.
+
 What step 2 does without the contract above, and must not:
 
 1. **CHECK in every reader.** A single lookup tests bit 0 before adding (`test`/`jnz`, one `tbnz` on
@@ -72,17 +79,26 @@ What step 2 does without the contract above, and must not:
    CHECK. A failed check leaves the region with an exit of its own; the runtime translates a
    variant of that region with the failed kind of caching off (a translation option in the cache
    key) and runs that variant from then on for the entry. No per-access test is added.
-4. **The stack's window.** The thread's state holds its stack run's bounds (`stackLo`, `stackHi`:
-   the committed, readable and writable part of a B13 run; 0 and 0 where there is none). The
-   emitter knows esp's offset from the region's entry where the code moves it by constants (push,
-   pop, call, ret, `add`/`sub esp, imm`); it proves a window `[esp - K, esp + K]` at the prologue
-   and every stack access whose offset falls in it uses the delta. An access outside the window,
-   or after esp is moved anywhere, re-proves (a compare against the bounds) or takes the
-   per-access path. A guard page or a decommit inside the stack shrinks the bounds, never the run.
-5. **Tests.** `emit/frames.itest.js` gains: frames with CHECK (unmapped, mixed: one page
-   inaccessible), whose reads fault precisely, translated as interpreted; two equal CHECK entries
-   side by side; a stack outside its run (a fiber: esp moved into ordinary memory) - the variant
-   runs and the results match. Each new case is shown to fail with its check removed.
+4. **The stack's window.** The thread's state holds its stack's bounds (`stackLo`, `stackHi`): the
+   kernel writes them when it makes a thread (`cpu.setContextStack`; a harness running an image
+   alone gives the host's `stack` option), and they name a run that is readable, writable and of
+   one delta (B13) - so the check is the bounds alone, one unsigned compare. The emitter knows
+   esp's offset from the last proof where the code moves it by constants (`stackWindow`; an
+   instruction it does not model keeps esp unless it writes it). A proof is the region's entry,
+   the point after an instruction that moves esp anywhere (`mov esp, ebp`, `leave`), and a block
+   two ways bring from different proofs (`boundedStack`, `stackProofs`); each proves the window of
+   every offset the region reaches from it. A miss leaves for the variant without the stack's
+   delta. Only `[esp + disp]` takes the delta: an index's offset is not in the window.
+5. **Tests.** `emit/frames.itest.js`: frames with CHECK (unmapped, mixed), whose reads fault
+   precisely, translated as interpreted; two equal CHECK entries side by side; a fiber's stack
+   (esp moved into ordinary memory across a frame's end, the push read back by its address) and a
+   function's epilogue among the seeded forms, the gate's machine given its stack run. Each check
+   is shown to fail the gate when removed.
+6. **Done** (2026-12-02): instructions an iteration against the tree without the table, geomean
+   1.68 (step 2: 1.55, without CHECK, the region assumptions or the stack contract); vm 2.15 /
+   1.93, vcall 1.85 / 1.68, fmath 1.79 / 1.91, str 1.63 / 1.65, tree 1.96 / 1.76, crc 1.71 /
+   1.65, sort 1.32 / 1.31, switch 1.36 / 1.53 (32 / 64 bits). Most of the rise is the proofs at
+   every region entry of call-heavy code (tree, vcall): step 4's first target.
 
 ### 4. cork: fewer lookups (measured, kept only if they pay)
 
@@ -131,14 +147,16 @@ Cooperative, per address space; 0 instructions on an access.
    and `shared` lend only a physically adjacent range, pinned while lent, else pieces or a buffer in
    guest memory - never a copy outside it.
 4. Compaction in the background, a batch of frames per shootdown, never pinned frames or stacks.
-5. 64-bit: past 4 GiB the table holds physical frame numbers with tags; the next frame follows when
+5. Introduce the frame table for the entire wide window here, including its lower 4 GiB.
+   64-bit: past 4 GiB the table holds physical frame numbers with tags; the next frame follows when
    `pfn_next == pfn + 1` (checked without overflow, both valid). The far table folds into it.
 
 ### 7. core: real mapping
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
 `wrapIntoRam` (the RAM mask on untested reads) goes: under the table a high address would alias a
-low one. The one-machine validator reads zero for guest memory outside the bottle.
+low one. Remove readThrough: map KUSER_SHARED_DATA to an allocated frame, read-only to
+the guest and writable by the host. The one-machine validator reads zero for guest memory outside the bottle.
 
 ### 8. The page file
 

@@ -6,13 +6,31 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Tables, ownLayout, pagesFor, tablesSize } from './layout.js';
-import { PageFlag, createPageTable } from './pages.js';
+import { Tables, mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
+import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
 
 function machine(){
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
     return { layout, memory, pages: createPageTable(memory, layout) };
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`code readers reject a closed subpage and use the untagged frame offset (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const bytes = new Uint8Array(memory.buffer);
+        const view = new DataView(memory.buffer);
+        view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | Tables.MMU_CHECK, true);
+        bytes[pageFlagsAt(layout) + 0x31] = PageFlag.INACCESSIBLE;
+        for (const reader of [view, bytes])
+        {
+            assert.equal(readableFrameOffset(reader, layout, 0x30fff, 2), null);
+            assert.equal(readableFrameOffset(reader, layout, 0x31000, 4096), null);
+            assert.equal(readableFrameOffset(reader, layout, 0x30004, 4), 0x40004);
+        }
+    });
 }
 
 test('a range marks exactly the pages it touches', ()=>{

@@ -16,7 +16,7 @@
  * Windows process has it closed): the runtime marks nothing there itself.
  */
 
-import { Tables, codeRangesAt, pageFlagsAt } from './layout.js';
+import { Tables, codeRangesAt, frameDelta, pageFlagsAt } from './layout.js';
 
 /**
  * Page flag bits. CLOSED marks a page holding a block with no entry inside a
@@ -71,6 +71,36 @@ export function markWritten(flags, page){
             return;
         }
     }
+}
+
+/**
+ * Physical offset of a readable range within one frame, or null if a page is closed.
+ * A wide layout keeps its direct address, including the high half.
+ *
+ * @param {Uint8Array | DataView} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number} address @param {number} size
+ */
+export function readableFrameOffset(memory, layout, address, size){
+    if (layout.ramMemory !== undefined)
+    {
+        return address;
+    }
+    const entry = frameDelta(memory, layout, address);
+    if ((entry & Tables.MMU_CHECK) !== 0)
+    {
+        const flags = pageFlagsAt(layout);
+        for (let page = address >>> 12; page <= Math.floor((address + size - 1) / 4096); page++)
+        {
+            const flag = memory instanceof DataView ? memory.getUint8(flags + page)
+                : memory[flags + page];
+            if ((flag & PageFlag.INACCESSIBLE) !== 0)
+            {
+                return null;
+            }
+        }
+    }
+    return (address + (entry & ~Tables.MMU_CHECK)) >>> 0;
 }
 
 /** Bytes in a guest page. */

@@ -85,6 +85,7 @@ export const Tables = Object.freeze({
     MMU,
     MMU_SIZE: 1 << 18,
     MMU_SHIFT: 16,
+    MMU_CHECK: 1,
     HASH,
     /**
      * The entry hash's slots unless a layout says otherwise. A program of a
@@ -339,7 +340,8 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
             throw new Error('cork: a wide window runs on one executor so far');
         }
         return window === WINDOW
-            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors, far)
+            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor,
+                processors, far, true)
             : wideLayout(window, ramSize, hashSlots, codeBase, tablesAt, far);
     }
     const fields = {
@@ -372,6 +374,8 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         callProfile: state + 352,
         // The budget the run started with, past the call profile's sixteen pairs.
         origin: state + 488,
+        stackLo: state + 492,
+        stackHi: state + 496,
         // Past the state block, so a thread switch does not carry it.
         nanFirst: state + 1024,
         tables: tablesAt ?? ramBase + ramSize,
@@ -416,7 +420,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors = 1,
-    /** @type {number | undefined} */ far = undefined)
+    /** @type {number | undefined} */ far = undefined, stackBounds = false)
 {
     // The last page of the 4 GiB window is never RAM: translated code finds a
     // store window that crosses 4 GiB by that page's INACCESSIBLE flag alone.
@@ -445,6 +449,7 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         counter: state + 584,
         callProfile: state + 592,
         origin: state + 728,
+        ...stackBounds ? { stackLo: state + 732, stackHi: state + 736 } : {},
         // The shared emitter's record (`emit/flags.js`, `recordOffsets`): kind
         // and carry in as dwords, result and operands as quadwords.
         flagRecord: state + 768,
@@ -586,7 +591,8 @@ export const windowBits = layout=>Math.log2(layout.window ?? WINDOW);
 /** The fields of a layout that lie in an executor's state page, each its own. */
 const STATE_FIELDS = Object.freeze(['regs', 'eip', 'previousIp', 'eflags', 'flagRecord',
     'x87', 'x87Top', 'x87Empty', 'x87Control', 'x87Status', 'x87Exact', 'xmm', 'mxcsr',
-    'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'nanFirst', 'interrupt',
+    'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'stackLo', 'stackHi',
+    'nanFirst', 'interrupt',
     'apic']);
 
 /**

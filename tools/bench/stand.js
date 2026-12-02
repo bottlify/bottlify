@@ -82,7 +82,8 @@ function hostOf(arm, workload, profile){
     const host = arm.createCorkHost({
         ...arm.createRunAccount ? { memoryBudget: arm.createRunAccount() } : {},
         engine: arm.engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
-        initialStack: 0x800000, ...workload.bits === 64 ? { bits: 64 } : {},
+        initialStack: 0x800000, stack: [0x700000, 0x810000],
+        ...workload.bits === 64 ? { bits: 64 } : {},
         ...workload.bits === 64 && arm.window ? { window: arm.window * 2 ** 30 } : {},
         ...workload.bits === 64 && arm.far ? { far: true } : {},
         // The wasm interpreter from the first instruction: its start is the

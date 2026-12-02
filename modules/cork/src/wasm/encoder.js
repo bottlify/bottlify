@@ -714,7 +714,7 @@ export class Body {
             this.i32const(displacement).byte(0x6a);
         }
         this.i32const(16).byte(0x76).i32const(2).byte(0x74)
-            .load('i32', { offset: frames.at }).byte(0x6a);
+            .load('i32', { offset: frames.at }).i32const(-2).byte(0x71).byte(0x6a);
         return this;
     }
 

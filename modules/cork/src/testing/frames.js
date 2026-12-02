@@ -31,7 +31,8 @@ export function placeFrames(memory, layout){
         {
             view = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
         }
-        return (address + view[address >>> Tables.MMU_SHIFT]) >>> 0;
+        const entry = view[address >>> Tables.MMU_SHIFT];
+        return (address + (entry & ~Tables.MMU_CHECK)) >>> 0;
     };
 }
 

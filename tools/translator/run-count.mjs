@@ -123,7 +123,7 @@ const inner = async(root, name, bits, warm, iters, window)=>{
     const budget = existsSync(account)
         ? { memoryBudget: (await import(account)).createRunAccount() } : {};
     const host = createCorkHost({ ...budget, engine, memorySize: 16 << 20, trapPort: 0xb077,
-        entryVector: ENTRY_VECTOR, initialStack: 0x800000,
+        entryVector: ENTRY_VECTOR, initialStack: 0x800000, stack: [0x700000, 0x810000],
         cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 },
         ...bits === 64 ? { bits } : {},
         ...bits === 64 && window > 0 ? { window: window * 2 ** 30 } : {} });

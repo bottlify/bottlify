@@ -28,7 +28,7 @@
 
 import { TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
-import { FAR, HELD, MADE, PRECISION, RARE } from '../emit/memory.js';
+import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { resetBlockCounts } from './block-profile.js';
@@ -91,7 +91,8 @@ export function createCorkRuntime(env){
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
-    const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen
+    const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
+        frameMissed
     } = join(rt, createVariants(rt));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten,
@@ -252,6 +253,15 @@ export function createCorkRuntime(env){
                 if (record !== null)
                 {
                     // Its code is hot: formed again, checked, with the next batch.
+                    this.noteHot(record.entry, record.entryTop, 256);
+                }
+            }
+            else if (!wide && kind === 'untranslated'
+                && (code >>> 8 === STACK_FRAME_MISS || code >>> 8 === FIXED_FRAME_MISS))
+            {
+                const mask = code >>> 8 === STACK_FRAME_MISS ? 1 : 2;
+                for (const record of frameMissed(view().getUint32(layout.eip, true), mask))
+                {
                     this.noteHot(record.entry, record.entryTop, 256);
                 }
             }

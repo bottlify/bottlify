@@ -549,6 +549,9 @@ export function createKernelModule(){
                         name,
                         id,
                     });
+                    // The whole stack, mapped read-write as one region: the
+                    // translator's stack window (`setContextStack`).
+                    cpu.setContextStack(thread.context, base, region);
                     if (long)
                     {
                         thread.context.reg32[1] = parameter | 0;

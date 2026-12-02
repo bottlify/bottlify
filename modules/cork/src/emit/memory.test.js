@@ -369,32 +369,29 @@ test('pushes and pops are one group off esp, checked once', ()=>{
     assert.equal(clean.m.reg('esi'), 1);
 });
 
-test('with looseStacks the group off esp alone tests no page; one with an index, or off another '
-    + 'register, still does', ()=>{
+test('looseStacks checks ordinary memory when esp has no proven stack run', ()=>{
     const loose = { precise: false, looseStacks: true };
-    // push eax; push ebx; pop edx; pop esi -- into 0x4ffc, a page marked inaccessible
-    // and one holding code: a thread's stack holds neither while the runtime keeps
-    // regions loose, so neither is looked for.
     const stack = [0x50, 0x53, 0x5a, 0x5e];
     /** @type {{ inaccessible?: number[], code?: [number, number][] }[]} */
     const marked = [{ inaccessible: [0x4000, 0x5000] }, { code: [[0x4f00, 0x200]] }];
     for (const marks of marked)
     {
-        const strict = once(stack, { regs: { esp: 0x5004 }, ...marks,
-            machine: { precise: false } });
-        assert.equal(strict.exit.kind, Exit.UNTRANSLATED);
         const r = once(stack, { regs: { esp: 0x5004, eax: 1, ebx: 2 }, ...marks, machine: loose });
-        assert.equal(r.exit.kind, Exit.HALT);
-        assert.equal(r.m.reg('edx'), 2);
-        assert.equal(r.m.reg('esi'), 1);
-        assert.equal(r.m.readU32(0x4ffc), 2, 'the push stored');
+        assert.equal(r.exit.kind, Exit.UNTRANSLATED);
+        assert.equal(r.retired, 0);
+        assert.equal(r.m.readU32(0x4ffc), 0);
     }
-    // push dword [0x3000]; pop eax: the push's other access, the read, is no
-    // window, and the push is left out of the plan with it -- untested all the same.
+    const clean = once(stack, { regs: { esp: 0x5004, eax: 1, ebx: 2 }, machine: loose });
+    assert.equal(clean.exit.kind, Exit.HALT);
+    assert.equal(clean.m.reg('edx'), 2);
+    assert.equal(clean.m.reg('esi'), 1);
+    // The push of a memory operand checks its stack destination separately.
     const through = once([0xff, 0x35, 0x00, 0x30, 0, 0, 0x58], { regs: { esp: 0x5004 },
         inaccessible: [0x5000], data: [[0x3000, [7, 0, 0, 0]]], machine: loose });
-    assert.equal(through.exit.kind, Exit.HALT);
-    assert.equal(through.m.reg('eax'), 7);
+    assert.equal(through.exit.kind, Exit.UNTRANSLATED);
+    assert.equal(through.eip, CODE);
+    assert.equal(through.m.reg('esp'), 0x5004);
+    assert.equal(through.m.readU32(0x5000), 0);
     // A precise machine relaxes nothing, looseStacks or not.
     const precise = once(stack, { regs: { esp: 0x5004 }, inaccessible: [0x4000],
         machine: { precise: true, looseStacks: true } });
@@ -906,6 +903,11 @@ test('a frame through esp and ebp, with the leave and ret closing it, is one win
             m.setReg('esp', esp);
             m.writeU32(esp, CODE + 0x100);
             m.setReg('ebp', 0x4f00);
+            // A stack run about esp (decisions B13), so the window's own test is what
+            // finds the page: the run's bounds are the region's assumption, proven first.
+            const state = new DataView(m.memory.buffer);
+            state.setUint32(/** @type {number} */ (m.layout.stackLo), 0x3000, true);
+            state.setUint32(/** @type {number} */ (m.layout.stackHi), 0x7000, true);
             if (shut)
             {
                 m.pages.markRange(0x4000, 0x1000, PageFlag.INACCESSIBLE);
