@@ -889,6 +889,42 @@ export function createCorkHost(config){
     /** Whether the host's access is past the window in a process with far reservations. @param {number} at */
     const isFar = at=>farTable >= 0 && at >= farStart;
     /**
+     * The frame table's first word (`roadmap/mmu.md`), where the layout has one:
+     * a guest address's bytes lie at the address plus its frame's entry, the
+     * CHECK bit off (the regions the host writes through are committed).
+     */
+    const mmuWord = layout.ramMemory === undefined && typeof engine.mmuAt === 'function'
+        ? engine.mmuAt(layout) >>> 2 : -1;
+    /** @param {number} address */
+    const entryOf = address=>ramWords[mmuWord + (address >>> 16)] & ~1;
+    /** Where the bytes of `address` lie in the RAM. @param {number} address */
+    const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
+    /**
+     * Whether `[address, address + length)` lies in frames apart in the RAM:
+     * its two ends' entries differ, or it is longer than a frame and may.
+     *
+     * @param {number} address @param {number} length
+     */
+    const framesApart = (address, length)=>mmuWord >= 0 && length > 0
+        && (address >>> 16) !== ((address + length - 1) >>> 16)
+        && (length > 0x10000 || entryOf(address) !== entryOf(address + length - 1));
+    /**
+     * The span in pieces each in one frame: its offset, length and where its
+     * bytes lie in the RAM.
+     *
+     * @param {number} address @param {number} length
+     * @returns {Generator<[number, number, number]>}
+     */
+    function* framePieces(address, length){
+        for (let offset = 0; offset < length;)
+        {
+            const at = (address + offset) >>> 0;
+            const piece = Math.min(length - offset, 0x10000 - (at & 0xffff));
+            yield [offset, piece, placed(at)];
+            offset += piece;
+        }
+    }
+    /**
      * A far span's bytes, a copy: zeros where a chunk has no frame.
      *
      * @param {number} at @param {number} length
@@ -2523,7 +2559,7 @@ export function createCorkHost(config){
             {
                 return farRead(at, 1)[0];
             }
-            const address = hostAt(at);
+            const address = placed(hostAt(at));
             return holds(address, 1) ? ram[address] : 0;
         },
         /** Cork's own memory. */
@@ -2701,7 +2737,20 @@ export function createCorkHost(config){
             {
                 return farRead(at, length);
             }
-            const address = hostAt(at);
+            if (framesApart(hostAt(at), length))
+            {
+                // In frames apart: their pieces copied out, one after another.
+                const bytes = new Uint8Array(length);
+                for (const [offset, piece, address] of framePieces(hostAt(at), length))
+                {
+                    if (holds(address, piece))
+                    {
+                        bytes.set(ram.subarray(address, address + piece), offset);
+                    }
+                }
+                return bytes;
+            }
+            const address = placed(hostAt(at));
             if (holds(address, length))
             {
                 return ram.subarray(address, address + length);
@@ -2717,7 +2766,11 @@ export function createCorkHost(config){
             {
                 return new DataView(farRead(at, 4).buffer).getUint32(0, true);
             }
-            const address = hostAt(at);
+            if (framesApart(hostAt(at), 4))
+            {
+                return new DataView(host.readPhysical(at, 4).slice().buffer).getUint32(0, true);
+            }
+            const address = placed(hostAt(at));
             return !holds(address, 4) ? 0
                 : (address & 3) === 0 ? ramWords[ramOffset(address) / 4] >>> 0
                     : ramData.getUint32(ramOffset(address), true);
@@ -2737,7 +2790,15 @@ export function createCorkHost(config){
                 }
                 return;
             }
-            const address = hostAt(to);
+            if (framesApart(hostAt(to), count * 4))
+            {
+                for (let word = 0; word < count; word++)
+                {
+                    into[at + word] = host.readU32(to + word * 4) | 0;
+                }
+                return;
+            }
+            const address = placed(hostAt(to));
             const from = ramOffset(address);
             const inside = holds(address, count * 4);
             for (let word = 0; word < count; word++)
@@ -2752,7 +2813,11 @@ export function createCorkHost(config){
             {
                 return new DataView(farRead(at, 4).buffer).getFloat32(0, true);
             }
-            const address = hostAt(at);
+            if (framesApart(hostAt(at), 4))
+            {
+                return new DataView(host.readPhysical(at, 4).slice().buffer).getFloat32(0, true);
+            }
+            const address = placed(hostAt(at));
             return holds(address, 4) ? ramData.getFloat32(ramOffset(address), true) : 0;
         },
 
@@ -2775,7 +2840,11 @@ export function createCorkHost(config){
             const address = hostAt(at);
             hostWrites++;
             hostWrittenBytes += bytes.length;
-            copyAround(address, bytes);
+            // Each frame's piece where it lies; what was made of them dropped by address.
+            for (const [offset, piece, into] of framePieces(address, bytes.length))
+            {
+                copyAround(into, bytes.subarray(offset, offset + piece));
+            }
             invalidate(address, bytes.length);
         },
         /** @param {number} at @param {Uint8Array} bytes */
@@ -2797,7 +2866,11 @@ export function createCorkHost(config){
             const address = hostAt(at);
             hostWrites++;
             hostWrittenBytes += bytes.length;
-            copyAround(address, bytes);
+            // Each frame's piece where it lies; what was made of them dropped by address.
+            for (const [offset, piece, into] of framePieces(address, bytes.length))
+            {
+                copyAround(into, bytes.subarray(offset, offset + piece));
+            }
             invalidate(address, bytes.length);
         },
         /**
@@ -2808,7 +2881,7 @@ export function createCorkHost(config){
          * @param {number} at @param {number} value
          */
         writeU32Data: (at, value)=>{
-            const address = isFar(at) ? -1 : hostAt(at);
+            const address = isFar(at) ? -1 : placed(hostAt(at));
             if (address < 0 || (address & 3) !== 0 || acrossEngine(address, 4))
             {
                 dword.setUint32(0, value >>> 0, true);
@@ -2819,7 +2892,7 @@ export function createCorkHost(config){
             ramWords[ramOffset(address) / 4] = value | 0;
             hostWrites++;
             hostWrittenBytes += 4;
-            invalidate(address, 4);
+            invalidate(hostAt(at), 4);
         },
         /**
          * Bytes already in the RAM -- swapped there by the host, written by a
@@ -2865,7 +2938,10 @@ export function createCorkHost(config){
             const address = hostAt(at);
             hostWrites++;
             hostWrittenBytes += length;
-            fillAround(address, value, length);
+            for (const [, piece, into] of framePieces(address, length))
+            {
+                fillAround(into, value, piece);
+            }
             invalidate(address, length);
         },
 

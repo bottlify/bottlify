@@ -154,12 +154,17 @@ Cooperative, per address space; 0 instructions on an access.
 ### 6. core: the frame allocator and the host through the table
 
 1. Bitmap of the RAM's frames and a tree over it (each node: free prefix, suffix and longest run;
-   leaves of 64 frames). A contiguous run in at most 7 levels; a refusal at once.
+   leaves of 64 frames). A contiguous run in at most 7 levels; a refusal at once. Done
+   (`layers/memory/internal/frames.js`, 2026-12-02), not yet wired.
 2. Stack reserves (B13) taken from the top of the RAM, with headroom for a burst of threads; other
    frames from the bottom, single frames from partly used leaves first.
 3. `accessors.js` through the table; `readBytes`/`writeBytes`/`fillBytes` split at frames; `window`
    and `shared` lend only a physically adjacent range, pinned while lent, else pieces or a buffer in
    guest memory - never a copy outside it.
+   Done for the host's own reads and writes (2026-12-02): `cork-host.js` puts each through the
+   table (`placed`), a span across frames apart in pieces, as far chunks go; what is made of
+   bytes is still dropped by their address. Left: the views in place (`ramView`, the memory
+   layer's `shared` and its dword reader), which index the RAM by the guest's address.
 4. Compaction in the background, a batch of frames per shootdown, never pinned frames or stacks.
 5. Introduce the frame table for the entire wide window here, including its lower 4 GiB.
    64-bit: past 4 GiB the table holds physical frame numbers with tags; the next frame follows when

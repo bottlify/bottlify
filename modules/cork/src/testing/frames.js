@@ -37,9 +37,8 @@ export function placeFrames(memory, layout){
 }
 
 /**
- * Puts `layout`'s RAM frames in an order made from `seed`, every frame
- * elsewhere than its address but where the layout's RAM does not lie apart
- * from its tables (`ramBase` 0). Each of `runs` - address ranges, as a
+ * Puts `layout`'s RAM frames in an order made from `seed`; where the RAM does
+ * not lie apart from the state (`ramBase` 0) the first frame stays. Each of `runs` - address ranges, as a
  * reservation is - stays one run of frames, as the table's contract asks
  * (`roadmap/mmu.md`); the last page of a frame whose next one lies elsewhere
  * gets `PageFlag.SEAM`, as whoever writes the table sets it.
@@ -51,14 +50,17 @@ export function placeFrames(memory, layout){
 export function scrambleFrames(memory, layout, seed, runs = []){
     const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
     const count = Math.floor(layout.ramSize / FRAME);
-    if (layout.ramBase !== PAGE || count < 2)
+    if (count < 2)
     {
         return;
     }
+    // Where the RAM does not lie apart from the state (`ramBase` 0, a host's), the
+    // first frame holds the state and the engine's low pages: it stays where it is.
+    const pinned = layout.ramBase === PAGE ? 0 : 1;
     // The units moved: a run's frames together, any other frame alone.
     /** @type {number[][]} */
     const units = [];
-    for (let frame = 0; frame < count;)
+    for (let frame = pinned; frame < count;)
     {
         const run = runs.find(([from, to])=>from >>> Tables.MMU_SHIFT <= frame
             && frame < Math.ceil(to / FRAME));
@@ -73,7 +75,7 @@ export function scrambleFrames(memory, layout, seed, runs = []){
         const k = state % (n + 1);
         [units[n], units[k]] = [units[k], units[n]];
     }
-    let to = 0;
+    let to = pinned;
     for (const unit of units)
     {
         for (const from of unit)

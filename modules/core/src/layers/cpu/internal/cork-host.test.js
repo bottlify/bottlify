@@ -19,6 +19,8 @@ import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { testAccount } from '../testing.fixture.js';
+import { readPlaced, placeFrames, scrambleFrames }
+    from '../../../../../cork/src/testing/frames.js';
 
 const MEMORY = 4 << 20;
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
@@ -1333,4 +1335,31 @@ test('a browser that reserves less than the RAM needs gives the largest power of
     {
         WebAssembly.Memory = Real;
     }
+});
+
+test('the host reads and writes guest memory where the frame table puts it, across a frame', ()=>{
+    const cpu = host();
+    const memory = cpu.wasmMemory();
+    const layout = cpu.stateLayout();
+    scrambleFrames(memory, layout, 4242);
+    const place = placeFrames(memory, layout);
+    const bytes = ()=>new Uint8Array(memory.buffer);
+    // Across the end of the frame at 0x20000, whose next frame the order put elsewhere.
+    const at = 0x2fffa;
+    const data = Uint8Array.from({ length: 12 }, (_, i)=>0x41 + i);
+    cpu.writePhysical(at, data);
+    assert.deepEqual([...readPlaced(bytes(), layout.ramBase, place, at, 12)], [...data]);
+    assert.deepEqual([...cpu.readPhysical(at, 12)], [...data]);
+    assert.equal(cpu.readU32(0x2fffe), 0x48474645);
+    assert.equal(cpu.readByte(0x30001), 0x48);
+    cpu.fillData(0x3fff0, 0x5a, 0x20);
+    assert.deepEqual([...readPlaced(bytes(), layout.ramBase, place, 0x3fff0, 0x20)],
+        Array(0x20).fill(0x5a));
+    cpu.writeU32Data(0x50000, 0x12345678);
+    assert.deepEqual([...readPlaced(bytes(), layout.ramBase, place, 0x50000, 4)],
+        [0x78, 0x56, 0x34, 0x12]);
+    /** @type {number[]} */
+    const words = [];
+    cpu.readU32sInto(0x2fff8, 4, words, 0);
+    assert.equal(words[2] >>> 0, 0x4a494847);
 });
