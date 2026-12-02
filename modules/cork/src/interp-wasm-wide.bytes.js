@@ -8,7 +8,7 @@
 // changing the source, never edit this file.
 
 /** The SHA-256 of the interp-wasm.c this module was built from. */
-export const SOURCE_SHA256 = '32b06f8c4dd5f4885f6c1d3be12a3c6f6f007a7af6fa4a16be0bc5549c49ff14';
+export const SOURCE_SHA256 = 'ed7edf288b3b29cce282105e05ff4118d2d93fca437a115819e66411fbc8c160';
 
 /** The compiler that built it. */
 export const COMPILER = 'Debian clang version 19.1.7 (3+b1)';

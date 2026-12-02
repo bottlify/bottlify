@@ -85,10 +85,10 @@ export function placeOf(memory, frames, base, address, length){
         return address - base;
     }
     const table = new Int32Array(memory.buffer, frames, 0x10000);
-    const delta = table[address >>> 16] & ~1;
+    const delta = table[address >>> 16] & ~3;
     for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
     {
-        if ((table[frame] & ~1) !== delta)
+        if ((table[frame] & ~3) !== delta)
         {
             return -1;
         }

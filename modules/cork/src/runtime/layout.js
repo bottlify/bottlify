@@ -92,6 +92,10 @@ export const Tables = Object.freeze({
     MMU_SIZE: 1 << 18,
     MMU_SHIFT: 16,
     MMU_CHECK: 1,
+    /** The next frame does not follow this one in the RAM: an access across its end looks. */
+    MMU_SEAM: 2,
+    /** The entry's own bits: a delta is the entry less them. */
+    MMU_BITS: 3,
     NULL_FRAME,
     HASH,
     /**
@@ -708,6 +712,25 @@ export function mapFramesThrough(memory, layout, from, to){
         const address = frame * 0x10000;
         table[frame] = (wrappedAddress(address, layout.ramSize) - address) >>> 0;
     }
+    markSeams(table, (from >>> 16) - 1, (to - 1) >>> 16);
+}
+
+/**
+ * Each frame of `[first, last]` marked SEAM where the next frame does not follow
+ * it in the RAM: its delta differs, or it is not mapped (`Tables.MMU_SEAM`). Who
+ * writes an entry marks the seams about it, in the entry itself.
+ *
+ * @param {Uint32Array} table @param {number} first @param {number} last
+ */
+export function markSeams(table, first, last){
+    for (let frame = Math.max(0, first); frame <= Math.min(last, table.length - 2); frame++)
+    {
+        const next = table[frame + 1];
+        const apart = (next & Tables.MMU_CHECK) !== 0
+            || (next & ~Tables.MMU_BITS) !== (table[frame] & ~Tables.MMU_BITS);
+        table[frame] = (apart ? table[frame] | Tables.MMU_SEAM
+            : table[frame] & ~Tables.MMU_SEAM) >>> 0;
+    }
 }
 
 /**
@@ -743,6 +766,8 @@ export function closeFramesPastRam(memory, layout){
             table[frame] = (nullFrame - frame * 0x10000 | Tables.MMU_CHECK) >>> 0;
         }
     }
+    // The RAM's last frame is followed by none of the RAM.
+    markSeams(table, first - 1, first - 1);
     // Their pages closed: a store there faults, not into the null frame.
     const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), 1 << 20);
     for (let page = first * 16; page < flags.length; page++)
@@ -767,7 +792,7 @@ export function frameDelta(memory, layout, address){
     const at = mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4;
     const view = memory instanceof DataView ? memory
         : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
-    return at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
+    return at + 4 <= view.byteLength ? (view.getUint32(at, true) & ~Tables.MMU_BITS) >>> 0 : 0;
 }
 
 /**

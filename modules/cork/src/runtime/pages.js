@@ -16,7 +16,7 @@
  * Windows process has it closed): the runtime marks nothing there itself.
  */
 
-import { Tables, codeRangesAt, frameDelta, pageFlagsAt } from './layout.js';
+import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './layout.js';
 
 /**
  * Page flag bits. CLOSED marks a page holding a block with no entry inside a
@@ -34,10 +34,6 @@ import { Tables, codeRangesAt, frameDelta, pageFlagsAt } from './layout.js';
  * the page again in another (`takeWritten`). A watched page is in one state or
  * the other, never both and never neither, whoever wins a race.
  *
- * SEAM marks the last page of a 64 KiB frame whose next frame does not follow
- * it in the RAM (`roadmap/mmu.md`): whoever writes the frame table sets it, and
- * an access across it, found by the flags' test, goes to the interpreter.
- *
  * INACCESSIBLE, HAS_CODE and WATCH are the low three bits: what a store tests
  * its page for is then a mask an arm64 `tst` holds in the instruction
  * (`checkAccess`), where with WATCH a bit higher the mask was built in a
@@ -45,7 +41,7 @@ import { Tables, codeRangesAt, frameDelta, pageFlagsAt } from './layout.js';
  */
 export const PageFlag = Object.freeze({
     INACCESSIBLE: 1, HAS_CODE: 2, WATCH: 4, CLOSED: 8, NO_EXECUTE: 16, VOLATILE: 32,
-    WRITTEN: 64, SEAM: 128,
+    WRITTEN: 64,
 });
 
 /**
@@ -86,7 +82,11 @@ export function readableFrameOffset(memory, layout, address, size){
     {
         return address;
     }
-    const entry = frameDelta(memory, layout, address);
+    const view = memory instanceof DataView ? memory
+        : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
+    // A memory short of the table (a module's own copy of pages) is its own place.
+    const at = mmuAt(layout) + (address >>> 16) * 4;
+    const entry = at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
     if ((entry & Tables.MMU_CHECK) !== 0)
     {
         const flags = pageFlagsAt(layout);
@@ -100,7 +100,7 @@ export function readableFrameOffset(memory, layout, address, size){
             }
         }
     }
-    return (address + (entry & ~Tables.MMU_CHECK)) >>> 0;
+    return (address + (entry & ~Tables.MMU_BITS)) >>> 0;
 }
 
 /** Bytes in a guest page. */

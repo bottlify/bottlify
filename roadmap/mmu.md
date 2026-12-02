@@ -20,8 +20,9 @@ and a table maps it into the RAM.
   readable, and `address + entry` is where its bytes are.
 - **Unmapped** is an entry with CHECK pointing at the null frame (one physical frame, never
   written). Every path that meets CHECK takes the slow path, which reads the 4 KiB page flags.
-- **Page flags** stay virtual and 4 KiB (protection, code, watch). `PageFlag.SEAM` marks the last
-  page of a frame whose next frame does not follow it in the RAM.
+- **Page flags** stay virtual and 4 KiB (protection, code, watch). SEAM, bit 1 of the entry
+  (`Tables.MMU_SEAM`), marks a frame whose next frame does not follow it in the RAM; whoever writes
+  an entry marks the seams about it (`markSeams`).
 - **Reads** test no page flags on the fast path; **stores** always do (`checkAccess`).
 - **A delta kept in a local** (stack, fixed address, group, loop stream, an edge's) was loaded
   without CHECK and covers a window of bytes proven readable when it was loaded. It lives until the
@@ -139,11 +140,11 @@ Cooperative, per address space; 0 instructions on an access.
    `OUTSIDE`, a short lock (Atomics) over entry, exit and closing the entry.
 2. A change closes the entry and raises the bit; each active Worker finishes its instruction, saves
    its state and **leaves the region** (its locals die), then marks itself `OUTSIDE`; the table,
-   flags and SEAM change as one; the generation moves on; the entry opens.
+   flags and seams change as one; the generation moves on; the entry opens.
 3. A Worker that blocks in a helper is `OUTSIDE` only once it holds no physical address. A host
    loan (a buffer lent in place) is a holder too: it is pinned and waited for.
 4. **A commit that only adds access** goes without a barrier: writers serialised, the frame's data
-   and flags written, a conservative SEAM kept on the neighbour until the next barrier, the table
+   and flags written, a conservative SEAM kept in the neighbour's entry until the next barrier, the table
    entry last; the slow path reads entry and flags as one consistent snapshot. Replacing a frame,
    narrowing rights, freeing, moving and paging out go through the barrier.
 5. **Tests**, deterministic (a test hook stops a Worker at a point):
@@ -190,7 +191,7 @@ table folded into the frame table (step 6.5). In order:
    Done with 1 (2026-12-03), but for a growing memory, whose RAM and system page move as it grows:
    a read past the RAM faults; the system page (`readThrough`) is mapped where the host keeps it
    (`mapFramesThrough`); the read folding (`wrappedFirst`, `boundedRead`) is gone with its gates.
-3. **First: SEAM moves into the table entry, bit 1** ("the next frame does not follow this one in
+3. **Done: SEAM moves into the table entry, bit 1** ("the next frame does not follow this one in
    the RAM"). As a page flag (`PageFlag.SEAM`, 128) it is the host's `PAGE_HELD` bit, and a seam
    would read as a held page (cleared, or waited on for ever) once the table is written for real.
    In the entry it is written with the delta in one store. Then: a single read tests the entry
@@ -200,7 +201,7 @@ table folded into the frame table (step 6.5). In order:
    host mask `~3`, `scrambleFrames` writes the bit, `PageFlag.SEAM` goes.
 4. A 32-bit process (and a 64-bit one's low 4 GiB) is given a far space from the RAM's direct
    part up (`farSpace`): `mapFar` writes the frame's entry - an arena frame, or the null frame
-   with CHECK when taken back - and its SEAM flags (step 5's publication order).
+   with CHECK when taken back - and the seams about it (step 5's publication order).
 5. `far-space.js` places reservations there and commits their chunks as it does past 4 GiB;
    the kernel's stack runs (B13) are given contiguous frames.
 

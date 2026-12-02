@@ -10,8 +10,7 @@
  * the RAM's frames in a seeded order (`scrambleFrames`, `emit/frames.itest.js`).
  */
 
-import { PAGE, Tables, mmuAt, pageFlagsAt } from '../runtime/layout.js';
-import { PageFlag } from '../runtime/pages.js';
+import { PAGE, Tables, markSeams, mmuAt } from '../runtime/layout.js';
 
 const FRAME = 1 << Tables.MMU_SHIFT;
 
@@ -32,7 +31,7 @@ export function placeFrames(memory, layout){
             view = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
         }
         const entry = view[address >>> Tables.MMU_SHIFT];
-        return (address + (entry & ~Tables.MMU_CHECK)) >>> 0;
+        return (address + (entry & ~Tables.MMU_BITS)) >>> 0;
     };
 }
 
@@ -40,8 +39,8 @@ export function placeFrames(memory, layout){
  * Puts `layout`'s RAM frames in an order made from `seed`; where the RAM does
  * not lie apart from the state (`ramBase` 0) the first frame stays. Each of
  * `runs` - address ranges, a thread's stack (decisions B13) - stays one run of
- * frames; the last page of a frame whose next one lies elsewhere gets
- * `PageFlag.SEAM`, as whoever writes the table sets it (`roadmap/mmu.md`).
+ * frames; a frame whose next one lies elsewhere gets SEAM in its entry, as
+ * whoever writes the table sets it (`markSeams`, `roadmap/mmu.md`).
  *
  * @param {WebAssembly.Memory} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
@@ -83,15 +82,7 @@ export function scrambleFrames(memory, layout, seed, runs = []){
             table[from] = (to++ - from) * FRAME;
         }
     }
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout));
-    const pages = FRAME / 4096;
-    for (let frame = 0; frame + 1 < count; frame++)
-    {
-        if (table[frame + 1] !== table[frame])
-        {
-            flags[(frame + 1) * pages - 1] |= PageFlag.SEAM;
-        }
-    }
+    markSeams(table, 0, count - 1);
 }
 
 /**

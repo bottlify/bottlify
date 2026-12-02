@@ -896,7 +896,7 @@ export function createCorkHost(config){
     const mmuWord = layout.ramMemory === undefined && typeof engine.mmuAt === 'function'
         ? engine.mmuAt(layout) >>> 2 : -1;
     /** @param {number} address */
-    const entryOf = address=>ramWords[mmuWord + (address >>> 16)] & ~1;
+    const entryOf = address=>ramWords[mmuWord + (address >>> 16)] & ~3;
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
     /**

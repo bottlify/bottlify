@@ -28,8 +28,8 @@ import { createTestMachine } from '../testing/machine.js';
 import { FIXED_FRAME_MISS, STACK_FRAME_MISS, stackWindow } from './memory.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
-import { Tables, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize, writeStackBounds }
-    from '../runtime/layout.js';
+import { Tables, markSeams, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize,
+    writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { createMachine } from '../machine.js';
 import { scrambleFrames } from '../testing/frames.js';
@@ -278,6 +278,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             view.setUint32(mmuAt(layout) + frame * 4, Tables.MMU_CHECK, true);
         }
+        // Their seams, as whoever writes the table marks them.
+        markSeams(new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4), 2, 4);
         view.setUint32(layout.eip, pc, true);
         const result = translatedRead(memory, layout, bits, pc)();
         assert.equal(result & 0xff, Exit.UNTRANSLATED);

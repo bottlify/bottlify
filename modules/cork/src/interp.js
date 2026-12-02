@@ -458,7 +458,7 @@ export class BlockMemory {
      * @param {number} address
      */
     place(address){
-        return (address + (this.frames[address >>> Tables.MMU_SHIFT] & ~Tables.MMU_CHECK)) >>> 0;
+        return (address + (this.frames[address >>> Tables.MMU_SHIFT] & ~Tables.MMU_BITS)) >>> 0;
     }
 
     /**

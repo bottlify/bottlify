@@ -920,7 +920,7 @@ function emptyReturn(context, b, slotAt, code){
     intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 })
         // Both pages were checked above, including the readable page of a mixed frame.
         .localGet(esp).localGet(esp).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: mmuAt(layout) }).i32const(~Tables.MMU_CHECK).op(I32.and).op(I32.add)
+        .load('i32', { offset: mmuAt(layout) }).i32const(~Tables.MMU_BITS).op(I32.and).op(I32.add)
         .load('i32', { offset: layout.ramBase }).op(I32.eq);
     b.if(EMPTY);
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
@@ -1755,7 +1755,7 @@ export class RegionEmitter {
      * table (`frames`), or the value a store holds meanwhile.
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
-     *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'frameEntry'} use
+     *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'frameEntry' | 'fixedBits'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;
@@ -1815,7 +1815,7 @@ export class RegionEmitter {
         }
         b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
             .load('i32', { offset: /** @type {any} */ (this.frames).at })
-            .localSet(this.stackDelta());
+            .i32const(~Tables.MMU_BITS).op(I32.and).localSet(this.stackDelta());
     }
 
     /**
@@ -2614,21 +2614,29 @@ export class RegionEmitter {
             }
             if (kind === 'fixedCheck')
             {
-                b.i32const(0);
-                for (const local of this.fixedFrames.values())
+                // Their entries' CHECK, kept when they were loaded (`frames`).
+                if (this.fixedFrames.size > 0)
                 {
-                    b.localGet(local).op(I32.or);
+                    b.localGet(this.lazyLocal(ValType.i32, 'fixedBits'));
                 }
-                b.i32const(Tables.MMU_CHECK).op(I32.and);
+                else
+                {
+                    b.i32const(0);
+                }
                 piece(at, start);
                 continue;
             }
             if (kind === 'frames')
             {
+                // Each delta without the entry's bits, their CHECK gathered for `fixedCheck`.
+                const bits = this.lazyLocal(ValType.i32, 'fixedBits');
+                b.i32const(0).localSet(bits);
                 for (const [frame, local] of this.fixedFrames)
                 {
                     b.i32const(frame * 4).load('i32', { offset: /** @type {any} */ (this.frames).at })
-                        .localSet(local);
+                        .localTee(local).i32const(Tables.MMU_CHECK).op(I32.and)
+                        .localGet(bits).op(I32.or).localSet(bits);
+                    b.localGet(local).i32const(~Tables.MMU_BITS).op(I32.and).localSet(local);
                 }
                 piece(at, start);
                 continue;

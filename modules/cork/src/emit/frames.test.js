@@ -127,7 +127,9 @@ test('a fresh table maps the RAM to itself, each frame past it to the null frame
     {
         const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), Tables.MMU_SIZE / 4);
         const ramFrames = (16 << 20) / 0x10000;
-        assert.ok(table.subarray(0, ramFrames).every(entry=>entry === 0), 'the RAM: the identity');
+        assert.ok(table.subarray(0, ramFrames - 1).every(entry=>entry === 0),
+            'the RAM: the identity');
+        assert.equal(table[ramFrames - 1], Tables.MMU_SEAM, 'its last frame: none of the RAM next');
         const nullFrame = nullFrameOf(m.layout);
         assert.equal(nullFrame % 0x10000, 0, 'the null frame on a frame');
         assert.ok(nullFrame + 0x10000 + m.layout.ramBase <= m.layout.tables + tablesSize(m.layout),

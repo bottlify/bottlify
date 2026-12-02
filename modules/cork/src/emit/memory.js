@@ -295,49 +295,15 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
             // (`closeFramesPastRam`): nothing to wrap. A growing memory still wraps.
             wrapIntoRam(b, e.layout);
         }
-        if (e.frames !== null && size > 1 && e.frames.armed < 0)
-        {
-            // Untested as it is, a read past its frame's end is still looked at (one of a
-            // group, by the group's window: `emitGroupChecks`).
-            b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size)
-                .op(I32.gtU);
-            e.openGuard('acrossFrames', EMPTY);
-            seamExit(e, size, counted);
-            e.close();
-        }
         if (e.frames !== null && e.frames.armed < 0)
         {
-            // The frame's entry, loaded once: CHECK (`roadmap/mmu.md`) sends the read to its
-            // pages' flags, a closed one faults, an open one adds the entry without the bit.
-            const entry = e.lazyLocal(ValType.i32, 'frameEntry');
-            b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-                .load('i32', { offset: e.frames.at }).localTee(entry)
-                .i32const(Tables.MMU_CHECK).op(I32.and);
-            e.openGuard('checkedFrame', EMPTY);
-            pageIndex(e);
-            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
-            if (size > 1)
-            {
-                pageIndex(e, size - 1);
-                loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or);
-            }
-            b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
-            e.openGuard('closedFramePage', EMPTY);
-            faultHere(e, counted);
-            e.close();
-            b.localGet(entry).i32const(~Tables.MMU_CHECK).op(I32.and).localSet(entry);
-            e.close();
-            e.frames.armed = entry;
+            takeFrameEntry(e, size, counted, true);
         }
         return;
     }
     const table = pageFlagsAt(e.layout);
     const noting = store && size <= 16;
-    // An access past its frame's end (`roadmap/mmu.md`): the page before a seam
-    // carries SEAM, so the flags' test finds it, and out of line one into a frame
-    // elsewhere in the RAM goes to the interpreter, a byte at a time.
-    const seams = e.frames !== null && size > 1 && e.frames.armed < 0;
-    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0) | (seams ? PageFlag.SEAM : 0);
+    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0);
     pageIndex(e);
     loadFlags(e, table, size > 1 ? 'i32_16u' : 'i32_8u')
         .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 : bits).op(I32.and);
@@ -347,11 +313,6 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
         b.op(I32.or);
     }
     e.openGuard('flagged', EMPTY);
-    if (seams && window)
-    {
-        // Before the window's far translation moves the address.
-        seamExit(e, size, counted);
-    }
     if (window)
     {
         beyond(e);
@@ -380,11 +341,6 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
     e.openGuard('inaccessible', EMPTY);
     faultHere(e, counted);
     e.close();
-    if (seams && !window)
-    {
-        // A closed page is the fault it is; past that, a seam goes to the interpreter.
-        seamExit(e, size, counted);
-    }
     if (noting)
     {
         b.localGet(Local.pflags).i32const(STORE_FLAGS).op(I32.and);
@@ -394,6 +350,57 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
         noted.set(e, e.current);
     }
     e.close();
+    if (e.frames !== null && e.frames.armed < 0)
+    {
+        // The pages' flags passed: the frame's entry, its seam looked at (`takeFrameEntry`).
+        takeFrameEntry(e, size, counted, false);
+    }
+}
+
+/**
+ * The frame's entry for an access of `size` bytes at `addr`, loaded once and
+ * armed for it (`roadmap/mmu.md`): where its bits are down, the delta itself.
+ * CHECK sends a read (`testPages`) to its pages' flags - a closed one faults;
+ * SEAM sends an access across the frame's end to the interpreter where the next
+ * frame lies elsewhere (`seamExit`); either way the delta is the entry less them.
+ *
+ * @param {E} e @param {number} size @param {boolean} counted @param {boolean} testPages
+ */
+function takeFrameEntry(e, size, counted, testPages){
+    const { b } = e;
+    const frames = /** @type {NonNullable<E['frames']>} */ (e.frames);
+    const entry = e.lazyLocal(ValType.i32, 'frameEntry');
+    b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        .load('i32', { offset: frames.at }).localTee(entry)
+        .i32const(Tables.MMU_BITS).op(I32.and);
+    e.openGuard('frameBits', EMPTY);
+    if (testPages)
+    {
+        b.localGet(entry).i32const(Tables.MMU_CHECK).op(I32.and);
+        e.openGuard('checkedFrame', EMPTY);
+        pageIndex(e);
+        loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
+        if (size > 1)
+        {
+            pageIndex(e, size - 1);
+            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or);
+        }
+        b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+        e.openGuard('closedFramePage', EMPTY);
+        faultHere(e, counted);
+        e.close();
+        e.close();
+    }
+    if (size > 1)
+    {
+        b.localGet(entry).i32const(Tables.MMU_SEAM).op(I32.and);
+        e.openGuard('seamFrame', EMPTY);
+        seamExit(e, size, counted);
+        e.close();
+    }
+    b.localGet(entry).i32const(~Tables.MMU_BITS).op(I32.and).localSet(entry);
+    e.close();
+    frames.armed = entry;
 }
 
 /**
@@ -2266,8 +2273,7 @@ export function emitGroupChecks(e, checks, at = -1){
         {
             const delta = e.frameDelta(group.origin ?? group);
             const first = found.has(delta) ? e.lazyLocal(ValType.i32, 'runDelta') : delta;
-            // A group tested by the flags after this finds a seam by its SEAM.
-            checkedWindow(e, group.width, first, group.framesOnly !== true);
+            checkedWindow(e, group.width, first);
             if (first !== delta)
             {
                 b.localGet(first).localGet(delta).op(I32.ne).op(I32.or);
@@ -2285,8 +2291,7 @@ export function emitGroupChecks(e, checks, at = -1){
         // for a group that stores. Only when a flag is up are the window's own
         // pages and the stores' granules looked at.
         const stores = group.list.some(access=>access.store);
-        const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0)
-            | (e.frames !== null ? PageFlag.SEAM : 0);
+        const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
         pageIndex(e);
         loadFlags(e, table, 'i32_16u').i32const(bits * 0x01010101).op(I32.and);
         if (e.width.bits === 64)
@@ -2300,12 +2305,6 @@ export function emitGroupChecks(e, checks, at = -1){
         {
             b.localGet(Local.t64).op(I64.wrap);
             leaveIf('beyond');
-        }
-        if (e.frames !== null)
-        {
-            // A SEAM may be what is up: across it the window's last frame is another's.
-            lastFrameDiffers(e, group.width, e.frameDelta(group.origin ?? group));
-            leaveIf('frames');
         }
         const [first = [1, 0], ...more] = storeSpans(group.list, group.lo);
         b.localGet(Local.addr).widenGuest().i32const(group.width - 1).i32const(first[0])
@@ -2800,36 +2799,24 @@ function framesApart(e, width){
 }
 
 /**
- * Leaves true where `width` bytes from `addr` may not take the first frame's
- * entry (into `first`): it has CHECK, or the last byte's entry differs. Where
- * the flags' test that follows carries SEAM (`seamFlagged`) the last byte's
- * entry is its: a frame whose next one has another entry has SEAM on its last
- * page. A physical span never wraps: the tables lie past the RAM.
+ * Pushes whether `width` bytes from `addr` may not take the first frame's entry,
+ * which goes into `first` without its bits: it has CHECK, or SEAM and the bytes
+ * run past the frame's end (`Tables.MMU_SEAM`).
  *
- * @param {E} e @param {number} width @param {number} first @param {boolean} [seamFlagged]
+ * @param {E} e @param {number} width @param {number} first
  */
-function checkedWindow(e, width, first, seamFlagged = false){
+function checkedWindow(e, width, first){
     const { b } = e;
     b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
         .load('i32', { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at })
         .localTee(first).i32const(Tables.MMU_CHECK).op(I32.and);
-    if (width > 1 && !seamFlagged)
+    if (width > 1)
     {
-        lastFrameDiffers(e, width, first);
-        b.op(I32.or);
+        b.localGet(first).i32const(1).op(I32.shrU).i32const(1).op(I32.and);
+        b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - width)
+            .op(I32.gtU).op(I32.and).op(I32.or);
     }
-}
-
-/**
- * Pushes whether the entry of the frame `width - 1` bytes past `addr` is not `first`.
- *
- * @param {E} e @param {number} width @param {number} first
- */
-function lastFrameDiffers(e, width, first){
-    e.b.localGet(Local.addr).i32const(width - 1).op(I32.add)
-        .i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at })
-        .localGet(first).op(I32.ne);
+    b.localGet(first).i32const(~Tables.MMU_BITS).op(I32.and).localSet(first);
 }
 
 /**
@@ -3207,7 +3194,8 @@ export function addUndoHelper(m, layout){
             body.i32const(at).op(I32.add);
         }
         body.localTee(1).localGet(1).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-            .load('i32', { offset: mmuAt(layout) }).op(I32.add);
+            .load('i32', { offset: mmuAt(layout) }).i32const(~Tables.MMU_BITS).op(I32.and)
+            .op(I32.add);
     };
     body.localGet(2);
     placed(0);

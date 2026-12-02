@@ -126,7 +126,9 @@ reads, which do not test their page, are not made to test from then on.
   jump target) run on the JS interpreter, the rest on the wasm interpreter.
 - **Memory and self-modifying code.** Every access goes through the frame table
   ([`roadmap/mmu.md`](../../roadmap/mmu.md)), a 64 KiB frame of the address space to where it lies
-  in the RAM; a frame nothing is mapped to has its CHECK bit up, so a read there faults. Outside
+  in the RAM; a frame nothing is mapped to has its CHECK bit up, so a read there faults, and one
+  whose next frame lies elsewhere has its SEAM bit up, so an access across its end goes to the
+  interpreter. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
