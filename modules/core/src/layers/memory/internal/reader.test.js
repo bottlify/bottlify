@@ -141,3 +141,39 @@ test('a machine that lends no RAM is read through its own calls, checked the sam
     assert.deepEqual(m.machineCalls, ['readU32sInto 1010 2', 'readU32 1010']);
     assert.throws(()=>m.reader.readU32(0x1800), /0x1800/);
 });
+
+test('a read in place goes where the frame table puts it, across a frame by the machine', ()=>{
+    const regions = createRegionMap();
+    regions.register({ name: 'data', base: 0x10000, size: 0x20000, kind: RegionKind.THUNK_DATA,
+        access: Access.READ_WRITE });
+    // The RAM's frames 1 and 2 swapped: an address's byte lies a frame up or down.
+    const ram = new Uint8Array(0x30000);
+    /** @param {number} address */
+    const placed = address=>(address >>> 16 === 1 ? address + 0x10000
+        : address >>> 16 === 2 ? address - 0x10000 : address);
+    for (let address = 0x10000; address < 0x30000; address++)
+    {
+        ram[placed(address)] = (address * 7 ^ address >>> 16) & 0xff;
+    }
+    /** @param {number} address */
+    const word = address=>[0, 1, 2, 3].reduce((value, k)=>value
+        | (((address + k) * 7 ^ (address + k) >>> 16) & 0xff) << 8 * k, 0) >>> 0;
+    const machine = {
+        ramView: ()=>ram,
+        placed,
+        readU32: (/** @type {number} */ address)=>[0, 1, 2, 3].reduce((value, k)=>value
+            | ram[placed(address + k)] << 8 * k, 0) >>> 0,
+        readPhysical: (/** @type {number} */ address, /** @type {number} */ length)=>Uint8Array
+            .from({ length }, (_, k)=>ram[placed(address + k)]),
+    };
+    const reader = new DwordReader(regions, /** @type {any} */ (machine));
+    for (const address of [0x10010, 0x1fffc, 0x1fffe, 0x20000, 0x2fff8])
+    {
+        assert.equal(reader.readU32(address), word(address), `0x${address.toString(16)}`);
+    }
+    /** @type {number[]} */
+    const into = [];
+    reader.readU32sInto(0x1fff8, 4, into, 0);
+    assert.deepEqual(into.map(value=>value >>> 0),
+        [0x1fff8, 0x1fffc, 0x20000, 0x20004].map(word));
+});

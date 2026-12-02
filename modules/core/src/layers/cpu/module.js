@@ -1243,6 +1243,8 @@ export function createCpuModule(){
                  * @returns {Uint8Array | null}
                  */
                 ramView: ()=>started().ramView?.() ?? null,
+                /** @param {number} address */
+                placed: address=>started().placed?.(address) ?? address,
                 /**
                  * Grows the guest's memory to hold `end` bytes of RAM where it grows
                  * as the guest is given more; answers the RAM it holds, which is the

@@ -42,6 +42,9 @@ import { wholeAddress } from '../../../system/address.js';
  *     a build whose memory has no such path.
  * @property {() => Uint8Array | null} [ramView]
  *     The RAM in place, byte 0 at address 0; stale once empty or detached.
+ * @property {(address: number) => number} [placed]
+ *     Where a guest address's byte lies in `ramView` (the frame table's place);
+ *     a span lies there whole only within one 64 KiB frame.
  * @property {(address: number, bytes: Uint8Array) => void} writePhysical
  * @property {(address: number, length: number) => void} [markWritten]
  * @property {(address: number, length: number) => void} [wrote]  bytes already in the

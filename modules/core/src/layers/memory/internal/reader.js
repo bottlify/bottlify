@@ -28,6 +28,7 @@
 /**
  * @typedef {Object} ReaderMachine
  * @property {() => Uint8Array | null} [ramView]
+ * @property {(address: number) => number} [placed]  where an address lies in `ramView`
  *     The guest's RAM, byte 0 at address 0: empty or detached once the
  *     machine's memory has moved, and asked for again.
  * @property {(address: number) => number} readU32
@@ -36,6 +37,14 @@
 
 /** How many validated spans a reader keeps: a call's stack, its thread's block, its data. */
 const SPANS = 4;
+/**
+ * Whether `length` bytes from `address` run past a 64 KiB frame's end: in place
+ * they may lie apart (`roadmap/mmu.md`), so the machine reads them.
+ *
+ * @param {number} address @param {number} length
+ */
+const acrossFrames = (address, length)=>(address & 0xffff) + length > 0x10000;
+
 /** The first address `>>> 2` cannot name: past it a dword goes by the view. */
 const LOW = 2 ** 32;
 
@@ -52,6 +61,9 @@ export class DwordReader {
         /** @type {Int32Array} */
         this.words = new Int32Array(0);
         this.lends = typeof machine.ramView === 'function';
+        /** Where an address lies in the lent RAM (`placed`); itself where the machine names none. */
+        this.place = typeof machine.placed === 'function'
+            ? /** @type {(address: number) => number} */ (machine.placed) : (/** @type {number} */ a)=>a;
         // The last spans a read validated, as [from, to) pairs, and the
         // table's version they were validated at: a host call reads its
         // stack, its thread's block and the data its arguments point at, and
@@ -168,9 +180,10 @@ export class DwordReader {
     readU32sInto(address, count, into, at){
         const data = this.data;
         const span = data === null ? -1 : this.spanOf(address, address + count * 4, this.manyAt);
-        if (data !== null && span >= 0)
+        if (data !== null && span >= 0 && !acrossFrames(address, count * 4))
         {
             this.manyAt = span;
+            address = this.place(address);
             const words = this.words;
             // `>>> 2` names the dword of an address below 4 GiB only: a wide
             // window's address past it goes by the view, which takes it whole.
@@ -209,14 +222,15 @@ export class DwordReader {
      */
     readSlowly(address, count, into, at){
         this.check(address, count * 4);
-        const data = this.ram();
+        const data = acrossFrames(address, count * 4) ? null : this.ram();
         if (data !== null)
         {
+            const placed = this.place(address);
             try
             {
                 for (let word = 0; word < count; word++)
                 {
-                    into[at + word] = data.getInt32(address + word * 4, true);
+                    into[at + word] = data.getInt32(placed + word * 4, true);
                 }
                 return;
             }
@@ -239,11 +253,13 @@ export class DwordReader {
     /** @param {number} address */
     readU32(address){
         const data = this.data;
-        const span = data === null ? -1 : this.spanOf(address, address + 4, this.oneAt);
+        const span = data === null || acrossFrames(address, 4) ? -1
+            : this.spanOf(address, address + 4, this.oneAt);
         if (data !== null && span >= 0)
         {
             this.oneAt = span;
-            const word = (address & 3) === 0 && address < LOW ? this.words[address >>> 2]
+            const placed = this.place(address);
+            const word = (placed & 3) === 0 && placed < LOW ? this.words[placed >>> 2]
                 : undefined;
             if (word !== undefined)
             {
@@ -251,19 +267,19 @@ export class DwordReader {
             }
             try
             {
-                return data.getUint32(address, true);
+                return data.getUint32(placed, true);
             }
             catch {
                 this.data = null;
             }
         }
         this.check(address, 4);
-        const fresh = this.ram();
+        const fresh = acrossFrames(address, 4) ? null : this.ram();
         if (fresh !== null)
         {
             try
             {
-                return fresh.getUint32(address, true);
+                return fresh.getUint32(this.place(address), true);
             }
             catch {
                 this.data = null;
@@ -279,6 +295,10 @@ export class DwordReader {
      * @param {number} address @param {1 | 2} width
      */
     readSmall(address, width){
+        if (acrossFrames(address, width))
+        {
+            return -1;
+        }
         let data = this.data;
         const span = data === null ? -1 : this.spanOf(address, address + width, this.oneAt);
         if (span >= 0)
@@ -296,7 +316,8 @@ export class DwordReader {
         }
         try
         {
-            return width === 1 ? data.getUint8(address) : data.getUint16(address, true);
+            const placed = this.place(address);
+            return width === 1 ? data.getUint8(placed) : data.getUint16(placed, true);
         }
         catch {
             // Detached: asked for again by the next read.

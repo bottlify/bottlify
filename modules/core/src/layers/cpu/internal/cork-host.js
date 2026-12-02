@@ -3177,6 +3177,13 @@ export function createCorkHost(config){
          * @param {number} address
          */
         offerHeldPage: address=>heldPageHandler?.(address >>> 0) === true,
+        /**
+         * Where a guest address's byte lies in `ramView`: its frame's place
+         * (`roadmap/mmu.md`). A span is in one place only within a frame.
+         *
+         * @param {number} at
+         */
+        placed: at=>placed(hostAt(at)),
         /** The guest's RAM in place, byte 0 at address 0, as much of it as the memory holds. */
         ramView: ()=>{
             fitRam();
