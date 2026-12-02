@@ -38,10 +38,10 @@ export function placeFrames(memory, layout){
 
 /**
  * Puts `layout`'s RAM frames in an order made from `seed`; where the RAM does
- * not lie apart from the state (`ramBase` 0) the first frame stays. Each of `runs` - address ranges, as a
- * reservation is - stays one run of frames, as the table's contract asks
- * (`roadmap/mmu.md`); the last page of a frame whose next one lies elsewhere
- * gets `PageFlag.SEAM`, as whoever writes the table sets it.
+ * not lie apart from the state (`ramBase` 0) the first frame stays. Each of
+ * `runs` - address ranges, a thread's stack (decisions B13) - stays one run of
+ * frames; the last page of a frame whose next one lies elsewhere gets
+ * `PageFlag.SEAM`, as whoever writes the table sets it (`roadmap/mmu.md`).
  *
  * @param {WebAssembly.Memory} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
