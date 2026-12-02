@@ -113,7 +113,8 @@ What step 2 does without the contract above, and must not:
    lacks it, the edge loads it (the group's check) or the consumer checks once. One local per
    carried value, the producer and the join sharing it. Start with one carried delta per region,
    for an unchanged base across a multi-block loop.
-2. **The limit check** for a pointer moved by a known step `s` across blocks: the slot holds the
+2. **The limit check** (tried 2026-12-02 as pointer slots, did not pay: `negative-results.md`)
+   for a pointer moved by a known step `s` across blocks: the slot holds the
    delta and `advance_limit = last - s` (computed without overflow; `-s` symmetric with the lower
    bound), and the old `p` is compared before the step. `refill` on a miss looks at up to 8
    neighbouring entries for the run with the same delta (no table of run ends). For a variable step:
