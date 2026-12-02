@@ -441,3 +441,41 @@ test('a swap or a worker\'s write taken as the host\'s is not written again:'
     }
     await memoryModule.dispose();
 });
+
+test('a shared word is loaded and swapped where the frame table puts it', async()=>{
+    // Frames 1 and 2 of the RAM swapped: an address's byte lies a frame up or down.
+    const ram = new Uint8Array(new SharedArrayBuffer(0x30000));
+    /** @param {number} address */
+    const placed = address=>(address >>> 16 === 1 ? address + 0x10000
+        : address >>> 16 === 2 ? address - 0x10000 : address);
+    const cpu = {
+        /** @param {number} address @param {number} length */
+        readPhysical: (address, length)=>Uint8Array.from({ length },
+            (_, i)=>ram[placed(address + i)]),
+        /** @param {number} address @param {Uint8Array} data */
+        writePhysical: (address, data)=>data.forEach((byte, i)=>{
+            ram[placed(address + i)] = byte;
+        }),
+        /** @param {number} address */
+        readU32: address=>[0, 1, 2, 3].reduce((value, i)=>value
+            | ram[placed(address + i)] << 8 * i, 0) >>> 0,
+        ramView: ()=>ram,
+        placed,
+    };
+    const memory = await open(await testLog(), cpu);
+    memory.register({ name: 'data', base: 0x10000, size: 0x20000, kind: 'thunk-data',
+        access: 'rw' });
+    for (const at of [0x10010, 0x2fff8])
+    {
+        memory.writeU32(at, 0x5a5a0000 + at);
+        assert.equal(memory.loadU32(at), (0x5a5a0000 + at) >>> 0, `0x${at.toString(16)}`);
+        assert.equal(memory.compareExchangeU32(at, 0x5a5a0000 + at, 0x1234),
+            (0x5a5a0000 + at) >>> 0);
+        assert.equal(new DataView(ram.buffer).getUint32(placed(at), true), 0x1234,
+            `0x${at.toString(16)}: swapped where it lies`);
+        assert.equal(memory.compareExchangeU64(at, 0x1234n, 0x77n), 0x1234n);
+        assert.equal(memory.readU32(at), 0x77);
+    }
+    assert.equal(memory.wordsOver(0x1fff8, 16), null, 'no view over two frames apart');
+    await memoryModule.dispose();
+});

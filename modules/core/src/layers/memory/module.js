@@ -215,6 +215,14 @@ export function createMemoryModule(){
                 }
                 return ramWords;
             };
+            /**
+             * Where an aligned word's bytes lie in the shared RAM: its frame's place
+             * (`roadmap/mmu.md`); an aligned word never crosses a frame.
+             *
+             * @param {number} address
+             */
+            const placedWord = address=>(typeof /** @type {any} */ (cpu).placed === 'function'
+                ? /** @type {any} */ (cpu).placed(address) : address);
             /** The same RAM by quadword, for the 64-bit swap. @type {BigInt64Array | null | undefined} */
             let ramQuads;
             const sharedQuads = ()=>{
@@ -542,8 +550,11 @@ export function createMemoryModule(){
                  */
                 wordsOver: (address, length)=>{
                     const shared = live() ? sharedWords() : null;
-                    const at = wholeAddress(address);
-                    if (shared === null || (at & 3) !== 0 || at + length > shared.byteLength)
+                    const whole = wholeAddress(address);
+                    // Where the words lie (`placed`): in one place only within a frame.
+                    const at = placedWord(whole);
+                    if (shared === null || (at & 3) !== 0 || at + length > shared.byteLength
+                        || (whole & 0xffff) + length > 0x10000 && length > 0)
                     {
                         return null;
                     }
@@ -566,9 +577,10 @@ export function createMemoryModule(){
                         return 0;
                     }
                     const shared = sharedWords();
-                    if (shared !== null && (address & 3) === 0 && within(shared, address, 4))
+                    const at = placedWord(wholeAddress(address));
+                    if (shared !== null && (address & 3) === 0 && within(shared, at, 4))
                     {
-                        return Atomics.load(shared, wholeAddress(address) / 4) >>> 0;
+                        return Atomics.load(shared, at / 4) >>> 0;
                     }
                     return state.accessors.readU32(address);
                 },
@@ -588,9 +600,10 @@ export function createMemoryModule(){
                         return 0;
                     }
                     const shared = sharedWords();
-                    if (shared !== null && (address & 3) === 0 && within(shared, address, 4))
+                    const at = placedWord(wholeAddress(address));
+                    if (shared !== null && (address & 3) === 0 && within(shared, at, 4))
                     {
-                        const was = Atomics.compareExchange(shared, wholeAddress(address) / 4,
+                        const was = Atomics.compareExchange(shared, at / 4,
                             expected | 0, value | 0) >>> 0;
                         if (was === expected >>> 0)
                         {
@@ -621,10 +634,11 @@ export function createMemoryModule(){
                         return 0n;
                     }
                     const shared = sharedQuads();
-                    if (shared !== null && (address & 7) === 0 && within(shared, address, 8))
+                    const at = placedWord(wholeAddress(address));
+                    if (shared !== null && (address & 7) === 0 && within(shared, at, 8))
                     {
                         const was = BigInt.asUintN(64, Atomics.compareExchange(shared,
-                            wholeAddress(address) / 8, BigInt.asIntN(64, expected),
+                            at / 8, BigInt.asIntN(64, expected),
                             BigInt.asIntN(64, value)));
                         if (was === BigInt.asUintN(64, expected))
                         {
