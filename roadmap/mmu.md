@@ -124,6 +124,13 @@ What step 2 does without the contract above, and must not:
    (`dbg/lookup-floor.mjs` is the start of such a profile; make it a tool under `tools/` with a
    catalog entry if kept).
 
+**Closed** (2026-12-02) at geomean 1.672. What looks the table up now is an access by index
+(`a[i]`, `table[x]`) or through a pointer that changes every step (a bytecode's pc, a vtable):
+pointer slots, the limit check across blocks, paid nothing there and cost the regions whose
+register held a count first (`negative-results.md`); edge deltas would serve an unchanged base
+without an index, which the region's groups already cover. Reopen with a profile of a title's
+frame that says otherwise.
+
 ### 5. core: the shootdown
 
 Cooperative, per address space; 0 instructions on an access.
