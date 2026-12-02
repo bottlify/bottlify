@@ -3674,7 +3674,7 @@ export function createDirect3D9Seam(
                 ringBytes,
                 allocate,
                 guest: memory.guest,
-                shared: memory.sharedMemory,
+                shared: memory.sharedMemory, placedRun: memory.placedRun,
                 device: held.device,
                 divergence,
                 phases,

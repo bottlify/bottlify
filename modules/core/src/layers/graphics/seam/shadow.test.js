@@ -1408,3 +1408,38 @@ test('a ring started over where the memory fills is zeroed by the fill, no buffe
     assert.deepEqual(fills, [[ring, 0, head], [ring, 0, head], [ring, 0, head]]);
     assert.equal(ringWrites, 0, 'no bytes written into the ring');
 });
+
+test('a take reads the block and the ring where the frame table puts them in the shared RAM', ()=>{
+    // Their addresses' frame lies a frame up in the RAM (`placedRun`).
+    const memory = new Uint8Array(new SharedArrayBuffer(0x30000));
+    const words = new DataView(memory.buffer);
+    const block = 0x1000;
+    const ring = 0x2000;
+    const up = 0x10000;
+    /** @type {number[]} */
+    const slots = [];
+    const reader = createCommandReader({
+        block, ring,
+        shared: ()=>memory,
+        placedRun: address=>address + up,
+        guest: portOver(memory),
+        take: records=>{
+            const taken = new Uint32Array(records.buffer, records.byteOffset,
+                records.byteLength >>> 2);
+            for (let i = 0; i < taken.length; i += 2)
+            {
+                slots.push(taken[i]);
+            }
+            return taken.length / 2;
+        },
+        refuse: detail=>assert.fail(detail),
+    });
+    for (let n = 0; n < 4; n++)
+    {
+        words.setUint32(up + ring + n * 8 + COMMAND.SLOT, 7 + n, true);
+        words.setUint32(up + ring + n * 8 + COMMAND.BYTES, 8, true);
+    }
+    words.setUint32(up + block + SHADOW.COMMAND_HEAD, 32, true);
+    reader.take();
+    assert.deepEqual(slots, [7, 8, 9, 10], 'the records where they lie');
+});

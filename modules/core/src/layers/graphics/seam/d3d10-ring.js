@@ -51,6 +51,8 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 /**
  * @typedef {Object} RingMemory
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => number} [placedRun]  where a span
+ *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0 at
  *     address 0: the ring read where it lies
  */
@@ -113,7 +115,7 @@ export function createDeviceRing(deps){
         ring,
         bytes: ringBytes,
         guest: guest,
-        shared: memory.sharedMemory,
+        shared: memory.sharedMemory, placedRun: memory.placedRun,
         take: records=>{
             noteUnmaps(records);
             return device.commands(records, D3D10_COMMANDS.commandObjects(records, objectAt));

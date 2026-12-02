@@ -223,6 +223,23 @@ export function createMemoryModule(){
              */
             const placedWord = address=>(typeof /** @type {any} */ (cpu).placed === 'function'
                 ? /** @type {any} */ (cpu).placed(address) : address);
+            /**
+             * Where `[address, address + length)` lies whole in the shared RAM: its
+             * frames one after another there, or -1 (`roadmap/mmu.md`).
+             *
+             * @param {number} address @param {number} length
+             */
+            const placedRun = (address, length)=>{
+                const start = placedWord(address);
+                for (let at = (address & ~0xffff) + 0x10000; at < address + length; at += 0x10000)
+                {
+                    if (placedWord(at) !== start + (at - address))
+                    {
+                        return -1;
+                    }
+                }
+                return start;
+            };
             /** The same RAM by quadword, for the 64-bit swap. @type {BigInt64Array | null | undefined} */
             let ramQuads;
             const sharedQuads = ()=>{
@@ -536,6 +553,7 @@ export function createMemoryModule(){
                         state.accessors.writeU32(address, value);
                     }
                 },
+                placedRun,
                 /**
                  * The dwords of [address, address + length) as an array over the
                  * RAM itself, for a block the engine keeps and the program only

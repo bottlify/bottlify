@@ -163,8 +163,11 @@ Cooperative, per address space; 0 instructions on an access.
    guest memory - never a copy outside it.
    Done for the host's own reads and writes (2026-12-02): `cork-host.js` puts each through the
    table (`placed`), a span across frames apart in pieces, as far chunks go; what is made of
-   bytes is still dropped by their address. Left: the views in place (`ramView`, the memory
-   layer's `shared` and its dword reader), which index the RAM by the guest's address.
+   bytes is still dropped by their address. So do the memory layer's dword reader and its
+   shared-word load and swaps (`cpu.placed`), and the command rings (`placedRun` once, when a
+   ring is made: its block and ring each whole in the RAM, else read through the memory). Left:
+   the graphics worker's lending (d3d8/9 buffers, OpenGL texels), which is handed the RAM and
+   reads it by address in its own thread: it needs the table, which lies in the same memory.
 4. Compaction in the background, a batch of frames per shootdown, never pinned frames or stacks.
 5. Introduce the frame table for the entire wide window here, including its lower 4 GiB.
    64-bit: past 4 GiB the table holds physical frame numbers with tags; the next frame follows when

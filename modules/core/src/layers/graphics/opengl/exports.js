@@ -411,6 +411,8 @@ const LIST_TYPES = new Map([
 /**
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => number} [placedRun]  where a span
+ *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0
  *     at address 0: a context's command ring read where it lies
  * @property {() => { width: number, height: number }} [screen]
@@ -719,7 +721,7 @@ export function createOpengl(services){
         placeCommandRing(block, ring, services.guest);
         const reader = createCommandReader({
             block, ring, guest: services.guest,
-            shared: services.sharedMemory,
+            shared: services.sharedMemory, placedRun: services.placedRun,
             take: records=>{
                 const calls = context.commands(records);
                 ringCalls += calls;

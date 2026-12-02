@@ -464,7 +464,7 @@ export function createDirect3D7Seam(
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),
             guest: memory.guest,
-            shared: memory.sharedMemory,
+            shared: memory.sharedMemory, placedRun: memory.placedRun,
             device: legacy ? withoutStates(device, legacy.answersFor) : device,
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',

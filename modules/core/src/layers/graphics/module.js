@@ -744,6 +744,13 @@ export function createGraphicsModule(){
                  */
                 sharedMemory: ()=>memory.shared() ?? null,
                 /**
+                 * Where a span lies whole in `sharedMemory`, or -1: the frame
+                 * table's place (`roadmap/mmu.md`).
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                placedRun: (address, length)=>memory.placedRun(address, length),
+                /**
                  * Watches a range for writes: what a draw from a dynamic buffer
                  * compares is the pages written since its last look.
                  *

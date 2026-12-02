@@ -191,6 +191,8 @@ export function deviceLock(guest, heldAt, refuse){
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
+ * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
+ *     whole in that RAM, or -1 (the frame table's place): the block's and the ring's
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
@@ -203,13 +205,19 @@ export function createCommandReader(deps){
      * back, and one the memory grew into still holds every byte it held.
      */
     const ram = deps.shared?.() ?? null;
-    const inPlace = ram !== null && (ram.byteOffset & 3) === 0
-        && ram.byteLength >= Math.max(block + SHADOW.SIZE, ring + bytes);
+    // Where the block and the ring lie in that RAM: each whole, or read through the memory.
+    const blockAt = deps.placedRun?.(block, SHADOW.SIZE) ?? block;
+    const ringAt = deps.placedRun?.(ring, bytes) ?? ring;
+    const inPlace = ram !== null && (ram.byteOffset & 3) === 0 && blockAt >= 0 && ringAt >= 0
+        && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + bytes);
     const ramWords = inPlace ? new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2)
         : null;
+    /** The place of an address in the block or the ring. @param {number} address */
+    const placeOf = address=>(address >= ring ? ringAt + (address - ring)
+        : blockAt + (address - block));
     /** @param {number} address */
-    const wordAt = address=>(ramWords !== null ? Atomics.load(ramWords, address >>> 2) >>> 0
-        : guest.u32(address));
+    const wordAt = address=>(ramWords !== null
+        ? Atomics.load(ramWords, placeOf(address) >>> 2) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
     // A record's length, which the routines publish with `xchg`: read in order,
     // so the record's words and what the program wrote before the call are seen.
@@ -222,7 +230,7 @@ export function createCommandReader(deps){
      * @returns {{ words: Uint32Array | Int32Array, base: number }}
      */
     const ringWords = (from, count)=>(ramWords !== null
-        ? { words: ramWords, base: (ring + from) >>> 2 }
+        ? { words: ramWords, base: (ringAt + from) >>> 2 }
         : { words: wordsOf(guest.view(ring + from, count * 4)), base: 0 });
     let tail = 0;
     let taken = 0;
@@ -275,7 +283,7 @@ export function createCommandReader(deps){
                 before?.();
                 if (ram !== null && ramWords !== null)
                 {
-                    taken += take(ram.subarray(ring + tail, ring + tail + whole * 4));
+                    taken += take(ram.subarray(ringAt + tail, ringAt + tail + whole * 4));
                 }
                 else
                 {
@@ -467,6 +475,8 @@ export function settledAfter(shadow, call){
  * @property {(bytes: number) => number} allocate     Guest memory.
  * @property {GuestPort} guest  the guest's memory: the block's words read in
  *     place, nothing kept past the call that read it
+ * @property {(address: number, length: number) => number} [placedRun]  where a span
+ *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
  * @property {ShadowDevice} device
@@ -1510,7 +1520,7 @@ export function createShadow(deps){
                 {
                     placeCommandRing(address, commands, guest, ringBytes);
                     commandReader = createCommandReader({ block: address, ring: commands,
-                        guest, shared: deps.shared,
+                        guest, shared: deps.shared, placedRun: deps.placedRun,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });
