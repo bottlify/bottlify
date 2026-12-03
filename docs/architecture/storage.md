@@ -58,7 +58,8 @@ flowchart TD
 - **The run's cache is one kind of the run's account** (`createRunAccount` in
   [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments count against the
   machine's memory beside the guests', the engine's and the translator's, and a take of theirs
-  that does not fit has its keeper let cold bodies go to the run's folder, or out, first.
+  that does not fit has its keeper let cold bodies go to the run's folder, or out, first, then
+  the translator's modules the run keeps for its processes (`yieldsRoom`), the oldest first.
 
 Where to look in the code: [`core/src/layers/filesystem/internal/bundle/cache.js`](../../modules/core/src/layers/filesystem/internal/bundle/cache.js) (blocks),
 [`core/src/layers/filesystem/internal/opfs-disk.js`](../../modules/core/src/layers/filesystem/internal/opfs-disk.js) (the keeper's disk),

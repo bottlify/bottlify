@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 import { createMemoryDirectory } from './translation-store.js';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
-import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
+import { keptModulesRoom, remoteStore, storeHandlers, withHeldModules } from './store-link.js';
 import { openAccount } from '@bottlify/cellar';
 import { sharedModulesOf } from '@bottlify/cork';
 import { createRunAccount } from '../../cache/account.js';
@@ -193,4 +193,40 @@ test('the modules kept for processes across the link are the one holder cork kee
     // A runtime of this thread on the same store and charge finds it: one holder, not two.
     assert.equal(sharedModulesOf(kept, 300, charge)?.get('a')?.module, module);
     assert.ok(translation() > before, 'paid from the translation kind of the run');
+});
+
+test('a take the run cache\'s bodies made no room for lets the run\'s kept modules go, the oldest'
+    + ' first: the guest is not refused while they hold the machine', async()=>{
+    // Doom 3's demo under 2 GiB: the modules kept for the run's runtimes held 1.36 GB of the
+    // account, and the game's heap blocks of 30 MB were refused.
+    const { openRunCache } = await import('../../../process/run-cache.js');
+    const store = await opened();
+    const account = createRunAccount({ machineMemory: 64 << 20 });
+    const run = await openRunCache({ account });
+    try
+    {
+        const charge = runSharedCharge(account);
+        const kept = withHeldModules(store, 64 << 20, { holderOf: sharedModulesOf, charge });
+        run.yieldsRoom(keptModulesRoom({ holderOf: sharedModulesOf, store: kept, cap: 64 << 20,
+            budget: account }));
+        const module = ()=>new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0,
+            0, 0]));
+        // Each 1 MiB of wasm weighs 14 MiB of the account: four fill most of it.
+        for (const key of ['a', 'b', 'c', 'd'])
+        {
+            kept.hold?.(key, module(), 1 << 20);
+        }
+        const figures = ()=>openAccount(account).figures();
+        assert.ok(figures().kinds.translation.bytes >= 56 << 20, 'the machine held by them');
+        const guest = openAccount(account, { room: run.room });
+        assert.equal(guest.take(20 << 20, 'guest'), true, 'the guest given its memory');
+        const holder = sharedModulesOf(kept, 64 << 20, charge);
+        assert.equal(holder?.get('a'), undefined, 'the oldest let go for it');
+        assert.ok(holder?.get('d'), 'the newest kept');
+        assert.equal(figures().refused, 0);
+    }
+    finally
+    {
+        run.close();
+    }
 });

@@ -69,7 +69,9 @@ kind:
 Its limit is the machine's memory, `machineMemory`; unset, it has none. A take that does not fit
 asks the run's cache for room: empty segments go, then the bodies no one reads, the least
 recently read first, to the run's folder where they are the only copy for the run and out where
-they can be made again, then the bundles' cold blocks. A take on an executor's worker asks the
+they can be made again, then the bundles' cold blocks; then the translator's modules the run keeps
+for its processes, the used longest ago first (they are compiled again from the translation store
+when asked). A take on an executor's worker asks the
 same, across its link to the process. Only where that makes no room is the take refused: the program's
 allocation answers as Windows' out of memory, said once a time as a loss in the journal
 (`cpu`: `the machine's memory has no room for ...`).

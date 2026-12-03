@@ -21,8 +21,13 @@
  *
  * Its code is one whatever instances run it, so the keeping pays for it, from
  * the charge it is made with (the machine's memory), and no runtime running
- * it does: a module the charge has no room for is not kept.
+ * it does. It is a cache inside that memory, never a claim on it: a module the
+ * charge has no room for lets the oldest kept go until it fits (or is not
+ * kept), and room another holder of the memory needs is made by letting the
+ * oldest go too (`shrink`), so the keeping never holds what the program needs.
  */
+
+import { SETTINGS } from './settings.js';
 
 /** The runtimes each store made for one (`alone`) was handed. @type {WeakMap<object, number>} */
 const handed = new WeakMap();
@@ -58,6 +63,7 @@ export function sharedStoreOf(store){
  *         | undefined,
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
  *     sweep: (now: number, age: number) => void,
+ *     shrink: (enough: () => boolean) => boolean,
  *     stats: () => { held: number, bytes: number, hits: number, added: number,
  *         dropped: number }, paid: boolean }} SharedModules
  */
@@ -82,6 +88,58 @@ export function createSharedModules(cap, charge = null){
     let hits = 0;
     let added = 0;
     let dropped = 0;
+    /**
+     * How long a module no runtime took is kept: the age the runtimes sweep by,
+     * cork's `coldMs` until one does. A keeping on a thread no runtime runs on
+     * (the run's, its processes each in a worker) is swept as modules come.
+     */
+    let age = SETTINGS.coldMs.value;
+    /** @param {string} key @param {{ bytes: number }} one */
+    const letGo = (key, one)=>{
+        held.delete(key);
+        bytes -= one.bytes;
+        charge?.give(one.bytes);
+        dropped++;
+    };
+    /**
+     * The ones no runtime has taken for `after` go, as a runtime lets go its
+     * own modules untouched that long (`coldMs`): kept here, they held the
+     * code a runtime let go alive. In the order used, so the oldest come first.
+     *
+     * @param {number} now @param {number} after
+     */
+    const sweep = (now, after)=>{
+        age = after;
+        if (!(after > 0))
+        {
+            return;
+        }
+        for (const [oldest, one] of held)
+        {
+            if (now - one.at < after)
+            {
+                break;
+            }
+            letGo(oldest, one);
+        }
+    };
+    /**
+     * The modules used longest ago let go until `enough` answers true: whether
+     * it did.
+     *
+     * @param {() => boolean} enough
+     */
+    const shrink = enough=>{
+        for (const [oldest, one] of held)
+        {
+            if (enough())
+            {
+                return true;
+            }
+            letGo(oldest, one);
+        }
+        return enough();
+    };
     return {
         get(key, now = 0){
             const one = held.get(key);
@@ -101,9 +159,18 @@ export function createSharedModules(cap, charge = null){
             {
                 return held.get(key)?.module === module;
             }
-            if (size > cap || (charge !== null && !charge.take(size)))
+            if (size > cap)
             {
                 return false;
+            }
+            sweep(now, age);
+            if (charge !== null && !charge.take(size))
+            {
+                // The newest wanted over the oldest: room made from the keeping itself.
+                if (!shrink(()=>charge.take(size)))
+                {
+                    return false;
+                }
             }
             held.set(key, { module, bytes: size, at: now });
             bytes += size;
@@ -114,30 +181,12 @@ export function createSharedModules(cap, charge = null){
                 {
                     break;
                 }
-                held.delete(oldest);
-                bytes -= one.bytes;
-                charge?.give(one.bytes);
-                dropped++;
+                letGo(oldest, one);
             }
             return held.has(key);
         },
-        // The ones no runtime has taken for `age` go, as a runtime lets go
-        // its own modules untouched that long (`coldMs`): kept here, they
-        // held the code a runtime let go alive. In the order used, so the
-        // oldest come first.
-        sweep(now, age){
-            for (const [oldest, one] of held)
-            {
-                if (now - one.at < age)
-                {
-                    break;
-                }
-                held.delete(oldest);
-                bytes -= one.bytes;
-                charge?.give(one.bytes);
-                dropped++;
-            }
-        },
+        sweep,
+        shrink,
         stats: ()=>({ held: held.size, bytes, hits, added, dropped }),
         // Whether what it keeps is paid for here, and so by no runtime running it.
         paid: charge !== null,
