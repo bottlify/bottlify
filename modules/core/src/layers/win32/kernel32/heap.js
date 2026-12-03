@@ -719,6 +719,19 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * committed page is a promise the first touch collects on.
      */
     let handedTo = base;
+    /**
+     * Allocations refused, by why, and the last one: a program that fails on a
+     * NULL (`malloc failure`) is told no for one of these, and the report says which.
+     */
+    const refused = { count: 0, byReason: /** @type {Record<string, number>} */ ({}),
+        last: /** @type {{ why: string, bytes: number, at: number } | null} */ (null) };
+    /** @param {string} why @param {number} bytes @param {number} [at] @returns {0} */
+    const refuse = (why, bytes, at = 0)=>{
+        refused.count++;
+        refused.byReason[why] = (refused.byReason[why] ?? 0) + 1;
+        refused.last = { why, bytes, at };
+        return 0;
+    };
     /** Below this, arena never handed out here holds a gone process's bytes (`dirtyTo`). */
     const inheritedTo = Math.min(Math.max(dirtyTo, base), base + size);
     /**
@@ -911,20 +924,20 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             const capacity = Math.max(least, roundUp(bytes, least));
             if (capacity > size)
             {
-                return 0;
+                return refuse('larger than the arena', bytes);
             }
             // Room for the padding a coarser alignment may need in front: a
             // span begins on the least alignment, so at most this much.
             const span = fit(capacity + (alignment > least ? alignment - least : 0));
             if (span === null)
             {
-                return 0;
+                return refuse('no free span', bytes);
             }
             const start = roundUp(span.base, alignment);
             const end = start + capacity;
             if (!reserving && back !== undefined && !back(start, end))
             {
-                return 0;
+                return refuse('the memory could not hold it', bytes, start);
             }
             const spanEnd = span.base + span.size;
             remove(span);
@@ -1157,7 +1170,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                 ? 'none' : typeof owner === 'number' ? `0x${(owner >>> 0).toString(16)}`
                     : typeof owner === 'string' ? owner
                         : String(owner.name ?? owner.kind ?? 'object'));
-            return { blocks: liveBlocks, used, free, largestFree, handedTo,
+            return { blocks: liveBlocks, used, free, largestFree, handedTo, refused,
                 highest: highest === null ? null : { address: highest.address,
                     capacity: highest.capacity, owner: ownerOf(highest.owner) } };
         },
