@@ -38,6 +38,36 @@ and a table maps it into the RAM.
 - **Quiet / epoch** - a frame given back only after every other executor left its slice.
 - **Commit limit** - the RAM and the page file together (step 8).
 
+## What we know, and why
+
+One line a cause, found by measurement, with its date; a line wrong later is struck, not deleted.
+Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
+
+- **The tab near 4 GB** (2026-12-03): the live translated modules, ~200 MB of wasm that V8 turns
+  into several times that of code, each executor holding its own; nothing bounds them since the
+  machine's account is the guest's alone (tab account without a limit).
+- **Translated code is large** (2026-12-03): 177 bytes of wasm an x86 instruction on mmu against 93
+  before the MMU work - the entry's load and tests inline at every access (plan A5).
+- **The same code translated many times** (2026-12-03): a guest block lies in 4.3 regions on
+  average (7.5 before the MMU work), hot short routines (0x3f9ef3e-0x3f9ef74) in 488-718 regions.
+  The translator's, older than the MMU; worked on apart.
+- **`malloc failure`, `LoadTGA`, `couldn't load game dynamic library`** (2026-12-03): the engine and
+  translation were charged to the machine's account, the guest's 2 GiB; split (the machine's
+  account is the guest's memory, the tab's carries the engine and translation).
+- **0-1 fps with translation capped** (2026-12-03): the hot code did not fit half the machine
+  (A294, withdrawn) and was translated again without end.
+- **Modules let go with no limit in the way** (2026-12-03): a module entered only by tail calls
+  looked cold and was parked; each function now marks its module as entered (f3e7ded77).
+- **An access violation after the level loads** (2026-12-03): a page held for the graphics
+  worker's read, opened meanwhile by another thread, was taken for closed (1bb158e40).
+- **Low fps measured in a headed browser** (2026-12-03): a window in the background is throttled;
+  speed is measured headless (`game.mjs`, or the launcher in `--headless=new`).
+- **Host calls cross workers** (2026-12-03): the main thread runs on executor e2, every
+  glDrawElements (~30 000 a second, ~1 100 a frame) crosses to the process, e2 waits ~35% of
+  its time; 25-32 fps in the level, headless launcher.
+- **Fewer instructions translated on mmu** (2026-12-03, a register load/store loop on cork-host):
+  0.907 of the work translated against 0.993 before the MMU work - being looked into.
+
 ## The contract
 
 - **Table.** One dword per 64 KiB frame of the 4 GiB space (65 536 entries, 256 KiB, in guest
