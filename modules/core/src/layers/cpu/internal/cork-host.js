@@ -961,9 +961,9 @@ export function createCorkHost(config){
     const holdingLock = work=>{
         const word = layout.lockWord === undefined ? -1 : layout.lockWord >>> 2;
         // Held around one locked access or one frame's backing: a few instructions.
-        for (let taken = word < 0; !taken;)
+        for (let locked = word < 0; !locked;)
         {
-            taken = Atomics.compareExchange(wholeWords, word, 0, 1) === 0;
+            locked = Atomics.compareExchange(wholeWords, word, 0, 1) === 0;
         }
         try
         {
