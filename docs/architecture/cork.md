@@ -75,8 +75,12 @@ reads, which do not test their page, are not made to test from then on.
   published (earlier in its batch, with a translator, or its module compiling) is not formed
   again beside it (for a region with x87 in it, at the top that region was formed for): it has an
   entry there once that region is published. A region runs on through a block another region has
-  an entry for: stopping there translated a function's code once, but the hot code it cut crossed
-  between regions. A small leaf callee
+  an entry for: stopping at every one translated a function's code once, but the hot code it cut
+  crossed between regions. It stops only where no loop pays for the copy
+  ([`translated-once.js`](../../modules/cork/src/runtime/translated-once.js)): at a loop translated
+  before the function around it, which the holder holds whole, and at a small callee another
+  region holds, called rather than copied, unless the call is on a loop of the new region or the
+  callee has a loop of its own. Otherwise a small leaf callee
   is formed into each caller, for the call it saves; a conditional branch of the callee that
   reaches farther than `coldReach` (4096 bytes) goes to cold code - an error path a compiler laid
   out by profile megabytes away - and is a way out of the region rather than part of the callee,
@@ -87,7 +91,7 @@ reads, which do not test their page, are not made to test from then on.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
-  region's bytes, the blocks it left to other regions, the callees formed into it, its x87
+  region's bytes, the blocks it left to other regions (`stops`), the callees formed into it, its x87
   precision, and a summary of the formed region
   ([`summary.js`](../../modules/cork/src/runtime/summary.js)): the spans of bytes the hash is
   taken over, the pages it read and was formed on, the calls it makes, the entries that do

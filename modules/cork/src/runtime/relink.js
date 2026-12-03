@@ -16,7 +16,7 @@
  * (`copiesStep`). Each goes alone: it replaces regions that are running.
  */
 
-import { formRegion } from '../region.js';
+import { formRegion, formedWith } from '../region.js';
 import { relinkBatch } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
 
@@ -662,7 +662,8 @@ export function createRelink(state){
                 continue;
             }
             const region = formRegion(read, record.entry,
-                { ...formHere, translatable: formableFrom(record.entry), callTargets: targets });
+                { ...formHere, translatable: formableFrom(record.entry), callTargets: targets,
+                    ...record.stops === undefined ? {} : { stops: record.stops } });
             const starts = new Set(region.blocks.map(block=>block.start));
             // Formed without the profile at a quiet call, the region is worth
             // publishing whether or not a callee was formed in.
@@ -748,10 +749,8 @@ export function createRelink(state){
             {
                 forgetClosed(start, record);
             }
-            const called = record.targets === undefined ? {}
-                : { callTargets: new Map(record.targets) };
             const region = formRegion(read, record.entry, { ...formHere,
-                translatable: formableFrom(record.entry), ...called });
+                translatable: formableFrom(record.entry), ...formedWith(record) });
             formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
                 cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked,
@@ -798,6 +797,7 @@ export function createRelink(state){
                 hash: record.hash, checked: record.checked === true, copies: record.copies === true,
                 ...precisionJob(record),
                 ...(record.targets === undefined ? {} : { targets: record.targets }),
+                ...(record.stops === undefined ? {} : { stops: record.stops }),
                 formable: [...record.formable ?? record.pages] })),
             ...(copies === null
                 ? { ram: { buffer: ramOf.buffer, at: layout.ramBase + codeBase,

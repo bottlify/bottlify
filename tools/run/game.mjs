@@ -943,6 +943,16 @@ function describeCork(cork, say){
         + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             : 'none'}`);
+    if (cork.overlap)
+    {
+        // Guest code the live regions hold more than once (`translated-once.js` in cork).
+        const { regions, bytes, distinctBytes } = cork.overlap;
+        say(`    overlap: ${regions} live regions hold ${bytes} bytes of guest code,`
+            + ` ${distinctBytes} distinct (${(bytes / Math.max(1, distinctBytes)).toFixed(2)}x);`
+            + ` ${cork.onceStops ?? 0} stops where another region held the code;`
+            + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
+            + ' formed first another region held already');
+    }
     say(`    x87 precision: ${cork.wide ? 'wide' : 'rounding'}`
         + `, switched ${cork.precisionSwitches ?? 0} times`);
     if (cork.prediction)

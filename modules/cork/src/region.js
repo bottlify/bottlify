@@ -60,12 +60,13 @@ import { translatesLong } from './emit/long-ops.js';
  */
 
 /**
- * @typedef {'blocks' | 'bytes' | 'shape' | 'nested' | 'unpredicted'} Apart
+ * @typedef {'blocks' | 'bytes' | 'shape' | 'nested' | 'unpredicted' | 'translated'} Apart
  *   why a call's callee was not formed into its caller, for a profiling run's
  *   counts: more blocks or bytes than a callee formed in may have; a way out of
  *   it other than a `ret` and direct branches (an indirect jump or call, a
  *   trap, a refusal, a page not to translate); a call of its own inside a
- *   callee already formed in; an indirect call with no callee predicted
+ *   callee already formed in; an indirect call with no callee predicted; a callee
+ *   another region translated, called there (`stops`)
  */
 
 /**
@@ -101,6 +102,8 @@ import { translatesLong } from './emit/long-ops.js';
  *                                       them -- a callee, a jump's target, a table
  *                                       (`sourcesOf`)
  * @property {Map<string, number>} refused   opcode → times a refusal cut a block
+ * @property {number[]} [stops]          the addresses forming was told not to take in
+ *                                       (`stops`), which a region formed again is told too
  */
 
 /** Exits that end a block and are not followed into another block of this region. */
@@ -811,7 +814,7 @@ function components(among, ways){
  * @param {Block} block
  * @returns {number[]}
  */
-function waysOn(block){
+export function waysOn(block){
     const { kind, targets, next, table } = block.exit;
     if (kind === 'fallthrough' || kind === 'jcc' || kind === 'loop')
     {
@@ -833,7 +836,7 @@ function waysOn(block){
  * @param {Map<number, Block>} byKey @param {number} callee
  * @returns {number[]}  their keys
  */
-function calleeBlocks(byKey, callee){
+export function calleeBlocks(byKey, callee){
     const seen = new Set();
     const work = [callee];
     while (work.length > 0)
@@ -1011,6 +1014,19 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
  *         reads: [number, number][], asked: number[] }> }} FormShared
  */
 
+/**
+ * What a region was formed with that its bytes do not say - by indirect call the callees
+ * formed in (`targets`), the code other regions held (`stops`) - as `formRegion` takes it,
+ * so a region formed again from its record, job or shape is the same region.
+ *
+ * @param {{ targets?: [number, number[]][], stops?: number[] }} of
+ * @returns {{ callTargets?: Map<number, number[]>, stops?: number[] }}
+ */
+export function formedWith({ targets, stops }){
+    return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
+        ...stops === undefined ? {} : { stops } };
+}
+
 /** @returns {FormShared} */
 export function formShared(){
     return { decoded: new Map(), leaves: new Map() };
@@ -1028,7 +1044,7 @@ export function formShared(){
  *     bytesOf?: (start: number, end: number) => Uint8Array,
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
- *     baseOf?: (reg: number) => number | null }} [options]
+ *     baseOf?: (reg: number) => number | null, stops?: number[] }} [options]
  *     leafCalls: a small leaf callee is formed into its caller (see `isLeaf`), of
  *     `leafBlocks` blocks and `leafBytes` bytes at most; formDepth: how many levels of
  *     callees formed in may have direct calls of their own, formed in in turn when small
@@ -1067,7 +1083,10 @@ export function formShared(){
  *     shared emitter's, `translatesLong`, unless named); baseOf: a long-mode
  *     register's value as the region is formed, for a switch table whose base was set
  *     outside the region (`region-switch64.js`) -- only where the region is formed where
- *     it runs, never on a worker forming it again from copies of its pages
+ *     it runs, never on a worker forming it again from copies of its pages;
+ *     stops: addresses of the entry's own function not taken in, and callees not formed
+ *     in (`apart` 'translated'): each a way out, to the region that holds it (`stopsOf` in
+ *     runtime/translated-once.js)
  * @returns {Region}
  */
 export function formRegion(read, entry,
@@ -1076,8 +1095,10 @@ export function formRegion(read, entry,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
         ownRoom = { blocks: maxBlocks, bytes: maxBytes },
         switchEntries = SWITCH_ENTRIES, bytesOf, mode, translates, baseOf,
-        slotHelpers = true, coldReach = COLD_REACH } = {})
+        slotHelpers = true, coldReach = COLD_REACH, stops } = {})
 {
+    // Code another region holds: not taken in, the way into it a way out to that region.
+    const stopped = stops === undefined || stops.length === 0 ? null : new Set(stops);
     const wide = mode?.bits === 64;
     const importThunks = !wide;
     if (wide)
@@ -1214,6 +1235,10 @@ export function formRegion(read, entry,
     const heated = new Map();
     /** @param {number} target @param {boolean} calls @returns {Apart | number[]} */
     const leafOf = (target, calls)=>{
+        if (stopped?.has(target))
+        {
+            return 'translated';
+        }
         const key = target * 2 + (calls ? 1 : 0);
         let found = leaves.get(key);
         if (found === undefined)
@@ -1401,7 +1426,8 @@ export function formRegion(read, entry,
         // What counts against the caps and the room: a predicted callee's blocks all
         // of the region, the others' those that are not a predicted callee's.
         const blocksNow = inPredicted ? blocks.size : blocks.size - predictedBlocks;
-        if (blocksNow >= maxBlocks + room.blocks || !translatable(start))
+        if (blocksNow >= maxBlocks + room.blocks || !translatable(start)
+            || depth === 0 && start !== entry && stopped?.has(start))
         {
             // Not followed: whoever jumps here exits to the runtime.
             continue;
@@ -1455,9 +1481,11 @@ export function formRegion(read, entry,
         let eip = start;
         for (;;)
         {
-            if (eip !== start && (blocks.has(eip) || containing(eip)))
+            if (eip !== start && (blocks.has(eip) || containing(eip)
+                || depth === 0 && eip !== entry && stopped?.has(eip)))
             {
-                // Ran into a block already decoded: fall through to it.
+                // Ran into a block already decoded, or code another region holds: fall
+                // through to it.
                 block.exit = { kind: 'fallthrough', targets: [eip], next: eip, backEdge: false };
                 follow(eip, depth);
                 break;
@@ -1748,6 +1776,7 @@ export function formRegion(read, entry,
         hash: hashRegion(read, { blocks: ordered, tables }),
         sources: copiesOf(source, spans, bytesOf),
         refused,
+        ...stopped === null ? {} : { stops: [...stopped].sort((a, b)=>a - b) },
     };
 }
 

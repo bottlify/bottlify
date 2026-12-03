@@ -39,6 +39,7 @@ export function createForming(state){
     } = /** @type {import('./state.js').Base} */ (state);
     const { HOT_BUCKET, barrenAdd, batchesOut, buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
+        formNew,
         dropTranslator, freeTranslator, giveUp, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
         askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, reformStep,
@@ -415,8 +416,8 @@ export function createForming(state){
             }
             // One the store holds is formed as its record says (`recordBefore`).
             const record = recordBefore(step, store, eip, entryTop);
-            const region = regionOfRecord(record, eip)
-                ?? formAt(eip, record?.shape.targets, shared);
+            const region = regionOfRecord(record, eip) ?? (record === null
+                ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
             // What the region calls directly lands in the same batch, so
             // the call and the return transfer without a miss -- each
             // callee at the top the call site has, which the tracker

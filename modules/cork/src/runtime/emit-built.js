@@ -19,7 +19,7 @@
  */
 
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
-import { formRegion, formShared } from '../region.js';
+import { formRegion, formShared, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { readableFrameOffset } from './pages.js';
 
@@ -123,7 +123,7 @@ const EXIT_CODES = new Map(['fallthrough', 'jump', 'jcc', 'loop', 'ret', 'indire
     'trap', 'hlt', 'refused', 'fault', 'cut'].map((kind, code)=>[kind, code]));
 
 /** Why a call's callee stayed apart (`Apart`), as the number a shape keeps; 0 when none. */
-const APART_CODES = new Map(['blocks', 'bytes', 'shape', 'nested', 'unpredicted']
+const APART_CODES = new Map(['blocks', 'bytes', 'shape', 'nested', 'unpredicted', 'translated']
     .map((apart, code)=>[apart, code + 1]));
 
 /**
@@ -439,7 +439,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
         // it was refused at is not among them.
         const translatable = (/** @type {number} */ address)=>formablePages.has(address >>> 12);
         const region = formRegion(read, job.entry, { ...form, translatable, shared,
-            ...(job.targets === undefined ? {} : { callTargets: new Map(job.targets) }) });
+            ...formedWith(job) });
         return region.hash === job.hash
             ? { region, entryTop: job.entryTop, checked: job.checked === true,
                 copies: job.copies === true,

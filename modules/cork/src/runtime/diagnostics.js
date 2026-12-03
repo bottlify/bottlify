@@ -14,7 +14,7 @@
  * none of the journals.
  */
 
-import { formRegion } from '../region.js';
+import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -210,6 +210,9 @@ export function createDiagnostics(state){
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0,
+        onceStops: 0,
+        formedBlocks: 0,
+        formedHeld: 0,
         // A changed record by why (`accepted`): formed as it says with other
         // bytes, formed again by it with other bytes, or other modes (x87
         // precision, floats, the stack shape's tests).
@@ -444,10 +447,8 @@ export function createDiagnostics(state){
                 break;
             }
             held += count;
-            const called = record.targets === undefined ? {}
-                : { callTargets: new Map(record.targets) };
             jobs.push({ region: formRegion(read, record.entry, { ...formHere,
-                translatable: rt.formableFrom(record.entry), ...called }),
+                translatable: rt.formableFrom(record.entry), ...formedWith(record) }),
             entryTop: record.entryTop, checked: record.checked === true,
             copies: record.copies === true, ...rt.precisionJob(record) });
         }
@@ -705,9 +706,7 @@ export function createDiagnostics(state){
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
                 .filter(record=>formRegion(read, record.entry, { ...formHere,
-                    translatable: rt.formableFrom(record.entry),
-                    ...(record.targets === undefined
-                        ? {} : { callTargets: new Map(record.targets) }) }).hash
+                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
                     !== record.hash)
                 .map(record=>`0x${record.entry.toString(16)}`) } : {}),
             ...nanFirst(view(), layout),
@@ -726,6 +725,11 @@ export function createDiagnostics(state){
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
+            // Code new regions did not take in because another region held it
+            // (`translated-once.js`), and how much of the live regions' code is held twice.
+            onceStops: counts.onceStops,
+            formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
+            overlap: overlapOf(rt.regions),
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.
             volatilePages: counts.volatilePages,
@@ -828,4 +832,32 @@ export function createDiagnostics(state){
         counters,
         diagnostics,
     };
+}
+
+/**
+ * How much of the live regions' code more than one of them holds: the regions, their
+ * guest code's bytes counted once a region (`bytes`) and once in all (`distinctBytes`).
+ *
+ * @param {Iterable<{ spans: [number, number][] }>} regions
+ */
+export function overlapOf(regions){
+    /** @type {Map<number, number>} by block start, its length */
+    const once = new Map();
+    let count = 0;
+    let bytes = 0;
+    for (const { spans } of regions)
+    {
+        count++;
+        for (const [start, end] of spans)
+        {
+            bytes += end - start;
+            once.set(start, end - start);
+        }
+    }
+    let distinctBytes = 0;
+    for (const length of once.values())
+    {
+        distinctBytes += length;
+    }
+    return { regions: count, bytes, distinctBytes };
 }

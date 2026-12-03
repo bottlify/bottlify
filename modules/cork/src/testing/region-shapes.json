@@ -2,7 +2,7 @@
  "workloads": {
   "32/crc-x87": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -13,13 +13,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/fmath-pc24": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 20,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -30,13 +31,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/fmath-sse": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -47,13 +49,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/fmath-x87": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 20,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -64,13 +67,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/game-pc24": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 2704,
@@ -81,13 +85,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 2700
+    "APART_UNPREDICTED": 2700,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/game-sse": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 3004,
@@ -98,13 +103,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 3000
+    "APART_UNPREDICTED": 3000,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/game-x87": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 2704,
@@ -115,47 +121,50 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 2700
+    "APART_UNPREDICTED": 2700,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/load-x87": {
    "counts": {
-    "TRANSFER": 121,
-    "RET_LEFT": 62,
-    "CALL_LEFT": 15,
-    "CALL_LINKED": 20918,
-    "CALL_FORMED": 60,
-    "RET_FORMED": 60,
-    "RET_TO_CALL": 20882,
+    "TRANSFER": 143,
+    "RET_LEFT": 87,
+    "CALL_LEFT": 0,
+    "CALL_LINKED": 20793,
+    "CALL_FORMED": 200,
+    "RET_FORMED": 160,
+    "RET_TO_CALL": 20757,
     "JUMP_DISPATCH": 0,
-    "APART_FULL": 20932,
+    "APART_FULL": 20792,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/lua-x87": {
    "counts": {
-    "TRANSFER": 66267,
-    "RET_LEFT": 17609,
-    "CALL_LEFT": 4526,
-    "CALL_LINKED": 261476,
-    "CALL_FORMED": 156016,
-    "RET_FORMED": 150223,
-    "RET_TO_CALL": 261087,
-    "JUMP_DISPATCH": 4210,
-    "APART_FULL": 19547,
-    "APART_NESTED": 41694,
-    "APART_BLOCKS": 200126,
-    "APART_UNPREDICTED": 5053
+    "TRANSFER": 87890,
+    "RET_LEFT": 16693,
+    "CALL_LEFT": 3756,
+    "CALL_LINKED": 273472,
+    "CALL_FORMED": 145388,
+    "RET_FORMED": 138892,
+    "RET_TO_CALL": 273335,
+    "JUMP_DISPATCH": 487,
+    "APART_FULL": 19545,
+    "APART_NESTED": 37874,
+    "APART_BLOCKS": 203210,
+    "APART_UNPREDICTED": 6721,
+    "APART_TRANSLATED": 10572
    },
    "factor": 2
   },
   "32/sort-x87": {
    "counts": {
-    "TRANSFER": 44,
+    "TRANSFER": 48,
     "RET_LEFT": 44,
     "CALL_LEFT": 0,
     "CALL_LINKED": 8,
@@ -166,13 +175,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 8,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/str-x87": {
    "counts": {
-    "TRANSFER": 8,
+    "TRANSFER": 12,
     "RET_LEFT": 8,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -183,13 +193,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/switch-x87": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -200,7 +211,8 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
@@ -217,7 +229,8 @@
     "APART_FULL": 0,
     "APART_NESTED": 2048,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
@@ -234,13 +247,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/crc-x64": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -251,13 +265,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/fmath-x64": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -268,13 +283,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/game-x64": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 3177,
@@ -285,47 +301,50 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 3173
+    "APART_UNPREDICTED": 3173,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/load-x64": {
    "counts": {
-    "TRANSFER": 166,
-    "RET_LEFT": 89,
-    "CALL_LEFT": 22,
-    "CALL_LINKED": 20909,
-    "CALL_FORMED": 60,
-    "RET_FORMED": 40,
-    "RET_TO_CALL": 20869,
+    "TRANSFER": 183,
+    "RET_LEFT": 111,
+    "CALL_LEFT": 8,
+    "CALL_LINKED": 20787,
+    "CALL_FORMED": 196,
+    "RET_FORMED": 140,
+    "RET_TO_CALL": 20747,
     "JUMP_DISPATCH": 0,
-    "APART_FULL": 20929,
+    "APART_FULL": 20793,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/lua-x64": {
    "counts": {
-    "TRANSFER": 60832,
-    "RET_LEFT": 12294,
-    "CALL_LEFT": 4231,
-    "CALL_LINKED": 262495,
-    "CALL_FORMED": 153552,
-    "RET_FORMED": 153202,
-    "RET_TO_CALL": 261903,
-    "JUMP_DISPATCH": 4299,
+    "TRANSFER": 71955,
+    "RET_LEFT": 10686,
+    "CALL_LEFT": 2575,
+    "CALL_LINKED": 280874,
+    "CALL_FORMED": 138584,
+    "RET_FORMED": 136478,
+    "RET_TO_CALL": 280234,
+    "JUMP_DISPATCH": 576,
     "APART_FULL": 19824,
-    "APART_NESTED": 48129,
-    "APART_BLOCKS": 193869,
-    "APART_UNPREDICTED": 4985
+    "APART_NESTED": 38474,
+    "APART_BLOCKS": 201208,
+    "APART_UNPREDICTED": 8424,
+    "APART_TRANSLATED": 15604
    },
    "factor": 2
   },
   "64/sort-x64": {
    "counts": {
-    "TRANSFER": 36,
+    "TRANSFER": 40,
     "RET_LEFT": 36,
     "CALL_LEFT": 0,
     "CALL_LINKED": 8,
@@ -336,13 +355,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/str-x64": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -353,13 +373,14 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/switch-x64": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -370,7 +391,8 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
@@ -387,7 +409,8 @@
     "APART_FULL": 0,
     "APART_NESTED": 2244,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   },
@@ -404,7 +427,8 @@
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 0
+    "APART_UNPREDICTED": 0,
+    "APART_TRANSLATED": 0
    },
    "factor": 2
   }

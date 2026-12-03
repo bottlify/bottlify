@@ -232,6 +232,7 @@ export function profileCall(e, site, target = undefined){
 const APART = Object.freeze({
     blocks: Mechanism.APART_BLOCKS, bytes: Mechanism.APART_BYTES, shape: Mechanism.APART_SHAPE,
     nested: Mechanism.APART_NESTED, unpredicted: Mechanism.APART_UNPREDICTED,
+    translated: Mechanism.APART_TRANSLATED,
 });
 
 /**

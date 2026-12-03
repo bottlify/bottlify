@@ -218,6 +218,7 @@ export function createPublish(state){
             anyTop: one.anyTop ?? !usesX87(region),
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
             ...(one.targets === undefined ? {} : { targets: one.targets }),
+            ...(region.stops === undefined ? {} : { stops: region.stops }),
         };
         if (keepsSources)
         {
@@ -639,7 +640,7 @@ export function createPublish(state){
         counts.relinked++;
         if (store !== null)
         {
-            const one = { region: { entry: record.entry, hash: record.hash },
+            const one = { region: { entry: record.entry, hash: record.hash, stops: record.stops },
                 entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
                 floats: record.floats, checked: record.checked, copies: record.copies,
                 frameFallback: record.frameFallback, ownWindows: record.ownWindows,
@@ -949,6 +950,7 @@ export function createPublish(state){
                         hash: one.region.hash, checked: one.checked, copies: one.copies === true,
                         ...precisionJob(one),
                         ...(one.targets === undefined ? {} : { targets: one.targets }),
+                        ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
                         formable: [...one.region.formable ?? one.region.pages] })),
                     pages: [...copies],
                     form: formOptions,
