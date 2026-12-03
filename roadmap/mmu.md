@@ -248,8 +248,17 @@ table folded into the frame table (step 6.5). In order:
    write backs what it writes, `pageAccess` keeps the program's word for a frame not backed;
    `cork-host.test.js` stores, reads and crosses a seam past the RAM on all three tiers, and
    a frame not backed faults. On the way: the translator read the code it forms by its
-   address, not through the table (the translated tier failed). Next: `createApp` takes the
-   mode for a 32-bit process, then what the full suites find.
+   address, not through the table (the translated tier failed). `createApp` takes the mode
+   with `cpu.space` (ccf542a; off by default): `space.itest.js`, `far-reservations.itest.js`.
+   The core integration suite with it on by default (2026-12-03, this machine, one run):
+   816 pass / 53 fail against 826 / 34 off. Besides tests of the growing memory itself
+   (a memory that holds what is committed, executors' pages cut from the heap, /3GB and
+   4 GiB large-address-aware layouts) and memory64 noise, these fail and are next:
+   a thread pushing past its stack stops on the overflow; a system module's base whatever
+   order modules load in; a later process takes the machine's layout; a library the memory
+   has no room for fails to load; d3dx9_30/_43 with msvcrt; the multi-executor ones (a
+   thread's own executor kept, two threads opening theirs, eight executors, the TSC on
+   every executor, a pinned process); a parent's calls in its child (seed 5).
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
