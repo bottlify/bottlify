@@ -2063,21 +2063,25 @@ export function createWin32Module(){
                 // Past 0x7FFE0000 the RAM held is past 2 GiB, and the page with it
                 // at its own address, which the heap keeps out of its hands.
                 const want = end <= 0x7ffe0000 ? end + SHARED_PAGE_GUARD : end;
-                if (!memory.back(from, want))
+                // What the guest is given past the highest it was before -- a block,
+                // a commit -- taken from the machine's memory first: below it, pages it
+                // was given once are the tab's already, whatever it freed. The memory
+                // is made to hold it only once the machine has room, and the charge
+                // given back where it cannot: a refusal leaves both as they were.
+                const past = Math.max(0, end - arenaReached);
+                if (past > 0 && memory.charge(past) === false)
                 {
                     return false;
                 }
-                // What the guest is given past the highest it was before -- a block,
-                // a commit -- taken from the machine's memory: below it, pages it was
-                // given once are the tab's already, whatever it freed.
-                if (end > arenaReached)
+                if (!memory.back(from, want))
                 {
-                    if (memory.charge(end - arenaReached) === false)
+                    if (past > 0)
                     {
-                        return false;
+                        memory.uncharge(past);
                     }
-                    arenaReached = end;
+                    return false;
                 }
+                arenaReached = Math.max(arenaReached, end);
                 return true;
             };
             const guestHeap = createGuestHeap({

@@ -628,3 +628,50 @@ test('the configured Windows\'s profile folders are made on the volume at start'
     assert.ok(!made.some(path=>path.startsWith('C:\\Documents and Settings')));
     await win32Module.dispose();
 });
+
+// The machine's memory is charged before the guest's memory is made to hold a block, and
+// given back where that fails: a block refused leaves nothing charged, and a charge refused
+// leaves the memory unmade (in a space larger than the RAM, frames given for nothing).
+for (const [refusal, backs, charges] of /** @type {[string, boolean, boolean][]} */ ([
+    ['the memory cannot hold', false, true],
+    ['the machine has no room for', true, false],
+]))
+{
+    test(`a heap block ${refusal} leaves the machine's memory and the guest's as they were`,
+        async()=>{
+            const host = stubHost();
+            let charged = 0;
+            let backed = 0;
+            const memory = {
+                ...host.requireApi('memory'),
+                back: ()=>{
+                    backed++;
+                    return backs;
+                },
+                charge: (/** @type {number} */ bytes)=>{
+                    if (charges)
+                    {
+                        charged += bytes;
+                    }
+                    return charges;
+                },
+                uncharge: (/** @type {number} */ bytes)=>{
+                    charged -= bytes;
+                },
+            };
+            const api = await win32Module.create({ arena: { base: 0x1000000, size: 0x8000000 } },
+                /** @type {any} */ ({
+                    ...host,
+                    requireApi: (/** @type {string} */ name)=>(name === 'memory'
+                        ? memory : host.requireApi(name)),
+                }));
+            const before = backed;
+            assert.equal(api.heap().allocate(0x100000), 0, 'refused');
+            assert.equal(charged, 0, 'nothing left charged for it');
+            if (!charges)
+            {
+                assert.equal(backed, before, 'no memory made for a block the machine refused');
+            }
+            await win32Module.dispose();
+        });
+}
