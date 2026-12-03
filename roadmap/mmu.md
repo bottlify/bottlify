@@ -264,9 +264,15 @@ table folded into the frame table (step 6.5). In order:
    `executors-chains` (5), `executors-functions` (1), `machine-memory` (2: a library with
    no room, four children) and the growing memory's own tests. The executors' cause: each
    executor's host has its own `frames` and `backedFrames`, so two executors give the same
-   RAM frame (a write lands past the RAM). Next: the RAM's frames, which of the space's are
-   backed and the pages the program closed of those not, in the process's shared memory
-   (cork's tables), taken with Atomics by whichever executor backs.
+   RAM frame (a write lands past the RAM). Done (5332e84): the account in the RAM's last three
+   frames, shared, taken with Atomics; `executors-chains` 15/15 with `cpu.space` on.
+   Left on by default: `machine-memory.itest.js` (a library the machine has no room for; four
+   children past a 1.25 GiB machine) and the growing memory's own tests. Not a defect but a
+   decision for the owner: each process's memory is its whole RAM from its start, and the
+   machine's account (`--memory`, by length) takes that for every child a setup or launcher
+   starts, where a growing memory took what each held. Either a child's RAM is its own
+   smaller figure, or the machine counts frames given rather than length, or the default
+   stays growing for processes started beside another.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
