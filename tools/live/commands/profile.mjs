@@ -21,17 +21,23 @@
  *                      profile by its anchor (`ANCHOR` in profile.mjs), each
  *                      function's self ms a frame in the drops against the rest.
  *
- *   node tools/live/live.mjs profile [seconds=20] [worker] [--min 50] [--out FILE]
+ *   node tools/live/live.mjs profile [seconds=20] [worker] [--min 50] [--out FILE|DIR]
  *   node tools/live/live.mjs profile --file F.cpuprofile [--callers REGEX [--depth 4]]
  *       [--drops F-frames.json [--from S] [--to S] [--cause NAME]] [--top 20]
  *
- * `worker` picks `graphics`, `executor`, `translator` (the n-th as
- * `executor#2`); the engine's worker without one. A profile sampled now is
- * written to `--out` (dbg/worker.cpuprofile) for the other views and DevTools.
+ * Without `worker`, every worker of the page is sampled over the same window
+ * (engine, process, each executor, translators, graphics, log), each written
+ * to `--out` (dbg/<worker>.cpuprofile), a line each of where its time went
+ * (`summary`) printed before the views: a guest thread placed on an executor
+ * crosses back to its process for every host call, and only all of them
+ * together say who worked and who waited. Executors are named by their index
+ * (`executor-e2`, the threads the scheduler last placed there) where they
+ * name themselves. `worker` picks one (`graphics`, `executor-e2`, the n-th of
+ * a kind as `executor#2`), written to `--out` (dbg/worker.cpuprofile).
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { frameDrops } from '../../../modules/core/src/frame-drops.js';
 import { option } from '../../lib/common.mjs';
 
@@ -39,9 +45,81 @@ import { option } from '../../lib/common.mjs';
 const nameOf = frame=>`${frame.functionName || '(anonymous)'} `
     + `${String(frame.url).split('/').pop()}:${frame.lineNumber + 1}`;
 
-/** Translated regions are wasm with no script URL; the interpreter is too. @param {any} frame */
-const isGuest = frame=>frame.url === ''
-    && /^(r[0-9a-f]{8}|wasm-function|runInteger|x87|js-to-wasm)/.test(frame.functionName);
+/**
+ * Guest code: translated regions and cork's interpreter, the wasm of the
+ * page's workers (`wasm://`, or no URL in an older profile), and the call into it.
+ *
+ * @param {any} frame
+ */
+const isGuest = frame=>String(frame.url).startsWith('wasm://') || (frame.url === ''
+    && /^(r[0-9a-f]{8}|wasm-function|runInteger|x87|js-to-wasm)/.test(frame.functionName));
+
+/** A thread waiting: for an answer (`waitWords`), a slice, a turn (`sleep`, `waitWhile`). */
+const WAITING = /^(wait|waitWords|waitWhile|waitAsync|sleep)$/;
+
+/**
+ * Where one worker's sampled time went, as shares of it: busy (not idle);
+ * and, by what the sample's stack holds, guest code, a host call out of it
+ * (`wasm-to-js`), a wait, the collector. A stack can hold several, so the
+ * shares overlap: a host call that waits for an answer is both.
+ *
+ * @param {any} profile
+ * @returns {{ ms: number, busy: number, guest: number, host: number, waiting: number,
+ *     gc: number }}
+ */
+export function summary(profile){
+    const byId = new Map(profile.nodes.map((/** @type {any} */ node)=>[node.id, node]));
+    /** @type {Map<number, number>} */
+    const parent = new Map();
+    for (const node of profile.nodes)
+    {
+        for (const child of node.children ?? [])
+        {
+            parent.set(child, node.id);
+        }
+    }
+    /** What each node's stack holds, worked out once a node. @type {Map<number, number>} */
+    const holds = new Map();
+    const GUEST = 1;
+    const HOST = 2;
+    const WAIT = 4;
+    /** @param {number} id @returns {number} */
+    const holdsOf = id=>{
+        let bits = holds.get(id);
+        if (bits === undefined)
+        {
+            const frame = byId.get(id).callFrame;
+            const up = parent.get(id);
+            bits = (up === undefined ? 0 : holdsOf(up)) | (isGuest(frame) ? GUEST : 0)
+                | (frame.functionName === 'wasm-to-js' ? HOST : 0)
+                | (WAITING.test(frame.functionName) ? WAIT : 0);
+            holds.set(id, bits);
+        }
+        return bits;
+    };
+    const sums = { ms: 0, idle: 0, guest: 0, host: 0, waiting: 0, gc: 0 };
+    profile.samples.forEach((/** @type {number} */ id, /** @type {number} */ index)=>{
+        const ms = (profile.timeDeltas[index] ?? 0) / 1000;
+        const name = byId.get(id).callFrame.functionName;
+        const bits = holdsOf(id);
+        sums.ms += ms;
+        sums.idle += name === '(idle)' ? ms : 0;
+        sums.gc += name === '(garbage collector)' ? ms : 0;
+        sums.guest += bits & GUEST ? ms : 0;
+        sums.host += bits & HOST ? ms : 0;
+        sums.waiting += bits & WAIT ? ms : 0;
+    });
+    const total = Math.max(sums.ms, 1e-9);
+    return { ms: sums.ms, busy: 100 * (1 - sums.idle / total), guest: 100 * sums.guest / total,
+        host: 100 * sums.host / total, waiting: 100 * sums.waiting / total,
+        gc: 100 * sums.gc / total };
+}
+
+/** @param {string} label @param {ReturnType<typeof summary>} of */
+export const summaryLine = (label, of)=>`${label.padEnd(24)} busy ${of.busy.toFixed(0)
+    .padStart(3)}%  guest ${of.guest.toFixed(0).padStart(3)}%  wasm-to-js ${of.host.toFixed(0)
+    .padStart(3)}%  waiting ${of.waiting.toFixed(0).padStart(3)}%  gc ${of.gc.toFixed(1)
+    .padStart(4)}%  of ${(of.ms / 1000).toFixed(1)} s`;
 
 /** @param {Map<string, number>} table @param {number} count */
 const top = (table, count)=>[...table].sort((a, b)=>b[1] - a[1]).slice(0, count);
@@ -105,6 +183,13 @@ export function timeView(profile, { minMs = 50, top: count = 20, began } = {}){
         stretch.ms += ms;
         stretch.self.set(name, (stretch.self.get(name) ?? 0) + ms);
     });
+    // The window can end inside a stretch: it is one all the same.
+    const last = /** @type {{ at: number, ms: number, self: Map<string, number> } | null} */ (
+        stretch);
+    if (last && last.ms >= minMs)
+    {
+        stretches.push(last);
+    }
     const total = Math.max(clock, 1e-9);
     const share = (/** @type {number} */ ms)=>`${(100 * ms / total).toFixed(1).padStart(5)}%`;
     const when = (/** @type {number} */ at)=>(began === undefined ? `${(at / 1000).toFixed(1)} s`
@@ -275,28 +360,40 @@ export function dropsView(profile, frames, options = {}){
 }
 
 /**
- * Samples a worker of the running launcher for some seconds.
+ * Samples workers of the running launcher over one window: every one, or the
+ * one `which` names (a label, or a kind with `#n` for the n-th).
  *
  * @param {number} seconds @param {string} [which]
  */
 async function sample(seconds, which){
     const { connect } = await import('../../lib/connect.mjs');
-    const { cdp, engineWorker, workers } = await connect();
+    const { cdp, namedWorkers } = await connect();
+    const all = await namedWorkers();
     const [wanted, nth] = (which ?? '').split('#');
-    const matching = wanted ? (await workers()).filter(one=>one.url.includes(wanted)) : [];
-    const worker = wanted ? matching[Math.max(1, Number(nth ?? 1)) - 1] ?? null
-        : await engineWorker();
-    if (!worker)
+    const chosen = !which ? all : all.filter(one=>one.label === which).slice(0, 1);
+    if (which && chosen.length === 0)
     {
-        throw new Error(`no worker${wanted ? ` matching ${wanted}` : ''} in the page`);
+        const kind = all.filter(worker=>worker.url.includes(wanted));
+        const one = kind[Math.max(1, Number(nth ?? 1)) - 1];
+        chosen.push(...one ? [one] : []);
     }
-    await cdp.send('Profiler.enable', {}, worker.sessionId);
-    await cdp.send('Profiler.setSamplingInterval', { interval: 250 }, worker.sessionId);
+    if (chosen.length === 0)
+    {
+        throw new Error(`no worker${which ? ` matching ${which}` : ''} in the page`);
+    }
+    for (const worker of chosen)
+    {
+        await cdp.send('Profiler.enable', {}, worker.sessionId);
+        await cdp.send('Profiler.setSamplingInterval', { interval: 250 }, worker.sessionId);
+    }
     const began = Date.now();
-    await cdp.send('Profiler.start', {}, worker.sessionId);
+    await Promise.all(chosen.map(worker=>cdp.send('Profiler.start', {}, worker.sessionId)));
     await new Promise(done=>setTimeout(done, seconds * 1000));
-    const { profile } = await cdp.send('Profiler.stop', {}, worker.sessionId);
-    return { profile, began, url: worker.url };
+    const stopped = await Promise.all(chosen.map(worker=>
+        cdp.send('Profiler.stop', {}, worker.sessionId).catch((/** @type {any} */ error)=>({
+            error: String(error?.message ?? error) }))));
+    return chosen.map((worker, at)=>({ ...worker, began, profile: stopped[at].profile ?? null,
+        error: stopped[at].error ?? null, file: '' }));
 }
 
 /** @param {string[]} args */
@@ -305,34 +402,44 @@ export async function run(args){
         '--cause', '--top', '--min', '--out']);
     const positional = args.filter((arg, at)=>!arg.startsWith('--') && !flagged.has(args[at - 1]));
     const file = option(args, '--file');
-    const count = Number(option(args, '--top', '20'));
-    let profile;
-    let began;
-    if (file)
-    {
-        profile = JSON.parse(readFileSync(file, 'utf8'));
-        console.log(`${file}:`);
-    }
-    else
-    {
-        const sampled = await sample(Number(positional[0] ?? 20), positional[1]);
-        profile = sampled.profile;
-        began = sampled.began;
-        const out = option(args, '--out', 'dbg/worker.cpuprofile') ?? 'dbg/worker.cpuprofile';
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, JSON.stringify(profile));
-        console.log(`${sampled.url} (written to ${out}):`);
-    }
     const callers = option(args, '--callers');
     const drops = option(args, '--drops');
-    const lines = callers ? callersView(profile, new RegExp(callers),
+    const one = Boolean(file || positional[1]);
+    const count = Number(option(args, '--top', one ? '20' : '8'));
+    /** @param {any} profile @param {number} [began] */
+    const view = (profile, began)=>(callers ? callersView(profile, new RegExp(callers),
         { depth: Number(option(args, '--depth', '4')), top: count })
         : drops ? dropsView(profile, JSON.parse(readFileSync(drops, 'utf8')), {
             from: Number(option(args, '--from', '0')), to: Number(option(args, '--to', 'Infinity')),
             cause: option(args, '--cause') ?? null, top: count })
-            : timeView(profile, { minMs: Number(option(args, '--min', '50')), top: count, began });
-    for (const line of lines)
+            : timeView(profile, { minMs: Number(option(args, '--min', '50')), top: count, began }));
+    if (file)
     {
-        console.log(line);
+        const profile = JSON.parse(readFileSync(file, 'utf8'));
+        console.log(`${file}:`);
+        console.log(summaryLine('summary', summary(profile)));
+        view(profile).forEach(line=>console.log(line));
+        return;
+    }
+    const sampled = await sample(Number(positional[0] ?? 20), positional[1]);
+    const out = option(args, '--out', one ? 'dbg/worker.cpuprofile' : 'dbg') ?? 'dbg';
+    /** @param {{ label: string, threads: string[] }} worker */
+    const name = worker=>`${worker.label}${worker.threads.length > 0
+        ? ` (${worker.threads.join(', ')})` : ''}`;
+    for (const worker of sampled)
+    {
+        worker.file = one ? out : join(out, `${worker.label}.cpuprofile`);
+        if (worker.profile)
+        {
+            mkdirSync(dirname(worker.file), { recursive: true });
+            writeFileSync(worker.file, JSON.stringify(worker.profile));
+        }
+        console.log(worker.profile ? summaryLine(name(worker), summary(worker.profile))
+            : `${name(worker).padEnd(24)} not measured: ${worker.error}`);
+    }
+    for (const worker of sampled.filter(each=>each.profile))
+    {
+        console.log(`\n${name(worker)} ${worker.url} (written to ${worker.file}):`);
+        view(worker.profile, worker.began).forEach(line=>console.log(line));
     }
 }
