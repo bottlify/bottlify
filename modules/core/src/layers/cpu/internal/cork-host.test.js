@@ -291,6 +291,54 @@ for (const wasmInterpreter of [false, true])
     });
 }
 
+for (const [tier, cork] of /** @type {[string, any][]} */ ([
+    ['JavaScript', { wasmInterpreter: false }],
+    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
+    ['translated', {}],
+]))
+{
+    test(`a space larger than the RAM backs what the guest is given with frames of the RAM, on`
+        + ` the ${tier} tier: a loop stores and reads there, past the RAM; a frame not backed`
+        + ` faults; the RAM's frames run out`, ()=>{
+        const h = host({ space: 2 ** 31, cork });
+        const memoryBytes = h.wasmMemory().buffer.byteLength;
+        // mov ebx, 0x40000000; mov ecx, 400000;
+        // L: mov [ebx+0x100], ecx; mov eax, [ebx+0x100]; dec ecx; jnz L;
+        // mov eax, 0x11223344; mov [ebx+0xfffe], eax; mov edx, [ebx+0xfffe];
+        // mov [ebx+0x20000], eax; hlt - a loop in one frame, a dword across the backed
+        // frames' line, then a store to a frame not backed. The second frame backed
+        // first, so the RAM's frames behind them do not follow one another: the dword
+        // crosses a seam.
+        assert.equal(h.back(0x40010000, 0x40020000), true);
+        assert.equal(h.back(0x40000000, 0x40010000), true);
+        assert.notEqual(h.placed(0x40010000), h.placed(0x40000000) + 0x10000, 'apart');
+        load(h, 0x20000, [0xbb, 0, 0, 0, 0x40, 0xb9, 0x80, 0x1a, 0x06, 0,
+            0x89, 0x8b, 0, 1, 0, 0, 0x8b, 0x83, 0, 1, 0, 0, 0x49, 0x75, 0xf1,
+            0xb8, 0x44, 0x33, 0x22, 0x11, 0x89, 0x83, 0xfe, 0xff, 0, 0, 0x8b, 0x93, 0xfe, 0xff,
+            0, 0, 0x89, 0x83, 0, 0, 2, 0, 0xf4]);
+        // Slices of the scheduler's quantum, as a loader's, until the store faults.
+        for (let slice = 0; slice < 100 && h.fault() === null; slice++)
+        {
+            h.runSlice(100_000);
+        }
+        assert.deepEqual([...h.readPhysical(0x40000100, 4)], [1, 0, 0, 0],
+            'what the loop stored last');
+        assert.equal(h.readReg32('ecx'), 0);
+        if (tier === 'translated')
+        {
+            assert.ok(h.cork().counters().translatedShare > 0.9,
+                `translated share ${h.cork().counters().translatedShare}`);
+        }
+        assert.equal(h.readReg32('edx') >>> 0, 0x11223344, 'the dword across the seam read back');
+        assert.deepEqual([...h.readPhysical(0x4000fffe, 4)], [0x44, 0x33, 0x22, 0x11]);
+        const fault = h.fault();
+        assert.equal(fault?.vector, 14, 'the store past the backed frames faulted');
+        assert.equal(fault?.address, 0x40020000);
+        assert.equal(h.wasmMemory().buffer.byteLength, memoryBytes, 'the memory as it was made');
+        assert.equal(h.back(0x50000000, 0x50000000 + MEMORY), false, 'no frame left for it');
+    });
+}
+
 // Wrapped reads (`checkReads` unset) test no page until the run's first fault on a
 // closed one: a read that ran warm before it reads the null range's zeros.
 const WARM_WRAPPED = 'a read translated before the run\'s first fault tests no page';

@@ -33,6 +33,7 @@ import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
+import { createFrames } from './frames.js';
 import { ownedMemory } from '../../../system/buffers.js';
 
 /**
@@ -189,6 +190,10 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  * @property {number} [noExecuteBelow]  Addresses below this run nothing -- an
  *     instruction fetched there is a page fault -- whatever reads and writes
  *     they answer.
+ * @property {number} [space]  A 32-bit process's address space where it is larger than its
+ *           RAM (`memorySize`, the bottle): no frame is its own address, and a range the
+ *           guest is given takes frames of the RAM (`back`), its own where they are free
+ *           (`roadmap/mmu.md`, step 7.5). Default the RAM.
  * @property {number} [closedBelow]  Addresses below this are no-access: a fetch, a
  *           store or an interpreted read there faults. Zero, the default, closes none.
  * @property {[number, number][]} [readThrough]  Ranges past RAM, [from, to), a read
@@ -362,7 +367,7 @@ export function createCorkHost(config){
         executor = 0, memory: given, reused, tsc, features, translationZone, bits = 32,
         window: wideWindow, codeBase = 0, hostAlias, wideRam, memoryBudget, memoryCredit,
         memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, ramLimit = Infinity,
-        far: farAsked = false } = config;
+        far: farAsked = false, space = memorySize } = config;
     // Whether the guest's memory counts by its length, not by what it was given.
     // A wide window is 8 GiB long whatever its program takes of it, more than
     // any machine's memory here: counted by what was given wherever it runs.
@@ -921,10 +926,60 @@ export function createCorkHost(config){
      * commits is an arena frame its table entry sends it to; 0 for none. A growing
      * memory's frames move with it, so it has none.
      */
-    const lowFarTop = !long && mmuWord >= 0 && layout.wrap === undefined
+    const mapped = !long && mmuWord >= 0 && layout.wrap === undefined && space > memorySize
+        && typeof engine.mapFrame === 'function';
+    const lowFarTop = !mapped && !long && mmuWord >= 0 && layout.wrap === undefined
         && typeof engine.mapFrame === 'function'
         ? Math.min(2 ** 32, ...readThrough.map(([from])=>from).filter(from=>from >= memorySize))
         : 0;
+    /**
+     * A space larger than the RAM (`space`): the RAM's frames, which frames of the
+     * space are backed by (`back`); which of the space's frames are; and the pages
+     * the program closed of one not backed, kept closed when it is.
+     */
+    const physical = mapped ? createFrames(memorySize >>> 16) : null;
+    const backedFrames = mapped ? new Uint8Array(0x10000) : null;
+    const keptClosed = mapped ? new Uint8Array(0x100000) : null;
+    /** The frame table as words, for `mapFrame`. */
+    const frameTable = ()=>ramWords.subarray(mmuWord, mmuWord + 0x10000);
+    /**
+     * Gives the space's frames of [from, to) frames of the RAM where they have none:
+     * zeroed where given before, their pages open but those the program closed or
+     * the engine holds. False where the RAM has no frame left.
+     *
+     * @param {number} from @param {number} to
+     */
+    const backRange = (from, to)=>{
+        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+        const backed = /** @type {Uint8Array} */ (backedFrames);
+        for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
+        {
+            if (backed[frame] !== 0)
+            {
+                continue;
+            }
+            const chosen = frames.take(frame);
+            if (chosen === null)
+            {
+                return false;
+            }
+            const at = chosen.frame * 0x10000;
+            if (chosen.given)
+            {
+                ram.fill(0, at, at + 0x10000);
+            }
+            engine.mapFrame(frameTable(), layout, frame, at);
+            backed[frame] = 1;
+            for (let page = frame * 16; page < frame * 16 + 16; page++)
+            {
+                if (/** @type {Uint8Array} */ (keptClosed)[page] === 0 && !engineHolds(page * 4096))
+                {
+                    runtime.pages?.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                }
+            }
+        }
+        return true;
+    };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
     /**
@@ -1420,11 +1475,19 @@ export function createCorkHost(config){
             sharedCharge,
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
-        read: (/** @type {number} */ address)=>ram[address],
-        // Past RAM's end `read` answers nothing, which a copy keeps as zeros.
+        // The code the translator forms, where its frames put it (`placed`): past the
+        // RAM held, nothing, which a copy keeps as zeros.
+        read: (/** @type {number} */ address)=>{
+            const at = placed(address);
+            return at < ram.length ? ram[at] : 0;
+        },
         readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
             const bytes = new Uint8Array(end - start);
-            bytes.set(ram.subarray(Math.min(start, ram.length), Math.min(end, ram.length)));
+            for (const [offset, piece, at] of framePieces(start, end - start))
+            {
+                bytes.set(ram.subarray(Math.min(at, ram.length), Math.min(at + piece,
+                    ram.length)), offset);
+            }
             return bytes;
         },
         imports: {
@@ -1455,6 +1518,33 @@ export function createCorkHost(config){
         for (const [from, to] of readThrough)
         {
             engine.mapFramesThrough?.(memory, layout, from, to);
+        }
+    }
+    if (mapped)
+    {
+        // A space larger than the RAM: no frame of it is backed but those the engine
+        // holds, at their own place, and the RAM's frames the system page is read
+        // through, taken; the rest are given as the guest is (`back`).
+        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+        const table = frameTable();
+        for (const [from, to] of readThrough)
+        {
+            for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
+            {
+                frames.take((placed(frame * 0x10000) >>> 16));
+            }
+        }
+        for (let frame = 0; frame < memorySize >>> 16; frame++)
+        {
+            if (engineRanges.some(range=>range.from < (frame + 1) * 0x10000
+                && range.to > frame * 0x10000))
+            {
+                frames.take(frame);
+                /** @type {Uint8Array} */ (backedFrames)[frame] = 1;
+                continue;
+            }
+            engine.mapFrame(table, layout, frame, -1);
+            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
         }
     }
     // A growing memory's pages past the RAM it holds: closed until it grows,
@@ -2928,6 +3018,11 @@ export function createCorkHost(config){
                 return;
             }
             const address = hostAt(at);
+            if (mapped)
+            {
+                // What the host writes is the guest's: backed where it was not.
+                backRange(address, address + bytes.length);
+            }
             hostWrites++;
             hostWrittenBytes += bytes.length;
             // Each frame's piece where it lies; what was made of them dropped by address.
@@ -2954,6 +3049,11 @@ export function createCorkHost(config){
                 return;
             }
             const address = hostAt(at);
+            if (mapped)
+            {
+                // What the host writes is the guest's: backed where it was not.
+                backRange(address, address + bytes.length);
+            }
             hostWrites++;
             hostWrittenBytes += bytes.length;
             // Each frame's piece where it lies; what was made of them dropped by address.
@@ -2971,6 +3071,10 @@ export function createCorkHost(config){
          * @param {number} at @param {number} value
          */
         writeU32Data: (at, value)=>{
+            if (mapped && !isFar(at))
+            {
+                backRange(hostAt(at), hostAt(at) + 4);
+            }
             const address = isFar(at) ? -1 : placed(hostAt(at));
             if (address < 0 || (address & 3) !== 0 || acrossEngine(address, 4))
             {
@@ -3026,6 +3130,11 @@ export function createCorkHost(config){
                 return;
             }
             const address = hostAt(at);
+            if (mapped)
+            {
+                // What the host writes is the guest's: backed where it was not.
+                backRange(address, address + length);
+            }
             hostWrites++;
             hostWrittenBytes += length;
             for (const [, piece, into] of framePieces(address, length))
@@ -3161,7 +3270,39 @@ export function createCorkHost(config){
                 return false;
             }
             const start = Math.max(address >>> 0, closedBelow);
-            const end = Math.min((address >>> 0) + (length >>> 0), Math.max(memorySize, lowFarTop));
+            const end = Math.min((address >>> 0) + (length >>> 0),
+                mapped ? space : Math.max(memorySize, lowFarTop));
+            if (mapped)
+            {
+                // Kept for the frames not backed yet, applied below to those that are.
+                /** @type {Uint8Array} */ (keptClosed).fill(open ? 0 : 1, start >>> 12,
+                    Math.ceil(end / 4096));
+                for (let frame = start >>> 16; frame < Math.ceil(end / 0x10000); frame++)
+                {
+                    if (/** @type {Uint8Array} */ (backedFrames)[frame] === 0)
+                    {
+                        continue;
+                    }
+                    const from = Math.max(start, frame * 0x10000);
+                    const to = Math.min(end, (frame + 1) * 0x10000);
+                    for (let page = from >>> 12; page < Math.ceil(to / 4096); page++)
+                    {
+                        if (engineHolds(page * 4096))
+                        {
+                            continue;
+                        }
+                        if (open)
+                        {
+                            runtime.pages.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                        }
+                        else
+                        {
+                            runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                        }
+                    }
+                }
+                return true;
+            }
             // Past the RAM a growing memory holds the pages stay closed; what the
             // program asked is kept for when the memory grows over them (`growTo`).
             if (lowFarTop === 0 && end > held && length > 0)
@@ -3296,7 +3437,7 @@ export function createCorkHost(config){
          *
          * @param {number} from @param {number} to
          */
-        back: (from, to)=>growTo(to) >= to,
+        back: (from, to)=>(mapped ? backRange(from, to) : growTo(to) >= to),
         /** The RAM the memory holds now. */
         ramHeld: ()=>{
             fitRam();

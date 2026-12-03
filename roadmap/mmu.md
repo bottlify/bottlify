@@ -242,6 +242,14 @@ table folded into the frame table (step 6.5). In order:
    - a release gives the frames back after `afterQuiet` (step 5);
    - the stack runs (B13) contiguous frames, the engine's tables past the RAM (its range in
      the guest's space, `engineAreaFor`, goes), `wrapIntoRam` and `cpu.grow` go.
+   Done so far (2026-12-03): every caller names its range (`back`, 1b830e0); the host's
+   `space` mode (`cpu/internal/frames.js`, `backRange`): no frame of the space backed at the
+   start but the engine's, `back` takes the RAM's frames (its own number where free), a host
+   write backs what it writes, `pageAccess` keeps the program's word for a frame not backed;
+   `cork-host.test.js` stores, reads and crosses a seam past the RAM on all three tiers, and
+   a frame not backed faults. On the way: the translator read the code it forms by its
+   address, not through the table (the translated tier failed). Next: `createApp` takes the
+   mode for a 32-bit process, then what the full suites find.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
