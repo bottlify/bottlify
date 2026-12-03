@@ -418,8 +418,9 @@ accesses - a stand workload is almost nothing else.
 **A. The cost** (decides whether the table can stay on everywhere)
 
 1. Time, not instructions: the eight stand workloads at both widths timed on V8 (node, the
-   server, medians of 10, both trees), then in Chrome and on an iPhone. The count does not see
-   a load's latency either way; the decision is taken on time.
+   server, medians of 10, both trees), then in Chrome. The count does not see a load's latency
+   either way; the decision is taken on time. An iPhone waits until the translator's code is no
+   longer bloated (the owner, 2026-12-03): its numbers now would measure the overlap.
 2. Attribution, each part switched off alone and counted (`run-count`): the entry load, its bits'
    test, the window test, the stack's proof at block entry. A tool under `tools/translator/`
    with a catalog entry, not a `dbg/` script.
