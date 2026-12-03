@@ -2300,20 +2300,22 @@ export function createCorkHost(config){
     };
 
     /**
-     * Whether an access that found its page closed found it held
-     * (`holdPages`), and the hold was waited out: the page open again.
+     * Whether the page an access found closed is open now, the access to be made
+     * again: a hold (`holdPages`) waited out, or one another thread let go of
+     * between the access and this look - which a held page's flags and the
+     * handler's answer no longer show.
      *
-     * @param {number} address
+     * @param {number} address  whole: a far one lies past 4 GiB
      */
-    const heldPageWaited = address=>{
+    const reopened = address=>{
         const flags = runtime.pages;
-        if (!flags || address >= 2 ** 32 || (flags.get(address >>> 12) & PAGE_HELD) === 0)
+        if (!flags || address < 0 || address >= 2 ** 32)
         {
             return false;
         }
-        if (heldPageHandler?.(address) !== true)
+        if ((flags.get(address >>> 12) & PAGE_HELD) !== 0)
         {
-            return false;
+            heldPageHandler?.(address);
         }
         // Open, or the access faults as any other: no hold is retried for good.
         return (flags.get(address >>> 12) & PAGE_INACCESSIBLE) === 0;
@@ -2348,8 +2350,8 @@ export function createCorkHost(config){
                 if (typeof fault.address === 'number')
                 {
                     // A page held for another thread's read is the program's
-                    // still: once the hold is waited out the access is made again.
-                    if (heldPageWaited(fault.address >>> 0))
+                    // still: once the hold is over the access is made again.
+                    if (reopened(fault.address < 0 ? fault.address >>> 0 : fault.address))
                     {
                         return retired;
                     }

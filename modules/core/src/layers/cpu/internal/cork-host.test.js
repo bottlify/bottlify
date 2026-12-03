@@ -1392,6 +1392,44 @@ for (const translated of [false, true])
     });
 }
 
+for (const bits of [32, 64])
+{
+    for (const translated of [false, true])
+    {
+        test(`a copy into a page whose hold another thread let go after the copy found it held`
+            + ` goes on, ${bits}-bit, ${translated ? 'translated' : 'interpreted'}`, async()=>{
+            const machine = host({ bits, memorySize: 16 << 20, cork: { translate: translated } });
+            const source = Uint8Array.from({ length: 0x2000 }, (_, index)=>index * 7);
+            machine.writePhysical(0x200000, source);
+            // rep movsd; hlt: 0x2000 bytes from 0x200000 to 0xff000, into the held page.
+            load(machine, 0x20000, [0xf3, 0xa5, 0xf4]);
+            machine.writeReg32('esi', 0x200000);
+            machine.writeReg32('edi', 0xff000);
+            machine.writeReg32('ecx', 0x800);
+            assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+            // The memory layer's answer once the hold was let go before the access
+            // reached it: no hold of its own there, the page open again.
+            machine.onHeldPage(()=>{
+                machine.holdPages(0x100000, 0x1000, false);
+                return false;
+            });
+            if (translated)
+            {
+                machine.cork().noteHot(0x20000, 0);
+                assert.ok(await machine.cork().translatePending() >= 1);
+            }
+            // A repeat counts each of its steps against the slice.
+            for (let slice = 0; slice < 100 && !machine.halted(); slice++)
+            {
+                machine.runSlice(100);
+            }
+            assert.equal(machine.fault(), null, 'the page was open when the copy was made again');
+            assert.equal(machine.halted(), true);
+            assert.deepEqual([...machine.readPhysical(0xff000, 0x2000)], [...source]);
+        });
+    }
+}
+
 test('a held page the program closes stays closed when the hold ends, and a hold that is not'
     + ' let go faults as a closed page', ()=>{
     const machine = host();
