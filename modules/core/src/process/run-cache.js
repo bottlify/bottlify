@@ -20,9 +20,10 @@
  * worker of that process's (`across`). Its going lets go of all it held; one
  * that goes without saying so goes with its process, or with the run.
  *
- * Its segments are one kind of the run's account (`createRunAccount`), the
- * machine's memory every process of the run takes its own from: a take there
- * that does not fit has the keeper let cold bodies go for it (`room`).
+ * Its segments are one kind of the machine's account (`createRunAccount`),
+ * the guest's memory every process of the run takes its own from, its own
+ * records beside them another (`keeper`): a take there that does not fit has
+ * the keeper let cold bodies go for it (`room`).
  *
  * Its disk is the origin's store (`bottlify-cache.v<n>` in the origin's
  * private file system, `store`), one for every run: a body each run may read
@@ -110,7 +111,7 @@ export function joinedScratches(joined){
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
  *     sweepMs?: number, now?: () => number }} [opened]
- *     `account`: the run's (`createRunAccount`), by default one with no limit
+ *     `account`: the machine's (`createRunAccount`), by default one with no limit
  *     and the cache's segments at most `budget`;
  *     `store`: the directory the origin's store is made in (`originRoot`, a
  *     test's), the cache's disk where it opens;
@@ -139,7 +140,7 @@ export async function openRunCache(opened = {}){
             onFull(reason);
         }
     };
-    const account = opened.account ?? createRunAccount({ cacheBytes: budget });
+    const account = opened.account ?? createRunAccount({ cacheBytes: budget }).machine;
     /**
      * The most placed in the keeper's segments at once, read at each sweep and
      * each look (the most its segments held, the keeper counts itself): what
@@ -156,7 +157,7 @@ export async function openRunCache(opened = {}){
             hotBytes: number, placedBytes: number }>} */ ({}) };
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
-        account, controlKind: 'engine', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        account, controlKind: 'keeper', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         ...now ? { now } : {},
     });
     let letGo = ()=>{};
@@ -260,34 +261,13 @@ export async function openRunCache(opened = {}){
     const tails = { owners: 0, bodies: 0, bytes: 0 };
     /** The keeper as a remote keeper's readers call it: each reserve weighed by space. */
     /**
-     * What else of the run's memory can be let go for a take (`yieldsRoom`): the
-     * translator's kept modules, a cache like the keeper's bodies.
-     * @type {Set<(bytes: number) => boolean>}
-     */
-    const yielders = new Set();
-    /**
-     * Room in the run's account for `bytes` more: the keeper's cold bodies
-     * first, then what else yields it. One room for every take, here or across
-     * a link, so nothing the run could let go is held while a take is refused.
+     * Room in the machine's account for `bytes` more: the keeper's cold bodies.
+     * One room for every take, here or across a link, so nothing the run could
+     * let go is held while a take is refused.
      *
      * @param {number} bytes
      */
-    const makeRoom = bytes=>{
-        if (keeper.makeRoom(bytes))
-        {
-            return true;
-        }
-        for (const yieldRoom of yielders)
-        {
-            if (yieldRoom(bytes))
-            {
-                return true;
-            }
-        }
-        // The keeper moves no body for room it cannot make whole: with what
-        // the others let go, its bodies may make the rest.
-        return yielders.size > 0 && keeper.makeRoom(bytes);
-    };
+    const makeRoom = bytes=>keeper.makeRoom(bytes);
     const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom };
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
@@ -502,24 +482,13 @@ export async function openRunCache(opened = {}){
         persist,
 
         /**
-         * Room in the run's account for `bytes` more of another kind, cold
-         * bodies let go for it (`Keeper.makeRoom`), then what else yields it:
-         * an account's `room` on this thread.
+         * Room in the machine's account for `bytes` more of another kind, cold
+         * bodies let go for it (`Keeper.makeRoom`): an account's `room` on this
+         * thread.
          *
          * @param {number} bytes
          */
         room: makeRoom,
-
-        /**
-         * Another holder of the run's memory that lets some go for a take
-         * the keeper's bodies made no room for: `yieldRoom(bytes)`, true
-         * where `bytes` more fit once it did.
-         *
-         * @param {(bytes: number) => boolean} yieldRoom
-         */
-        yieldsRoom: yieldRoom=>{
-            yielders.add(yieldRoom);
-        },
 
         /** Why the store refused a body for room, once it has: the store is full. */
         full: ()=>full,

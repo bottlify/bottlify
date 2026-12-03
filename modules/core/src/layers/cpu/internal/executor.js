@@ -182,7 +182,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     // Its pages zeroed first where a gone process left its engine's state there.
     if (host.makeRoomFor?.(index) === false)
     {
-        throw new Error(`executor ${index}: the machine's memory has no room for its pages`);
+        throw new Error(`executor ${index}: the machine's or the tab's memory has no room for`
+            + ' its pages');
     }
     const memory = host.wasmMemory();
     if (typeof SharedArrayBuffer !== 'function' || !(memory.buffer instanceof SharedArrayBuffer))

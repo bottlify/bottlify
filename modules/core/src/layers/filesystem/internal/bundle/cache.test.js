@@ -324,11 +324,11 @@ test('a block a read waits on that the run\'s memory has no room for is still re
     const { createRunAccount } = await import('../../../cache/account.js');
     const { openAccount } = await import('@bottlify/cellar');
     const account = createRunAccount({ machineMemory: 32 << 20 });
-    const run = await openRunCache({ account });
+    const run = await openRunCache({ account: account.machine });
     const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 8192 });
     try
     {
-        const guest = openAccount(account);
+        const guest = openAccount(account.machine);
         const { limit, used } = guest.figures();
         assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true,
             'the machine full');

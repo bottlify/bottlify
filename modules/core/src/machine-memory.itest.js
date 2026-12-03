@@ -114,7 +114,7 @@ function countMemories(t){
 /**
  * Runs the parent, and answers each child's exit code.
  *
- * @param {{ budget?: import('@bottlify/cellar').AccountMemory, machineMemory?: number,
+ * @param {{ budget?: import('./layers/cache/account.js').RunAccounts, machineMemory?: number,
  *     cores?: number, concurrency?: 1 | 2, guestCharge?: 'length' | 'given',
  *     machineWaitMs?: number }} how
  */
@@ -167,7 +167,8 @@ for (const { guestCharge, cores, concurrency } of CASES)
     { timeout: 600_000 }, async()=>{
         const budget = createRunAccount({ machineMemory: 1280 * MiB });
         const { codes } = await runParent({ budget, cores, concurrency, guestCharge });
-        const report = openAccount(budget).figures();
+        const report = openAccount(budget.machine).figures();
+        const tab = openAccount(budget.tab).figures();
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.every(told), `codes ${codes}`);
         assert.ok(codes.includes(0), 'a child had its block');
@@ -175,12 +176,14 @@ for (const { guestCharge, cores, concurrency } of CASES)
         assert.ok(report.usedPeak <= limit, `peak ${report.usedPeak / MiB} MiB of ${limit / MiB}`);
         assert.ok(report.usedPeak > (guestCharge === 'length' ? 512 : 400) * MiB,
             `the budget counted the guests: ${report.usedPeak / MiB} MiB`);
-        // What is kept with the run is its keepers': the cache's segments and,
-        // as the engine's, their own records and index beside them.
-        assert.deepEqual(report.holders, {},
-            `the processes gave back all they held: ${JSON.stringify(report.kinds)}`);
-        assert.deepEqual([report.kinds.guest.bytes, report.kinds.translation.bytes], [0, 0]);
-        assert.equal(report.used, report.kinds.cache.bytes + report.kinds.engine.bytes);
+        // What is kept with the run is its keepers': the cache's segments and
+        // their own records and index beside them.
+        assert.deepEqual([report.holders, tab.holders], [{}, {}],
+            `the processes gave back all they held: ${JSON.stringify([report.kinds, tab.kinds])}`);
+        assert.equal(report.kinds.guest.bytes, 0);
+        assert.equal(report.used, report.kinds.cache.bytes + report.kinds.keeper.bytes);
+        // The translations the run keeps for its processes are the run's own.
+        assert.equal(tab.used, tab.kinds.translation.bytes);
     });
 }
 
@@ -325,8 +328,10 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
             0x53, 0xff, 0x15, ...u32(iat('ExitProcess')),
         ],
     });
-    // 320 MiB less the 10 the compiled modules' cap took at the start before.
-    const machineMemory = 310 * MiB;
+    // The guest's blocks, the program and the cache's 36 MiB, the last block short
+    // of no more than the file's pieces the cache can let go (the machine is the
+    // guest's alone, A243): 318 and 322 MiB both are.
+    const machineMemory = 320 * MiB;
     const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
         memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge: 'given' },
         // The run's folder, where the cache's only copies go for room.
@@ -362,18 +367,75 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
     }
 });
 
+/**
+ * A program that takes heap blocks of `STEP` until one is refused, a byte
+ * written in each, and exits with how many it had.
+ */
+const STEP = 16 * MiB;
+const heapFiller = buildExe({
+    imports: { 'KERNEL32.dll': ['GetProcessHeap', 'HeapAlloc', 'ExitProcess'] },
+    codeSize: 0x40,
+    code: ({ iat })=>[
+        0xff, 0x15, ...u32(iat('GetProcessHeap')), 0x89, 0xc6,
+        0x31, 0xdb,
+        0x68, ...u32(STEP), 0x6a, 0, 0x56, 0xff, 0x15, ...u32(iat('HeapAlloc')),
+        0x85, 0xc0, 0x74, 0x06, 0xc6, 0x00, 0x01, 0x43, 0xeb, 0xe8,
+        0x53, 0xff, 0x15, ...u32(iat('ExitProcess')),
+    ],
+});
+
+for (const guestCharge of CHARGES)
+{
+    test(`a guest may take the machine's memory less the run's cache, whatever the engine and`
+        + ` the translator hold (guests counted by ${guestCharge})`,
+    { timeout: 120_000 }, async()=>{
+        // The machine is the guest's memory alone (the owner's ruling of
+        // 2026-12-03): the engine's parts and the translator's modules are the
+        // tab's, and a 2 GiB machine whose program was refused its heap at 300
+        // MiB held 1.8 GB of them. By length the memory grows in powers of two:
+        // a machine of 512 MiB and the cache for one that is 512 MiB long.
+        const machineMemory = (guestCharge === 'length' ? 544 : 384) * MiB;
+        const app = await createApp({ executable: heapFiller, imagePath: 'C:\\App\\program.exe',
+            memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge } });
+        try
+        {
+            const blocks = await app.run({ timeoutMs: 60_000 });
+            const cpu = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'cpu');
+            const machine = cpu.metrics.machineMemory;
+            const tab = cpu.metrics.tabMemory;
+            // The guest took all of it but the cache and the block it was refused:
+            // by its memory's length (the space below its heap among it), or by
+            // what it was given (its blocks, images, stack and heap's pages).
+            const cache = machine.kinds.cache.bytes + (machine.kinds.keeper?.bytes ?? 0);
+            assert.ok(blocks >= 1, `${blocks} blocks`);
+            assert.ok(machine.kinds.guest.bytesPeak >= machineMemory - cache - 2 * STEP,
+                `the guest held ${machine.kinds.guest.bytesPeak / MiB} MiB at most of a machine`
+                + ` of ${machineMemory / MiB}, the cache ${cache / MiB}, ${blocks} blocks:`
+                + ` ${JSON.stringify(machine.kinds)}`);
+            assert.ok(machine.usedPeak <= machineMemory);
+            assert.deepEqual(Object.keys(machine.kinds).sort(), ['cache', 'guest', 'keeper']);
+            assert.ok(tab.kinds.engine.bytes > 0, 'the engine\'s parts are counted, on the tab');
+            assert.equal(tab.limit, null, 'the tab has no limit unless one is named');
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    });
+}
+
 test('the compiled modules a run keeps are paid as they are kept, not their cap at the start',
     { timeout: 60_000 }, async()=>{
-        // The cap (a 32nd of the machine) was taken from the translation kind
-        // when the run began and every module kept was charged again: 16 MiB of
-        // a 512 MiB machine held for nothing in a run of one process.
+        // The cap (a 32nd of the tab) was taken from the translation kind when
+        // the run began and every module kept was charged again: 16 MiB of a
+        // 512 MiB tab held for nothing in a run of one process.
         const executable = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] },
             codeSize: 0x10, code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))] });
-        const app = await createApp({ executable, machineMemory: 512 * MiB });
+        const app = await createApp({ executable, tabMemory: 512 * MiB });
         try
         {
             const account = ()=>app.diagnostics().find((/** @type {any} */ table)=>
-                table.name === 'cpu').metrics.machineMemory;
+                table.name === 'cpu').metrics.tabMemory;
             assert.equal(account().kinds.translation.bytes, 0, 'nothing compiled, nothing kept');
             assert.equal(await app.run({ timeoutMs: 30_000 }), 0);
         }

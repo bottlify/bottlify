@@ -5,14 +5,14 @@
  */
 
 /**
- * The run's account as a test makes it: the run's own (`createRunAccount`), in
- * memory, of no limit unless the test names the machine's memory, so a host a
- * test builds takes and gives back as every host of a run does.
+ * The run's accounts as a test makes them: the run's own (`createRunAccount`),
+ * in memory, of no limit unless the test names the machine's or the tab's, so
+ * a host a test builds takes and gives back as every host of a run does.
  */
 
 import { createRunAccount } from '../cache/account.js';
 
-/** @param {{ machineMemory?: number, cacheBytes?: number }} [sizes] */
+/** @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} [sizes] */
 export const testAccount = (sizes = {})=>createRunAccount(sizes);
 
 /**

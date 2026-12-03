@@ -1407,7 +1407,7 @@ async function standingOf(app, journal = 0){
                     x: window.x, y: window.y, width: window.width, height: window.height })),
             cpu: { recent: (cpu.recent ?? []).slice(-4), top: (cpu.samples?.top ?? []).slice(0, 8),
                 traps: cpu.traps, trapCapacity: cpu.trapCapacity,
-                machineMemory: cpu.machineMemory ?? null },
+                machineMemory: cpu.machineMemory ?? null, tabMemory: cpu.tabMemory ?? null },
             com: win32.com ?? null,
             ...entries ? { journal: entries } : {},
         };
@@ -2193,8 +2193,10 @@ export function createHarness(canvas, how = {}){
         const metrics = name=>layers.find((/** @type {any} */ entry)=>entry.name === name)
             ?.metrics ?? {};
         result.layers = scalars(layers);
-        // The run's account as the cpu layer reads it (`machineMemory`): by kind and holder.
+        // The run's accounts as the cpu layer reads them (`machineMemory`, `tabMemory`): by
+        // kind and holder.
         result.machineMemory = metrics('cpu').machineMemory ?? null;
+        result.tabMemory = metrics('cpu').tabMemory ?? null;
         // When the sound played a lap it had played before, host times: a
         // list longer than the table keeps, read beside the translator's stalls.
         result.staleAt = layers.find((/** @type {any} */ one)=>one.name === 'audio')

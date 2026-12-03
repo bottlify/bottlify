@@ -20,7 +20,7 @@
  * object, so what shares a store shares these and nothing else does.
  *
  * Its code is one whatever instances run it, so the keeping pays for it, from
- * the charge it is made with (the machine's memory), and no runtime running
+ * the charge it is made with (its host's account), and no runtime running
  * it does. It is a cache inside that memory, never a claim on it: a module the
  * charge has no room for lets the oldest kept go until it fits (or is not
  * kept), and room another holder of the memory needs is made by letting the

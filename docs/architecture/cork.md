@@ -106,11 +106,10 @@ reads, which do not test their page, are not made to test from then on.
   module an earlier process compiled is instantiated without compiling its bytes again, and with
   the code V8 has compiled and tiered up for it since (`sharedModuleBytes`; a process in a worker
   of its own gets that code by compiling the same bytes, the engine thread keeping the module
-  alive where V8 runs). That code is one whatever processes run it, so the machine's memory is
+  alive where V8 runs). That code is one whatever processes run it, so the tab's account is
   charged for it once, by the run as it keeps it (`sharedCharge`), not by each process running
-  it. The keeping is a cache inside that memory: a module it has no room for lets the oldest go,
-  one no runtime took for `coldMs` goes as modules come, and a take of the run's memory the run
-  cache's bodies made no room for lets the oldest go too (`shrink`). A process or an executor in a worker of its own is
+  it. The keeping is a cache inside that account: a module it has no room for lets the oldest go
+  (`shrink`), and one no runtime took for `coldMs` goes as modules come. A process or an executor in a worker of its own is
   handed a store made for it (`alone`), and keeps none beside it: no other runtime of its
   thread would take them, unless the run, with no room for another worker, starts a child beside
   the process, from which runtime on they are kept. A bundle may bring

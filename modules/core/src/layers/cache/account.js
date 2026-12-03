@@ -5,12 +5,12 @@
  */
 
 /**
- * The run's account, Cellar's: the one budget every byte the run holds is
- * taken from, by kind, the run's cache's segments (the bundles' blocks among
- * their bodies) among them, made once by the run (`app.js`) and handed to every process.
+ * The run's accounts, Cellar's, made once by the run (`app.js`) and handed to
+ * every process: the machine's, what lies in the guest's memory, and the
+ * tab's, what the shell holds outside it (`roadmap/decisions.md` A243).
  */
 
-import { createAccountMemory } from '@bottlify/cellar';
+import { createAccountMemory, openAccount } from '@bottlify/cellar';
 
 const MIB = 1024 * 1024;
 
@@ -24,19 +24,69 @@ const MIB = 1024 * 1024;
 export const RUN_CACHE_BYTES = 224 * MIB;
 
 /**
- * The run's account (Cellar's): the machine's memory, `machineMemory` bytes
- * (none: no limit), and what it is held for, by kind - the guests' memories,
- * the engine's own parts (a keeper's own memory beside its segments among
- * them: `controlKind`), the translator's modules, the run's cache's
- * segments (at most `cacheBytes`), the bundles' blocks among their bodies.
- * Every process of the run is handed it and takes from it on its own holder
- * (`roadmap/decisions.md` A243).
+ * @typedef {{ machine: import('@bottlify/cellar').AccountMemory,
+ *     tab: import('@bottlify/cellar').AccountMemory }} RunAccounts
+ */
+
+/**
+ * The run's two accounts, neither taking room from the other (the owner's
+ * ruling, 2026-12-03). The machine's: `machineMemory` bytes (none: no limit)
+ * for the guests' memories, the run's cache's segments (at most `cacheBytes`)
+ * and its keeper's own records beside them (`keeper`). The tab's: `tabMemory`
+ * bytes (none unless named) for the engine's own parts and the translator's
+ * modules, which let their coldest go where it has no room. A process holds
+ * its part of both on one holder number (`claimRunHolder`).
  *
- * @param {{ machineMemory?: number, cacheBytes?: number }} [sizes]
+ * @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} [sizes]
+ * @returns {RunAccounts}
  */
 export function createRunAccount(sizes = {}){
-    const { machineMemory, cacheBytes = RUN_CACHE_BYTES } = sizes;
-    const limit = machineMemory !== undefined && machineMemory > 0 ? machineMemory : Infinity;
-    return createAccountMemory({ limit, kinds: { cache: cacheBytes,
-        guest: Infinity, engine: Infinity, translation: Infinity } });
+    const { machineMemory, tabMemory, cacheBytes = RUN_CACHE_BYTES } = sizes;
+    /** @param {number | undefined} bytes */
+    const limitOf = bytes=>(bytes !== undefined && bytes > 0 ? bytes : Infinity);
+    return {
+        machine: createAccountMemory({ limit: limitOf(machineMemory),
+            kinds: { cache: cacheBytes, guest: Infinity, keeper: Infinity } }),
+        tab: createAccountMemory({ limit: limitOf(tabMemory),
+            kinds: { engine: Infinity, translation: Infinity } }),
+    };
+}
+
+/**
+ * A holder for a process, the same number in both accounts: -1 where every
+ * one is held. Every holder is claimed and released through here, so the two
+ * accounts' free numbers are the same and their first free one agrees.
+ *
+ * @param {RunAccounts} accounts
+ */
+export function claimRunHolder(accounts){
+    const machine = openAccount(accounts.machine);
+    const tab = openAccount(accounts.tab);
+    const holder = machine.claim();
+    if (holder < 0)
+    {
+        return holder;
+    }
+    const tabHolder = tab.claim();
+    if (tabHolder !== holder)
+    {
+        machine.release(holder);
+        if (tabHolder >= 0)
+        {
+            tab.release(tabHolder);
+        }
+        throw new Error(`account: holder ${holder} of the machine is ${tabHolder} of the tab:`
+            + ' a holder claimed or released past claimRunHolder');
+    }
+    return holder;
+}
+
+/**
+ * Everything `holder` holds of both accounts given back: the bytes.
+ *
+ * @param {RunAccounts} accounts @param {number} holder
+ */
+export function releaseRunHolder(accounts, holder){
+    return openAccount(accounts.machine).release(holder)
+        + openAccount(accounts.tab).release(holder);
 }

@@ -2219,7 +2219,9 @@ memory at its exit. Outside a browser there is no tab, and no budget unless one 
 tab's own cost is not counted there. *2026-11-13.* The budget is Cellar's account, the run's
 cache's segments one kind of it (at most `cache.budget`): an allocation that does not fit has the
 cache let its cold bodies go first, and is refused only where that makes no room, said as a loss.
-*2026-11-28.*
+*2026-11-28.* Split in two by the owner's ruling of 2026-12-03 (A243, three memories, below): the
+machine's account holds only what lies in the guest's memory; the engine's parts and the
+translations are the tab's.
 
 **A244. GL_CLAMP clamps to the edge, as GL_CLAMP_TO_EDGE does,** said when a texture or a
 sampler is given it: GL_CLAMP clamps a coordinate to [0, 1], so a linear filter at the edge takes
@@ -2247,7 +2249,8 @@ own dump (memory-infra) put 2.02 GB in array buffers, which the guest and engine
 GB in the workers' JavaScript heaps, 0.50 GB in malloc, 0.15 GB in Blink, and 2.49 GB in no
 allocator it lists - the compiled modules' code. Past the idle tab's 357 MiB that is 3.7 GB for
 the 266 MB of module bytes the translation kind charged, so a byte of a module costs 14, not 4
-(`TRANSLATION_WEIGHT`). *2026-11-15.*
+(`TRANSLATION_WEIGHT`). *2026-11-15.* Since the owner's ruling of 2026-12-03 these costs are
+charged to the tab's account (`tabMemory`), not the machine's (A243, three memories, below).
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -2870,3 +2873,18 @@ not fit: modules were let go and translated again (about 10 a second in the laun
 at its 1 GB ceiling) and the game ran at 0-1 fps in its level. Withdrawn by the owner,
 2026-12-03, until the page file (`roadmap/mmu.md`, step 8) and the shell's heaps moved into the one
 memory make a share unnecessary. *2026-12-03.*
+
+**A243 revisited: three memories, the machine's budget the guest's alone (the owner's ruling).**
+There are three memories, each with its own control, none taking room from another: the guest's
+memory (the bottle's RAM, the page file to come, the commit limit, and what the shell keeps inside
+the guest's memory, the run's cache among it), the translation (the translator's compiled
+modules, outside it), and WebGPU's objects. The machine's budget (`machineMemory`) is the first
+alone: its account (`createRunAccount`'s `machine`) counts the guests' memories, the run's
+cache's segments and its keeper's records. The engine's own parts (A245) and the translator's
+modules are charged to the tab's account (`tabMemory`, no limit unless named), on the same holder
+number of each process, and a translation take there lets cork's coldest modules go as before;
+the modules kept for the run no longer give up room to the guest (`yieldsRoom` went), since they
+hold none of it. Why: Doom 3's demo under a 2 GiB machine had 0.48 GB of engine and 1.3 GB of
+translation in the one account, and its heap, its file reads and its `LoadLibrary` were refused;
+a ceiling on translation inside it (A294) starved its hot code. Whether the tab's account should
+have a default limit (a phone's tab is ended near 1.7 GB) is open. *2026-12-03.*
