@@ -21,11 +21,17 @@ unmeasured cause is a second bug.
 
 ## 2. Who works and who waits
 
-Profile every thread, not only the one you suspect: `live.mjs profile <seconds>
-<worker>` with the worker `graphics`, `executor`, `translator`, or none for the engine. A slow
-frame is one thread working and the others waiting for it; find which.
+Profile every thread at once, not only the one you suspect: `live.mjs profile <seconds>`
+samples every worker over one window and prints a line each (busy, guest code, host calls out
+of it, waiting, collection), executors named by index with the threads placed there. A guest
+thread is often placed on an executor, and each of its host calls crosses back to its process:
+the executor waiting for answers and the process busy answering are one cost seen from two
+sides. A slow frame is one thread working and the others waiting for it; find which. No
+restart with fewer cores is needed to see it.
 
-The engine's phases (`live.mjs phases`) say what that thread did:
+`live.mjs phases` gives each process over a window: the frames shown, each executor's time in
+slices, waiting for answers and idle, each thread's time and where it was placed, and the
+engine thread's phases:
 
 | phase | means | usually the cure |
 | --- | --- | --- |

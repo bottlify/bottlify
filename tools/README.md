@@ -174,24 +174,41 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone` and put what it prints here.
 
-### What is a game a person plays doing right now: console, phases, profile, memory, picture, sound?
+### What is a game a person plays doing right now, on every worker of the run: console, phases, profile, memory, picture, sound?
 
 [`live/live.mjs`](live/live.mjs): `node tools/live/live.mjs help | <command> [args]`
 
 ```
-21757 ms sampled: idle   6.1%, garbage collection   2.9%
-self:
-   35.0%  sleep engine.worker.js:12892
-   13.6%  waitWhile engine.worker.js:12882
-    8.1%  showNow engine.worker.js:450658
-inclusive:
-  100.0%  (root) :0
-   67.8%  run engine.worker.js:837745
-^showNow : 2004 of 21757 ms (9.2%)
-    9.2%  show engine.worker.js:450858  <  presentTo engine.worker.js:835602  <  present engine.worker.js:82812
+$ live.mjs phases 5 1 3
+5.6 s:
+process 3600 C:\App\Doom3.exe
+  frames: 32 (5.7/s) shown - by the device 32, by the presenter 0; presents 32
+  e0 (the process's own): its slices 1.08 s (19%), answering the others 0.81 s (14%), waiting for them 2.72 s (48%), between turns 1.11 s (20%); 37489 answers to 36344 crossings
+  e1 over its 5.66 s: slices 0.00 s (0%), of them waiting for answers 0.00 s (0%); idle 0.00 s (0%) (a wait counted when it ends); 0 slices, 0 traps, 0 faults
+  e2 over its 5.61 s: slices 4.79 s (85%), of them waiting for answers 1.77 s (32%); idle 0.99 s (18%) (a wait counted when it ends); 33 slices, 37331 traps, 0 faults
+  last 16 placements (thread>executor): main>2 x16
+  thread main: slices 5.25 s (93%), ready 0.00 s (0%), answers waited for 0.00 s (0%), host calls 0.68 s (12%); 37217 crossings, 718 M instructions
+  thread thread-3: slices 0.34 s (6%), ready 0.00 s (0%), answers waited for 0.00 s (0%), host calls 0.03 s (0%); 1170 crossings, 19 M instructions
+  call     849 ms  x36225    OPENGL32.dll!glDrawElements
+$ live.mjs profile 5
+engine                   busy  12%  guest   0%  wasm-to-js   0%  waiting   0%  gc  0.5%  of 5.3 s
+log                      busy   0%  guest   0%  wasm-to-js   0%  waiting   0%  gc  0.0%  of 5.3 s
+translator#1             busy   3%  guest   0%  wasm-to-js   0%  waiting   0%  gc  0.1%  of 5.3 s
+process                  busy  99%  guest  16%  wasm-to-js   1%  waiting  54%  gc  0.2%  of 5.3 s
+graphics                 busy  55%  guest   0%  wasm-to-js   0%  waiting   0%  gc  4.3%  of 5.3 s
+executor#1               busy   0%  guest   0%  wasm-to-js   0%  waiting   0%  gc  0.0%  of 5.3 s
+executor#2               busy  77%  guest  63%  wasm-to-js  29%  waiting  35%  gc  0.1%  of 5.3 s
+translator#2             busy   0%  guest   0%  wasm-to-js   0%  waiting   0%  gc  0.0%  of 5.3 s
+translator#3             busy   6%  guest   0%  wasm-to-js   0%  waiting   0%  gc  0.4%  of 5.3 s
+$ live.mjs memory gc 6
+process (thread 22980): 8 collections, objects 82 MB, old 82 MB, global 1697 MB of a limit of 1740 MB
+executor#2 (thread 23004): 6 collections, objects 30 MB, old 30 MB, global 455 MB of a limit of 485 MB
+engine (thread 10960): 20 collections, objects 26 MB, old 26 MB, global 678 MB of a limit of 683 MB
+     2 x mc low memory notification (GC in old space requested), 29 ms paused (this command asked for them: its collectGarbage)
+process 3600: the engine's own nudges in the window - every few ms off or not measured, for code let go 0 (on its process's thread; an executor's are not counted)
 ```
 
-From `live.mjs profile --file dbg/leak/start-profile/w10-engine.cpuprofile, then --callers "^showNow "`. Attached commands need the shared browser; profile --file and diff read files. Self time is the function itself, inclusive with what it called; a stretch is time outside translated code (led by sleep or waitWhile it is the thread parked, not working). --callers says who reached a function, by the time under it: showNow is 9.2 % of this engine worker, all through present.
+From `live.mjs phases, profile and memory gc attached read-only to the shared launcher: Doom 3 (OpenGL) in its demo map on two executors, Chrome on the Parallels VM, 2026-12-03`. Attached commands need the shared browser; profile --file and diff read files. phases: frames are the presents the screen showed (by the device that owns the surface or by the presenter); e0 is the process's own executor, e1.. the others over their own clocks. Here main runs on e2, which spends a third of its slices waiting for answers, while e0 spends half the window waiting for e2: the thread crosses back about 7000 times a second, nearly all glDrawElements. profile: a line a worker, shares of its sampled time that overlap (a host call that waits is both); executors are executor-eN with their threads where the build names its workers, executor#n in attach order where it does not. memory gc: each thread by its worker; the engine's low memory notification collections are the ones the command asked for. In a view, self time is the function itself, inclusive with what it called; a stretch is time outside translated code.
 
 ### Where did a person's DevTools trace go, by thread and function?
 

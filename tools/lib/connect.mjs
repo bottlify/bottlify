@@ -84,5 +84,76 @@ export async function connect(match = process.env.CDP_TAB ?? '5180'){
         const all = await workers();
         return all.filter(worker=>/engine\.worker/.test(worker.url)).at(-1) ?? all[0] ?? null;
     };
-    return { cdp, sessionId, evaluate, workers, engineWorker };
+    /**
+     * Every worker with the name the instruments print it by (`workerLabels`):
+     * its own name (`self.name`, an executor's index), and the threads the
+     * scheduler last placed on that executor, from each process's kernel.
+     *
+     * @returns {Promise<{ sessionId: string, url: string, label: string, threads: string[] }[]>}
+     */
+    const namedWorkers = async()=>{
+        const all = await workers();
+        const named = [];
+        for (const worker of all)
+        {
+            const answer = await cdp.send('Runtime.evaluate',
+                { expression: 'self.name', returnByValue: true }, worker.sessionId).catch(()=>null);
+            named.push({ ...worker, name: String(answer?.result?.value ?? '') });
+        }
+        const placed = JSON.parse(await evaluate(PLACED).catch(()=>'{}'));
+        return workerLabels(named, placed);
+    };
+    return { cdp, sessionId, evaluate, workers, engineWorker, namedWorkers };
+}
+
+/** The threads each process's scheduler last placed, by executor index. */
+const PLACED = `(async()=>{
+    const app = window.__bottlify__.app;
+    const ids = [...new Set(((await app.debug?.processes?.()) ?? []).map(one=>one.id))];
+    const all = ids.length > 0 ? await Promise.all(ids.map(id=>app.debug.diagnosticsOf(id)))
+        : [await app.diagnostics()];
+    const by = {};
+    for (const d of all)
+    {
+        const kernel = (Array.isArray(d) ? d.find(x=>x.name === 'kernel') : d?.kernel)?.metrics;
+        for (const line of kernel?.recentPlacements ?? [])
+        {
+            const m = /^(\\S+)>(\\d+) /.exec(String(line));
+            if (m && !(by[m[2]] ??= []).includes(m[1])) by[m[2]].push(m[1]);
+        }
+    }
+    return JSON.stringify(by);
+})()`;
+
+/**
+ * A name for each worker: its script's (`engine`, `process`, `executor`,
+ * `translator`, `graphics`, `log`), numbered in the order the page attached
+ * them where there are several; an executor that names itself (`executor e2`)
+ * by that, with the threads placed on that index. Indexes are each process's
+ * own, so with two processes on executors the threads of both are listed.
+ *
+ * @param {{ sessionId: string, url: string, name?: string }[]} workers
+ * @param {Record<string, string[]>} placed  thread names by executor index
+ */
+export function workerLabels(workers, placed){
+    /** @param {string} url */
+    const base = url=>url.split('/').pop()?.replace(/(\.worker)?\.js.*$/, '') || 'worker';
+    /** @type {Map<string, number>} */
+    const many = new Map();
+    for (const worker of workers)
+    {
+        many.set(base(worker.url), (many.get(base(worker.url)) ?? 0) + 1);
+    }
+    /** @type {Map<string, number>} */
+    const seen = new Map();
+    return workers.map(worker=>{
+        const kind = base(worker.url);
+        const nth = (seen.get(kind) ?? 0) + 1;
+        seen.set(kind, nth);
+        const index = /^executor e(\d+)$/.exec(worker.name ?? '')?.[1];
+        const label = index !== undefined ? `executor-e${index}`
+            : (many.get(kind) ?? 0) > 1 ? `${kind}#${nth}` : kind;
+        return { sessionId: worker.sessionId, url: worker.url, label,
+            threads: index !== undefined ? placed[index] ?? [] : [] };
+    });
 }
