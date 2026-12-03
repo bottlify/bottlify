@@ -349,6 +349,14 @@ accesses - a stand workload is almost nothing else.
    tableless emission (`e.frames === null`) still exists, but switching it on is the growing
    memory again, with its 512 MiB reservations counted by length.
 
+5. Code size (measured 2026-12-03, Doom 3's demo on the stand, its translations exported): the
+   table nearly doubled the wasm an x86 instruction takes, 93 bytes before the MMU work (e912fdc)
+   to 177 on mmu, with 433 and 479 MB of wasm in all. Each access carries the entry's load and its
+   tests inline. The live modules (~200 MB of wasm, several times that of V8 code) made the tab
+   ~4 GB. Lever: the checks and slow paths out of line, the fast path an entry load and one test.
+   The regions' overlap (a block in 4.3-7.5 regions, hot short routines in hundreds) is the
+   translator's, older than the MMU, and worked on apart.
+
 **B. The model: size at the start, space by default**
 
 1. Every region declared before it is used (`memory.register` backs it whole, a heap or the far
