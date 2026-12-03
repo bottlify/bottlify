@@ -2862,3 +2862,16 @@ registers and stacks), the size's cost of A278 stands, and A63's queue still car
 parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.*
+
+**A294. The translator's modules hold half the machine's memory at most.** The run's account
+gives its `translation` kind a ceiling (`translationShare` in `cache/account.js`): half of
+`machineMemory`, none without one. Its modules are a cache that fills whatever it is given: a
+runtime lets its coldest go only when a take of its own is refused, and the guest's heap and the
+run's cache, on other threads, cannot make it give room. Measured on the node stand, Doom 3's demo,
+`--worker --graphics-worker --machine-memory 2048 --store local --prefetch`, a fresh profile then the
+same again, 150 s each: translation grew from 631 MB to 1.29 GB between 40 and 60 s of the level's
+load, the cache was squeezed from 222 MB to 30 MB, and 2 872 to 10 684 takes were refused (the
+second run's `HeapAlloc` of 2 MiB among them). Beside half, the engine (484 MB), the guest (256 MB)
+and the cache (224 MB) fit. A module past the share is taken past it as one past the limit is
+(`overdraw`, said). The share is the owner's to move; a measured working set larger than half of a
+machine is the signal to. *2026-12-03.*

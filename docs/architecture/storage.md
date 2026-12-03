@@ -57,7 +57,8 @@ flowchart TD
   that file into the writable layer a mebibyte at a time.
 - **The run's cache is one kind of the run's account** (`createRunAccount` in
   [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments count against the
-  machine's memory beside the guests', the engine's and the translator's, and a take of theirs
+  machine's memory beside the guests', the engine's and the translator's (at most half of it,
+  `translationShare`), and a take of theirs
   that does not fit has its keeper let cold bodies go to the run's folder, or out, first, then
   the translator's modules the run keeps for its processes (`yieldsRoom`), the oldest first.
   A block a read waits on that the cache has no room for is held for that read beside it, 16 MiB

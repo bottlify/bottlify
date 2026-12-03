@@ -96,12 +96,13 @@ export function accountLosses(config, log){
     };
     /**
      * @param {{ kind: string, bytes: number, used: number, limit: number | null,
-     *     past?: boolean }} refusal
+     *     past?: boolean, overLimit?: boolean, ceiling?: number | null }} refusal
      */
     const memoryRefused = refusal=>loss(refusal.past
-        ? `the translator holds ${refusal.bytes} bytes past the machine's memory`
-            + ` (${refusal.used} of ${refusal.limit} held): nothing was left to let go`
-            + ' for code the program runs'
+        ? `the translator holds ${refusal.bytes} bytes past ${refusal.overLimit === false
+            ? `its share of the machine's memory (${refusal.ceiling})`
+            : `the machine's memory (${refusal.used} of ${refusal.limit} held)`}:`
+            + ' nothing was left to let go for code the program runs'
         : `the machine's memory has no room for ${refusal.bytes} bytes of`
             + ` ${refusal.kind} (${refusal.used} of ${refusal.limit} held): refused, as a`
             + ' machine out of memory refuses it');
