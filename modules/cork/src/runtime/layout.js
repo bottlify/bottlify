@@ -408,9 +408,12 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         // And the process's one lock word, in its first executor's page for every
         // executor (no state field: `executorLayout` leaves it where it is): taken
         // around a locked access no host atomic spans (`emit/locked.js` `lockHeld`).
+        // And the executor's epoch, which its host counts up as a slice begins and
+        // ends - odd inside one - for work that waits until no other executor holds
+        // what it had loaded (the host's `afterQuiet`).
         ...processors > 1
             ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
-                lockWord: state + 2056 } : {},
+                lockWord: state + 2056, epoch: state + 2060 } : {},
     };
     return { ...fields, id: layoutId(fields) };
 }
@@ -476,7 +479,7 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         // beside it.
         ...processors > 1
             ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
-                lockWord: state + 2056 } : {},
+                lockWord: state + 2056, epoch: state + 2060 } : {},
         // The process's table of far chunks (`FAR`), one for every executor.
         .../** @type {Record<string, number>} */ (far === undefined ? {} : { far }),
     };
@@ -639,7 +642,7 @@ const STATE_FIELDS = Object.freeze(['regs', 'eip', 'previousIp', 'eflags', 'flag
     'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'stackLo', 'stackHi', 'stackSafe',
     'stackRoom',
     'nanFirst', 'interrupt',
-    'apic']);
+    'apic', 'epoch']);
 
 /**
  * What an executor's `apic` word holds while it is processor `processor`: the

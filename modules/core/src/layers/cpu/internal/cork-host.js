@@ -32,6 +32,7 @@ import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
+import { createQuiet } from './quiet.js';
 import { ownedMemory } from '../../../system/buffers.js';
 
 /**
@@ -557,6 +558,23 @@ export function createCorkHost(config){
             : (firstPages + (index - 1) * executorPages) * 65536);
     const stateBase = executorBase(executor);
     const layout = executor === 0 ? own : executorLayout(own, stateBase, executor);
+    /**
+     * Each executor's epoch word, odd inside a slice (`quiet.js`): work that waits
+     * until no other executor holds a frame's delta it loaded before (`afterQuiet`).
+     */
+    const epochWordOf = (/** @type {number} */ index)=>/** @type {number} */ (
+        executorLayout(own, executorBase(index), index).epoch) >>> 2;
+    const quiet = createQuiet(index=>Atomics.load(wholeWords, epochWordOf(index)),
+        layout.epoch === undefined ? []
+            : Array.from({ length: executors }, (_, index)=>index)
+                .filter(index=>index !== executor));
+    /** Counts this executor's epoch on: a slice begins or ends. */
+    const nextEpoch = ()=>{
+        if (layout.epoch !== undefined)
+        {
+            Atomics.add(wholeWords, layout.epoch >>> 2, 1);
+        }
+    };
     const wasmArea = layout.tables + tables + profileSize;
     // Past every executor's pages, the record they keep together of who holds
     // code where and which stores reached it (`shared-code.js`).
@@ -2207,7 +2225,20 @@ export function createCorkHost(config){
      * @param {number} maxInstructions
      * @returns {number}
      */
-    const runSlice = maxInstructions=>{
+    const runSlice = (/** @type {number} */ maxInstructions)=>{
+        quiet.settle();
+        nextEpoch();
+        try
+        {
+            return runSliceInside(maxInstructions);
+        }
+        finally
+        {
+            nextEpoch();
+        }
+    };
+    /** @param {number} maxInstructions */
+    const runSliceInside = maxInstructions=>{
         const sliceAt = clock();
         const wallAt = now();
         if (sharedAt >= 0)
@@ -2591,6 +2622,13 @@ export function createCorkHost(config){
         interrupts: ()=>interrupts,
         runSlice,
 
+        /**
+         * Runs `work` once no other executor holds a frame's delta it loaded before
+         * now (`quiet.js`): what takes a frame from the table gives it back so.
+         *
+         * @param {() => void} work
+         */
+        afterQuiet: work=>quiet.after(work),
         /** One byte of guest memory, for the runtime's decoder. @param {number} at */
         readByte: at=>{
             if (isFar(at))

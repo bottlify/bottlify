@@ -136,6 +136,13 @@ frame that says otherwise.
 
 Cooperative, per address space; 0 instructions on an access.
 
+**Freeing done (2026-12-03) without a barrier:** a frame taken from the table goes back to the
+arena only once every other executor that was inside a slice has ended it (`cpu/internal/
+quiet.js`; each executor's `epoch` word, odd inside a slice): a region running on keeps
+writing the frame it loaded, which nobody has been given yet, and no one waits. Moving a frame
+and paging it out (step 8) still need the barrier below, as a write after the copy would be
+lost. Not yet: the deterministic test of 5 (a hook that stops an executor at a point).
+
 1. A generation, a bit `MMU_PENDING` in the existing interrupt poll, each Worker `ACTIVE` or
    `OUTSIDE`, a short lock (Atomics) over entry, exit and closing the entry.
 2. A change closes the entry and raises the bit; each active Worker finishes its instruction, saves

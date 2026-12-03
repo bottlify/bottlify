@@ -56,6 +56,7 @@ const FAR_FRAME = 'far frame';
  *     allocator: { allocate: (bytes: number, options?: { alignment?: number, owner?: any })
  *         => number, free: (address: number) => void },
  *     mapFar: (address: number, frame: number) => void,
+ *     afterQuiet?: (work: () => void) => void,
  *     room: (end: number) => boolean,
  *     charge?: (bytes: number) => boolean,
  *     inTheWay?: (from: number, to: number) => number,
@@ -68,7 +69,8 @@ const FAR_FRAME = 'far frame';
  *     the machine has no room; `charge` takes a chunk of its own frame (below `direct`)
  *     from the machine's memory, false where it has no room; `inTheWay` is the end of
  *     what else the process has in [from, to) (an image), or 0; `held` says a
- *     reservation of the direct part made or released, for the process's map of its space
+ *     reservation of the direct part made or released, for the process's map of its space;
+ *     `afterQuiet` runs work once no executor holds a delta of a frame taken from the table
  */
 export function createFarSpace(host){
     const { space, allocator } = host;
@@ -317,8 +319,20 @@ export function createFarSpace(host){
                     if (frame >= direct || frame !== reservation.base + index * chunk)
                     {
                         host.mapFar(reservation.base + index * chunk, -1);
-                        host.pageAccess?.(frame, chunk, true);
-                        allocator.free(frame);
+                        // Back to the arena once no executor holds its delta: a region
+                        // running on keeps writing the frame it loaded, not another's.
+                        const back = ()=>{
+                            host.pageAccess?.(frame, chunk, true);
+                            allocator.free(frame);
+                        };
+                        if (host.afterQuiet === undefined)
+                        {
+                            back();
+                        }
+                        else
+                        {
+                            host.afterQuiet(back);
+                        }
                     }
                     reservation.frames.delete(index);
                     frames--;

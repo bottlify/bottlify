@@ -1303,6 +1303,8 @@ const viewPageProtection = (view, page)=>{
  *           where it has no room.
  * @property {(address: number, frame: number) => void} [mapFar]  Gives a far chunk a
  *           frame of the window, or takes it (-1): the memory layer's `mapFar`.
+ * @property {(work: () => void) => void} [afterQuiet]  Runs work once no executor holds
+ *           a delta of a frame taken from the table (the memory layer's `afterQuiet`).
  * @property {(address: number, length: number) => ({ take: (address: number,
  *     length: number) => number[] } | null)} [watchWrites]  The engine's watch over a
  *     range's writes (the memory layer's `watchWrites`): `take` answers the pages, by
@@ -1353,6 +1355,7 @@ export function createHeapFunctions(host){
                 ? { ...offered, top: Math.min(offered.top, userSpaceTop(host.arena)) } : offered;
             farMade = space === null || host.mapFar === undefined ? null
                 : createFarSpace({ space, allocator, mapFar: host.mapFar,
+                    afterQuiet: host.afterQuiet,
                     room: end=>host.reach?.(end) !== false,
                     charge: host.charge, held: host.held, fill: guest.fill,
                     pageAccess: host.pageAccess,

@@ -361,6 +361,20 @@ export function createMemoryModule(){
                     }
                 },
                 /**
+                 * Runs `work` once no other executor holds a frame's delta it loaded
+                 * before now (the cpu layer's `afterQuiet`); at once where nothing runs.
+                 *
+                 * @param {() => void} work
+                 */
+                afterQuiet: work=>{
+                    if (live())
+                    {
+                        /** @type {any} */ (cpu).afterQuiet(work);
+                        return;
+                    }
+                    work();
+                },
+                /**
                  * Grows the guest's memory to hold `end` bytes of RAM, where it grows
                  * as the guest is given more (the cpu layer's `growTo`): what gives the
                  * guest memory -- an allocator placing a block, a mapping -- asks for
@@ -559,7 +573,7 @@ export function createMemoryModule(){
                  * a thread that reads the RAM by address (`roadmap/mmu.md`); -1 where
                  * there is none.
                  */
-                framesAt: ()=>/** @type {any} */ (cpu).framesAt?.() ?? -1,
+                framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
                 /**
                  * The dwords of [address, address + length) as an array over the
                  * RAM itself, for a block the engine keeps and the program only

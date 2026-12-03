@@ -4026,6 +4026,7 @@ export function createWin32Module(){
                         farSpace: ()=>memory.farSpace() ?? null,
                         /** @param {number} address @param {number} frame */
                         mapFar: (address, frame)=>memory.mapFar(address, frame),
+                        afterQuiet: (/** @type {() => void} */ work)=>memory.afterQuiet(work),
                         /** @param {number} bytes */
                         charge: bytes=>memory.charge(bytes) !== false,
                         /** @param {number} base @param {number} size @param {boolean} made */

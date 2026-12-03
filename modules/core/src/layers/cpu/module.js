@@ -1196,6 +1196,13 @@ export function createCpuModule(){
                  * @param {number} address @param {number} frame
                  */
                 mapFar: (address, frame)=>started().mapFar(address, frame),
+                /**
+                 * Runs `work` once no other executor holds a frame's delta it loaded
+                 * before now: what takes a frame from the table gives it back so.
+                 *
+                 * @param {() => void} work
+                 */
+                afterQuiet: work=>started().afterQuiet(work),
                 /** @param {number} address @param {number} length */
                 readPhysical: (address, length)=>started().readPhysical(address, length),
                 /** @param {number} address @param {Uint8Array} bytes */
