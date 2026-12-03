@@ -388,10 +388,9 @@ export function createPublish(state){
         const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
         if (bounced !== undefined && record.held !== undefined)
         {
-            // Let go and asked for again: something still runs it, which the
-            // marks may not show (a tail call into it from another module), so
-            // its module stays a while, longer each time, and a relink takes
-            // it with the hot.
+            // Let go and asked for again: what the program runs does not fit
+            // under the ceiling, so its module stays a while, longer each time,
+            // and a relink takes it with the hot.
             counts.broughtBack++;
             record.heat = (record.heat ?? 0) + 1;
             record.held.keepUntil = Math.max(record.held.keepUntil,

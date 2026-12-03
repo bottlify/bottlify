@@ -236,15 +236,15 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
 
 /**
  * A module some running region's function is in (`cacheBytes`): its wasm
- * bytes, those regions, the translated instructions (`corkRetired`) when
- * one of them last ran -- an entry from the host, a crossing out of the
- * module or into it -- and until when one brought back after an eviction
- * is kept whatever that says; `charged`, its bytes taken from the host's
- * bound (`charge`).
+ * bytes, those regions, the translated instructions (`corkRetired`) and the
+ * time (`ranAt`) when one of its functions was last seen entered (its
+ * `entered`, read by `readMarks`), and until when one brought back after an
+ * eviction is kept whatever that says; `charged`, its bytes taken from the
+ * host's bound (`charge`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, charged: number }} Held
+ *     keepUntil: number, charged: number, entered: WebAssembly.Global }} Held
  */
 
 /**

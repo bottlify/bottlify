@@ -111,7 +111,7 @@ export function createRelink(state){
     const { codeBase, emitLayout, entries, formHere, formOptions, found, layout, ramOf, read,
         settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions,
-        finishBatch, forgetClosed, formableFrom, freeTranslator, heldModules, logOf, placedLive,
+        finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, storeVersionFor, translatorReady
     } = rt;
     /** By the address of an indirect call in translated code, its targets sampled and how
@@ -264,9 +264,9 @@ export function createRelink(state){
     /**
      * Reads each placed module's count of transfers out of it, every so many
      * translated instructions, not every call: a loading phase has hundreds
-     * of modules and calls here between slices. A module that crossed out and
-     * the one its last crossing went into ran (`Held`), the region it went
-     * into was entered, and the merges learn where each module crossed to.
+     * of modules and calls here between slices. The region a module's last
+     * crossing went into was entered, and the merges learn where each module
+     * crossed to.
      */
     const readModules = ()=>{
         if (placedLive.size === 0 || rt.corkRetired - sampledAt < MERGE_SAMPLE)
@@ -284,21 +284,12 @@ export function createRelink(state){
             {
                 continue;
             }
-            const from = heldModules.get(placed.instance);
-            if (from !== undefined)
-            {
-                from.ran = rt.corkRetired;
-            }
             const target = recordAt.get(placed.crossedTo.value >>> 0);
             if (target === undefined)
             {
                 continue;
             }
             target.crossed = (target.crossed ?? 0) + crossed;
-            if (target.held !== undefined)
-            {
-                target.held.ran = rt.corkRetired;
-            }
             const into = target.module;
             if (settings.mergeAfter > 0 && into !== undefined && into !== placed)
             {

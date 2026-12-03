@@ -33,7 +33,7 @@ import { sharedModulesOf } from './shared-modules.js';
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, entries, imports, layout, leaveOut, memory, ram, resumable,
+    const { baseGlobals, clock, imports, layout, leaveOut, memory, ram, resumable,
         settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { MISSES_CAP, counts, refused } = rt;
@@ -191,7 +191,7 @@ export function createModules(state){
 
     /**
      * A record into the module its function is in; a module not held yet is
-     * made room for first. Its entries stamp the module from then on.
+     * made room for first.
      *
      * @param {RegionRecord} record @param {WebAssembly.Instance} instance
      */
@@ -206,20 +206,32 @@ export function createModules(state){
                 makeRoom(bytes);
                 const charged = keptInstances.has(instance) ? 0 : chargeFor(bytes);
                 held = { instance, bytes, records: new Set(), ran: rt.corkRetired,
-                    ranAt: rt.nowMs(), keepUntil: 0, charged };
-                if (parked.delete(instance))
-                {
-                    counts.unparked++;
-                }
+                    ranAt: rt.nowMs(), keepUntil: 0, charged,
+                    entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
             }
             held.records.add(record);
             record.held = held;
         }
-        for (const slot of record.slots)
+    };
+    /**
+     * Each held module marked as running now where one of its functions was entered
+     * since the last look: the function sets its module's `entered` itself, so a tail
+     * call from another module, which the host's loop never sees, counts as an entry
+     * from the loop does.
+     */
+    const readMarks = ()=>{
+        const retired = rt.corkRetired;
+        const now = rt.nowMs();
+        for (const held of heldModules.values())
         {
-            entries.at(slot).owner = held;
+            if (held.entered.value !== 0)
+            {
+                held.entered.value = 0;
+                held.ran = retired;
+                held.ranAt = now;
+            }
         }
     };
     /** A record out of its module, dropped or moved: the module is let go with its last.
@@ -266,6 +278,7 @@ export function createModules(state){
             return bytes;
         }
         counts.chargeRefused++;
+        readMarks();
         const retired = rt.corkRetired;
         const order = [...heldModules.values()].sort((a, b)=>
             Number(a.keepUntil > retired) - Number(b.keepUntil > retired) || a.ran - b.ran);
@@ -294,6 +307,7 @@ export function createModules(state){
         {
             return;
         }
+        readMarks();
         const retired = rt.corkRetired;
         const order = [...heldModules.values()].sort((a, b)=>
             Number(a.keepUntil > retired) - Number(b.keepUntil > retired) || a.ran - b.ran);
@@ -314,9 +328,8 @@ export function createModules(state){
      * Only between slices, so no frame of the module is on the stack.
      *
      * @param {Held} held
-     * @param {boolean} [park]  its instance kept for a miss to take again (`evictCold`)
      */
-    const evict = (held, park = false)=>{
+    const evict = held=>{
         const records = [...held.records];
         for (const record of records)
         {
@@ -329,7 +342,7 @@ export function createModules(state){
         }
         rt.unpublish(records);
         const key = instanceKeys.get(held.instance);
-        if (!park && key !== undefined && batchInstances.get(key) === held.instance)
+        if (key !== undefined && batchInstances.get(key) === held.instance)
         {
             batchInstances.delete(key);
         }
@@ -337,27 +350,14 @@ export function createModules(state){
         counts.evictedRegions += records.length;
     };
 
-    /**
-     * Modules taken off the entry hash and the table for not having been touched
-     * lately, their instances still held: by instance, when it was parked. A miss
-     * at any of their regions finds the instance through the store as it is
-     * (`batchInstances`) and publishes it again without compiling: proof the
-     * engine still touches it, whatever its mark said. One nothing has touched
-     * for `coldMs` since is let go for good.
-     * @type {Map<WebAssembly.Instance, number>}
-     */
-    const parked = new Map();
     /** When the held modules were last swept (`evictCold`), in ms. */
     let sweptAt = -Infinity;
     /**
-     * Lets go the modules the engine has not touched for `coldMs`: a program's
-     * load and menu code, which a level's frames never reach again, left to the
-     * store rather than held for the rest of the run. A module's mark
-     * (`ranAt`) is set as the runtime's loop enters it, which misses one entered
-     * only by other modules' tail calls; so one whose mark is half `coldMs` old
-     * is first parked -- its regions unpublished, its instance kept -- and any
-     * touch brings it straight back. Only one parked a whole `coldMs` with no
-     * touch goes. Swept a quarter of `coldMs` apart; only between slices.
+     * Lets go the modules none of whose functions has been entered for `coldMs`:
+     * a program's load and menu code, which a level's frames never reach again,
+     * left to the store rather than held for the rest of the run. Swept a quarter
+     * of `coldMs` apart, so one goes up to a quarter of `coldMs` past that age;
+     * only between slices.
      */
     const evictCold = ()=>{
         const after = settings.coldMs;
@@ -368,28 +368,14 @@ export function createModules(state){
         }
         sweptAt = now;
         sharedModules?.sweep(now, after);
-        for (const [instance, since] of parked)
-        {
-            if (now - since >= after)
-            {
-                parked.delete(instance);
-                const key = instanceKeys.get(instance);
-                if (key !== undefined && batchInstances.get(key) === instance)
-                {
-                    batchInstances.delete(key);
-                }
-                counts.evictedCold++;
-                counts.evictedColdBytes += instanceBytes.get(instance) ?? 0;
-            }
-        }
-        const retired = rt.corkRetired;
+        readMarks();
         for (const held of [...heldModules.values()])
         {
-            if (now - held.ranAt >= after / 2 && held.keepUntil <= retired)
+            if (now - held.ranAt >= after)
             {
-                evict(held, true);
-                parked.set(held.instance, now);
-                counts.parkedModules++;
+                evict(held);
+                counts.evictedCold++;
+                counts.evictedColdBytes += held.bytes;
             }
         }
     };
@@ -525,7 +511,6 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         evictCold,
-        parked,
         instantiate,
         batchInstances,
         keepBatch,

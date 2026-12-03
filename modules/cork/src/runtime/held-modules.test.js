@@ -349,14 +349,13 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
 
 /**
  * A program that calls a few functions once, as a load does, then runs a loop
- * over another, the loop run again and again for `wallMs` of the clock as a
- * level's frames are: under `coldMs` the modules the loop never touches are
- * parked and then let go, those it touches stay or come back, and the program
- * leaves what it leaves without.
+ * over another, the loop run again and again for `frames` of the clock as a
+ * level's frames are: under `coldMs` the modules the loop never enters are
+ * let go, those it enters stay, and the program leaves what it leaves without.
  *
  * @param {Record<string, unknown>} config @param {number} frames  each 10 ms of the runtime's clock
  * @param {number} [budget]  a slice's: one past the loop's whole run leaves no slice ending in
- *     the callee, so the runtime's loop never marks it
+ *     the callee, so the runtime's loop never enters it, only the loop's tail calls do
  */
 async function loadThenLoop(config, frames, budget = 200){
     let clock = 0;
@@ -415,15 +414,15 @@ async function loadThenLoop(config, frames, budget = 200){
     }
 }
 
-test('the modules of code the engine has not touched for `coldMs` are let go, those it'
-    + ' touches stay, and the program runs as it does without', async()=>{
-    // 60 frames of 10 ms past an age of 100 ms: what the loop never runs is
-    // parked at 50 ms untouched and let go 100 ms after.
+test('the modules of code the engine has not entered for `coldMs` are let go, those it'
+    + ' enters stay, and the program runs as it does without', async()=>{
+    // 60 frames of 10 ms past an age of 100 ms: what the loop never runs is let go
+    // once it has not been entered for 100 ms, seen at a sweep a quarter of that apart.
     const swept = await loadThenLoop({ coldMs: 100 }, 60);
     const kept = await loadThenLoop({ coldMs: 0 }, 60);
     assert.deepEqual(swept.state, kept.state);
     assert.equal(kept.d.evictedCold, 0);
-    assert.equal(kept.d.parkedNow, null, 'not measured without an age');
+    assert.equal(kept.d.coldMs, 0, 'no age: none let go for it');
     assert.equal(kept.loaded, 4);
     assert.equal(swept.d.evictedCold, 5, 'the four called once and the code that called them');
     assert.equal(swept.loaded, 0, 'the functions called once no longer have an entry');
@@ -432,17 +431,30 @@ test('the modules of code the engine has not touched for `coldMs` are let go, th
     assert.ok(swept.d.sharedHeld.held <= 2,
         `kept for other runtimes: ${swept.d.sharedHeld.held}, without the age`
         + ` ${kept.d.sharedHeld.held}`);
-    // Parked is not gone: 10 frames in, nothing has been untouched a whole age.
+    // 10 frames in, nothing has gone a whole age without an entry.
     const early = await loadThenLoop({ coldMs: 100 }, 10);
-    assert.ok(early.d.parkedModules >= 5, `${early.d.parkedModules} parked`);
     assert.equal(early.d.evictedCold, 0);
 });
 
-test('a module entered only from another module, which the runtime\'s loop never marks, is'
-    + ' parked, taken back at its first touch, and runs on', async()=>{
-    const swept = await loadThenLoop({ coldMs: 100 }, 60, 1_000_000);
+test('a module entered only by another module\'s tail calls, which the runtime\'s loop never'
+    + ' enters, is held while the program runs it, and what is charged is what is held',
+async()=>{
+    let taken = 0;
+    const charge = {
+        take: (/** @type {number} */ bytes)=>{
+            taken += bytes;
+            return true;
+        },
+        overdraw: ()=>assert.fail('never past a bound that takes all'),
+        give: (/** @type {number} */ bytes)=>{
+            taken -= bytes;
+        },
+    };
+    const swept = await loadThenLoop({ coldMs: 100, charge }, 60, 1_000_000);
     const kept = await loadThenLoop({ coldMs: 0 }, 60, 1_000_000);
     assert.deepEqual(swept.state, kept.state);
-    assert.ok(swept.d.unparked >= 1, `${swept.d.unparked} taken back`);
+    assert.equal(swept.d.evictions, 5, 'the load\'s code alone let go');
+    assert.equal(swept.d.broughtBack, 0, 'nothing let go was asked for again');
     assert.equal(swept.d.heldModules, 2, 'the loop and its callee held');
+    assert.equal(taken, swept.d.heldBytes, 'what is charged is what is held');
 });

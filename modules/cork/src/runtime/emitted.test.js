@@ -180,6 +180,8 @@ const EMITTED = {
     184: '2693dd47f3f8b9d0',
     185: '8167aad40abad05d',
     186: '8b489b5e68ebf995',
+    // Each region's function marks its module entered (`entered`), whoever enters it.
+    187: 'c9454adaff9607ca',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
