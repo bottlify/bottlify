@@ -15,6 +15,17 @@ import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
 import { buffersListed, watchBuffers } from '../../../../system/buffers.js';
 
+/**
+ * A decoded block kept as the mount keeps it (`fill`): written into its room in
+ * the run's cache, or held as it is where there is none.
+ *
+ * @param {any} cache @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
+ */
+const putBlock = (cache, index, bytes, wanted = false)=>cache.fill(index, bytes.length,
+    (/** @type {Uint8Array | null} */ into)=>(into === null ? bytes : (into.set(bytes), into)),
+    wanted);
+
+
 const BLOCK = 4096;
 const NAME = blockCacheName('game', '0011aabb');
 
@@ -52,7 +63,7 @@ test('the blocks one run fetched are read by the next without a fetch', async()=
     assert.equal(first.backed, true);
     for (let index = 0; index < 10; index++)
     {
-        assert.equal(first.put(index, blockOf(index)), true);
+        assert.equal(await putBlock(first, index, blockOf(index)), true);
     }
     first.close();
 
@@ -75,7 +86,7 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
     const cache = await open(origin.root, { budget: 4 * BLOCK });
     for (let index = 0; index < 12; index++)
     {
-        cache.put(index, blockOf(index));
+        await putBlock(cache, index, blockOf(index));
     }
     const cellar = cache.run.figures();
     assert.ok(cellar.hot <= 4 && cellar.cold >= 8, `${cellar.hot} hot, ${cellar.cold} cold`);
@@ -95,7 +106,7 @@ test('a block idle 30 s goes to the disk, its memory let go', async()=>{
     const cache = await open(origin.root, { now: ()=>clock.ms });
     for (let index = 0; index < 4; index++)
     {
-        cache.put(index, blockOf(index));
+        await putBlock(cache, index, blockOf(index));
     }
     clock.ms = 31_000;
     // The run's cache looks once a second.
@@ -115,18 +126,18 @@ test('with no store a block leaves only for room, never for idling, and is fetch
             now: ()=>clock.ms });
         assert.equal(cache.backed, false);
         assert.equal(cache.reason, 'no store');
-        cache.put(0, blockOf(0));
-        cache.put(1, blockOf(1));
+        await putBlock(cache, 0, blockOf(0));
+        await putBlock(cache, 1, blockOf(1));
         clock.ms = 3_600_000;
         await sleep(1200);
         assert.equal(cache.has(0), true, 'an hour idle and still here');
         for (let index = 2; index < 6; index++)
         {
-            cache.put(index, blockOf(index));
+            await putBlock(cache, index, blockOf(index));
         }
         assert.equal(cache.has(0), false, 'let go for room, the least recently read first');
         assert.equal(readOf(cache, 0), undefined, 'a read misses it');
-        assert.equal(cache.put(0, blockOf(0)), true, 'fetched again');
+        assert.equal(await putBlock(cache, 0, blockOf(0)), true, 'fetched again');
         assert.deepEqual(readOf(cache, 0), blockOf(0));
         assert.deepEqual(cache.order(), [], 'and nothing remembered for a next run');
         assert.equal(cache.run.figures().written, 0, 'nothing written to the disk');
@@ -143,7 +154,7 @@ test('a store out of room says so once; what it could not take is fetched again'
         onFull: reason=>told.push(reason) });
     for (let index = 0; index < 20; index++)
     {
-        cache.put(index, blockOf(index));
+        await putBlock(cache, index, blockOf(index));
     }
     assert.equal(told.length, 1, 'said once');
     assert.equal(cache.full(), told[0]);
@@ -169,9 +180,9 @@ test('what a run fetched last is on the disk within seconds, though it never clo
     // landed just after a save is saved when the next one is due all the same.
     const origin = fakeOpfs();
     const cache = await open(origin.root);
-    cache.put(0, blockOf(0));
+    await putBlock(cache, 0, blockOf(0));
     await cache.persist();
-    cache.put(1, blockOf(1));
+    await putBlock(cache, 1, blockOf(1));
     await cache.persist();
     const saved = async()=>[...(await savedBlocks(origin.root, NAME))?.bodies.keys() ?? []]
         .filter(name=>name !== 'order').sort();
@@ -193,7 +204,7 @@ test('another run holding the store: blocks are kept for this run alone, and it 
         assert.equal(second.backed, false);
         assert.match(String(second.reason), /keeps nothing for the next run/);
         assert.match(String(second.run.figures().storeLost), /in use/);
-        assert.equal(second.put(3, blockOf(3)), true);
+        assert.equal(await putBlock(second, 3, blockOf(3)), true);
         assert.deepEqual(readOf(second, 3), blockOf(3));
         second.close();
         first.close();
@@ -224,7 +235,7 @@ test('what a keeper saved is read without opening anything for writing', async()
     const cache = await open(origin.root);
     for (const index of [0, 4, 7])
     {
-        cache.put(index, blockOf(index));
+        await putBlock(cache, index, blockOf(index));
     }
     // Another bundle's block in the same store.
     cache.run.reader.put(`${blockPrefixOf('other-00000000')}0`, blockOf(1));
@@ -267,7 +278,7 @@ test('what of a bundle is here is read off the store\'s index, the seed aside', 
     const cache = await open(origin.root);
     for (const index of [0, 1, 2, 30, blockCount - 1])
     {
-        cache.put(index, blockOf(index));
+        await putBlock(cache, index, blockOf(index));
     }
     cache.close();
     const residency = ()=>bundleResidency({ root: origin.root, id: 'game', bundle });
@@ -297,7 +308,7 @@ test('one keeper\'s segments hold the blocks and the run\'s other bodies while b
             const cache = await open(null, { budget: 4 << 20 });
             for (let index = 0; index < 4; index++)
             {
-                cache.put(index, blockOf(index));
+                await putBlock(cache, index, blockOf(index));
             }
             const listed = buffersListed();
             assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
@@ -332,14 +343,14 @@ test('a block a read waits on that the run\'s memory has no room for is still re
         const { limit, used } = guest.figures();
         assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true,
             'the machine full');
-        assert.equal(cache.put(0, blockOf(0), true), false, 'no room for it');
+        assert.equal(await putBlock(cache, 0, blockOf(0), true), false, 'no room for it');
         assert.equal(cache.has(0), true, 'the read that waits on it finds it');
         assert.deepEqual(readOf(cache, 0), blockOf(0), 'and reads it');
-        assert.equal(cache.put(1, blockOf(1)), false);
+        assert.equal(await putBlock(cache, 1, blockOf(1)), false);
         assert.equal(cache.has(1), false, 'one fetched ahead of any read is fetched again');
         for (let index = 2; index < 8192; index++)
         {
-            cache.put(index, blockOf(index), true);
+            await putBlock(cache, index, blockOf(index), true);
         }
         assert.equal(cache.has(0), false, 'past the bound the oldest go');
         assert.deepEqual(readOf(cache, 8191), blockOf(8191));

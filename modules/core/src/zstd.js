@@ -185,12 +185,15 @@ class ReverseBits {
 }
 
 /**
- * A growable output with the plain-array indexing a match copy wants.
+ * The output with the plain-array indexing a match copy wants: grown as it
+ * fills, or the room a caller gave (`into`), which it never outgrows - the
+ * bytes then go straight where they are kept, a cache's body in shared memory.
  */
 class Output {
-    /** @param {number} capacity */
-    constructor(capacity){
-        this.bytes = new Uint8Array(Math.max(capacity, 1024));
+    /** @param {number} capacity @param {Uint8Array | null} [into] */
+    constructor(capacity, into = null){
+        this.bytes = into ?? new Uint8Array(Math.max(capacity, 1024));
+        this.fixed = into !== null;
         this.length = 0;
     }
 
@@ -199,6 +202,10 @@ class Output {
         if (this.length + n <= this.bytes.length)
         {
             return;
+        }
+        if (this.fixed)
+        {
+            throw new Error('zstd: the frames are longer than the room given');
         }
         let size = this.bytes.length;
         while (size < this.length + n)
@@ -727,6 +734,7 @@ function decodeLiterals(bytes, start, frame){
  * @property {FseTable | null} of
  * @property {number} repeat1 @property {number} repeat2 @property {number} repeat3
  * @property {number} window
+ * @property {number} start  where the frame's bytes begin in the output
  */
 
 /**
@@ -887,7 +895,7 @@ function decodeCompressed(bytes, start, end, out, frame){
             }
         }
         if (offset <= 0 || offset > frame.window
-            || offset > out.length + literalLength)
+            || offset > out.length - frame.start + literalLength)
         {
             throw new Error('zstd: offset past the window');
         }
@@ -941,13 +949,13 @@ function decodeCompressed(bytes, start, end, out, frame){
 }
 
 /**
- * Decodes one frame starting at `at`, answering its bytes and the offset of
- * the next frame (or of the end).
+ * Decodes one frame starting at `at` onto the end of `out`, answering the
+ * offset of the next frame (or of the end).
  *
- * @param {Uint8Array} packed @param {number} at
- * @returns {{ bytes: Uint8Array, at: number }}
+ * @param {Uint8Array} packed @param {number} at @param {Output} out
+ * @returns {number}
  */
-function decodeFrame(packed, at){
+function decodeFrame(packed, at, out){
     zstdStats.frames++;
     at += 4;
     if (at + 2 > packed.length)
@@ -1016,12 +1024,12 @@ function decodeFrame(packed, at){
     {
         window = contentSize;
     }
-    const out = new Output(contentSize > 0 ? contentSize : Math.max(65536, packed.length * 2));
+    out.ensure(contentSize);
     /** @type {Frame} */
     const frame = {
         huffman: null, ll: null, ml: null, of: null,
         repeat1: 1, repeat2: 4, repeat3: 8,
-        window: window > 0 ? window : MAX_WINDOW,
+        window: window > 0 ? window : MAX_WINDOW, start: out.length,
     };
     for (;;)
     {
@@ -1074,21 +1082,22 @@ function decodeFrame(packed, at){
     {
         at += 4;
     }
-    return { bytes: out.bytes.subarray(0, out.length), at };
+    return at;
 }
 
 /**
- * Decodes a zstd frame (or frames) to its bytes.
+ * Decodes a zstd frame (or frames) to its bytes: into `into` where it is given,
+ * the bytes written where they are kept with no copy between, or into an array
+ * of its own.
  *
  * @param {Uint8Array} packed
  * @param {number} expectedLength  the length the caller needs; a frame that
  *     ends short of it is an error, and the answer is cut to it when longer
+ * @param {Uint8Array | null} [into]  the room the bytes go into
  * @returns {Uint8Array}
  */
-export function decompressZstd(packed, expectedLength){
-    /** @type {Uint8Array[]} */
-    const chunks = [];
-    let total = 0;
+export function decompressZstd(packed, expectedLength, into = null){
+    const out = new Output(Math.max(expectedLength, 65536, packed.length * 2), into);
     let at = 0;
     while (at < packed.length)
     {
@@ -1102,21 +1111,11 @@ export function decompressZstd(packed, expectedLength){
         {
             throw new Error('zstd: bad frame magic');
         }
-        const frame = decodeFrame(packed, at);
-        chunks.push(frame.bytes);
-        total += frame.bytes.length;
-        at = frame.at;
-    }
-    const out = new Uint8Array(total);
-    let o = 0;
-    for (const chunk of chunks)
-    {
-        out.set(chunk, o);
-        o += chunk.length;
+        at = decodeFrame(packed, at, out);
     }
     if (expectedLength > 0 && out.length < expectedLength)
     {
         throw new Error('zstd: frame ended before it was supposed to');
     }
-    return expectedLength > 0 ? out.subarray(0, expectedLength) : out;
+    return out.bytes.subarray(0, expectedLength > 0 ? expectedLength : out.length);
 }

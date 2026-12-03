@@ -104,9 +104,11 @@ export function normaliseSession(session){
  * @param {Uint8Array} bytes
  * @param {'deflate-raw'} format
  * @param {boolean} compress
+ * @param {Uint8Array | null} [into]  the room the result goes into, chunk by chunk as the
+ *     stream answers, rather than an array of its own
  * @returns {Promise<Uint8Array>}
  */
-async function recode(bytes, format, compress){
+async function recode(bytes, format, compress, into = null){
     const Stream = compress
         ? globalThis.CompressionStream
         : globalThis.DecompressionStream;
@@ -123,13 +125,31 @@ async function recode(bytes, format, compress){
         // Their failures are the readable side's, read below.
         writer.write(/** @type {any} */ (part)).catch(()=>{});
         writer.close().catch(()=>{});
-        return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+        if (into === null)
+        {
+            return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+        }
+        const reader = stream.readable.getReader();
+        let at = 0;
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
+        {
+            placeInto(into, chunk.value, at);
+            at += chunk.value.length;
+        }
+        return into.subarray(0, at);
     }
 
     const zlib = await import('node:zlib');
     return new Promise((resolve, reject)=>{
-        const done = (/** @type {any} */ error, /** @type {any} */ result)=>
-            error ? reject(error) : resolve(new Uint8Array(result));
+        const done = (/** @type {any} */ error, /** @type {any} */ result)=>{
+            if (error)
+            {
+                reject(error);
+                return;
+            }
+            const out = new Uint8Array(result.buffer, result.byteOffset, result.length);
+            resolve(into === null ? out : (placeInto(into, out, 0), into.subarray(0, out.length)));
+        };
         if (compress)
         {
             zlib.deflateRaw(bytes, { level: 9 }, done);
@@ -149,9 +169,23 @@ async function recode(bytes, format, compress){
  * it is fetched rather than when it is read.
  *
  * @param {Uint8Array} bytes
+ * @param {Uint8Array | null} [into]  the room the bytes go into (a cache's body)
  * @returns {Promise<Uint8Array>}
  */
-export const inflateRaw = bytes=>recode(bytes, 'deflate-raw', false);
+export const inflateRaw = (bytes, into = null)=>recode(bytes, 'deflate-raw', false, into);
+
+/**
+ * A recoded chunk where it goes in the room given, which it may not outgrow.
+ *
+ * @param {Uint8Array} into @param {Uint8Array} chunk @param {number} at
+ */
+function placeInto(into, chunk, at){
+    if (at + chunk.length > into.length)
+    {
+        throw new Error('inflate: more bytes than the room given');
+    }
+    into.set(chunk, at);
+}
 
 /**
  * Packs a session into one stream.

@@ -231,3 +231,26 @@ test('a tree whose last symbol carries the largest weight decodes', ()=>{
             `level ${level}`);
     }
 });
+
+test('decoded into the room given: the bytes land in it, in shared memory, nothing else made', ()=>{
+    const text = new TextEncoder().encode('the bytes go where they are kept '.repeat(400));
+    const room = new Uint8Array(new SharedArrayBuffer(text.length + 64), 32, text.length);
+    const out = decompressZstd(compressed(text, 3), text.length, room);
+    assert.equal(out.buffer, room.buffer);
+    assert.equal(out.byteOffset, room.byteOffset);
+    assert.deepEqual([...room], [...text]);
+});
+
+test('frames longer than the room given throw rather than write past it', ()=>{
+    const text = new TextEncoder().encode('x'.repeat(5000));
+    const shared = new Uint8Array(new SharedArrayBuffer(4096 + 16));
+    assert.throws(()=>decompressZstd(compressed(text), 0, shared.subarray(0, 4096)), /room given/);
+    assert.deepEqual([...shared.subarray(4096)], new Array(16).fill(0));
+});
+
+test('two frames go one after the other into one output', ()=>{
+    const one = noise(3000);
+    const two = new TextEncoder().encode('second frame '.repeat(300));
+    const packed = new Uint8Array([...compressed(one), ...compressed(two)]);
+    assert.deepEqual([...decompressZstd(packed, one.length + two.length)], [...one, ...two]);
+});

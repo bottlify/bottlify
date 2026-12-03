@@ -704,26 +704,35 @@ async function mountOneBundle(deps){
      * asynchronous step: deflate by the platform's inflate, zstd by this
      * project's own decoder (`zstd.js`). A read finds it decoded.
      *
+     * Decoded into `into` where it is given, the block's body in the run's
+     * cache, with no array of its own between.
+     *
      * @param {number} codec
      * @param {Uint8Array} bytes
      * @param {number | null} expectedLength
+     * @param {Uint8Array | null} [into]
      * @returns {Promise<Uint8Array>}
      */
-    const decode = async(codec, bytes, expectedLength)=>{
+    const decode = async(codec, bytes, expectedLength, into = null)=>{
         if (codec === 1)
         {
-            return inflateRaw(bytes);
+            return inflateRaw(bytes, into);
         }
         if (codec === 2)
         {
             // Counted: the decoding on the engine's thread a pool worker
             // would take off it.
             const startedAt = performance.now();
-            const plain = decompressZstd(bytes, expectedLength ?? 0);
+            const plain = decompressZstd(bytes, expectedLength ?? 0, into);
             decoded.blocks++;
             decoded.bytes += plain.length;
             decoded.ms += performance.now() - startedAt;
             return plain;
+        }
+        if (into !== null)
+        {
+            into.set(bytes);
+            return into.subarray(0, bytes.length);
         }
         return bytes;
     };
@@ -904,17 +913,20 @@ async function mountOneBundle(deps){
         {
             const at = block.offset - group.start;
             const { codec, length } = bundle.block(block.index);
-            const bytes = await decode(codec, whole.subarray(at, at + block.packed), length);
-            if (bytes.length !== length)
-            {
-                // The bundle or the decoder is wrong, not the read: a short
-                // block would otherwise be handed out as zeroes.
-                throw new Error(`Block ${block.index} of this bundle decoded to `
-                    + `${bytes.length} bytes, not ${length}`);
-            }
+            const packed = whole.subarray(at, at + block.packed);
             // One the cache had no room for is held for the read waiting on
             // it; one fetched ahead of any read is fetched again when wanted.
-            cache.put(block.index, bytes, waitedOn.has(block.index));
+            await cache.fill(block.index, length, async into=>{
+                const bytes = await decode(codec, packed, length, into);
+                if (bytes.length !== length)
+                {
+                    // The bundle or the decoder is wrong, not the read: a short
+                    // block would otherwise be handed out as zeroes.
+                    throw new Error(`Block ${block.index} of this bundle decoded to `
+                        + `${bytes.length} bytes, not ${length}`);
+                }
+                return bytes;
+            }, waitedOn.has(block.index));
         }
     };
 

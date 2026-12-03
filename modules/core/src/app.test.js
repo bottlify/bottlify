@@ -60,6 +60,17 @@ import { buildImage, buildResources } from './layers/loader/internal/resources.t
 import { logHost } from './layers/log/testing.fixture.js';
 import { openRunCache } from './process/run-cache.js';
 
+/**
+ * A decoded block kept as the mount keeps it (`fill`): written into its room in
+ * the run's cache, or held as it is where there is none.
+ *
+ * @param {any} cache @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
+ */
+const putBlock = (cache, index, bytes, wanted = false)=>cache.fill(index, bytes.length,
+    (/** @type {Uint8Array | null} */ into)=>(into === null ? bytes : (into.set(bytes), into)),
+    wanted);
+
+
 /** Fast enough that a test does not pay for the backoff it is checking. */
 const QUICK = { attempts: 4, baseDelayMs: 1, maxDelayMs: 4 };
 
@@ -2191,7 +2202,7 @@ test('a whole file larger than the heap\'s pool of fetched blocks is read whole,
                 }
                 for (const { offset, packed, index } of needed)
                 {
-                    cache.put(index, container.subarray(offset, offset + packed));
+                    await putBlock(cache, index, container.subarray(offset, offset + packed));
                 }
                 await cache.persist();
             },

@@ -28,6 +28,17 @@ import { INDEX_FILES, readSaved } from '@bottlify/cellar/advanced';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
 
+/**
+ * A decoded block kept as the mount keeps it (`fill`): written into its room in
+ * the run's cache, or held as it is where there is none.
+ *
+ * @param {any} cache @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
+ */
+const putBlock = (cache, index, bytes, wanted = false)=>cache.fill(index, bytes.length,
+    (/** @type {Uint8Array | null} */ into)=>(into === null ? bytes : (into.set(bytes), into)),
+    wanted);
+
+
 const BLOCK_SIZE = 1024;
 
 /** Deterministic bytes that no compressor can do anything with. @param {number} length */
@@ -146,7 +157,7 @@ async function cacheOf(bundle, { resident = null, budget, store = null,
     {
         if (resident === null || resident.includes(index))
         {
-            assert.equal(cache.put(index, decodedBlock(bundle, bytes, index)), true);
+            assert.equal(await putBlock(cache, index, decodedBlock(bundle, bytes, index)), true);
         }
     }
     return cache;
@@ -322,7 +333,7 @@ test('a block the cache let go of is a miss, fetched again, every read whole', a
     const source = createBundleSource({ bundle, blocks: cache });
     let fetched = 0;
     /** @param {string} path @param {number} at @param {number} length */
-    const read = (path, at, length)=>{
+    const read = async(path, at, length)=>{
         for (let tries = 0; ; tries++)
         {
             assert.ok(tries < 4, 'a fetch that does not deliver');
@@ -336,7 +347,8 @@ test('a block the cache let go of is a miss, fetched again, every read whole', a
                 for (const block of miss.blocks)
                 {
                     fetched++;
-                    cache.put(block.index, decodedBlock(bundle, bundleBytes, block.index));
+                    await putBlock(cache, block.index,
+                        decodedBlock(bundle, bundleBytes, block.index));
                 }
             }
         }
@@ -348,14 +360,15 @@ test('a block the cache let go of is a miss, fetched again, every read whole', a
         seed = (seed * 1103515245 + 12345) >>> 0;
         const from = seed % ramp.length;
         const length = 1 + (seed >>> 8) % (BLOCK_SIZE - from % BLOCK_SIZE);
-        same(read('Game\\Ramp.dat', from, length), ramp.subarray(from, from + length));
+        same(await read('Game\\Ramp.dat', from, length), ramp.subarray(from, from + length));
         if (at % 37 === 0)
         {
             for (const [path, bytes] of Object.entries(CONTENT))
             {
                 for (let part = 0; part < bytes.length; part += BLOCK_SIZE)
                 {
-                    same(read(path, part, BLOCK_SIZE), bytes.subarray(part, part + BLOCK_SIZE),
+                    same(await read(path, part, BLOCK_SIZE),
+                        bytes.subarray(part, part + BLOCK_SIZE),
                         path);
                 }
             }

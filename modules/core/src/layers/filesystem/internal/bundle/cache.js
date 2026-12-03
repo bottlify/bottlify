@@ -179,20 +179,39 @@ export function createBlockCache(options){
         },
 
         /**
-         * A block, decoded, kept: false where there was no room for it. One a
-         * read waits on (`wanted`) is held for it all the same, a bounded few
-         * (`UNKEPT_BYTES`); another is fetched again by the read that wants it.
+         * A block decoded straight into its body: `write` fills the room it is
+         * given in the run's cache, with no array of the block's own between,
+         * and answers the bytes. False where there was no room: a block a read
+         * waits on (`wanted`) is then decoded into an array of its own
+         * (`write(null)`) and held for it, a bounded few (`UNKEPT_BYTES`);
+         * another is fetched again by the read that wants it.
          *
-         * @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
+         * @param {number} index @param {number} length
+         * @param {(into: Uint8Array | null) => Uint8Array | Promise<Uint8Array>} write
+         * @param {boolean} [wanted]
          */
-        put(index, bytes, wanted = false){
+        async fill(index, length, write, wanted = false){
             forget(index);
-            if (blocks.put(nameOf(index), bytes, flags))
+            const body = nameOf(index);
+            const room = blocks.reserve(body, length, flags);
+            if (room !== null)
             {
-                return true;
+                try
+                {
+                    await write(room);
+                }
+                catch (e){
+                    blocks.abandon(body);
+                    throw e;
+                }
+                if (blocks.commit(body))
+                {
+                    return true;
+                }
             }
-            if (wanted && bytes.length <= UNKEPT_BYTES)
+            if (wanted && length <= UNKEPT_BYTES)
             {
+                const bytes = await write(null);
                 unkept.set(index, bytes);
                 unkeptBytes += bytes.length;
                 for (const [oldest] of unkept)
@@ -272,7 +291,9 @@ export function createBlockCache(options){
  * @property {string | null} reason  why not, where they are not
  * @property {(index: number) => boolean} has
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
- * @property {(index: number, bytes: Uint8Array, wanted?: boolean) => boolean} put
+ * @property {(index: number, length: number,
+ *     write: (into: Uint8Array | null) => Uint8Array | Promise<Uint8Array>,
+ *     wanted?: boolean) => Promise<boolean>} fill
  * @property {(index: number) => void} demanded
  * @property {() => number[]} order
  * @property {() => Promise<void>} persist
