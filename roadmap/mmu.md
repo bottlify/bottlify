@@ -77,6 +77,13 @@ Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
   modules of the micro workloads' images and corpus sequences): 53 052 668 bytes of wasm before
   the MMU work (e912fdc), 82 835 297 on mmu. The fair measure: same input, no eviction or forming
   policy between them. (The exports' 93 against 177 bytes an instruction mixed in both.)
+- **Machine code doubled, and not in the slow paths** (2026-12-03, `cork-asm.mjs --bin
+  tree-x87.bin --at 0x401000 --listing`, arm64 V8): 1 039 machine instructions before the MMU
+  work, 2 097 on mmu, 59 x86. The rare paths reduced to one exit leave 1 875. Each access's fast
+  path is 8 instructions (`lsr, lsl, movz, movk, add, ldr, tst, b.ne`): the table's address
+  (0x80358010) is no immediate on arm64 and is rebuilt at every access. Spills doubled
+  (`ldr [sp]` 181 to 392, `str` 109 to 224). Wasm bytes mislead here: the rare paths moved into a
+  shared helper cut 5.8% of wasm and raised machine code (272 to 368 on a load and a store).
 
 ## The contract
 
