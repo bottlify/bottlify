@@ -259,6 +259,14 @@ table folded into the frame table (step 6.5). In order:
    has no room for fails to load; d3dx9_30/_43 with msvcrt; the multi-executor ones (a
    thread's own executor kept, two threads opening theirs, eight executors, the TSC on
    every executor, a pinned process); a parent's calls in its child (seed 5).
+   Each file again alone, on by default: the overflow fixed (a3a69fd); system modules,
+   d3dx9, cross-process, lazy libraries and most executors' files pass; left are
+   `executors-chains` (5), `executors-functions` (1), `machine-memory` (2: a library with
+   no room, four children) and the growing memory's own tests. The executors' cause: each
+   executor's host has its own `frames` and `backedFrames`, so two executors give the same
+   RAM frame (a write lands past the RAM). Next: the RAM's frames, which of the space's are
+   backed and the pages the program closed of those not, in the process's shared memory
+   (cork's tables), taken with Atomics by whichever executor backs.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
