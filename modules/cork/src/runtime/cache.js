@@ -26,6 +26,7 @@
  */
 
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
+import { decodeText } from './text.js';
 
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or
@@ -173,7 +174,7 @@ export function unpackRegion(bytes, version = CACHE_VERSION){
     }
     try
     {
-        const header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + length)));
+        const header = JSON.parse(decodeText(bytes.subarray(12, 12 + length)));
         if (!Array.isArray(header.labels) || !Array.isArray(header.cut)
             || typeof header.entryTop !== 'number' || typeof header.instructions !== 'number')
         {

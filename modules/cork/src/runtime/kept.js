@@ -26,9 +26,9 @@
  */
 
 import { FNV_OFFSET, FNV_PRIME, fnv1aStep } from '../hash.js';
+import { decodeText } from './text.js';
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 /** An entry's leading words: its whole length, the key's bytes, the shape's numbers,
  * the body's bytes, the rest's bytes. */
@@ -203,7 +203,7 @@ export function takeEntry(bytes, key, shape){
     const bodyAt = shapeAt + shapeCount * 8;
     const restAt = bodyAt + bodyLength;
     const [typeIndex, locals, hints, region] = JSON.parse(
-        decoder.decode(bytes.subarray(restAt, restAt + restLength)));
+        decodeText(bytes.subarray(restAt, restAt + restLength)));
     return { typeIndex, locals, body: bytes.slice(bodyAt, restAt), hints, region };
 }
 
@@ -219,7 +219,7 @@ export function readEntry(bytes){
     const keyLength = view.getUint32(4, true);
     const shapeCount = view.getUint32(8, true);
     const shapeAt = (ENTRY_WORDS * 4 + keyLength + 7) & ~7;
-    const key = decoder.decode(bytes.subarray(ENTRY_WORDS * 4, ENTRY_WORDS * 4 + keyLength));
+    const key = decodeText(bytes.subarray(ENTRY_WORDS * 4, ENTRY_WORDS * 4 + keyLength));
     const shape = Array.from({ length: shapeCount },
         (_, i)=>view.getFloat64(shapeAt + i * 8, true));
     return { key, shape, kept: /** @type {KeptFunction} */ (takeEntry(bytes, key, shape)) };
