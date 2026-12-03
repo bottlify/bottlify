@@ -207,3 +207,21 @@ test('a lend is read where the frame table puts it, a range over frames apart no
     assert.deepEqual(read, Array.from({ length: 16 }, (_, k)=>16 + k), 'the frame\'s own bytes');
     assert.equal(lender.lend(0x1fff8, 16), -1, 'across frames apart: not lent');
 });
+
+// An entry with CHECK is never added to an address (`roadmap/mmu.md`): a frame not mapped
+// points at the null frame, one with a closed page needs its page flags read. Neither is lent:
+// the reading side would read the null frame, or bytes the program may not read.
+test('a range in a frame whose entry has CHECK is not lent, whole or in part', ()=>{
+    const buffer = new SharedArrayBuffer(0x30000 + 0x40000);
+    const memory = new Uint8Array(buffer, 0, 0x30000);
+    const frames = 0x30000;
+    const table = new Int32Array(buffer, frames, 0x10000);
+    // Frame 1 unmapped (the null frame at 0x20000), frame 2 mapped where it is with CHECK.
+    table[1] = (0x20000 - 0x10000) | 1;
+    table[2] = 1;
+    const lender = createLender({ ...createLendingBuffers(frames), memory });
+    assert.equal(lender.lend(0x10040, 16), -1, 'in a frame not mapped');
+    assert.equal(lender.lend(0x20040, 16), -1, 'in a frame with a closed page');
+    assert.equal(lender.lend(0xfff8, 16), -1, 'from a mapped frame into one not mapped');
+    assert.ok(lender.lend(0x40, 16) >= 0, 'a frame without CHECK is lent');
+});

@@ -85,10 +85,17 @@ export function placeOf(memory, frames, base, address, length){
         return address - base;
     }
     const table = new Int32Array(memory.buffer, frames, 0x10000);
-    const delta = table[address >>> 16] & ~3;
+    const first = Atomics.load(table, address >>> 16);
+    const delta = first & ~3;
+    // CHECK (bit 0): not mapped, or a page in it closed - never an address to hand on.
+    if ((first & 1) !== 0)
+    {
+        return -1;
+    }
     for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
     {
-        if ((table[frame] & ~3) !== delta)
+        const entry = Atomics.load(table, frame);
+        if ((entry & 1) !== 0 || (entry & ~3) !== delta)
         {
             return -1;
         }
