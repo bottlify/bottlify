@@ -602,6 +602,8 @@ export function createCorkHost(config){
             + ramLimit + areaBytes + othersBytes))));
     const maximumUnder = (/** @type {number} */ top)=>(growing
         ? Math.min(65536, (top + engine.WRAP_SLACK) / 65536) : pages);
+    /** Why the browser would not reserve the RAM's whole maximum; null where it did. */
+    let ceilingRefusedBecause = /** @type {string | null} */ (null);
     const makeMemory = ()=>{
         for (;;)
         {
@@ -617,6 +619,8 @@ export function createCorkHost(config){
                 {
                     throw e;
                 }
+                // What the guest may reach is lower from now on: said, with why.
+                ceilingRefusedBecause = e.message;
                 ramCeiling /= 2;
             }
         }
@@ -1606,6 +1610,8 @@ export function createCorkHost(config){
     let closedPastHeld = null;
     /** Grows the machine's memory refused this process (`memoryBudget`). */
     let refusedGrows = 0;
+    /** Why the browser last refused to grow the memory; null where it never did. */
+    let growRefusedBecause = /** @type {string | null} */ (null);
     /** What the guest was given of its RAM (`chargeGuest`), and what was refused past its limit. */
     let ramGiven = 0;
     let refusedPastLimit = 0;
@@ -1668,8 +1674,12 @@ export function createCorkHost(config){
                 memory.grow(wantPages - havePages);
             }
         }
-        catch {
+        catch (e){
+            // The browser would not grow it (its limit for the tab, an address space it
+            // could not reserve): refused as the machine's refusal is, and said why.
             machineBudget.give(grown);
+            refusedGrows++;
+            growRefusedBecause = String(/** @type {any} */ (e)?.message ?? e);
             return held;
         }
         const from = held;
@@ -2857,7 +2867,8 @@ export function createCorkHost(config){
             }
         },
         /** What the guest holds of its RAM limit, and the gifts refused past it. */
-        ramGiven: ()=>({ given: ramGiven, limit: ramLimit, refused: refusedPastLimit }),
+        ramGiven: ()=>({ given: ramGiven, limit: ramLimit, refused: refusedPastLimit,
+            ceiling: ramCeiling, ceilingRefusedBecause }),
         /**
          * How many executors, from the first, may hold a gone process's state in
          * this memory once this process has gone: what the next process to take it
@@ -2868,7 +2879,7 @@ export function createCorkHost(config){
          * The machine's memory as the run holds it now (bytes) and the grows it
          * refused this process.
          */
-        machineMemory: ()=>({ ...machineBudget.figures(), refusedGrows }),
+        machineMemory: ()=>({ ...machineBudget.figures(), refusedGrows, growRefusedBecause }),
         /**
          * What a process taking this memory next is told of the engine's pages
          * (`CorkHostConfig.reused`'s `engine`): where they lie, and the ranges of

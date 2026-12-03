@@ -1091,6 +1091,54 @@ test('interpretedSteps counts what the interpreters retired, not zero', ()=>{
 });
 
 
+// A browser may refuse to grow the memory (its limit for the tab, an address space it
+// cannot reserve): the guest's allocation then fails as one with no memory, and the
+// refusal is counted with its reason, not taken for a grow that was never asked.
+test('a grow the browser refuses is counted with why, and what asked for it is refused', ()=>{
+    const MIB = 1 << 20;
+    const grown = host({ memorySize: 256 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } });
+    const memory = grown.wasmMemory();
+    memory.grow = ()=>{
+        throw new RangeError('WebAssembly.Memory.grow(): Maximum memory size exceeded');
+    };
+    assert.equal(grown.back(200 * MIB, 200 * MIB + 4096), false, 'the block it was for refused');
+    assert.equal(grown.ramHeld(), 128 * MIB);
+    const machine = grown.machineMemory();
+    assert.equal(machine.refusedGrows, 1);
+    assert.match(String(machine.growRefusedBecause), /Maximum memory size exceeded/);
+});
+
+// A browser that cannot reserve the whole RAM's maximum (a tab short of address space, an
+// iPhone's Safari) leaves the memory a lower ceiling: what the guest may reach then is that,
+// said with why, not the RAM asked for (a 2 GiB bottle ran out at 256 MiB, saying 2 GiB).
+test('a memory whose maximum the browser will not reserve says the ceiling it got, and why', ()=>{
+    const MIB = 1 << 20;
+    const Original = WebAssembly.Memory;
+    const limitPages = (128 * MIB + engine.WRAP_SLACK) / 65536;
+    WebAssembly.Memory = /** @type {any} */ (class extends Original {
+        /** @param {WebAssembly.MemoryDescriptor} descriptor */
+        constructor(descriptor){
+            if ((descriptor.maximum ?? 0) > limitPages)
+            {
+                throw new RangeError('WebAssembly.Memory(): could not allocate memory');
+            }
+            super(descriptor);
+        }
+    });
+    try
+    {
+        const grown = host({ memorySize: 512 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } });
+        const held = grown.ramGiven();
+        assert.equal(held.ceiling, 128 * MIB, 'halved to what the browser reserved');
+        assert.match(String(held.ceilingRefusedBecause), /could not allocate memory/);
+        assert.equal(grown.back(200 * MIB, 200 * MIB + 4096), false, 'past it, refused');
+    }
+    finally
+    {
+        WebAssembly.Memory = Original;
+    }
+});
+
 test('a memory with an engine range holds its floor, and grows as the host gives the guest more',
     ()=>{
         const MIB = 1 << 20;
