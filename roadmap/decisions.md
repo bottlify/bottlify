@@ -2874,4 +2874,8 @@ load, the cache was squeezed from 222 MB to 30 MB, and 2 872 to 10 684 takes wer
 second run's `HeapAlloc` of 2 MiB among them). Beside half, the engine (484 MB), the guest (256 MB)
 and the cache (224 MB) fit. A module past the share is taken past it as one past the limit is
 (`overdraw`, said). The share is the owner's to move; a measured working set larger than half of a
-machine is the signal to. *2026-12-03.*
+machine is the signal to. **Temporary** (the owner, 2026-12-03): a bridge while the shell keeps
+heaps of its own for work that belongs in the guest's memory; it may be raised meanwhile. It goes
+with the page file (`roadmap/mmu.md`, step 8) and the heaps moved into the one memory: a commit
+limit past the RAM sends what is cold to the disk instead of refusing it, so no kind needs a
+share of its own. *2026-12-03.*
