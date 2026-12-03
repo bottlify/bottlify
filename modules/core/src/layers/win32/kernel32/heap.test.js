@@ -726,7 +726,7 @@ test('a commit the machine has no memory for is refused, and leaves nothing behi
     const { host, errors } = recording();
     // Room up to the arena's second granule and no further.
     const limit = RESERVING_ARENA.base + GRANULARITY;
-    const fns = createHeapFunctions({ ...host, reach: (/** @type {number} */ end)=>end <= limit });
+    const fns = createHeapFunctions({ ...host, back: (/** @type {number} */ _from, /** @type {number} */ end)=>end <= limit });
     const COMMITMENT_LIMIT = 1455;
 
     // Reserving costs nothing; a commit inside the reservation past the room is refused.
@@ -758,7 +758,7 @@ test('a heap block the machine has no memory for says so, not that the arena was
     const said = [];
     const fns = createHeapFunctions({ ...fakeHost(), arena: RESERVING_ARENA,
         allocator: createHeapAllocator({ ...RESERVING_ARENA,
-            reach: (/** @type {number} */ end)=>end <= limit }),
+            back: (/** @type {number} */ _from, /** @type {number} */ end)=>end <= limit }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>{
             said.push(`${api}: ${detail}`);
         } });

@@ -57,7 +57,7 @@ const FAR_FRAME = 'far frame';
  *         => number, free: (address: number) => void },
  *     mapFar: (address: number, frame: number) => void,
  *     afterQuiet?: (work: () => void) => void,
- *     room: (end: number) => boolean,
+ *     room: (from: number, to: number) => boolean,
  *     charge?: (bytes: number) => boolean,
  *     inTheWay?: (from: number, to: number) => number,
  *     held?: (base: number, span: number, held: boolean) => void,
@@ -65,7 +65,7 @@ const FAR_FRAME = 'far frame';
  *     pageAccess?: (address: number, length: number, open: boolean) => boolean }} host
  *     `table`: where the table's chunks begin past a wide window, its last 64 KiB from
  *     `direct` on no one's; `mapped`: the space's pages carry their own flags;
- *     `room` grows the guest's memory to hold a frame's end and charges it, false where
+ *     `room` makes the guest's memory hold a frame and charges it, false where
  *     the machine has no room; `charge` takes a chunk of its own frame (below `direct`)
  *     from the machine's memory, false where it has no room; `inTheWay` is the end of
  *     what else the process has in [from, to) (an image), or 0; `held` says a
@@ -269,7 +269,7 @@ export function createFarSpace(host){
                     continue;
                 }
                 const frame = allocator.allocate(chunk, { alignment: chunk, owner: FAR_FRAME });
-                if (frame === 0 || !host.room(frame + chunk))
+                if (frame === 0 || !host.room(frame, frame + chunk))
                 {
                     if (frame !== 0)
                     {

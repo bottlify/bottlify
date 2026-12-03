@@ -631,12 +631,12 @@ export function createAddressIndex(){
  * which is what makes a heap bug reproducible.
  *
  * @param {{ base: number, size: number, alignment?: number,
- *     reach?: (end: number) => boolean, dirtyTo?: number,
+ *     back?: (from: number, to: number) => boolean, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean }} arena  Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
- *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `reach`
- *        grows the guest's memory to hold a block's end before the block is handed
- *        out, false where it cannot: the block is then refused as one nothing fits.
+ *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
+ *        makes the guest's memory hold a block before it is handed out, false where it
+ *        cannot: the block is then refused as one nothing fits.
  *        A reservation (`reserving`) is not held, only its commits are.
  *        `dirtyTo`: where the bytes a gone process left end, when the memory is one it
  *        handed on (`CorkHostConfig.reused`): below it arena this process never handed
@@ -647,7 +647,7 @@ export function createAddressIndex(){
  *        (the memory not made): the block is then not fresh, and zeroed by whoever
  *        promises zeroes. A reservation's part is left for its commits.
  */
-export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, reach,
+export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back,
     dirtyTo = base, clean })
 {
     /** @type {FreeSpan[][]} */
@@ -922,7 +922,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             }
             const start = roundUp(span.base, alignment);
             const end = start + capacity;
-            if (!reserving && reach !== undefined && !reach(end))
+            if (!reserving && back !== undefined && !back(start, end))
             {
                 return 0;
             }
@@ -980,7 +980,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                     break;
                 }
             }
-            if (span === null || (!reserving && reach !== undefined && !reach(end)))
+            if (span === null || (!reserving && back !== undefined && !back(start, end)))
             {
                 return false;
             }
@@ -1242,8 +1242,8 @@ const viewPageProtection = (view, page)=>{
  * @property {{ base: number, size: number }} arena   Guest bytes to allocate out of.
  * @property {number} [physicalMemory]  The machine's RAM as the program is told it: the
  *     run's limit on what it may be given; the arena's size where not given.
- * @property {(end: number) => boolean} [reach]  Grows the guest's memory to hold `end`
- *           (`createHeapAllocator`'s); false where it cannot.
+ * @property {(from: number, to: number) => boolean} [back]  Makes the guest's memory hold
+ *           [from, to) (`createHeapAllocator`'s); false where it cannot.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose
  *           MEMORY_BASIC_INFORMATION and MEM_ADDRESS_REQUIREMENTS are wider.
  * @property {any} [allocator]  An allocator over that arena, when one is shared.
@@ -1356,7 +1356,7 @@ export function createHeapFunctions(host){
             farMade = space === null || host.mapFar === undefined ? null
                 : createFarSpace({ space, allocator, mapFar: host.mapFar,
                     afterQuiet: host.afterQuiet,
-                    room: end=>host.reach?.(end) !== false,
+                    room: (from, to)=>host.back?.(from, to) !== false,
                     charge: host.charge, held: host.held, fill: guest.fill,
                     pageAccess: host.pageAccess,
                     // A wide window's image lies past 4 GiB too; past the window
@@ -1881,13 +1881,13 @@ export function createHeapFunctions(host){
     };
 
     /**
-     * Whether the guest may be given pages up to `to`: its memory grown to hold
-     * them and they taken from the machine's (`reach`). A commit with no room
-     * is refused before anything of it is made, as at Windows's commit limit.
+     * Whether the guest may be given the pages [from, to): its memory made to hold
+     * them and they taken from the machine's (`back`). A commit with no room is
+     * refused before anything of it is made, as at Windows's commit limit.
      *
-     * @param {number} to
+     * @param {number} from @param {number} to
      */
-    const roomTo = to=>host.reach?.(to) !== false;
+    const roomTo = (from, to)=>host.back?.(from, to) !== false;
 
     /**
      * A commit refused for want of memory: the code Windows gives at its commit
@@ -1912,7 +1912,7 @@ export function createHeapFunctions(host){
     const markCommitted = (reservation, from, to, on)=>{
         // A commit is memory the guest is given: the guest's memory grows to
         // hold it (`reach`), where its reservation did not.
-        if (on && !roomTo(to))
+        if (on && !roomTo(from, to))
         {
             host.divergence?.('VirtualAlloc', 'a commit up to 0x' + to.toString(16)
                 + ' past the memory the browser would give', 'loss');
@@ -2373,7 +2373,7 @@ export function createHeapFunctions(host){
         {
             return false;
         }
-        if ((kind & MEM_COMMIT) !== 0 && !roomTo(start + span))
+        if ((kind & MEM_COMMIT) !== 0 && !roomTo(start, start + span))
         {
             allocator.free(start);
             return null;
@@ -2801,7 +2801,7 @@ export function createHeapFunctions(host){
             // succeeding without zeroing, and an allocator that
             // commits up to its high-water mark each time it grows
             // does exactly that.
-            if (!roomTo(page + needed))
+            if (!roomTo(page, page + needed))
             {
                 return noRoom(needed, page);
             }
@@ -2858,7 +2858,7 @@ export function createHeapFunctions(host){
                 return placedFar;
             }
         }
-        if (address !== 0 && (kind & MEM_COMMIT) !== 0 && !roomTo(address + rounded))
+        if (address !== 0 && (kind & MEM_COMMIT) !== 0 && !roomTo(address, address + rounded))
         {
             allocator.free(address);
             return noRoom(rounded, address);
@@ -3089,7 +3089,7 @@ export function createHeapFunctions(host){
         // Exactly the placeholder's span, which a split may have left off
         // an allocation granule.
         const span = block.capacity;
-        if ((rest & MEM_COMMIT) !== 0 && !roomTo(start + span))
+        if ((rest & MEM_COMMIT) !== 0 && !roomTo(start, start + span))
         {
             // The placeholder stays: nothing of the commit was made.
             return noRoom(span, start);

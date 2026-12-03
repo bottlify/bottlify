@@ -375,16 +375,15 @@ export function createMemoryModule(){
                     work();
                 },
                 /**
-                 * Grows the guest's memory to hold `end` bytes of RAM, where it grows
-                 * as the guest is given more (the cpu layer's `growTo`): what gives the
-                 * guest memory -- an allocator placing a block, a mapping -- asks for
-                 * its reach first. Answers the RAM held, less than `end` where the
-                 * memory could not grow.
+                 * Makes the guest's memory hold [from, to), which the guest is given
+                 * (the cpu layer's `back`): what gives the guest memory -- an allocator
+                 * placing a block, a commit, a mapping -- asks for it first. False
+                 * where the memory could not hold it.
                  *
-                 * @param {number} end
-                 * @returns {number}
+                 * @param {number} from @param {number} to
+                 * @returns {boolean}
                  */
-                reach: end=>(live() ? /** @type {any} */ (cpu).growTo(end) : 0),
+                back: (from, to)=>live() && /** @type {any} */ (cpu).back(from, to) === true,
                 /**
                  * Bytes the guest is given -- a heap's reach past its highest, a
                  * commit, a stack -- taken from the machine's memory (the cpu

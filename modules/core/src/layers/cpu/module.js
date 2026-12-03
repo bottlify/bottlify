@@ -1254,15 +1254,13 @@ export function createCpuModule(){
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
                 /**
-                 * Grows the guest's memory to hold `end` bytes of RAM where it grows
-                 * as the guest is given more; answers the RAM it holds, which is the
-                 * whole RAM for a memory that does not grow and less than `end`
-                 * where it could not.
+                 * Makes the guest's memory hold [from, to), which the guest is given:
+                 * grown to where it grows; false where it could not.
                  *
-                 * @param {number} end
-                 * @returns {number}
+                 * @param {number} from @param {number} to
+                 * @returns {boolean}
                  */
-                growTo: end=>state.host?.growTo?.(end) ?? settings.memorySize,
+                back: (from, to)=>state.host?.back?.(from, to) ?? to <= settings.memorySize,
                 /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false

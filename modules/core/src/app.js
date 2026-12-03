@@ -1650,7 +1650,7 @@ async function buildApp(options){
             }
             const at = this.next;
             this.next += size;
-            memory.reach?.(this.next);
+            memory.back?.(at, this.next);
             return at;
         },
         /**
@@ -1666,7 +1666,7 @@ async function buildApp(options){
             const wasPart = this.part;
             this.slice = to > from ? { next: from, end: to } : null;
             this.part = ++this.parts;
-            memory.reach?.(to);
+            memory.back?.(from, to);
             try
             {
                 return place();
@@ -2616,8 +2616,9 @@ async function buildApp(options){
         engine: {
             at: ()=>engineCode.next,
             skipTo: to=>{
-                engineCode.next = Math.max(engineCode.next, to);
-                memory.reach?.(engineCode.next);
+                const from = engineCode.next;
+                engineCode.next = Math.max(from, to);
+                memory.back?.(from, engineCode.next);
             },
             within: (from, to, place)=>engineCode.within(from, to, place),
         },
@@ -3205,7 +3206,7 @@ async function buildApp(options){
         // heap, which keeps clear of the page itself (`SHARED_PAGE_GUARD`).
         const placed = Math.max(STACK_POOL_BASE + STACK_POOL_SIZE,
             imageInHeap ? mainImage.imageBase + mainImage.sizeOfImage : 0);
-        memory.reach?.(placed + (0x80000000 - SHARED_USER_DATA));
+        memory.back?.(placed, placed + (0x80000000 - SHARED_USER_DATA));
     }
     // A wide window's RAM reaches 0x7FFE0000 itself: the page is where Windows has it.
     let sharedAt = growing ? cpu.wrappedAddress(SHARED_USER_DATA)

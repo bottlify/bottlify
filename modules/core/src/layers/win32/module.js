@@ -2052,18 +2052,18 @@ export function createWin32Module(){
             /** The highest the heap has handed out, from its arena's start. */
             let arenaReached = arena.base;
             /**
-             * The guest's memory grown to hold what is handed out up to `end`, where
-             * it grows as the guest is given more (the memory layer's `reach`), and
-             * the 128 KiB past it, where the system's shared page is kept at the top
-             * of the RAM held (`sharedPageAt`) and no block may reach.
+             * The guest's memory made to hold what is handed out, [from, end) (the
+             * memory layer's `back`), and the 128 KiB past it, where the system's
+             * shared page is kept at the top of the RAM held (`sharedPageAt`) and no
+             * block may reach.
              *
-             * @param {number} end
+             * @param {number} from @param {number} end
              */
-            const arenaReach = end=>{
+            const arenaBack = (from, end)=>{
                 // Past 0x7FFE0000 the RAM held is past 2 GiB, and the page with it
                 // at its own address, which the heap keeps out of its hands.
                 const want = end <= 0x7ffe0000 ? end + SHARED_PAGE_GUARD : end;
-                if (memory.reach(want) < want)
+                if (!memory.back(from, want))
                 {
                     return false;
                 }
@@ -2081,7 +2081,7 @@ export function createWin32Module(){
                 return true;
             };
             const guestHeap = createGuestHeap({
-                allocator: createHeapAllocator({ ...arena, alignment, reach: arenaReach,
+                allocator: createHeapAllocator({ ...arena, alignment, back: arenaBack,
                     // A gone process's bytes under a block handed out, zeroed as
                     // fresh arena is; not before the machine has its memory.
                     clean: (/** @type {number} */ address, /** @type {number} */ length)=>{
@@ -4003,7 +4003,7 @@ export function createWin32Module(){
                         guest,
                         pointerSize,
                         arena, physicalMemory, allocator,
-                        viewAt, reach: arenaReach,
+                        viewAt, back: arenaBack,
                         guestHeap,
                         // A child's memory, reached where the child runs.
                         processTarget,

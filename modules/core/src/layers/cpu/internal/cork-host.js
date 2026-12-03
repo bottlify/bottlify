@@ -3290,6 +3290,13 @@ export function createCorkHost(config){
          * @param {number} end
          */
         growTo: end=>growTo(end >>> 0),
+        /**
+         * Whether the guest's memory holds [from, to), which the guest is given -
+         * grown to where it grows (`growTo`).
+         *
+         * @param {number} from @param {number} to
+         */
+        back: (from, to)=>growTo(to) >= to,
         /** The RAM the memory holds now. */
         ramHeld: ()=>{
             fitRam();
