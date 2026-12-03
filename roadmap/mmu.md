@@ -227,10 +227,21 @@ table folded into the frame table (step 6.5). In order:
    none: its large reservations go past 4 GiB already.
 5. **A 32-bit memory that grows** (the default) commits a page where it lies, its length the
    highest address committed: three reservations of 512 MiB past a 256 MiB budget commit
-   nothing (`far-reservations.itest.js` says so). Next: its RAM the bottle, made whole at the
-   start, and every commit past it a frame of the arena through the table - the libraries',
-   stacks' and engine's places in the space stay where they are, their frames anywhere. Then
-   the kernel's stack runs (B13) are given contiguous frames, and `cpu.grow` goes.
+   nothing (`far-reservations.itest.js` says so). Measured 2026-12-03 (`createApp`, a 256 MiB
+   bottle): `hello.exe`, given 774 KB, holds 256 MiB - its first heap block at 0x0c036040 grows
+   the memory to the next power of two past it; `threads.exe` (2.9 MB) and `crtdata.exe` the
+   same. The memory's length is the highest address given, not what was given.
+   Next, its RAM the bottle and its space the program's 2 GiB, no frame its own address:
+   - the RAM's frames are the host's, a bitmap over the RAM (cpu layer): here the arena is
+     the virtual space, so it cannot also hand out the RAM - unlike 6.1's 4 GiB layout,
+     where the arena is the RAM and one allocator serves both;
+   - a range is backed where it is given today: `reach(end)` becomes `back(from, to)` at
+     its callers (a heap's growth, VirtualAlloc's commit, far-space's chunks, the startup
+     arena, the engine's code, the system page), each frame taken zeroed and mapped
+     (`mapFrame`); a host write to a frame not backed backs it, and says so once;
+   - a release gives the frames back after `afterQuiet` (step 5);
+   - the stack runs (B13) contiguous frames, the engine's tables past the RAM (its range in
+     the guest's space, `engineAreaFor`, goes), `wrapIntoRam` and `cpu.grow` go.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
