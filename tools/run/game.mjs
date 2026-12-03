@@ -1311,6 +1311,8 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
+        : 'not measured'}`);
     for (const line of describeBuffers(result.buffers))
     {
         say(`  ${line}`);
