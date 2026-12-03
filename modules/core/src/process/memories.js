@@ -5,6 +5,7 @@
  */
 
 import { RUN_HOLDER, openAccount } from '@bottlify/cellar';
+import { claimRunHolder, releaseRunHolder } from '../layers/cache/account.js';
 import { guestByLength } from '../layers/cpu/internal/cork-host.js';
 
 /** @typedef {import('../app-options.js').SpareMemory} SpareMemory */
@@ -41,16 +42,18 @@ export function processMemories(deps){
      */
     const spareMemories = options.spareMemories ?? [];
     /**
-     * The run's account (`createRunAccount`) as the run itself holds it
+     * The machine's account (`createRunAccount`) as the run itself holds it
      * (`RUN_HOLDER`): the memories kept for the next process. Each process
-     * holds its own part on a holder of its own (`holderOf`), given back whole
-     * when it is gone however it ended. Where it has no room, the run's cache
-     * lets cold bodies go for it first.
+     * holds its own part of it and of the tab's on a holder of its own
+     * (`holderOf`), given back whole when it is gone however it ended. Where
+     * the machine has no room, the run's cache lets cold bodies go for it first.
      */
     const room = runCache?.room ?? options.cache?.room ?? null;
-    const machineMemory = openAccount(options.memoryBudget, { room });
+    const machineMemory = openAccount(options.memoryBudget.machine, { room });
     /** @param {number} holder */
-    const holderView = holder=>openAccount(options.memoryBudget, { holder, room });
+    const holderView = holder=>openAccount(options.memoryBudget.machine, { holder, room });
+    /** @param {number} holder */
+    const tabView = holder=>openAccount(options.memoryBudget.tab, { holder });
     /**
      * Each process's holder, and whether the run claimed it (a process started
      * in a worker holds what its parent claimed for it).
@@ -148,12 +151,12 @@ export function processMemories(deps){
         }
     };
     /**
-     * A holder of the machine's memory for a new process. With every one held
+     * A holder of the run's accounts for a new process. With every one held
      * the process is refused: sharing the run's holder would count it on the
      * run, and its end would give nothing back.
      */
     const claimHolder = ()=>{
-        const holder = machineMemory.claim();
+        const holder = claimRunHolder(options.memoryBudget);
         if (holder < 0)
         {
             throw new Error('process: every holder of the machine\'s memory is held,'
@@ -161,6 +164,12 @@ export function processMemories(deps){
         }
         return holder;
     };
+    /**
+     * Everything a process held of both accounts given back.
+     *
+     * @param {number} holder
+     */
+    const dropHolder = holder=>releaseRunHolder(options.memoryBudget, holder);
     /**
      * Everything a gone process held of the machine's memory given back, its
      * memories handed to the run first where they are kept for the next.
@@ -170,7 +179,7 @@ export function processMemories(deps){
      */
     const releaseHolder = (holder, kept)=>{
         kept.forEach(spare=>spareToRun(spare, holder));
-        machineMemory.release(holder);
+        dropHolder(holder);
         kept.forEach(keepSpare);
     };
     /**
@@ -197,15 +206,16 @@ export function processMemories(deps){
      */
     const roomForProcess = async(start, holder)=>{
         const view = holderView(holder);
+        const tab = tabView(holder);
         // Counted by length: in a memory of its own, the floor grown to cover
         // the heap's first block; in a gone one, the room to grow that far. By
-        // what it is given: its images, its first stack and heap. And the
-        // engine's own part of a process (`PROCESS_ENGINE_BYTES`), held as long
-        // as it stands.
+        // what it is given: its images, its first stack and heap. And, of the
+        // tab's, the engine's own part of a process (`PROCESS_ENGINE_BYTES`),
+        // held as long as it stands.
         const wantedNow = ()=>(byLength
             ? Math.max(0, START_BYTES - (start.reused?.memory.buffer.byteLength ?? 0))
             : PROCESS_TABLES_BYTES) + START_SLACK_BYTES;
-        const fits = ()=>view.fits(wantedNow() + PROCESS_ENGINE_BYTES);
+        const fits = ()=>view.fits(wantedNow()) && tab.fits(PROCESS_ENGINE_BYTES);
         // Again at every look while it waits: a process that ends meanwhile
         // leaves its memory kept for the next, which holds the room it gave back.
         const makeRoom = ()=>{
@@ -215,7 +225,7 @@ export function processMemories(deps){
             }
             if (!fits())
             {
-                room?.(wantedNow() + PROCESS_ENGINE_BYTES);
+                room?.(wantedNow());
             }
             if (!fits() && start.reused)
             {
@@ -227,20 +237,21 @@ export function processMemories(deps){
         const waitMs = options.machineWaitMs ?? MACHINE_WAIT_MS;
         const until = Date.now() + waitMs;
         makeRoom();
-        while (!(fits() && view.take(PROCESS_ENGINE_BYTES, 'engine')))
+        while (!(fits() && tab.take(PROCESS_ENGINE_BYTES, 'engine')))
         {
             makeRoom();
             if (Date.now() >= until)
             {
-                throw Object.assign(new Error('the machine\'s memory had no room for the'
-                    + ` process for ${waitMs / 1000} s`), { code: 'MACHINE_MEMORY' });
+                throw Object.assign(new Error(`the ${view.fits(wantedNow()) ? 'tab' : 'machine'}'s`
+                    + ` memory had no room for the process for ${waitMs / 1000} s`),
+                { code: 'MACHINE_MEMORY' });
             }
             await new Promise(resolve=>setTimeout(resolve, 50));
         }
         const wanted = wantedNow();
         if (!view.take(wanted, 'guest'))
         {
-            view.give(PROCESS_ENGINE_BYTES, 'engine');
+            tab.give(PROCESS_ENGINE_BYTES, 'engine');
             throw Object.assign(new Error('the machine\'s memory had no room for the process'),
                 { code: 'MACHINE_MEMORY' });
         }
@@ -278,8 +289,8 @@ export function processMemories(deps){
     };
 
     return {
-        claimHolder, dropSpare, holderOf, keepMemory, keepSpare, machineMemory, releaseCredit,
-        releaseHolder, roomForProcess, spareMemories, spareToProcess, spareToRun,
+        claimHolder, dropHolder, dropSpare, holderOf, keepMemory, keepSpare, machineMemory,
+        releaseCredit, releaseHolder, roomForProcess, spareMemories, spareToProcess, spareToRun,
 
     };
 }

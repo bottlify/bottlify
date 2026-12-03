@@ -39,8 +39,8 @@ import { diagnosticsSummary } from '../events.js';
  */
 export function processesBeside(deps){
     const {
-        across, besides, bindLogLevels, build, claimHolder, classTable, endServices, events,
-        facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, machineMemory, mainLine,
+        across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
+        events, facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
@@ -539,7 +539,7 @@ export function processesBeside(deps){
                 ()=>{
                     if (held.holder !== undefined)
                     {
-                        machineMemory.release(held.holder);
+                        dropHolder(held.holder);
                         held.holder = undefined;
                     }
                 },

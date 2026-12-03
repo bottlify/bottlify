@@ -681,13 +681,13 @@ test('an executor whose worker goes after it is ready ends the slice out on it, 
 
 /**
  * Programs run on another executor of a process whose account is full, until
- * its translator holds something of the account: its takes ask the process
- * across the link (`account`), answered inside the process's slices, so
- * nothing here waits on the worker between them.
+ * its translator holds something of the tab's account: its takes ask the
+ * process across the link (`account`), answered inside the process's slices,
+ * so nothing here waits on the worker between them.
  *
- * @param {import('@bottlify/cellar').AccountMemory} memoryBudget
+ * @param {import('../../cache/account.js').RunAccounts} memoryBudget
  * @param {{ room: ((bytes: number) => boolean) | null, refused: (refusal: any) => void }} account
- * @param {() => void} fill  takes the rest of the account, once the executor is open
+ * @param {() => void} fill  takes the rest of an account, once the executor is open
  */
 async function runFull(memoryBudget, account, fill){
     const config = { ...CONFIG, memoryBudget, executors: 2 };
@@ -697,7 +697,7 @@ async function runFull(memoryBudget, account, fill){
         account, host: process, index: 1,
         engineUrl: ENGINE_URL, config });
     fill();
-    const translated = ()=>openAccount(memoryBudget).figures().kinds.translation.bytes > 0;
+    const translated = ()=>openAccount(memoryBudget.tab).figures().kinds.translation.bytes > 0;
     try
     {
         const next = random(0xacc0);
@@ -712,7 +712,7 @@ async function runFull(memoryBudget, account, fill){
                 slice = remote.runSlice(500);
             }
         }
-        assert.ok(translated(), 'the executor translated, its modules taken from the account');
+        assert.ok(translated(), 'the executor translated, its modules taken from the tab');
     }
     finally
     {
@@ -720,14 +720,20 @@ async function runFull(memoryBudget, account, fill){
     }
 }
 
-test('an executor\'s take that does not fit asks the process across its link: a cold body of the '
-    + 'run\'s cache goes for it, and the take is made', async()=>{
+/** All `account` has left taken as `kind`. @param {import('@bottlify/cellar').Account} account @param {string} kind */
+const fillAccount = (account, kind)=>{
+    const { used, limit } = account.figures();
+    assert.equal(account.take(/** @type {number} */ (limit) - used, kind), true);
+};
+
+test('an executor translates with the machine full: its modules are the tab\'s, and no room of '
+    + 'the guest\'s is asked for them', async()=>{
     const memoryBudget = testAccount({ machineMemory: 1 << 30 });
-    const run = await openRunCache({ account: memoryBudget });
+    const run = await openRunCache({ account: memoryBudget.machine });
     try
     {
         assert.equal(run.reader.put('cold/1', new Uint8Array(1 << 20).fill(5)), true);
-        const guest = openAccount(memoryBudget);
+        const guest = openAccount(memoryBudget.machine);
         /** @type {number[]} */
         const asked = [];
         await runFull(memoryBudget, {
@@ -736,19 +742,10 @@ test('an executor\'s take that does not fit asks the process across its link: a 
                 return run.room(bytes);
             },
             refused: refusal=>assert.fail(`refused: ${JSON.stringify(refusal)}`),
-        }, ()=>{
-            /** All the account has left taken: none of it room. */
-            const fill = ()=>{
-                const { used, limit } = guest.figures();
-                assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true);
-            };
-            // The cache's spare segment holds nothing: what room is made
-            // next is the cold body's.
-            fill();
-        });
-        assert.ok(asked.length >= 1, 'the executor asked the process for room');
-        assert.equal(run.reader.look('cold/1'), null, 'the cold body went for it');
-        assert.equal(guest.figures().overdrawn, 0, 'within the account');
+        }, ()=>fillAccount(guest, 'guest'));
+        assert.deepEqual(asked, [], 'no room asked of the machine');
+        assert.ok(run.reader.look('cold/1'), 'the cold body kept');
+        assert.equal(guest.figures().overdrawn, 0, 'the machine within its limit');
     }
     finally
     {
@@ -756,26 +753,16 @@ test('an executor\'s take that does not fit asks the process across its link: a 
     }
 });
 
-test('an executor\'s take no room can be made for is taken past the account, and the loss lands '
+test('an executor\'s translation the tab has no room for is taken past it, and the loss lands '
     + 'in the process\'s journal', async()=>{
-    const memoryBudget = testAccount({ machineMemory: 1 << 30 });
-    const guest = openAccount(memoryBudget);
+    const memoryBudget = testAccount({ tabMemory: 1 << 30 });
+    const tab = openAccount(memoryBudget.tab);
     const log = await testLog();
     const { memoryRefused } = accountLosses({}, log);
-    let asked = 0;
-    await runFull(memoryBudget, {
-        room: ()=>{
-            asked++;
-            return false;
-        },
-        refused: memoryRefused,
-    }, ()=>{
-        const { used, limit } = guest.figures();
-        assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true);
-    });
-    assert.ok(asked >= 1, 'room was asked first');
-    assert.ok(guest.figures().overdrawn >= 1, 'the code it runs taken past the account, counted');
+    await runFull(memoryBudget, { room: null, refused: memoryRefused },
+        ()=>fillAccount(tab, 'engine'));
+    assert.ok(tab.figures().overdrawn >= 1, 'the code it runs taken past the tab, counted');
     const said = log.recent(64).filter((/** @type {any} */ record)=>
-        /the translator holds \d+ bytes past the machine's memory/.test(JSON.stringify(record)));
+        /the translator holds \d+ bytes past the tab's memory/.test(JSON.stringify(record)));
     assert.ok(said.length >= 1, 'said in the process\'s journal');
 });

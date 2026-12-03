@@ -5,11 +5,11 @@
  */
 
 /**
- * What a run holds in memory, as one report: the run's account (Cellar's,
- * `createRunAccount`), which every process takes its memory from by kind -
- * the guests', the engine's own parts, the translator's modules, the run's
- * cache's segments - and, by name, what the layers hold that the account does
- * not count.
+ * What a run holds in memory, as one report: the run's two accounts (Cellar's,
+ * `createRunAccount`), which every process takes its memory from by kind - the
+ * machine's (the guests', the run's cache's segments and its keeper's records)
+ * and the tab's (the engine's own parts, the translator's modules) - and, by
+ * name, what the layers hold that neither counts.
  *
  * Each layer says what it holds in its diagnostics as `bytesHeld`, by zone and
  * pool -- `{ heaps: { blockCache: 1048576, mirror: 'not measured' } }`. A zone
@@ -24,8 +24,9 @@
 /** What a pool says when nothing can measure it. */
 export const NOT_MEASURED = 'not measured';
 
-/** The zones a layer names that are kinds of the run's account. */
-const ACCOUNTED_ZONES = Object.freeze({ guest: 'guest', translation: 'translation' });
+/** The zones a layer names that are kinds of the run's accounts: the account, the kind. */
+const ACCOUNTED_ZONES = Object.freeze({ guest: ['machine', 'guest'],
+    translation: ['tab', 'translation'] });
 /** The zones of the tab no account counts. */
 const UNACCOUNTED_ZONES = Object.freeze(['heaps']);
 
@@ -34,24 +35,36 @@ const UNACCOUNTED_ZONES = Object.freeze(['heaps']);
  *     By zone, each pool's bytes, or `NOT_MEASURED`.
  */
 
+/** An account's figures as the report gives them. @param {any} figures */
+const accountOf = figures=>({ limit: figures.limit, used: figures.used,
+    usedPeak: figures.usedPeak, refused: figures.refused, roomAsked: figures.roomAsked,
+    roomMade: figures.roomMade, kinds: Object.fromEntries(Object.entries(figures.kinds ?? {})
+        .map(([kind, one])=>[kind, /** @type {any} */ (one).bytes])) });
+
 /**
- * The run's memory over its diagnostics tables: the account as the cpu
- * layer reads it (`machineMemory`, the same words whichever process's table
- * holds it, counted once), each accounted zone's pools beside its kind's sum,
- * the bytes no account counts by `<table>.<pool>`, and the total of both.
+ * The run's memory over its diagnostics tables: both accounts as the cpu
+ * layer reads them (`machineMemory`, `tabMemory`, the same words whichever
+ * process's table holds them, counted once), each accounted zone's pools
+ * beside its kind's sum, the bytes no account counts by `<table>.<pool>`, and
+ * the total of all. `account` is the machine's, its `limit` the machine's
+ * memory; `tab` the tab's. Over: the machine past its limit, or the tab with
+ * what no account counts (the tab's too) past its own.
  *
  * @param {{ name: string, metrics?: any }[]} tables
  * @returns {{ name: string, version: string, status: string, metrics: any }}
  */
 export function zonesTable(tables){
-    const account = tables.find(table=>table.name === 'cpu' && table.metrics?.machineMemory)
-        ?.metrics.machineMemory ?? null;
-    /** @type {Record<string, { kind: string, accounted: number | string,
+    const cpu = tables.find(table=>table.name === 'cpu' && table.metrics?.machineMemory)
+        ?.metrics;
+    /** @type {Record<string, any>} */
+    const accounts = { machine: cpu?.machineMemory ?? null, tab: cpu?.tabMemory ?? null };
+    /** @type {Record<string, { account: string, kind: string, accounted: number | string,
      *     pools: Record<string, number>, notMeasured: string[] }>} */
     const zones = {};
-    for (const [zone, kind] of Object.entries(ACCOUNTED_ZONES))
+    for (const [zone, [account, kind]] of Object.entries(ACCOUNTED_ZONES))
     {
-        zones[zone] = { kind, accounted: account?.kinds?.[kind]?.bytes ?? NOT_MEASURED, pools: {},
+        zones[zone] = { account, kind,
+            accounted: accounts[account]?.kinds?.[kind]?.bytes ?? NOT_MEASURED, pools: {},
             notMeasured: [] };
     }
     /** @type {Record<string, number | string>} */
@@ -100,20 +113,22 @@ export function zonesTable(tables){
     }
     const unaccountedBytes = Object.values(notAccounted)
         .reduce((/** @type {number} */ sum, bytes)=>sum + (typeof bytes === 'number' ? bytes : 0), 0);
-    // Without the account nothing measured the most of it: no total, not a small one.
-    const total = account === null ? NOT_MEASURED : account.used + unaccountedBytes;
-    const limit = account?.limit ?? null;
+    const { machine, tab } = accounts;
+    // Without both accounts nothing measured the most of it: no total, not a small one.
+    const total = machine === null || tab === null ? NOT_MEASURED
+        : machine.used + tab.used + unaccountedBytes;
+    const limit = machine?.limit ?? null;
+    const tabLimit = tab?.limit ?? null;
+    const over = (limit !== null && machine.used > limit)
+        || (tabLimit !== null && tab.used + unaccountedBytes > tabLimit);
     return {
         name: 'zones',
-        version: '0.2.0',
-        status: limit !== null && typeof total === 'number' && total > limit ? 'over' : 'ready',
+        version: '0.3.0',
+        status: over ? 'over' : 'ready',
         metrics: {
-            limit, total,
-            account: account === null ? NOT_MEASURED
-                : { used: account.used, usedPeak: account.usedPeak, refused: account.refused,
-                    roomAsked: account.roomAsked, roomMade: account.roomMade,
-                    kinds: Object.fromEntries(Object.entries(account.kinds ?? {})
-                        .map(([kind, one])=>[kind, /** @type {any} */ (one).bytes])) },
+            limit, tabLimit, total,
+            account: machine === null ? NOT_MEASURED : accountOf(machine),
+            tab: tab === null ? NOT_MEASURED : accountOf(tab),
             zones, notAccounted, outside,
         },
     };

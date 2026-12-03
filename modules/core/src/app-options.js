@@ -63,25 +63,31 @@
  *           machine and not something a caller supplies.
  * @property {number} [memorySize]   Guest RAM in bytes; a power of two.
  * @property {number} [machineMemory]
- *           The machine's memory in bytes: every process of the run together, as
- *           Windows' processes share its RAM. A process's memory is made and grown
- *           only within it (each memory counted at its whole length, the browser's
- *           measure); a grow past it has the run's cache let cold bodies go first,
- *           and where that makes no room is the guest's allocation refused, said as
- *           a loss; a process asked for while it is full waits for others to end.
- *           It is the limit of the run's account, which counts every kind the run
- *           holds (`createRunAccount`). Unset, the account has no limit and each
- *           process is bounded by `memorySize` alone.
+ *           The machine's memory in bytes: what lies in the guest's memory, every
+ *           process of the run together, as Windows' processes share its RAM - the
+ *           guests' memories and the run's cache's segments. A process's memory is
+ *           made and grown only within it; a grow past it has the run's cache let
+ *           cold bodies go first, and where that makes no room is the guest's
+ *           allocation refused, said as a loss; a process asked for while it is
+ *           full waits for others to end. It is the limit of the machine's account
+ *           (`createRunAccount`); the engine's own parts and the translator's
+ *           modules take nothing of it (`tabMemory`). Unset, the bottle's
+ *           `memorySize`.
+ * @property {number} [tabMemory]
+ *           The tab's memory in bytes: what the shell holds outside the guest's
+ *           memory - the engine's own parts and the translator's modules, which let
+ *           their coldest go where it has no room. The limit of the tab's account
+ *           (`createRunAccount`); unset, none.
  * @property {number} [machineWaitMs]  How long a process asked for while the
  *           machine's memory is full waits for another to end before it fails to
  *           start (STATUS_NO_MEMORY): ten minutes unless said.
- * @property {import('@bottlify/cellar').AccountMemory} [memoryBudget]
- *           The run's account (Cellar's, `createRunAccount`), made from
- *           `machineMemory` and `cache.budget` and carried to every process, the
- *           run's cache's segments one kind of it: set by the run.
+ * @property {import('./layers/cache/account.js').RunAccounts} [memoryBudget]
+ *           The run's accounts (Cellar's, `createRunAccount`), the machine's and
+ *           the tab's, made from `machineMemory`, `tabMemory` and `cache.budget` and
+ *           carried to every process: set by the run.
  * @property {number} [memoryHolder]
- *           The holder of the machine's memory a process in a worker of its
- *           own holds what it takes on, claimed by its parent: set by the run.
+ *           The holder of both accounts a process in a worker of its own holds
+ *           what it takes on, claimed by its parent: set by the run.
  * @property {{ left: number }} [memoryCredit]
  *           What the run took of the machine's memory for this process's start,
  *           which its memory and grows draw on first: set by the run.

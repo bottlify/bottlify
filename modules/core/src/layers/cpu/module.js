@@ -61,21 +61,20 @@ const keptStore = cache=>({ space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix
 const EXECUTOR_BYTES = 12 << 20;
 
 /**
- * Whether the machine's memory has room for one more executor's worker, taken
- * on the process's holder where it has: without it the process runs its
- * threads on the executors it has.
+ * Whether the tab's account has room for one more executor's worker, taken on
+ * the process's holder where it has: without it the process runs its threads
+ * on the executors it has.
  *
- * @param {{ memoryBudget: import('@bottlify/cellar').AccountMemory,
+ * @param {{ memoryBudget: import('../cache/account.js').RunAccounts,
  *     memoryHolder?: number }} settings
- * @param {((bytes: number) => boolean) | null} room  the run's cache's (`cache.room`)
  */
-const executorRoom = (settings, room)=>openAccount(settings.memoryBudget,
-    { holder: settings.memoryHolder, room }).take(EXECUTOR_BYTES, 'engine');
+const executorRoom = settings=>openAccount(settings.memoryBudget.tab,
+    { holder: settings.memoryHolder }).take(EXECUTOR_BYTES, 'engine');
 
 /**
  * How a process says what it made that did not happen (`loss`): a divergence
  * of kind loss where the run takes them, else an error in its journal; and a
- * take of the run's account refused once its cache made what room it could, or
+ * take of the run's accounts refused once its cache made what room it could, or
  * the translator's taken past it (`past`), as one (`memoryRefused`), whichever
  * executor's it was.
  *
@@ -83,6 +82,8 @@ const executorRoom = (settings, room)=>openAccount(settings.memoryBudget,
  * @param {any} log  the log layer's api
  */
 export function accountLosses(config, log){
+    /** The tab's kinds (`createRunAccount`): a refusal of one is the tab's, not the machine's. */
+    const TAB_KINDS = new Set(['engine', 'translation']);
     /** @param {string} detail */
     const loss = detail=>{
         if (config?.divergence)
@@ -99,10 +100,11 @@ export function accountLosses(config, log){
      *     past?: boolean }} refusal
      */
     const memoryRefused = refusal=>loss(refusal.past
-        ? `the translator holds ${refusal.bytes} bytes past the machine's memory`
+        ? `the translator holds ${refusal.bytes} bytes past the tab's memory`
             + ` (${refusal.used} of ${refusal.limit} held): nothing was left to let go`
             + ' for code the program runs'
-        : `the machine's memory has no room for ${refusal.bytes} bytes of`
+        : `the ${TAB_KINDS.has(refusal.kind) ? 'tab' : 'machine'}'s memory has no room for`
+            + ` ${refusal.bytes} bytes of`
             + ` ${refusal.kind} (${refusal.used} of ${refusal.limit} held): refused, as a`
             + ' machine out of memory refuses it');
     return { loss, memoryRefused };
@@ -546,7 +548,7 @@ export function createCpuModule(){
                 // A gone process's memory, taken in place of a new one where it
                 // fits (`CorkHostConfig.reused`).
                 reused: config?.reused,
-                // The run's account every process of the run takes its
+                // The run's accounts every process of the run takes its
                 // memory from (`createRunAccount`); none bounds only each.
                 memoryBudget: config?.memoryBudget,
                 memoryCredit: config?.memoryCredit,
@@ -948,9 +950,9 @@ export function createCpuModule(){
                             };
                             return remote;
                         });
-                        state.openExecutor = index=>(executorRoom(settings, cache.room)
+                        state.openExecutor = index=>(executorRoom(settings)
                             ? openOne(index)
-                            : Promise.reject(new Error('the machine\'s memory has no room'
+                            : Promise.reject(new Error('the tab\'s memory has no room'
                                 + ' for its worker')));
                         const store = hostConfig.cork?.store ?? null;
                         if (config?.eagerExecutors === true)
@@ -2051,6 +2053,9 @@ export function createCpuModule(){
                     // the run holds it now, and the grows refused this process; null
                     // where the run has none (`machineMemory`).
                     machineMemory: instance.host?.machineMemory?.() ?? null,
+                    // The tab's account beside it: the engine's parts and the
+                    // translator's modules, which take nothing of the machine's.
+                    tabMemory: instance.host?.tabMemory?.() ?? null,
                     // The guest's memory: the RAM it may reach, what the memory holds of
                     // it now, and whether it grows as the guest is given more.
                     guestMemory: instance.host?.ramHeld ? { ceiling: instance.memorySize,

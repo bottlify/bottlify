@@ -55,11 +55,12 @@ flowchart TD
   holds the 8 MiB of pieces it is writing in memory of its own and the rest in the run's cache,
   inside its budget and on its disk past it; its first write into a file the bundle carries copies
   that file into the writable layer a mebibyte at a time.
-- **The run's cache is one kind of the run's account** (`createRunAccount` in
-  [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments count against the
-  machine's memory beside the guests', the engine's and the translator's, and a take of theirs
-  that does not fit has its keeper let cold bodies go to the run's folder, or out, first, then
-  the translator's modules the run keeps for its processes (`yieldsRoom`), the oldest first.
+- **The run's cache is one kind of the machine's account** (`createRunAccount` in
+  [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments and its
+  keeper's records count against the machine's memory beside the guests' memories, and a take of
+  theirs that does not fit has its keeper let cold bodies go to the run's folder, or out, first.
+  The engine's own parts and the translator's modules are the tab's account, and take no room of
+  the machine's.
   A block a read waits on that the cache has no room for is held for that read beside it, 16 MiB
   of such blocks at most (`UNKEPT_BYTES`), so the read gets its bytes rather than a miss.
 

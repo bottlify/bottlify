@@ -369,11 +369,11 @@ test('the run\'s own scratches (its presenter\'s) are held under names of its ow
 test('a take of the run\'s account that does not fit lets the cache\'s bodies go, a bundle\'s '
     + 'blocks among them: one keeper, one budget', async()=>{
     const account = createRunAccount({ machineMemory: 64 << 20 });
-    const run = await openRunCache({ account });
+    const run = await openRunCache({ account: account.machine });
     try
     {
         assert.ok(run.reader.put('blocks/game/1', new Uint8Array(8 << 20)));
-        const guest = openAccount(account, { room: run.room });
+        const guest = openAccount(account.machine, { room: run.room });
         assert.equal(guest.take(56 << 20, 'guest'), true, 'room made of the block');
         assert.equal(run.reader.look('blocks/game/1'), null, 'the block let go for it');
         assert.equal(run.figures().roomMade, 1);

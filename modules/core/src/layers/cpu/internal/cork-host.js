@@ -219,14 +219,14 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  *     `executorsTouched`), each zeroed as it opens; all when absent. `engine`: where the gone
  *     process's engine pages lay (its `engineLeft`): laid out elsewhere, they are zeroed at
  *     the start and every executor's as it opens.
- * @property {import('@bottlify/cellar').AccountMemory} memoryBudget  The run's account
- *     (Cellar's, `createRunAccount`): a memory made here, and every page it grows by, is taken
- *     from it as `guest`, the engine's tables as `engine`, the modules as `translation`; a grow
- *     it cannot cover, once its keeper let cold bodies go for it (`memoryRoom`), is refused as
- *     one past the ceiling is, and said (`onMemoryRefused`). A test's: `testAccount`
- *     (`cpu/testing.fixture.js`).
- * @property {((bytes: number) => boolean) | null} [memoryRoom]  Room made in the account for
- *     `bytes` more (the run's cache's keeper, here or across the link; an executor's,
+ * @property {import('../../cache/account.js').RunAccounts} memoryBudget  The run's accounts
+ *     (`createRunAccount`): a memory made here, and every page it grows by, is taken from the
+ *     machine's as `guest`; the engine's tables from the tab's as `engine`, the modules as
+ *     `translation`. A grow the machine cannot cover, once its keeper let cold bodies go for
+ *     it (`memoryRoom`), is refused as one past the ceiling is, and said (`onMemoryRefused`).
+ *     A test's: `testAccount` (`cpu/testing.fixture.js`).
+ * @property {((bytes: number) => boolean) | null} [memoryRoom]  Room made in the machine's
+ *     account for `bytes` more (the run's cache's keeper, here or across the link; an executor's,
  *     across its link to the process)
  * @property {(refusal: { kind: string, bytes: number, used: number, limit: number | null,
  *     past?: boolean }) => void} [onMemoryRefused]  a take the account refused once room was
@@ -334,24 +334,24 @@ function wideMemory(engine, window, shared){
     }
 }
 
-/** The run's charge for the modules kept for its processes, by its budget. @type {WeakMap<object, ReturnType<typeof openCharge>>} */
+/** The run's charge for the modules kept for its processes, by its tab's account. @type {WeakMap<object, ReturnType<typeof openCharge>>} */
 const sharedCharges = new WeakMap();
 
 /**
  * What the translator's modules kept for every process of a run are taken from:
- * the run's own part of its machine's memory (`RUN_HOLDER`), one charge for
- * the run, so its processes share one keeping and another run on the same
- * store keeps its own (`sharedModulesOf`).
+ * the run's own part of the tab's account (`RUN_HOLDER`), one charge for the
+ * run, so its processes share one keeping and another run on the same store
+ * keeps its own (`sharedModulesOf`).
  *
- * @param {import('@bottlify/cellar').AccountMemory} budget  the run's (`memoryBudget`)
+ * @param {import('../../cache/account.js').RunAccounts} budget  the run's (`memoryBudget`)
  */
 export function runSharedCharge(budget){
-    let charge = sharedCharges.get(budget);
+    let charge = sharedCharges.get(budget.tab);
     if (charge === undefined)
     {
-        charge = openCharge(openAccount(budget, { holder: RUN_HOLDER }), 'translation',
+        charge = openCharge(openAccount(budget.tab, { holder: RUN_HOLDER }), 'translation',
             TRANSLATION_WEIGHT);
-        sharedCharges.set(budget, charge);
+        sharedCharges.set(budget.tab, charge);
     }
     return charge;
 }
@@ -374,8 +374,10 @@ export function createCorkHost(config){
     const byLength = guestByLength(guestCharge) && wideWindow === undefined;
     const told = onMemoryRefused ?? (()=>{});
     /** The machine's memory this process's grows are taken from. */
-    const machine = openAccount(memoryBudget, { holder: memoryHolder, room: memoryRoom,
+    const machine = openAccount(memoryBudget.machine, { holder: memoryHolder, room: memoryRoom,
         onRefused: told });
+    /** The tab's: the engine's tables and the translator's modules, never the guest's room. */
+    const tab = openAccount(memoryBudget.tab, { holder: memoryHolder, onRefused: told });
     /**
      * The machine's memory as this process takes it: what the run took for its
      * start first, then the machine's own.
@@ -671,22 +673,22 @@ export function createCorkHost(config){
     // Where the guest counts by what it was given, the first executor's tables
     // are the engine's, written as it translates (the others' as each opens).
     if (!byLength && executor === 0
-        && !machineBudget.take(growing ? areaBytes : engineBytes, 'engine'))
+        && !tab.take(growing ? areaBytes : engineBytes, 'engine'))
     {
-        throw Object.assign(new Error('cpu: the machine\'s memory has no room for a'
+        throw Object.assign(new Error('cpu: the tab\'s memory has no room for a'
             + ' process\'s tables'), { code: 'MACHINE_MEMORY' });
     }
     // A ceiling only where the iOS hack runs (`crossTailCalls` false): a phone's tab is
     // what it is for. Elsewhere it let a desktop's other executors, a sixteenth of the
     // zone each, let modules go and bring them back without end: CoD4 on four cores
     // fell from 58 to 42 frames a second in its menu, under one core's 61.
-    // The translator's modules taken from the machine's memory, each byte
-    // weighed for what holding it costs past itself (`TRANSLATION_WEIGHT`).
-    // A take refused here is no loss: the translator lets its coldest modules go
-    // for it, and what it still cannot do without is taken past the account
-    // (`overdraw`), which is one.
-    const translationCharge = openCharge(openAccount(memoryBudget, { holder: memoryHolder,
-        room: memoryRoom, onOverdrawn: refusal=>told({ ...refusal, past: true }) }),
+    // The translator's modules taken from the tab's account, each byte weighed
+    // for what holding it costs past itself (`TRANSLATION_WEIGHT`): never from
+    // the guest's room. A take refused here is no loss: the translator lets its
+    // coldest modules go for it, and what it still cannot do without is taken
+    // past the account (`overdraw`), which is one.
+    const translationCharge = openCharge(openAccount(memoryBudget.tab, { holder: memoryHolder,
+        onOverdrawn: refusal=>told({ ...refusal, past: true }) }),
     'translation', TRANSLATION_WEIGHT);
     // The modules kept for every runtime sharing the run's store are the run's:
     // they outlive this process, in the run's thread where the store is (a
@@ -2787,7 +2789,7 @@ export function createCorkHost(config){
             }
         },
         /**
-         * What the translator took of the machine's memory given back, as the
+         * What the translator took of the tab's memory given back, as the
          * process or the executor goes (its modules go with it, unlet).
          */
         release(){
@@ -2893,7 +2895,7 @@ export function createCorkHost(config){
             // Its tables, written as it translates, the engine's where the
             // guest counts by what it was given.
             if (!byLength && !readied.has(index)
-                && !machineBudget.take(range.to - range.from, 'engine'))
+                && !tab.take(range.to - range.from, 'engine'))
             {
                 refusedGrows++;
                 return false;
@@ -2940,6 +2942,8 @@ export function createCorkHost(config){
          * refused this process.
          */
         machineMemory: ()=>({ ...machineBudget.figures(), refusedGrows, growRefusedBecause }),
+        /** The tab's account as the run holds it now: the engine's parts, the translations. */
+        tabMemory: ()=>tab.figures(),
         /**
          * What a process taking this memory next is told of the engine's pages
          * (`CorkHostConfig.reused`'s `engine`): where they lie, and the ranges of

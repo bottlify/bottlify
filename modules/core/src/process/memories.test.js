@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { openAccount } from '@bottlify/cellar';
 import { processMemories } from './memories.js';
 import { createRunAccount } from '../layers/cache/account.js';
 
@@ -28,8 +29,8 @@ test('a run keeps gone processes\' memories up to 2 GiB of length in all, oldest
 });
 
 test('a process with every memory holder held is refused, not counted on the run', ()=>{
-    const { claimHolder, machineMemory } = processMemories({
-        options: { memoryBudget: createRunAccount() } });
+    const memoryBudget = createRunAccount();
+    const { claimHolder, dropHolder } = processMemories({ options: { memoryBudget } });
     const held = [];
     for (let i = 0; i < 127; i++)
     {
@@ -37,6 +38,16 @@ test('a process with every memory holder held is refused, not counted on the run
     }
     assert.ok(held.every(holder=>holder > 0), 'each its own holder');
     assert.throws(()=>claimHolder(), /every holder of the machine's memory is held/);
-    machineMemory.release(held[0]);
+    openAccount(memoryBudget.tab, { holder: held[0] }).take(MIB, 'translation');
+    dropHolder(held[0]);
+    assert.equal(openAccount(memoryBudget.tab).figures().used, 0,
+        'what it held of the tab went with it');
     assert.equal(claimHolder(), held[0], 'one that ended makes room for the next');
+});
+
+test('a holder claimed in one account past the run\'s claim is said, not shared', ()=>{
+    const memoryBudget = createRunAccount();
+    const { claimHolder } = processMemories({ options: { memoryBudget } });
+    openAccount(memoryBudget.machine).claim();
+    assert.throws(()=>claimHolder(), /holder 2 of the machine is 1 of the tab/);
 });

@@ -42,7 +42,7 @@ test('a run given two gigabytes of RAM holds what its program took, the report s
         assert.ok(zones, 'the zones\' sums are in the report');
         assert.equal(report.diagnostics.at(-1).name, 'zones', 'last, over every other table');
         const { guest, translation } = zones.metrics.zones;
-        const { account, notAccounted, total } = zones.metrics;
+        const { account, tab, notAccounted, total } = zones.metrics;
         // The image, its stacks and a few heap blocks: megabytes of the RAM's
         // two gigabytes, every pool measured.
         assert.deepEqual(guest.notMeasured, []);
@@ -62,6 +62,8 @@ test('a run given two gigabytes of RAM holds what its program took, the report s
             + /** @type {number} */ (bytes), 0), account.used, 'the kinds sum to the account');
         assert.ok(!Object.keys(notAccounted).some(key=>key.endsWith('.cache')),
             'the cache is not counted again outside the account');
-        assert.ok(total >= account.used);
+        assert.ok(tab.kinds.engine > 0, 'the engine\'s parts, a kind of the tab\'s account');
+        assert.equal(tab.kinds.translation, translation.accounted);
+        assert.ok(total >= account.used + tab.used);
         assert.equal(typeof NOT_MEASURED, 'string');
     });

@@ -142,16 +142,18 @@ the object directories and links a native call names them through, the bundle, C
 and the batch modules the processes in workers compile: each is posted to the engine thread,
 which keeps it alive (`withHeldModules`, as many wasm bytes as `sharedModuleBytes`) in the one
 holder cork keeps for the store on that thread, where its own runtimes keep and find theirs, paid
-from the run's account (`translation`) as each is kept and given back as it goes, so a later process that compiles the same bytes from the store gets the code V8 compiled and
+from the tab's account (`translation`) as each is kept and given back as it goes, so a later process that compiles the same bytes from the store gets the code V8 compiled and
 tiered up for the first, since V8 keeps one compiled module for the bytes of any module still
 alive in the browser's process. Where JavaScriptCore runs, which is not known to do so, no module
 is posted or kept.
-The run's account, Cellar's ([account](https://github.com/bottlify/cellar/blob/dev/docs/account.md)),
+The run's two accounts, Cellar's ([account](https://github.com/bottlify/cellar/blob/dev/docs/account.md)),
 made once by the run ([`cache/account.js`](../../modules/core/src/layers/cache/account.js)
-`createRunAccount`), counts every process's memory by kind - the guest's, the engine's own parts,
-the translator's modules - beside the run's cache's segments, whichever thread holds it, against
-the machine's memory (`machineMemory`, no limit where unset): a memory is made or grown only by
-a compare-exchange that keeps the sum within it. A take that does not fit asks the run's keeper
+`createRunAccount`), count every process's memory by kind, whichever thread holds it: the
+machine's - the guest's memory beside the run's cache's segments - against the machine's memory
+(`machineMemory`, the bottle's RAM where unset), and the tab's - the engine's own parts and the
+translator's modules - against `tabMemory` (no limit where unset), each process on one holder
+number in both. A memory is made or grown only by a compare-exchange that keeps the machine's sum
+within it. A take of the machine's that does not fit asks the run's keeper
 for room (directly on the engine thread, across the cache's link from a process's worker), which
 lets cold bodies go to the run's folder or out; only where that makes none is the take refused,
 the guest's allocation answering as on a machine out of memory, and said as a loss. A process

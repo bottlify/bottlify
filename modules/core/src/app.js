@@ -56,7 +56,7 @@ import { createClassTable } from './layers/win32/ole32/remote.js';
 import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
-import { SHARED_MODULE_BYTES, keptModulesRoom, withHeldModules } from './layers/cpu/internal/store-link.js';
+import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
 import { openAccount } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
@@ -3900,28 +3900,28 @@ export async function createApp(options){
             noteBuffer({ layer: 'loader', purpose: 'program file' }, options.executable.buffer);
         }
     }
-    // The run's account (`createRunAccount`): the machine's memory, made once
-    // by the run and carried to every process it starts, here or in a worker
-    // of its own, its cache's segments one kind of it. Bounded where named,
-    // the bottle's RAM where none is named: the bottle is the machine, and what
-    // its processes are given is bounded by it, as Windows's by its RAM.
-    const tabMemory = options.machineMemory;
+    // The run's accounts (`createRunAccount`), made once by the run and carried
+    // to every process it starts, here or in a worker of its own. The machine's
+    // is bounded where named, the bottle's RAM where none is named: the bottle
+    // is the machine, and what its processes are given is bounded by it, as
+    // Windows's by its RAM. The tab's is bounded only where named.
     if (options.memoryBudget === undefined)
     {
         const memoryBudget = createRunAccount({
-            machineMemory: tabMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
-            cacheBytes: options.cache?.budget });
-        const run = openAccount(memoryBudget);
+            machineMemory: options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
+            tabMemory: options.tabMemory, cacheBytes: options.cache?.budget });
         // In a tab, the tab's own: the page, the engine's thread, the graphics
-        // and translators' workers, the browser's code mapped in.
+        // and translators' workers, the browser's code mapped in. Held whatever
+        // the tab's limit, as it is: past it, counted and said.
         if (inBrowser())
         {
-            run.take(RUN_ENGINE_BYTES, 'engine');
+            openAccount(memoryBudget.tab).overdraw(RUN_ENGINE_BYTES, 'engine');
         }
         options = { ...options, memoryBudget };
+        const tabMemory = options.tabMemory;
         if (tabMemory !== undefined && tabMemory > 0)
         {
-            // The compiled modules every process shares, sized to the machine and
+            // The compiled modules every process shares, sized to the tab and
             // taken as they are kept, by what they cost (`runSharedCharge`): the
             // cap is a bound, not a reservation, or each module is paid twice.
             const shared = Math.min(SHARED_MODULE_BYTES, Math.floor(tabMemory / 32));
@@ -4045,7 +4045,7 @@ export async function createApp(options){
         store: await storeRootOf(options),
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),
-        account: options.memoryBudget,
+        account: options.memoryBudget?.machine,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
         // The person is told there is no room, once; the store lets its least
         // recently used packs go for what comes next (Cellar), and what is
@@ -4154,18 +4154,11 @@ export async function createApp(options){
     const runBudget = /** @type {NonNullable<typeof options.memoryBudget>} */ (
         options.memoryBudget);
     // Cork's own holder, reached through the engine module as core reaches cork.
-    const keptModulesOf = openedStore && heldModuleBytes > 0
+    const keptModulesOf = holdsModules
         ? (await import(corkArtifacts(options.cork).moduleUrl)).sharedModulesOf : null;
     const translationStore = holdsModules ? withHeldModules(openedStore, heldModuleBytes, {
         holderOf: keptModulesOf, charge: runSharedCharge(runBudget) })
         : openedStore;
-    // The modules kept for the run's runtimes make room as the run cache's bodies do.
-    if (runCache && keptModulesOf && translationStore)
-    {
-        runCache.yieldsRoom(keptModulesRoom({ holderOf: keptModulesOf, store: translationStore,
-            cap: heldModuleBytes, budget: runBudget }));
-    }
-
     const translationPool = await openTranslationPool(options);
     /** What a machine's translator is told where the run lends it its translators. */
     const lentConfig = translationPool ? { worker: true, translators: 0 } : {};
@@ -4332,7 +4325,7 @@ export async function createApp(options){
 
     });
     const {
-        claimHolder, dropSpare, holderOf, keepMemory, keepSpare, machineMemory, releaseCredit,
+        claimHolder, dropHolder, dropSpare, holderOf, keepMemory, keepSpare, releaseCredit,
         releaseHolder, roomForProcess, spareMemories, spareToProcess, spareToRun,
     } = processMemoriesParts;
 
@@ -4394,7 +4387,7 @@ export async function createApp(options){
                 releaseCredit(memoryCredit, holder);
                 if (given === undefined)
                 {
-                    machineMemory.release(holder);
+                    dropHolder(holder);
                 }
                 throw e;
             })
@@ -4795,8 +4788,8 @@ export async function createApp(options){
     };
 
     const processesBesideParts = processesBeside({
-        across, besides, bindLogLevels, build, claimHolder, classTable, endServices, events,
-        facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, machineMemory, mainLine,
+        across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
+        events, facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
@@ -4972,7 +4965,7 @@ export async function createApp(options){
                         holderOf.delete(gone);
                         if (held?.own)
                         {
-                            machineMemory.release(held.holder);
+                            dropHolder(held.holder);
                         }
                     }
                 }

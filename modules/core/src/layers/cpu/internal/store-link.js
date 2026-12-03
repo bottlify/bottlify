@@ -39,8 +39,6 @@
  * are heap and wasm no one takes.
  */
 
-import { openAccount } from '@bottlify/cellar';
-import { runSharedCharge } from './cork-host.js';
 import { runsJavaScriptCore } from './gc-nudge.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
@@ -111,7 +109,7 @@ function keepsCodeByBytes(agent = globalThis.navigator?.userAgent ?? ''){
  * The run's store, its batch modules kept alive for the run by the thread
  * that holds it: in the holder cork keeps for the store on this thread
  * (`sharedModulesOf`), the one its own runtimes keep theirs in and find them
- * in, paid from the run's account by `charge` (`runSharedCharge`) - one
+ * in, paid from the tab's account by `charge` (`runSharedCharge`) - one
  * holder and one budget, not a second LRU beside cork's that no account saw.
  * Up to `cap` bytes of wasm: those used longest ago go first, a module held
  * again counts as used, one no runtime took for cork's `coldMs` goes as its
@@ -159,28 +157,6 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
             return own && typeof own === 'object' ? { ...own, heldModules } : { heldModules };
         },
     });
-}
-
-/**
- * Room in the run's account made of the modules kept for its runtimes on this
- * thread (cork's `sharedModulesOf` for `store` and the run's charge,
- * `runSharedCharge`): the oldest let go until `bytes` more fit. They are a
- * cache of the run's memory, as the run cache's bodies are, and a take the
- * bodies made no room for is made room for here (`RunCache.yieldsRoom`):
- * held whatever else wanted the memory, they took Doom 3's demo's account
- * under 2 GiB to its limit and its heap blocks were refused.
- *
- * @param {{ holderOf: (store: object, cap: number, charge: Charge) =>
- *     ({ shrink: (enough: () => boolean) => boolean } | null),
- *     store: object, cap: number, budget: import('@bottlify/cellar').AccountMemory }} kept
- * @returns {(bytes: number) => boolean}
- */
-export function keptModulesRoom({ holderOf, store, cap, budget }){
-    const account = openAccount(budget);
-    // The holder the runtimes made, found when room is asked: one made here first is
-    // the one they find.
-    return bytes=>holderOf(store, cap, runSharedCharge(budget))?.shrink(()=>account.fits(bytes))
-        ?? false;
 }
 
 /**
