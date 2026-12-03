@@ -343,6 +343,8 @@ const recordFieldsOf = layout=>{
  * @property {import('../wasm/encoder.js').ModuleBuilder} m
  * @property {import('./width.js').Width} width  the registers' (`width.js`)
  * @property {number} regionType       the function type (`STATE_PARAMS` × i32) → i32
+ * @property {number} entered          the global every region function sets as it is
+ *     entered, exported as `entered`, which the host clears as it reads it
  * @property {number} materialise      the flag helper's function index
  * @property {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @property {number} [stateBase]  under the process's shared layout, the global holding where
@@ -541,10 +543,14 @@ export function prepareModule(m, layout, features, memory = {},
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder, spanHit,
         windowHit,
     } = importHelpers(m, width.bits === 64, layout.window !== undefined);
+    // Whether the module ran since the host last looked, whoever entered it: the
+    // host's loop or a tail call from another module, which the host never sees.
+    const entered = m.global(ValType.i32, true, 0);
+    m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
-        m, width, regionType, materialise, layout, features, f80ToF64, f64ToF80, round, math,
-        hash: hashed, codeHit, spanHit, windowHit, f64ToBcd, x87Invalid, remainder, rdtsc,
+        m, width, regionType, entered, materialise, layout, features, f80ToF64, f64ToF80, round,
+        math, hash: hashed, codeHit, spanHit, windowHit, f64ToBcd, x87Invalid, remainder, rdtsc,
         leaveOut, ...bases,
     };
     if (trapPort !== undefined)
@@ -2102,6 +2108,7 @@ export class RegionEmitter {
         const used = usedAt(this.layout) + usedSlot(this.region.entry);
         this.b.i32const(used).load('i32_8u').op(0x45 /* i32.eqz */).if(EMPTY)
             .i32const(used).i32const(1).store('i32_8').end();
+        this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
     }

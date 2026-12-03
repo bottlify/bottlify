@@ -357,10 +357,9 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
- * @property {number} [coldMs]  Milliseconds without the engine touching a module before it is
- *     let go and brought back from the store when asked for (0: never). Default 10000. A module
- *     whose mark is half that old is parked first (off the entry hash, its instance kept) and
- *     taken back at its first touch; its diagnostics count both (`parkedModules`, `unparked`).
+ * @property {number} [coldMs]  Milliseconds with none of a module's functions entered, by the
+ *     host's loop or a tail call from another module, before it is let go and brought back
+ *     from the store when asked for (0: never). Default 10000.
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
@@ -665,12 +664,10 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [heldBytes]  Wasm bytes of the modules some running region is in now
  *     (what translated code holds; `moduleBytes` is all made in the run).
  * @property {number} [heldModules]  How many such modules.
- * @property {number} [evictions]  Modules taken off the entry hash, past `cacheBytes` or parked.
- * @property {number} [parkedModules]  Modules parked for a mark `coldMs` / 2 old.
- * @property {number} [unparked]  Parked modules the engine touched again, taken back as they were.
- * @property {number} [evictedCold]  Parked modules let go for good after `coldMs` untouched.
+ * @property {number} [evictions]  Modules let go: past `cacheBytes`, or not entered for `coldMs`.
+ * @property {number} [coldMs]  The age a module not entered is let go at (0: never).
+ * @property {number} [evictedCold]  Modules let go for not being entered for `coldMs`.
  * @property {number} [evictedColdBytes]  Their wasm bytes.
- * @property {number | null} [parkedNow]  Modules parked now (null: no `coldMs`, not measured).
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,

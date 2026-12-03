@@ -930,13 +930,12 @@ function describeCork(cork, say){
         + ` (retired ${cork.retired ?? 0})`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges` : ''));
-    // What the translated code holds, and what of it the engine left untouched (`coldMs`).
+    // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
-        + ` ${mib(cork.moduleBytes ?? 0)} MB made; untouched: ${cork.parkedNow === null
-            || cork.parkedNow === undefined ? 'not measured (no coldMs)'
-            : `${cork.parkedModules} parked, ${cork.unparked} touched again, ${cork.evictedCold}`
-                + ` let go (${mib(cork.evictedColdBytes ?? 0)} MB), ${cork.parkedNow} parked now`}`
+        + ` ${mib(cork.moduleBytes ?? 0)} MB made; not entered for coldMs: ${cork.coldMs > 0
+            ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
+            : 'none let go (no coldMs)'}`
         + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             : 'none'}`);

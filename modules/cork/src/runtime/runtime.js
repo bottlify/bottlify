@@ -155,14 +155,8 @@ export function createCorkRuntime(env){
         run(entry, budget){
             const one = entries.at(entry);
             const { fn, label } = one;
-            // The heat a relink weighs by, and the mark of the
-            // module the eviction weighs by.
+            // The heat a relink weighs by.
             one.heat++;
-            if (one.owner !== null)
-            {
-                one.owner.ran = corkRetired;
-                one.owner.ranAt = rt.nowMs();
-            }
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profileResetAt !== null
                 && performance.now() >= profileResetAt)
             {

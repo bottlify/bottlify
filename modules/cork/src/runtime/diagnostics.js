@@ -244,7 +244,7 @@ export function createDiagnostics(state){
         relinks: 0, relinked: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
-        evictions: 0, evictedCold: 0, evictedColdBytes: 0, parkedModules: 0, unparked: 0,
+        evictions: 0, evictedCold: 0, evictedColdBytes: 0,
         evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
@@ -586,21 +586,19 @@ export function createDiagnostics(state){
                 + [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
             // The wasm bytes of the modules some running region's function is
             // in, and how many: what the translated code holds now, against
-            // `moduleBytes`, all made in the run. Past `cacheBytes` the modules
-            // gone longest without running were let go (`evictions`), their
-            // regions brought back from the store when asked for again.
+            // `moduleBytes`, all made in the run. Modules let go (`evictions`):
+            // past `cacheBytes` those gone longest without running, and those
+            // not entered for `coldMs`; their regions are brought back from the
+            // store when asked for again.
             heldBytes: rt.heldBytes,
             heldModules: rt.heldModules.size,
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
-            // Modules the engine had not touched for `coldMs`: parked (taken off
-            // the hash, instance kept), touched again and taken back, and let go
-            // for good with their wasm bytes; and what is parked now.
-            parkedModules: counts.parkedModules,
-            unparked: counts.unparked,
+            // Of them, those not entered for `coldMs` (0: none let go so), with their
+            // wasm bytes.
+            coldMs: settings.coldMs,
             evictedCold: counts.evictedCold,
             evictedColdBytes: counts.evictedColdBytes,
-            parkedNow: settings.coldMs > 0 ? rt.parked.size : null,
             evictedRegions: counts.evictedRegions,
             // Where the host bounds the modules (`charge`): the times it had no
             // room for one, and the bytes taken past it where nothing was left
