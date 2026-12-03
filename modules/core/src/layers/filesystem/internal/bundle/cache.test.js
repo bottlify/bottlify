@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createBlockCache, resolveBlockStore } from './cache.js';
+import { UNKEPT_BYTES, createBlockCache, resolveBlockStore } from './cache.js';
 import { blockCacheName, blockPrefixOf } from './saved.js';
 import { bundleResidency, savedBlocks } from '../../../../bundle-saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
@@ -316,3 +316,38 @@ test('one keeper\'s segments hold the blocks and the run\'s other bodies while b
             stop();
         }
     });
+
+test('a block a read waits on that the run\'s memory has no room for is still read, once, and'
+    + ' never more than a bounded few', async()=>{
+    // Doom 3's demo under 2 GiB: the account full, every block of its pak refused, and each
+    // read of it failed after four fetches - the game parsed what it was not given as a TGA.
+    const { createRunAccount } = await import('../../../cache/account.js');
+    const { openAccount } = await import('@bottlify/cellar');
+    const account = createRunAccount({ machineMemory: 32 << 20 });
+    const run = await openRunCache({ account });
+    const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 8192 });
+    try
+    {
+        const guest = openAccount(account);
+        const { limit, used } = guest.figures();
+        assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true,
+            'the machine full');
+        assert.equal(cache.put(0, blockOf(0), true), false, 'no room for it');
+        assert.equal(cache.has(0), true, 'the read that waits on it finds it');
+        assert.deepEqual(readOf(cache, 0), blockOf(0), 'and reads it');
+        assert.equal(cache.put(1, blockOf(1)), false);
+        assert.equal(cache.has(1), false, 'one fetched ahead of any read is fetched again');
+        for (let index = 2; index < 8192; index++)
+        {
+            cache.put(index, blockOf(index), true);
+        }
+        assert.equal(cache.has(0), false, 'past the bound the oldest go');
+        assert.deepEqual(readOf(cache, 8191), blockOf(8191));
+        assert.ok(cache.diagnostics().unkeptBytes <= UNKEPT_BYTES, 'within the bound');
+    }
+    finally
+    {
+        cache.close();
+        run.close();
+    }
+});
