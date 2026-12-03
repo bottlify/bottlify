@@ -96,6 +96,9 @@ for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */
     ['translated', { cpu: { grow: false } }],
     ['interpreted', { cpu: { grow: false }, cork: { config: { translate: false } } }],
     ['on three executors', { cpu: { grow: false, cores: 3 } }],
+    // Its 2 GiB space larger than the RAM, each frame given a frame of it (`cpu.space`).
+    ['in a space larger than its RAM', { cpu: { space: true } }],
+    ['in a space larger than its RAM, on three executors', { cpu: { space: true, cores: 3 } }],
 ]))
 {
     test(`a 32-bit process whose memory is its 256 MiB RAM reserves three times 512 MiB past it`

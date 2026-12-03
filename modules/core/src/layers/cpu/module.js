@@ -540,6 +540,9 @@ export function createCpuModule(){
                 // What the guest may be given of it in all: the program's RAM,
                 // its memory growing only as it is given (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,
+                // A space larger than the RAM (`CorkHostConfig.space`): 32-bit, each frame
+                // of it given a frame of the RAM as the guest is given it.
+                space: config?.space,
                 // A gone process's memory, taken in place of a new one where it
                 // fits (`CorkHostConfig.reused`).
                 reused: config?.reused,
@@ -780,8 +783,9 @@ export function createCpuModule(){
                     // chosen without it is a guess about how much memory the
                     // machine was given, and a wrong guess writes past the end.
                     // Cork allocates its state block and tables beside the guest's
-                    // full RAM, so nothing is carved out of it.
-                    memorySize: settings.memorySize,
+                    // full RAM, so nothing is carved out of it. A space larger than the
+                    // RAM is what an image fits inside.
+                    memorySize: settings.space ?? settings.memorySize,
                 },
 
                 /**
@@ -834,6 +838,7 @@ export function createCpuModule(){
                     const hostConfig = {
                         memorySize: settings.memorySize,
                         ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
+                        ...settings.space === undefined ? {} : { space: settings.space },
                         trapPort: settings.trapPort,
                         entryVector: settings.entryVector,
                         initialStack: settings.initialStack,

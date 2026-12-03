@@ -235,7 +235,7 @@
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void }, hostMemory?: number,
  *               guestCharge?: 'length' | 'given', executorWorker?: string | URL,
- *           far?: boolean }} [cpu]
+ *           far?: boolean, space?: boolean }} [cpu]
  *           The machine's processor. `cores`: how many
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
@@ -272,6 +272,10 @@
  *           64 KiB it commits there is given a frame of its window's memory, which stays
  *           as long as what the program holds. Off by default: every read then tests
  *           whether it lies past 4 GiB, and an access there costs a lookup.
+ *           `space`: a 32-bit process's memory is its RAM (`memorySize`), made whole,
+ *           and its 2 GiB space is laid out as a growing memory's: each 64 KiB of it the
+ *           program is given takes a frame of the RAM (`roadmap/mmu.md`, step 7.5).
+ *           Off by default while it is brought up.
  * @property {(eip: number, instructions: number) => void} [sample]
  *           Called with the guest's instruction pointer at every turn boundary.
  *           This is the only view of what a program is doing between host calls,

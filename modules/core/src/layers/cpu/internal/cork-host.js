@@ -959,8 +959,12 @@ export function createCorkHost(config){
                 continue;
             }
             const chosen = frames.take(frame);
-            if (chosen === null)
+            if (chosen === null || !chargeRam(0x10000))
             {
+                if (chosen !== null)
+                {
+                    frames.give(chosen.frame);
+                }
                 return false;
             }
             const at = chosen.frame * 0x10000;
@@ -1567,6 +1571,26 @@ export function createCorkHost(config){
     /** What the guest was given of its RAM (`chargeGuest`), and what was refused past its limit. */
     let ramGiven = 0;
     let refusedPastLimit = 0;
+    /**
+     * Bytes the guest was given (a heap's reach, a commit, an image, a stack, a frame)
+     * taken from the machine's memory where it counts by what was given; false where
+     * it has no room, past the program's RAM limit (`ramLimit`) first.
+     *
+     * @param {number} bytes
+     */
+    function chargeRam(bytes){
+        if (ramGiven + bytes > ramLimit)
+        {
+            refusedPastLimit++;
+            return false;
+        }
+        if (!byLength && !machineBudget.take(bytes))
+        {
+            return false;
+        }
+        ramGiven += bytes;
+        return true;
+    }
     /**
      * Grows a growing memory to hold `end` bytes of RAM, in a power of two up to
      * the ceiling: its pages added, the views taken again, the new pages opened
@@ -2779,23 +2803,15 @@ export function createCorkHost(config){
          *
          * @param {number} bytes
          */
-        chargeGuest: bytes=>{
-            // The program's RAM limit first (`ramLimit`): what it was given past it
-            // is refused, however far its memory may grow.
-            if (ramGiven + bytes > ramLimit)
-            {
-                refusedPastLimit++;
-                return false;
-            }
-            if (!byLength && !machineBudget.take(bytes))
-            {
-                return false;
-            }
-            ramGiven += bytes;
-            return true;
-        },
+        // A space larger than the RAM counts each frame it backs (`backRange`), not
+        // the bytes a caller says it gave by the highest address it reached.
+        chargeGuest: bytes=>mapped || chargeRam(bytes),
         /** Bytes the guest was given back. @param {number} bytes */
         giveGuest: bytes=>{
+            if (mapped)
+            {
+                return;
+            }
             ramGiven = Math.max(0, ramGiven - bytes);
             if (!byLength)
             {
@@ -3246,9 +3262,19 @@ export function createCorkHost(config){
          * @param {number} address
          * @returns {number | null}
          */
-        wrappedAddress: address=>(growing ? (address & held - 1) >>> 0
-            : typeof engine.wrappedAddress === 'function'
-                ? engine.wrappedAddress(address, memorySize) : null),
+        wrappedAddress: address=>{
+            if (growing)
+            {
+                return (address & held - 1) >>> 0;
+            }
+            // A space larger than the RAM holds every address of it where it is.
+            if (mapped && address < space)
+            {
+                return address;
+            }
+            return typeof engine.wrappedAddress === 'function'
+                ? engine.wrappedAddress(address, memorySize) : null;
+        },
         /**
          * Opens or closes pages to the program, as a reservation's commit and
          * VirtualProtect do: a closed one faults any access, with its address.

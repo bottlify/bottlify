@@ -1518,9 +1518,13 @@ async function buildApp(options){
     // committing the whole of `memorySize`. Not where the run asks for the
     // whole memory from the start (`cpu.grow` false).
     const mayGrow = options.cpu?.grow !== false;
+    // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
+    // memory's, its tables past the RAM rather than in it, each frame given as it is.
+    const spaced = options.cpu?.space === true && mainImage.bits !== 64
+        && programLoaded.wide === undefined;
     /** @param {number} size */
     const areaFor = size=>{
-        const area = mayGrow ? engineAreaFor({ wide: programLoaded.wide !== undefined,
+        const area = mayGrow && !spaced ? engineAreaFor({ wide: programLoaded.wide !== undefined,
             memorySize: size,
             moduleBase: MODULE_BASE, stackPoolStart: STACK_POOL_START, heapStart: HEAP_START,
             executors: options.cpu?.cores ?? 1, image: mainImage,
@@ -1544,7 +1548,7 @@ async function buildApp(options){
     const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
         programLoaded.wide?.ram ?? 2 ** 32);
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
-    const askedMemory = programLoaded.wide !== undefined ? 2 ** 31
+    const askedMemory = programLoaded.wide !== undefined || spaced ? 2 ** 31
         : !mayGrow ? ramLimit
             : largeSpace ? 2 ** 32 : 2 ** 31;
     const memorySize = askedMemory > 2 ** 31 && areaFor(askedMemory) === undefined ? 2 ** 31
@@ -2225,7 +2229,7 @@ async function buildApp(options){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainImage, mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        spaced, programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
         writtenAtFrameStart,

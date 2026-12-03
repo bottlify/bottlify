@@ -48,7 +48,7 @@ export async function layerConfig(deps){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainImage, mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        spaced, programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
         writtenAtFrameStart,
@@ -167,9 +167,11 @@ export async function layerConfig(deps){
             remoteObjects: options.system?.objects ?? null,
         },
         cpu: {
-            // An image past 4 GiB: the RAM the wide window holds, the image in it.
-            memorySize: programLoaded.wide === undefined ? memorySize
-                : programLoaded.wide.window - 4096,
+            // An image past 4 GiB: the RAM the wide window holds, the image in it. A space
+            // larger than the RAM (`spaced`): the RAM, and the space past it.
+            memorySize: programLoaded.wide !== undefined ? programLoaded.wide.window - 4096
+                : spaced ? 2 ** Math.ceil(Math.log2(ramLimit)) : memorySize,
+            ...spaced ? { space: memorySize } : {},
             // What the program may be given of it: its RAM (`AppOptions.memorySize`).
             ramLimit,
             ...(engineArea ? { engineArea } : {}),
