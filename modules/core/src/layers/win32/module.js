@@ -4039,7 +4039,7 @@ export function createWin32Module(){
                             if (made)
                             {
                                 memory.register({ name, base, size, kind: memory.RegionKind
-                                    .THUNK_DATA, access: memory.Access.READ_WRITE });
+                                    .ARENA, access: memory.Access.READ_WRITE });
                             }
                             else
                             {

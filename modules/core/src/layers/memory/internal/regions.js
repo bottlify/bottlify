@@ -31,6 +31,11 @@ export const RegionKind = {
     STACK: 'stack',
     /** Deliberately unusable: a guard band between other regions. */
     RESERVED: 'reserved',
+    /**
+     * Memory an allocator hands out, a heap or the far space: held block by block
+     * as it is given (`back`), not when the region is declared.
+     */
+    ARENA: 'arena',
 };
 
 /** Access modes a region can permit. */

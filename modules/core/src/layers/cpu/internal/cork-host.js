@@ -1021,6 +1021,23 @@ export function createCorkHost(config){
         }
         return true;
     });
+    /**
+     * Refuses a host write into a frame of the space not backed: every region is
+     * declared, and backed, before the host writes into it (`memory.register`, an
+     * allocator's `back`), so one not is a region nobody declared.
+     *
+     * @param {number} from @param {number} to
+     */
+    const writesBacked = (from, to)=>{
+        for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
+        {
+            if (!isBacked(frame))
+            {
+                throw new Error(`cork-host: a host write at 0x${from.toString(16)}`
+                    + ` into 0x${(frame * 0x10000).toString(16)}, which no region holds`);
+            }
+        }
+    };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
     /**
@@ -3085,8 +3102,7 @@ export function createCorkHost(config){
             const address = hostAt(at);
             if (mapped)
             {
-                // What the host writes is the guest's: backed where it was not.
-                backRange(address, address + bytes.length);
+                writesBacked(address, address + bytes.length);
             }
             hostWrites++;
             hostWrittenBytes += bytes.length;
@@ -3116,8 +3132,7 @@ export function createCorkHost(config){
             const address = hostAt(at);
             if (mapped)
             {
-                // What the host writes is the guest's: backed where it was not.
-                backRange(address, address + bytes.length);
+                writesBacked(address, address + bytes.length);
             }
             hostWrites++;
             hostWrittenBytes += bytes.length;
@@ -3138,7 +3153,7 @@ export function createCorkHost(config){
         writeU32Data: (at, value)=>{
             if (mapped && !isFar(at))
             {
-                backRange(hostAt(at), hostAt(at) + 4);
+                writesBacked(hostAt(at), hostAt(at) + 4);
             }
             const address = isFar(at) ? -1 : placed(hostAt(at));
             if (address < 0 || (address & 3) !== 0 || acrossEngine(address, 4))
@@ -3195,10 +3210,27 @@ export function createCorkHost(config){
                 return;
             }
             const address = hostAt(at);
+            if (mapped && value === 0)
+            {
+                // A frame not backed is zero when it is given (`backRange`): zeroes
+                // go only into those backed, and a reservation zeroed holds nothing.
+                hostWrites++;
+                hostWrittenBytes += length;
+                const end = address + length;
+                for (let from = address; from < end; from = ((from >>> 16) + 1) * 0x10000)
+                {
+                    if (isBacked(from >>> 16))
+                    {
+                        const next = ((from >>> 16) + 1) * 0x10000;
+                        fillAround(placed(from), 0, Math.min(end, next) - from);
+                    }
+                }
+                invalidate(address, length);
+                return;
+            }
             if (mapped)
             {
-                // What the host writes is the guest's: backed where it was not.
-                backRange(address, address + length);
+                writesBacked(address, address + length);
             }
             hostWrites++;
             hostWrittenBytes += length;
@@ -3530,6 +3562,8 @@ export function createCorkHost(config){
         },
         /** Whether the memory grows as the guest is given more (`engineArea`). */
         growing: ()=>growing,
+        /** Whether the memory is a space whose frames are backed as the guest is given them. */
+        backsByFrame: ()=>mapped,
         /**
          * Called with the RAM held each time the memory grows.
          *

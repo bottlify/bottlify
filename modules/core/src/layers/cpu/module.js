@@ -1282,6 +1282,11 @@ export function createCpuModule(){
                 /** Whether the guest's memory grows as the guest is given more. */
                 growing: ()=>state.host?.growing?.() === true,
                 /**
+                 * Whether the guest's memory is a space larger than its RAM, whose
+                 * frames are backed as the guest is given them (`back`).
+                 */
+                backsByFrame: ()=>state.host?.backsByFrame?.() === true,
+                /**
                  * Called with the RAM held each time the guest's memory grows.
                  *
                  * @param {(held: number) => void} listener

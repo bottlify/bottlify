@@ -294,6 +294,19 @@ export function createMemoryModule(){
                         throw Object.assign(new Error(`memory: the machine's memory has no room`
                             + ` for ${region.name ?? 'an image'}`), { code: 'MACHINE_MEMORY' });
                     }
+                    // In a space backed by frames a region is the guest's from when it
+                    // is declared, all of it: held before anything is written there or
+                    // the program reaches it. A reservation, an arena its allocator
+                    // holds block by block, or a span nothing may touch holds nothing.
+                    if (/** @type {any} */ (cpu).backsByFrame() === true
+                        && region?.kind !== RegionKind.RESERVED && region?.kind !== RegionKind.ARENA
+                        && region?.access !== Access.NONE
+                        && /** @type {any} */ (cpu).back(region.base, region.base + region.size)
+                            === false)
+                    {
+                        throw Object.assign(new Error(`memory: the guest's memory cannot hold`
+                            + ` ${region.name}`), { code: 'MACHINE_MEMORY' });
+                    }
                     const made = state.regions.register(region);
                     publish();
                     return made;

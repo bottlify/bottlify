@@ -312,6 +312,8 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
         assert.equal(h.back(0x40010000, 0x40020000), true);
         assert.equal(h.back(0x40000000, 0x40010000), true);
         assert.notEqual(h.placed(0x40010000), h.placed(0x40000000) + 0x10000, 'apart');
+        // The code's frame declared before the host writes it, as every region is.
+        assert.equal(h.back(0x20000, 0x30000), true);
         load(h, 0x20000, [0xbb, 0, 0, 0, 0x40, 0xb9, 0x80, 0x1a, 0x06, 0,
             0x89, 0x8b, 0, 1, 0, 0, 0x8b, 0x83, 0, 1, 0, 0, 0x49, 0x75, 0xf1,
             0xb8, 0x44, 0x33, 0x22, 0x11, 0x89, 0x83, 0xfe, 0xff, 0, 0, 0x8b, 0x93, 0xfe, 0xff,
@@ -383,6 +385,24 @@ for (const [tier, cork, warmTodo] of /** @type {[string, any, string | undefined
             assert.equal(fault?.eip, 0x2000a, 'at the read');
         });
 }
+
+// Every region is declared, and backed, before the host writes into it: a write into
+// a frame no region holds is a region nobody declared. Zeroes are the exception - a
+// frame not backed is zero when it is given - and leave the frame unbacked.
+test('a space larger than the RAM refuses a host write into a frame not backed, and zeroes'
+    + ' there hold nothing', ()=>{
+    const h = host({ space: 2 ** 31 });
+    assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
+    assert.throws(()=>h.writeData(0x40000000, Uint8Array.of(1)), /no region holds/);
+    assert.throws(()=>h.writeU32Data(0x40000000, 1), /no region holds/);
+    assert.throws(()=>h.fillData(0x40000000, 7, 16), /no region holds/);
+    assert.equal(h.back(0x40010000, 0x40020000), true);
+    h.writePhysical(0x4001fff0, new Uint8Array(16).fill(9));
+    h.fillData(0x3fff0000, 0, 0x30000);
+    assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/,
+        'zeroes gave no frame');
+    assert.deepEqual([...h.readPhysical(0x4001fff0, 4)], [0, 0, 0, 0], 'the backed one zeroed');
+});
 
 test('a call into code left untranslated runs on the wasm tier in place, not through the host',
     async()=>{

@@ -2433,7 +2433,7 @@ async function buildApp(options){
     {
         memory.register({
             name, base, size: end - base,
-            kind: memory.RegionKind.THUNK_DATA, access: memory.Access.READ_WRITE,
+            kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE,
         });
     }
     // The space past 4 GiB a 64-bit process reserves in (`cpu.far`): the program's
@@ -2445,7 +2445,7 @@ async function buildApp(options){
     if (farSpace !== null && farFrom !== undefined)
     {
         memory.register({ name: 'far', base: farFrom, size: farSpace.top - farFrom,
-            kind: memory.RegionKind.THUNK_DATA, access: memory.Access.READ_WRITE });
+            kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE });
     }
     if (cutArea)
     {

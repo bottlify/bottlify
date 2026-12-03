@@ -21,6 +21,7 @@ export const cpuForMemory = raw=>({
     back: ()=>true,
     ramHeld: ()=>Infinity,
     growing: ()=>false,
+    backsByFrame: ()=>false,
     engineRange: ()=>({ from: 0, to: 0 }),
     ramView: ()=>null,
     watchWrites: ()=>null,
