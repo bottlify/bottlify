@@ -46,3 +46,21 @@ test('a frame given back is free again, and says it was given before', ()=>{
     assert.deepEqual(frames.take(0x4000), { frame: 17, given: true });
     assert.throws(()=>createFrames(64).give(5), /not given/, 'one never given');
 });
+
+test('two takers over the same shared bits never take one frame twice', ()=>{
+    const bits = { used: new Int32Array(new SharedArrayBuffer(8)),
+        dirty: new Int32Array(new SharedArrayBuffer(8)) };
+    const first = createFrames(64, bits);
+    const second = createFrames(64, bits);
+    /** @type {number[]} */
+    const frames = [];
+    for (let k = 0; k < 32; k++)
+    {
+        frames.push(/** @type {any} */ (first.take(0x9000)).frame,
+            /** @type {any} */ (second.take(0x9000)).frame);
+    }
+    assert.equal(new Set(frames).size, 64, 'each once');
+    assert.equal(second.take(3), null);
+    first.give(40);
+    assert.deepEqual(second.take(0x9000), { frame: 40, given: true }, 'given back by the other');
+});

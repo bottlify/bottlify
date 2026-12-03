@@ -56,3 +56,11 @@ for (const name of ['hello', 'threads', 'crtdata'])
             `${spaced.guest.given} bytes of frames given`);
     });
 }
+
+// Every executor backs frames from the process's one account of the RAM (in its last
+// frames, shared): two never give one frame.
+test('threads.exe on three executors in a space larger than its RAM', async()=>{
+    const { code, guest } = await run('threads', { space: true, cores: 3 });
+    assert.equal(code, 0);
+    assert.equal(guest.held, 512 * MiB);
+});

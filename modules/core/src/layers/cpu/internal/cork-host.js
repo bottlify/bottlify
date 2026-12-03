@@ -933,15 +933,50 @@ export function createCorkHost(config){
         ? Math.min(2 ** 32, ...readThrough.map(([from])=>from).filter(from=>from >= memorySize))
         : 0;
     /**
-     * A space larger than the RAM (`space`): the RAM's frames, which frames of the
-     * space are backed by (`back`); which of the space's frames are; and the pages
-     * the program closed of one not backed, kept closed when it is.
+     * A space larger than the RAM (`space`): the process's account of the RAM's
+     * frames, in the RAM's last three, which no frame of the space is mapped to and
+     * every executor shares - the frames given now and once (`frames.js`), and a bit
+     * a page of the space the program closed, kept for a frame not backed yet. A
+     * frame of the space is backed where its entry has no CHECK.
      */
-    const physical = mapped ? createFrames(memorySize >>> 16) : null;
-    const backedFrames = mapped ? new Uint8Array(0x10000) : null;
-    const keptClosed = mapped ? new Uint8Array(0x100000) : null;
+    const spaceState = mapped ? memorySize - 3 * 0x10000 : -1;
+    const stateWords = (/** @type {number} */ at, /** @type {number} */ bytes)=>new Int32Array(
+        ramBuffer(), layout.ramBase + spaceState + at, bytes / 4);
+    const physical = mapped ? createFrames(memorySize >>> 16,
+        { used: stateWords(0, 0x2000), dirty: stateWords(0x2000, 0x2000) }) : null;
+    const keptClosed = mapped ? stateWords(0x4000, 0x20000) : null;
+    /** Whether the program closed a page of a frame not backed. @param {number} page */
+    const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
+        & (1 << (page & 31))) !== 0;
     /** The frame table as words, for `mapFrame`. */
     const frameTable = ()=>ramWords.subarray(mmuWord, mmuWord + 0x10000);
+    /** Whether a frame of the space is backed. @param {number} frame */
+    const isBacked = frame=>(Atomics.load(ramWords, mmuWord + frame) & 1) === 0;
+    /**
+     * Runs `work` holding the process's lock word, where other executors run beside
+     * this one: two backing one frame take it once.
+     *
+     * @template T @param {() => T} work @returns {T}
+     */
+    const holdingLock = work=>{
+        const word = layout.lockWord === undefined ? -1 : layout.lockWord >>> 2;
+        // Held around one locked access or one frame's backing: a few instructions.
+        for (let taken = word < 0; !taken;)
+        {
+            taken = Atomics.compareExchange(wholeWords, word, 0, 1) === 0;
+        }
+        try
+        {
+            return work();
+        }
+        finally
+        {
+            if (word >= 0)
+            {
+                Atomics.store(wholeWords, word, 0);
+            }
+        }
+    };
     /**
      * Gives the space's frames of [from, to) frames of the RAM where they have none:
      * zeroed where given before, their pages open but those the program closed or
@@ -949,12 +984,11 @@ export function createCorkHost(config){
      *
      * @param {number} from @param {number} to
      */
-    const backRange = (from, to)=>{
+    const backRange = (from, to)=>holdingLock(()=>{
         const frames = /** @type {NonNullable<typeof physical>} */ (physical);
-        const backed = /** @type {Uint8Array} */ (backedFrames);
         for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
         {
-            if (backed[frame] !== 0)
+            if (isBacked(frame))
             {
                 continue;
             }
@@ -973,17 +1007,16 @@ export function createCorkHost(config){
                 ram.fill(0, at, at + 0x10000);
             }
             engine.mapFrame(frameTable(), layout, frame, at);
-            backed[frame] = 1;
             for (let page = frame * 16; page < frame * 16 + 16; page++)
             {
-                if (/** @type {Uint8Array} */ (keptClosed)[page] === 0 && !engineHolds(page * 4096))
+                if (!keptShut(page) && !engineHolds(page * 4096))
                 {
                     runtime.pages?.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                 }
             }
         }
         return true;
-    };
+    });
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
     /**
@@ -1524,12 +1557,18 @@ export function createCorkHost(config){
             engine.mapFramesThrough?.(memory, layout, from, to);
         }
     }
-    if (mapped)
+    if (mapped && executor === 0)
     {
         // A space larger than the RAM: no frame of it is backed but those the engine
         // holds, at their own place, and the RAM's frames the system page is read
-        // through, taken; the rest are given as the guest is (`back`).
+        // through and the account of them lies in, taken; the rest are given as the
+        // guest is (`back`). The process's own executor sets it out, before any other.
+        ram.fill(0, spaceState, spaceState + 3 * 0x10000);
         const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+        for (let frame = spaceState >>> 16; frame < memorySize >>> 16; frame++)
+        {
+            frames.take(frame);
+        }
         const table = frameTable();
         for (const [from, to] of readThrough)
         {
@@ -1544,7 +1583,6 @@ export function createCorkHost(config){
                 && range.to > frame * 0x10000))
             {
                 frames.take(frame);
-                /** @type {Uint8Array} */ (backedFrames)[frame] = 1;
                 continue;
             }
             engine.mapFrame(table, layout, frame, -1);
@@ -3301,11 +3339,21 @@ export function createCorkHost(config){
             if (mapped)
             {
                 // Kept for the frames not backed yet, applied below to those that are.
-                /** @type {Uint8Array} */ (keptClosed).fill(open ? 0 : 1, start >>> 12,
-                    Math.ceil(end / 4096));
+                const closed = /** @type {Int32Array} */ (keptClosed);
+                for (let page = start >>> 12; page < Math.ceil(end / 4096); page++)
+                {
+                    if (open)
+                    {
+                        Atomics.and(closed, page >>> 5, ~(1 << (page & 31)));
+                    }
+                    else
+                    {
+                        Atomics.or(closed, page >>> 5, 1 << (page & 31));
+                    }
+                }
                 for (let frame = start >>> 16; frame < Math.ceil(end / 0x10000); frame++)
                 {
-                    if (/** @type {Uint8Array} */ (backedFrames)[frame] === 0)
+                    if (!isBacked(frame))
                     {
                         continue;
                     }
