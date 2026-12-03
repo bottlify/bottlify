@@ -618,6 +618,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
+- [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, and how many bytes, for game.mjs --copies
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of and the run's cache as its keeper stood, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs

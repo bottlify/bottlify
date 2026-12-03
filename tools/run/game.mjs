@@ -29,7 +29,7 @@
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -58,6 +58,7 @@ import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { describeProfile, profileWorkers, summarise, summariseAllocations } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
+import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { describeBuffers, describeProcesses, describeRunCache } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -382,6 +383,9 @@ function parse(argv){
         // same window, garbage included (`old`: only what lived to be
         // promoted), and their heaps read every second -- what a long
         // collection pause was paid for.
+        // Every copy of the guest's memory the workers make, by the line that makes
+        // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
+        copies: argv.includes('--copies'),
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
@@ -1865,6 +1869,16 @@ function describe(result, context, calls, symbols){
         say(`  [page] ${line}`);
     }
 
+    if (result.copies)
+    {
+        say('');
+        say('copies of the guest memory, by worker and the line that made them:');
+        for (const line of copyLines(result.copies))
+        {
+            say(`  ${line}`);
+        }
+    }
+
     for (const one of result.cpuProfiles ?? [])
     {
         say('');
@@ -2209,6 +2223,7 @@ export async function game(options){
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
+        const copies = options.copies ? await watchCopies(cdp, sessionId) : null;
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
         /** @type {{ url: string, profile: any, allocations: any, windowMs: number, from: number }[] | null} */
@@ -2539,6 +2554,10 @@ export async function game(options){
             result = await readResult(cdp, sessionId, options.waitMs + RESULT_GRACE_MS,
                 ()=>crashed);
             result.answeredAfterMs = Date.now() - startedAt;
+            if (copies !== null)
+            {
+                result.copies = await copies.collect();
+            }
             if (result.tooLarge?.length > 0)
             {
                 console.log(`  result: ${result.tooLarge.join(', ')} left out,`

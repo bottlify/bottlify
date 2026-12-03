@@ -1215,6 +1215,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/copy-probe.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which lines copy the guest's memory into buffers of their own, and how many bytes, for game.mjs --copies",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/device-lag.mjs",
    "category": "lib",
    "kind": "library",
