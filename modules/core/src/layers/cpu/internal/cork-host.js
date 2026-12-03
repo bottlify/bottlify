@@ -1826,6 +1826,10 @@ export function createCorkHost(config){
     const HOT_MASK = HOT_SLOTS - 1;
     const hotCounts = wasmTier?.hotCounts.length === HOT_SLOTS
         ? wasmTier.hotCounts : new Uint8Array(HOT_SLOTS);
+    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && corkConfig?.blockProfile)
+    {
+        runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0);
+    }
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
     let tierInstalled = false;

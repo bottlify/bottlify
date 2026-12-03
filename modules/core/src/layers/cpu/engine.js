@@ -628,6 +628,10 @@ export function engineContractProblem(engineModule, url){
  *     code is made of -- each instruction form's executions and the wasm bytes cork emits for
  *     it in the regions the run formed (emitted again without the profile's counts), the regions
  *     holding `held` of the counted executions.
+ * @property {Record<string, { blocks: number, bytes: number, unseen: number,
+ *     unseenBytes: number, unseenRan: number, ran: number }>} [formedReach]  With
+ *     `blockProfile`: the blocks of regions formed first, by how the region came and how
+ *     forming reached each (cork's `reachRows`).
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
@@ -745,6 +749,9 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
+ * @property {(seen: (address: number) => boolean) => void} [seenWith]  A diagnostic:
+ *     whether the interpreters have jumped to an address, for a profiling run's account of
+ *     the blocks regions are formed with (`formedReach`).
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.

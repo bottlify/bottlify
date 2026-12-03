@@ -953,6 +953,19 @@ function describeCork(cork, say){
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }
+    if (cork.formedReach)
+    {
+        // The blocks regions were formed with that the interpreters had not jumped to,
+        // and of them those that ran by the end (`blockProfile`, cork's `reachRows`).
+        say('    formed with (region reach: blocks, guest bytes; not seen when formed:'
+            + ' blocks, bytes, ran later; ran by the end):');
+        for (const [name, row] of Object.entries(cork.formedReach)
+            .sort((a, b)=>b[1].bytes - a[1].bytes))
+        {
+            say(`      ${name}: ${row.blocks} ${row.bytes}; ${row.unseen} ${row.unseenBytes}`
+                + ` ${row.unseenRan}; ${row.ran}`);
+        }
+    }
     say(`    x87 precision: ${cork.wide ? 'wide' : 'rounding'}`
         + `, switched ${cork.precisionSwitches ?? 0} times`);
     if (cork.prediction)

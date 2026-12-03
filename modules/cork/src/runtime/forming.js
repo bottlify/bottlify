@@ -19,6 +19,7 @@
 import { formShared, hashRegion } from '../region.js';
 import { keyOf } from './entries.js';
 import { callsOf, summaryOf } from './summary.js';
+import { reachesOf } from './block-profile.js';
 
 /**
  * The share of the engine thread's time over a while the translator's work may
@@ -52,6 +53,13 @@ export function createForming(state){
     /** A profiling run's entries batched as some region's callee, not met running: what a
      * block profile tells apart from code that ran (`regionBytes` in the diagnostics). */
     const calleesBatched = new Set();
+    /** A profiling run's blocks of the regions formed first, by start: how forming reached
+     * each, whether the interpreters had jumped to it by then (`seenWith`), its guest bytes
+     * and whether its region was a batched callee (`reachRows`, block-profile.js).
+     * @type {Map<number, [number, boolean, number, boolean]>} */
+    const formedReach = new Map();
+    /** @type {((address: number) => boolean) | null} */
+    let seen = null;
     /** When `translateNow` last looked, for `behindMs`. */
     let lookedAt = 0;
     /** Set while a step that takes over running regions (`Pending.alone`) posts. */
@@ -418,6 +426,28 @@ export function createForming(state){
             const record = recordBefore(step, store, eip, entryTop);
             const region = regionOfRecord(record, eip) ?? (record === null
                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
+                && record === null)
+            {
+                const callee = calleesBatched.has(eip);
+                for (const [at, reach] of reachesOf(region))
+                {
+                    if (!formedReach.has(at))
+                    {
+                        const block = region.blocks.find(one=>one.start === at);
+                        formedReach.set(at, [reach, seen(at), block === undefined ? 0
+                            : block.end - block.start, callee]);
+                    }
+                }
+                for (const block of region.blocks)
+                {
+                    if (!formedReach.has(block.start))
+                    {
+                        formedReach.set(block.start, [-1, seen(block.start),
+                            block.end - block.start, callee]);
+                    }
+                }
+            }
             // What the region calls directly lands in the same batch, so
             // the call and the return transfer without a miss -- each
             // callee at the top the call site has, which the tracker
@@ -604,5 +634,11 @@ export function createForming(state){
         set resumeWanted(value){ resumeWanted = value; },
         translateNow,
         calleesBatched,
+        formedReach,
+        get seen(){ return seen; },
+        /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
+        seenWith(at){
+            seen = at;
+        },
     };
 }

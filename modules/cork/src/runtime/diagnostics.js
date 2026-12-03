@@ -20,7 +20,8 @@ import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
-import { blockCounts, mechanismCounts, topBlocks, transferTargets } from './block-profile.js';
+import { blockCounts, mechanismCounts, reachRows, topBlocks, transferTargets }
+    from './block-profile.js';
 import { profileForms } from './profile-forms.js';
 import { NanRecord } from '../emit/x87.js';
 
@@ -563,7 +564,9 @@ export function createDiagnostics(state){
                         record.spans.map(([start, end])=>[start, end]),
                         rt.calleesBatched.has(record.entry)]),
                     mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
-                    transferTargets: transferTargets(view(), layout) }
+                    transferTargets: transferTargets(view(), layout),
+                    ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
+                        new Map(blocks.map(([address, count])=>[address, count])), rt.seen) } }
                 : {}),
             regions: rt.regions.size,
             crtFormed: { ...rt.crtFormed },

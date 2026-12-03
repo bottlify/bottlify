@@ -107,7 +107,7 @@ export function createCorkRuntime(env){
     {
         openTranslator();
     }
-    const { translateNow } = join(rt, createForming(rt));
+    const { translateNow, seenWith } = join(rt, createForming(rt));
 
     // The run loop's own: what the tier has retired in place of misses, all told, once it
     // is installed (not the translator's share); the misses noted since the last decay;
@@ -493,6 +493,7 @@ export function createCorkRuntime(env){
             return true;
         },
         noteStall,
+        seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
         noteStack,
