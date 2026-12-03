@@ -73,6 +73,10 @@ Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
   MMU work (+13%), both 0.999 translated. The doubling an instruction in Doom 3 comes from other
   accesses (stack, fixed addresses, seams, slow paths) or from the two exports' regions differing;
   being looked into.
+- **The table costs +56% of code** (2026-12-03, `tools/checks/emit-digest.mjs`, the same 6 486
+  modules of the micro workloads' images and corpus sequences): 53 052 668 bytes of wasm before
+  the MMU work (e912fdc), 82 835 297 on mmu. The fair measure: same input, no eviction or forming
+  policy between them. (The exports' 93 against 177 bytes an instruction mixed in both.)
 
 ## The contract
 
