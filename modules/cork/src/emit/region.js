@@ -1282,6 +1282,11 @@ export class RegionEmitter {
         this.stackHighOffset = 0;
         /** Blocks the stack's window is proven again at (`boundedStack`). @type {Set<number>} */
         this.stackProofs = new Set();
+        /**
+         * By block start, esp there: the proof it is from and its offset from that proof's
+         * (`stackOffsets`). @type {Map<number, { from: number, offset: number }>}
+         */
+        this.stackOffsetOf = new Map();
         if (this.frames !== null && !this.stackRebased)
         {
             this.stackRebased = !this.boundedStack();
@@ -1679,7 +1684,7 @@ export class RegionEmitter {
          *         | 'fixedCheck' | 'stackCheck',
          *     regs: 'all' | 'uncarried' | 'none', x87: boolean, site?: CallSite,
          *     record?: true, depth?: number, point?: StorePoint,
-         *     chained?: boolean }[]}
+         *     chained?: boolean, window?: 'exact' | 'entry', stackAt?: number }[]}
          */
         this.deferred = [];
     }
@@ -1755,7 +1760,8 @@ export class RegionEmitter {
      * table (`frames`), or the value a store holds meanwhile.
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
-     *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'frameEntry' | 'fixedBits'} use
+     *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'stackMissed' | 'frameEntry'
+     *     | 'fixedBits'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;
@@ -2112,7 +2118,9 @@ export class RegionEmitter {
         {
             return;
         }
-        this.deferred.push({ at: this.b.length, kind: 'stackCheck', regs: 'none', x87: false });
+        // esp is the proof's own here: its window is the offsets as they are.
+        this.deferred.push({ at: this.b.length, kind: 'stackCheck', regs: 'none', x87: false,
+            window: 'exact' });
         this.openGuard('stackFrameMiss', EMPTY);
         this.exitAt(next, Exit.UNTRANSLATED, STACK_FRAME_MISS);
         this.close();
@@ -2135,7 +2143,11 @@ export class RegionEmitter {
         if (this.frames !== null && !this.stackRebased
             && (this.stackLowOffset !== 0 || this.stackHighOffset !== 0))
         {
-            this.deferred.push({ at: b.length, kind: 'stackCheck', regs: 'none', x87: false });
+            // Before the dispatch, the window of the block entered: of the label, or of
+            // the block resumed at.
+            this.deferred.push({ at: b.length, kind: 'stackCheck', regs: 'none', x87: false,
+                ...next === undefined ? { window: /** @type {const} */ ('entry') }
+                    : { stackAt: next } });
             this.openGuard('stackFrameMiss', EMPTY);
             miss(STACK_FRAME_MISS);
             this.close();
@@ -2553,6 +2565,7 @@ export class RegionEmitter {
             }
             if (kind === 'stackCheck')
             {
+                const { window, stackAt } = one;
                 if (!this.usesStackDelta || layout.stackLo === undefined
                     || layout.stackHi === undefined)
                 {
@@ -2560,10 +2573,38 @@ export class RegionEmitter {
                 }
                 else
                 {
-                    // Any exported block may be entered with its own offset from the region
-                    // entry: the window is the span both ways. The thread's stack is one run,
-                    // readable, of one delta (decisions B13): its bounds are all to check.
+                    // The window below esp and above it: at a proof the offsets as they are;
+                    // at a block, less esp's offset there from its proof (`stackOffsetOf`);
+                    // the span both ways where that is not known. The thread's stack is one
+                    // run, readable, of one delta (decisions B13): its bounds are all to check;
+                    // a thread starts at its stack's top, where only its own window fits.
                     const span = this.stackHighOffset - this.stackLowOffset;
+                    /** @param {number | undefined} block @returns {[number, number]} */
+                    const windowAt = block=>{
+                        const known = block === undefined ? undefined
+                            : this.stackOffsetOf.get(block);
+                        return known === undefined ? [span, span]
+                            : [known.offset - this.stackLowOffset,
+                                this.stackHighOffset - known.offset];
+                    };
+                    /** By window, the labels the dispatch enters with it. @type {Map<string, number[]>} */
+                    const entries = new Map();
+                    if (window === 'entry')
+                    {
+                        const blocks = this.region.blocks;
+                        const count = blocks.length;
+                        for (let entry = 0; entry < count + this.copies.length; entry++)
+                        {
+                            const index = entry < count ? entry : this.copies[entry - count];
+                            const label = entry < count ? entry : entry + count;
+                            const key = windowAt(blocks[index].start).join();
+                            entries.set(key, [...entries.get(key) ?? [], label]);
+                        }
+                    }
+                    const windows = window === 'entry'
+                        ? [...entries.keys()].map(key=>key.split(',').map(Number))
+                        : [window === 'exact' ? [-this.stackLowOffset, this.stackHighOffset]
+                            : windowAt(stackAt)];
                     const esp32 = ()=>{
                         b.localGet(registerLocal(this, 4));
                         if (this.width.bits === 64)
@@ -2571,20 +2612,48 @@ export class RegionEmitter {
                             b.op(I64.wrap);
                         }
                     };
-                    /** esp out of `[from + span, from + span + room]`: past a bound. */
-                    const bounds = ()=>{
+                    /**
+                     * Whether `[esp - below, esp + above)` leaves the stack's bounds.
+                     * @param {number} below @param {number} above
+                     */
+                    const leaves = (below, above)=>{
                         // `limit` the room the window leaves, negative where none.
                         const limit = this.lazyLocal(ValType.i32, 'stackLimit');
                         atState(this.context, b).load('i32', { offset: layout.stackHi });
                         atState(this.context, b).load('i32', { offset: layout.stackLo })
-                            .op(I32.sub).i32const(2 * span).op(I32.sub).localTee(limit)
+                            .op(I32.sub).i32const(below + above).op(I32.sub).localTee(limit)
                             .i32const(0).op(I32.ltS);
                         esp32();
-                        b.i32const(span).op(I32.sub);
+                        b.i32const(below).op(I32.sub);
                         atState(this.context, b).load('i32', { offset: layout.stackLo })
                             .op(I32.sub).localGet(limit).op(I32.gtU).op(I32.or);
                     };
-                    if (span <= STACK_SLACK && layout.stackSafe !== undefined
+                    const bounds = ()=>{
+                        if (windows.length === 1)
+                        {
+                            leaves(windows[0][0], windows[0][1]);
+                            return;
+                        }
+                        // A switch on the label entered, each window its own case.
+                        const missed = this.lazyLocal(ValType.i32, 'stackMissed');
+                        const labels = [...entries.values()];
+                        const depthOf = new Map(labels.flatMap((list, k)=>
+                            list.map(label=>[label, k])));
+                        const top = Math.max(...depthOf.keys());
+                        b.block(EMPTY);
+                        labels.forEach(()=>b.block(EMPTY));
+                        b.localGet(Local.label).brTable(Array.from({ length: top + 1 },
+                            (_, label)=>depthOf.get(label) ?? 0), 0);
+                        windows.forEach(([below, above], k)=>{
+                            b.end();
+                            leaves(below, above);
+                            b.localSet(missed).br(windows.length - 1 - k);
+                        });
+                        b.end();
+                        b.localGet(missed);
+                    };
+                    const reach = Math.max(...windows.flat());
+                    if (reach <= STACK_SLACK && layout.stackSafe !== undefined
                         && layout.stackRoom !== undefined)
                     {
                         // Within the slack: esp in the safe range is enough, one compare; out
@@ -2872,6 +2941,7 @@ export class RegionEmitter {
         this.stackHighOffset = 0;
         /** By block start, its esp: the proof it is from and the offset from it. */
         const offsets = new Map([[this.region.entry, { from: -1, offset: 0 }]]);
+        this.stackOffsetOf = offsets;
         for (const start of this.stackProofs)
         {
             offsets.set(start, { from: start, offset: 0 });

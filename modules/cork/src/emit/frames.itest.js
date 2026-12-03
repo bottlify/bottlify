@@ -187,7 +187,7 @@ test('a program cannot tell where the table put its frames, translated or interp
  * @param {32 | 64} bits @param {number} pc @param {number} [frameFallback]
  * @param {() => number} [trap]
  */
-function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap){
+function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = pc){
     const bytes = new Uint8Array(memory.buffer);
     const view = new DataView(memory.buffer);
     const region = formRegion(a=>bytes[layout.ramBase + a], pc,
@@ -202,7 +202,7 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap){
     { env: { memory } }).exports;
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: trap ?? (()=>0) } });
-    const label = unit.labels.get(pc);
+    const label = unit.labels.get(at);
     assert.notEqual(label, undefined);
     return ()=>enterRegion(/** @type {Function} */ (compiled.exports.region),
         /** @type {number} */ (label), 10, view, layout);
@@ -334,6 +334,56 @@ for (const bits of /** @type {const} */ ([32, 64]))
         view.setUint32(mmuAt(layout) + 3 * 4, 0, true);
         view.setUint32(/** @type {number} */ (layout.stackLo), sp - 0x1000, true);
         assert.equal(enter() & 0xff, Exit.HALT);
+    });
+
+    for (const moved of [false, true])
+    {
+        test(`a thread at its stack's top keeps the stack's delta: the window it proves is the`
+            + ` region's own, ${moved ? 'after mov esp' : 'on entry'} (${bits})`, ()=>{
+            const layout = ownLayout({ ramSize: 1 << 20, bits });
+            const memory = new WebAssembly.Memory({
+                initial: pagesFor(layout, tablesSize(layout)) });
+            const view = new DataView(memory.buffer);
+            const pc = 0x10000;
+            const slot = bits / 8;
+            // A new thread's frame: esp so close under the top of a 256 KiB stack that the
+            // region's reach above it, a slot and a dword, just fits - the span both ways not.
+            const [low, high] = [0x40000, 0x80000];
+            const sp = high - slot - 4;
+            // [mov esp, edx;] push ecx; mov eax, [esp + 2 slots]; pop ebx; hlt
+            new Uint8Array(memory.buffer).set([...moved ? [0x89, 0xd4] : [],
+                0x51, 0x8b, 0x44, 0x24, 2 * slot, 0x5b, 0xf4], layout.ramBase + pc);
+            view.setUint32(layout.ramBase + sp + slot, 0x2468ace0, true);
+            view.setUint32(layout.regs + 4 * slot, moved ? low + 0x20000 : sp, true);
+            view.setUint32(layout.regs + 2 * slot, sp, true);
+            view.setUint32(layout.eip, pc, true);
+            writeStackBounds(view, layout, low, high);
+            const exit = translatedRead(memory, layout, bits, pc)();
+            assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
+            assert.equal(view.getUint32(layout.regs, true), 0x2468ace0);
+        });
+    }
+
+    test(`a thread entering a block of a region at its stack's top proves that block's window,`
+        + ` not the span both ways (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        const pc = 0x10000;
+        const slot = bits / 8;
+        // push ecx; jmp L; hlt; L: push ecx; pop ebx; mov eax, [esp + slot]; hlt - L's esp a
+        // slot under the entry's: its window a slot below it and a slot and a dword above.
+        new Uint8Array(memory.buffer).set([0x51, 0xeb, 0x01, 0xf4,
+            0x51, 0x5b, 0x8b, 0x44, 0x24, slot, 0xf4], layout.ramBase + pc);
+        const [low, high] = [0x40000, 0x80000];
+        const sp = high - slot - 4;
+        view.setUint32(layout.ramBase + sp + slot, 0x13579bdf, true);
+        view.setUint32(layout.regs + 4 * slot, sp, true);
+        view.setUint32(layout.eip, pc + 4, true);
+        writeStackBounds(view, layout, low, high);
+        const exit = translatedRead(memory, layout, bits, pc, 0, undefined, pc + 4)();
+        assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
+        assert.equal(view.getUint32(layout.regs, true), 0x13579bdf);
     });
 
     test(`fixed-address fallback reads the tagged frame and preserves its fault PC (${bits})`, ()=>{
