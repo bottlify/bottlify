@@ -244,8 +244,8 @@ table folded into the frame table (step 6.5). In order:
      the guest's space, `engineAreaFor`, goes), `wrapIntoRam` and `cpu.grow` go.
    Done so far (2026-12-03): every caller names its range (`back`, 1b830e0); the host's
    `space` mode (`cpu/internal/frames.js`, `backRange`): no frame of the space backed at the
-   start but the engine's, `back` takes the RAM's frames (its own number where free), a host
-   write backs what it writes, `pageAccess` keeps the program's word for a frame not backed;
+   start but the engine's, `back` takes the RAM's frames (its own number where free),
+   `pageAccess` keeps the program's word for a frame not backed;
    `cork-host.test.js` stores, reads and crosses a seam past the RAM on all three tiers, and
    a frame not backed faults. On the way: the translator read the code it forms by its
    address, not through the table (the translated tier failed). `createApp` takes the mode
@@ -273,6 +273,15 @@ table folded into the frame table (step 6.5). In order:
    starts, where a growing memory took what each held. Either a child's RAM is its own
    smaller figure, or the machine counts frames given rather than length, or the default
    stays growing for processes started beside another.
+   Every region known before it is used (2026-12-03, the owner: the MMU needs all of them
+   known in advance): a host write backed what it wrote, so a region nobody declared took
+   frames silently, and a stack's frames below the one its top was written into were never
+   backed (a thread 256 KiB down its stack faulted, `space.itest.js`). Now `memory.register`
+   backs a region whole (an image, a stack, the thunks, the system page, the engine's code);
+   a heap and the far space are `RegionKind.ARENA`, backed block by block by their
+   allocator; a host write into a frame not backed throws (`cork-host.test.js`), and zeroes
+   there are skipped (a frame is zero when given), so a reservation zeroed holds nothing.
+   `threads.exe` is given 10 MiB of frames (its stacks whole), under 8 MiB before.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.
@@ -288,6 +297,89 @@ free frame. An I/O completion carries the mapping's generation: one that outlive
 commit restores nothing. A host loan writing to the frame is waited for before the snapshot; an I/O
 error keeps the data resident. The unit is the 64 KiB frame; each 4 KiB page's commit, protection
 and guard state is kept and restored.
+
+Where it lives (the owner, 2026-12-03): virtual memory over one shared buffer is not Bottlify's
+alone, so its generic part goes to Cellar, once it has settled here. Built first in this tree as one
+module importing nothing from core: the frame table's format (`delta | SEAM | CHECK`, `mapFrame`,
+`markSeams`, the null frame), the RAM's frame account (`cpu/internal/frames.js`), quiescence
+(`cpu/internal/quiet.js`), the page file (64 KiB slots in OPFS laid out at the bottle's start,
+`evict`/`restore` with a generation, a frame pinned during its I/O), one eviction across everything
+Cellar holds under the machine's budget, and commit charged apart from residency. Once it passes
+the games it moves to Cellar whole, with its tests, under a generic API (a body in a given place of
+the shared buffer that goes to disk when cold and comes back into a place the caller names); cork
+keeps how code reads the table (the emitter, the interpreter, whose prebuilt bytes test `entry & 3`,
+so the entry's bits are a contract between the two), core keeps Windows (`VirtualAlloc`, protection,
+the commit limit `GlobalMemoryStatusEx` reports).
+
+## Finishing (plan, no code yet; 2026-12-03)
+
+Where it stands: the table everywhere, 32 and 64 bits, every tier; `cpu.space` (the memory the
+bottle's RAM, frames given as asked) works behind its option. The owner's rulings (2026-12-03):
+the MMU has one mode, a memory laid out in advance - every frame of the space known to be in the
+RAM, on the disk (the page file, step 8) or not given - so whatever reads or writes it, the guest
+or the host, goes through the table to the RAM or has the frame brought back from the disk when
+it is asked for. A region declared is committed, not necessarily resident. A process's size is
+set when it starts and never changes; the machine's account by length is then right, and the
+growing memory goes. The commit limit is the RAM and the page file together, both laid out when
+the bottle starts, as on Windows: a bottle of 512 MiB with a page file of 1.5 GiB lets its
+programs commit 2 GiB (`GlobalMemoryStatusEx`: 512 MiB physical, 2 GiB of page file), the RAM
+holding what is used now and the page file the rest; a frame moves between a frame of the RAM
+and a slot of the page file (64 KiB each) as it is asked for. A commit is charged against the
+limit; a frame takes the RAM only while it is resident. Open: the cost, 1.460
+instructions of the tree without the table, never timed in a browser. The target (the owner,
+2026-12-03): about 1.3 on the stand, judged by a game's frame time, which is not all memory
+accesses - a stand workload is almost nothing else.
+
+**A. The cost** (decides whether the table can stay on everywhere)
+
+1. Time, not instructions: the eight stand workloads at both widths timed on V8 (node, the
+   server, medians of 10, both trees), then in Chrome and on an iPhone. The count does not see
+   a load's latency either way; the decision is taken on time.
+2. Attribution, each part switched off alone and counted (`run-count`): the entry load, its bits'
+   test, the window test, the stack's proof at block entry. A tool under `tools/translator/`
+   with a catalog entry, not a `dbg/` script.
+3. Levers, chosen by 2 and each kept only if it pays (`negative-results.md` otherwise): a delta
+   kept in a local for an indexed access while its frame stays the same (a compare in place of a
+   load and a test); a run of frames with one delta checked once per run (`refill` over runs,
+   deferred until now); for vm, the bytecode pointer's frame held across the dispatch loop.
+   Gains *estimate*, none measured.
+4. A game's frame timed with the table and without it (the bring-up recipes, several scenes:
+   play, menu, load), 32 and 64 bits; this is what decides. If it falls markedly: to the owner,
+   with the numbers. The
+   tableless emission (`e.frames === null`) still exists, but switching it on is the growing
+   memory again, with its 512 MiB reservations counted by length.
+
+**B. The model: size at the start, space by default**
+
+1. Every region declared before it is used (`memory.register` backs it whole, a heap or the far
+   space is an `ARENA` backed block by block, a host write into a frame not backed throws).
+   Written; committed once the core integration suite matches the base file by file.
+2. Frames given back: a release or a decommit (`VirtualFree`), a stack whose thread ended, an
+   image unloaded gives its frames to the account after the other executors' slices (`afterQuiet`,
+   step 5). A fixed RAM makes a leak of frames a failure, not a size.
+3. A process's size at its start: the machine charges its whole RAM when it starts; a child the
+   machine has no room for waits `machineWaitMs` and then fails to start as Windows fails a
+   process with no commit left. `machine-memory.itest.js` rewritten for it: a library with no room
+   is one the process's own RAM has no frame left for.
+4. A large-address-aware 32-bit program's space is 4 GiB; the RAM stays the bottle's.
+5. A 64-bit process in the same model: its space the 4 GiB window and the far space through one
+   table (6.5's fold), its memory the RAM; below 4 GiB the fast memory32 layout stays.
+6. Stacks as runs of contiguous frames (B13), so the stack's proof holds across a frame's edge.
+7. `cpu.space` the default, then the growing memory removed: `engineAreaFor`, `wrapIntoRam`,
+   `cpu.grow`, `readThrough` (the system page an allocated frame, read-only to the guest), the
+   growing memory's tests rewritten for the space or removed; docs (`configuration.md`,
+   `cork.md`, the limits) in the same change.
+
+**C. What is left of the earlier steps**
+
+1. Step 5's deterministic test: a hook stops an executor inside its slice; a frame freed is not
+   given again until it has passed its next slice.
+2. The acceptance list below: `lock cmpxchg` across frames apart against another executor's plain
+   accesses; remapping an executable page drops its regions; a second view of one frame.
+3. The page file (step 8) comes after A-C: the frame is its unit, and it needs B2 and C1.
+
+Order: B1, A1 (it decides how hard A is), B2, B3, A2-A3, B4-B6, C1-C2, B7. Each step ends
+solved or a dead end, with its numbers here.
 
 ## Acceptance (the MMU is done when all hold)
 
