@@ -10,7 +10,7 @@
  * room for anything, no far space and nothing watched does.
  */
 export const memoryLayerAnswers = Object.freeze({
-    reach: ()=>Infinity,
+    back: ()=>true,
     charge: ()=>true,
     pageAccess: ()=>false,
     farSpace: ()=>null,
