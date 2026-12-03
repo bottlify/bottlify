@@ -33,7 +33,8 @@ import { replaySlice } from './testing/differential.js';
 export {
     ownLayout, executorLayout, executorBytes, sharedLayout, basesOf, pagesFor, layoutId, Tables,
     WINDOW, WIDE_WINDOWS, windowBits, FAR, farEntry, farSlot, farBase, farBytes,
-    tablesSize, blockFields, writeStackBounds, mmuAt, mapFrame, LOW_STATE, WRAP_SLACK, WRAP_WORD,
+    tablesSize, blockFields, writeStackBounds, mmuAt, mapFrame, markFrameClosed, nullFrameOf,
+    LOW_STATE, WRAP_SLACK, WRAP_WORD,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
 export { interpret, blockState } from './interp.js';

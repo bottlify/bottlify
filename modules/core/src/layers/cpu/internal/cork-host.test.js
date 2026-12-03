@@ -341,14 +341,13 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
     });
 }
 
-// Wrapped reads (`checkReads` unset) test no page until the run's first fault on a
-// closed one: a read that ran warm before it reads the null range's zeros.
-const WARM_WRAPPED = 'a read translated before the run\'s first fault tests no page';
-for (const [tier, cork, warmTodo] of /** @type {[string, any, string | undefined][]} */ ([
-    ['JavaScript', { wasmInterpreter: false }, WARM_WRAPPED],
-    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }, WARM_WRAPPED],
+// The null range's frame carries CHECK (`checkFrames`), so a read the translator leaves
+// untested faults there too, one that ran warm before it included.
+for (const [tier, cork] of /** @type {[string, any][]} */ ([
+    ['JavaScript', { wasmInterpreter: false }],
+    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
     ['translated, reads tested', { checkReads: true, wasmInterpreter: true,
-        wasmInterpreterAfter: 0 }, undefined],
+        wasmInterpreterAfter: 0 }],
 ]))
 {
     test(`a read of the null range faults with its address, on the ${tier} tier`, ()=>{
@@ -364,7 +363,7 @@ for (const [tier, cork, warmTodo] of /** @type {[string, any, string | undefined
     });
 
     test(`a warm read of the null range faults with its address, on the ${tier} tier`,
-        { todo: warmTodo }, async()=>{
+        async()=>{
             const h = host({ closedBelow: 0x10000, cork });
             // mov ebx, 0x30000; mov ecx, 3000; L: mov eax, [ebx+0x54]; dec ecx; jnz L;
             // xor ebx, ebx; jmp L -- at 0x20000: the read runs warm off a pointer, then
@@ -383,6 +382,38 @@ for (const [tier, cork, warmTodo] of /** @type {[string, any, string | undefined
             assert.equal(fault?.address, 0x54);
             assert.equal(fault?.errorCode, 0, 'as a read');
             assert.equal(fault?.eip, 0x2000a, 'at the read');
+        });
+}
+
+// An entry without CHECK means every page of its frame is readable (`roadmap/mmu.md`): a page
+// the program closed inside a frame that is mapped raises CHECK on the frame, so a read the
+// translator leaves untested still faults there, warm or not.
+for (const [tier, cork] of /** @type {[string, any][]} */ ([
+    ['JavaScript', { wasmInterpreter: false }],
+    ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
+    ['translated', {}],
+]))
+{
+    test(`a warm read of a page the program closed in a mapped frame faults, on the ${tier} tier`,
+        async()=>{
+            const h = host({ cork });
+            assert.equal(h.pageAccess(0x50000, 0x1000, false), true);
+            // mov ebx, 0x30000; mov ecx, 3000; L: mov eax, [ebx+0x54]; dec ecx; jnz L;
+            // mov ebx, 0x50000; jmp L; hlt -- warm on an open page, then the closed one.
+            load(h, 0x20000, [0xbb, 0, 0, 0x03, 0, 0xb9, 0xb8, 0x0b, 0, 0,
+                0x8b, 0x43, 0x54, 0x49, 0x75, 0xfa, 0xbb, 0, 0, 0x05, 0, 0xeb, 0xf3, 0xf4]);
+            for (let slices = 0; !h.halted() && h.fault() === null && slices < 10_000; slices++)
+            {
+                h.runSlice(1000);
+                await h.cork().translatePending();
+            }
+            const fault = h.fault();
+            assert.equal(fault?.vector, 14, 'the read faulted');
+            assert.equal(fault?.address, 0x50054);
+            assert.equal(fault?.errorCode, 0, 'as a read');
+            assert.equal(fault?.eip, 0x2000a, 'at the read');
+            assert.equal(h.pageAccess(0x50000, 0x1000, true), true);
+            assert.equal(h.readU32(0x50054), 0, 'open again, it reads');
         });
 }
 

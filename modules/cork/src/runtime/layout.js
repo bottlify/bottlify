@@ -788,16 +788,39 @@ export function closeFramesPastRam(memory, layout){
  * @param {Uint32Array | Int32Array} table  the frame table, its first entry frame 0's
  * @param {{ tables: number, mmu?: number, ramBase: number }} layout
  * @param {number} frame @param {number} physical
+ * @param {boolean} [closed]  a page of the frame is closed: CHECK, so every access to
+ *     it reads the page flags (`markFrameClosed`)
  */
-export function mapFrame(table, layout, frame, physical){
+export function mapFrame(table, layout, frame, physical, closed = false){
     const address = frame * 0x10000;
     if (frame > 0)
     {
         Atomics.or(table, frame - 1, Tables.MMU_SEAM);
     }
     const entry = physical < 0 ? nullFrameOf(layout) - address | Tables.MMU_CHECK
-        : physical - address;
+        : physical - address | (closed ? Tables.MMU_CHECK : 0);
     Atomics.store(table, frame, entry | Tables.MMU_SEAM);
+    markSeams(table, frame - 1, frame);
+}
+
+/**
+ * Raises or drops CHECK on a mapped frame as one of its pages is closed or none is: an
+ * entry without CHECK says every page of its frame is readable (`roadmap/mmu.md`), so a
+ * read the translator leaves untested still faults on a page the program closed. A frame
+ * not mapped (the null frame's) keeps its CHECK. The seams about it follow.
+ *
+ * @param {Uint32Array | Int32Array} table @param {{ tables: number, mmu?: number,
+ *     ramBase: number }} layout @param {number} frame @param {boolean} closed
+ */
+export function markFrameClosed(table, layout, frame, closed){
+    const entry = Atomics.load(table, frame);
+    const unmapped = (entry & Tables.MMU_CHECK) !== 0 && (entry & ~Tables.MMU_BITS)
+        === ((nullFrameOf(layout) - frame * 0x10000) & ~Tables.MMU_BITS);
+    if (unmapped || ((entry & Tables.MMU_CHECK) !== 0) === closed)
+    {
+        return;
+    }
+    Atomics.store(table, frame, closed ? entry | Tables.MMU_CHECK : entry & ~Tables.MMU_CHECK);
     markSeams(table, frame - 1, frame);
 }
 

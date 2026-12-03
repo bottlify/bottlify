@@ -955,7 +955,38 @@ export function createCorkHost(config){
     /** The frame table as words, for `mapFrame`. */
     const frameTable = ()=>ramWords.subarray(mmuWord, mmuWord + 0x10000);
     /** Whether a frame of the space is backed. @param {number} frame */
-    const isBacked = frame=>(Atomics.load(ramWords, mmuWord + frame) & 1) === 0;
+    const isBacked = frame=>{
+        // Not mapped is CHECK at the null frame; CHECK alone is a closed page in it.
+        const entry = Atomics.load(ramWords, mmuWord + frame);
+        return (entry & 1) === 0 || ((frame * 0x10000 + (entry & ~3)) >>> 0)
+            !== engine.nullFrameOf(layout);
+    };
+    /**
+     * Raises CHECK on the mapped frames of [from, to) with a page the program or the
+     * engine closed, and drops it where none is left (`markFrameClosed`): an entry
+     * without CHECK says every page of its frame is readable, so a read the translator
+     * leaves untested faults on a closed page too. A page held for another thread's
+     * read (`PAGE_HELD`) is no closed page: reads go on as before.
+     *
+     * @param {number} from @param {number} to
+     */
+    const checkFrames = (from, to)=>{
+        if (mmuWord < 0 || runtime.pages === undefined || to <= from)
+        {
+            return;
+        }
+        const table = frameTable();
+        for (let frame = from >>> 16; frame < Math.min(0x10000, Math.ceil(to / 0x10000)); frame++)
+        {
+            let closed = false;
+            for (let page = frame * 16; page < frame * 16 + 16 && !closed; page++)
+            {
+                const flags = runtime.pages.get(page);
+                closed = (flags & PAGE_INACCESSIBLE) !== 0 && (flags & PAGE_HELD) === 0;
+            }
+            engine.markFrameClosed(table, layout, frame, closed);
+        }
+    };
     /**
      * Runs `work` holding the process's lock word, where other executors run beside
      * this one: two backing one frame take it once.
@@ -1010,14 +1041,20 @@ export function createCorkHost(config){
             {
                 ram.fill(0, at, at + 0x10000);
             }
-            engine.mapFrame(frameTable(), layout, frame, at);
+            // Its pages' flags first, the entry last: CHECK where a page stays closed.
+            let closed = false;
             for (let page = frame * 16; page < frame * 16 + 16; page++)
             {
                 if (!keptShut(page) && !engineHolds(page * 4096))
                 {
                     runtime.pages?.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                 }
+                else
+                {
+                    closed = true;
+                }
             }
+            engine.mapFrame(frameTable(), layout, frame, at, closed);
         }
         return true;
     });
@@ -1564,10 +1601,12 @@ export function createCorkHost(config){
     if (closedBelow > 0)
     {
         runtime.pages?.markRange(0, closedBelow, PAGE_INACCESSIBLE);
+        checkFrames(0, closedBelow);
     }
     for (const range of engineRanges)
     {
         runtime.pages?.markRange(range.from, range.to - range.from, PAGE_INACCESSIBLE);
+        checkFrames(range.from, range.to);
     }
     // The pages read through past a RAM short of them, mapped where they are kept
     // (`mapFramesThrough`); a growing memory's wrap still finds them, as its RAM moves.
@@ -1616,6 +1655,7 @@ export function createCorkHost(config){
     if (held < memorySize)
     {
         runtime.pages?.markRange(held, memorySize - held, PAGE_INACCESSIBLE);
+        checkFrames(held, memorySize);
     }
     /**
      * Pages past the RAM held that the program closed itself (`pageAccess`): a
@@ -1718,6 +1758,7 @@ export function createCorkHost(config){
                 {
                     runtime.pages?.clearRange(runStart * 4096, (page - runStart) * 4096,
                         PAGE_INACCESSIBLE);
+                    checkFrames(runStart * 4096, page * 4096);
                 }
                 runStart = page + 1;
             }
@@ -3420,6 +3461,7 @@ export function createCorkHost(config){
                         }
                     }
                 }
+                checkFrames(start, end);
                 return true;
             }
             // Past the RAM a growing memory holds the pages stay closed; what the
@@ -3465,6 +3507,7 @@ export function createCorkHost(config){
                 }
                 from = Math.max(from, range.to);
             }
+            checkFrames(start, inside);
             return true;
         },
         /**
