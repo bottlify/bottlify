@@ -1313,6 +1313,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeRunCache(result.runCache)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
+    say(`  tab memory: ${result.tabMemory ? JSON.stringify(result.tabMemory) : 'not measured'}`);
     for (const line of describeBuffers(result.buffers))
     {
         say(`  ${line}`);
