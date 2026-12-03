@@ -43,7 +43,7 @@ import * as engine from './index.js';
 /** The ways between regions that say how a workload's regions are formed. */
 const KEYS = ['TRANSFER', 'RET_LEFT', 'CALL_LEFT', 'CALL_LINKED', 'CALL_FORMED', 'RET_FORMED',
     'RET_TO_CALL', 'JUMP_DISPATCH', 'APART_FULL', 'APART_NESTED', 'APART_BLOCKS',
-    'APART_UNPREDICTED'];
+    'APART_UNPREDICTED', 'APART_TRANSLATED'];
 const ITERATIONS = 4;
 /** Added to both counts of a ratio, so that 2 against 4 is no change. */
 const SMOOTHING = 64;

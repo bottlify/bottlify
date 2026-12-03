@@ -26,7 +26,11 @@ flowchart LR
    jumps to each address. An address jumped to often enough (twice in Bottlify, 50 times on cork's
    own machine) becomes a candidate for translation.
 2. **Region.** From the candidate cork gathers every block reachable by ordinary jumps (up to 128
-   blocks or 8 KiB of code) and builds in the small functions they call.
+   blocks or 8 KiB of code) and builds in the small functions they call. Code a region
+   translated before is not translated again where that costs no loop a jump between regions:
+   a small function already translated is called rather than built in, unless the call is on a
+   loop of the new region, and a loop translated before the function around it is entered
+   there rather than copied.
 3. **Translation.** Regions go to the translation thread in batches of 32 or more, each batch one
    WebAssembly module. When the queue is deep, as while a game loads, a batch takes a quarter of
    what waits, up to 256.

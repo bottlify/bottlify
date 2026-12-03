@@ -345,6 +345,21 @@ node v26.13.1 --no-wasm-lazy-compilation --no-liftoff: 837 modules, 9.6 MiB of w
 
 From `module-memory.mjs under node 26.13.1 (V8 14.6) with each set of flags, the micro benchmark's first 40 regions of each image`. The multiple is what holding a module costs over its wasm bytes: lazily compiled, nothing has run; the other two lines are every function compiled by Liftoff or TurboFan. A program pays the first for every module and between the other two for what ran. Resident memory moves by a few per cent run to run.
 
+### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
+
+[`translator/overlap.mjs`](translator/overlap.mjs): `node tools/translator/overlap.mjs <seed file from tools/run/game.mjs --export-translations>`
+
+```
+seed-mmu.bin: wasm 479.0 MB
+  layout 065b622d: 5931 regions; 106799 blocks, held by 2.51 regions each; guest code 4725537 bytes in the regions, 1876961 distinct (2.52x); 302 regions of the same bytes and top as another
+    held by most regions: 0x3f9ef3e x265, 0x3f9ef47 x265, 0x3f9ef51 x265, 0x3f9ef56 x265, 0x3f9ef5c x265, 0x3f9ef62 x265
+  layout f1398563: 4924 regions; 94314 blocks, held by 2.50 regions each; guest code 3978850 bytes in the regions, 1627951 distinct (2.44x); 114 regions of the same bytes and top as another
+  all: 10855 regions; 116179 blocks, held by 4.33 regions each; guest code 8712503 bytes in the regions, 2041685 distinct (4.27x); 3699 regions of the same bytes and top as another
+  blocks translated under more than one layout: 84934 of the first's 106799
+```
+
+From `the translations of one 220 s run of a 3D shooter's demo level (tools/run/game.mjs, three executors, the stand's configuration), cork at 164277ae7`. One layout is the process's first executor's, the other the one every other executor shares: a block under both was translated twice for the two. Within a layout, the multiple over 1 is code several regions hold - callees formed into each caller, a function formed around a loop translated before it, regions formed again at blocks a capped region left out. A seed holds every region the run stored, those it let go included; the report's `overlap` line is the live regions'.
+
 ### Which function of a system or runtime DLL is hot?
 
 [`translator/pdb-hot.mjs`](translator/pdb-hot.mjs): `node tools/translator/pdb-hot.mjs <blocks.json> <image.dll> <image.pdb> <base-hex> [top]`

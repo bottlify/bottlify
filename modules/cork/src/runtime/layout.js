@@ -183,6 +183,8 @@ export const Mechanism = Object.freeze({
     JUMP_DISPATCH: 21,
     /** to a block inside a loop only the region's copies hold: out of the function. */
     JUMP_OUT: 22,
+    /** A call out of its region to a callee another region translated (`stops`, translated-once.js). */
+    APART_TRANSLATED: 23,
 });
 
 /** The names of `Mechanism`'s counts, by index. */

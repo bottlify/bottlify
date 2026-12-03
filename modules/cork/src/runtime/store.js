@@ -19,7 +19,8 @@
  * page's going away ends leaves it all the same.
  */
 
-import { formRegion } from '../region.js';
+import { formRegion, formedWith } from '../region.js';
+import { stopsOf } from './translated-once.js';
 import { CallStack } from '../emit/region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
@@ -130,7 +131,7 @@ export function createStore(state){
         && cached.shape.hash !== one.region.hash ? `${key}/${one.region.hash}` : null);
     /**
      * What forming made of a region and what it is compiled as, for its record.
-     * @param {{ region: { entry: number, hash: string }, entryTop: number,
+     * @param {{ region: { entry: number, hash: string, stops?: number[] }, entryTop: number,
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
@@ -140,6 +141,7 @@ export function createStore(state){
     const shapeOf = one=>({ hash: one.region.hash,
         ...((precisionAt.get(one.region.entry)?.misses ?? 0) > 0 ? { moved: true } : {}),
         ...(one.targets === undefined ? {} : { targets: one.targets }),
+        ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
         ...(one.wide === true ? { wide: true } : {}),
         ...(one.narrow === true ? { narrow: true } : {}),
         ...(one.floats === true ? { floats: true } : {}),
@@ -158,20 +160,48 @@ export function createStore(state){
         return summary === null ? {} : { summary };
     };
     /**
-     * A region formed at `eip` with these callees formed in (`callTargets`).
+     * A region formed at `eip` as a record, job or shape says it was (`formedWith`).
      *
-     * @param {number} eip @param {[number, number[]][] | undefined} targets
+     * @param {number} eip @param {{ targets?: [number, number[]][], stops?: number[] }} told
      * @param {import('../region.js').FormShared} [shared]
      * @returns {import('../region.js').Region}
      */
-    const formAt = (eip, targets, shared)=>{
-        const called = targets === undefined ? {} : { callTargets: new Map(targets) };
+    const formAt = (eip, told, shared)=>{
         const formable = formableFrom(eip);
         // What forming finds shared between the regions of a call is found under their
         // own pages: a region entered on a page of stubs may form on less than the others.
         const sharing = stubPage(eip >>> 12) ? undefined : shared;
         return formRegion(read, eip, { ...formHere, translatable: formable, shared: sharing,
-            ...called });
+            ...formedWith(told) });
+    };
+    /**
+     * The blocks' spans of the region with an entry at an address and top, or null.
+     * @param {number} address @param {number} top
+     */
+    const holderAt = (address, top)=>{
+        const index = rt.entries.entryOf(address, top);
+        return index < 0 ? null : rt.recordOf.get(index)?.spans ?? null;
+    };
+    /**
+     * A region formed for the first time: stopped where other regions hold its code
+     * (`translated-once.js`), unless `translateOnce` is off.
+     *
+     * @param {number} eip @param {number} entryTop
+     * @param {import('../region.js').FormShared} [shared]
+     * @returns {import('../region.js').Region}
+     */
+    const formNew = (eip, entryTop, shared)=>{
+        const region = formAt(eip, {}, shared);
+        counts.formedBlocks += region.blocks.length;
+        counts.formedHeld += region.blocks.filter(block=>block.start !== eip
+            && holderAt(block.start, entryTop) !== null).length;
+        const stops = settings.translateOnce === false ? [] : stopsOf(region, entryTop, holderAt);
+        if (stops.length === 0)
+        {
+            return region;
+        }
+        counts.onceStops += stops.length;
+        return formAt(eip, { stops }, shared);
     };
 
     /**
@@ -204,7 +234,7 @@ export function createStore(state){
         }
         // Refused as its record stands for it: the region is formed, and translated
         // as one formed in the first place.
-        const region = formAt(stood.entry, one.targets);
+        const region = formAt(stood.entry, { targets: one.targets, stops: stood.stops });
         if (one.formedRegion === stood)
         {
             one.formedRegion = region;
@@ -247,11 +277,15 @@ export function createStore(state){
             bytesOf: (start, end)=>guestBytes(start, end)
                 ?? Uint8Array.from({ length: end - start }, (_, at)=>read(start + at)),
             formable: formableFrom(eip),
-            form: ()=>formAt(eip, record.shape.targets),
+            form: ()=>formAt(eip, record.shape),
         });
         if (region !== null)
         {
             counts.takenUnformed++;
+            if (record.shape.stops !== undefined)
+            {
+                region.stops = record.shape.stops;
+            }
         }
         return region;
     };
@@ -282,7 +316,7 @@ export function createStore(state){
         }
         if (region.hash !== shape.hash)
         {
-            region = formAt(region.entry, shape.targets);
+            region = formAt(region.entry, shape);
             if (region.hash !== shape.hash)
             {
                 counts.missChanged++;
@@ -946,6 +980,7 @@ export function createStore(state){
         besideKey,
         shapeOf,
         formAt,
+        formNew,
         accepted,
         storeHere,
         storedOwner,

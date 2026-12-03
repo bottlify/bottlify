@@ -293,6 +293,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it
+ * @property {number[]} [stops]  the code other regions held, which forming did not take in
  * @property {Map<number, number[]>} [unformed]  by indirect call, the callees forming it
  *     again did not take in (the region full): not asked of it again
  * @property {Map<number, number>} [reforms]  by indirect call, times it was formed again

@@ -100,7 +100,8 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
 
 /**
  * What forming made of a stored region, and what it was compiled as: its
- * bytes' hash, by indirect call the callees formed in (`targets`), its x87 precision and float
+ * bytes' hash, by indirect call the callees formed in (`targets`), the code other regions
+ * held that it does not take in (`stops`), its x87 precision and float
  * arithmetic, whether that precision is one its run moved the entry to
  * (`moved`), whether its entries test the x87 stack's shape (`checked`
  * not), whether each block tests its own windows (`ownWindows`: a region that kept
@@ -109,7 +110,7 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  * what publishing asks of the formed region (`summary`, `summary.js`), with
  * which a later run takes it without forming the region.
  *
- * @typedef {{ hash: string, targets?: [number, number[]][],
+ * @typedef {{ hash: string, targets?: [number, number[]][], stops?: number[],
  *     wide?: boolean, narrow?: boolean, floats?: boolean, moved?: boolean,
  *     checked?: boolean, frameFallback?: number, ownWindows?: boolean, copies?: boolean,
  *     summary?: import('./summary.js').RegionSummary }} RegionShape

@@ -307,6 +307,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside
  *     it a direct tail call. Default false.
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
+ * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
+ *     code outside its own loops (`translated-once.js`). Default true.
  * @property {boolean} [helpers]  A call to a compiler's or C runtime's function the dictionary
  *     knows by its bytes formed as what it does (`memcpy` as one `memory.copy`). Default true.
  * @property {readonly { name: string, does: string, code: ArrayLike<number> }[]} [helpersAlso]
@@ -561,6 +563,11 @@ export function engineContractProblem(engineModule, url){
  *     answered before the region was formed.
  * @property {number} [takenUnformed]  Hits taken by their records' summaries, the region not
  *     formed (`summaries`).
+ * @property {number} [onceStops]  Addresses new regions stopped at, other regions holding them.
+ * @property {{ blocks: number, held: number }} [formedHeld]  The blocks of regions formed for
+ *     the first time, and of them those another region held as an entry when it was formed.
+ * @property {{ regions: number, bytes: number, distinctBytes: number }} [overlap]  The live
+ *     regions' guest code: its bytes counted in every region holding them, and once.
  * @property {number} [sharedModules]  Store hits whose batch module a runtime sharing the store
  *     had compiled already (`sharedModuleBytes`), instantiated without compiling.
  * @property {{ held: number, bytes: number, hits: number, added: number, dropped: number }

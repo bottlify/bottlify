@@ -329,6 +329,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/overlap.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "How many times over does a run's translated code hold the same guest code, by executor's layout and over all?",
+   "command": "node tools/translator/overlap.mjs <seed file from tools/run/game.mjs --export-translations>",
+   "tests": [],
+   "sample": "seed-mmu.bin: wasm 479.0 MB\n  layout 065b622d: 5931 regions; 106799 blocks, held by 2.51 regions each; guest code 4725537 bytes in the regions, 1876961 distinct (2.52x); 302 regions of the same bytes and top as another\n    held by most regions: 0x3f9ef3e x265, 0x3f9ef47 x265, 0x3f9ef51 x265, 0x3f9ef56 x265, 0x3f9ef5c x265, 0x3f9ef62 x265\n  layout f1398563: 4924 regions; 94314 blocks, held by 2.50 regions each; guest code 3978850 bytes in the regions, 1627951 distinct (2.44x); 114 regions of the same bytes and top as another\n  all: 10855 regions; 116179 blocks, held by 4.33 regions each; guest code 8712503 bytes in the regions, 2041685 distinct (4.27x); 3699 regions of the same bytes and top as another\n  blocks translated under more than one layout: 84934 of the first's 106799",
+   "source": "the translations of one 220 s run of a 3D shooter's demo level (tools/run/game.mjs, three executors, the stand's configuration), cork at 164277ae7",
+   "read": "One layout is the process's first executor's, the other the one every other executor shares: a block under both was translated twice for the two. Within a layout, the multiple over 1 is code several regions hold - callees formed into each caller, a function formed around a loop translated before it, regions formed again at blocks a capped region left out. A seed holds every region the run stored, those it let go included; the report's `overlap` line is the live regions'.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/pdb-hot.mjs",
    "category": "translator",
    "browser": false,
