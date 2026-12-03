@@ -199,6 +199,13 @@ table folded into the frame table (step 6.5). In order:
    delta kept in a local is masked `& ~3`, the group's and the stream's window leave on SEAM where
    they cross the frame's end, the interpreters (`interp.js`, `interp-wasm.c`, rebuilt) and the
    host mask `~3`, `scrambleFrames` writes the bit, `PageFlag.SEAM` goes.
+   Measured 2026-12-03 with the stack window of the block entered (313448f), `run-count.mjs`
+   under qemu 8.2.2 on the build server, 100 warm and 20 counted iterations, one run (the
+   count repeats to the instruction), against the tree without the table: geomean 1.572
+   (step 4's close 1.672; that tree in the same run 1.734). 32/64: vm 2.33/1.86, vcall
+   1.66/1.46, fmath 1.54/1.80, str 1.53/1.54, tree 1.87/1.65, crc 1.48/1.48, sort 1.31/1.25,
+   switch 1.33/1.39. vm-32 is dearer (2.16): a store tests its page flags and then its
+   entry's bits.
 4. **Done (2026-12-03) for a memory that does not grow** (`cpu.grow: false`, the memory its
    RAM): a 32-bit process's far space runs from its RAM's end to the system page (`farSpace`,
    `mapped`; the kernel ends it where the user space ends), `mapFar` writes the frame's entry
