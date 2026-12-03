@@ -300,7 +300,7 @@ test('a bundle keeps its blocks in the run\'s cache, or in memory alone; a direc
     assert.throws(()=>resolveBlockStore(fakeOpfs().root), /pageFile: \{ root \}/);
 });
 
-test('one keeper\'s segments hold the blocks and the run\'s other bodies while buffers are watched',
+test('one memory of the run\'s cache holds the blocks and its bodies while buffers are watched',
     async()=>{
         const stop = watchBuffers('test');
         try
@@ -315,12 +315,12 @@ test('one keeper\'s segments hold the blocks and the run\'s other bodies while b
                 'none unnamed');
             assert.deepEqual(listed.filter(one=>/block cache/.test(one.purpose)), [],
                 'no keeper of the blocks\' own');
-            const segments = listed.filter(one=>/^run cache segment/.test(one.purpose));
-            assert.ok(segments.length > 0 && segments.every(one=>one.layer === 'cellar'
-                && /blocks/.test(one.purpose)), JSON.stringify(listed));
+            const memories = listed.filter(one=>/^run cache\b/.test(one.purpose));
+            assert.ok(memories.length === 1 && memories[0].layer === 'cellar'
+                && /blocks/.test(memories[0].purpose), JSON.stringify(listed));
             cache.close();
-            assert.equal(buffersListed().filter(one=>/^run cache segment/.test(one.purpose))
-                .length, 0, 'none listed by a closed run');
+            assert.equal(buffersListed().filter(one=>/^run cache\b/.test(one.purpose)).length, 0,
+                'none listed by a closed run');
         }
         finally
         {

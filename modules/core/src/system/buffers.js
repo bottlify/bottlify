@@ -372,8 +372,10 @@ export function buffersListed(){
     for (const entry of entries)
     {
         const made = entry.ref.deref();
-        // Listed by its holder already.
-        if (made !== undefined && held.has(made))
+        // Listed by its holder already: a memory its holder names by its buffer is
+        // the same memory, once.
+        if (made !== undefined && (held.has(made)
+            || made instanceof WebAssembly.Memory && held.has(made.buffer)))
         {
             continue;
         }
