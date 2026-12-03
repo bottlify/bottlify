@@ -1093,9 +1093,13 @@ test('a memory a gone process left is zeroed where its engine ran: the first exe
     const range = gone.engineRange();
     const bytes = new Uint8Array(memory.buffer);
     bytes.fill(0x5a, range.from, range.to);
+    // The frame table, which every start writes whole (`closeFramesPastRam`): an entry of
+    // a frame past the RAM may hold the mark's byte as its own.
+    const table = engine.mmuAt(gone.stateLayout());
     /** The bytes of the engine's range the gone process's mark is left on. */
-    const marked = ()=>bytes.subarray(range.from, range.to).reduce((sum, byte)=>sum
-        + (byte === 0x5a ? 1 : 0), 0);
+    const marked = ()=>bytes.subarray(range.from, range.to).reduce((sum, byte, at)=>sum
+        + (byte === 0x5a && (range.from + at < table
+            || range.from + at >= table + engine.Tables.MMU_SIZE) ? 1 : 0), 0);
     const whole = range.to - range.from;
     const next = host({ ...config, reused: { memory, guestEnd: 0,
         executors: gone.executorsTouched() } });
