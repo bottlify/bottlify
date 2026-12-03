@@ -25,14 +25,15 @@ import { createLinkMemory, openDoorbell, openLink } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
 
 /**
- * A worker, as a page's `Worker` or Node's `worker_threads` makes one.
+ * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
+ * (`executor e2`) so a profiler attached to the page tells the executors apart.
  *
- * @param {URL} url
+ * @param {URL} url @param {string} name
  */
-async function openWorker(url){
+async function openWorker(url, name){
     if (typeof globalThis.Worker === 'function')
     {
-        const worker = new globalThis.Worker(url, { type: 'module' });
+        const worker = new globalThis.Worker(url, { type: 'module', name });
         return {
             post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
                 worker.postMessage(message, transfer),
@@ -46,7 +47,7 @@ async function openWorker(url){
         };
     }
     const { Worker } = await import('node:worker_threads');
-    const worker = new Worker(url);
+    const worker = new Worker(url, { name });
     return {
         post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
             worker.postMessage(message, transfer),
@@ -192,7 +193,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     // and how it ended; a trap's value, answered with what the answer did to it.
     const linked = createLinkMemory({ capacity: LINK_BYTES, words: 2, bellA: bell.memory });
     const state = new Int32Array(new SharedArrayBuffer(STATE_BYTES));
-    const worker = await openWorker(workerUrl);
+    const worker = await openWorker(workerUrl, `executor e${index}`);
     /** @type {string | null} */
     let failed = null;
     /** Diagnostics asked for and not yet answered, by id. @type {Map<number, (value: any) => void>} */
