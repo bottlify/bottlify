@@ -2193,6 +2193,8 @@ export function createHarness(canvas, how = {}){
         const metrics = name=>layers.find((/** @type {any} */ entry)=>entry.name === name)
             ?.metrics ?? {};
         result.layers = scalars(layers);
+        // The run's account as the cpu layer reads it (`machineMemory`): by kind and holder.
+        result.machineMemory = metrics('cpu').machineMemory ?? null;
         // When the sound played a lap it had played before, host times: a
         // list longer than the table keeps, read beside the translator's stalls.
         result.staleAt = layers.find((/** @type {any} */ one)=>one.name === 'audio')

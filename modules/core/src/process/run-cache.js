@@ -259,7 +259,36 @@ export async function openRunCache(opened = {}){
     /** What owners that went left behind them, summed. */
     const tails = { owners: 0, bodies: 0, bytes: 0 };
     /** The keeper as a remote keeper's readers call it: each reserve weighed by space. */
-    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom: keeper.makeRoom };
+    /**
+     * What else of the run's memory can be let go for a take (`yieldsRoom`): the
+     * translator's kept modules, a cache like the keeper's bodies.
+     * @type {Set<(bytes: number) => boolean>}
+     */
+    const yielders = new Set();
+    /**
+     * Room in the run's account for `bytes` more: the keeper's cold bodies
+     * first, then what else yields it. One room for every take, here or across
+     * a link, so nothing the run could let go is held while a take is refused.
+     *
+     * @param {number} bytes
+     */
+    const makeRoom = bytes=>{
+        if (keeper.makeRoom(bytes))
+        {
+            return true;
+        }
+        for (const yieldRoom of yielders)
+        {
+            if (yieldRoom(bytes))
+            {
+                return true;
+            }
+        }
+        // The keeper moves no body for room it cannot make whole: with what
+        // the others let go, its bodies may make the rest.
+        return yielders.size > 0 && keeper.makeRoom(bytes);
+    };
+    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom };
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
         tails.owners++;
@@ -474,12 +503,23 @@ export async function openRunCache(opened = {}){
 
         /**
          * Room in the run's account for `bytes` more of another kind, cold
-         * bodies let go for it (`Keeper.makeRoom`): an account's `room` on
-         * this thread.
+         * bodies let go for it (`Keeper.makeRoom`), then what else yields it:
+         * an account's `room` on this thread.
          *
          * @param {number} bytes
          */
-        room: keeper.makeRoom,
+        room: makeRoom,
+
+        /**
+         * Another holder of the run's memory that lets some go for a take
+         * the keeper's bodies made no room for: `yieldRoom(bytes)`, true
+         * where `bytes` more fit once it did.
+         *
+         * @param {(bytes: number) => boolean} yieldRoom
+         */
+        yieldsRoom: yieldRoom=>{
+            yielders.add(yieldRoom);
+        },
 
         /** Why the store refused a body for room, once it has: the store is full. */
         full: ()=>full,

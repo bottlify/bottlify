@@ -912,12 +912,14 @@ async function mountOneBundle(deps){
                 throw new Error(`Block ${block.index} of this bundle decoded to `
                     + `${bytes.length} bytes, not ${length}`);
             }
-            // One the cache had no room for is fetched again by the read
-            // that wanted it.
-            cache.put(block.index, bytes);
+            // One the cache had no room for is held for the read waiting on
+            // it; one fetched ahead of any read is fetched again when wanted.
+            cache.put(block.index, bytes, waitedOn.has(block.index));
         }
     };
 
+    /** Blocks a read waits on now (`demand`). @type {Set<number>} */
+    const waitedOn = new Set();
     /** @param {number} index */
     const has = index=>cache.has(index);
     /** Blocks a request went out for that were already here. */
@@ -988,6 +990,10 @@ async function mountOneBundle(deps){
         // still for all of them at each.
         const local = spec.local === true;
         const asked = new Set(absent.map(block=>block.index));
+        for (const index of asked)
+        {
+            waitedOn.add(index);
+        }
         const borrowed = local ? [] : [...new Set(reaching.map(block=>inFlight.get(block.index)))]
             .filter(promise=>promise !== undefined);
         const own = local ? absent : reaching.filter(block=>!inFlight.has(block.index));
@@ -1028,6 +1034,10 @@ async function mountOneBundle(deps){
             for (const block of own)
             {
                 inFlight.delete(block.index);
+            }
+            for (const index of asked)
+            {
+                waitedOn.delete(index);
             }
         }
 

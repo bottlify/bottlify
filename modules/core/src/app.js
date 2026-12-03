@@ -56,7 +56,7 @@ import { createClassTable } from './layers/win32/ole32/remote.js';
 import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
-import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
+import { SHARED_MODULE_BYTES, keptModulesRoom, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
 import { openAccount } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
@@ -4150,13 +4150,21 @@ export async function createApp(options){
     const heldModuleBytes = options.cork?.config?.sharedModuleBytes ?? SHARED_MODULE_BYTES;
     const holdsModules = openedStore && !options.system && (options.concurrency ?? 1) > 1
         && heldModuleBytes > 0;
+    // The run's account was made above, whatever the caller handed.
+    const runBudget = /** @type {NonNullable<typeof options.memoryBudget>} */ (
+        options.memoryBudget);
+    // Cork's own holder, reached through the engine module as core reaches cork.
+    const keptModulesOf = openedStore && heldModuleBytes > 0
+        ? (await import(corkArtifacts(options.cork).moduleUrl)).sharedModulesOf : null;
     const translationStore = holdsModules ? withHeldModules(openedStore, heldModuleBytes, {
-        // Cork's own holder, reached through the engine module as core reaches cork.
-        holderOf: (await import(corkArtifacts(options.cork).moduleUrl)).sharedModulesOf,
-        // The run's account was made above, whatever the caller handed.
-        charge: runSharedCharge(/** @type {NonNullable<typeof options.memoryBudget>} */ (
-            options.memoryBudget)) })
+        holderOf: keptModulesOf, charge: runSharedCharge(runBudget) })
         : openedStore;
+    // The modules kept for the run's runtimes make room as the run cache's bodies do.
+    if (runCache && keptModulesOf && translationStore)
+    {
+        runCache.yieldsRoom(keptModulesRoom({ holderOf: keptModulesOf, store: translationStore,
+            cap: heldModuleBytes, budget: runBudget }));
+    }
 
     const translationPool = await openTranslationPool(options);
     /** What a machine's translator is told where the run lends it its translators. */

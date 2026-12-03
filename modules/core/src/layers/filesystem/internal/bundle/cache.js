@@ -76,6 +76,15 @@ const ORDER = 'order';
  */
 const ORDER_LIMIT = 4096;
 
+/**
+ * The bytes of blocks a read waits on that the run's cache had no room for,
+ * held for that read (`put`, `wanted`): a read's piece (8 MiB) twice over,
+ * so the blocks of one read in progress are never pushed out by its own.
+ * ponytail: outside the run's account, bounded; a read that still loses its
+ * block to others' fetches fetches it again.
+ */
+export const UNKEPT_BYTES = 16 << 20;
+
 /** A block kept for later runs; one kept in memory alone, never let go for idling. */
 const KEPT = reserveFlags({ disk: 'kept' });
 const MEMORY = reserveFlags({ disk: 'never', idle: 'stay' });
@@ -102,6 +111,22 @@ export function createBlockCache(options){
     /** @param {number} index */
     const nameOf = index=>(names[index] ??= `${prefix}${index}`);
     const orderName = `${prefix}${ORDER}`;
+    /**
+     * Blocks a read waits on that the run's cache had no room for, oldest first
+     * (`UNKEPT_BYTES`): the read is given its bytes, never a miss it cannot end.
+     * @type {Map<number, Uint8Array>}
+     */
+    const unkept = new Map();
+    let unkeptBytes = 0;
+    /** @param {number} index */
+    const forget = index=>{
+        const bytes = unkept.get(index);
+        if (bytes !== undefined)
+        {
+            unkept.delete(index);
+            unkeptBytes -= bytes.length;
+        }
+    };
 
     /**
      * The order the last run first asked for its blocks in: what a filler
@@ -137,7 +162,7 @@ export function createBlockCache(options){
         reason,
 
         /** Whether block `index` is here, in memory or on the disk. @param {number} index */
-        has: index=>blocks.look(nameOf(index)) !== null,
+        has: index=>unkept.has(index) || blocks.look(nameOf(index)) !== null,
 
         /**
          * Block `index` read in place inside `read`, brought back from the
@@ -147,15 +172,40 @@ export function createBlockCache(options){
          * @param {number} index @param {(body: Uint8Array) => T} read
          * @returns {T | undefined}
          */
-        with: (index, read)=>blocks.with(nameOf(index), read, { wait: true }),
+        with: (index, read)=>{
+            const bytes = unkept.get(index);
+            return bytes === undefined ? blocks.with(nameOf(index), read, { wait: true })
+                : read(bytes);
+        },
 
         /**
-         * A block, decoded, kept: false where there was no room for it, and the
-         * read that wanted it fetches it again.
+         * A block, decoded, kept: false where there was no room for it. One a
+         * read waits on (`wanted`) is held for it all the same, a bounded few
+         * (`UNKEPT_BYTES`); another is fetched again by the read that wants it.
          *
-         * @param {number} index @param {Uint8Array} bytes
+         * @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
          */
-        put: (index, bytes)=>blocks.put(nameOf(index), bytes, flags),
+        put(index, bytes, wanted = false){
+            forget(index);
+            if (blocks.put(nameOf(index), bytes, flags))
+            {
+                return true;
+            }
+            if (wanted && bytes.length <= UNKEPT_BYTES)
+            {
+                unkept.set(index, bytes);
+                unkeptBytes += bytes.length;
+                for (const [oldest] of unkept)
+                {
+                    if (unkeptBytes <= UNKEPT_BYTES)
+                    {
+                        break;
+                    }
+                    forget(oldest);
+                }
+            }
+            return false;
+        },
 
         /**
          * A read wanted this block. Only the first time counts, and only the
@@ -195,7 +245,7 @@ export function createBlockCache(options){
             const order = blocks.look(orderName) === null ? 0 : 1;
             // In memory, the blocks' part of the run cache's segments; the
             // rest is on the disk.
-            return { backed, resident: held.bodies - order, blocks: blockCount,
+            return { backed, resident: held.bodies - order, blocks: blockCount, unkeptBytes,
                 hotBytes: held.hotBytes, placedBytes: held.placedBytes, bytes: held.bytes,
                 ...backed && cache.full() !== null ? { full: cache.full() } : {},
                 ...backed ? {} : { reason } };
@@ -222,7 +272,7 @@ export function createBlockCache(options){
  * @property {string | null} reason  why not, where they are not
  * @property {(index: number) => boolean} has
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
- * @property {(index: number, bytes: Uint8Array) => boolean} put
+ * @property {(index: number, bytes: Uint8Array, wanted?: boolean) => boolean} put
  * @property {(index: number) => void} demanded
  * @property {() => number[]} order
  * @property {() => Promise<void>} persist

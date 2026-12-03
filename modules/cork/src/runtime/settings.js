@@ -123,7 +123,8 @@ export const SETTINGS = {
         doc: 'What the modules kept for the runtimes sharing a store (`sharedModuleBytes`) are'
             + ' taken from, by the first runtime of the thread to keep one: `{ take(bytes),'
             + ' give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime'
-            + ' running it; one it has no room for is not kept.' },
+            + ' running it; one it has no room for lets the kept used longest ago go until it'
+            + ' fits, and is not kept where none is left.' },
     // The engine keeps a module's compiled code until a full collection finds
     // it unreachable, which a thread with a small heap may not run for minutes.
     letGo: { kind: 'host', value: /** @type {((bytes: number) => void) | null} */ (null),
