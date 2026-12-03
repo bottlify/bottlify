@@ -84,6 +84,16 @@ Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
   (0x80358010) is no immediate on arm64 and is rebuilt at every access. Spills doubled
   (`ldr [sp]` 181 to 392, `str` 109 to 224). Wasm bytes mislead here: the rare paths moved into a
   shared helper cut 5.8% of wasm and raised machine code (272 to 368 on a load and a store).
+- **Where the machine code goes** (2026-12-03, `cork-asm.mjs --bin <image> --at 0x401000 --hash`,
+  arm64 V8, each part switched off in turn, not for use): tree-x87 1 097 before the MMU work,
+  2 071 on mmu; vm-x87 2 039 and 4 173. Untested stack windows lost where esp is not proven
+  (`stackRebased` clears `looseStacks`, fef9b6744): tree 586, vm 0 - and only 252 of the
+  digest's 9 258 regions are rebased, so a stand artefact more than the game's cost. The reads'
+  exits (CHECK, SEAM): tree 235, vm 865. The windows' frame test: tree 65, vm 445. What is left
+  (vm 835) is each access's lookup and the registers it holds. No one part is the doubling.
+- **The table's address held in an imported global** (2026-12-03, same stand): the fast path
+  went from 8 instructions to 5 (`lsr, add lsl #2, ldr, tst, b.ne`), the totals did not move
+  (tree 2 097 to 2 088, vm 4 173 to 4 184): the register it takes costs what it saves.
 
 ## The contract
 
