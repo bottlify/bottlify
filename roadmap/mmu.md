@@ -204,8 +204,10 @@ table folded into the frame table (step 6.5). In order:
    count repeats to the instruction), against the tree without the table: geomean 1.572
    (step 4's close 1.672; that tree in the same run 1.734). 32/64: vm 2.33/1.86, vcall
    1.66/1.46, fmath 1.54/1.80, str 1.53/1.54, tree 1.87/1.65, crc 1.48/1.48, sort 1.31/1.25,
-   switch 1.33/1.39. vm-32 is dearer (2.16): a store tests its page flags and then its
-   entry's bits.
+   switch 1.33/1.39. A window's check (a group's, a stream's) then tests the entry's two
+   bits in one branch and looks at CHECK and SEAM only past it: geomean 1.460, every workload
+   cheaper (32/64: vm 2.05/1.68, vcall 1.55/1.41, fmath 1.42/1.50, str 1.39/1.43, tree
+   1.66/1.53, crc 1.42/1.43, sort 1.28/1.23, switch 1.24/1.32).
 4. **Done (2026-12-03) for a memory that does not grow** (`cpu.grow: false`, the memory its
    RAM): a 32-bit process's far space runs from its RAM's end to the system page (`farSpace`,
    `mapped`; the kernel ends it where the user space ends), `mapFar` writes the frame's entry
