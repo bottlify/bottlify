@@ -59,6 +59,16 @@ test('a definition of the name, a comment, a string and an import are not a site
     assert.deepEqual(sites(code), {});
 });
 
+test('an arena is a site; a maker handed a memory places its words in it and is none', ()=>{
+    const code = [
+        'const memory = createArena({ most: 65536 });',
+        'const a = createAccountMemory({ limit: 1, kinds: { x: 1 }, memory });',
+        'const b = createAccountMemory({ memory: other, limit: 1, kinds: { y: 1 } });',
+        'const c = createAccountMemory({ limit: 1, kinds: { z: 1 } });',
+    ].join('\n');
+    assert.deepEqual(sites(code), { 'createArena()': 1, 'createAccountMemory()': 1 });
+});
+
 test('a new site fails, a baselined one passes, a grown count fails, a smaller one is stale', ()=>{
     const baseline = { 'a.js': { 'new SharedArrayBuffer': { count: 2, reason: 'a signal' } } };
     assert.deepEqual(compare({ 'a.js': { 'new SharedArrayBuffer': 2 } }, baseline, {}),

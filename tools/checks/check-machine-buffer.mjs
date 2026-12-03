@@ -15,8 +15,9 @@
  * - a call of `ownedBuffer` / `ownedMemory` (system/buffers.js, the named way
  *   to make either) and of Cellar's makers: `sharedBuffer`, `growableShared`,
  *   `createRingMemory`, `createLinkMemory`, `createJournalMemory`,
- *   `createTableMemory`, `createDoorbell`, `createAccountMemory`, `openKeeper`
- *   (an import `as` another name is followed);
+ *   `createTableMemory`, `createDoorbell`, `createAccountMemory`, `openKeeper`,
+ *   `createArena` (an import `as` another name is followed); a maker handed a
+ *   `memory` places its words in it and makes none;
  * - `new ArrayBuffer(n)` whose size is not a constant up to 1 MiB, and that is
  *   not the body of a `new DataView(...)` (a struct or a scratch word built for
  *   one call). A typed array of a dynamic length cannot be told from a view by
@@ -51,7 +52,7 @@ const MIB = 1 << 20;
 /** Cellar's makers of shared memory, by the name a call has. */
 const MAKERS = ['sharedBuffer', 'growableShared', 'createRingMemory', 'createLinkMemory',
     'createJournalMemory', 'createTableMemory', 'createDoorbell', 'createAccountMemory',
-    'openKeeper', 'ownedBuffer', 'ownedMemory'];
+    'openKeeper', 'ownedBuffer', 'ownedMemory', 'createArena'];
 
 /**
  * What is allowed for good, by file (from the repository root) and key: a
@@ -196,9 +197,14 @@ export function sites(text){
         }
         // An import or a re-export has no call, so a call is a use.
         const calls = new RegExp(`(?<![\\w$.])${name}\\s*\\(`, 'g');
-        for (let at = 0; at < countOf(code, calls); at++)
+        for (const call of code.matchAll(calls))
         {
-            add(`${maker}()`);
+            const open = /** @type {number} */ (call.index) + call[0].length - 1;
+            // Handed a memory to place its words in, it makes none.
+            if (!/(?<![\w$.])memory\s*[:,}]/.test(argumentsAt(code, open).text))
+            {
+                add(`${maker}()`);
+            }
         }
     }
     return found;

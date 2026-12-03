@@ -42,9 +42,9 @@
    }
   },
   "modules/core/src/layers/cache/account.js": {
-   "createAccountMemory()": {
+   "createArena()": {
     "count": 1,
-    "reason": "the run account's words (limit and kinds); the account is what the arena is charged to: task 4"
+    "reason": "the run's two accounts' words (machine and tab), one wasm page for both; until the kernel's pool (one-machine-buffer.md, 5)"
    }
   },
   "modules/core/src/layers/cpu/internal/cork-host.js": {

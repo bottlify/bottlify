@@ -10,7 +10,7 @@
  * tab's, what the shell holds outside it (`roadmap/decisions.md` A243).
  */
 
-import { createAccountMemory, openAccount } from '@bottlify/cellar';
+import { createAccountMemory, createArena, openAccount } from '@bottlify/cellar';
 
 const MIB = 1024 * 1024;
 
@@ -22,6 +22,9 @@ const MIB = 1024 * 1024;
  * keeper, one budget, the blocks' bodies among the others'.
  */
 export const RUN_CACHE_BYTES = 224 * MIB;
+
+/** The memory both accounts' words lie in: one wasm page holds them with room. */
+const ACCOUNTS_BYTES = 65536;
 
 /**
  * @typedef {{ machine: import('@bottlify/cellar').AccountMemory,
@@ -44,11 +47,14 @@ export function createRunAccount(sizes = {}){
     const { machineMemory, tabMemory, cacheBytes = RUN_CACHE_BYTES } = sizes;
     /** @param {number | undefined} bytes */
     const limitOf = bytes=>(bytes !== undefined && bytes > 0 ? bytes : Infinity);
+    // Both accounts' words in one memory of a wasm page: one place outside the
+    // machine's RAM, until the kernel's pool holds them (one-machine-buffer.md, 5).
+    const memory = createArena({ most: ACCOUNTS_BYTES });
     return {
         machine: createAccountMemory({ limit: limitOf(machineMemory),
-            kinds: { cache: cacheBytes, guest: Infinity, keeper: Infinity } }),
+            kinds: { cache: cacheBytes, guest: Infinity, keeper: Infinity }, memory }),
         tab: createAccountMemory({ limit: limitOf(tabMemory),
-            kinds: { engine: Infinity, translation: Infinity } }),
+            kinds: { engine: Infinity, translation: Infinity }, memory }),
     };
 }
 
