@@ -65,8 +65,14 @@ Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
 - **Host calls cross workers** (2026-12-03): the main thread runs on executor e2, every
   glDrawElements (~30 000 a second, ~1 100 a frame) crosses to the process, e2 waits ~35% of
   its time; 25-32 fps in the level, headless launcher.
-- **Fewer instructions translated on mmu** (2026-12-03, a register load/store loop on cork-host):
-  0.907 of the work translated against 0.993 before the MMU work - being looked into.
+- ~~**Fewer instructions translated on mmu**~~ (2026-12-03): wrong - the loop's pointer wrapped to
+  0 and the read of the null page faulted on mmu (as it should, CHECK on a closed page) while it
+  read zeros before.
+- **The fast path's code is small** (2026-12-03, cork-host, a 17-instruction loop of 8 loads and
+  stores through registers, 200 000 rounds): 2 047 bytes of wasm on mmu against 1 813 before the
+  MMU work (+13%), both 0.999 translated. The doubling an instruction in Doom 3 comes from other
+  accesses (stack, fixed addresses, seams, slow paths) or from the two exports' regions differing;
+  being looked into.
 
 ## The contract
 
