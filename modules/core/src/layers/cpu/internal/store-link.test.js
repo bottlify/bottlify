@@ -201,7 +201,7 @@ test('a take the run cache\'s bodies made no room for lets the run\'s kept modul
     // account, and the game's heap blocks of 30 MB were refused.
     const { openRunCache } = await import('../../../process/run-cache.js');
     const store = await opened();
-    const account = createRunAccount({ machineMemory: 128 << 20 });
+    const account = createRunAccount({ machineMemory: 64 << 20 });
     const run = await openRunCache({ account });
     try
     {
@@ -211,15 +211,14 @@ test('a take the run cache\'s bodies made no room for lets the run\'s kept modul
             budget: account }));
         const module = ()=>new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0,
             0, 0]));
-        // Each 1 MiB of wasm weighs 14 MiB of the account: four fill most of their share.
+        // Each 1 MiB of wasm weighs 14 MiB of the account: four fill most of it.
         for (const key of ['a', 'b', 'c', 'd'])
         {
             kept.hold?.(key, module(), 1 << 20);
         }
         const figures = ()=>openAccount(account).figures();
-        assert.ok(figures().kinds.translation.bytes >= 56 << 20, 'their share held');
+        assert.ok(figures().kinds.translation.bytes >= 56 << 20, 'the machine held by them');
         const guest = openAccount(account, { room: run.room });
-        assert.equal(guest.take(60 << 20, 'guest'), true);
         assert.equal(guest.take(20 << 20, 'guest'), true, 'the guest given its memory');
         const holder = sharedModulesOf(kept, 64 << 20, charge);
         assert.equal(holder?.get('a'), undefined, 'the oldest let go for it');

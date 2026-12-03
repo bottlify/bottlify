@@ -2863,19 +2863,10 @@ parameters as dwords. A handler still takes dwords; handing it one value per par
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.*
 
-**A294. The translator's modules hold half the machine's memory at most.** The run's account
-gives its `translation` kind a ceiling (`translationShare` in `cache/account.js`): half of
-`machineMemory`, none without one. Its modules are a cache that fills whatever it is given: a
-runtime lets its coldest go only when a take of its own is refused, and the guest's heap and the
-run's cache, on other threads, cannot make it give room. Measured on the node stand, Doom 3's demo,
-`--worker --graphics-worker --machine-memory 2048 --store local --prefetch`, a fresh profile then the
-same again, 150 s each: translation grew from 631 MB to 1.29 GB between 40 and 60 s of the level's
-load, the cache was squeezed from 222 MB to 30 MB, and 2 872 to 10 684 takes were refused (the
-second run's `HeapAlloc` of 2 MiB among them). Beside half, the engine (484 MB), the guest (256 MB)
-and the cache (224 MB) fit. A module past the share is taken past it as one past the limit is
-(`overdraw`, said). The share is the owner's to move; a measured working set larger than half of a
-machine is the signal to. **Temporary** (the owner, 2026-12-03): a bridge while the shell keeps
-heaps of its own for work that belongs in the guest's memory; it may be raised meanwhile. It goes
-with the page file (`roadmap/mmu.md`, step 8) and the heaps moved into the one memory: a commit
-limit past the RAM sends what is cold to the disk instead of refusing it, so no kind needs a
-share of its own. *2026-12-03.*
+**A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
+the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
+demo from starving its guest under a 2 GiB machine (no refused `HeapAlloc`), but its hot code did
+not fit: modules were let go and translated again (about 10 a second in the launcher, translation
+at its 1 GB ceiling) and the game ran at 0-1 fps in its level. Withdrawn by the owner,
+2026-12-03, until the page file (`roadmap/mmu.md`, step 8) and the shell's heaps moved into the one
+memory make a share unnecessary. *2026-12-03.*
