@@ -242,6 +242,8 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  *           that answers ExceptionContinueSearch. Without it the frame names
  *           no handler and every walk passes over it.
  * @property {() => any} [currentThread]
+ * @property {(esp: number) => void} [stackOverflowed]  The running thread's stack overflowed
+ *           at `esp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {import('./fpu-context.js').FloatState | null} [float]  The processor's
  *           images of a thread's x87 and SSE state, which a context carries.
  * @property {{ touch: (address: number) => boolean,
@@ -754,6 +756,14 @@ export function createSeh(host){
         const registers = given ?? host.registers();
         const flags = registers.eflags;
         const at = carve(registers);
+        // No memory under the stack pointer for the record and the context: the thread
+        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
+        // ends a process whose exception has no stack left.
+        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1))
+        {
+            host.stackOverflowed?.(registers.esp >>> 0);
+            return { handled: false };
+        }
         writeRecord(at.record, {
             code: what.code >>> 0,
             flags: what.flags ?? 0,

@@ -337,6 +337,9 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
  *     Sends the thread on at a whole 64-bit context, abandoning the calls below.
  * @property {() => any} currentThread
+ * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
+ * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
+ *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {() => number} [controlWord]  The x87's control word, which a setjmp keeps.
  * @property {(word: number) => void} [setControlWord]  And a longjmp puts back.
  * @property {(thread: any, stack: number) => { rip: number, rsp: number } | null}
@@ -987,6 +990,16 @@ export function createSeh64(host){
                 LONG_NAMES.map((name, index)=>`${name}=${
                     faultContext.gpr[index].toString(16)}`).join(' ')} stack=${
                 stackWords(stackOf(faultContext))}` : ''}`);
+        // No memory under the stack pointer for the record and the context: the thread
+        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
+        // ends a process whose exception has no stack left.
+        const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
+        if (host.isMapped !== undefined && (!host.isMapped(scratch.record)
+            || !host.isMapped(scratch.pointers + 0xf)))
+        {
+            host.stackOverflowed?.(stackOf(faultContext));
+            return { handled: false };
+        }
         const thread = host.currentThread();
         const pass = passFor(record, faultContext, thread);
         // A dispatcher context below this raise belongs to a walk a handler

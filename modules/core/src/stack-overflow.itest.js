@@ -45,19 +45,29 @@ const program = ()=>buildExe({
 // the space, has the engine's first pages and address 0 a megabyte or two below
 // it, which a turn of a million pushes passes; that walk ends in a fault of the
 // engine's memory, not a hang, and is cork's to stop (an esp floor at back edges).
-test('a thread pushing past its stack stops the process on the overflow',
-    { timeout: 300_000 }, async()=>{
-        const app = await createApp({ executable: program(), imagePath: 'C:\\App\\push.exe' });
-        try
-        {
-            await assert.rejects(app.run({ maxTurns: 100_000 }), (/** @type {any} */ error)=>{
-                assert.equal(error.reason, 'guest-fault', String(error.message));
-                assert.match(String(error.message), /past the bottom of its stack/);
-                return true;
-            });
-        }
-        finally
-        {
-            await app.dispose();
-        }
-    });
+for (const [name, cpu] of /** @type {[string, Record<string, unknown>][]} */ ([
+    ['', {}],
+    // No frame under the stack: the push faults there, and the exception has no stack
+    // left to be dispatched on.
+    [', in a space larger than its RAM', { space: true }],
+]))
+{
+    test(`a thread pushing past its stack stops the process on the overflow${name}`,
+        { timeout: 300_000 }, async()=>{
+            const app = await createApp({ cpu, executable: program(),
+                imagePath: 'C:\\App\\push.exe' });
+            try
+            {
+                await assert.rejects(app.run({ maxTurns: 100_000 }),
+                    (/** @type {any} */ error)=>{
+                        assert.equal(error.reason, 'guest-fault', String(error.message));
+                        assert.match(String(error.message), /past the bottom of its stack/);
+                        return true;
+                    });
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        });
+}

@@ -701,6 +701,16 @@ export function createKernelModule(){
                 },
                 currentThread: ()=>live() ? state.scheduler.current() : null,
                 /**
+                 * The running thread's stack overflowed, an exception having no stack
+                 * left to be dispatched on: the process stops on it.
+                 */
+                stackOverflowed: (/** @type {number} */ esp)=>{
+                    if (live())
+                    {
+                        state.scheduler.stackOverflowed(esp);
+                    }
+                },
+                /**
                  * Runs `fn` between turns with no thread on the CPU (the
                  * scheduler's `outside`).
                  *

@@ -677,14 +677,27 @@ export function createScheduler(options){
                 + ` 0x${(thread.stackLimit >>> 0).toString(16)}`
                 + `..0x${(thread.stackTop >>> 0).toString(16)}`);
         }
-        if (esp < thread.stackLimit && pastItsStack(esp) && !overflowed.has(thread))
+        if (esp < thread.stackLimit && pastItsStack(esp))
         {
-            overflowed.add(thread);
-            cpu.raiseFault({ name: 'stack overflow', eip: cpu.eip(),
-                detail: `${thread.name}'s stack pointer 0x${esp.toString(16)} is past the`
-                    + ` bottom of its stack (0x${(thread.stackLimit >>> 0).toString(16)}),`
-                    + ' where no stack of its own lies' });
+            tellOverflow(thread, esp);
         }
+    };
+    /**
+     * Stops the process on a thread's stack overflow, once: its stack pointer past
+     * the bottom of its stack, where no stack of its own lies.
+     *
+     * @param {any} thread @param {number} esp
+     */
+    const tellOverflow = (thread, esp)=>{
+        if (overflowed.has(thread))
+        {
+            return;
+        }
+        overflowed.add(thread);
+        cpu.raiseFault({ name: 'stack overflow', eip: cpu.eip(),
+            detail: `${thread.name}'s stack pointer 0x${esp.toString(16)} is past the`
+                + ` bottom of its stack (0x${(thread.stackLimit >>> 0).toString(16)}),`
+                + ' where no stack of its own lies' });
     };
 
     /**
@@ -2601,6 +2614,18 @@ export function createScheduler(options){
 
         /** @returns {any} the thread on the CPU, or null */
         current: ()=>current,
+        /**
+         * The running thread's stack overflowed at `esp`: an exception has no stack
+         * left to be dispatched on. The process stops on it, once.
+         *
+         * @param {number} esp
+         */
+        stackOverflowed: esp=>{
+            if (current !== null)
+            {
+                tellOverflow(current, esp);
+            }
+        },
 
         /**
          * Runs `fn` between turns with no thread on the CPU: the one there is

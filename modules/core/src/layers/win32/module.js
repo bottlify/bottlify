@@ -2639,6 +2639,8 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: ()=>kernel.currentThread(),
+                // A thread past the bottom of its stack has none to dispatch on.
+                stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
                 // Read when a fault asks: kernel32's table is built after this.
                 guardPages: {
                     touch: address=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
@@ -2706,6 +2708,8 @@ export function createWin32Module(){
                     continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
                         long: where.long }, { below: where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
+                    isMapped,
+                    stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
                     controlWord: config?.fpu?.controlWord,
                     setControlWord: config?.fpu?.setControlWord,
                     // The stub addresses of this engine's own C language
