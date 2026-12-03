@@ -10,6 +10,34 @@ than they touch (an engine reserves 512 MB chunks and writes a little of each), 
 give a page back to the system, and a phone will not reserve 4 GiB. So a guest address is virtual
 and a table maps it into the RAM.
 
+## Glossary
+
+- **Space** - the program's addresses (2 GiB, 4 GiB large-address-aware, more at 64 bits).
+  **RAM** - the bottle's memory, one wasm memory; smaller than the space.
+- **Frame** - 64 KiB of the space. **Frame table** - one dword a frame, at `mmuAt(layout)`.
+  **Entry** - that dword: **delta** (where the frame lies in the RAM, less its address) and two
+  bits. **CHECK** (bit 0): look closer - not mapped, on disk, or a page in it closed.
+  **SEAM** (bit 1): the next frame does not follow this one in the RAM.
+- **Null frame** - the frame an unmapped entry points at; read as zero, never written.
+- **Backed** - a frame of the space given a frame of the RAM (`back`, `backRange`).
+- **Page** - 4 KiB; its flags (closed, held, code) are virtual and live apart from the table.
+  **Held page** - closed to the guest's writes while another thread reads it in place (a lend).
+- **Region** - a run of guest code translated as one wasm function; **module** - the wasm module
+  holding one or more regions. **Overlap** - one guest block translated into several regions.
+- **Fast path / slow path** - an access whose entry has no bits goes straight to the RAM; one
+  with a bit goes through the page flags, the seam or a fault.
+- **Executor** - a worker that runs guest threads (e0 the process's own, e1.. others);
+  **slice** - one turn of a thread on it; **placement** - which executor a thread is on.
+  **Crossing / trap** - a host call from translated code; from an executor it waits for the
+  process to answer.
+- **Machine account** - the guest's memory (the bottle: guest, cache, keeper), bounded by
+  `machineMemory`. **Tab account** - the engine and translation, bounded by `tabMemory`.
+  **Weight** - what a byte of a translated module is counted as in the tab account (x14).
+- **Space mode** (`cpu.space`) - the memory is the RAM from the start, frames given as asked.
+  **Growing memory** - the older mode: the memory grows to the highest address given.
+- **Quiet / epoch** - a frame given back only after every other executor left its slice.
+- **Commit limit** - the RAM and the page file together (step 8).
+
 ## The contract
 
 - **Table.** One dword per 64 KiB frame of the 4 GiB space (65 536 entries, 256 KiB, in guest
