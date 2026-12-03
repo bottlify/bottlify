@@ -24,6 +24,10 @@
  * `direct` line are their own frames: no table, the memory holds them where
  * they are. What a 64-bit program needs past what 4 GiB holds is placed there,
  * found, committed, protected and queried by the same code.
+ *
+ * So is a 32-bit process's space past its RAM (`mapped`): the frame table sends
+ * each chunk to its frame, and the page flags are the space's own pages', the
+ * frame's staying closed while the chunk has it.
  */
 
 /** Allocation states and types, as MEMORY_BASIC_INFORMATION has them. */
@@ -48,7 +52,7 @@ const FAR_FRAME = 'far frame';
 
 /**
  * @param {{ space: { base: number, top: number, chunk: number, direct?: number,
- *         table?: number },
+ *         table?: number, mapped?: boolean },
  *     allocator: { allocate: (bytes: number, options?: { alignment?: number, owner?: any })
  *         => number, free: (address: number) => void },
  *     mapFar: (address: number, frame: number) => void,
@@ -59,7 +63,7 @@ const FAR_FRAME = 'far frame';
  *     fill: (address: number, value: number, length: number) => void,
  *     pageAccess?: (address: number, length: number, open: boolean) => boolean }} host
  *     `table`: where the table's chunks begin past a wide window, its last 64 KiB from
- *     `direct` on no one's;
+ *     `direct` on no one's; `mapped`: the space's pages carry their own flags;
  *     `room` grows the guest's memory to hold a frame's end and charges it, false where
  *     the machine has no room; `charge` takes a chunk of its own frame (below `direct`)
  *     from the machine's memory, false where it has no room; `inTheWay` is the end of
@@ -159,7 +163,7 @@ export function createFarSpace(host){
                 continue;
             }
             const protection = reservation.pages[(page - reservation.base) / PAGE];
-            host.pageAccess(frame + (page - reservation.base) % chunk, PAGE,
+            host.pageAccess(space.mapped ? page : frame + (page - reservation.base) % chunk, PAGE,
                 protection !== 0 && (protection & 0xff) !== PAGE_NOACCESS
                     && (protection & PAGE_GUARD) === 0);
         }

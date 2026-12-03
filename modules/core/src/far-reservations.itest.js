@@ -5,13 +5,14 @@
  */
 
 /**
- * Reservations past 4 GiB (`cpu.far`), through `createApp`: a 64-bit program
- * reserves sixteen times 512 MiB less a page, as a 64-bit Unity player does,
+ * Reservations past the RAM, through `createApp`: a 64-bit program reserves
+ * sixteen times 512 MiB less a page past 4 GiB (`cpu.far`), a 32-bit one three
+ * past its 256 MiB RAM (through its frame table), as a Unity player does,
  * commits a megabyte of each, writes and reads it, copies from one into the
- * next, touches what it did not commit and queries it (`test/fixtures/src/far64.c`
+ * next, touches what it did not commit and queries it (`test/fixtures/src/far.c`
  * says each check). Without far reservations the 4 GiB layout holds seven of
  * them; with them every check passes - translated, interpreted, and on three
- * executors - while the memory stays within the window.
+ * executors - while the memory stays within the window or the RAM.
  */
 
 import { test } from 'node:test';
@@ -21,17 +22,20 @@ import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 
 const GiB = 2 ** 30;
+const MiB = 2 ** 20;
 
 /**
  * @param {Record<string, unknown>} options  createApp's, past the program
+ * @param {'far64' | 'far32'} [name]
  * @returns {Promise<{ code: number, lines: string[], guest: any }>}
  */
-async function run(options){
+async function run(options, name = 'far64'){
     allowMemory64();
     const app = await createApp({
-        executable: new Uint8Array(await readFile(new URL('../test/fixtures/far64.exe',
+        executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
             import.meta.url))),
-        commandLine: '"C:\\far64.exe"', memorySize: 4 * GiB, ...options });
+        commandLine: `"C:\\${name}.exe"`, memorySize: name === 'far64' ? 4 * GiB : 256 * MiB,
+        ...options });
     try
     {
         /** @type {string[]} */
@@ -76,5 +80,31 @@ for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */
         // The frames come out of the window: its memory holds no more than it did.
         assert.ok(guest.held <= (options.memorySize === undefined ? 4 * GiB : 8 * GiB),
             `${guest.held} bytes held`);
+    });
+}
+
+// A growing memory commits a page where it lies: past the budget of 256 MiB it cannot.
+test('a 32-bit process whose memory grows commits nothing past its 256 MiB budget',
+    { timeout: 300000 }, async()=>{
+        const { code, lines } = await run({}, 'far32');
+        assert.ok(failed(lines).includes('FAIL every commit inside its reservation'),
+            lines.join('\n'));
+        assert.notEqual(code, 0);
+    });
+
+for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */ ([
+    ['translated', { cpu: { grow: false } }],
+    ['interpreted', { cpu: { grow: false }, cork: { config: { translate: false } } }],
+    ['on three executors', { cpu: { grow: false, cores: 3 } }],
+]))
+{
+    test(`a 32-bit process whose memory is its 256 MiB RAM reserves three times 512 MiB past it`
+        + ` and uses what it commits there, its frames apart, ${name}`, { timeout: 300000 },
+    async()=>{
+        const { code, lines, guest } = await run(options, 'far32');
+        assert.deepEqual(failed(lines), [], lines.join('\n'));
+        assert.ok(lines.includes('reserved 3'), lines.join('\n'));
+        assert.equal(code, 0);
+        assert.ok(guest.held <= 256 * MiB, `${guest.held} bytes held`);
     });
 }

@@ -720,7 +720,7 @@ export function mapFramesThrough(memory, layout, from, to){
  * it in the RAM: its delta differs, or it is not mapped (`Tables.MMU_SEAM`). Who
  * writes an entry marks the seams about it, in the entry itself.
  *
- * @param {Uint32Array} table @param {number} first @param {number} last
+ * @param {Uint32Array | Int32Array} table @param {number} first @param {number} last
  */
 export function markSeams(table, first, last){
     for (let frame = Math.max(0, first); frame <= Math.min(last, table.length - 2); frame++)
@@ -774,6 +774,28 @@ export function closeFramesPastRam(memory, layout){
     {
         flags[page] |= INACCESSIBLE_PAGE;
     }
+}
+
+/**
+ * Maps the guest's frame `frame` to the RAM's at `physical` (a frame's place, as
+ * `nullFrameOf` gives one), or to the null frame with CHECK (-1), and marks the
+ * seams about it. The frame before it and the entry itself carry SEAM while it
+ * changes, so no access runs across a frame's end into a place not yet its.
+ *
+ * @param {Uint32Array | Int32Array} table  the frame table, its first entry frame 0's
+ * @param {{ tables: number, mmu?: number, ramBase: number }} layout
+ * @param {number} frame @param {number} physical
+ */
+export function mapFrame(table, layout, frame, physical){
+    const address = frame * 0x10000;
+    if (frame > 0)
+    {
+        Atomics.or(table, frame - 1, Tables.MMU_SEAM);
+    }
+    const entry = physical < 0 ? nullFrameOf(layout) - address | Tables.MMU_CHECK
+        : physical - address;
+    Atomics.store(table, frame, entry | Tables.MMU_SEAM);
+    markSeams(table, frame - 1, frame);
 }
 
 /**

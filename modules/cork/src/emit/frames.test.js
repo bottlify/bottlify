@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
-import { Tables, mmuAt, nullFrameOf, tablesSize } from '../runtime/layout.js';
+import { Tables, mapFrame, mmuAt, nullFrameOf, tablesSize } from '../runtime/layout.js';
 
 const CODE = 0x401000;
 const STACK = 0xf00000;
@@ -114,6 +114,33 @@ test('the interpreter reaches a moved frame where it lies too', async()=>{
         assert.equal(raw(m, PHYSICAL + 0xfffc) >>> 16, 0x2211, 'its half in the moved frame');
         assert.equal(raw(m, VIRTUAL + 0x10000) & 0xffff, 0x4433,
             'the rest in the next, which the table leaves where it is');
+    }
+    finally
+    {
+        m.dispose();
+    }
+});
+
+test('mapping a frame past the RAM marks the seams about it, and taking it back closes it', ()=>{
+    const m = createMachine({ ramSize: 16 << 20 });
+    try
+    {
+        const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), Tables.MMU_SIZE / 4);
+        const [a, b] = [0x400, 0x401];
+        // Two frames past the RAM given the RAM's frames 0x21 and 0x20: apart.
+        mapFrame(table, m.layout, a, 0x210000);
+        mapFrame(table, m.layout, b, 0x200000);
+        assert.equal(table[a], (0x210000 - a * 0x10000 | Tables.MMU_SEAM) >>> 0, 'a: its next apart');
+        assert.equal(table[b], (0x200000 - b * 0x10000 | Tables.MMU_SEAM) >>> 0, 'b: next unmapped');
+        assert.equal(table[a - 1] & Tables.MMU_SEAM, Tables.MMU_SEAM, 'before a: unmapped, a seam');
+        // b given the frame that follows a's: no seam between them.
+        mapFrame(table, m.layout, b, 0x220000);
+        assert.equal(table[a], (0x210000 - a * 0x10000) >>> 0, 'a: its next follows');
+        // b taken back: the null frame with CHECK, a seam again before it.
+        mapFrame(table, m.layout, b, -1);
+        assert.equal((table[b] & ~Tables.MMU_SEAM) >>> 0,
+            (nullFrameOf(m.layout) - b * 0x10000 | Tables.MMU_CHECK) >>> 0, 'b: the null frame');
+        assert.equal(table[a] & Tables.MMU_SEAM, Tables.MMU_SEAM, 'a: its next unmapped');
     }
     finally
     {

@@ -339,13 +339,13 @@ export function createMemoryModule(){
                  */
                 holdPages: (address, length, until)=>live() && holds.hold(address, length, until),
                 /**
-                 * Where the process may reserve past 4 GiB (the cpu layer's far
-                 * chunks), and the chunk a frame stands for: each chunk there the
-                 * program commits is given a frame of the window (`mapFar`). Null
-                 * where it may not.
+                 * Where the process may reserve past its RAM (the cpu layer's far
+                 * chunks; a 32-bit process's through its frame table), and the chunk
+                 * a frame stands for: each chunk there the program commits is given
+                 * a frame of the window (`mapFar`). Null where it may not.
                  *
                  * @returns {{ base: number, top: number, chunk: number, direct?: number,
-                 *     table?: number } | null}
+                 *     table?: number, mapped?: boolean } | null}
                  */
                 farSpace: ()=>(live() ? /** @type {any} */ (cpu).farSpace() : null),
                 /**

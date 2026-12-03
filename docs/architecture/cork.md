@@ -272,6 +272,8 @@ Over a wide window the same kernel32 code hands out the window's RAM past 4 GiB,
 own frame and no table, once the space below has no room (the far space's direct part, A289);
 with `cpu.far` the table's chunks begin at the window's end (`farBase`), their frames below 4 GiB
 as in the 4 GiB layout.
+A 32-bit process whose memory is its RAM (`cpu.grow: false`) reserves past the RAM the same way,
+up to the system's shared page: its frame table sends each committed chunk to its frame (`mapFrame`).
 A region whose windows of accesses (tested once for a block) were found past 4 GiB is formed again
 with each access tested on its own; a read the translator leaves untested elsewhere tests here
 whether it lies past 4 GiB, and accesses through rsp stay untested only while the stack is in the

@@ -1291,9 +1291,10 @@ const viewPageProtection = (view, page)=>{
  *           PAGE_NOACCESS, fault on any access, as on Windows. False where the
  *           processor does not fault a read, and then every page reads.
  * @property {() => ({ base: number, top: number, chunk: number, direct?: number,
- *     table?: number } | null)} [farSpace]  Where the process may reserve past 4 GiB (the
- *           memory layer's `farSpace`), null where it may not; below `direct` (a wide
- *           window's RAM) each chunk is its own frame, from `table` on the table's.
+ *     table?: number, mapped?: boolean } | null)} [farSpace]  Where the process may
+ *           reserve past its RAM (the memory layer's `farSpace`), null where it may not;
+ *           below `direct` (a wide window's RAM) each chunk is its own frame, from
+ *           `table` on the table's; `mapped`, a 32-bit process's, through its frame table.
  * @property {(base: number, size: number, held: boolean) => void} [held]  A reservation
  *           of a wide window's RAM past 4 GiB made or released, for the memory layer's map
  *           of the process's space.
@@ -1346,7 +1347,10 @@ export function createHeapFunctions(host){
     const far = ()=>{
         if (farMade === undefined)
         {
-            const space = host.farSpace?.() ?? null;
+            const offered = host.farSpace?.() ?? null;
+            // A 32-bit process's far space ends where its user space does.
+            const space = offered?.mapped === true
+                ? { ...offered, top: Math.min(offered.top, userSpaceTop(host.arena)) } : offered;
             farMade = space === null || host.mapFar === undefined ? null
                 : createFarSpace({ space, allocator, mapFar: host.mapFar,
                     room: end=>host.reach?.(end) !== false,
@@ -2062,7 +2066,7 @@ export function createHeapFunctions(host){
      */
     const regionAnswer = at=>{
         const farSpace = far();
-        if (farSpace !== null && at >= farSpace.space.base)
+        if (farSpace !== null && at >= farSpace.space.base && at < farSpace.space.top)
         {
             return farSpace.query(at);
         }

@@ -199,11 +199,22 @@ table folded into the frame table (step 6.5). In order:
    delta kept in a local is masked `& ~3`, the group's and the stream's window leave on SEAM where
    they cross the frame's end, the interpreters (`interp.js`, `interp-wasm.c`, rebuilt) and the
    host mask `~3`, `scrambleFrames` writes the bit, `PageFlag.SEAM` goes.
-4. A 32-bit process (and a 64-bit one's low 4 GiB) is given a far space from the RAM's direct
-   part up (`farSpace`): `mapFar` writes the frame's entry - an arena frame, or the null frame
-   with CHECK when taken back - and the seams about it (step 5's publication order).
-5. `far-space.js` places reservations there and commits their chunks as it does past 4 GiB;
-   the kernel's stack runs (B13) are given contiguous frames.
+4. **Done (2026-12-03) for a memory that does not grow** (`cpu.grow: false`, the memory its
+   RAM): a 32-bit process's far space runs from its RAM's end to the system page (`farSpace`,
+   `mapped`; the kernel ends it where the user space ends), `mapFar` writes the frame's entry
+   through `mapFrame` - an arena frame, or the null frame with CHECK when taken back - SEAM
+   on the frame before it and on itself while it changes. Its pages carry their own flags.
+   `far-space.js` places a reservation of 256 MiB or more there, and one the arena has no room
+   for; `far-reservations.itest.js` reserves three of 512 MiB past a 256 MiB RAM and commits
+   64 KiB at a time from the end, so the frames lie apart and every quadword across a line
+   crosses a seam (fails with `mapFrame`'s seams left out). A 64-bit process's low 4 GiB needs
+   none: its large reservations go past 4 GiB already.
+5. **A 32-bit memory that grows** (the default) commits a page where it lies, its length the
+   highest address committed: three reservations of 512 MiB past a 256 MiB budget commit
+   nothing (`far-reservations.itest.js` says so). Next: its RAM the bottle, made whole at the
+   start, and every commit past it a frame of the arena through the table - the libraries',
+   stacks' and engine's places in the space stay where they are, their frames anywhere. Then
+   the kernel's stack runs (B13) are given contiguous frames, and `cpu.grow` goes.
 
 
 Commits take frames from the allocator, not their own address; the memory's `maximum` is the RAM.

@@ -5,9 +5,10 @@
  */
 
 /*
- * Reservations past what a 4 GiB layout holds, as a 64-bit Unity player makes
- * them: sixteen of 512 MiB less a page, PAGE_NOACCESS, 8 GiB in all, each with
- * a megabyte committed at a 256 MiB line inside it. Every committed byte is
+ * Reservations past what the RAM holds, as a Unity player makes them: of 512 MiB
+ * less a page, PAGE_NOACCESS - sixteen at 64 bits, 8 GiB in all, past a 4 GiB
+ * layout; three at 32 bits, past a 256 MiB RAM - each with a megabyte committed
+ * at a 256 MiB line inside it, 64 KiB at a time from its end down. Every committed byte is
  * written and read back, by bytes and by quadwords that cross a 64 KiB line,
  * and copied from one reservation to the next; a page reserved but not
  * committed faults when read and when written, and so does one decommitted;
@@ -19,14 +20,21 @@
 typedef unsigned long DWORD;
 typedef void *HANDLE;
 typedef unsigned long long QWORD;
+#ifdef _WIN64
+typedef unsigned long long SIZE;
+#else
+typedef unsigned long SIZE;
+#endif
 
 typedef struct
 {
     void *BaseAddress;
     void *AllocationBase;
     DWORD AllocationProtect;
+#ifdef _WIN64
     unsigned short PartitionId;
-    QWORD RegionSize;
+#endif
+    SIZE RegionSize;
     DWORD State;
     DWORD Protect;
     DWORD Type;
@@ -36,11 +44,11 @@ __declspec(dllimport) void __stdcall ExitProcess(unsigned code);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD which);
 __declspec(dllimport) int __stdcall WriteFile(HANDLE file, const void *bytes, DWORD count,
     DWORD *written, void *overlapped);
-__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, QWORD bytes, DWORD type,
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, SIZE bytes, DWORD type,
     DWORD protect);
-__declspec(dllimport) int __stdcall VirtualFree(void *address, QWORD bytes, DWORD type);
-__declspec(dllimport) QWORD __stdcall VirtualQuery(const void *address,
-    MEMORY_BASIC_INFORMATION *info, QWORD length);
+__declspec(dllimport) int __stdcall VirtualFree(void *address, SIZE bytes, DWORD type);
+__declspec(dllimport) SIZE __stdcall VirtualQuery(const void *address,
+    MEMORY_BASIC_INFORMATION *info, SIZE length);
 
 unsigned long __cdecl _exception_code(void);
 
@@ -51,10 +59,14 @@ unsigned long __cdecl _exception_code(void);
 #define PAGE_NOACCESS 1
 #define PAGE_READWRITE 4
 #define ACCESS_VIOLATION 0xC0000005ul
+#ifdef _WIN64
 #define RESERVES 16
-#define SPAN ((512ull << 20) - 4096)
-#define LINE (256ull << 20)
-#define COMMITTED (1ull << 20)
+#else
+#define RESERVES 3
+#endif
+#define SPAN ((SIZE)(512u << 20) - 4096)
+#define LINE ((SIZE)256u << 20)
+#define COMMITTED ((SIZE)1u << 20)
 
 static void say(const char *text)
 {
@@ -146,19 +158,31 @@ void mainCRTStartup(void)
             break;
         }
         made++;
+#ifdef _WIN64
         past += (QWORD)base[i] >> 32 != 0;
-        QWORD at = ((QWORD)base[i] + LINE - 1) & ~(LINE - 1);
-        if (at + COMMITTED > (QWORD)base[i] + SPAN)
+#else
+        past++;
+#endif
+        SIZE at = ((SIZE)base[i] + LINE - 1) & ~(LINE - 1);
+        if (at + COMMITTED > (SIZE)base[i] + SPAN)
         {
-            at = (QWORD)base[i];
+            at = (SIZE)base[i];
         }
-        part[i] = VirtualAlloc((void *)at, COMMITTED, MEM_COMMIT, PAGE_READWRITE);
-        committed += part[i] == (unsigned char *)at;
+        // A 64 KiB piece at a time from the last, so the frames behind them do
+        // not follow one another as the pieces do.
+        unsigned pieces = 0;
+        for (SIZE k = COMMITTED; k; k -= 0x10000)
+        {
+            pieces += VirtualAlloc((void *)(at + k - 0x10000), 0x10000, MEM_COMMIT,
+                PAGE_READWRITE) == (void *)(at + k - 0x10000);
+        }
+        part[i] = (unsigned char *)at;
+        committed += pieces == COMMITTED / 0x10000;
     }
     number("reserved", made);
     check(made == RESERVES, "every reservation made");
     check(committed == made, "every commit inside its reservation");
-    check(past > 0, "some reservation past 4 GiB");
+    check(past > 0, "some reservation past 4 GiB, or past the RAM");
     if (made != RESERVES || committed != made)
     {
         ExitProcess(failures);
@@ -169,20 +193,20 @@ void mainCRTStartup(void)
     for (unsigned i = 0; i < RESERVES; i++)
     {
         volatile unsigned char *bytes = part[i];
-        for (QWORD k = 0; k < COMMITTED; k += 61)
+        for (SIZE k = 0; k < COMMITTED; k += 61)
         {
             bytes[k] = (unsigned char)(k * 7 + i);
         }
-        for (QWORD k = 0; k < COMMITTED; k += 61)
+        for (SIZE k = 0; k < COMMITTED; k += 61)
         {
             wrong += bytes[k] != (unsigned char)(k * 7 + i);
         }
-        for (QWORD line = 0x10000; line < COMMITTED; line += 0x10000)
+        for (SIZE line = 0x10000; line < COMMITTED; line += 0x10000)
         {
             volatile QWORD *across = (volatile QWORD *)(part[i] + line - 3);
             *across = 0x0102030405060708ull * (i + 1) + line;
         }
-        for (QWORD line = 0x10000; line < COMMITTED; line += 0x10000)
+        for (SIZE line = 0x10000; line < COMMITTED; line += 0x10000)
         {
             volatile QWORD *across = (volatile QWORD *)(part[i] + line - 3);
             wrong += *across != 0x0102030405060708ull * (i + 1) + line;
@@ -196,11 +220,11 @@ void mainCRTStartup(void)
     {
         volatile QWORD *from = (volatile QWORD *)part[i];
         volatile QWORD *to = (volatile QWORD *)(part[i + 1] + COMMITTED / 2);
-        for (QWORD k = 0; k < COMMITTED / 16; k++)
+        for (SIZE k = 0; k < COMMITTED / 16; k++)
         {
             to[k] = from[k] ^ 0x5555;
         }
-        for (QWORD k = 0; k < COMMITTED / 16; k++)
+        for (SIZE k = 0; k < COMMITTED / 16; k++)
         {
             copied += to[k] != (from[k] ^ 0x5555);
         }
