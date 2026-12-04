@@ -272,16 +272,18 @@ function expand(format, c){
 /**
  * Reads a guest image into RGBA texels.
  *
- * @param {Uint8Array} bytes  the guest bytes, starting where the pointer pointed
+ * @param {Uint8Array | ((offset: number, length: number) => Uint8Array)} source  the
+ *     guest bytes, starting where the pointer pointed, or their reader by offset: read a
+ *     row at a time, so a row is a view where it lies and the image is never joined
  * @param {number} width
  * @param {number} height
  * @param {number} format
  * @param {number} type
  * @param {UnpackState} unpack
- * @returns {Uint8Array | null} width * height RGBA texels, or null when the
- *          layout is not one this reads
+ * @param {Uint8Array} [into]  where the width * height RGBA texels go
+ * @returns {Uint8Array | null} the texels, or null when the layout is not one this reads
  */
-export function unpackImage(bytes, width, height, format, type, unpack){
+export function unpackImage(source, width, height, format, type, unpack, into){
     const layout = rowLayout(width, format, type, unpack);
     if (!layout)
     {
@@ -289,13 +291,19 @@ export function unpackImage(bytes, width, height, format, type, unpack){
     }
     const packed = PACKED_TYPES.get(type);
     const components = /** @type {number} */ (FORMAT_COMPONENTS.get(format));
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const texels = new Uint8Array(width * height * 4);
-    const needed = imageBytes(width, height, format, type, unpack);
-    if (bytes.byteLength < needed)
+    if (typeof source !== 'function'
+        && source.byteLength < imageBytes(width, height, format, type, unpack))
     {
         return null;
     }
+    const rowBytes = width * layout.pixelBytes;
+    /** @param {number} y */
+    const rowOf = y=>{
+        const at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
+        return typeof source === 'function' ? source(at, rowBytes)
+            : source.subarray(at, at + rowBytes);
+    };
+    const texels = into ?? new Uint8Array(width * height * 4);
     if (type === GL.UNSIGNED_BYTE && (format === GL.RGBA || format === GL.BGRA
         || format === GL.RGB || format === GL.BGR))
     {
@@ -306,7 +314,8 @@ export function unpackImage(bytes, width, height, format, type, unpack){
         const opaque = format === GL.RGB || format === GL.BGR;
         for (let y = 0; y < height; y++)
         {
-            let at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
+            const bytes = rowOf(y);
+            let at = 0;
             let out = y * width * 4;
             for (let x = 0; x < width; x++)
             {
@@ -322,7 +331,9 @@ export function unpackImage(bytes, width, height, format, type, unpack){
     }
     for (let y = 0; y < height; y++)
     {
-        let at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
+        const row = rowOf(y);
+        const view = new DataView(row.buffer, row.byteOffset, row.byteLength);
+        let at = 0;
         for (let x = 0; x < width; x++)
         {
             /** @type {number[]} */

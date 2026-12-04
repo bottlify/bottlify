@@ -254,6 +254,9 @@ const RGBA_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>
  */
 const BLOCKS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
+/** What lets go of a level's RGBA unpacked into the run's cache once nothing reads it. */
+const TEXELS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
+
 /**
  * `level`'s RGBA kept: in `held`, the level's from now on.
  *
@@ -1149,9 +1152,10 @@ export function installTextureCalls(context, kernel){
      * @param {number} height
      * @param {number} format
      * @param {number} type
-     * @returns {Uint8Array | null | 'refused'}
+     * @param {boolean} [kept]  the level keeps them: made in the run's cache
+     * @returns {Uint8Array | null | 'refused' | 'no room'}
      */
-    function readPixels(pixels, width, height, format, type){
+    function readPixels(pixels, width, height, format, type, kept = false){
         if (pixels === null || pixels === 0 || width === 0 || height === 0)
         {
             return null;
@@ -1168,18 +1172,71 @@ export function installTextureCalls(context, kernel){
         {
             return 'refused';
         }
-        const bytes = guestBytes(pixels, needed);
-        if (!bytes)
+        const source = guestSource(pixels, needed);
+        if (!source)
         {
             return null;
         }
-        const texels = unpackImage(bytes, width, height, format, type, unpack);
+        // Kept by the level: made where it is kept, in the run's cache.
+        const into = kept && kernel.keepTexels ? keptTexels('glTexImage', width * height * 4)
+            : undefined;
+        if (into === null)
+        {
+            return 'no room';
+        }
+        const texels = unpackImage(source, width, height, format, type, unpack, into);
         if (texels)
         {
             // Scale, bias and the colour maps (`context-legacy.js`).
             kernel.side.pixelTransfer?.()?.(texels);
         }
         return texels ?? 'refused';
+    }
+
+    /**
+     * The program's pixels by offset for a reader that takes them a row at a
+     * time: a row of the guest's is a view where it lies, which a window over
+     * the whole image is not where the played side was lent part of it.
+     *
+     * @param {number | Uint8Array | null} data @param {number} length
+     * @returns {Uint8Array | ((offset: number, length: number) => Uint8Array) | null}
+     */
+    function guestSource(data, length){
+        const memory = kernel.memory();
+        if (typeof data !== 'number' || record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0] !== 0
+            || !memory)
+        {
+            return guestBytes(data, length);
+        }
+        return (offset, bytes)=>memory.guest.view(data + offset, bytes);
+    }
+
+    /**
+     * Memory for a level's RGBA held in the run's cache and let go of once
+     * nothing reads it (`TEXELS_HELD`): null where the cache has no room
+     * (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
+     *
+     * @param {string} name @param {number} length @returns {Uint8Array | null}
+     */
+    function keptTexels(name, length){
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = kernel.holdTexels(length);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`${name} found no room in the run's cache for ${length} bytes of texels: the`
+                + ' level keeps what it had');
+            setError(GL.OUT_OF_MEMORY);
+            return null;
+        }
+        TEXELS_HELD.register(held.bytes, held.release);
+        return held.bytes;
     }
 
     /**
@@ -1445,8 +1502,12 @@ export function installTextureCalls(context, kernel){
         // glTexImage2D holds the pixels as they were, not the pointer.
         const texels = pixels !== null && typeof pixels === 'object' && 'stored' in pixels
             ? pixels.stored
-            : legacyLayout ? readPixels(pixels, width, height, format, type)
+            : legacyLayout ? readPixels(pixels, width, height, format, type, true)
                 : readNewLayout(pixels, width, height, format, type);
+        if (texels === 'no room')
+        {
+            return;
+        }
         if (texels instanceof Uint8Array && imageDigests.length < 20000)
         {
             if (keptImages.at.has(imageDigests.length))
