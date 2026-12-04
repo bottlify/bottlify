@@ -163,6 +163,20 @@ Measured again with mmu 03d33128f merged, two runs each (MB): stand 1 945 / 1 86
 1 729 / 1 669, still black; 512 MB 1 355 / 1 276 and 1 304 / 1 221, still refused. mmu
 03d33128f: stand 1 904 / 1 640 and 1 771 / 1 536; 512 MB 1 821 / 1 583 and 1 981 / 1 706.
 
+Fixed since (each with a test that fails before): the graphics worker wrote read-backs and
+occlusion counts, read OpenGL lends, and OpenGL's command reader read its ring, at guest
+addresses rather than where the frame table puts them; a lender kept a stale view; a view of the
+grown memory sent before a worker's root was ready was lost; a growth under a call split the
+call's record; a heap block past the virtual-memory threshold shared frames with its neighbours;
+the cache's 224 MiB budget is gone where it is guest memory (Cellar counts a paged segment
+whole), and a space's tables are the machine's. Doom 3 again, one-ram 7ef9aada9 (MB, frames in
+400 s, the end frame): stand 1 655 / 891, 260, still loading at 400 s; 2 046 / 1 944, 468, in
+the level at 1 fps (a third stand run did not start: the page did not answer); 512 MB 1 724 /
+1 554, 437, and 1 999 / 1 684, 701, both in the level at 2 fps, `losses` empty in all. The
+guest runs at a third to two thirds of mmu's instructions in the same time (26 to 57 billion
+against about 80); resident is above 1 500 MB in three of four. Not measured yet: where the time
+goes.
+
 One memory in the renderer (no Cellar memory beside it): the run's guest memory, Cellar's
 `openPages` in its first page, the keeper on `pageArena` of it, the main process's frames and
 tables pages of it, growing with what is given. Frames presented in the 400 s: 1 075 against
