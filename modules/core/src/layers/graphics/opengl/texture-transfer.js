@@ -1002,3 +1002,20 @@ function unpackByRows(bytes, width, height, depth, format, type, state, sized){
 export function packFromStorage(stored, width, height, depth, format, type, state, sized){
     return encodeClient(decodeStorage(stored, sized), width, height, depth, format, type, state);
 }
+
+/**
+ * Copies the program's bytes into `into` a 4 KiB page at a time: a page lies
+ * where the played side reads it, lent or sent, so each piece is a view of it,
+ * where a window over the whole range straddles the two and is copied first.
+ *
+ * @param {import('../../../system/port.js').Port} guest @param {number} address
+ * @param {number} length @param {Uint8Array} into @param {number} [at]
+ */
+export function copyGuest(guest, address, length, into, at = 0){
+    for (let done = 0; done < length;)
+    {
+        const size = Math.min(0x1000 - (address + done) % 0x1000, length - done);
+        into.set(guest.view(address + done, size), at + done);
+        done += size;
+    }
+}

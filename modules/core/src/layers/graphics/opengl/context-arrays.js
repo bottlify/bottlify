@@ -23,7 +23,7 @@ import {
 } from './arrays.js';
 import { createBufferObject } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
-import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
+import { clientBytes, copyGuest, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode } from './gpu-layout.js';
@@ -305,22 +305,6 @@ function createPointer(size, type){
     return { size, type, stride: 0, pointer: 0, buffer: 0, normalised: 0, divisor: 0 };
 }
 
-/**
- * Copies the program's bytes into `into` a 4 KiB page at a time: a page lies
- * where the played side reads it, lent or sent, so each piece is a view of it,
- * where a window over the whole range straddles the two and is copied first.
- *
- * @param {import('../../../system/port.js').Port} guest @param {number} address
- * @param {number} length @param {Uint8Array} into @param {number} [at]
- */
-function copyGuest(guest, address, length, into, at = 0){
-    for (let done = 0; done < length;)
-    {
-        const size = Math.min(0x1000 - (address + done) % 0x1000, length - done);
-        into.set(guest.view(address + done, size), at + done);
-        done += size;
-    }
-}
 
 /**
  * @param {any} context
