@@ -87,7 +87,7 @@ export function createRenderToSurface(host, textures){
             await call(DEVICE.GetDepthStencilSurface, [out + 4]);
             await call(DEVICE.GetViewport, [view]);
             state.saved = { target: guest.u32(out), depth: guest.u32(out + 4),
-                viewport: guest.snapshot(view, 24) };
+                viewport: Array.from({ length: 6 }, (_, i)=>guest.u32(view + i * 4)) };
             state.surface = surface >>> 0;
             let target = state.surface;
             if (!(usage & D3DUSAGE_RENDERTARGET))
@@ -151,7 +151,7 @@ export function createRenderToSurface(host, textures){
             const view = heap.allocate(24);
             if (view !== 0)
             {
-                guest.setBytes(view, saved.viewport);
+                guest.set32s(view, saved.viewport);
                 await call(DEVICE.SetViewport, [view]);
                 heap.free(view);
             }

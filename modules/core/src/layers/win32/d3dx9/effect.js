@@ -734,6 +734,7 @@ export function createEffects(host, helpers, options = {}){
         const recording = p.effect.recording;
         if (recording)
         {
+            // The value as it was set, which the block applies later.
             recording.push({ param: p, bytes: guest.snapshot(dataAt(p), p.model.bytes) });
         }
     };
