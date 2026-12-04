@@ -93,7 +93,6 @@ default is the product's.
 | --- | --- | --- |
 | `hotThreshold` | 2 (`createMachine`: 50) | Jumps to a target before it is a candidate. |
 | `missThreshold` | 64 | Untranslated exits to one address before it is a candidate. |
-| `regrowHeat` | 64 | How hot code a region stopped at, not having run it, gets before the region is formed again with it. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |
 | `maxBatchRegions` | 256 | The most regions a deep queue's batch takes. |

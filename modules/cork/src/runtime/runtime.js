@@ -416,18 +416,14 @@ export function createCorkRuntime(env){
             {
                 return;
             }
-            // Code a region stopped at because it had not run is no region of its own, which
-            // each way between them would cross: it runs interpreted until it is as hot as
-            // `regrowHeat` says, and then that region is formed again with it.
+            // Code a region stopped at because it had not run: that region is formed again
+            // with it, rather than a region beside it that each way between them crosses.
             const stoppedBy = rt.stopsIn.get(eip);
             if (stoppedBy !== undefined && rt.seen?.(eip) === true)
             {
-                if (hotness >= settings.regrowHeat)
+                for (const record of stoppedBy)
                 {
-                    for (const record of stoppedBy)
-                    {
-                        rt.regrowWanted.add(record);
-                    }
+                    rt.regrowWanted.add(record);
                 }
                 return;
             }
