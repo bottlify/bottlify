@@ -652,7 +652,7 @@ export function createDirect3D7Seam(
      */
     const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
         ? null
-        : memory.readMemory(wholeAddress(pointer), length));
+        : memory.guest.view(wholeAddress(pointer), length));
 
     /**
      * One stream of a D3DDRAWPRIMITIVESTRIDEDDATA: a pointer and a stride for

@@ -149,9 +149,10 @@ export function executeBuffer({ guest, device, buffer, viewport }){
     const end = buffer.size;
     // Reads stay inside the buffer, whatever the execute data claims.
     /** @param {number} offset @param {number} length */
+    // In place: an execute runs through before the program does again.
     const read = (offset, length)=>(offset < 0 || offset + length > end
         ? null
-        : guest.snapshot(buffer.data + offset, length));
+        : guest.view(buffer.data + offset, length));
 
     // The transformed array holds what the processing instructions put in it:
     // D3DEXECUTEDATA's vertex count does not bound it (Wine's ddraw1

@@ -212,6 +212,7 @@ function streamOf(memory, source, name, count, bytes, skip = 0){
     }
     const first = at + skip;
     const step = count > 1 ? /** @type {number} */ (source.addressOf(name, 1)) - at : 0;
+    // A copy: the source may be the destination's own buffer, written as it is read.
     const span = memory.from.snapshot(first, (count - 1) * step + bytes);
     return { view: new DataView(span.buffer, span.byteOffset, span.byteLength), step };
 }

@@ -1104,6 +1104,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @param {any} object @param {number[]} args */
     const setPrivateData = (object, [guid, size, data])=>object.SetPrivateData(
         readGuid(memory, guid), size >>> 0,
+        // A copy: the object keeps its private data after the program's buffer goes.
         (data >>> 0) === 0 ? null : memory.readMemory(wholeAddress(data), size >>> 0));
 
     /** @param {any} object @param {number[]} args */
@@ -2947,7 +2948,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 : subresourceBytes(desc, dimension, index % levels, entry.SysMemPitch,
                     entry.SysMemSlicePitch);
             data.push({
-                pSysMem: entry.pSysMem === 0 ? null : memory.readMemory(entry.pSysMem, bytes),
+                // Read in place: the device takes it into its own bytes before returning.
+                pSysMem: entry.pSysMem === 0 ? null : memory.guest.view(entry.pSysMem, bytes),
                 SysMemPitch: entry.SysMemPitch,
                 SysMemSlicePitch: entry.SysMemSlicePitch,
             });
@@ -3350,7 +3352,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const held = {};
             const bytes = (bytecode >>> 0) === 0
                 ? null
-                : memory.readMemory(wholeAddress(bytecode), length >>> 0);
+                : memory.guest.view(wholeAddress(bytecode), length >>> 0);
             const hr = device[method](bytes, held);
             if (hr !== S_OK)
             {
@@ -3735,7 +3737,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 /** @type {{ layout?: any }} */
                 const held = {};
                 const hr = device.CreateInputLayout(readInputElements(elements, count >>> 0),
-                    (bytecode >>> 0) === 0 ? null : memory.readMemory(wholeAddress(bytecode),
+                    (bytecode >>> 0) === 0 ? null : memory.guest.view(wholeAddress(bytecode),
                         length >>> 0),
                     held);
                 if (hr !== S_OK)
@@ -3759,7 +3761,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 /** @type {{ shader?: any }} */
                 const held = {};
                 const hr = device.CreateGeometryShaderWithStreamOutput(
-                    (code >>> 0) === 0 ? null : memory.readMemory(wholeAddress(code), length >>> 0),
+                    (code >>> 0) === 0 ? null : memory.guest.view(wholeAddress(code), length >>> 0),
                     readStreamOutput(declarationAt, count, false),
                     stride >>> 0 ? [stride >>> 0] : null, 0, held);
                 if (hr !== S_OK)
@@ -4160,8 +4162,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     /**
-     * A shader the program handed over, or null for a pointer or length that
-     * cannot be one.
+     * A shader the program handed over, in place, or null for a pointer or
+     * length that cannot be one.
      *
      * @param {number} data
      * @param {number} size
@@ -4169,7 +4171,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const shaderBytes = (data, size)=>((data >>> 0) === 0 || (size >>> 0) === 0
         || (size >>> 0) > LARGEST_BLOB
         ? null
-        : memory.readMemory(wholeAddress(data), size >>> 0));
+        : memory.guest.view(wholeAddress(data), size >>> 0));
 
     /**
      * Where each reflection's copy of its container sits: every name it hands
@@ -4760,6 +4762,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      */
     const readMask = address=>((address >>> 0) === 0
         ? null
+        // A copy: a mask is changed and written back through the checked write.
         : memory.guest.snapshot(wholeAddress(address), STATE_BLOCK_MASK_SIZE));
 
     /**
@@ -4974,8 +4977,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     return E_INVALIDARG;
                 }
                 const bytes = shaderBytes(data, size);
-                const reflected = bytes ? reflectShader(bytes) : null;
-                if (!bytes || !reflected)
+                const checked = bytes ? reflectShader(bytes) : null;
+                if (!bytes || !checked)
                 {
                     fields.writeU32(out, 0);
                     return E_FAIL;
@@ -4986,9 +4989,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 // a container stripped of its RDEF is refused (reflection.c as
                 // d3d10 builds it: test_reflection_cs, _desc_ps_output,
                 // _bound_resources).
-                const version = reflected.desc.Version;
+                const version = checked.desc.Version;
                 if ((version >>> 16) > SHADER_KIND.GEOMETRY || (version & 0xff) > 0x50
-                    || !reflected.hasDefinitions)
+                    || !checked.hasDefinitions)
                 {
                     fields.writeU32(out, 0);
                     return E_INVALIDARG;
@@ -4999,7 +5002,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     fields.writeU32(out, 0);
                     return E_OUTOFMEMORY;
                 }
-                memory.writeMemory(copy, bytes);
+                memory.guest.copy(copy, wholeAddress(data), bytes.length);
+                // The reflection keeps views of its container: of the copy, which
+                // lives as long as it does, not of the program's buffer.
+                const reflected = /** @type {NonNullable<ReturnType<typeof reflectShader>>} */ (
+                    reflectShader(memory.guest.view(copy, bytes.length)));
                 const reflection = createShaderReflection(reflected, ()=>{
                     for (const child of reflection.children())
                     {

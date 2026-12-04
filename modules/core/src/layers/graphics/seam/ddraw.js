@@ -143,9 +143,6 @@ const IID_IDirect3D7 = '{F5049E77-4861-11D2-A407-00A0C90629A8}';
 /** The older Direct3D interfaces, which share the count of one earlier generation. */
 const LEGACY_D3D_IIDS = Object.freeze(new Set([IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3]));
 
-/** DDGAMMARAMP: red, green and blue, 256 words each. */
-const DDGAMMARAMP_BYTES = 3 * 256 * 2;
-
 /** A pointer argument the call could not use: the generic COM refusal. */
 const E_INVALIDARG = 0x80070057;
 
@@ -1796,8 +1793,9 @@ export function createDirectDrawSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const bytes = memory.readMemory(wholeAddress(ramp), DDGAMMARAMP_BYTES);
-            return surface.setGammaRamp(new Uint16Array(bytes.slice().buffer));
+            const at = wholeAddress(ramp);
+            return surface.setGammaRamp(
+                (/** @type {number} */ index)=>memory.guest.u16(at + index * 2));
         },
     });
 
