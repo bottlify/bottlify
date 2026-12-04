@@ -232,7 +232,7 @@ export function createHelperFunctions(host){
                     }
                     return withBlock(size, bits=>{
                         api('gdi32', 'GetBitmapBits', [bitmap, size, bits]);
-                        const pixels = guest.snapshot(bits, size);
+                        const pixels = guest.view(bits, size);
                         const step = depth >>> 3;
                         for (let row = 0; row + rowBytes <= pixels.length; row += rowBytes)
                         {
@@ -242,13 +242,12 @@ export function createHelperFunctions(host){
                                 const found = pairs.find(([from])=>from === rgb);
                                 if (found)
                                 {
-                                    pixels[at] = found[1] >>> 16 & 0xff;
-                                    pixels[at + 1] = found[1] >>> 8 & 0xff;
-                                    pixels[at + 2] = found[1] & 0xff;
+                                    guest.set8(bits + at, found[1] >>> 16);
+                                    guest.set8(bits + at + 1, found[1] >>> 8);
+                                    guest.set8(bits + at + 2, found[1]);
                                 }
                             }
                         }
-                        guest.setBytes(bits, pixels);
                         api('gdi32', 'SetBitmapBits', [bitmap, size, bits]);
                         return bitmap;
                     }, bitmap);

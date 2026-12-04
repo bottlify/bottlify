@@ -1000,10 +1000,10 @@ export function createRebarProcedure(host, tk, images){
                 // WS_BORDER gives a rebar an edge two pixels wide.
                 if ((record.style & (WS_BORDER | WS_DLGFRAME)) === WS_BORDER && lParam !== 0)
                 {
-                    const bytes = guest.snapshot(lParam, 16);
-                    const rect = new Int32Array(bytes.slice().buffer);
-                    setRect(lParam, { left: rect[0] + BORDER_EDGE, top: rect[1] + BORDER_EDGE,
-                        right: rect[2] - BORDER_EDGE, bottom: rect[3] - BORDER_EDGE });
+                    const [left, top, right, bottom] = [0, 4, 8, 12]
+                        .map(offset=>guest.i32(lParam + offset));
+                    setRect(lParam, { left: left + BORDER_EDGE, top: top + BORDER_EDGE,
+                        right: right - BORDER_EDGE, bottom: bottom - BORDER_EDGE });
                     return 0;
                 }
                 return tk.common(record, message, thread);

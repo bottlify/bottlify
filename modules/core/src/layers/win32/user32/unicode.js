@@ -373,6 +373,7 @@ function createStruct(memory, address, fromUnicode, toUnicode){
     const { NAME: CREATESTRUCT_NAME, CLASS: CREATESTRUCT_CLASS, SIZE: CREATESTRUCT_SIZE,
         PARAMS: CREATESTRUCT_PARAMS, EXSTYLE: CREATESTRUCT_EXSTYLE }
         = wide ? CREATESTRUCT64 : CREATESTRUCT32;
+    // A copy: the converted structure is built from it later, in a block not yet made.
     const header = memory.guest.snapshot(wholeAddress(address), CREATESTRUCT_SIZE);
     const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
     const name = view.getUint32(CREATESTRUCT_NAME, true);

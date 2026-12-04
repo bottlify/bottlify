@@ -125,11 +125,16 @@ export function createLoaderFunctions({
      */
     const terminated = (counted, unit)=>{
         const length = guest.u16(counted);
-        const bytes = length > 0 ? guest.snapshot(guest.ptr(counted + BUFFER), length) : null;
-        const at = allocate(length + unit);
-        if (bytes !== null)
+        const source = guest.ptr(counted + BUFFER);
+        // A string that is not there faults before a block is made for it.
+        if (length > 0)
         {
-            guest.setBytes(at, bytes);
+            guest.view(source, length);
+        }
+        const at = allocate(length + unit);
+        if (length > 0)
+        {
+            guest.copy(at, source, length);
         }
         guest.fill(at + length, 0, unit);
         return at;

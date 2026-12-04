@@ -362,10 +362,7 @@ export function createSeh64(host){
     const { guest } = host;
     const { unwinder } = host;
     /** A quadword's 64 bits. @param {number} at */
-    const readQuad = at=>{
-        const bytes = guest.snapshot(wholeAddress(at), 8);
-        return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
-    };
+    const readQuad = at=>guest.u64(wholeAddress(at));
     /** A pointer-wide field, whole. @param {number} at */
     const addressAt = at=>Number(readQuad(at));
     /** A DWORD64 argument from its two dwords, low first. @param {number} low @param {number} high */
@@ -451,7 +448,7 @@ export function createSeh64(host){
      * @returns {UnwindContext}
      */
     const readContext = at=>{
-        const bytes = guest.snapshot(at, CONTEXT64.SIZE);
+        const bytes = guest.view(at, CONTEXT64.SIZE);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         return {
             gpr: Array.from({ length: 16 }, (_, index)=>
@@ -570,10 +567,9 @@ export function createSeh64(host){
         }
         // A jmp [rip+disp] thunk: follow it to the import slot, a quadword,
         // and the stub.
-        const bytes = guest.snapshot(wholeAddress(address), 6);
-        if (bytes[0] === 0xff && bytes[1] === 0x25)
+        if (guest.u16(wholeAddress(address)) === 0x25ff)
         {
-            const disp = (bytes[2] | bytes[3] << 8 | bytes[4] << 16 | bytes[5] << 24) | 0;
+            const disp = guest.u32(wholeAddress(address) + 2) | 0;
             const target = interpreted.get(addressAt(wholeAddress(address) + 6 + disp));
             if (target)
             {
@@ -1188,6 +1184,7 @@ export function createSeh64(host){
      * @param {number} buffer @param {number} value
      */
     const longJump = async(buffer, value)=>{
+        // A copy: the buffer is read again after the frames are unwound, which may run guest code.
         const bytes = guest.snapshot(buffer, JUMP_BUFFER64.SIZE);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const frame = Number(view.getBigUint64(JUMP_BUFFER64.FRAME, true));

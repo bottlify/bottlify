@@ -1324,18 +1324,16 @@ export function createProcessFunctions(host){
      */
     const verify = ([pointer, typeMask, maskLow, maskHigh], wide)=>{
         const at = wholeAddress(pointer);
-        const extended = guest.snapshot(
-            at + (wide ? OSVERSIONINFO_W : OSVERSIONINFO_A).EXTENDED, 8);
-        const fields = new DataView(extended.buffer);
+        const extended = at + (wide ? OSVERSIONINFO_W : OSVERSIONINFO_A).EXTENDED;
         const answer = verifyVersion(told, {
             major: guest.u32(at + 4),
             minor: guest.u32(at + 8),
             build: guest.u32(at + 12),
             platformId: guest.u32(at + 16),
-            servicePackMajor: fields.getUint16(0, true),
-            servicePackMinor: fields.getUint16(2, true),
-            suiteMask: fields.getUint16(4, true),
-            productType: fields.getUint8(6),
+            servicePackMajor: guest.u16(extended),
+            servicePackMinor: guest.u16(extended + 2),
+            suiteMask: guest.u16(extended + 4),
+            productType: guest.u8(extended + 6),
         }, typeMask, BigInt(maskLow >>> 0) | BigInt(maskHigh >>> 0) << 32n);
         if (answer === 'met')
         {

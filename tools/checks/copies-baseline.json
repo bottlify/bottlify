@@ -105,9 +105,6 @@
   "layers/win32/bcrypt/functions.js": {
    "read stored": 2
   },
-  "layers/win32/comctl32/helpers.js": {
-   "read stored": 1
-  },
   "layers/win32/comctl32/imagelist-stream.js": {
    "read branched": 1
   },
@@ -116,12 +113,6 @@
    "read stored": 1
   },
   "layers/win32/comctl32/propsheet.js": {
-   "read stored": 1
-  },
-  "layers/win32/comctl32/rebar.js": {
-   "read stored": 1
-  },
-  "layers/win32/comctl32/toolbar.js": {
    "read stored": 1
   },
   "layers/win32/common/media-type.js": {
@@ -162,17 +153,13 @@
   "layers/win32/dwrite/render-target.js": {
    "read stored": 1
   },
-  "layers/win32/gdi32/drawing.js": {
-   "read branched": 2,
-   "read stored": 6
-  },
   "layers/win32/gdi32/functions.js": {
    "read branched": 3,
    "read stored": 10
   },
   "layers/win32/gdi32/metafiles.js": {
-   "read branched": 2,
-   "read stored": 4
+   "read branched": 1,
+   "read stored": 2
   },
   "layers/win32/gdiplus/graphics.js": {
    "read stored": 1
@@ -180,87 +167,35 @@
   "layers/win32/gdiplus/image.js": {
    "read branched": 1
   },
-  "layers/win32/kernel32/actctx.js": {
-   "read stored": 1
-  },
   "layers/win32/kernel32/comm.js": {
    "read branched": 1,
-   "read stored": 1
-  },
-  "layers/win32/kernel32/consoleio.js": {
    "read stored": 1
   },
   "layers/win32/kernel32/cross-process.js": {
    "read kept": 1
   },
-  "layers/win32/kernel32/debug-events.js": {
-   "read stored": 1
-  },
   "layers/win32/kernel32/files.js": {
-   "read branched": 3,
-   "read stored": 6
-  },
-  "layers/win32/kernel32/filetime.js": {
-   "read branched": 2,
-   "read stored": 3
-  },
-  "layers/win32/kernel32/guest-heap.js": {
-   "read stored": 1
-  },
-  "layers/win32/kernel32/heap.js": {
-   "read stored": 1
-  },
-  "layers/win32/kernel32/locale.js": {
-   "read stored": 5
+   "read branched": 1
   },
   "layers/win32/kernel32/mailslots.js": {
    "read branched": 1
   },
-  "layers/win32/kernel32/object-directories.js": {
-   "read branched": 1
-  },
   "layers/win32/kernel32/pipes.js": {
-   "read branched": 3,
-   "read stored": 1
-  },
-  "layers/win32/kernel32/pool.js": {
-   "read stored": 1
+   "read branched": 3
   },
   "layers/win32/kernel32/process-memory.js": {
    "read branched": 2
-  },
-  "layers/win32/kernel32/process-policy.js": {
-   "read branched": 2,
-   "read stored": 2
-  },
-  "layers/win32/kernel32/process.js": {
-   "read stored": 1
   },
   "layers/win32/kernel32/resource-update.js": {
    "read kept": 1
   },
   "layers/win32/kernel32/seh64.js": {
-   "read stored": 4
-  },
-  "layers/win32/kernel32/spawn.js": {
    "read stored": 1
   },
   "layers/win32/kernel32/sync.js": {
    "read branched": 1,
    "read kept": 2,
    "read stored": 8
-  },
-  "layers/win32/kernel32/system.js": {
-   "read stored": 1
-  },
-  "layers/win32/kernel32/thread-info.js": {
-   "read stored": 1
-  },
-  "layers/win32/kernel32/threading.js": {
-   "read stored": 1
-  },
-  "layers/win32/kernel32/unwind.js": {
-   "read stored": 2
   },
   "layers/win32/libcef/strings.js": {
    "read branched": 1
@@ -287,17 +222,8 @@
   "layers/win32/msvcirt/functions.js": {
    "read branched": 1
   },
-  "layers/win32/msvcrt/format.js": {
-   "read stored": 1
-  },
   "layers/win32/msvcrt/guest-code.js": {
    "read indexed": 1,
-   "read stored": 1
-  },
-  "layers/win32/msvcrt/io.js": {
-   "read stored": 1
-  },
-  "layers/win32/msvcrt/locale.js": {
    "read stored": 1
   },
   "layers/win32/msvcrt/msvcp60-streams.js": {
@@ -307,13 +233,10 @@
    "read branched": 1
   },
   "layers/win32/msvcrt/msvcp80.js": {
-   "read stored": 2
+   "read stored": 1
   },
   "layers/win32/msvcrt/secure.js": {
    "read stored": 1
-  },
-  "layers/win32/msvcrt/strings.js": {
-   "read stored": 3
   },
   "layers/win32/msvfw32/codecs.js": {
    "read stored": 1
@@ -327,23 +250,8 @@
   "layers/win32/ntdll/bitmap.js": {
    "read stored": 1
   },
-  "layers/win32/ntdll/functions.js": {
-   "read stored": 1
-  },
-  "layers/win32/ntdll/loader.js": {
-   "read branched": 1
-  },
-  "layers/win32/ntdll/lznt1.js": {
-   "read branched": 1
-  },
   "layers/win32/ntdll/process.js": {
-   "read stored": 3
-  },
-  "layers/win32/ntdll/query.js": {
    "read stored": 1
-  },
-  "layers/win32/ntdll/string-ops.js": {
-   "read branched": 2
   },
   "layers/win32/ole32/advise.js": {
    "read stored": 1
@@ -423,13 +331,8 @@
   "layers/win32/syssetup/functions.js": {
    "read branched": 1
   },
-  "layers/win32/user32/objects.js": {
-   "read branched": 2,
-   "read stored": 4
-  },
   "layers/win32/user32/system.js": {
-   "read branched": 1,
-   "read stored": 2
+   "read stored": 1
   },
   "layers/win32/user32/unicode.js": {
    "read branched": 1,

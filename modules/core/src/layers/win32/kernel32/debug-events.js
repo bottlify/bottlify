@@ -960,9 +960,7 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_INVALID_HANDLE;
                             }
-                            const bytes = guest.snapshot(wholeAddress(info),
-                                4) ?? new Uint8Array(4);
-                            const value = new DataView(bytes.slice().buffer).getUint32(0, true);
+                            const value = guest.u32(wholeAddress(info));
                             if ((value & ~DEBUG_KILL_ON_CLOSE) !== 0)
                             {
                                 return STATUS_INVALID_PARAMETER;

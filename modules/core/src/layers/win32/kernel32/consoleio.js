@@ -76,7 +76,7 @@ export function createConsoleIoFunctions(host){
      * @param {number} buffer @param {number} count @param {boolean} isWide
      */
     const textOf = (buffer, count, isWide)=>{
-        const bytes = guest.snapshot(buffer, count * (isWide ? 2 : 1));
+        const bytes = guest.view(buffer, count * (isWide ? 2 : 1));
         if (!isWide)
         {
             return decodeAnsi(bytes);

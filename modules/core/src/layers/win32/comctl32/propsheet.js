@@ -726,6 +726,7 @@ export function createPropertySheetFunctions(host){
      */
     const pageTemplate = template=>{
         const shape = describe(template);
+        // A copy: its styles are changed before it is placed in a block of its own.
         const bytes = guest.snapshot(template, shape.size);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const styleAt = shape.extended ? 12 : 0;

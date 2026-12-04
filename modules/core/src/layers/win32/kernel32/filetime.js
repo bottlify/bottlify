@@ -424,7 +424,7 @@ export function createFileTimeFunctions(host){
 
     /** A DYNAMIC_TIME_ZONE_INFORMATION's key. @param {number} address */
     const zoneKeyOf = address=>{
-        const bytes = guest.snapshot(address + DYNAMIC_TIME_ZONE.KeyName, 256);
+        const bytes = guest.view(address + DYNAMIC_TIME_ZONE.KeyName, 256);
         let key = '';
         for (let at = 0; at < 256; at += 2)
         {
@@ -455,7 +455,8 @@ export function createFileTimeFunctions(host){
      * @param {number} address @param {number} year
      */
     const dynamicRules = (address, year)=>{
-        const carried = guest.snapshot(address, DYNAMIC_TIME_ZONE.SIZE);
+        // Read in place: every caller reads its rules before it writes its answer.
+        const carried = guest.view(address, DYNAMIC_TIME_ZONE.SIZE);
         if (carried[DYNAMIC_TIME_ZONE.Disabled] !== 0)
         {
             return carried.subarray(0, TIME_ZONE_INFORMATION.SIZE);
@@ -474,8 +475,7 @@ export function createFileTimeFunctions(host){
 
     /** @param {number} address @returns {bigint} */
     const readFileTime = address=>{
-        const bytes = guest.snapshot(address, 8);
-        return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+        return guest.u64(address);
     };
 
     /** @param {number} address @param {bigint} value */
@@ -1085,8 +1085,8 @@ export function createFileTimeFunctions(host){
                 }
                 const data = zone === 0
                     ? currentZone()
-                    : guest.snapshot(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
-                const bias = biasAt(new DataView(data.buffer), utc);
+                    : guest.view(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
+                const bias = biasAt(new DataView(data.buffer, data.byteOffset), utc);
                 guest.setBytes(wholeAddress(local), msToSystemTime(utc - bias * 60_000));
                 return 1;
             },
@@ -1117,8 +1117,8 @@ export function createFileTimeFunctions(host){
                 }
                 const data = zone === 0
                     ? currentZone()
-                    : guest.snapshot(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
-                const bias = biasOnLocalClock(new DataView(data.buffer), wall);
+                    : guest.view(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
+                const bias = biasOnLocalClock(new DataView(data.buffer, data.byteOffset), wall);
                 guest.setBytes(wholeAddress(universal), msToSystemTime(wall + bias * 60_000));
                 return 1;
             },

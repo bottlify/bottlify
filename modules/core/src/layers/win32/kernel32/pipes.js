@@ -2069,6 +2069,7 @@ export function createNamedPipes(host){
                 : toDosError(status));
         }
         const peer = /** @type {End} */ (peerOf(end));
+        // A copy: the pipe holds what was written until it is read, maybe by another process.
         const { entry, written, waits } = enqueue(end, count === 0 ? new Uint8Array(0)
             : guest.snapshot(wholeAddress(buffer), count), whole);
         if (waits)
@@ -2267,6 +2268,7 @@ export function createNamedPipes(host){
         {
             return native ? STATUS.ACCESS_VIOLATION : fail(ERROR_NOACCESS);
         }
+        // A copy: the bytes go to the process at the pipe's other end.
         const got = /** @type {PipesAcross} */ (host.across).write(standIn.id,
             count === 0 ? new Uint8Array(0) : guest.snapshot(wholeAddress(buffer), count));
         if (!waits(got) && /** @type {AcrossAnswer} */ (got).status === STATUS_PIPE_CLOSING)
@@ -2825,6 +2827,7 @@ export function createNamedPipes(host){
         overlapped, tell)=>
     {
         const size = inputSize >>> 0;
+        // A copy: the bytes go to the process at the pipe's other end.
         const got = /** @type {PipesAcross} */ (host.across).transact(standIn.id,
             size === 0 ? new Uint8Array(0) : guest.snapshot(wholeAddress(input), size),
             outputSize >>> 0);
@@ -3365,7 +3368,7 @@ export function createNamedPipes(host){
         {
             return answer(STATUS.INVALID_PARAMETER);
         }
-        const raw = guest.snapshot(input + NAME_AT, nameBytes);
+        const raw = guest.view(input + NAME_AT, nameBytes);
         let name = '';
         for (let at = 0; at + 1 < raw.length; at += 2)
         {

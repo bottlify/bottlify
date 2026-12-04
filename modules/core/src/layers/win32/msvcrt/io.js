@@ -1711,7 +1711,7 @@ export function createIoFunctions(host, descriptors){
                     fail(EINVAL);
                     return -1;
                 }
-                const bytes = guest.snapshot(wholeAddress(buffer), wanted);
+                const bytes = guest.view(wholeAddress(buffer), wanted);
                 if (descriptors.put(descriptor, bytes) < wanted)
                 {
                     fail(ENOSPC);

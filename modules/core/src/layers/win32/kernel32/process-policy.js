@@ -456,8 +456,7 @@ export function createProcessPolicyFunctions(host){
         let name = '';
         for (let at = namePointer >>> 0, units = 0; units < 260; units++)
         {
-            const unit = wideName ? guest.snapshot(at, 2) : guest.snapshot(at, 1);
-            const code = wideName ? unit[0] | unit[1] << 8 : unit[0];
+            const code = wideName ? guest.u16(at) : guest.u8(at);
             if (code === 0)
             {
                 break;
@@ -892,7 +891,7 @@ export function createProcessPolicyFunctions(host){
             // The floating-point groups go back with the rest, as Windows
             // continues from the whole record.
             // On the calling thread, whose call this is: its own registers now.
-            const bytes = guest.snapshot(at, CONTEXT_BYTES);
+            const bytes = guest.view(at, CONTEXT_BYTES);
             const debug = debugGroupOf(bytes, flags);
             if (debug !== null)
             {
@@ -1623,9 +1622,8 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const named = guest.snapshot(wholeAddress(processor), 4);
-                const group = named[0] | named[1] << 8;
-                const known = group === 0 && named[2] < processorCount();
+                const named = wholeAddress(processor);
+                const known = guest.u16(named) === 0 && guest.u8(named + 2) < processorCount();
                 guest.setBytes(wholeAddress(out), known ? new Uint8Array([0, 0])
                     : new Uint8Array([0xff, 0xff]));
                 return known ? 1 : fail(ERROR_INVALID_PARAMETER);
