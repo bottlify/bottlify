@@ -73,8 +73,9 @@ function build(options = {}){
     const freed = [];
     /** @type {string[]} */
     const diverged = [];
+    const guest = guestOver(memory.bytes, 4, end ? [end] : []);
     const fns = /** @type {any} */ (createMmioFunctions({
-        guest: guestOver(memory.bytes, 4, end ? [end] : []),
+        guest,
         files,
         handles,
         ...(options.call ? { call: options.call, callerThread: ()=>'the caller' } : {}),
@@ -90,7 +91,7 @@ function build(options = {}){
     const info = at=>Object.fromEntries(Object.entries(INFO)
         .filter(([name])=>name !== 'size')
         .map(([name, offset])=>[name, memory.u32(at + offset)]));
-    return { memory, files, handles, fns, freed, diverged, info };
+    return { memory, files, handles, fns, freed, diverged, info, guest };
 }
 
 /**
@@ -331,6 +332,29 @@ test('a program reads a chunk straight out of the buffer, advancing at its end',
         assert.equal(info(loop).lBufOffset, 41, 'the second bufferful');
         fns.mmioClose.handler([handle, 0]);
     }
+});
+
+test('mmioRead moves bytes out of the buffer into the caller\'s, nothing taken out', async()=>{
+    // A five-byte buffer: ten bytes read across two refills and the buffer's end.
+    const { memory, fns, guest } = build();
+    const record = memory.allocate(INFO.size);
+    memory.setU32(record + INFO.cchBuffer, 5);
+    const handle = fns.mmioOpenA.handler([memory.put('C:\\click.wav'), record, MMIO_READ]);
+    const into = memory.allocate(16);
+    guest.snapshot = ()=>assert.fail('the bytes taken out to the host');
+    // Reads smaller than the buffer: each through it, the second across a refill.
+    assert.equal(await fns.mmioRead.handler([handle, into, 3]), 3);
+    assert.equal(await fns.mmioRead.handler([handle, into + 3, 3]), 3);
+    assert.equal(String.fromCharCode(...memory.bytes.subarray(into, into + 4)), 'RIFF');
+    assert.equal(fns.mmioSeek.handler([handle, 0, SEEK_CUR]), 6);
+
+    // And a write into the buffer moves the program's bytes into it within the guest.
+    const written = fns.mmioOpenA.handler([memory.put('C:\\put.bin'), 0,
+        MMIO_ALLOCBUF | MMIO_CREATE | MMIO_READWRITE]);
+    const source = memory.allocate(8);
+    memory.bytes.fill(0x5a, source, source + 8);
+    assert.equal(fns.mmioWrite.handler([written, source, 8]), 8);
+    assert.equal(fns.mmioSeek.handler([written, 0, SEEK_CUR]), 8);
 });
 
 test('a seek inside the buffer keeps it, one outside empties it', async()=>{

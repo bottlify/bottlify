@@ -490,53 +490,53 @@ export function createMmioFunctions(host){
     };
 
     /**
-     * Reads where the program stands and moves it on: out of the buffer while
-     * it has bytes, around it for a read at least as large as it, and through
-     * a refill otherwise.
+     * Reads where the program stands into `into` and moves it on: out of the
+     * buffer while it has bytes, moved within the guest, around it for a read
+     * at least as large as it, and through a refill otherwise. Answers how many.
      *
-     * @param {MmioFile} file @param {number} wanted
-     * @returns {Generator<any, Uint8Array, any>}
+     * @param {MmioFile} file @param {number} into @param {number} wanted
+     * @returns {Generator<any, number, any>}
      */
-    function* taking(file, wanted){
+    function* taking(file, into, wanted){
         if (file.memory)
         {
-            const bytes = /** @type {Uint8Array} */ (peek(file, file.next, wanted));
-            file.next += bytes.length;
-            return bytes;
+            const count = Math.max(0, Math.min(wanted, file.end - file.next));
+            guest.copy(into, file.buffer + file.next, count);
+            file.next += count;
+            return count;
         }
         if (!buffered(file))
         {
             /** @type {Uint8Array} */
             const bytes = yield storeOf(file).read(file.origin, wanted);
+            guest.setBytes(into, bytes);
             file.origin += bytes.length;
             file.disk = file.origin;
-            return bytes;
+            return bytes.length;
         }
-        /** @type {Uint8Array[]} */
-        const pieces = [];
-        let left = wanted;
-        while (left > 0)
+        let done = 0;
+        while (done < wanted)
         {
             const available = file.end - file.next;
             if (available > 0)
             {
-                const count = Math.min(available, left);
-                pieces.push(guest.snapshot(file.buffer + file.next, count));
+                const count = Math.min(available, wanted - done);
+                guest.copy(into + done, file.buffer + file.next, count);
                 file.next += count;
-                left -= count;
+                done += count;
                 continue;
             }
             if (!(yield flush(file)))
             {
                 break;
             }
-            if (left >= file.size)
+            if (wanted - done >= file.size)
             {
                 const at = position(file);
                 /** @type {Uint8Array} */
-                const bytes = yield storeOf(file).read(at, left);
-                pieces.push(bytes);
-                left -= bytes.length;
+                const bytes = yield storeOf(file).read(at, wanted - done);
+                guest.setBytes(into + done, bytes);
+                done += bytes.length;
                 file.origin = at + bytes.length;
                 file.next = 0;
                 file.end = 0;
@@ -548,24 +548,37 @@ export function createMmioFunctions(host){
                 break;
             }
         }
-        const all = new Uint8Array(wanted - left);
-        let at = 0;
-        for (const piece of pieces)
-        {
-            all.set(piece, at);
-            at += piece.length;
-        }
-        return all;
+        return done;
     }
 
-    /** @param {MmioFile} file @param {number} wanted */
-    const take = (file, wanted)=>drive(taking(file, wanted));
+    /** @param {MmioFile} file @param {number} into @param {number} wanted */
+    const take = (file, into, wanted)=>drive(taking(file, into, wanted));
+
+    /**
+     * @typedef {{ length: number, place: (at: number, from: number, count: number) => void,
+     *     whole: () => Uint8Array }} Written  what a write takes: `place` puts
+     *     `count` bytes from `from` on at `at` in guest memory
+     */
+    /** Bytes made here, a header or a size. @param {Uint8Array} bytes @returns {Written} */
+    const madeBytes = bytes=>({ length: bytes.length,
+        place: (at, from, count)=>guest.setBytes(at, bytes.subarray(from, from + count)),
+        whole: ()=>bytes });
+    /**
+     * The program's bytes where they lie, moved within the guest.
+     *
+     * @param {number} address @param {number} length @returns {Written}
+     */
+    const programBytes = (address, length)=>({ length,
+        place: (at, from, count)=>guest.copy(at, address + from, count),
+        // The one copy: a store writes through the program's procedure, which
+        // runs before the bytes are read.
+        whole: ()=>guest.snapshot(address, length) });
 
     /**
      * Writes where the program stands and moves it on, answering how many
      * bytes were taken -- fewer only when the file cannot hold them.
      *
-     * @param {MmioFile} file @param {Uint8Array} bytes
+     * @param {MmioFile} file @param {Written} bytes
      * @returns {Generator<any, number, any>}
      */
     function* putting(file, bytes){
@@ -579,7 +592,7 @@ export function createMmioFunctions(host){
                 ? bytes.length : Math.max(0, file.size - file.next);
             if (fits > 0)
             {
-                guest.setBytes(file.buffer + file.next, bytes.subarray(0, fits));
+                bytes.place(file.buffer + file.next, 0, fits);
             }
             file.next += fits;
             file.end = Math.max(file.end, file.next);
@@ -588,7 +601,7 @@ export function createMmioFunctions(host){
         if (!buffered(file))
         {
             /** @type {number} */
-            const written = yield storeOf(file).write(file.origin, bytes, false);
+            const written = yield storeOf(file).write(file.origin, bytes.whole(), false);
             file.origin += written;
             file.disk = file.origin;
             return written;
@@ -609,7 +622,7 @@ export function createMmioFunctions(host){
                 continue;
             }
             const count = Math.min(room, bytes.length - done);
-            guest.setBytes(file.buffer + file.next, bytes.subarray(done, done + count));
+            bytes.place(file.buffer + file.next, done, count);
             file.next += count;
             file.end = Math.max(file.end, file.next);
             file.dirty = true;
@@ -618,8 +631,9 @@ export function createMmioFunctions(host){
         return done;
     }
 
-    /** @param {MmioFile} file @param {Uint8Array} bytes */
-    const put = (file, bytes)=>drive(putting(file, bytes));
+    /** @param {MmioFile} file @param {Uint8Array | Written} bytes */
+    const put = (file, bytes)=>drive(putting(file,
+        bytes instanceof Uint8Array ? madeBytes(bytes) : bytes));
 
     /**
      * The MMIOINFO mmioGetInfo hands out: the buffer's pointers as the program
@@ -1269,13 +1283,7 @@ export function createMmioFunctions(host){
                 {
                     return 0;
                 }
-                return then(take(file, count | 0), bytes=>{
-                    if (bytes.length > 0)
-                    {
-                        guest.setBytes(buffer, bytes);
-                    }
-                    return bytes.length;
-                });
+                return take(file, buffer, count | 0);
             },
         },
 
@@ -1296,7 +1304,7 @@ export function createMmioFunctions(host){
                 {
                     return 0;
                 }
-                return put(file, guest.snapshot(buffer, count | 0));
+                return put(file, programBytes(buffer, count | 0));
             },
         },
 
