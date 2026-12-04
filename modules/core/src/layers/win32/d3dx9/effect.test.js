@@ -1412,8 +1412,19 @@ test('a parameter block records values and applies them again', async()=>{
     assert.equal(await g.call(fx, 'EndParameterBlock'), 0, 'none begun');
     assert.equal(await g.call(fx, 'BeginParameterBlock'), D3D_OK);
     assert.equal(await g.call(fx, 'BeginParameterBlock'), D3DERR_INVALIDCALL);
+    let made = 0;
+    const allocate = g.heap.allocate;
+    // Each value recorded in a block of the heap of its size, where D3DX keeps it.
+    g.heap.allocate = (/** @type {number} */ bytes)=>{
+        const at = allocate(bytes);
+        made = bytes === 16 ? at : made;
+        return at;
+    };
     await g.call(fx, 'SetFloat', a, new Uint32Array(Float32Array.of(5).buffer)[0]);
     await g.call(fx, 'SetVector', b, g.putFloats([1, 2, 3, 4]));
+    g.heap.allocate = allocate;
+    assert.notEqual(made, 0, 'the vector recorded in the heap');
+    assert.deepEqual(g.floats(made, 4), [1, 2, 3, 4]);
     const block = await g.call(fx, 'EndParameterBlock');
     assert.ok(block);
     await g.call(fx, 'SetFloat', a, 0);
@@ -1425,6 +1436,7 @@ test('a parameter block records values and applies them again', async()=>{
     await g.call(fx, 'GetVector', b, v);
     assert.deepEqual(g.floats(v, 4), [1, 2, 3, 4]);
     assert.equal(await g.call(fx, 'DeleteParameterBlock', block), D3D_OK);
+    assert.ok(g.freed.includes(made), 'the recorded values go with their block');
     assert.equal(await g.call(fx, 'DeleteParameterBlock', block), D3DERR_INVALIDCALL);
     assert.equal(await g.call(fx, 'ApplyParameterBlock', block), D3DERR_INVALIDCALL);
     await g.call(fx, 'BeginParameterBlock');
