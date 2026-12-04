@@ -3144,8 +3144,9 @@ export function createWinsockFunctions(host){
                             return kernelFailure(0, WSA_INVALID_HANDLE);
                         }
                         // The one copy: what is sent outlives the call.
-                        const parts = [head, block, tail]
-                            .filter(part=>part !== null && part.at !== 0 && part.length > 0);
+                        const parts = [head, block, tail].filter(/** @returns {part is
+                            import('../common/stream-read.js').StreamBlock} */ part=>part !== null
+                            && part.at !== 0 && part.length > 0);
                         const body = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
                             0));
                         let at = 0;

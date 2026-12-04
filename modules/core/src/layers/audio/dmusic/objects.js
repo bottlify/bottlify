@@ -449,10 +449,11 @@ export function createDirectMusic(host){
                 }
             }
         }
+        const { callGuest } = host;
         /** @param {number} at @param {number} want */
         const read = async(at, want)=>{
             answer32(scratch + countAt, 0);
-            const hr = (await host.callGuest(readFn, [stream, at, want, scratch + countAt],
+            const hr = (await callGuest(readFn, [stream, at, want, scratch + countAt],
                 thread)) | 0;
             const got = Math.min(guest.u32(scratch + countAt), want);
             if (hr < 0 || got < want)

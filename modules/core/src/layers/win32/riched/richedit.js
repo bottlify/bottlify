@@ -315,7 +315,7 @@ export function createRichEditControls(host, toolkit){
         const cookie = guest.u32(stream);
         const { allocate, release, call } = host;
         const count = allocate?.(4) ?? 0;
-        if (callback === 0 || count === 0 || !call || !release)
+        if (callback === 0 || count === 0 || !allocate || !call || !release)
         {
             return null;
         }
