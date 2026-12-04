@@ -130,7 +130,8 @@ export function createThreadInfoFunctions(host){
     };
 
     /**
-     * A copy of guest memory, or null where any of it is not there.
+     * Guest memory in place, read before the guest runs again, or null where
+     * any of it is not there.
      *
      * @param {number} address @param {number} length
      */
@@ -141,7 +142,7 @@ export function createThreadInfoFunctions(host){
         }
         try
         {
-            return guest.snapshot(wholeAddress(address), length);
+            return guest.view(wholeAddress(address), length);
         }
         catch (e){
             void e;
@@ -179,7 +180,7 @@ export function createThreadInfoFunctions(host){
     /** @param {any} thread @param {number} offset @returns {number} */
     const tebDword = (thread, offset)=>{
         const bytes = thread.tebAddress ? read(thread.tebAddress + offset, 4) : null;
-        return bytes ? new DataView(bytes.buffer).getUint32(0, true) : 0;
+        return bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true) : 0;
     };
 
     /**
@@ -358,7 +359,7 @@ export function createThreadInfoFunctions(host){
         {
             return { status: STATUS_ACCESS_VIOLATION };
         }
-        const view = new DataView(bytes.buffer);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const mask = view.getUint32(0, true);
         return view.getUint16(4, true) !== 0 || (mask & ~processors.systemMask()) !== 0
             ? { status: STATUS_INVALID_PARAMETER }
@@ -386,7 +387,7 @@ export function createThreadInfoFunctions(host){
                 }
                 // Every bit set is every processor the process has; this is where
                 // that is understood, beneath SetThreadAffinityMask.
-                const asked = new DataView(bytes.buffer).getUint32(0, true);
+                const asked = guest.u32(at);
                 const wanted = processors.threadMaskFor(asked);
                 return wanted === 0 ? STATUS_INVALID_PARAMETER
                     : setAffinity(thread, wanted, STATUS_SUCCESS);
@@ -419,14 +420,14 @@ export function createThreadInfoFunctions(host){
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const view = new DataView(header.buffer);
+                const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
                 const bytes = view.getUint16(0, true) & ~1;
                 const text = bytes === 0 ? new Uint8Array(0) : read(view.getUint32(4, true), bytes);
                 if (!text)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const units = new DataView(text.buffer);
+                const units = new DataView(text.buffer, text.byteOffset, text.byteLength);
                 let name = '';
                 for (let i = 0; i < bytes; i += 2)
                 {
@@ -460,8 +461,7 @@ export function createThreadInfoFunctions(host){
                 const thread = host.currentThread();
                 const fields = host.pointerSize === 8 ? TEB64 : TEB;
                 const teb = thread?.tebAddress ?? 0;
-                const bytes = guest.snapshot(wholeAddress(pointer), 4);
-                const asked = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+                const asked = guest.u32(wholeAddress(pointer));
                 const had = teb === 0 ? 0 : tebDword(thread, fields.GUARANTEED_STACK_BYTES);
                 guest.setBytes(wholeAddress(pointer), dwordBytes(had));
                 const pointerBytes = host.pointerSize === 8 ? 8 : 4;

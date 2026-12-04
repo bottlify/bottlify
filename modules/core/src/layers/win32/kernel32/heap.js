@@ -4291,20 +4291,18 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_BAD_LENGTH);
                     return 0;
                 }
-                const records = guest.snapshot(wholeAddress(entries), count * 8);
-                const view = new DataView(records.buffer);
+                const first = wholeAddress(entries);
                 for (let index = 0; index < count; index++)
                 {
-                    const at = view.getUint32(index * 8, true);
+                    const at = guest.u32(first + index * 8);
                     const [, , , , state, protect, type] = at >= spaceTop()
                         ? [0, 0, 0, 0, 0, 0, 0] : regionAnswer(at);
                     const shared = type === MEM_IMAGE;
                     const attributes = state !== MEM_COMMIT ? 0
                         : 1 | (shared ? 1 << 1 : 0) | (protect & 0x7ff) << 4
                             | (shared ? 1 << 15 : 0);
-                    view.setUint32(index * 8 + 4, attributes >>> 0, true);
+                    guest.set32(first + index * 8 + 4, attributes >>> 0);
                 }
-                guest.setBytes(wholeAddress(entries), records);
                 return 1;
             },
         },

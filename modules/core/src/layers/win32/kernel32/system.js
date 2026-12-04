@@ -666,7 +666,7 @@ export function createSystemFunctions(host){
     const readable = (address, length)=>{
         try
         {
-            guest.snapshot(address, Math.max(length, 1));
+            guest.view(address, Math.max(length, 1));
             return true;
         }
         catch (e){
@@ -800,8 +800,7 @@ export function createSystemFunctions(host){
 
     /** @param {number} address @returns {bigint} */
     const readFileTime = address=>{
-        const bytes = guest.snapshot(address, 8);
-        return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+        return guest.u64(address);
     };
 
     /** @param {number} address @param {bigint} value */

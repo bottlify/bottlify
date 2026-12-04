@@ -525,6 +525,7 @@ export function createMailslots(host){
         {
             return refuse(caller, ERROR_NOACCESS, STATUS_ACCESS_VIOLATION);
         }
+        // A copy: the slot holds the message until a reader takes it.
         const message = count === 0
             ? new Uint8Array(0) : guest.snapshot(wholeAddress(buffer), count);
         /** @type {Slot} */

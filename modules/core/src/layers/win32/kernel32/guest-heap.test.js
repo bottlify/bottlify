@@ -85,6 +85,8 @@ function heapMemory(ram, view){
         writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
             ram().set(bytes, at);
         },
+        copyBytes: (/** @type {number} */ to, /** @type {number} */ from,
+            /** @type {number} */ length)=>void ram().copyWithin(to, from, from + length),
         /** @param {number} at @param {number} value @param {number} length */
         fillBytes(at, value, length){
             ram().fill(value, at, at + length);

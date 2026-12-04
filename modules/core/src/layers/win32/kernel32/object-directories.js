@@ -152,7 +152,7 @@ export function createDirectoryNatives(host){
     const unicodeAt = pointer=>{
         const length = guest.u32(pointer) & 0xffff;
         const buffer = guest.u32(pointer + 4);
-        const units = length === 0 ? new Uint8Array(0) : guest.snapshot(buffer, length & ~1);
+        const units = length === 0 ? new Uint8Array(0) : guest.view(buffer, length & ~1);
         let text = '';
         for (let at = 0; at + 1 < units.length; at += 2)
         {

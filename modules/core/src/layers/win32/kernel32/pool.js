@@ -1176,8 +1176,7 @@ export function createThreadPool(host){
      * @param {number} pointer
      */
     const dueIn = pointer=>{
-        const bytes = guest.snapshot(pointer, 8);
-        const value = new DataView(bytes.buffer, bytes.byteOffset, 8).getBigInt64(0, true);
+        const value = guest.i64(pointer);
         if (value <= 0n)
         {
             return Number(-value / 10000n);

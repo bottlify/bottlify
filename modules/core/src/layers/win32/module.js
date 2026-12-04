@@ -2106,6 +2106,7 @@ export function createWin32Module(){
                     writeU32: (address, value)=>memory.writeU32(address, value),
                     readBytes: (address, length)=>memory.readBytes(address, length),
                     writeBytes: (address, bytes)=>memory.writeBytes(address, bytes),
+                    copyBytes: (to, from, length)=>memory.copyBytes(to, from, length),
                     fillBytes: (address, value, length)=>memory.fillBytes(address, value, length),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),
