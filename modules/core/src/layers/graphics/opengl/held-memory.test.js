@@ -5,10 +5,11 @@
  */
 
 /**
- * A buffer object's store is memory held in the run's cache, as the driver's
- * memory is the machine's: made by glBufferData and glBufferStorage, let go of
- * when it is made again or the buffer is deleted, and GL_OUT_OF_MEMORY where
- * the cache has no room for it.
+ * What a context keeps of the program's data is memory held in the run's
+ * cache, as the driver's memory is the machine's: a buffer object's store,
+ * made by glBufferData and glBufferStorage and let go of when it is made again
+ * or the buffer is deleted; a compressed level's blocks. Where the cache has
+ * no room the call is GL_OUT_OF_MEMORY and nothing changes.
  */
 
 import { test } from 'node:test';
@@ -106,4 +107,37 @@ test('a store the cache has no room for is GL_OUT_OF_MEMORY, said as a loss, the
     assert.match(losses[0], /glBufferDataARB found no room/);
     assert.match(losses[1], /glBufferStorage found no room/);
     assert.equal(live.size, 1, 'the store it had is still held');
+});
+
+/** Eight bytes of one DXT1 block a 4x4 level is. */
+const BLOCK = Uint8Array.of(0xff, 0xff, 0, 0, 0x55, 0x55, 0x55, 0x55);
+
+test('a compressed level\'s blocks are kept in memory held in the run\'s cache', ()=>{
+    const { gl, live } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0, 8,
+        BLOCK);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.deepEqual([...live.values()], [{ name: 'gl/blocks', length: 8 }]);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.compressed.bytes], [...BLOCK]);
+    assert.ok(!(level.compressed.bytes.buffer instanceof ArrayBuffer)
+        || level.compressed.bytes.buffer.byteLength > 8, 'not an array of its own');
+});
+
+test('blocks the cache has no room for are GL_OUT_OF_MEMORY, said as a loss, the level as it '
+    + 'was', ()=>{
+    const { gl, losses, full } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0, 8,
+        BLOCK);
+    full.on = true;
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0, 8,
+        Uint8Array.of(9, 9, 9, 9, 9, 9, 9, 9));
+    assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
+    assert.match(losses[0] ?? '', /no room in the run's cache for 8 bytes of blocks/);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.compressed.bytes], [...BLOCK]);
 });

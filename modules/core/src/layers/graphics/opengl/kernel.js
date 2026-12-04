@@ -125,6 +125,9 @@
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdTexels
  *           memory for a level's RGBA the processor's rasteriser keeps, held in the run's
  *           cache (`GlContextOptions.holds`), plain memory without one
+ * @property {(length: number) => import('../../cache/scratch.js').Held} holdBlocks
+ *           memory for a compressed level's kept blocks, held in the run's cache
+ *           (`GlContextOptions.holds`); `NoRoom` where it has none
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdBuffer
  *           memory for a buffer object's store, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
