@@ -86,7 +86,7 @@ for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */
 // A growing memory commits a page where it lies: past the budget of 256 MiB it cannot.
 test('a 32-bit process whose memory grows commits nothing past its 256 MiB budget',
     { timeout: 300000 }, async()=>{
-        const { code, lines } = await run({}, 'far32');
+        const { code, lines } = await run({ cpu: { space: false } }, 'far32');
         assert.ok(failed(lines).includes('FAIL every commit inside its reservation'),
             lines.join('\n'));
         assert.notEqual(code, 0);

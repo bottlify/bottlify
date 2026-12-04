@@ -1061,6 +1061,39 @@ export function createCorkHost(config){
         return true;
     });
     /**
+     * Takes the RAM's frames from the space's whole frames in [from, to): each
+     * unmapped at once, its pages closed, and its frame of the RAM given back
+     * only once no other executor holds the delta it loaded (`afterQuiet`), so a
+     * region running on writes a frame nobody has been given yet.
+     *
+     * @param {number} from @param {number} to
+     */
+    const unbackRange = (from, to)=>holdingLock(()=>{
+        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+        const closed = /** @type {Int32Array} */ (keptClosed);
+        for (let frame = Math.ceil(from / 0x10000); frame < Math.floor(to / 0x10000); frame++)
+        {
+            if (!isBacked(frame))
+            {
+                continue;
+            }
+            const entry = Atomics.load(ramWords, mmuWord + frame);
+            const physicalFrame = ((frame * 0x10000 + (entry & ~3)) >>> 0) >>> 16;
+            engine.mapFrame(frameTable(), layout, frame, -1);
+            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
+            // The next owner sets its pages' access itself: none is kept closed.
+            Atomics.and(closed, (frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+            quiet.after(()=>{
+                frames.give(physicalFrame);
+                ramGiven -= 0x10000;
+                if (!byLength)
+                {
+                    machineBudget.give(0x10000);
+                }
+            });
+        }
+    });
+    /**
      * Refuses a host write into a frame of the space not backed: every region is
      * declared, and backed, before the host writes into it (`memory.register`, an
      * allocator's `back`), so one not is a region nobody declared.
@@ -3604,6 +3637,19 @@ export function createCorkHost(config){
          * @param {number} from @param {number} to
          */
         back: (from, to)=>(mapped ? backRange(from, to) : growTo(to) >= to),
+        /**
+         * Gives back the RAM's frames under the whole frames of [from, to), which
+         * nothing of the guest's holds any longer (`unbackRange`); nothing where
+         * the memory is not a space backed by frames.
+         *
+         * @param {number} from @param {number} to
+         */
+        unback: (from, to)=>{
+            if (mapped)
+            {
+                unbackRange(from, to);
+            }
+        },
         /** The RAM the memory holds now. */
         ramHeld: ()=>{
             fitRam();

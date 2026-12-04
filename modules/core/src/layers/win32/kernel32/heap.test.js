@@ -768,6 +768,41 @@ test('a heap block the machine has no memory for says so, not that the arena was
     assert.match(said[0], /^HeapAlloc: \d+ bytes refused: the machine's memory has no room/);
 });
 
+// A frame of the RAM backs a 64 KiB frame of the space while anything is handed out
+// there (`roadmap/mmu.md`, B2): a block freed gives back the frames it leaves wholly free.
+test('a freed block gives back the frames it leaves wholly free, and no other', ()=>{
+    /** @type {[number, number][]} */
+    const given = [];
+    const allocator = createHeapAllocator({ base: GRANULARITY, size: 16 * GRANULARITY,
+        unback: (from, to)=>given.push([from, to]) });
+    const first = allocator.allocate(GRANULARITY + GRANULARITY / 2);
+    const second = allocator.allocate(GRANULARITY / 2);
+    assert.deepEqual([first, second], [GRANULARITY, 2 * GRANULARITY + GRANULARITY / 2]);
+    allocator.free(first);
+    assert.deepEqual(given, [[GRANULARITY, 2 * GRANULARITY]], 'the frame shared with the'
+        + ' second block kept');
+    allocator.free(second);
+    assert.deepEqual(given.at(-1), [2 * GRANULARITY, 3 * GRANULARITY]);
+});
+
+test('a decommit gives back the frames of a reservation that hold no page it still commits',
+    ()=>{
+        /** @type {[number, number][]} */
+        const given = [];
+        const fns = createHeapFunctions({ ...fakeHost(RESERVING_ARENA),
+            unback: (/** @type {number} */ from, /** @type {number} */ to)=>{
+                given.push([from, to]);
+            } });
+        const at = fns.VirtualAlloc.handler([0, 3 * GRANULARITY, MEM_RESERVE | MEM_COMMIT, 0x04]);
+        assert.equal(at, RESERVING_ARENA.base);
+        // A page of the middle frame decommitted leaves the rest of it committed.
+        assert.equal(fns.VirtualFree.handler([at + GRANULARITY, PAGE_SIZE, MEM_DECOMMIT]), 1);
+        assert.deepEqual(given, []);
+        assert.equal(fns.VirtualFree.handler([at + GRANULARITY + PAGE_SIZE,
+            GRANULARITY - PAGE_SIZE, MEM_DECOMMIT]), 1);
+        assert.deepEqual(given, [[at + GRANULARITY, at + 2 * GRANULARITY]]);
+    });
+
 test('the allocator places a block at a chosen address only when all of it is free', ()=>{
     const allocator = createHeapAllocator({ base: 0x10000, size: 0x40000 });
 

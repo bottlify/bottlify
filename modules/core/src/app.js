@@ -1518,10 +1518,6 @@ async function buildApp(options){
     // committing the whole of `memorySize`. Not where the run asks for the
     // whole memory from the start (`cpu.grow` false).
     const mayGrow = options.cpu?.grow !== false;
-    // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
-    // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    const spaced = options.cpu?.space === true && mainImage.bits !== 64
-        && programLoaded.wide === undefined;
     /** @param {number} size */
     const areaFor = size=>{
         const area = mayGrow && !spaced ? engineAreaFor({ wide: programLoaded.wide !== undefined,
@@ -1548,6 +1544,13 @@ async function buildApp(options){
     const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
         programLoaded.wide?.ram ?? 2 ** 32);
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
+    // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
+    // memory's, its tables past the RAM rather than in it, each frame given as it is.
+    // A 32-bit process's default where its space is 2 GiB and its RAM no more: a
+    // large-address-aware one's 4 GiB space is not laid out over frames yet
+    // (`roadmap/mmu.md` B4), nor is a RAM past 2 GiB with its tables beside it.
+    const spaced = (options.cpu?.space ?? (mayGrow && !largeSpace && ramLimit <= 2 ** 31))
+        && mainImage.bits !== 64 && programLoaded.wide === undefined;
     const askedMemory = programLoaded.wide !== undefined || spaced ? 2 ** 31
         : !mayGrow ? ramLimit
             : largeSpace ? 2 ** 32 : 2 ** 31;

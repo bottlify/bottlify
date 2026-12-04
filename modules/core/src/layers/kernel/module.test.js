@@ -70,6 +70,8 @@ function fakeMemory(){
         },
         /** @param {string} name */
         unregister: name=>regions.splice(regions.findIndex(region=>region.name === name), 1),
+        /** @param {string} name */
+        release: name=>regions.splice(regions.findIndex(region=>region.name === name), 1),
         /** @param {number} address */
         find: address=>regions.find(region=>
             address >= region.base && address < region.base + region.size),

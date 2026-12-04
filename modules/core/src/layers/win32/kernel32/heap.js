@@ -116,6 +116,9 @@ const PAGE_SIZE = 4096;
  */
 const ALLOCATION_GRANULARITY = 64 * 1024;
 
+/** A frame of the guest's space, what the RAM backs and is given back by (`roadmap/mmu.md`). */
+const FRAME = 64 * 1024;
+
 /** HeapCreate's option that leaves a heap unserialised. */
 const HEAP_NO_SERIALIZE = 0x00000001;
 
@@ -631,13 +634,15 @@ export function createAddressIndex(){
  * which is what makes a heap bug reproducible.
  *
  * @param {{ base: number, size: number, alignment?: number,
- *     back?: (from: number, to: number) => boolean, dirtyTo?: number,
+ *     back?: (from: number, to: number) => boolean,
+ *     unback?: (from: number, to: number) => void, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean }} arena  Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
  *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
  *        makes the guest's memory hold a block before it is handed out, false where it
  *        cannot: the block is then refused as one nothing fits.
- *        A reservation (`reserving`) is not held, only its commits are.
+ *        A reservation (`reserving`) is not held, only its commits are. `unback` gives
+ *        back what holds the 64 KiB frames a freed block leaves wholly free.
  *        `dirtyTo`: where the bytes a gone process left end, when the memory is one it
  *        handed on (`CorkHostConfig.reused`): below it arena this process never handed
  *        out is not zero. `clean` zeroes such a part of a block handed to the program
@@ -647,7 +652,7 @@ export function createAddressIndex(){
  *        (the memory not made): the block is then not fresh, and zeroed by whoever
  *        promises zeroes. A reservation's part is left for its commits.
  */
-export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back,
+export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
     dirtyTo = base, clean })
 {
     /** @type {FreeSpan[][]} */
@@ -1047,6 +1052,19 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                 spanEnd = after.base + after.size;
             }
             insert(spanBase, spanEnd - spanBase);
+            if (unback !== undefined)
+            {
+                // The frames the block touched that the free span now holds whole: any
+                // other frame of the span was given back as it was left whole before.
+                const low = Math.floor(block.address / FRAME) * FRAME;
+                const high = Math.ceil((block.address + block.capacity) / FRAME) * FRAME;
+                const from = low < spanBase ? low + FRAME : low;
+                const to = high > spanEnd ? high - FRAME : high;
+                if (to > from)
+                {
+                    unback(from, to);
+                }
+            }
             return true;
         },
 
@@ -1257,6 +1275,8 @@ const viewPageProtection = (view, page)=>{
  *     run's limit on what it may be given; the arena's size where not given.
  * @property {(from: number, to: number) => boolean} [back]  Makes the guest's memory hold
  *           [from, to) (`createHeapAllocator`'s); false where it cannot.
+ * @property {(from: number, to: number) => void} [unback]  Gives back what holds the whole
+ *           frames of [from, to), which the guest holds no longer (`createHeapAllocator`'s).
  * @property {number} [pointerSize]  8 in a 64-bit process, whose
  *           MEMORY_BASIC_INFORMATION and MEM_ADDRESS_REQUIREMENTS are wider.
  * @property {any} [allocator]  An allocator over that arena, when one is shared.
@@ -1901,6 +1921,25 @@ export function createHeapFunctions(host){
      * @param {number} from @param {number} to
      */
     const roomTo = (from, to)=>host.back?.(from, to) !== false;
+
+    /**
+     * Gives back the frames of a reservation at [base, end) about [from, to) that
+     * hold no page it still commits (`unback`): what a decommit leaves.
+     *
+     * @param {number} base @param {number} end @param {number} from @param {number} to
+     */
+    const unbackDecommitted = (base, end, from, to)=>{
+        const ranges = committed.get(base) ?? [];
+        const first = Math.max(Math.floor(from / FRAME), Math.ceil(base / FRAME));
+        const last = Math.min(Math.ceil(to / FRAME), Math.floor(end / FRAME));
+        for (let frame = first * FRAME; frame < last * FRAME; frame += FRAME)
+        {
+            if (!ranges.some(range=>range.from < frame + FRAME && range.to > frame))
+            {
+                host.unback?.(frame, frame + FRAME);
+            }
+        }
+    };
 
     /**
      * A commit refused for want of memory: the code Windows gives at its commit
@@ -3643,6 +3682,7 @@ export function createHeapFunctions(host){
                 }
                 giveBack(block.address, Math.max(page, block.address), to);
                 markCommitted(block.address, Math.max(page, block.address), to, false);
+                unbackDecommitted(block.address, end, Math.max(page, block.address), to);
                 protections.get(block.address)?.pages.clear(Math.max(page, block.address), to);
                 settleAccess(block.address, Math.max(page, block.address), to);
                 return 1;

@@ -1269,6 +1269,13 @@ export function createCpuModule(){
                  */
                 back: (from, to)=>state.host?.back?.(from, to) ?? to <= settings.memorySize,
                 /**
+                 * Gives back the frames of the RAM under the whole frames of [from, to),
+                 * which nothing of the guest's holds any longer.
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                unback: (from, to)=>state.host?.unback?.(from, to),
+                /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false
                  * where it has no room, and the allocation that asked fails.

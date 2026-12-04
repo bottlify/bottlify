@@ -127,7 +127,9 @@ async function runParent(how){
         memorySize: MEMORY_SIZE,
         // A child the machine has no room for fails to start after this, not ten minutes.
         machineWaitMs,
-        cpu: { cores, ...guestCharge ? { guestCharge } : {} },
+        // The growing memory's account: a process in a space counted by its frames, not
+        // its RAM's length, is `roadmap/mmu.md` B3, open with the owner.
+        cpu: { cores, space: false, ...guestCharge ? { guestCharge } : {} },
         concurrency,
         ...budget ? { memoryBudget: budget } : {},
         ...machineMemory ? { machineMemory } : {},
@@ -280,7 +282,8 @@ test('a library the machine\'s memory has no room for fails to load, and the pro
             // output's table and a segment, 36 MiB): room for the library's span,
             // not for its image as well.
             memorySize: 1024 * MiB, machineMemory: 240 * MiB, machineWaitMs: 3000,
-            cpu: { cores: 1 },
+            // The growing memory's account (`runParent`), B3 open with the owner.
+            cpu: { cores: 1, space: false },
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\big.dll',
                 bytes: bigLibrary(120) }] }) } });
         try
@@ -396,7 +399,8 @@ for (const guestCharge of CHARGES)
         // a machine of 512 MiB and the cache for one that is 512 MiB long.
         const machineMemory = (guestCharge === 'length' ? 544 : 384) * MiB;
         const app = await createApp({ executable: heapFiller, imagePath: 'C:\\App\\program.exe',
-            memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge } });
+            memorySize: 1024 * MiB, machineMemory,
+            cpu: { cores: 1, guestCharge, space: false } });
         try
         {
             const blocks = await app.run({ timeoutMs: 60_000 });

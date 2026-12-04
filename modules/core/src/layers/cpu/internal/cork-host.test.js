@@ -435,6 +435,58 @@ test('a space larger than the RAM refuses a host write into a frame not backed, 
     assert.deepEqual([...h.readPhysical(0x4001fff0, 4)], [0, 0, 0, 0], 'the backed one zeroed');
 });
 
+// A frame the guest holds no longer goes back to the RAM's frames: unmapped at once,
+// given again only zeroed, and counted off what the guest was given.
+test('a space larger than the RAM gives a frame back, and backs it again zeroed', ()=>{
+    const h = host({ space: 2 ** 31 });
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const frame = h.placed(0x40000000) >>> 16;
+    h.writePhysical(0x40000100, Uint8Array.of(7));
+    const given = h.ramGiven().given;
+    // Only whole frames: a range short of one at either end gives nothing.
+    h.unback(0x40000001, 0x40010000);
+    h.unback(0x40000000, 0x4000ffff);
+    assert.equal(h.placed(0x40000000) >>> 16, frame, 'kept');
+    h.unback(0x40000000, 0x40010000);
+    assert.equal(h.ramGiven().given, given - 0x10000);
+    assert.throws(()=>h.writePhysical(0x40000100, Uint8Array.of(1)), /no region holds/);
+    assert.equal(h.back(0x50000000, 0x50010000), true);
+    assert.equal(h.placed(0x50000000) >>> 16, frame, 'the frame given back, the lowest free');
+    assert.deepEqual([...h.readPhysical(0x50000100, 1)], [0], 'zeroed as it was given again');
+});
+
+// Translated code keeps a frame's delta in a local while its region runs (`quiet.js`): a
+// frame taken from the table is not given again while another executor is inside the
+// slice it was in when the frame was taken, so its stores land in a frame nobody holds.
+test('a frame given back is not given again before the other executors leave their slices',
+    ()=>{
+        const first = host({ space: 2 ** 31, executors: 2 });
+        const second = host({ space: 2 ** 31, executors: 2, executor: 1,
+            memory: first.wasmMemory() });
+        assert.equal(first.back(0x20000, 0x30000), true, 'the code\'s frame');
+        assert.equal(first.back(0x40000000, 0x40010000), true);
+        const frame = first.placed(0x40000000) >>> 16;
+        // mov dx, 0x1234; out dx, eax; hlt - the other executor stops in a trap mid-slice.
+        second.writePhysical(0x20000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
+        first.writePhysical(0x20100, Uint8Array.of(0xf4));
+        /** @type {number[]} */
+        const takenInside = [];
+        second.onTrap(()=>{
+            first.unback(0x40000000, 0x40010000);
+            assert.equal(first.back(0x50000000, 0x50010000), true);
+            takenInside.push(first.placed(0x50000000) >>> 16);
+        });
+        second.writeReg32('eip', 0x20000);
+        second.runSlice(100);
+        assert.equal(takenInside.length, 1, 'the trap ran');
+        assert.notEqual(takenInside[0], frame, 'not given while the other executor was inside');
+        // The other executor has left its slice: the frame goes back at this one's next.
+        first.writeReg32('eip', 0x20100);
+        first.runSlice(100);
+        assert.equal(first.back(0x60000000, 0x60010000), true);
+        assert.equal(first.placed(0x60000000) >>> 16, frame, 'given back after it left');
+    });
+
 test('a call into code left untranslated runs on the wasm tier in place, not through the host',
     async()=>{
         const CALLS = 3000;

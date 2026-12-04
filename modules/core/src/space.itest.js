@@ -45,11 +45,12 @@ for (const name of ['hello', 'threads', 'crtdata'])
 {
     test(`${name}.exe in a space larger than its RAM holds its RAM from the start and is given`
         + ' frames, where a growing memory holds the highest address given', async()=>{
-        const growing = await run(name, {});
+        const growing = await run(name, { space: false });
         assert.equal(growing.code, 0);
         assert.equal(growing.guest.growing, true);
         assert.equal(growing.guest.held, 256 * MiB, 'grown past the heap\'s first block');
-        const spaced = await run(name, { space: true });
+        // A 32-bit process's default.
+        const spaced = await run(name, {});
         assert.equal(spaced.code, 0);
         assert.equal(spaced.guest.growing, false);
         assert.equal(spaced.guest.held, 512 * MiB, 'the RAM, made whole');

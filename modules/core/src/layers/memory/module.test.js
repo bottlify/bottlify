@@ -56,6 +56,24 @@ test('the layout is published as a table, lowest first, and kept current', async
     await memoryModule.dispose();
 });
 
+// A region released is gone for good, and the RAM under it with it: every frame it
+// touched but one another region still touches (`roadmap/mmu.md`, B2).
+test('a region released gives back the frames no other region touches', async()=>{
+    /** @type {[number, number][]} */
+    const given = [];
+    const memory = await open(await testLog(), { unback: (/** @type {number} */ from,
+        /** @type {number} */ to)=>given.push([from, to]) });
+    memory.register({ name: 'below', base: 0x300000, size: 0x8000, kind: 'stack', access: 'rw' });
+    memory.register({ name: 'stack', base: 0x308000, size: 0x20000, kind: 'stack',
+        access: 'rw' });
+    memory.release('stack');
+    assert.deepEqual(given, [[0x310000, 0x330000]], 'the frame shared with "below" kept');
+    assert.equal(memory.find(0x308000), undefined);
+    memory.unregister('below');
+    assert.equal(given.length, 1, 'unregister keeps the frames');
+    await memoryModule.dispose();
+});
+
 test('the diagnostics table is the cold path', async()=>{
     const memory = await open(await testLog());
     memory.register({ name: 'stack', base: 0x300000, size: 0x10000, kind: 'stack', access: 'rw' });

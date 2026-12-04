@@ -20,7 +20,11 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
 `memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
-the commit limit. In a 32-bit process it holds only the RAM the program has been
+the commit limit. A 32-bit process of a 2 GiB space and a RAM no larger (`cpu.space`, the
+default) has a memory of its RAM, made whole, cork's tables past it: each 64 KiB frame of the
+space the program is given takes a frame of the RAM through the frame table, and a frame it holds
+no longer goes back once no other executor is inside the slice it was in. Otherwise (`cpu.space:
+false`, a large-address-aware program) the memory holds only the RAM the program has been
 given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own
 space the process keeps from it (at the top of the libraries' space under the thread stacks, or at
 the heap's start). With four executors or more the first executor's tables stay there and the
