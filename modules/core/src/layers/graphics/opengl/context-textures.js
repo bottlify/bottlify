@@ -34,8 +34,8 @@ import {
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
-    clientBytes, copyGuest, decodeClient, decodeStorage, encodeStorage, packFromStorage,
-    transferError, unpackToStorage,
+    clientBytes, decodeClient, decodeStorage, encodeStorage, packFromStorage, transferError,
+    unpackToStorage,
 } from './texture-transfer.js';
 import {
     blankStorage, copyBox, rgbaOf, sizedLevelAnswer, storageBytes, uncompressedTwin,
@@ -2747,7 +2747,7 @@ export function installTextureCalls(context, kernel){
         const kept = keptBlocks(name, size);
         if (kept)
         {
-            copyGuest(memory.guest, data, size, kept);
+            memory.guest.snapshot(data, size, kept);
         }
         return { bytes: kept, held: true };
     }
