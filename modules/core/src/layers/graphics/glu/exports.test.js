@@ -63,6 +63,10 @@ function world({ exportAddress = ()=>0, high = 0 } = {}){
         memory: {
             readMemory: (address, length)=>ram.subarray(below(address), below(address) + length),
             writeMemory: (address, bytes)=>ram.set(bytes, below(address)),
+            guest: {
+                /** @param {number} address @param {number} length */
+                view: (address, length)=>ram.subarray(below(address), below(address) + length),
+            },
         },
         exportAddress,
         withContext: body=>body(context),

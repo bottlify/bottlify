@@ -64,7 +64,8 @@ const HEADER = 32;
  * @typedef {Object} CompilerDeps
  * @property {{ readU32: (at: number) => number, writeU32: (at: number, v: number) => void }} fields
  * @property {{ readMemory: (at: number, n: number) => Uint8Array,
- *     writeMemory: (at: number, b: Uint8Array) => void }} memory
+ *     writeMemory: (at: number, b: Uint8Array) => void,
+ *     guest: { view: (at: number, n: number) => Uint8Array } }} memory  `guest` the port
  * @property {((size: number) => number) | undefined} allocate
  * @property {((at: number) => void) | undefined} free
  * @property {(detail: string) => void} report
@@ -170,7 +171,7 @@ export function createCompilerSeam(deps){
                     return null;
                 }
                 open.push({ name, data });
-                return latin1(memory.readMemory(data, fields.readU32(dataOut + 4)));
+                return latin1(memory.guest.view(data, fields.readU32(dataOut + 4)));
             }
             finally
             {
@@ -208,7 +209,7 @@ export function createCompilerSeam(deps){
      * @param {number} data @param {number} size
      */
     const sourceOf = (data, size)=>{
-        let text = latin1(memory.readMemory(wholeAddress(data), size >>> 0));
+        let text = latin1(memory.guest.view(wholeAddress(data), size >>> 0));
         const nul = text.indexOf('\u0000');
         if (nul >= 0)
         {
@@ -292,7 +293,8 @@ export function createCompilerSeam(deps){
         {
             return { hr: D3DERR_INVALIDCALL };
         }
-        const bytes = memory.readMemory(wholeAddress(data), size >>> 0);
+        // Read where it lies: every caller repacks or copies out before anything else runs.
+        const bytes = memory.guest.view(wholeAddress(data), size >>> 0);
         const container = parseDxbc(bytes);
         return container ? { bytes, container } : { hr: E_FAIL };
     };
@@ -453,7 +455,7 @@ export function createCompilerSeam(deps){
                 {
                     return 0x80070057 | 0;
                 }
-                return deps.reflect(memory.readMemory(wholeAddress(data), size >>> 0), riid, out);
+                return deps.reflect(memory.guest.view(wholeAddress(data), size >>> 0), riid, out);
             },
         },
     };
