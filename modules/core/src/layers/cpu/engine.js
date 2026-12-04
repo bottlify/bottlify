@@ -569,6 +569,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [takenUnformed]  Hits taken by their records' summaries, the region not
  *     formed (`summaries`).
  * @property {number} [onceStops]  Addresses new regions stopped at, other regions holding them.
+ * @property {number} [unrunStops]  Addresses new regions stopped at, the code never run there.
  * @property {{ blocks: number, held: number }} [formedHeld]  The blocks of regions formed for
  *     the first time, and of them those another region held as an entry when it was formed.
  * @property {{ regions: number, bytes: number, distinctBytes: number }} [overlap]  The live
@@ -633,6 +634,10 @@ export function engineContractProblem(engineModule, url){
  *     code is made of -- each instruction form's executions and the wasm bytes cork emits for
  *     it in the regions the run formed (emitted again without the profile's counts), the regions
  *     holding `held` of the counted executions.
+ * @property {Record<string, { blocks: number, bytes: number, unseen: number,
+ *     unseenBytes: number, unseenRan: number, ran: number }>} [formedReach]  With
+ *     `blockProfile`: the blocks of regions formed first, by how the region came and how
+ *     forming reached each (cork's `reachRows`).
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
@@ -752,6 +757,9 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
+ * @property {(seen: (address: number) => boolean) => void} [seenWith]  Whether the
+ *     interpreters have jumped to an address: a region is formed of code that ran, the rest
+ *     ways out (cork's `unrunStops`), and only a callee that ran is batched with its caller.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.

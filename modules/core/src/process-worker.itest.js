@@ -27,6 +27,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value */
 const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
@@ -177,12 +178,12 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
             executable: parent,
             imagePath: 'C:\\parent.exe',
             concurrency: 2,
-            bundle: { prefix: '', store: null, fetch: async(offset, length)=>{
+            bundle: { prefix: '', store: null, fetch: fromRead(async(offset, length)=>{
                 asked.push([offset, length]);
                 const buffer = Buffer.alloc(length);
                 await handle.read(buffer, 0, length, offset);
                 return new Uint8Array(buffer);
-            } },
+            }) },
         });
         t.after(()=>app.dispose());
         /** @type {any[]} */
@@ -590,11 +591,11 @@ test('a program in a worker of its own is built from a library of the bundle no 
         executable: program,
         imagePath: 'C:\\z\\program.exe',
         concurrency: 2,
-        bundle: { prefix: '', store: null, fetch: async(offset, length)=>{
+        bundle: { prefix: '', store: null, fetch: fromRead(async(offset, length)=>{
             const buffer = Buffer.alloc(length);
             await handle.read(buffer, 0, length, offset);
             return new Uint8Array(buffer);
-        } },
+        }) },
     });
     t.after(()=>app.dispose());
     assert.equal(await app.run({ timeoutMs: 90_000 }), 7,

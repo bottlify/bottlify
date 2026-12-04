@@ -1556,7 +1556,7 @@ export function createCorkHost(config){
         // run's cache and the store keep it once. The process's own executor on
         // a layout of its own translated what it ran elsewhere too a second
         // time (Doom 3: 78 % of one layout's blocks under the other as well);
-        // its bases cost speed, not memory (roadmap/decisions.md A295). A
+        // its bases cost speed, not memory (roadmap/decisions.md A296). A
         // process of one executor keeps its constant addresses.
         ...(executors > 1 && typeof engine.sharedLayout === 'function'
             ? { sharedLayout: engine.sharedLayout(own) } : {}),
@@ -1855,6 +1855,9 @@ export function createCorkHost(config){
             }
         }
     };
+    // A region is formed of the code that ran: what these counts have seen a jump to.
+    // A count `hotDecay` halved to nothing reads as not run.
+    runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0);
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
     let tierInstalled = false;
@@ -3895,6 +3898,11 @@ function twoBlockRuntime(image, low){
         noteStack: (base, size)=>{
             image.noteStack(base, size);
             low.noteStack(base, size);
+        },
+        /** @param {(address: number) => boolean} seen */
+        seenWith: seen=>{
+            image.seenWith?.(seen);
+            low.seenWith?.(seen);
         },
         /** @param {any} entry @param {() => number} entered */
         interpretWith: (entry, entered)=>{

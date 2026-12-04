@@ -31,7 +31,7 @@
  * layer's own, not the bottle's: it names the layer's block cache, which
  * every bottle standing on the layer shares.
  *
- * @typedef {{ id: string, fetch: (offset: number, length: number) => Promise<Uint8Array>,
+ * @typedef {{ id: string, fetch: import('./bundle-fetch.js').BundleFetch,
  *     store?: any, evictOthers?: boolean, prefetch?: boolean, preload?: boolean, local?: boolean,
  *     progress?: (state: { bytes: number, total: number } | { unbacked: string }) => void,
  *     indexSha256?: string,
@@ -119,8 +119,9 @@
  *     running and report what it spends its time in, function by function, as the
  *     `js` table (`host/js-samples.js`). Needs `Document-Policy: js-profiling` on
  *     the page and the worker scripts; off by default.
- * @property {boolean} [watchBuffers]  List every ArrayBuffer, SharedArrayBuffer and
- *     wasm memory of a megabyte or more each thread of the run makes, with its owner
+ * @property {boolean | number} [watchBuffers]  List every ArrayBuffer, SharedArrayBuffer and
+ *     wasm memory of a megabyte or more (a number: of that many bytes or more) each
+ *     thread of the run makes, with its owner
  *     and size, as the `buffers` table (`system/buffers.js`): for a run under
  *     observation; off by default, and then nothing is recorded.
  * @property {() => boolean} [pageHidden]
@@ -425,8 +426,12 @@
  *           (read a range at a time in a worker, whole on a thread without
  *           `FileReaderSync`), bytes, or a synchronous `{ size, read }`.
  * @property {Object} [bundle]       A .btl mounted as the volume's read-only source.
- * @property {(offset: number, length: number) => Promise<Uint8Array>} bundle.fetch
- *           Brings a byte range of the bundle in, from wherever it is kept.
+ * @property {import('./bundle-fetch.js').BundleFetch} bundle.fetch
+ *           Brings a byte range of the bundle in, from wherever it is kept, into
+ *           the places its bytes go (`bundle-fetch.js`): the rooms of the run's
+ *           cache its blocks are kept in, a count of bytes for one it holds.
+ *           `rangeFetcher`, `blobFetcher` (`@bottlify/core/bundle`) and
+ *           `fileFetcher` (`@bottlify/core/bundle/node`) are such.
  * @property {boolean} [bundle.local]  Whether `fetch` reads a file on this device: a
  *           miss then costs no round trip, and a read waits for its own blocks
  *           alone, the blocks around and ahead of them read behind it.

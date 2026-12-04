@@ -246,6 +246,7 @@ test('through the exports: names written out, words and boxes as the bound forms
                 return at;
             } },
             exportAddress: ()=>0x7000_0000,
+            holds: roomy.api.hold,
         });
         const table = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
             opengl.table);

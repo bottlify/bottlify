@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { writeBundle } from './bundle-node.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -132,12 +133,12 @@ test('a run-time library\'s dependencies attach on the thread that asked for it'
             bundle: {
                 prefix: 'App',
                 // A block arrives a timer later, as over a network.
-                fetch: async(/** @type {number} */ offset, /** @type {number} */ length)=>{
+                fetch: fromRead(async(/** @type {number} */ offset, /** @type {number} */ length)=>{
                     await new Promise(resolve=>setTimeout(resolve, 5));
                     const buffer = Buffer.alloc(length);
                     await handle.read(buffer, 0, length, offset);
                     return new Uint8Array(buffer);
-                },
+                }),
             },
         });
         t.after(()=>app.dispose());

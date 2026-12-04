@@ -2874,14 +2874,6 @@ at its 1 GB ceiling) and the game ran at 0-1 fps in its level. Withdrawn by the 
 2026-12-03, until the page file (`roadmap/mmu.md`, step 8) and the shell's heaps moved into the one
 memory make a share unnecessary. *2026-12-03.*
 
-**A295. Every executor of a process of several translates for its shared layout, its own too.**
-The process's own executor kept a layout of its own (the state and the tables at constant
-addresses), which made its code a sixth smaller and the benchmark 7 % faster, and translated what
-it ran on another executor a second time: in Doom 3's demo 78 % of one layout's blocks (81 282 of
-104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
-layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
-process of one executor keeps its own layout as before. *2026-12-04.*
-
 **A243 revisited: three memories, the machine's budget the guest's alone (the owner's ruling).**
 There are three memories, each with its own control, none taking room from another: the guest's
 memory (the bottle's RAM, the page file to come, the commit limit, and what the shell keeps inside
@@ -2896,3 +2888,21 @@ hold none of it. Why: Doom 3's demo under a 2 GiB machine had 0.48 GB of engine 
 translation in the one account, and its heap, its file reads and its `LoadLibrary` were refused;
 a ceiling on translation inside it (A294) starved its hot code. Whether the tab's account should
 have a default limit (a phone's tab is ended near 1.7 GB) is open. *2026-12-03.*
+
+**A295. The disk is full when the run's memory has no room to hold what a program writes.** A
+piece of a file being written is memory the run's cache holds (`page-file.js`); where the cache
+has none left, even once the pieces being written are put as bodies it can take to its disk, the
+write is refused whole as a full disk is on Windows (ERROR_DISK_FULL, STATUS_DISK_FULL) and said
+once as a loss. Windows would have written it to a disk with room left; here every byte the program
+wrote is inside the machine's one budget, and none is kept outside it. A piece the cache sent to a
+disk that is full too, and cannot bring back for its memory being all held, is a read refused, said
+once as a loss. *2026-12-04.*
+
+
+**A296. Every executor of a process of several translates for its shared layout, its own too.**
+The process's own executor kept a layout of its own (the state and the tables at constant
+addresses), which made its code a sixth smaller and the benchmark 7 % faster, and translated what
+it ran on another executor a second time: in Doom 3's demo 78 % of one layout's blocks (81 282 of
+104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
+layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
+process of one executor keeps its own layout as before. *2026-12-04.*

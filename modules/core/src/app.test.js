@@ -59,16 +59,8 @@ import { findResource, RT_STRING } from './layers/loader/internal/resources.js';
 import { buildImage, buildResources } from './layers/loader/internal/resources.test.js';
 import { logHost } from './layers/log/testing.fixture.js';
 import { openRunCache } from './process/run-cache.js';
-
-/**
- * A decoded block kept as the mount keeps it (`fill`): written into its room in
- * the run's cache, or held as it is where there is none.
- *
- * @param {any} cache @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
- */
-const putBlock = (cache, index, bytes, wanted = false)=>cache.fill(index, bytes.length,
-    (/** @type {Uint8Array | null} */ into)=>(into === null ? bytes : (into.set(bytes), into)),
-    wanted);
+import { putBlock } from './layers/filesystem/internal/bundle/cache.fixture.js';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 
 /** Fast enough that a test does not pay for the backoff it is checking. */
@@ -94,18 +86,19 @@ test('a fetch that fails and then works is not a failed fetch', async()=>{
     const fetch = retryingFetch({
         events,
         retry: QUICK,
-        fetch: async()=>{
+        fetch: async(/** @type {number} */ offset, /** @type {any[]} */ places)=>{
             calls++;
             if (calls < 3)
             {
                 throw new Error('connection reset');
             }
-            return new Uint8Array(8).fill(0x41);
+            places[0].fill(0x41);
         },
     });
 
-    const bytes = await fetch(1024, 8);
-    assert.equal(bytes.length, 8);
+    const bytes = new Uint8Array(8);
+    await fetch(1024, [bytes]);
+    assert.deepEqual(bytes, new Uint8Array(8).fill(0x41));
     assert.equal(calls, 3);
     assert.deepEqual(seen, [
         ['retry', 1, 'connection reset'],
@@ -122,13 +115,13 @@ test('a range that comes back short is a glitch, not an answer', async()=>{
     const fetch = retryingFetch({
         events,
         retry: QUICK,
-        fetch: async(/** @type {number} */ offset, /** @type {number} */ length)=>{
+        fetch: fromRead((offset, length)=>{
             calls++;
             return new Uint8Array(calls < 2 ? length - 1 : length);
-        },
+        }),
     });
 
-    assert.equal((await fetch(0, 16)).length, 16);
+    await fetch(0, [new Uint8Array(16)]);
     assert.equal(calls, 2, 'the truncated answer was refused and asked for again');
 });
 
@@ -142,13 +135,14 @@ test('bytes that arrive damaged are asked for again, not handed on', async()=>{
     const fetch = retryingFetch({
         events,
         retry: QUICK,
-        fetch: async()=>{
+        fetch: async(/** @type {number} */ offset, /** @type {any[]} */ places)=>{
             calls++;
-            return new Uint8Array(4).fill(calls < 3 ? 0xff : 0x01);
+            places[0].fill(calls < 3 ? 0xff : 0x01);
         },
     });
 
-    const bytes = await fetch(0, 4, sample=>sample[0] === 0x01 ? null : 'checksum');
+    const bytes = new Uint8Array(4);
+    await fetch(0, [bytes], ()=>(bytes[0] === 0x01 ? null : 'checksum'));
     assert.deepEqual(bytes, new Uint8Array(4).fill(0x01));
     assert.equal(calls, 3);
     assert.deepEqual(seen.map(e=>e[2]), ['checksum', 'checksum']);
@@ -164,7 +158,8 @@ test('giving up says how many times it tried and why it stopped', async()=>{
         },
     });
 
-    await assert.rejects(()=>fetch(4096, 32), /did not arrive in 4 attempts: offline/);
+    await assert.rejects(()=>fetch(4096, [new Uint8Array(32)]),
+        /did not arrive in 4 attempts: offline/);
     assert.deepEqual(seen.at(-1), ['unavailable', 4, 'offline'],
         'the last thing reported is the one a caller would act on');
     assert.equal(seen.filter(e=>e[0] === 'retry').length, 3,

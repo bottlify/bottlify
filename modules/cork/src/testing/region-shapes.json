@@ -2,7 +2,7 @@
  "workloads": {
   "32/crc-x87": {
    "counts": {
-    "TRANSFER": 8,
+    "TRANSFER": 4,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -20,7 +20,7 @@
   },
   "32/fmath-pc24": {
    "counts": {
-    "TRANSFER": 20,
+    "TRANSFER": 12,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -38,7 +38,7 @@
   },
   "32/fmath-sse": {
    "counts": {
-    "TRANSFER": 8,
+    "TRANSFER": 16,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -56,7 +56,7 @@
   },
   "32/fmath-x87": {
    "counts": {
-    "TRANSFER": 20,
+    "TRANSFER": 12,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -74,104 +74,104 @@
   },
   "32/game-pc24": {
    "counts": {
-    "TRANSFER": 8,
-    "RET_LEFT": 4,
+    "TRANSFER": 14,
+    "RET_LEFT": 9,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 2704,
+    "CALL_LINKED": 4501,
     "CALL_FORMED": 0,
-    "RET_FORMED": 4500,
-    "RET_TO_CALL": 2700,
+    "RET_FORMED": 2698,
+    "RET_TO_CALL": 4497,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 2700,
+    "APART_UNPREDICTED": 4497,
     "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/game-sse": {
    "counts": {
-    "TRANSFER": 8,
-    "RET_LEFT": 4,
+    "TRANSFER": 2392,
+    "RET_LEFT": 8,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 3004,
+    "CALL_LINKED": 6601,
     "CALL_FORMED": 0,
-    "RET_FORMED": 4200,
-    "RET_TO_CALL": 3000,
+    "RET_FORMED": 599,
+    "RET_TO_CALL": 6597,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 3000,
+    "APART_UNPREDICTED": 6597,
     "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/game-x87": {
    "counts": {
-    "TRANSFER": 8,
-    "RET_LEFT": 4,
+    "TRANSFER": 14,
+    "RET_LEFT": 9,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 2704,
+    "CALL_LINKED": 4501,
     "CALL_FORMED": 0,
-    "RET_FORMED": 4500,
-    "RET_TO_CALL": 2700,
+    "RET_FORMED": 2698,
+    "RET_TO_CALL": 4497,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 2700,
+    "APART_UNPREDICTED": 4497,
     "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "32/load-x87": {
    "counts": {
-    "TRANSFER": 143,
-    "RET_LEFT": 87,
-    "CALL_LEFT": 0,
-    "CALL_LINKED": 20793,
-    "CALL_FORMED": 200,
-    "RET_FORMED": 160,
-    "RET_TO_CALL": 20757,
-    "JUMP_DISPATCH": 0,
-    "APART_FULL": 20792,
+    "TRANSFER": 2837,
+    "RET_LEFT": 4221,
+    "CALL_LEFT": 16,
+    "CALL_LINKED": 4,
+    "CALL_FORMED": 20522,
+    "RET_FORMED": 16772,
+    "RET_TO_CALL": 0,
+    "JUMP_DISPATCH": 144,
+    "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
     "APART_UNPREDICTED": 0,
-    "APART_TRANSLATED": 0
+    "APART_TRANSLATED": 16
    },
    "factor": 2
   },
   "32/lua-x87": {
    "counts": {
-    "TRANSFER": 87890,
-    "RET_LEFT": 16693,
-    "CALL_LEFT": 3756,
-    "CALL_LINKED": 273472,
-    "CALL_FORMED": 145388,
-    "RET_FORMED": 138892,
-    "RET_TO_CALL": 273335,
-    "JUMP_DISPATCH": 487,
-    "APART_FULL": 19545,
-    "APART_NESTED": 37874,
-    "APART_BLOCKS": 203210,
-    "APART_UNPREDICTED": 6721,
-    "APART_TRANSLATED": 10572
+    "TRANSFER": 287396,
+    "RET_LEFT": 52499,
+    "CALL_LEFT": 23956,
+    "CALL_LINKED": 250139,
+    "CALL_FORMED": 150633,
+    "RET_FORMED": 126853,
+    "RET_TO_CALL": 249561,
+    "JUMP_DISPATCH": 431,
+    "APART_FULL": 6995,
+    "APART_NESTED": 34417,
+    "APART_BLOCKS": 190313,
+    "APART_UNPREDICTED": 10167,
+    "APART_TRANSLATED": 32534
    },
    "factor": 2
   },
   "32/sort-x87": {
    "counts": {
-    "TRANSFER": 48,
-    "RET_LEFT": 44,
-    "CALL_LEFT": 0,
-    "CALL_LINKED": 8,
+    "TRANSFER": 18064,
+    "RET_LEFT": 40,
+    "CALL_LEFT": 4,
+    "CALL_LINKED": 4,
     "CALL_FORMED": 44944,
-    "RET_FORMED": 44908,
+    "RET_FORMED": 44912,
     "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 0,
+    "JUMP_DISPATCH": 12,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 8,
@@ -182,12 +182,12 @@
   },
   "32/str-x87": {
    "counts": {
-    "TRANSFER": 12,
-    "RET_LEFT": 8,
+    "TRANSFER": 50,
+    "RET_LEFT": 20,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
     "CALL_FORMED": 37136,
-    "RET_FORMED": 37132,
+    "RET_FORMED": 37120,
     "RET_TO_CALL": 0,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
@@ -200,7 +200,7 @@
   },
   "32/switch-x87": {
    "counts": {
-    "TRANSFER": 8,
+    "TRANSFER": 24,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -218,14 +218,14 @@
   },
   "32/tree-x87": {
    "counts": {
-    "TRANSFER": 7528,
+    "TRANSFER": 7536,
     "RET_LEFT": 3568,
-    "CALL_LEFT": 0,
-    "CALL_LINKED": 2052,
+    "CALL_LEFT": 4,
+    "CALL_LINKED": 2048,
     "CALL_FORMED": 81008,
     "RET_FORMED": 77448,
     "RET_TO_CALL": 2044,
-    "JUMP_DISPATCH": 46336,
+    "JUMP_DISPATCH": 46708,
     "APART_FULL": 0,
     "APART_NESTED": 2048,
     "APART_BLOCKS": 4,
@@ -236,7 +236,7 @@
   },
   "32/vm-x87": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -254,7 +254,7 @@
   },
   "64/crc-x64": {
    "counts": {
-    "TRANSFER": 8,
+    "TRANSFER": 12,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -293,68 +293,68 @@
     "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 3177,
+    "CALL_LINKED": 6782,
     "CALL_FORMED": 0,
-    "RET_FORMED": 4027,
-    "RET_TO_CALL": 3173,
+    "RET_FORMED": 422,
+    "RET_TO_CALL": 6778,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 3173,
+    "APART_UNPREDICTED": 6778,
     "APART_TRANSLATED": 0
    },
    "factor": 2
   },
   "64/load-x64": {
    "counts": {
-    "TRANSFER": 183,
-    "RET_LEFT": 111,
-    "CALL_LEFT": 8,
-    "CALL_LINKED": 20787,
-    "CALL_FORMED": 196,
-    "RET_FORMED": 140,
-    "RET_TO_CALL": 20747,
-    "JUMP_DISPATCH": 0,
-    "APART_FULL": 20793,
+    "TRANSFER": 2705,
+    "RET_LEFT": 4164,
+    "CALL_LEFT": 24,
+    "CALL_LINKED": 4,
+    "CALL_FORMED": 20500,
+    "RET_FORMED": 16826,
+    "RET_TO_CALL": 0,
+    "JUMP_DISPATCH": 144,
+    "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
     "APART_UNPREDICTED": 0,
-    "APART_TRANSLATED": 0
+    "APART_TRANSLATED": 24
    },
    "factor": 2
   },
   "64/lua-x64": {
    "counts": {
-    "TRANSFER": 71955,
-    "RET_LEFT": 10686,
-    "CALL_LEFT": 2575,
-    "CALL_LINKED": 280874,
-    "CALL_FORMED": 138584,
-    "RET_FORMED": 136478,
-    "RET_TO_CALL": 280234,
-    "JUMP_DISPATCH": 576,
-    "APART_FULL": 19824,
-    "APART_NESTED": 38474,
-    "APART_BLOCKS": 201208,
-    "APART_UNPREDICTED": 8424,
-    "APART_TRANSLATED": 15604
+    "TRANSFER": 268040,
+    "RET_LEFT": 36552,
+    "CALL_LEFT": 25719,
+    "CALL_LINKED": 248516,
+    "CALL_FORMED": 147308,
+    "RET_FORMED": 142956,
+    "RET_TO_CALL": 247877,
+    "JUMP_DISPATCH": 345,
+    "APART_FULL": 7610,
+    "APART_NESTED": 35801,
+    "APART_BLOCKS": 191272,
+    "APART_UNPREDICTED": 7144,
+    "APART_TRANSLATED": 32470
    },
    "factor": 2
   },
   "64/sort-x64": {
    "counts": {
-    "TRANSFER": 40,
-    "RET_LEFT": 36,
-    "CALL_LEFT": 0,
-    "CALL_LINKED": 8,
-    "CALL_FORMED": 44944,
-    "RET_FORMED": 44916,
+    "TRANSFER": 148,
+    "RET_LEFT": 60,
+    "CALL_LEFT": 8,
+    "CALL_LINKED": 4,
+    "CALL_FORMED": 44940,
+    "RET_FORMED": 44892,
     "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 0,
+    "JUMP_DISPATCH": 17940,
     "APART_FULL": 0,
     "APART_NESTED": 0,
-    "APART_BLOCKS": 4,
+    "APART_BLOCKS": 8,
     "APART_UNPREDICTED": 0,
     "APART_TRANSLATED": 0
    },
@@ -362,12 +362,12 @@
   },
   "64/str-x64": {
    "counts": {
-    "TRANSFER": 8,
-    "RET_LEFT": 4,
+    "TRANSFER": 55,
+    "RET_LEFT": 24,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
     "CALL_FORMED": 37136,
-    "RET_FORMED": 37136,
+    "RET_FORMED": 37116,
     "RET_TO_CALL": 0,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
@@ -380,7 +380,7 @@
   },
   "64/switch-x64": {
    "counts": {
-    "TRANSFER": 8,
+    "TRANSFER": 32,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 4,
@@ -398,14 +398,14 @@
   },
   "64/tree-x64": {
    "counts": {
-    "TRANSFER": 7204,
-    "RET_LEFT": 3408,
-    "CALL_LEFT": 0,
-    "CALL_LINKED": 2248,
+    "TRANSFER": 7216,
+    "RET_LEFT": 3412,
+    "CALL_LEFT": 4,
+    "CALL_LINKED": 2244,
     "CALL_FORMED": 80812,
     "RET_FORMED": 77408,
-    "RET_TO_CALL": 2244,
-    "JUMP_DISPATCH": 46868,
+    "RET_TO_CALL": 2240,
+    "JUMP_DISPATCH": 47240,
     "APART_FULL": 0,
     "APART_NESTED": 2244,
     "APART_BLOCKS": 0,
@@ -416,7 +416,7 @@
   },
   "64/vm-x64": {
    "counts": {
-    "TRANSFER": 4,
+    "TRANSFER": 8,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,

@@ -101,6 +101,7 @@ const ERROR_INVALID_NAME = 123;
 const ERROR_REQUEST_ABORTED = 1235;
 const ERROR_DIRECTORY = 267;
 const ERROR_IO_DEVICE = 1117;
+const ERROR_DISK_FULL = 112;
 const ERROR_HANDLE_EOF = 38;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 
@@ -286,6 +287,8 @@ const OF_CREATE = 0x1000;
 const OF_DELETE = 0x0200;
 const OF_EXIST = 0x4000;
 const HFILE_ERROR = 0xffffffff;
+/** A write the volume had no room for (`store`). */
+const DISK_FULL = Object.freeze({ error: ERROR_DISK_FULL });
 
 /** FindFirstFileEx's levels, search operations and flags, as far as they go here. */
 const FIND_EX_INFO_BASIC = 1;
@@ -1025,6 +1028,31 @@ export function createFileFunctions(host){
             }
         }
     });
+
+    /**
+     * What a write of the program's bytes into a file stored: the count, a
+     * promise of it while the bundle's blocks arrive, or `DISK_FULL` where the
+     * volume had no room and kept nothing of it, which each call answers as
+     * Windows does (ERROR_DISK_FULL, STATUS_DISK_FULL). `parks`: false for a
+     * call that answers at once, which takes the volume's write as it is.
+     *
+     * @param {any} node @param {number} at @param {Uint8Array} bytes
+     * @param {boolean} [parks]
+     * @returns {number | Promise<number> | typeof DISK_FULL}
+     */
+    const store = (node, at, bytes, parks = true)=>{
+        try
+        {
+            return ((parks && files.writeOrFetch) || files.write).call(files, node, at, bytes);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.code === 'DISK_FULL')
+            {
+                return DISK_FULL;
+            }
+            throw e;
+        }
+    };
 
     /** Most out-parameters here are optional, and a NULL one is not an error. */
     const writeDwordIf = (/** @type {number} */ address, /** @type {number} */ value)=>{
@@ -2292,14 +2320,19 @@ export function createFileFunctions(host){
             answer(ERROR_SUCCESS, parked);
             return 1;
         };
-        /** @param {boolean} discard @param {boolean} parked */
-        const abort = (discard, parked)=>{
+        /**
+         * The copy ended unfinished: cancelled or stopped (ERROR_REQUEST_ABORTED),
+         * or the disk full (ERROR_DISK_FULL), whose part copied goes as a cancel's.
+         *
+         * @param {boolean} discard @param {boolean} parked @param {number} [code]
+         */
+        const abort = (discard, parked, code = ERROR_REQUEST_ABORTED)=>{
             closeBoth();
             if (discard && deletable)
             {
                 files.remove(destination);
             }
-            answer(ERROR_REQUEST_ABORTED, parked);
+            answer(code, parked);
             return 0;
         };
         let quiet = handles === null;
@@ -2361,7 +2394,10 @@ export function createFileFunctions(host){
                 if (typeof (/** @type {any} */ (chunk))?.then === 'function')
                 {
                     return /** @type {Promise<Uint8Array>} */ (chunk).then(bytes=>{
-                        files.write(output, at, bytes);
+                        if (store(output, at, bytes, false) === DISK_FULL)
+                        {
+                            return abort(true, true, ERROR_DISK_FULL);
+                        }
                         return after(told(end, CALLBACK_CHUNK_FINISHED), at + COPY_CHUNK, true);
                     }, ()=>{
                         closeBoth();
@@ -2369,7 +2405,10 @@ export function createFileFunctions(host){
                         return 0;
                     });
                 }
-                files.write(output, at, /** @type {Uint8Array} */ (chunk));
+                if (store(output, at, /** @type {Uint8Array} */ (chunk), false) === DISK_FULL)
+                {
+                    return abort(true, parked, ERROR_DISK_FULL);
+                }
                 const said = told(end, CALLBACK_CHUNK_FINISHED);
                 if (said !== null)
                 {
@@ -4197,8 +4236,11 @@ export function createFileFunctions(host){
             {
                 const bytes = count === 0
                     ? new Uint8Array(0) : guest.snapshot(wholeAddress(buffer), count);
-                const stored = (files.writeOrFetch ?? files.write)
-                    .call(files, file.node, at, bytes);
+                const stored = store(file.node, at, bytes);
+                if (stored === DISK_FULL)
+                {
+                    return finish(0, STATUS.DISK_FULL);
+                }
                 return typeof stored === 'number'
                     ? finish(stored, STATUS_SUCCESS)
                     : /** @type {any} */ (stored).then(
@@ -5688,15 +5730,19 @@ export function createFileFunctions(host){
                     // a pool hangs if the packet its worker waits on never arrives.
                     return pointer !== 0 ? finishOverlapped(handle, file, stored, pointer) : 1;
                 };
-                const stored = (files.writeOrFetch ?? files.write)
-                    .call(files, file.node, at, bytes);
+                const stored = store(file.node, at, bytes);
+                if (stored === DISK_FULL)
+                {
+                    return fail(ERROR_DISK_FULL);
+                }
                 if (typeof stored === 'number')
                 {
                     return deliver(stored);
                 }
                 // Parked like ReadFile while the bundle's blocks arrive.
                 const owner = host.currentThread?.() ?? null;
-                return /** @type {any} */ (stored.then(deliver, ()=>{
+                const parked = /** @type {Promise<number>} */ (stored);
+                return /** @type {any} */ (parked.then(deliver, ()=>{
                     host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
                     return 0;
                 }));
@@ -5727,9 +5773,14 @@ export function createFileFunctions(host){
                     const page = guest.u32(wholeAddress(segments) + at / PAGE_SIZE * 8);
                     bytes.set(guest.view(page, Math.min(PAGE_SIZE, bytes.length - at)), at);
                 }
-                const stored = files.write(file.node,
-                    host.ports.offsetOf(wholeAddress(overlapped)), bytes);
-                host.ports.completed(handle >>> 0, stored, wholeAddress(overlapped));
+                const at = host.ports.offsetOf(wholeAddress(overlapped));
+                const stored = store(file.node, at, bytes, false);
+                if (stored === DISK_FULL)
+                {
+                    return fail(ERROR_DISK_FULL);
+                }
+                host.ports.completed(handle >>> 0, /** @type {number} */ (stored),
+                    wholeAddress(overlapped));
                 return 1;
             },
         },
@@ -5879,9 +5930,14 @@ export function createFileFunctions(host){
                 const bytes = count === 0
                     ? new Uint8Array(0)
                     : guest.snapshot(wholeAddress(buffer), count);
-                const stored = files.write(file.node,
-                    overlappedPosition(guest.u32, layout, pointer), bytes);
-                return completeWith(host.currentThread?.() ?? null, pointer, routine, stored);
+                const stored = store(file.node, overlappedPosition(guest.u32, layout, pointer),
+                    bytes, false);
+                if (stored === DISK_FULL)
+                {
+                    return fail(ERROR_DISK_FULL);
+                }
+                return completeWith(host.currentThread?.() ?? null, pointer, routine,
+                    /** @type {number} */ (stored));
             },
         },
 
@@ -6492,11 +6548,15 @@ export function createFileFunctions(host){
                     host.setLastError(ERROR_SUCCESS);
                     return stored;
                 };
-                const stored = (files.writeOrFetch ?? files.write).call(files, file.node,
-                    file.position, bytes);
+                const stored = store(file.node, file.position, bytes);
+                if (stored === DISK_FULL)
+                {
+                    return fail(ERROR_DISK_FULL, HFILE_ERROR);
+                }
                 return typeof stored === 'number'
                     ? deliver(stored)
-                    : /** @type {any} */ (stored.then(deliver, ()=>HFILE_ERROR));
+                    : /** @type {any} */ (/** @type {Promise<number>} */ (stored)
+                        .then(deliver, ()=>HFILE_ERROR));
             },
         },
 

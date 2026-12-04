@@ -116,7 +116,7 @@ import { open } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { deflateSync } from 'node:zlib';
-import { openBundle } from '../lib/btl.mjs';
+import { fileFetcher, openBundle } from '../lib/btl.mjs';
 import { relayFromArgv, rootsFromArgv } from '../lib/relay-option.mjs';
 import { diskDirectory } from '../lib/disk-directory.mjs';
 import { cpuProfiler } from '../lib/thread-profile.mjs';
@@ -212,12 +212,7 @@ const layerSpecs = await Promise.all(layerIds.map(async id=>{
     const handle = await open(join(bundleDir(id), 'bundle.btl'), 'r');
     return {
         id,
-        /** @param {number} offset @param {number} length */
-        fetch: async(offset, length)=>{
-            const buffer = Buffer.alloc(length);
-            await handle.read(buffer, 0, length, offset);
-            return new Uint8Array(buffer);
-        },
+        fetch: fileFetcher(handle),
         store: diskDirectory(join(bundleDir(id), 'blocks')),
         prefetch: false,
     };
@@ -245,12 +240,7 @@ const mountBundle = async id=>{
         storage: null,
         files: seeded,
         bundle: {
-            /** @param {number} offset @param {number} length */
-            fetch: async(offset, length)=>{
-                const buffer = Buffer.alloc(length);
-                await handle.read(buffer, 0, length, offset);
-                return new Uint8Array(buffer);
-            },
+            fetch: fileFetcher(handle),
             // The blocks read kept in a folder (`--blocks DIR`, the bundle's
             // own by default) as a page keeps them in its origin's storage:
             // in memory the pool holds 64 MiB, and a program whose libraries

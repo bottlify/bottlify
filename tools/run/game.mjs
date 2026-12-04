@@ -487,9 +487,11 @@ function parse(argv){
         // table says which API a frame's host time went to, not only that it
         // went to the crossing.
         profileCalls: argv.includes('--profile-calls'),
-        // Every buffer of a megabyte or more each thread made, with its owner
-        // (`watchBuffers`): what the tab's ArrayBuffers are, read in one run.
-        watchBuffers: argv.includes('--watch-buffers'),
+        // Every buffer of a megabyte or more (or of MB, `--watch-buffers 0.05`) each
+        // thread made, with its owner (`watchBuffers`): the tab's ArrayBuffers, in one run.
+        watchBuffers: !argv.includes('--watch-buffers') ? false
+            : /^[0-9.]+$/.test(argv[argv.indexOf('--watch-buffers') + 1] ?? '')
+                ? Math.round(Number(argv[argv.indexOf('--watch-buffers') + 1]) * 1048576) : true,
         // Draws per frame, for bisecting which one painted a region.
         maxDraws: number('--max-draws', -1),
         // A texture id from a draws dump, e.g. "t4". Every draw sampling it is
@@ -961,8 +963,22 @@ function describeCork(cork, say){
         say(`    overlap: ${regions} live regions hold ${bytes} bytes of guest code,`
             + ` ${distinctBytes} distinct (${(bytes / Math.max(1, distinctBytes)).toFixed(2)}x);`
             + ` ${cork.onceStops ?? 0} stops where another region held the code;`
+            + ` ${cork.unrunStops ?? 0} where the code never ran;`
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
+    }
+    if (cork.formedReach)
+    {
+        // The blocks regions were formed with that the interpreters had not jumped to,
+        // and of them those that ran by the end (`blockProfile`, cork's `reachRows`).
+        say('    formed with (region reach: blocks, guest bytes; not seen when formed:'
+            + ' blocks, bytes, ran later; ran by the end):');
+        for (const [name, row] of Object.entries(cork.formedReach)
+            .sort((a, b)=>b[1].bytes - a[1].bytes))
+        {
+            say(`      ${name}: ${row.blocks} ${row.bytes}; ${row.unseen} ${row.unseenBytes}`
+                + ` ${row.unseenRan}; ${row.ran}`);
+        }
     }
     say(`    x87 precision: ${cork.wide ? 'wide' : 'rounding'}`
         + `, switched ${cork.precisionSwitches ?? 0} times`);

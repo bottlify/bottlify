@@ -307,7 +307,8 @@ test('pixel maps through pixel buffers, and a list keeps the entries it was give
     assert.deepEqual(gl.glGetIntegerv(LEGACY.PIXEL_MAP_B_TO_B + LEGACY.PIXEL_MAP_SIZE), [2]);
 
     gl.glGetPixelMapfv(LEGACY.PIXEL_MAP_B_TO_B, 4, 'f', null);
-    const store = new DataView(gl.shareGroup.buffers.objects.get(pack).data.buffer);
+    const data = gl.shareGroup.buffers.objects.get(pack).data;
+    const store = new DataView(data.buffer, data.byteOffset, data.byteLength);
     assert.deepEqual([store.getFloat32(4, true), store.getFloat32(8, true)], [0.5, 1]);
     gl.glGetPixelMapfv(LEGACY.PIXEL_MAP_B_TO_B, 5, 'f', null);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, '5 + 8 is past 12');

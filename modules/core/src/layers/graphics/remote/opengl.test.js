@@ -14,7 +14,7 @@ import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { testScratch } from '../../cache/testing.fixture.js';
+import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
@@ -93,6 +93,7 @@ async function framesThrough(remote){
     const queued = [];
     const opengl = createOpengl({
         guest: portOver(bytes),
+        holds: roomy.api.hold,
         scratch: { allocate: size=>{
             const at = next;
             next += size + 15 & ~15;
@@ -274,6 +275,7 @@ async function readThrough(remote){
     const bytes = new Uint8Array(0x10000);
     const opengl = createOpengl({
         guest: portOver(bytes),
+        holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
@@ -328,6 +330,7 @@ async function queryThrough(remote){
     const bytes = new Uint8Array(0x10000);
     const opengl = createOpengl({
         guest: portOver(bytes),
+        holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
@@ -406,6 +409,7 @@ async function texelsThrough(remote){
     const bytes = new Uint8Array(0x10000);
     const opengl = createOpengl({
         guest: portOver(bytes),
+        holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},

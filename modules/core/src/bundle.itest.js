@@ -26,10 +26,11 @@ import { createApp } from './app.js';
 import {
     BOTTLE_REGISTRY_PATH, BOTTLE_SYSTEM_PATH, READ_AHEAD_BYTES,
 } from './process/bundle-mount.js';
-import { writeBundle } from './bundle-node.js';
+import { fileFetcher, writeBundle } from './bundle-node.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { createHive, HKEY_LOCAL_MACHINE, REG_SZ } from './layers/win32/advapi32/registry.js';
 import { assemble, buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 /** The fixture's blocks, small so a read of a few bytes still misses one. */
 const BLOCK_SIZE = 64 * 1024;
@@ -60,17 +61,20 @@ async function bundleWith(contents, filler = 300 * 1024){
     const handle = await open(path, 'r');
 
     const fetched = { calls: 0, bytes: 0 };
+    /** @param {number} offset @param {number} length */
+    const read = async(offset, length)=>{
+        fetched.calls++;
+        fetched.bytes += length;
+        const buffer = Buffer.alloc(length);
+        await handle.read(buffer, 0, length, offset);
+        return new Uint8Array(buffer);
+    };
     return {
         summary,
         fetched,
-        /** @param {number} offset @param {number} length */
-        fetch: async(offset, length)=>{
-            fetched.calls++;
-            fetched.bytes += length;
-            const buffer = Buffer.alloc(length);
-            await handle.read(buffer, 0, length, offset);
-            return new Uint8Array(buffer);
-        },
+        /** The range's bytes, for a test that stands between them and the run. */
+        read,
+        fetch: fromRead(read),
         cleanup: async()=>{
             await handle.close();
             await rm(root, { recursive: true, force: true });
@@ -123,7 +127,7 @@ test('a program reads a file out of a bundle, fetching only what it touches',
             `a handful of requests brought it in (${source.fetched.calls})`);
     });
 
-test('a deflated block is inflated from the request it came in, not from a copy of it',
+test('a deflated block is inflated from where its bytes arrived, not from a copy of them',
     { timeout: 60_000 }, async t=>{
         const root = await mkdtemp(join(tmpdir(), 'btl-src-'));
         const out = await mkdtemp(join(tmpdir(), 'btl-out-'));
@@ -137,23 +141,29 @@ test('a deflated block is inflated from the request it came in, not from a copy 
             await rm(root, { recursive: true, force: true });
             await rm(out, { recursive: true, force: true });
         });
-        /** @type {WeakSet<ArrayBufferLike>} */
+        /** Every view the run gave its source to fill. @type {WeakSet<Uint8Array>} */
         const answered = new WeakSet();
+        let places = 0;
+        const read = fileFetcher(handle);
         const app = await createApp({
             executable: new Uint8Array(await readFile(FIXTURE)),
-            bundle: { prefix: '', store: null, fetch: async(offset, length)=>{
-                const buffer = Buffer.alloc(length);
-                await handle.read(buffer, 0, length, offset);
-                const bytes = new Uint8Array(buffer.buffer.slice(0, length));
-                answered.add(bytes.buffer);
-                return bytes;
+            bundle: { prefix: '', store: null, fetch: async(offset, given)=>{
+                for (const place of given)
+                {
+                    if (typeof place !== 'number')
+                    {
+                        answered.add(place);
+                        places++;
+                    }
+                }
+                await read(offset, given);
             } },
         });
         t.after(()=>app.dispose());
         let copied = 0;
         const slice = Uint8Array.prototype.slice;
         Uint8Array.prototype.slice = function(/** @type {any[]} */ ...args){
-            copied += answered.has(this.buffer) ? 1 : 0;
+            copied += answered.has(this) ? 1 : 0;
             return slice.apply(this, /** @type {any} */ (args));
         };
         t.after(()=>{
@@ -166,7 +176,8 @@ test('a deflated block is inflated from the request it came in, not from a copy 
         assert.equal(await app.run({ maxTurns: 20000, timeoutMs: 60_000 }), 0);
         Uint8Array.prototype.slice = slice;
         assert.ok(printed.startsWith(PLANTED), 'the file came out of the bundle, inflated');
-        assert.equal(copied, 0, 'no block copied out of the request before it was inflated');
+        assert.ok(places > 0, 'the blocks were fetched into places of their own');
+        assert.equal(copied, 0, 'no block copied out of where it arrived before it was inflated');
     });
 
 test('what the bundle holds is visible to the program, and stays read-only',
@@ -320,11 +331,11 @@ test('the registry a bottle carries is the machine\'s from the start, under what
             await rm(out, { recursive: true, force: true });
         });
         /** @param {number} offset @param {number} length */
-        const fetch = async(offset, length)=>{
+        const fetch = fromRead(async(offset, length)=>{
             const buffer = Buffer.alloc(length);
             await handle.read(buffer, 0, length, offset);
             return new Uint8Array(buffer);
-        };
+        });
 
         // The session this bottle saved last time: the language changed since.
         const saved = createHive();
@@ -402,11 +413,11 @@ test('what a bottle\'s installation left in system32 is found there, and loaded 
             await rm(out, { recursive: true, force: true });
         });
         /** @param {number} offset @param {number} length */
-        const fetch = async(offset, length)=>{
+        const fetch = fromRead(async(offset, length)=>{
             const buffer = Buffer.alloc(length);
             await handle.read(buffer, 0, length, offset);
             return new Uint8Array(buffer);
-        };
+        });
 
         const app = await createApp({
             executable: buildExe({
@@ -488,7 +499,7 @@ test('a process started from a bundle mounts the run\'s bundle rather than openi
         const app = await createApp({
             executable: parent,
             imagePath: 'C:\\parent.exe',
-            bundle: { prefix: '', fetch: readCounting },
+            bundle: { prefix: '', fetch: fromRead(readCounting) },
         });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 7, 'the child ran, from the bundle');
@@ -594,11 +605,11 @@ test('a read of a bundle in a file on this device waits for its own blocks alone
             behind++;
             return new Promise(()=>{});
         }
-        return source.fetch(offset, length);
+        return source.read(offset, length);
     };
     const app = await createApp({
         executable: buildScatteredReaderExe('C:\\Data\\big.bin', READS),
-        bundle: { fetch: file, local: true, prefix: '', store: null, prefetch: false },
+        bundle: { fetch: fromRead(file), local: true, prefix: '', store: null, prefetch: false },
     });
     t.after(()=>app.dispose());
 
@@ -625,7 +636,7 @@ for (const local of [false, true])
         let opened = Infinity;
         /** @param {number} offset @param {number} length */
         const flaky = async(offset, length)=>{
-            const bytes = await source.fetch(offset, length);
+            const bytes = await source.read(offset, length);
             // The first read after opening loses its last byte to the wire.
             if (source.fetched.calls > opened && damaged === 0)
             {
@@ -636,8 +647,8 @@ for (const local of [false, true])
         };
         const app = await createApp({
             executable: buildReaderExe('C:\\Data\\big.bin'),
-            bundle: { fetch: flaky, ...local ? { local: true } : {}, prefix: '', store: null,
-                prefetch: false },
+            bundle: { fetch: fromRead(flaky), ...local ? { local: true } : {}, prefix: '',
+                store: null, prefetch: false },
         });
         t.after(()=>app.dispose());
         let retried = 0;
@@ -661,13 +672,14 @@ test('a far bundle is read in wide windows: a forward reader waits for a round t
         /** @param {number} offset @param {number} length */
         const far = async(offset, length)=>{
             await new Promise(resolve=>setTimeout(resolve, LINK_MS));
-            return source.fetch(offset, length);
+            return source.read(offset, length);
         };
         const app = await createApp({
             executable: buildReaderExe('C:\\Data\\big.bin'),
             // Kept on a store, as a browser keeps them; the filler kept out: what
             // is counted is the requests the program's own reads waited for.
-            bundle: { fetch: far, prefix: '', prefetch: false, store: fakeStore(), id: 'far' },
+            bundle: { fetch: fromRead(far), prefix: '', prefetch: false, store: fakeStore(),
+                id: 'far' },
         });
         t.after(()=>app.dispose());
         const opened = source.fetched.calls;
@@ -693,12 +705,12 @@ test('a far bundle with nowhere to keep its blocks is read in near windows, neve
         const far = async(offset, length)=>{
             widest = Math.max(widest, length);
             await new Promise(resolve=>setTimeout(resolve, LINK_MS));
-            return source.fetch(offset, length);
+            return source.read(offset, length);
         };
         const app = await createApp({
             executable: buildReaderExe('C:\\Data\\big.bin'),
             // No store: the blocks live in a heap cache of a few windows.
-            bundle: { fetch: far, prefix: '', store: null, prefetch: false },
+            bundle: { fetch: fromRead(far), prefix: '', store: null, prefetch: false },
         });
         t.after(()=>app.dispose());
 

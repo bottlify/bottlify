@@ -35,7 +35,8 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
-import { noteBuffer, runBuffers, watchBuffers, watchingBuffers } from './system/buffers.js';
+import { listedFrom, noteBuffer, runBuffers, watchBuffers, watchingBuffers }
+    from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
@@ -1324,15 +1325,17 @@ async function storeRootOf(options){
  * The run's page file (`page-file.js`): its volume's writable layers keep
  * their pieces in the run's cache, a space of their own (`pages/`), each the
  * only copy for the run: in its shared memory, and on its disk in the run's
- * folder for room (none without a folder). A put the cache has no room for is
- * said once, and the files stay in memory.
+ * folder for room (none without a folder); a piece being written is memory the
+ * cache holds. A put the cache refuses is said once, the piece kept held; what
+ * it will not hold or bring back is a loss, said once each: a write it has no
+ * room to hold is a full disk to the program.
  *
  * @param {any} events @param {import('@bottlify/cellar').Reader} reader  the run's cache
  */
 function openRunPageFile(events, reader){
     return createPageFile(cacheSpace(reader, 'pages', { onlyCopy: true, disk: 'run' }), {
-        onFailure: error=>events.emit('divergence', { api: 'filesystem',
-            detail: `${error.message}; what the program writes is kept in memory from here` }),
+        onFailure: (error, severity)=>events.emit(severity ?? 'divergence',
+            { api: 'filesystem', detail: error.message }),
     });
 }
 
@@ -3890,9 +3893,9 @@ export async function createApp(options){
     options = { ...options, processId: options.processId ?? runProcessId() };
     // Before anything is built, so the run's own buffers are listed too; the
     // thread is named for the first process made on it.
-    if (options.watchBuffers === true)
+    if (listedFrom(options.watchBuffers) > 0)
     {
-        watchBuffers(`thread of process ${options.processId}`);
+        watchBuffers(`thread of process ${options.processId}`, listedFrom(options.watchBuffers));
         // Listed while it is held, which is until its process has been built
         // (decision A13): a listing of it after that is a copy kept.
         if (options.executable instanceof Uint8Array)

@@ -288,7 +288,10 @@ export async function layerConfig(deps){
             // The hosted JPEG library reads a program's buffers and writes its
             // pictures; handed the guest memory port, asked per call.
             guest: ()=>core().api('memory').port(),
-            allocate: (/** @type {number} */ bytes)=>core().api('win32').heap().allocate(bytes),
+            // An alignment asked for is kept: a block that lies in one of the
+            // guest's 64 KiB frames is one a handler may use in place.
+            allocate: (/** @type {number} */ bytes, /** @type {number | undefined} */ alignment)=>
+                core().api('win32').heap().allocate(bytes, alignment ? { alignment } : undefined),
             warn: (/** @type {string} */ message)=>reportDivergence('ijl15', message),
         },
         log: {

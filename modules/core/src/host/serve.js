@@ -21,6 +21,7 @@
  */
 
 import { PAGE_YIELD_MS, createMacrotask, pagePacing } from '../app.js';
+import { blobFetcher, rangeFetcher } from '../bundle-fetch.js';
 import { createInboundReader } from './inbound.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
@@ -69,47 +70,6 @@ export const WORKER_YIELD_MS = 4;
  *     a page's thread, behind a MessageChannel, it yields at the page's.
  * @property {() => number} [now]
  */
-
-/**
- * One byte range of a bundle, by HTTP.
- *
- * A 206 is the only acceptable answer: a 200 means the server ignored the
- * range and is about to send the whole bundle, which is the one outcome this
- * transport exists to avoid.
- *
- * @param {string} url
- * @returns {(offset: number, length: number) => Promise<Uint8Array>}
- */
-export function rangeFetcher(url){
-    return async(offset, length)=>{
-        const response = await fetch(url, {
-            headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-        });
-        if (response.status !== 206)
-        {
-            throw new Error(`range ${offset}+${length} answered ${response.status}, not 206`);
-        }
-        return new Uint8Array(await response.arrayBuffer());
-    };
-}
-
-/**
- * A bundle's bytes out of a file the page already holds -- one kept in the
- * origin's file system, one a person chose -- a range at a time: the `Blob`
- * crossed by reference, and each range is read from it as it is asked for.
- *
- * @param {Blob} file
- * @returns {(offset: number, length: number) => Promise<Uint8Array>}
- */
-export function blobFetcher(file){
-    return async(offset, length)=>{
-        if (offset + length > file.size)
-        {
-            throw new Error(`range ${offset}+${length} is past the bundle's end at ${file.size}`);
-        }
-        return new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
-    };
-}
 
 /**
  * The watch predicate a `watch` option describes.
@@ -628,7 +588,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 // devices then draw here, and the journal says why.
                 const answer = await openGraphicsWorker({ frames: returned,
                     software: rest.gpuAdapter === 'software',
-                    watchBuffers: rest.watchBuffers === true,
+                    watchBuffers: rest.watchBuffers ?? false,
                     gcNudge: gcNudgeOf(rest.cpu?.gcNudge, undefined,
                         rest.memorySize ?? DEFAULT_MEMORY_SIZE) });
                 if (answer.worker)

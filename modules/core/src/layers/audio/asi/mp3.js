@@ -5,13 +5,11 @@
  */
 
 /**
- * MPEG Layer 3 streams: where the frames are, and a decoder for them.
+ * MPEG Layer 3 streams: where the frames are.
  *
- * A stream decoder is asked for its frames one at a time, so the file has to
- * be cut at frame boundaries before anything can decode it; the cut is made
- * here, from the headers alone. The decoding itself is behind a small
- * contract so a test can stand in for it; the one behind it in a build is
- * minimp3 (minimp3.js), which answers in the call.
+ * The decoder (layer3.js) is given one whole frame at a time, so a stream has
+ * to be cut at frame boundaries before anything can decode it; the cut is
+ * made here, from the headers alone.
  */
 
 /** Kilobits per second by header index, for layer III. */
@@ -160,28 +158,3 @@ export function scanFrames(bytes, from, end, complete){
 export function splitFrames(bytes){
     return scanFrames(bytes, id3Length(bytes), bytes.length, true).frames;
 }
-
-/**
- * @typedef {Object} DecoderStream
- * @property {(bytes: Uint8Array, header: FrameHeader) => void} feed  One frame, in order.
- * @property {() => Promise<void>} flush   Resolves once every fed frame has come out.
- * @property {() => void} close
- */
-
-/**
- * @typedef {Object} Decoder
- * @property {(header: FrameHeader, onPcm: (samples: Int16Array) => void,
- *     onError: (error: Error) => void) => DecoderStream} open
- *   A stream shaped like its first frame. Samples come out interleaved,
- *   16-bit, as the decoder produces them -- inside `feed` when the decoder
- *   answers in the call, later when it does not, and not necessarily one
- *   frame's worth at a time.
- * @property {() => DecoderDiagnostics} [diagnostics]
- */
-
-/**
- * @typedef {Object} DecoderDiagnostics
- * @property {string} name            Which decoder this is.
- * @property {number} [opens]         Streams opened.
- * @property {number} [paddedFrames]  Frames the decoder answered short, made up with silence.
- */

@@ -4,9 +4,6 @@
   "app.js": {
    "read handed": 2
   },
-  "layers/audio/asi/provider.js": {
-   "read handed": 1
-  },
   "layers/audio/dmusic/objects.js": {
    "read handed": 3
   },
@@ -182,7 +179,7 @@
    "read handed": 1
   },
   "layers/win32/msacm32/functions.js": {
-   "read handed": 3
+   "read handed": 2
   },
   "layers/win32/msdmo/functions.js": {
    "read handed": 1

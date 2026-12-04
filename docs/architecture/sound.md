@@ -77,8 +77,13 @@ flowchart TB
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the
   host, so its wakes follow the device and not the guest's clock.
 - **MP3 for Miles.** In place of the program's own `Mp3dec.asi`, our provider runs, attached through
-  `mss32.dll`'s `RIB` entry points. Decoding is minimp3 built to wasm (`audio/asi/`). There is also an
-  MP3 codec for ACM.
+  `mss32.dll`'s `RIB` entry points; the same decoder is the ACM's MPEG Layer-3 codec. Decoding is
+  our own layer III decoder (`audio/asi/layer3.js`, from ISO/IEC 11172-3 and 13818-3), in place:
+  frames are read where the program's fetch callback or source buffer put them, and samples written
+  into the program's buffer. A stream holds one 32 KiB region of guest memory - a frame's samples,
+  the decoder's state (bit reservoir, IMDCT overlap, synthesis buffer) and an input window - and
+  nothing outside it. A seek starts decoding over at the byte named, its first frame silent where it
+  reaches back before it; a frame decoded as silence is a loss.
 - **Limits.** With no free slot, or no room for its copy in the arena, a buffer plays through a
   queue track, and its cursor follows the clock instead. The rest (3D sound, capture) is in
   [`core/limits.md`](../core/limits/README.md#sound).

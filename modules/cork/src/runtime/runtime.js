@@ -100,7 +100,7 @@ export function createCorkRuntime(env){
     const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
         closeTranslators, keepHanded
     } = join(rt, createTranslators(rt));
-    const { flushStore } = join(rt, createStore(rt));
+    const { flushStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt));
     join(rt, createRelink(rt));
     for (let n = 0; n < settings.translators; n++)
@@ -493,6 +493,7 @@ export function createCorkRuntime(env){
             return true;
         },
         noteStall,
+        seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
         noteStack,

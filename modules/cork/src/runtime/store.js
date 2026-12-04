@@ -20,7 +20,7 @@
  */
 
 import { formRegion, formedWith } from '../region.js';
-import { stopsOf } from './translated-once.js';
+import { stopsOf, unrunStops } from './translated-once.js';
 import { CallStack } from '../emit/region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
@@ -234,9 +234,13 @@ export function createStore(state){
         const index = rt.entries.entryOf(address, top);
         return index < 0 ? null : rt.recordOf.get(index)?.spans ?? null;
     };
+    /** Whether the interpreters have jumped to an address (`seenWith`); null where no host
+     * says, and then every address counts as run. @type {((address: number) => boolean)
+     * | null} */
+    let seen = null;
     /**
-     * A region formed for the first time: stopped where other regions hold its code
-     * (`translated-once.js`), unless `translateOnce` is off.
+     * A region formed for the first time: stopped where other regions hold its code, unless
+     * `translateOnce` is off, and where its code never ran (`translated-once.js`).
      *
      * @param {number} eip @param {number} entryTop
      * @param {import('../region.js').FormShared} [shared]
@@ -247,12 +251,15 @@ export function createStore(state){
         counts.formedBlocks += region.blocks.length;
         counts.formedHeld += region.blocks.filter(block=>block.start !== eip
             && holderAt(block.start, entryTop) !== null).length;
-        const stops = settings.translateOnce === false ? [] : stopsOf(region, entryTop, holderAt);
-        if (stops.length === 0)
+        const held = settings.translateOnce === false ? [] : stopsOf(region, entryTop, holderAt);
+        const unrun = seen === null ? [] : unrunStops(region, seen);
+        if (held.length === 0 && unrun.length === 0)
         {
             return region;
         }
-        counts.onceStops += stops.length;
+        counts.onceStops += held.length;
+        counts.unrunStops += unrun.length;
+        const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
         return formAt(eip, { stops }, shared);
     };
 
@@ -1084,6 +1091,11 @@ export function createStore(state){
         shapeOf,
         formAt,
         formNew,
+        get seen(){ return seen; },
+        /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
+        seenWith(at){
+            seen = at;
+        },
         accepted,
         storeHere,
         storedOwner,

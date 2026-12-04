@@ -25,6 +25,7 @@
 
 import { createApp } from '../../../src/app.js';
 import { placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { openGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gcNudgeOf } from '../../../src/layers/cpu/internal/gc-nudge.js';
 import { DEFAULT_MEMORY_SIZE } from '../../../src/layers/cpu/module.js';
@@ -369,30 +370,6 @@ function fromBase64(text){
  */
 export function seedFiles(files){
     return files.map(file=>({ path: file.path, bytes: fromBase64(file.base64) }));
-}
-
-/**
- * One byte range of the bundle.
- *
- * A 206 is the only acceptable answer: a 200 means the server ignored the range
- * and is about to send the whole bundle, which is exactly what this transport
- * exists to avoid.
- *
- * @param {string} url
- * @returns {(offset: number, length: number) => Promise<Uint8Array>}
- */
-function rangeFetcher(url){
-    return async(offset, length)=>{
-        const response = await fetch(url, {
-            headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-        });
-        if (response.status !== 206)
-        {
-            throw new Error(
-                `range ${offset}+${length} answered ${response.status}, not 206`);
-        }
-        return new Uint8Array(await response.arrayBuffer());
-    };
 }
 
 /**
@@ -1862,7 +1839,7 @@ export function createHarness(canvas, how = {}){
             traceStrings: request.trace === true,
             profileCalls: request.profileCalls === true,
             // Every buffer of a megabyte or more each thread made, by owner.
-            watchBuffers: request.watchBuffers === true,
+            watchBuffers: request.watchBuffers ?? false,
             // Every call, not the last two hundred. What a program decided is
             // decided early, and by the time it stops the ring that would have
             // shown it has been overwritten many times over. Kept as formatted
@@ -2183,7 +2160,7 @@ export function createHarness(canvas, how = {}){
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
-        if (request.watchBuffers === true)
+        if (request.watchBuffers)
         {
             result.buffers = (await app.report().catch((/** @type {any} */ e)=>({
                 buffers: { status: 'failed', metrics: { reason: String(e?.message ?? e) } } })))

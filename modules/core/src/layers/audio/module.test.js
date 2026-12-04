@@ -630,7 +630,7 @@ test('the MPEG provider is a library beside DirectSound, with an entry point', a
     assert.ok(provider?.ASI_stream_open && provider?.ASI_stream_process);
     assert.deepEqual(audioModule.diagnostics().metrics?.mp3, {
         registered: false, provider: 0, opens: 0, failedOpens: 0, open: 0, samplesOut: 0,
-        waits: 0, lastError: '', recent: [], streams: [],
+        lastError: '', recent: [], streams: [],
     });
 });
 
@@ -655,29 +655,6 @@ test('the MPEG provider can be left out, for a run to compare against', async()=
     });
     assert.deepEqual(Object.keys(api.libraries()), ['DSOUND.dll']);
     assert.deepEqual(api.runtimes(), [], 'and then the copy the program brought is what loads');
-});
-
-test('the decoder behind the provider follows the configuration', async()=>{
-    const f = fixture();
-    const cache = (await testCache(ONE_TABLE)).api;
-    const host = {
-        requireApi: (/** @type {string} */ name)=>
-            name === 'bridge' ? { callGuest: async()=>0 } : name === 'cache' ? cache
-                : name === 'win32' ? testWin32() : f.memory,
-        provide: ()=>{},
-    };
-    // Nothing offered: the hosted minimp3, which answers inside the call.
-    let api = await audioModule.create({ ...f.config }, host);
-    assert.deepEqual(api.decoder(), { name: 'minimp3', opens: 0, paddedFrames: 0 });
-    assert.deepEqual(audioModule.diagnostics().metrics?.decoder,
-        { name: 'minimp3', opens: 0, paddedFrames: 0 });
-    api.output().release();
-
-    // A test's own decoder wins.
-    api = await audioModule.create({ ...f.config, decoder: {
-        open: ()=>({ feed: ()=>{}, flush: ()=>Promise.resolve(), close: ()=>{} }),
-    } }, host);
-    assert.deepEqual(api.decoder(), { name: 'custom' });
 });
 
 /**

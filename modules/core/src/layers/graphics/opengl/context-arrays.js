@@ -69,6 +69,12 @@ const TESSELLATED = Object.freeze({ triangles: GL.TRIANGLES, quads: GL.TRIANGLES
 const MAP_ALIGNMENT = 64;
 
 /**
+ * A buffer object's store let go of with the object where it is collected
+ * undeleted: its share group gone with its last context.
+ */
+const STORES_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
+
+/**
  * What an adjacency mode draws without a geometry shader: its own
  * primitives, the adjacent vertices passed over.
  *
@@ -1098,6 +1104,51 @@ export function installArrayCalls(context, kernel){
         buffer.data.set(memory.guest.view(buffer.mapped + offset - buffer.mapOffset, length),
             offset);
         noteWritten(buffer, offset, length);
+    };
+
+    /**
+     * A store of `size` zero bytes for `buffer`, held in the run's cache, in
+     * place of the one it had: false where the cache has no room (GL_OUT_OF_MEMORY,
+     * said as a loss), the buffer as it was.
+     *
+     * @param {import('./objects.js').BufferObject} buffer @param {number} size
+     * @param {string} call
+     */
+    const storeFor = (buffer, size, call)=>{
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = kernel.holdBuffer(size);
+        }
+        catch (e){
+            // The cache's refusal (`cache/scratch.js` NoRoom), known by its name: this
+            // layer does not import the cache's code.
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`${call} found no room in the run's cache for a store of ${size} bytes: the`
+                + ' buffer keeps the store it had');
+            setError(GL.OUT_OF_MEMORY);
+            return false;
+        }
+        letGoOfStore(buffer);
+        buffer.data = held.bytes;
+        buffer.held = held;
+        STORES_HELD.register(buffer, held.release, held);
+        return true;
+    };
+
+    /** @param {import('./objects.js').BufferObject} buffer */
+    const letGoOfStore = buffer=>{
+        if (buffer.held)
+        {
+            STORES_HELD.unregister(buffer.held);
+            buffer.held.release();
+            buffer.held = null;
+        }
+        buffer.data = new Uint8Array(0);
     };
 
     /** The map ended: its memory given back and its state the unmapped one. */
@@ -2159,6 +2210,7 @@ export function installArrayCalls(context, kernel){
                     unmap(object);
                 }
                 kernel.bufferDeleted?.(object);
+                letGoOfStore(object);
                 group.buffers.remove(name);
                 for (const query of BINDING_QUERIES.values())
                 {
@@ -2221,8 +2273,11 @@ export function installArrayCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
+            if (!storeFor(buffer, size, 'glBufferDataARB'))
+            {
+                return;
+            }
             buffer.storageFlags = MUTABLE_STORAGE;
-            buffer.data = new Uint8Array(size);
             buffer.size = size;
             buffer.captured = false;
             buffer.usage = usage;
@@ -2274,9 +2329,12 @@ export function installArrayCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
+            if (!storeFor(buffer, size, 'glBufferStorage'))
+            {
+                return;
+            }
             buffer.immutable = true;
             buffer.storageFlags = flags;
-            buffer.data = new Uint8Array(size);
             buffer.size = size;
             buffer.captured = false;
             buffer.usage = GL.DYNAMIC_DRAW;

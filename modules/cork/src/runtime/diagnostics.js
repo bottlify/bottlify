@@ -20,7 +20,8 @@ import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
-import { blockCounts, mechanismCounts, topBlocks, transferTargets } from './block-profile.js';
+import { blockCounts, mechanismCounts, reachRows, topBlocks, transferTargets }
+    from './block-profile.js';
 import { profileForms } from './profile-forms.js';
 import { NanRecord } from '../emit/x87.js';
 
@@ -211,6 +212,7 @@ export function createDiagnostics(state){
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0,
         onceStops: 0,
+        unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
         // A changed record by why (`accepted`): formed as it says with other
@@ -564,7 +566,9 @@ export function createDiagnostics(state){
                         record.spans.map(([start, end])=>[start, end]),
                         rt.calleesBatched.has(record.entry)]),
                     mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
-                    transferTargets: transferTargets(view(), layout) }
+                    transferTargets: transferTargets(view(), layout),
+                    ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
+                        new Map(blocks.map(([address, count])=>[address, count])), rt.seen) } }
                 : {}),
             regions: rt.regions.size,
             crtFormed: { ...rt.crtFormed },
@@ -735,6 +739,8 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
+            // Code new regions did not take in because it never ran (`unrunStops`).
+            unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             overlap: overlapOf(rt.regions),
             queueEvictions: counts.queueEvictions,

@@ -78,7 +78,7 @@ const ORDER_LIMIT = 4096;
 
 /**
  * The bytes of blocks a read waits on that the run's cache had no room for,
- * held for that read (`put`, `wanted`): a read's piece (8 MiB) twice over,
+ * held for that read (`hold`): a read's piece (8 MiB) twice over,
  * so the blocks of one read in progress are never pushed out by its own.
  * ponytail: outside the run's account, bounded; a read that still loses its
  * block to others' fetches fetches it again.
@@ -111,6 +111,10 @@ export function createBlockCache(options){
     /** @param {number} index */
     const nameOf = index=>(names[index] ??= `${prefix}${index}`);
     const orderName = `${prefix}${ORDER}`;
+    // Beside the blocks rather than among them: what is held under `prefix`
+    // is the blocks a read finds.
+    /** @param {number} index */
+    const packedName = index=>`${prefix.slice(0, -1)}.packed/${index}`;
     /**
      * Blocks a read waits on that the run's cache had no room for, oldest first
      * (`UNKEPT_BYTES`): the read is given its bytes, never a miss it cannot end.
@@ -179,51 +183,65 @@ export function createBlockCache(options){
         },
 
         /**
-         * A block decoded straight into its body: `write` fills the room it is
-         * given in the run's cache, with no array of the block's own between,
-         * and answers the bytes. False where there was no room: a block a read
-         * waits on (`wanted`) is then decoded into an array of its own
-         * (`write(null)`) and held for it, a bounded few (`UNKEPT_BYTES`);
-         * another is fetched again by the read that wants it.
+         * Block `index`'s room in the run's cache, `length` bytes reserved for
+         * it, filled where it lies - by its source, or by its decoder - then
+         * `commit`, or `abandon` where its bytes did not arrive whole. Null
+         * where the cache has no room: a block a read waits on is then `held`.
          *
          * @param {number} index @param {number} length
-         * @param {(into: Uint8Array | null) => Uint8Array | Promise<Uint8Array>} write
-         * @param {boolean} [wanted]
+         * @returns {Uint8Array | null}
          */
-        async fill(index, length, write, wanted = false){
+        room(index, length){
             forget(index);
-            const body = nameOf(index);
-            const room = blocks.reserve(body, length, flags);
-            if (room !== null)
+            return blocks.reserve(nameOf(index), length, flags);
+        },
+
+        /** The block written into its `room` made readable; false where it came too late. @param {number} index */
+        commit: index=>blocks.commit(nameOf(index)),
+
+        /** Its `room` let go, nothing kept. @param {number} index */
+        abandon(index){
+            blocks.abandon(nameOf(index));
+        },
+
+        /**
+         * A block a read waits on that the cache had no `room` for, held as it
+         * is for that read, a bounded few (`UNKEPT_BYTES`): the read is given
+         * its bytes, never a miss it cannot end.
+         *
+         * @param {number} index @param {Uint8Array} bytes
+         */
+        hold(index, bytes){
+            forget(index);
+            if (bytes.length > UNKEPT_BYTES)
             {
-                try
-                {
-                    await write(room);
-                }
-                catch (e){
-                    blocks.abandon(body);
-                    throw e;
-                }
-                if (blocks.commit(body))
-                {
-                    return true;
-                }
+                return;
             }
-            if (wanted && length <= UNKEPT_BYTES)
+            unkept.set(index, bytes);
+            unkeptBytes += bytes.length;
+            for (const [oldest] of unkept)
             {
-                const bytes = await write(null);
-                unkept.set(index, bytes);
-                unkeptBytes += bytes.length;
-                for (const [oldest] of unkept)
+                if (unkeptBytes <= UNKEPT_BYTES)
                 {
-                    if (unkeptBytes <= UNKEPT_BYTES)
-                    {
-                        break;
-                    }
-                    forget(oldest);
+                    break;
                 }
+                forget(oldest);
             }
-            return false;
+        },
+
+        /**
+         * Memory in the run's cache for block `index` as it is stored - a
+         * compressed block's packed bytes, between their arrival and their
+         * decoding - let go with `release`. Null where there is none.
+         *
+         * @param {number} index @param {number} packed
+         * @returns {Uint8Array | null}
+         */
+        packed: (index, packed)=>blocks.hold(packedName(index), packed),
+
+        /** A block's `packed` memory let go. @param {number} index */
+        release(index){
+            blocks.abandon(packedName(index));
         },
 
         /**
@@ -291,9 +309,12 @@ export function createBlockCache(options){
  * @property {string | null} reason  why not, where they are not
  * @property {(index: number) => boolean} has
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
- * @property {(index: number, length: number,
- *     write: (into: Uint8Array | null) => Uint8Array | Promise<Uint8Array>,
- *     wanted?: boolean) => Promise<boolean>} fill
+ * @property {(index: number, length: number) => Uint8Array | null} room
+ * @property {(index: number) => boolean} commit
+ * @property {(index: number) => void} abandon
+ * @property {(index: number, bytes: Uint8Array) => void} hold
+ * @property {(index: number, packed: number) => Uint8Array | null} packed
+ * @property {(index: number) => void} release
  * @property {(index: number) => void} demanded
  * @property {() => number[]} order
  * @property {() => Promise<void>} persist
