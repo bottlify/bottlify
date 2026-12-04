@@ -1577,7 +1577,7 @@ export function createDirect3D7Seam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const made = d3dFor(root).createDevice(readGuid(memory, riid),
+            const made = d3dFor(root).createDevice(readGuid(memory.guest, riid),
                 publisher.objectAt(surface));
             if (made.hr !== D3D_OK)
             {

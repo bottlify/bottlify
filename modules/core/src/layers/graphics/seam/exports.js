@@ -848,7 +848,7 @@ export function createGraphicsLibraries(
                     {
                         return CLASS_E_NOAGGREGATION;
                     }
-                    if ((riid >>> 0) === 0 || readGuid(memory, riid) !== IID_IDirectDraw7)
+                    if ((riid >>> 0) === 0 || readGuid(memory.guest, riid) !== IID_IDirectDraw7)
                     {
                         return DDERR_INVALIDPARAMS;
                     }

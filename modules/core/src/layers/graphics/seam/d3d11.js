@@ -331,7 +331,7 @@ export function createDirect3D11Seam(describe, kit, guests){
     /** @param {number} address */
     const isNull = address=>(address >>> 0) === 0;
     /** @param {number} address */
-    const guidAt = address=>readGuid(k().memory, address);
+    const guidAt = address=>readGuid(k().memory.guest, address);
     /**
      * The program's bytes where they lie, for a receiver that copies them at
      * the call; a copy where the memory cannot hand them.
